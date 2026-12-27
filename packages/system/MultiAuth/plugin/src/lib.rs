@@ -64,6 +64,18 @@ fn ask(query: String) -> Result<Value, Error> {
     })
 }
 
+/// THE ONE READ OF AN ACCOUNT'S RECORD, for `wrap`, `describe` and `account-rule`: the record with
+/// `fields`, and, where it did not come in full, how whoever is signed in stands to the account, by the
+/// service's own word (`standing`). What the two came to is decided in `logic::asked`, which reads no
+/// words for what they say: only the service's answer is "this is not shown to you".
+fn record_asked(account: &str, fields: &str) -> Asked {
+    let data = |query: String| ask(query).map_err(|error| error.message);
+    asked(
+        data(record_query(account, fields)).map(|data| data["record"].clone()),
+        || data(standing_query(account)),
+    )
+}
+
 fn act(action: &Action) -> Act {
     Act {
         sender: action.sender.clone(),
@@ -75,6 +87,34 @@ fn act(action: &Action) -> Act {
 
 fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
     account_number(account).ok_or_else(|| ErrorType::InvalidAccountName("").into())
+}
+
+/// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`): which checker account holds which code
+/// now. It is read each time a new key is to be made a member and never kept. The answer's bytes have one
+/// reader, the library's (`psibase::Checkers::of_bytes`): it is called here, and nothing else in this plugin
+/// reads them. A read that fails, or an answer the reader refuses, is no list: no key is given an id then.
+fn current_checkers() -> Result<psibase::Checkers, Error> {
+    let answer = Server::get_bytes("/common/checkers")?;
+    psibase::Checkers::of_bytes(&answer).map_err(|why| {
+        ErrorType::Refused(format!(
+            "The node's list of this chain's checkers cannot be read: {why}."
+        ))
+        .into()
+    })
+}
+
+/// THE ACCOUNT'S OWN KEYS AS THE HOST'S CLAIMS: what `wrap` answers where this device holds enough of them.
+/// Each of `keys` is a key of the record with the id of its checker's code AS THE RECORD HOLDS IT (`logic::
+/// key_members`: the id stored with the key, which need not be the id of the code any checker account holds
+/// now). The 8 bytes go into the host's claim as they are, beside the key, and nothing else does: no id is
+/// worked out here from a key's type or from a name.
+fn own_key_claims(keys: Vec<(psibase::CodeId, Vec<u8>)>) -> Vec<Claim> {
+    keys.into_iter()
+        .map(|(checker, raw_data)| Claim {
+            checker: checker.to_vec(),
+            raw_data,
+        })
+        .collect()
 }
 
 impl HookAuth for AuthMulti {
@@ -114,36 +154,29 @@ impl HookAuth for AuthMulti {
         }
 
         // The account's own keys, where this device holds enough of them:
-        // then it ends here and nothing is proposed.
-        let record = ask(format!(
-            "query {{ record(account: \"{account}\") {{ members {{ keyService key level }} approvalsNeeded controlNeeded membersHidden }} }}"
-        ))
-        .ok()
-        .map(|data| data["record"].clone());
-        if let Some(record) = &record {
-            let keys = key_members(record);
-            let needed = needed_for(record, &acts);
-            if needed > 0 && keys.len() >= needed as usize {
-                let claims: Vec<Claim> = keys
-                    .into_iter()
-                    .map(|(verify_service, raw_data)| Claim {
-                        verify_service,
-                        raw_data,
-                    })
-                    .collect();
-                if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
-                    return Ok(WrapAnswer::Keys(KeySet {
-                        keys: claims,
-                        needed,
-                    }));
-                }
+        // then it ends here and nothing is proposed. A read that failed on
+        // the way (the record, a member of it, the vault) still ends in a
+        // proposal, and its words go with it (`logic::own_keys`): it is not
+        // taken for "this device does not hold enough of them". Nor is a
+        // record that was asked for with nobody signed in.
+        let record = record_asked(&account, OWN_KEYS_FIELDS);
+        let unread = match own_keys(&account, &record, &acts, |keys| {
+            RolesHost::vault_holds(&own_key_claims(keys.to_vec())).map_err(|e| e.message)
+        }) {
+            OwnKeys::Sign { keys, needed } => {
+                return Ok(WrapAnswer::Keys(KeySet {
+                    keys: own_key_claims(keys),
+                    needed,
+                }))
             }
-        }
+            OwnKeys::Propose { unread } => unread,
+        };
 
         // Otherwise by proposal, which the next account toward the person makes.
         let Some(parent) = parent else {
-            return Ok(WrapAnswer::Refused(format!(
-                "{account} sends by proposal, and nobody is there to propose it."
+            return Ok(WrapAnswer::Refused(nobody_proposes(
+                &account,
+                unread.as_deref(),
             )));
         };
         name(&parent)?;
@@ -159,6 +192,7 @@ impl HookAuth for AuthMulti {
         }
         Ok(WrapAnswer::Ask(AskPage {
             path: format!("/ask.html?account={account}"),
+            reason: unread,
         }))
     }
 
@@ -244,15 +278,24 @@ impl Api for AuthMulti {
         reason: String,
     ) -> Result<(), Error> {
         own_page_only("propose-set-record")?;
-        let members: Vec<NewMember> = members
+        let mut members: Vec<NewMember> = members
             .into_iter()
             .map(|m| NewMember {
                 account: m.account,
-                key: m.key_service.zip(m.key),
+                checker: m.checker,
+                key: m.key,
                 level: m.level,
                 label: m.label,
             })
             .collect();
+        // A NEW KEY (handed in with no checker) is given the id of the code
+        // its type's checker account holds now. The node's list is read
+        // only where there is one; a key that came with its checker is
+        // taken as it was read.
+        if members.iter().any(is_new_key) {
+            settle_new_keys(&mut members, &current_checkers()?)
+                .map_err(|text| Error::from(ErrorType::Refused(text)))?;
+        }
         let args = set_record_proposal(
             &account, &members, needed, control, public, lifetime, &reason,
         )
@@ -284,15 +327,10 @@ impl Api for AuthMulti {
         own_page_only("describe")?;
         let act = act(&action);
         // THE RECORD AS IT IS NOW, of the account whose record the action changes, as the service answers
-        // whoever is signed in. Where it is not answered, the action is described and nothing is compared.
-        let now = compared_account(&act).and_then(|account| {
-            let data = ask(format!(
-                "query {{ record(account: \"{account}\") {{ {RECORD_NOW_FIELDS} }} }}"
-            ))
-            .ok()?;
-            record_now(&account, &data["record"])
-        });
-        let said = logic::describe(&act, now.as_ref());
+        // whoever is signed in. Where there is none to compare with, the action is described all the same,
+        // and whoever approves is told that nothing was compared, and why, in a caution: in every case,
+        // also where the record is simply not shown to them (`describe_asked`).
+        let said = describe_asked(&act, |account| record_asked(account, RECORD_NOW_FIELDS));
         // ANOTHER SERVICE'S ACTION: what its own plugin says of it (the host's `render-action`) is passed on
         // as that service's line. This plugin says nothing of it.
         let says = if action.service == SERVICE {
@@ -334,27 +372,18 @@ impl Api for AuthMulti {
     fn account_rule(account: String) -> Result<Option<Rule>, Error> {
         own_page_only("account-rule")?;
         name(&account)?;
-        let Ok(data) = ask(format!(
-            "query {{ record(account: \"{account}\") {{ approvalsNeeded approvers lifetime }} }}"
-        )) else {
-            return Ok(None);
-        };
-        let record = &data["record"];
-        let number = |field: &str| record[field].as_u64();
-        Ok(
-            match (
-                number("approvalsNeeded"),
-                number("approvers"),
-                number("lifetime"),
-            ) {
-                (Some(needed), Some(approvers), Some(lifetime)) => Some(Rule {
-                    needed: needed as u8,
-                    approvers: approvers as u8,
-                    lifetime: lifetime as u32,
-                }),
-                _ => None,
-            },
-        )
+        // None: the rule is not shown to whoever is signed in, by the service's own word. A read that
+        // FAILED, a record answered without its numbers, nobody signed in and no record are each a
+        // failure in words (`rule_of`): the ask page is not handed "no rule" for a rule that nobody read.
+        rule_of(&account, &record_asked(&account, RULE_FIELDS))
+            .map(|rule| {
+                rule.map(|rule| Rule {
+                    needed: rule.needed,
+                    approvers: rule.approvers,
+                    lifetime: rule.lifetime,
+                })
+            })
+            .map_err(|text| ErrorType::Refused(text).into())
     }
 
     fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {
@@ -385,3 +414,33 @@ impl Api for AuthMulti {
 }
 
 bindings::export!(AuthMulti with_types_in bindings);
+
+#[cfg(test)]
+mod tests {
+    /// THE FAULT: a key of the account claimed under another id than the one the record holds with it
+    /// (the id of the code a checker account holds now, a constant, an account's number), or its bytes
+    /// changed. The ids here are of no checker account's code: they are the record's, and the claims
+    /// carry exactly them, each beside its own key.
+    #[test]
+    fn the_accounts_own_keys_are_claimed_under_the_ids_the_record_holds() {
+        let first = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+        let second = [0xe2, 0x9a, 0x04, 0x51, 0x00, 0xb7, 0x66, 0x1c];
+        let record = serde_json::json!({ "members": [
+            { "account": "alice", "level": "approve", "checker": null, "key": null },
+            { "level": "approve", "checker": first, "key": "0aff10" },
+            { "level": "approve", "checker": second, "key": "1b" },
+        ]});
+        let claims = super::own_key_claims(super::key_members(&record).unwrap());
+        let said: Vec<(&[u8], &[u8])> = claims
+            .iter()
+            .map(|claim| (claim.checker.as_slice(), claim.raw_data.as_slice()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (&first[..], &[0x0a, 0xff, 0x10][..]),
+                (&second[..], &[0x1b][..])
+            ]
+        );
+    }
+}

@@ -9,6 +9,24 @@ add_test(
 )
 set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
 
+# A collision can silently dispatch another table's state deltas to the
+# wrong validator. Check the two registries before compiling either node.
+set(native_table_check ${CMAKE_SOURCE_DIR}/tools/check-native-tables.py)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${native_table_check}
+    ${CMAKE_SOURCE_DIR}/rust/psibase/src/native_tables.rs
+    ${CMAKE_SOURCE_DIR}/libraries/psibase/common/include/psibase/nativeTables.hpp
+)
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} -I ${native_table_check} ${CMAKE_SOURCE_DIR}
+    COMMAND_ERROR_IS_FATAL ANY
+)
+add_test(
+    NAME native-tables-agree
+    COMMAND ${Python3_EXECUTABLE} -I ${native_table_check} ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(native-tables-agree PROPERTIES LABELS rust-node)
+
 add_test(
     NAME rs-test-psibase-macros
     COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
@@ -80,6 +98,21 @@ add_test(
 )
 set_tests_properties(privileged-accounts-coded PROPERTIES TIMEOUT 60)
 
+# The vectors that the tests of every language only READ are what the
+# programs beside them write: nobody edited a vectors file by hand, and
+# nobody changed a program without writing its file again. Each program is
+# hashlib and integers, shares no code with what it tests, and checks itself
+# against published values first. Reads two files; needs no build.
+add_test(
+    NAME secret-text-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/secret-text-vectors.py --check
+)
+add_test(
+    NAME wif-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/wif-vectors.py --check
+)
+set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES TIMEOUT 60)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
@@ -133,6 +166,39 @@ add_test(
 )
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
+# No Rust source outside the library and the node names the node's calls
+# that give or close a database handle, or the library's ways to a bare one,
+# as code or as a link_name: a handle is opened through the library's
+# KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
+# the names and the folders left out are in the script). Reads the tracked
+# sources, so it needs no build. -unit is the reader's own cases.
+add_test(
+    NAME service-handles-close
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME service-handles-close-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(service-handles-close service-handles-close-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
+# A vector file that a program writes is what that program writes
+# (gofractally/psibase#3374): each maker in the script's table is run into
+# a folder of its own under the build tree, removed after the run, and what
+# it wrote is compared with the file in the source tree, byte for byte. A
+# hand edit of such a file fails here, whether or not the nodes agree with
+# it. It needs no build. -unit is the comparison's own cases.
+add_test(
+    NAME vector-files-are-their-makers
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-vector-makers.py ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR}/vector-makers
+)
+add_test(
+    NAME vector-files-are-their-makers-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-vector-makers.py --self-test
+)
+set_tests_properties(vector-files-are-their-makers vector-files-are-their-makers-unit PROPERTIES TIMEOUT 120)
 
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
@@ -268,7 +334,7 @@ if(LIBSOFTHSM2 AND SOFTHSM2_UTIL)
 endif()
 add_test(
     NAME rs-tests
-    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
+    COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
 )
 
 # The terminal's own tests (clpsi: its driver, vault process, hand-over, views' host) and the crates the keys
@@ -341,10 +407,12 @@ add_test(
 )
 
 # What auth-multi's plugin says an action would do, against the record as it is now (the one decoder the
-# account page draws: packages/system/MultiAuth/plugin/src/logic.rs `describe`), run natively.
+# account page draws: packages/system/MultiAuth/plugin/src/logic.rs `describe`), run natively. And the test
+# beside the plugin's glue (`--lib`: the account's own keys as the host's claims, src/lib.rs), which no entry
+# ran while only `--test logic` was named.
 add_test(
     NAME plugin-auth-multi-tests
-    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-multi --test logic
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-multi --lib --test logic
 )
 
 # auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
@@ -592,7 +660,9 @@ endfunction()
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
-add_client_plugin_tests(AuthSig auth-sig-client-plugin)
+# (auth-sig-record: the one maker of the request for an account's record and the one reader of its answer, which
+# both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)
+add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Chat chat-client-plugin)
 # ex's (packages/user/Ex): the plugin's state kept from the service's events, its live queries, a person's
@@ -650,6 +720,9 @@ add_user_workspace_tests(UserCores-tests
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
+# x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
+# rs-test-XFiles; a chain test cannot make a node's file store refuse).
+add_user_workspace_tests(XFiles-host-tests x-files)
 # The plugins of the older kind and the miner: their tests that need no host.
 add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
 
@@ -704,6 +777,17 @@ if(SIGNER_HOST_TRIPLE)
     )
     # (The folder is also where the system suites' build step works: not beside it.)
     set_tests_properties(SystemCores-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
+
+    # The plugins of that workspace that are built as components, their own tests linked for the host: what a
+    # claim for a key names as its checker, in the credentials plugin and in the recovery plugin. Each plugin's
+    # `tests/claim.rs` includes its `src/claim.rs` and links nothing of the component's bindings, so the one test
+    # target is named (`--test claim`: both crates have it) and the crates' libraries are not built for the host.
+    # No entry ran them before.
+    add_test(
+        NAME SystemPlugins-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} --no-fail-fast -p credentials-plugin -p auth-recover-plugin --test claim
+    )
+    set_tests_properties(SystemPlugins-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
 endif()
 
 # The plugins built as components (workspace packages), their own tests linked for the host, in the target
@@ -720,6 +804,49 @@ add_test(
     COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p transact -p transact-admin -p workshop
 )
 set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
+
+# The invite plugin's own test (packages/user/Invite/plugin/tests/read.rs): what a read of an
+# invite came to, from what the post of its query came back with. It includes `src/read.rs` and
+# links nothing of the component's bindings, so the one test target is named (`--test read`), as
+# `--test logic` is for auth-multi's plugin above; nothing else of this plugin has been built for
+# the host, which is why it is not in the list of plugin-components-tests. No entry ran it before.
+add_test(
+    NAME plugin-invite-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p invite --test read
+)
+
+# The login prompt plugin's own test (packages/user/Host/LoginPrompt/plugin/tests/invited.rs):
+# what `can-create-account`, `create-account` and `connect-account` answer where the read of the
+# invite or the log-in fails, and the order `connect-account` acts in. It includes
+# `src/invited.rs` and links nothing of the component's bindings, so the one test target is named
+# (`--test invited`), as for the invite plugin above. No entry ran it before.
+add_test(
+    NAME plugin-login-prompt-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p login-prompt --test invited
+)
+
+# host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where
+# the node no longer takes the token kept for the app (the token dropped, the log-in signed anew
+# once), where it refuses the new one too, and where the app's cookie door answers otherwise or
+# is not reached. sign_out.rs: a log-out, a disconnect, the forgetting of an account and the
+# login prompt's `remove-account` where the app's cookie could not be taken away (an error in
+# words, nothing changed; the several-app calls stop at the first such app). They include
+# `src/kept_token.rs`, `src/sign_out.rs`, host:auth's `src/cookie.rs` and the login prompt's
+# `src/remove_account.rs` and link nothing of the components' bindings, so the two test targets
+# are named, as for the login prompt above. No entry ran either plugin before.
+add_test(
+    NAME plugin-host-login-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p host-login --test kept_token --test sign_out --test adopt
+)
 
 # ---------------------------------------------------------------------------
 # The Rust node (the workspace rust/node) against the C++ build of this

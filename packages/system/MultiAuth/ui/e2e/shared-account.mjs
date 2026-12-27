@@ -341,7 +341,7 @@ try {
             check(now.ok && now.value && now.value.public === false, `the record of ${D} before the change: ${JSON.stringify(now)}`);
             const next = { needed: now.value.approvals_needed, control: now.value.control_needed, public: now.value.public, lifetime: Number(now.value.lifetime), ...change(now.value) };
             const proposing = counted(one);
-            const proposed = await askPlugin(page1, "propose_set_record", { account: D, members: now.value.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), ...next, reason: REASON }, ONE); // prettier-ignore
+            const proposed = await askPlugin(page1, "propose_set_record", { account: D, members: now.value.members.map((m) => ({ account: m.account, checker: m.checker ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" })), ...next, reason: REASON }, ONE); // prettier-ignore
             check(proposed.ok, `the proposal was not taken: ${proposed.error}`);
             const id = Number(proposed.value);
             const proposal = await costs(one, proposing, { pushes: 1 }, "the proposal");
@@ -446,8 +446,12 @@ try {
 
         // ------------------------------------------------------------ the send of what is approved (gofractally/psibase#2711)
         const DAY = 86400;
-        /** The people of an account as `propose_set_record` takes them: as the record has them. */
-        const membersOf = (record) => record.members.map((m) => ({ account: m.account, key_service: m.key_service ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" }));
+        /**
+         * The people of an account as `propose_set_record` takes them: as the record has them. A key goes back with
+         * the 8 bytes of its `checker` as they were read (hex text); the name the record answers beside them
+         * (`checker_account`, for showing only) is not handed back.
+         */
+        const membersOf = (record) => record.members.map((m) => ({ account: m.account, checker: m.checker ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" }));
         /**
          * `by` (ONE on page1, or TWO on page2) proposes that A's proposals stay open another whole number of days
          * (asked of the plugin from their page's own document: one transaction of theirs). Its people and its rule

@@ -7,8 +7,8 @@
 //
 // Under every tab one line says which of the two the tab is showing (`dataNote`).
 //
-// WORDS. On the screen: account, key, people, View / Propose / Approve. The plumbing's own words (verifier, sequence)
-// are said only inside a card's Details.
+// WORDS. On the screen: account, key, people, View / Propose / Approve. The plumbing's own words (what checks a key,
+// its sequence) are said only inside a card's Details.
 //
 // WHAT IS APPROVED (Waiting). An approval is taken on a proposal's own page and nowhere else, and that page says, in
 // the page's own words, what is approved: `hooks.describe` works it out from each action itself, in full, and this
@@ -16,7 +16,7 @@
 // service's line about its own action) are shown set apart, in quotes, under the name of whoever wrote them
 // (`theirs`), and are never a title. The approving controls stay in the window however long the description is
 // (`.decide`); what must be known before approving is in view beside them.
-import { account, leaveField, ownsTab, quietField } from "/common/common-lib.js";
+import { account, dock, leaveField, ownsTab, quietField } from "/common/common-lib.js";
 import { SAMPLE, hooks } from "/hooks.js";
 // WHICH PAGE THIS IS (page-config.js, each service's own): its tabs, and whether the page is about the person signed
 // in (auth-sig) or about a shared account named in the address (auth-multi: #/<account>/<tab>).
@@ -192,20 +192,29 @@ const ANSWER = {
 };
 
 let securityRead; // what the tab last drew, as text: a re-read that changed nothing redraws nothing
+/** What a read came to, APART from every other read: `{ value }`, or `{ failed }` with what it threw. */
+const apart = (reading) => reading.then((value) => ({ value }), (failed) => ({ failed }));
 const drawSecurity = async ({ quiet = false } = {}) => {
     const who = me;
     let r, partnerOf, help;
     try {
         r = await security.record(who);
-        // Whose recovery partner the person is, is told to them alone; a network that does not answer it leaves the section out.
-        [partnerOf, help] = r ? await Promise.all([security.partnerOf(who), security.helping(who)]) : [[], []];
+        // WHOSE RECOVERY PARTNER THE PERSON IS, AND WHAT WAITS FOR THEM: two lists, each told to them alone, and each
+        // read APART from the record and from the other. A list that cannot be read is said in ITS OWN place (below,
+        // "People you can help"); it never takes the record's cards with it, nor the other list.
+        [partnerOf, help] = r ? await Promise.all([apart(security.partnerOf(who)), apart(security.helping(who))]) : [{ value: [] }, { value: [] }];
     } catch (e) {
         if (quiet) return;
         securityRead = undefined;
         return shell(h("div", { class: "alert", data: { card: "unread" } }, h("span", { text: "⚠" }), h("div", {}, h("b", { text: "This account could not be read. " }), why(e))), false);
     }
     if (who !== me || tabNow().tab !== "security") return;
-    const read = JSON.stringify([who, r, partnerOf, help]);
+    /** The lists that could not be read, each with its reason in plain words. */
+    const unread = [["accounts", partnerOf], ["requests", help]].filter(([, list]) => "failed" in list).map(([list, { failed }]) => ({ list, reason: why(failed) }));
+    // (A re-read nobody asked for that could not read a list changes nothing, as one that could not read the record:
+    // what is drawn stays.)
+    if (quiet && unread.length) return;
+    const read = JSON.stringify([who, r, partnerOf.value, help.value, unread]);
     if (quiet && read === securityRead) return;
     securityRead = read;
     if (!r)
@@ -236,7 +245,7 @@ const drawSecurity = async ({ quiet = false } = {}) => {
             head(h("span", { class: "pc-ico" }, svg(KEY)), "Sign-in key", "Signs what you do day to day, on every device you use."),
             h("div", { class: "pc-acts" }, go("Update key", "", { data: { do: "update-key" }, onclick: toKeys })),
             h("p", { class: "pays", text: "Opens Account & keys: “Sign out other devices” there makes the new key, and you confirm with your passkey. It takes effect at once; your other devices get it the next time they sign in." }),
-            details("sign-in-key", [["Key", `ends ${signIn.ending}`], ["Verifier", signIn.verifier], ["Sequence", String(signIn.sequence)]]),
+            details("sign-in-key", [["Key", `ends ${signIn.ending}`], ["Checked by", signIn.checkedBy], ["Sequence", String(signIn.sequence)]]),
         ),
 
         h(
@@ -250,7 +259,7 @@ const drawSecurity = async ({ quiet = false } = {}) => {
             h("div", { class: "pc-row" }, h("div", {}, h("b", { text: "In an emergency" }), h("small", { text: `Pause stops every change for ${hours(r.recovery.pauseHours)}. Freeze stops the whole account for ${days(r.recovery.freezeDays)}${partner ? `, or until @${partner} releases it` : ""}.` }))),
             h("div", { class: "pc-acts" }, go("Pause", "quiet", { data: { do: "pause" }, onclick: toKeys }), go("Freeze", "danger", { data: { do: "freeze" }, onclick: toKeys })),
             h("p", { class: "pays", text: "Both open Account & keys (Security), where you confirm with your passkey." }),
-            details("owner-key", [["Key", `ends ${owner.ending}`], ["Verifier", owner.verifier], ["Sequence", String(owner.sequence)]]),
+            details("owner-key", [["Key", `ends ${owner.ending}`], ["Checked by", owner.checkedBy], ["Sequence", String(owner.sequence)]]),
         ),
 
         h(
@@ -262,11 +271,37 @@ const drawSecurity = async ({ quiet = false } = {}) => {
         ),
     ];
 
-    if (partnerOf.length) {
+    // PEOPLE YOU CAN HELP: whose recovery partner the person is, and what waits for them. The section is there for a
+    // person who is somebody's partner, and where that could not be read. A LIST THAT COULD NOT BE READ is said by one
+    // card, in plain words, with "Try again"; why is behind Details. Nothing is said of what such a list would have
+    // told: never "Nothing is waiting for you" where what waits was not read, and no account is named as the
+    // person's to help where that was not read.
+    const accounts = partnerOf.value ?? [], waits = help.value ?? [];
+    const noAccounts = unread.some((u) => u.list === "accounts"), noWaits = unread.some((u) => u.list === "requests");
+    const partnerOfWords = `You are the recovery partner of ${accounts.map((a) => `@${a}`).join(", ")}.`;
+    if (noAccounts || accounts.length) {
         body.push(h("h2", { text: "People you can help" }));
-        if (!help.length)
-            body.push(h("div", { class: "pcard", data: { card: "help-none", accounts: partnerOf.join(" ") } }, head(h("span", { class: "pc-ico ok", text: "✓" }), "Nothing is waiting for you", `You are the recovery partner of ${partnerOf.map((a) => `@${a}`).join(", ")}. What they ask of you shows here.`)));
-        for (const x of help) {
+        if (unread.length) {
+            const [title, under] =
+                noAccounts && noWaits
+                    ? ["The people you can help could not be read just now", "Until they are, this page cannot say whether anything is waiting for you."]
+                    : noAccounts
+                      ? ["Whose recovery partner you are could not be read just now", waits.length ? "What is waiting for you is shown below." : "Nothing is waiting for you."]
+                      : ["What is waiting for you could not be read just now", partnerOfWords];
+            // (Why, once: the two lists mostly fail for one reason.)
+            const reasons = [...new Set(unread.map((u) => u.reason))].join(" ");
+            body.push(
+                h(
+                    "div",
+                    { class: "pcard", data: { card: "help-unread", unread: unread.map((u) => u.list).join(" ") } },
+                    head(h("span", { class: "pc-ico warn", text: "⚠" }), title, under),
+                    h("div", { class: "pc-acts" }, go("Try again", "quiet", { data: { do: "read-again" }, onclick: () => void drawSecurity() })),
+                    details("help-unread", [["Reason", reasons]]),
+                ),
+            );
+        } else if (!waits.length)
+            body.push(h("div", { class: "pcard", data: { card: "help-none", accounts: accounts.join(" ") } }, head(h("span", { class: "pc-ico ok", text: "✓" }), "Nothing is waiting for you", `${partnerOfWords} What they ask of you shows here.`)));
+        for (const x of waits) {
             const sub =
                 x.what === "paused"
                     ? `It stays paused until ${when(x.takesEffect)}. End the pause only if @${x.account} asked you to.`
@@ -306,20 +341,56 @@ const drawSecurity = async ({ quiet = false } = {}) => {
     shell(body, false);
 };
 
-/** Read again when the page is shown again: the person may have been to Account & keys, or another device changed something. */
+/**
+ * READ AGAIN WHEN THE PAGE IS SHOWN AGAIN: the person may have been to Account & keys, or another device changed
+ * something. NO TIMER READS: nothing tells this page that the record or a list changed (the key service says no
+ * event), so what changed elsewhere is seen when the page is next shown, at "Try again", and after the person's
+ * own answer.
+ */
 const reread = () => {
     if (me && document.visibilityState === "visible" && tabNow().tab === "security") void drawSecurity({ quiet: true });
 };
-document.addEventListener("visibilitychange", reread);
+// SHOWN AGAIN, by the library's one answer to "shown or not": in the dock that is the dock's word (this app is in
+// front again; the document's own word does not change there), and at the page's own address, with no dock around
+// it, the document's own `visibilitychange`, which the library hears itself.
+dock.onVisibility((shown) => shown && reread());
 window.addEventListener("focus", reread);
 window.addEventListener("pageshow", reread);
-setInterval(reread, 10000);
-// A shared account's Waiting list changes by what its other people do: read again while it is in front (the list
-// only; an open proposal and anything being typed are left alone).
-setInterval(() => {
-    const now = tabNow();
-    if (!SAMPLE && config.shared && me && document.visibilityState === "visible" && now.tab === "waiting" && now.id === undefined && !said) void drawWaiting().catch(() => {});
-}, 5000);
+
+/**
+ * WHAT WAITS IN A SHARED ACCOUNT CHANGES BY WHAT ITS OTHER PEOPLE DO, AND THE HOOKS TELL IT (`onWaitingChanged`).
+ * NO TIMER READS. While the Waiting tab of a shared account is shown the page has ONE watch open, for the account
+ * of its address. At the watch's first word and at each change it tells after that, the list is read again if it
+ * is in front (the list only: an open proposal and anything just said are left alone). The watch is CLOSED when the
+ * page is no longer shown, at another tab, at another account and when nobody is signed in: nothing of this page is
+ * left asking. Shown again, a watch is opened anew, and its first word reads the list again.
+ *
+ * WHERE CHANGES DO NOT ARRIVE BY THEMSELVES (the watch says `followed: false`: the node's events are not reaching
+ * this browser, or the account is not one of the person's own) nothing reads by the clock either. The watch is
+ * opened anew when the person comes back to the page (focus, a page shown again from the browser's cache), and in
+ * between the list is as of its last read.
+ */
+let inFront = document.visibilityState === "visible"; // from here on by the library's one answer to "shown or not"
+let watched; // the one watch that is open: { key, followed, stop }
+const watchWaiting = (anew = false) => {
+    const key = !SAMPLE && config.shared && me && inFront && subject() && tabNow().tab === "waiting" ? `${me} ${subject()}` : undefined;
+    if (watched?.key === key && !(anew && key)) return;
+    watched?.stop();
+    watched = undefined;
+    if (!key) return;
+    const watch = (watched = { key, followed: true, stop: () => {} });
+    watch.stop = hooks.onWaitingChanged(subject(), ({ followed }) => {
+        if (watched !== watch) return;
+        watch.followed = followed;
+        if (document.visibilityState === "visible" && tabNow().id === undefined && !said) void drawWaiting().catch(() => {});
+    });
+};
+dock.onVisibility((now) => ((inFront = now), watchWaiting()));
+const cameBack = () => {
+    if (watched && !watched.followed && document.visibilityState === "visible") watchWaiting(true);
+};
+window.addEventListener("focus", cameBack);
+window.addEventListener("pageshow", cameBack);
 
 // -------------------------------------------------------------------- People
 
@@ -376,7 +447,7 @@ const drawPeople = async () => {
     // (Who may view is not who controls: only the list, the levels and the count are.)
     const control = said.length > (edit.public !== r.public ? 1 : 0);
     /** @type {import("/hooks.js").NewRecord} */
-    const next = { members: members.filter((m) => !m.added).map((m) => ({ ...(m.account ? { account: m.account } : { key: { service: m.keyService, rawData: m.key } }), level: m.level, label: m.label })), needed, control: Math.min(r.controlNeeded, approvers), public: edit.public, lifetime: r.lifetime };
+    const next = { members: members.filter((m) => !m.added).map((m) => ({ ...(m.account ? { account: m.account } : { key: { checker: m.checker, rawData: m.key } }), level: m.level, label: m.label })), needed, control: Math.min(r.controlNeeded, approvers), public: edit.public, lifetime: r.lifetime };
 
     const level = (m, fixed) =>
         h("span", { class: `lv${fixed ? " fixed" : ""}`, role: "group", "aria-label": `Level of ${nameOf(m)}` }, LEVELS.map(([k, label]) => h("button", { type: "button", class: m.level === k ? "on" : "", disabled: fixed, text: label, onclick: () => (m.added ? (edit.added.find((a) => a.account === m.account).level = k) : k === r.members.find((x) => nameOf(x) === nameOf(m)).level ? delete edit.levels[nameOf(m)] : (edit.levels[nameOf(m)] = k), redraw()) })));
@@ -453,14 +524,48 @@ const drawPeople = async () => {
                 go(edit.confirm ? "Confirm and save" : "Save", `lg${changed ? "" : " off"}`, {
                     disabled: !changed,
                     data: { do: "save" },
-                    onclick: async () => {
+                    onclick: async (event) => {
                         if (!edit.confirm) return (edit.confirm = true), void drawPeople();
-                        let id;
-                        if (edit.added.length) id = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
-                        if (recordChanged) id = await hooks.proposeSetRecord(who, next, "");
+                        // ON ITS WAY, until the chain shows it (the hooks' part): the button says so, and nothing of
+                        // the form can be pressed or typed in meanwhile. However long that takes, nothing else is said.
+                        for (const control of document.querySelectorAll("#tab button, #tab input")) control.disabled = true;
+                        event.currentTarget.textContent = "Saving…";
+                        // (The proposal made last: its number, and whether the person's own send is all it still takes.)
+                        let made;
+                        try {
+                            if (edit.added.length) made = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
+                            if (recordChanged) made = await hooks.proposeSetRecord(who, next, "");
+                        } catch (e) {
+                            // REFUSED: said, and nothing more is sent. What the person changed stays on the page as it
+                            // is (drawn again, its controls back), to be saved again.
+                            if (made === undefined) {
+                                await drawPeople();
+                                return sayNot("Not saved", e);
+                            }
+                            // THE INVITES WERE TAKEN, and the record's change was refused after them: that proposal
+                            // stands, and is said by its number. The people invited are no longer unsaved (pressing
+                            // again proposes the rest alone, and nobody twice); the tab is drawn again from the
+                            // record, where they show as invited once it lists them.
+                            edit.added = [];
+                            await drawPeople();
+                            return say(`Proposed as number ${made.id}: the people invited. The other changes were not saved: ${why(e)}`, true, "refused");
+                        }
                         peopleEdit = undefined;
+                        // A SAVE PROPOSES, AND NOTHING TAKES EFFECT BEFORE ITS PROPOSAL IS SENT: "Saved" is said of
+                        // none. What it still takes is the hooks' word of that proposal (`sendable`, from the answer
+                        // of what waits that showed it), not a count of the record drawn here.
+                        const proposed = `Proposed as number ${made.id}. It takes effect when`;
+                        // THE PERSON'S OWN SEND IS ALL IT STILL TAKES: the page opens that proposal, where "Send now"
+                        // is, and says so there. Its address is one more entry of the window's history: Back is this
+                        // tab. (Only from this tab, where the person pressed: not from wherever they went meanwhile.
+                        // There it is said where they are, with where "Send now" is: no such control is in view.)
+                        if (made.sendable && !SAMPLE) {
+                            const words = `${proposed} you press Send now`;
+                            if (asked !== me || who !== subject() || tabNow().tab !== "people") return say(`${words}: see Waiting.`);
+                            return (sayNext = `${words}.`), void (location.hash = at("waiting", made.id));
+                        }
                         await drawPeople();
-                        say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${id}.` : r.controlNeeded > 1 ? `Proposed as number ${id}. It takes effect when ${r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers`} have approved it: see Waiting.` : `Saved as change number ${id}.`);
+                        say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${made.id}.` : `${proposed} ${r.controlNeeded >= r.approvers ? "all approvers have" : `${r.controlNeeded} of ${r.approvers} approvers ${r.controlNeeded === 1 ? "has" : "have"}`} approved it: see Waiting.`);
                     },
                 }),
             ),
@@ -687,6 +792,9 @@ const openProposal = (p, told, who, maySend) => {
     const dot = (yes, n) => h("span", { class: `d${yes ? " y" : ""}`, text: yes ? "✓" : String(n) });
     const twoStep = h("div", { class: "two-step" }, dot(done, 1), h("span", {}, h("b", { text: "Your approval" })), h("span", { class: `ln${done ? " y" : ""}` }), dot(done, 2), h("span", { text: `Sent as ${hooks.nameOf(p.sentAs)}` }));
     const finish = h("div", { class: "finish" });
+    // A PRESS THAT IS ON ITS WAY, until the chain shows it (the hooks' part): the pressed button says so ("Approving…",
+    // "Rejecting…", "Withdrawing…", "Sending…") and none of the proposal's controls can be pressed meanwhile. However
+    // long that takes, nothing else is said: no clock ends it.
     const busy = (event, text) => {
         for (const b of finish.children) b.disabled = true;
         event.currentTarget.textContent = text;
@@ -704,11 +812,11 @@ const openProposal = (p, told, who, maySend) => {
     if (done) finish.append(go("Sent", "lg off", { disabled: true }));
     // (Ready: "Send now" for a member who may propose or approve, whether or not they approved it. Whoever may only
     // look is shown that it is ready, and no control for it.)
-    else if (ready) finish.append(...[own && go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }), maySend && send].filter(Boolean));
-    else if (own) finish.append(go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }));
+    else if (ready) finish.append(...[own && go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: (event) => (busy(event, "Withdrawing…"), answer(p, "withdraw")) }), maySend && send].filter(Boolean));
+    else if (own) finish.append(go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: (event) => (busy(event, "Withdrawing…"), answer(p, "withdraw")) }));
     else if (mayApprove)
         finish.append(
-            go("Reject", "lg danger", { data: { do: "reject" }, onclick: () => answer(p, "reject") }),
+            go("Reject", "lg danger", { data: { do: "reject" }, onclick: (event) => (busy(event, "Rejecting…"), answer(p, "reject")) }),
             go(last ? "Approve and send" : "Approve", "lg", {
                 data: { do: "approve" },
                 onclick: async (event) => {
@@ -765,6 +873,8 @@ const openProposal = (p, told, who, maySend) => {
 const draw = async () => {
     // (Another tab, another account or another person: the field the person was in is left.)
     leaveField();
+    // (What is watched goes by who is signed in and by the address: the Waiting tab of a shared account, or nothing.)
+    watchWaiting();
     said = undefined;
     const next = sayNext;
     sayNext = undefined;

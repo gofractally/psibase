@@ -740,7 +740,7 @@ impl LocalHandler for Local {
                 entry.name.clone()
             };
             let site = if folder && path == "/" && entry.name == "site" {
-                format!("   the website of {account}")
+                format!("   the files of {account}'s website")
             } else {
                 String::new()
             };
@@ -803,7 +803,9 @@ impl LocalHandler for Local {
             "clpsi ipfs ls @account/folder                    what is in a folder (@me: yours)",
             "clpsi ipfs upload <file or folder>… [--to @me/folder]",
             "                                                 adds them to a folder of your files; a folder goes in whole",
-            "clpsi ipfs publish <folder> --to @me/site        the folder becomes that folder, in one switch (site: your website)",
+            "clpsi ipfs publish <folder> --to @me/site        the folder becomes that folder, in one switch (site: the files of your website)",
+            "                                                 your website is shown at your address once site is published:",
+            "                                                 psibase files upload --to site, or psibase files deploy",
             "clpsi ipfs download @account/path [-o <file>]    keeps a file on this computer",
             "",
             "Files and folders of this computer are named as words: your shell completes them (Tab) and expands",

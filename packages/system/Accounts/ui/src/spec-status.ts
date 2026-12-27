@@ -191,7 +191,7 @@ export const SPEC: SpecRow[] = [
         where: SLOTS,
         needs: `${SLOTS_NEEDS} What can be shown before that (class b): ONE card for the account's one auth service, from the accounts plugin reading its own service's \`getAccount(account).authService\`.`,
         hooks: ["watchSlots"],
-        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:113-163 (the plugin's calls: none reads the accounts service)`],
+        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:178-252 (the plugin's calls: none reads the accounts service)`],
     },
     {
         id: "manager.card",
@@ -231,7 +231,7 @@ export const SPEC: SpecRow[] = [
         where: "a summary line that an auth service answers for an account",
         needs: "One query every auth service answers, `summary(account) -> String` (a person's words, made by the service: Accounts shows it as it is and reads nothing else). None has it: `roles::RoleInfo` says only public / waiting / ready. The parts exist per service (auth-sig `account(name)`: keys and partner; auth-multi `record(account)`: members and approvalsNeeded, hidden from non-members unless public; auth-delg `owner(account)`), but Accounts must not know each service's records.",
         hooks: ["watchSlots"],
-        evidence: ["packages/system/Roles/service/src/lib.rs:76-88 (RoleInfo: public, waiting, ready)", "packages/system/AuthSig/src/RAuthSig.cpp:100-115 (account(name))", `${MULTI_QUERY}:80-104 (record)`, `${DELG_QUERY}:24-25 (owner)`],
+        evidence: ["packages/system/Roles/service/src/lib.rs:76-88 (RoleInfo: public, waiting, ready)", "packages/system/AuthSig/src/RAuthSig.cpp:287-293 (account(name))", `${MULTI_QUERY}:80-104 (record)`, `${DELG_QUERY}:24-25 (owner)`],
     },
     {
         id: "slot.panel",
@@ -355,7 +355,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its panel page)",
         needs: "The record has exactly two keys (owner, active), each `{verifier, key, seq}`; the auth-sig plugin's `status(account)` answers both (`owner`, `sign_in`). The list has one row a side today. THE NETWORK KEEPS NO DEVICE: no device name, no \"passkey\", no day a key was added, no count of devices (one key comes from the passkey, and every device with it makes the same key), so the panel draws none of it.",
         hooks: [],
-        evidence: [`${AUTHSIG_HPP}:65-76 (AuthKey: verifier, key, seq), 176-204 (AuthRecord: owner, active, partner, pauseSeconds, freezeSeconds, state, pending, priorOwners)`, `${AUTHSIG_API}:21-28 (KeyInfo: verifier, sequence, ending), 69 (status)`],
+        evidence: [`${AUTHSIG_HPP}:65-76 (AuthKey: verifier, key, seq), 176-204 (AuthRecord: owner, active, partner, pauseSeconds, freezeSeconds, state, pending, priorOwners)`, `${AUTHSIG_API}:19-40 (KeyInfo: checker, checker_account, sequence, ending), 83 (status)`],
     },
     {
         id: "keys.format",
@@ -364,7 +364,7 @@ export const SPEC: SpecRow[] = [
         item: "Keys panel: a key's format as its value, and one menu of the formats the network offers (k1, r1, P-384, ML-DSA, Falcon; the quantum-resistant ones tagged; the current one marked)",
         class: "b",
         where: "auth-sig (its panel page)",
-        needs: "The format is the key's `verifier`, by a fixed table of names (verify-k1: k1; verify-r1 and verify-br1: r1; verify-384: P-384; verify-mld: ML-DSA; verify-fn5: Falcon). No query lists the verify services: the table is the panel's. By default only verify services the producers stand behind are offered, others behind an explicit step (#2554); the mock's five are all the network's own.",
+        needs: "The format is the key's `verifier`, by the checker accounts of each key type. For k1, r1 and P-384 they are read from the one table of key types and their checker accounts (common-lib verifier.ts, the twin of psibase/verifier: verify-k1; verify-r1 and verify-br1; verify-384); ML-DSA and Falcon, which no table has yet, are written in the mock (verify-mld, verify-fn5). No query lists the verify services. By default only verify services the producers stand behind are offered, others behind an explicit step (#2554); the mock's five are all the network's own.",
         hooks: [],
         evidence: ["rust/psibase/src/verifier.rs:28-47 (VERIFY_K1, VERIFY_R1, VERIFY_BR1, VERIFY_384; the verifiers allowed for each key type)", "packages/system/VerifyMlDsa/service/src/lib.rs:12 (verify-mld), packages/system/VerifyFalcon/service/src/lib.rs:15 (verify-fn5)", "packages/system/Accounts/ui/src/panels-mock.ts (KEY_FORMATS)"],
     },
@@ -432,7 +432,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its plugin and its panel page)",
         needs: "A new format is a NEW KEY of that format made from the same passkey (the type seed of that format), which replaces the public key on chain. The actions exist: the manager side is `setActive(active)`; the owner side is `requestOwnerChange(owner, active)` (it waits for the recovery partner or the wait, and the old owner key stays among the prior owners for its freeze window). The auth-sig client plugin \"changes nothing yet\": it needs both writes, at passkey freshness 0, the prompt being Home's (panel.prompts).",
         hooks: [],
-        evidence: [`${AUTHSIG_HPP}:352-363 (setKeys, setActive, requestOwnerChange)`, `${AUTHSIG_API}:9-12 ("It changes nothing yet")`, `${AUTHSIG_HPP}:81-93 (PriorOwnerKey)`],
+        evidence: [`${AUTHSIG_HPP}:360-371 (setKeys, setActive, requestOwnerChange)`, `${AUTHSIG_API}:9-12 ("It changes nothing yet")`, `${AUTHSIG_HPP}:81-93 (PriorOwnerKey)`],
     },
     {
         id: "keys.public",
@@ -443,7 +443,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its panel page)",
         needs: "`status(account)` answers the key's `ending` (its last characters); the whole key for Copy is in the service's query `account(name)`.",
         hooks: [],
-        evidence: [`${AUTHSIG_API}:21-28 (KeyInfo.ending)`, "packages/system/AuthSig/src/RAuthSig.cpp:100-115 (account(name))"],
+        evidence: [`${AUTHSIG_API}:38-39 (KeyInfo.ending)`, "packages/system/AuthSig/src/RAuthSig.cpp:287-293 (account(name))"],
     },
     {
         id: "keys.recovery",
@@ -454,7 +454,7 @@ export const SPEC: SpecRow[] = [
         where: "auth-sig (its plugin and its panel page)",
         needs: "Read: `status(account)`: `partner`, `pause_seconds`, `freeze_seconds`. Change: the plugin's writes for `requestPartnerChange` and `requestDelays` (it has none).",
         hooks: [],
-        evidence: [`${AUTHSIG_API}:46-63 (Status)`, `${AUTHSIG_HPP}:367-371 (requestPartnerChange, requestDelays)`],
+        evidence: [`${AUTHSIG_API}:56-77 (Status)`, `${AUTHSIG_HPP}:375-379 (requestPartnerChange, requestDelays)`],
     },
     {
         id: "keys.state",
@@ -463,9 +463,9 @@ export const SPEC: SpecRow[] = [
         item: "Keys panel (owner side): the state (normal, paused, frozen) and a change that is pending",
         class: "b",
         where: "auth-sig (its panel page)",
-        needs: "`status(account)`: `state`, `until`, `pending`, `recovery_requests`. The earlier owner keys (up to three, each with the end of its window) are in the record and not in `status`: the mock does not draw them.",
+        needs: "`status(account)`: `state`, `until`, `pending`. HOW MANY SETS OF NEW KEYS WAIT (`recovery_requests`) IS NOT READ BY `status`: the member is an option, `status` answers none, and none is not 0, so the panel claims nothing of it; only an entry of `waiting` (what a recovery partner is told) has the count. The earlier owner keys (up to three, each with the end of its window) are in the record and not in `status`: the mock does not draw them.",
         hooks: [],
-        evidence: [`${AUTHSIG_API}:46-63 (Status: state, until, pending, recovery_requests)`, `${AUTHSIG_HPP}:95-104 (AccountState: normal, paused, frozen)`],
+        evidence: [`${AUTHSIG_API}:56-77 (Status: state, until, pending; recovery_requests, an option: none from \`status\`, a count in an entry of \`waiting\`), 83-89 (status, waiting)`, `${AUTHSIG_HPP}:95-104 (AccountState: normal, paused, frozen)`],
     },
     {
         id: "keys.device",
@@ -640,7 +640,7 @@ export const SPEC: SpecRow[] = [
         where: "a file chooser for an app's page; and the App Store has no upgrade",
         needs: "Not on the Accounts page in the design. Today it works in accounts' terminal view (choose a file, see it checked, confirm: the plugin's `choose_program` and `replace_program`), and the live page says in one sentence that it is done there. For the App Store to take it over: (1) the host shows its file chooser for a page in a browser (Home's frame, on the plugin's behalf: the page never holds the file); (2) the App Store's publisher page installs a version of a package (packages `postinstall` and setcode through accounts' plugin, which stays the guard: the \"Apps you always trust\" rows); (3) then accounts' terminal view drops its own replacing and points to the App Store.",
         hooks: [],
-        evidence: [`${ACCOUNTS_API}:141 (choose_program)`, `${ACCOUNTS_API}:148 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)", "packages/system/Accounts/cli-view/src/lib.rs:134 (the terminal view: choose_program)"],
+        evidence: [`${ACCOUNTS_API}:206 (choose_program)`, `${ACCOUNTS_API}:213 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)", "packages/system/Accounts/cli-view/src/lib.rs:150 (the terminal view: choose_program)"],
     },
     {
         id: "services.none",
@@ -665,12 +665,19 @@ export const SPEC: SpecRow[] = [
     {
         id: "services.requests",
         screen: "Services",
-        item: "Another app asks to update a service: Allow / Don't allow / Always trust",
+        item: "Another app asks to update a service, or to publish an account's pages or take them down: Allow / Don't allow / Always trust",
         class: "a",
         where: "",
         needs: "",
-        hooks: ["watchRequests", "answerRequest", "onPresent"],
-        evidence: [`${ACCOUNTS_API}:155 (live: the query "requests", answered from what the plugin holds and pushed again when a decision is written)`, `${ACCOUNTS_API}:159 (answer_request)`, "packages/system/Accounts/ui/src/queries/requests.graphql", `${ACCOUNTS_API}:84-86 (the question's words are the plugin's: "replace the program of")`],
+        hooks: ["watchRequests", "watchPageRequests", "answerRequest", "onPresent"],
+        evidence: [
+            `${ACCOUNTS_API}:220 (live: the queries "requests" and "pageRequests", answered from what the plugin holds and pushed again when a decision is written)`,
+            `${ACCOUNTS_API}:226 (answer_request: of either kind of request)`,
+            "packages/system/Accounts/ui/src/queries/requests.graphql",
+            "packages/system/Accounts/ui/src/queries/page-requests.graphql",
+            `${ACCOUNTS_API}:108-116 (the question's words are the plugin's: "replace the program of")`,
+            `${ACCOUNTS_API}:121-151 (and about pages: "publish the pages of", "take down the pages of", which has no "always")`,
+        ],
     },
     {
         id: "services.trusted",
@@ -679,8 +686,15 @@ export const SPEC: SpecRow[] = [
         class: "a",
         where: "",
         needs: "",
-        hooks: ["watchTrusted", "distrust"],
-        evidence: [`${ACCOUNTS_API}:155 (live: the query "trusted")`, `${ACCOUNTS_API}:161 (distrust)`, "packages/system/Accounts/ui/src/queries/trusted.graphql", "packages/system/Accounts/client-plugin/src/lib.rs:40-67 (the rows are the accounts plugin's own: Asked, Trusted)"],
+        hooks: ["watchTrusted", "distrust", "watchTrustedPages", "distrustEntry"],
+        evidence: [
+            `${ACCOUNTS_API}:220 (live: the queries "trusted" and "trustedPages": the apps trusted to publish pages are a list of their own)`,
+            `${ACCOUNTS_API}:229 (distrust)`,
+            `${ACCOUNTS_API}:250 (distrust_entry: the row's kind is handed back)`,
+            "packages/system/Accounts/ui/src/queries/trusted.graphql",
+            "packages/system/Accounts/ui/src/queries/trusted-pages.graphql",
+            "packages/system/Accounts/client-plugin/src/lib.rs:42-112 (the rows are the accounts plugin's own: Asked, Trusted, AskedEntry, TrustedEntry)",
+        ],
     },
 ];
 

@@ -161,6 +161,8 @@ pub unsafe extern "C" fn psibase_code_compress(
 #[no_mangle]
 pub unsafe extern "C" fn psibase_code_free(bytes: *mut u8, len: usize) {
     if !bytes.is_null() {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(bytes, len)));
+        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            bytes, len,
+        )));
     }
 }

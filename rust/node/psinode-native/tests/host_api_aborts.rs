@@ -157,7 +157,9 @@ impl Chain {
     }
 
     fn genesis(&mut self) {
-        let service = |name: AccountNumber, flags: u64, wat: &str| GenesisService::of_module(name, flags, 1, &wat::parse_str(wat).unwrap());
+        let service = |name: AccountNumber, flags: u64, wat: &str| {
+            GenesisService::of_module(name, flags, 1, &wat::parse_str(wat).unwrap())
+        };
         let (a, b, leaf) = (account("mida"), account("midb"), account("leaf"));
         let data = GenesisActionData {
             debug: None,

@@ -23,7 +23,8 @@ const compiled = new Uint8Array([0xff, 0x00, 0xc3, 0x28, 0x80]);
 
 describe("the doors of a plugin's query", () => {
     it("are `/pql` and `/pql-schema` for the two pql content types, and `/graphql` for everything else", () => {
-        expect(door(PQL)).toEqual({ method: "POST", path: "/pql", contentType: "application/octet-stream" });
+        // (The request says its own type on the wire, gofractally/psibase#3275: no longer "bytes of some kind".)
+        expect(door(PQL)).toEqual({ method: "POST", path: "/pql", contentType: "application/x-pql" });
         expect(door(PQL_SCHEMA)).toEqual({ method: "GET", path: "/pql-schema" });
         for (const other of ["application/graphql", "application/json", "", "/pql", "application/x-pql; path=/native"]) expect(door(other)).toBeUndefined();
     });
@@ -71,10 +72,10 @@ describe("a pql query over HTTP (deps.ts)", () => {
             {
                 url: "https://forum.example/pql",
                 method: "POST",
-                headers: { "Content-Type": "application/octet-stream", Authorization: "Bearer a-token", "Psibase-At-Least-Block": "49" },
+                headers: { "Content-Type": "application/x-pql", Authorization: "Bearer a-token", "Psibase-At-Least-Block": "49" },
                 body: compiled,
             },
-            { url: "https://forum.example/pql", method: "POST", headers: { "Content-Type": "application/octet-stream", Authorization: "Bearer a-token" }, body: compiled },
+            { url: "https://forum.example/pql", method: "POST", headers: { "Content-Type": "application/x-pql", Authorization: "Bearer a-token" }, body: compiled },
         ]);
     });
     it("the schema is fetched from the service's `/pql-schema`, with the session and no body", async () => {
@@ -172,7 +173,7 @@ describe("a plugin's pql query through the host (host.ts)", () => {
         await turns();
         h.sockets[0].onopen!({});
         expect(h.sockets[0].sent.filter((m) => m.query).map((m) => m.query)).toEqual([
-            { sub: 1, service: 1n, target: "/pql", body: compiled, contentType: "application/octet-stream" },
+            { sub: 1, service: 1n, target: "/pql", body: compiled, contentType: "application/x-pql" },
         ]);
         const text = made({ body: new Uint8Array(), block: 0 });
         text.call("subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
@@ -211,11 +212,13 @@ describe("a query packed for the event socket (codec.ts)", () => {
         expect(toHex(packed)).toBe(toHex(nodes({ sub: 17, service: 5n, target: "/graphql", contentType: null, body: "{ mine } ψ" })));
     });
     it("a pql request's bytes, which are no text, are in the message as they are, with the door and the content type", () => {
-        const packed = socketCodec.pack({ query: { sub: 18, service: 5n, target: "/pql", body: compiled, contentType: "application/octet-stream" } });
+        // (The door and the type are the ones door.ts names for a pql request: what the host hands the socket.)
+        const to = door(PQL)!;
+        const packed = socketCodec.pack({ query: { sub: 18, service: 5n, target: to.path, body: compiled, contentType: to.contentType } });
         const hex = toHex(packed);
         expect(hex).toContain(toHex(compiled));
         expect(hex).toContain(toHex(new TextEncoder().encode("/pql")));
-        expect(hex).toContain(toHex(new TextEncoder().encode("application/octet-stream")));
+        expect(hex).toContain(toHex(new TextEncoder().encode("application/x-pql")));
         // Bytes that ARE text are packed as that text is: the two forms of a body are one on the wire.
         const ascii = new TextEncoder().encode("{ q }");
         expect(toHex(socketCodec.pack({ query: { sub: 1, service: 5n, target: "/graphql", body: ascii } }))).toBe(toHex(socketCodec.pack({ query: { sub: 1, service: 5n, target: "/graphql", body: "{ q }" } })));

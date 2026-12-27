@@ -87,9 +87,80 @@ pub struct Session {
     pub token: Option<String>,
     /// The name of the user's key in the vault.
     pub key: Option<String>,
+    /// THE NUMBER OF THE SIGN-IN A PERSON MADE on this home: each one has
+    /// the number after the last ([`Session::next_sign_in`]). It tells a
+    /// person's sign-in from a token the host got again by itself (a quiet
+    /// renewal, `driver/renewal.rs`): that changes the token and leaves
+    /// the number. A sign-out leaves it too, so that the next sign-in is
+    /// not taken for the one before. A file of before the number has none.
+    pub sign_in: Option<u64>,
+}
+
+/// WHICH SIGN-IN a session is: on which network (the node's address and
+/// the chain's id), as which account, with which key, and the number of
+/// the sign-in a person made ([`Session::sign_in`]). NOT THE TOKEN: the
+/// same sign-in may come to have another, and is the same session then.
+/// Whoever asks "is this still the session I began with" compares this
+/// and nothing else (a terminal's look at the home's file, what a renewal
+/// may write to it, what a broker process takes a terminal by).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WhichSignIn {
+    pub api: Option<String>,
+    pub chain: Option<String>,
+    pub user: Option<String>,
+    pub key: Option<String>,
+    pub number: Option<u64>,
+}
+
+impl std::fmt::Display for WhichSignIn {
+    /// For a broker process's settings: every part, and nothing secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let part = |part: &Option<String>| part.clone().unwrap_or_else(|| "-".to_string());
+        write!(
+            f,
+            "{} with the key {} on {} ({}), sign-in {}",
+            part(&self.user),
+            part(&self.key),
+            part(&self.chain),
+            part(&self.api),
+            self.number
+                .map_or_else(|| "-".to_string(), |number| number.to_string())
+        )
+    }
 }
 
 impl Session {
+    /// Which sign-in this session is ([`WhichSignIn`]).
+    pub fn which_sign_in(&self) -> WhichSignIn {
+        WhichSignIn {
+            api: self.api.clone(),
+            chain: self.chain.clone(),
+            user: self.user.clone(),
+            key: self.key.clone(),
+            number: self.sign_in,
+        }
+    }
+
+    /// The number a person's sign-in on `home` takes NOW: the one after
+    /// the number the home's file holds (a file with none: 1).
+    pub fn next_sign_in(home: &Home) -> u64 {
+        Session::load(home).sign_in.unwrap_or(0) + 1
+    }
+
+    /// A PERSON SIGNED IN: this session is that sign-in's from now on (the
+    /// network `chain`, the account, the token the node gave, the key it
+    /// was signed with), and it has THE NEXT NUMBER of `home`
+    /// ([`Session::next_sign_in`]). The one place a sign-in is given its
+    /// number: a renewal of the token never comes here. Nothing is
+    /// written: whoever keeps the session saves it.
+    pub fn signed_in(&mut self, home: &Home, chain: &str, account: &str, token: &str, key: &str) {
+        self.chain = Some(chain.to_string());
+        self.user = Some(account.to_string());
+        self.token = Some(token.to_string());
+        self.key = Some(key.to_string());
+        self.sign_in = Some(Session::next_sign_in(home));
+    }
+
     /// The home's kept session.
     ///
     /// A SESSION WHOSE USER IS NOT AN ACCOUNT'S NAME IS NOBODY'S. A sign-in
@@ -125,10 +196,20 @@ impl Session {
     /// terminal's own process after a sign-in or a sign-out), so none
     /// forgets to: the terminals of a broker process show a change made
     /// elsewhere at once, and nobody reads this file on a clock.
+    ///
+    /// THE NUMBER OF THE SIGN-IN NEVER GOES BACK ([`Session::sign_in`]):
+    /// what is written is the higher of this session's and the file's. A
+    /// writer that knows no number (a sign-out, a session made for another
+    /// network) leaves the file's as it is, and only a person's sign-in,
+    /// which takes the next one ([`Session::next_sign_in`]), raises it.
     pub fn save(&self, home: &Home) -> Result<()> {
+        let written = Session {
+            sign_in: self.sign_in.max(Session::load(home).sign_in),
+            ..self.clone()
+        };
         write_private(
             &home.path("session.json"),
-            &serde_json::to_vec_pretty(self)?,
+            &serde_json::to_vec_pretty(&written)?,
         )?;
         crate::brokerd::session_written(home);
         Ok(())
@@ -181,5 +262,38 @@ mod tests {
             (Some("https://localhost:1"), Some("c0ffee"))
         );
         let _ = fs::remove_dir_all(&home.0);
+    }
+
+    /// A PERSON'S SIGN-IN HAS THE NEXT NUMBER, AND THE NUMBER OF THE
+    /// HOME'S SIGN-INS NEVER GOES BACK, WHOEVER WRITES THE FILE. A person's
+    /// sign-in on a home whose file has no number is the first. A sign-out
+    /// written by a process that knows no number (a session it made for
+    /// another network; a file it read before the number was there) leaves
+    /// the file's number as it was, so the next person's sign-in has the
+    /// number after it, and no terminal that still holds the first takes
+    /// the second for the same. THE FAULTS: a sign-in that takes no
+    /// number; a writer without the number that wipes it, so that the next
+    /// sign-in is 1 again.
+    #[test]
+    fn the_number_of_a_persons_sign_in_is_kept_by_every_writer_and_the_next_is_above_it() {
+        let home = home("sign-in-number");
+        let mut session = kept(&home, "alice");
+        session.signed_in(&home, "c0ffee", "alice", "a-token", "k1");
+        session.save(&home).unwrap();
+        let first = Session::load(&home).sign_in;
+        Session {
+            api: session.api.clone(),
+            ..Session::default()
+        }
+        .save(&home)
+        .unwrap();
+        let signed_out = Session::load(&home);
+        let mut again = Session::default();
+        again.signed_in(&home, "c0ffee", "alice", "another-token", "k1");
+        let _ = fs::remove_dir_all(&home.0);
+        assert_eq!(
+            (first, signed_out.user, signed_out.sign_in, again.sign_in),
+            (Some(1), None, Some(1), Some(2))
+        );
     }
 }

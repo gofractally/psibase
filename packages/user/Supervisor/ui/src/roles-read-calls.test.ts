@@ -76,8 +76,8 @@ type Added = { sender: string; service: string; method: string };
 type Tries = "nothing" | "adds" | "pushes" | "others";
 /** The transaction plugin's functions that change what is sent, or send, besides `add-action-to-transaction` (packages/system/Transact/plugin/transact/wit/world.wit). */
 const WRITES: [string, string, unknown[]][] = [
-    ["api", "add-signature", [{ verifyService: "verify-sig", rawData: new Uint8Array([1]) }]],
-    ["api", "add-evidence", [{ verifyService: "verify-sig", rawData: new Uint8Array([1]) }, new Uint8Array([2])]],
+    ["api", "add-signature", [{ checker: new Uint8Array(8), rawData: new Uint8Array([1]) }]],
+    ["api", "add-evidence", [{ checker: new Uint8Array(8), rawData: new Uint8Array([1]) }, new Uint8Array([2])]],
     ["api", "set-propose-latch", ["team"]],
     ["api", "propose", [[], true]],
     ["hooks", "register-pre-publish-hook", []],

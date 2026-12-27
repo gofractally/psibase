@@ -12,7 +12,7 @@ use super::direct::world;
 use super::queries::ask;
 use ex_pkg::ex_index::person::LINES;
 use ex_pkg::ex_index::tables::{LineRow, LineTable, PersonRow, PersonTable, TapeRow, TapeTable};
-use ex_pkg::ex_index::tape::{self, TapePx, TapeTrade, ROW_BOUND, TAPE};
+use ex_pkg::ex_index::tape::{self, TapePx, TapeSide, TapeTrade, ROW_BOUND, TAPE};
 use psibase::*;
 use serde_json::{json, Value};
 
@@ -536,6 +536,7 @@ fn only_the_newest_trades_candles_and_points_are_kept(chain: Chain) -> Result<()
         line: crate::index::LINE_TOOK,
         order: 1,
         pooled: None,
+        loan: None,
     };
     println!(
         "MEASURE ex record handed over: {} bytes",
@@ -595,7 +596,12 @@ fn trade(k: u64) -> TapeTrade {
     TapeTrade {
         seq: k << 32,
         time: 1_000 + k as u32,
-        side: (k % 2) as u8,
+        side: [
+            TapeSide::Buy,
+            TapeSide::Sell,
+            TapeSide::CoverBuy,
+            TapeSide::CoverSell,
+        ][(k % 4) as usize],
         base: 10 * k,
         quote: 1_000 * k,
         px: TapePx {

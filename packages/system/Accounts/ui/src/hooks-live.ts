@@ -10,6 +10,9 @@
 //   watchRequests   the plugin's query `requests`: the person's own rows on this device, held by the plugin
 //                   and said anew as it writes them. Followed.
 //   watchTrusted    the plugin's query `trusted`: the same.
+//   watchPageRequests, watchTrustedPages
+//                   the plugin's queries `pageRequests` and `trustedPages`: the same two about an account's pages
+//                   (rows of their own in the plugin).
 //   watchProfile    NOT A QUERY: the account's name, and that the person is signed in as it, which is the
 //                   session's word (the host's, through the plugin's state). The accounts service keeps, of an
 //                   account, its auth service and two counters and nothing the Profile tab shows; and it says no
@@ -21,7 +24,7 @@
 import { type ClientPluginState, account, dock, onlyInHome } from "@psibase/common-lib";
 
 import type { AccountsHooks, Live, Session } from "./hooks";
-import { plugin, watchRequests, watchTrusted } from "./plugin-live";
+import { plugin, watchPageRequests, watchRequests, watchTrusted, watchTrustedPages } from "./plugin-live";
 
 /** Whether the tab is on its way to Home: asked once, as the page starts. */
 let leaving: boolean | undefined;
@@ -81,8 +84,11 @@ export const hooks: AccountsHooks = {
 
     watchRequests,
     watchTrusted,
+    watchPageRequests,
+    watchTrustedPages,
     answerRequest: async (id, allow, always) => void (await plugin().call("answer_request", { id, allow, always })),
     distrust: async (name, app) => void (await plugin().call("distrust", { account: name, app })),
+    distrustEntry: async (name, app, kind) => void (await plugin().call("distrust_entry", { account: name, app, kind })),
 
     onPresent: (handler) => plugin().onPresent((asked) => asked.route === "request" && handler(asked.request)),
 

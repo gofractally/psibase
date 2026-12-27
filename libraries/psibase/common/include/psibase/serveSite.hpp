@@ -17,14 +17,20 @@ namespace psibase
    {
       static constexpr auto service = AccountNumber{"ipfs+1"};
 
-      /// The folder of an account's files that is its site when it has no
-      /// query service to say otherwise.
+      /// The name, given to `serveSite`, of an account's site when it has
+      /// no query service to say otherwise. It is no path of the account's
+      /// files: it names the folder the account's code entry of the site's
+      /// kind names, which the file store serves only while it holds that
+      /// folder as the account's published one.
       static constexpr std::string_view siteFolder = "site";
       /// On every reply from a site folder: the folder's id.
       static constexpr std::string_view versionHeader = "Psibase-Site-Version";
 
-      /// `request` answered from `folder` of `account`'s files, as that
-      /// account's website. Nothing: nothing there.
+      /// `request` answered as `account`'s website from the folder
+      /// `folder` names: `site` is the folder the account's code entry
+      /// names (served only while the file store holds it as published: a
+      /// 404 that says so where it does not), any other name a path of the
+      /// account's files. Nothing: nothing there.
       std::optional<HttpReply> serveSite(AccountNumber account,
                                          std::string   folder,
                                          HttpRequest   request);

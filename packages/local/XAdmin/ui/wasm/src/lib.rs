@@ -735,7 +735,10 @@ mod tests {
             ("payer-covers-b", 2 * claim_gas::DEFAULT_LIMIT),
         ] {
             let tapos = header_of_payment(producer, head_under(limit));
-            let pair = claim_gas::Pair { limit, setup: claim_gas::DEFAULT_SETUP };
+            let pair = claim_gas::Pair {
+                limit,
+                setup: claim_gas::DEFAULT_SETUP,
+            };
             assert_eq!(
                 claim_gas::settle(pair, tapos.claimBudget, &[claim_gas::SIGNATURE_CHECK]).err(),
                 None,
@@ -752,9 +755,16 @@ mod tests {
             ("payer-least-b", 2 * claim_gas::DEFAULT_LIMIT),
         ] {
             let tapos = header_of_payment(producer, head_under(limit));
-            let pair = claim_gas::Pair { limit, setup: claim_gas::DEFAULT_SETUP };
+            let pair = claim_gas::Pair {
+                limit,
+                setup: claim_gas::DEFAULT_SETUP,
+            };
             assert_eq!(
-                claim_gas::settle(pair, tapos.claimBudget.saturating_sub(1), &[claim_gas::SIGNATURE_CHECK]),
+                claim_gas::settle(
+                    pair,
+                    tapos.claimBudget.saturating_sub(1),
+                    &[claim_gas::SIGNATURE_CHECK]
+                ),
                 Err(claim_gas::Refusal::RunOver),
                 "limit {limit}"
             );

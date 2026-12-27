@@ -4,12 +4,10 @@ import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 import { producers } from "@shared/lib/plugins";
 import { zAccount } from "@shared/lib/schemas/account";
 
+// Only what the callers read is asked: each producer's name. None of them
+// reads a producer's signing claim, so the query does not select it.
 const zProducerReturn = z.object({
     name: zAccount,
-    auth: z.object({
-        service: z.string(),
-        rawData: z.string(),
-    }),
 });
 
 export type Producer = z.infer<typeof zProducerReturn>;
@@ -21,10 +19,6 @@ export const getProducers = async (): Promise<Producer[]> => {
             {
                 producers {
                     name
-                    auth {
-                        service
-                        rawData
-                    }
                 }
             }
         `,

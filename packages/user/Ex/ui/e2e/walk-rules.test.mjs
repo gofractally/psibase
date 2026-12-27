@@ -1,6 +1,6 @@
 // The node walk's own rules (walk-rules.mjs): what it decides with no browser and no chain.
 import { describe, expect, test } from "vitest";
-import { STOPS, atoms, chainIdOf, comesBackTo, engineOf, historyAgainst, historyAnswer, marksOf, noteOf, restingAgainst, shownOf, stopOf, verdict, walletMoves } from "./walk-rules.mjs";
+import { MARGIN_STOPS, STOPS, atoms, chainIdOf, comesBackTo, engineOf, historyAgainst, historyAnswer, marksOf, noteOf, restingAgainst, shownOf, stopOf, stopsOf, verdict, walletMoves } from "./walk-rules.mjs";
 
 describe("signed out: what is left of a person, and the way back", () => {
     test("a person's marks are the long figures of their own cells: a short one, a dash and words are nobody's", () => {
@@ -163,6 +163,69 @@ describe("the history's lines against what the person did", () => {
     });
 });
 
+// THE LINES BELOW ARE IN THE WORDS OF A PAGE THAT CALLS A TOKEN WHAT ITS MARKET CALLS IT, as two engines wrote the
+// same cells of a person's History 390 wide on a chain (24 Dec 2026): Chromium with the space at a line's break,
+// WebKit without it. The names are the ones the page's strip writes; the figures are that run's, to the atom.
+const NAMED = { pair: "AURUM / ARGENT", base: ["AURUM", 4], quote: ["ARGENT", 8] };
+const pooledDrew = (exit, enter) => [
+    line("EXIT", ["Dec 25,4:34 PM", "Exit pool", "AURUM / ARGENT 0.21%", exit, "—", "—"], NARROW),
+    line("ENTER", ["Dec 25,4:33 PM", "Enter pool", "AURUM / ARGENT 0.21%", enter, "—", "—"], NARROW),
+];
+const chromiumDrew = () => pooledDrew("12.9887 AURUM + 53.57614076 ARGENT", "12.8313 AURUM + 54.23175574 ARGENT");
+const webkitDrew = () => pooledDrew("12.9887 AURUM +53.57614076 ARGENT", "12.8313 AURUM +54.23175574 ARGENT");
+const pooledDid = () => [
+    { what: "EXIT", says: "Exit pool", base: 129887n, quote: 5357614076n },
+    { what: "ENTER", says: "Enter pool", base: 128313n, quote: 5423175574n },
+];
+/** Every cell of the lines shown, as a window wide enough shows them. */
+const wideOf = (drew) => drew.map((l) => ({ ...l, cells: l.cells.map((c) => ({ ...c, shown: true })) }));
+
+describe("the history's lines by the names the page calls the tokens, in each engine's own text", () => {
+    test("Chromium's text of the lines is what the two did, word for word, in Chromium and where no engine is named", () => {
+        expect(historyAgainst(chromiumDrew(), pooledDid(), NAMED, "chromium")).toMatchObject({ wrong: [], compared: 2 });
+        expect(historyAgainst(chromiumDrew(), pooledDid(), NAMED)).toMatchObject({ wrong: [], compared: 2 });
+    });
+    test("WebKit's text of the same lines has no space where a cell's line breaks: in WebKit it is what the two did", () => {
+        expect(historyAgainst(webkitDrew(), pooledDid(), NAMED, "webkit")).toMatchObject({ wrong: [], compared: 2 });
+    });
+    test("that text is a difference in Chromium, and where no engine is named: there every space is held", () => {
+        expect(historyAgainst(webkitDrew(), pooledDid(), NAMED, "chromium").wrong).toHaveLength(2);
+        expect(historyAgainst(webkitDrew(), pooledDid(), NAMED).wrong).toHaveLength(2);
+    });
+    test.each([
+        ["two digits that changed places", 3, "12.9878 AURUM +53.57614076 ARGENT"],
+        ["the second amount an atom off", 3, "12.9887 AURUM +53.57614077 ARGENT"],
+        ["the two names changed over", 3, "12.9887 ARGENT +53.57614076 AURUM"],
+        ["the two amounts changed over", 3, "53.57614076 AURUM +12.9887 ARGENT"],
+        ["a token of neither name", 3, "12.9887 AURUM +53.57614076 CUPRUM"],
+        ["one token only", 3, "12.9887 AURUM"],
+        ["another market's name", 2, "AURUM / CUPRUM 0.21%"],
+        ["the names of the market the other way round", 2, "ARGENT / AURUM 0.21%"],
+        ["an exit written as an entry", 1, "Enter pool"],
+    ])("in WebKit %s is still one difference", (_name, cell, text) => {
+        const { wrong, compared } = historyAgainst(wideOf(with1(webkitDrew(), 0, cell, text)), pooledDid(), NAMED, "webkit");
+        expect(compared).toBe(2);
+        expect(wrong).toHaveLength(1);
+        expect(wrong[0]).toMatch(/^line 1 \(Exit pool\): /);
+    });
+    test("a trade and a payout by those names, in WebKit: the amount, the fee in its own token, the order's number", () => {
+        const drew = [
+            line("FILL", ["Dec 25,4:34 PM", "Sold", "AURUM / ARGENT 0.21%", "1 AURUM", "4.172", "0.0022 AURUM"]),
+            line("PAYOUT", ["Dec 25,4:33 PM", "Order paid out #1", "AURUM / ARGENT 0.21%", "25.024 ARGENT", "—", "—"]),
+        ];
+        const did = [
+            { what: "FILL", says: "Sold", base: 10000n, quote: 417174441n, price: 417174441 / 10000 / 1e4, fee: [22n, "base"] },
+            { what: "PAYOUT", says: "Order paid out", order: "1", base: 0n, quote: 2502400000n },
+        ];
+        expect(historyAgainst(drew, did, NAMED, "webkit").wrong).toEqual([]);
+        // (the same lines with the space lost at a break: "1AURUM", "Order paid out#1")
+        expect(historyAgainst(with1(with1(drew, 0, 3, "1AURUM"), 1, 1, "Order paid out#1"), did, NAMED, "webkit").wrong).toEqual([]);
+        expect(historyAgainst(with1(drew, 0, 5, "0.0022 ARGENT"), did, NAMED, "webkit").wrong).toEqual([expect.stringMatching(/^line 1 \(Sold\): the fee is "0.0022 ARGENT"/)]);
+        expect(historyAgainst(with1(drew, 0, 3, "2 AURUM"), did, NAMED, "webkit").wrong).toEqual([expect.stringMatching(/^line 1 \(Sold\): the amount is "2 AURUM"/)]);
+        expect(historyAgainst(with1(drew, 1, 1, "Order paid out #2"), did, NAMED, "webkit").wrong).toEqual([expect.stringMatching(/^line 2 \(Order paid out\): the page says "Order paid out #2"/)]);
+    });
+});
+
 describe("the person's orders that rest, in the history", () => {
     const wide = () => [{ cells: [{ text: "prod.aurum/prod.argent #12", shown: true }, { text: "Buy", shown: true }, { text: "1.400", shown: true }, { text: "10 prod.aurum", shown: true }, { text: "—", shown: true }] }];
     const narrow = () => [{ cells: [{ text: "prod.aurum/prod.argent #12 Buy", shown: true }, { text: "Buy", shown: false }, { text: "1.400", shown: false }, { text: "10 prod.aurum", shown: true }, { text: "—", shown: true }] }];
@@ -183,6 +246,17 @@ describe("the person's orders that rest, in the history", () => {
         expect(restingAgainst([...wide(), ...wide()], did, OF)).toHaveLength(1);
         expect(restingAgainst(wide(), [], OF)).toEqual(["the page has 1 resting orders, and the person has 0 (none)"]);
     });
+    test("by the names the page calls the tokens: in WebKit with the spaces left out, in Chromium word for word", () => {
+        // (narrow, as each engine wrote the order's own cell: its side is the cell's second line)
+        const row = (first) => [{ cells: [{ text: first, shown: true }, { text: "Buy", shown: false }, { text: "1.400", shown: false }, { text: "10 AURUM", shown: true }, { text: "—", shown: true }] }];
+        expect(restingAgainst(row("AURUM / ARGENT 0.21% #4 Buy"), did, NAMED, "chromium")).toEqual([]);
+        expect(restingAgainst(row("AURUM / ARGENT 0.21% #4Buy"), did, NAMED, "webkit")).toEqual([]);
+        expect(restingAgainst(row("AURUM / ARGENT 0.21% #4Buy"), did, NAMED, "chromium")).toEqual([expect.stringMatching(/^resting order 1: the page does not say Buy/)]);
+        expect(restingAgainst(row("AURUM / ARGENT 0.21% #4Sell"), did, NAMED, "webkit")).toEqual([expect.stringMatching(/^resting order 1: the page does not say Buy/)]);
+        expect(restingAgainst(put(row("AURUM / ARGENT 0.21% #4Buy"), 3, "10AURUM"), did, NAMED, "webkit")).toEqual([]);
+        expect(restingAgainst(put(row("AURUM / ARGENT 0.21% #4Buy"), 3, "10 ARGENT"), did, NAMED, "webkit")).toEqual([expect.stringMatching(/^resting order 1: what is left is "10 ARGENT"/)]);
+        expect(restingAgainst(put(row("AURUM / ARGENT 0.21% #4Buy"), 3, "1 AURUM"), did, NAMED, "webkit")).toEqual([expect.stringMatching(/^resting order 1: what is left is "1 AURUM"/)]);
+    });
 });
 
 describe("a run: its engine, where it stops, how it ends", () => {
@@ -196,9 +270,24 @@ describe("a run: its engine, where it stops, how it ends", () => {
         expect(stopOf(undefined)).toBeUndefined();
         expect(stopOf("")).toBeUndefined();
         for (const place of STOPS) expect(stopOf(place)).toBe(place);
-        expect(STOPS).toEqual(["tokens", "open", "read", "figure", "take"]);
-        expect(() => stopOf("taek")).toThrow('STOP is "taek": the walk can be stopped after tokens, open, read, figure, take, and nowhere else');
+        expect(STOPS).toEqual(["tokens", "open", "read", "said", "figure", "take"]);
+        expect(() => stopOf("taek")).toThrow('STOP is "taek": the walk can be stopped after tokens, open, read, said, figure, take, and nowhere else');
         expect(() => stopOf("1")).toThrow(/nowhere else/);
+    });
+    test("each walk has its own places, by its file: a place of one walk is refused by the other, and a walk with none refuses every place", () => {
+        expect(stopsOf("/somewhere/ui/e2e/ex-walk.mjs")).toBe(STOPS);
+        expect(stopsOf("/somewhere/ui/e2e/ex-walk-margin.mjs")).toEqual(["tokens", "market", "pool", "one-in", "one-order", "one-refused", "one-part", "one-all", "two-in", "two-order", "two-refused", "two-part", "two-all"]);
+        for (const other of ["/somewhere/ui/e2e/ex-walk-moving.mjs", "/somewhere/ex-walk.mjs/chain.mjs", "", undefined]) expect(stopsOf(other), String(other)).toEqual([]);
+        for (const place of MARGIN_STOPS) expect(stopOf(place, MARGIN_STOPS)).toBe(place);
+        expect(() => stopOf("figure", MARGIN_STOPS)).toThrow('STOP is "figure": the walk can be stopped after tokens, market, pool, one-in, one-order, one-refused, one-part, one-all, two-in, two-order, two-refused, two-part, two-all, and nowhere else');
+        expect(() => stopOf("tokens", [])).toThrow('STOP is "tokens": this walk can be stopped nowhere');
+        expect(stopOf(undefined, [])).toBeUndefined();
+    });
+    test("the margin walk ends by the same rule under its own name: whole, 0 or 1; stopped where asked, never 0", () => {
+        expect(verdict({ walk: "ex margin node walk", engine: "webkit", ok: 55, fail: 0, reds: 0, seconds: "248" })).toEqual({ line: "ex margin node walk webkit: 55 passed, 0 failed (0 red), 248 s", code: 0 });
+        expect(verdict({ walk: "ex margin node walk", engine: "webkit", ok: 54, fail: 1, reds: 0, seconds: "248" }).code).toBe(1);
+        expect(verdict({ walk: "ex margin node walk", engine: "chromium", ok: 12, fail: 0, reds: 0, seconds: "80", stopped: "pool" })).toEqual({ line: 'ex margin node walk chromium: stopped at "pool" as asked (STOP), NOT THE WHOLE WALK: 12 passed, 0 failed (0 red), 80 s', code: 3 });
+        expect(verdict({ walk: "ex margin node walk", engine: "chromium", ok: 12, fail: 1, reds: 0, seconds: "80", stopped: "pool" }).code).toBe(1);
     });
     test("a whole walk ends as it always did: 0 where nothing failed and nothing is red, 1 otherwise, a red counted as one failure", () => {
         expect(verdict({ engine: "chromium", ok: 40, fail: 0, reds: 0, seconds: "612" })).toEqual({ line: "ex walk chromium: 40 passed, 0 failed (0 red), 612 s", code: 0 });

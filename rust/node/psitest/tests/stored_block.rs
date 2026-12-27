@@ -63,7 +63,12 @@ fn rows_and_last(
             let data = GenesisActionData {
                 debug: None,
                 memo: String::new(),
-                services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &wat::parse_str(TRANSACT_WAT).unwrap())],
+                services: vec![GenesisService::of_module(
+                    psibase::TRANSACTION_SERVICE,
+                    CodeRow::IS_PRIVILEGED,
+                    1,
+                    &wat::parse_str(TRANSACT_WAT).unwrap(),
+                )],
             };
             let transaction = Transaction {
                 tapos: Default::default(),
@@ -246,55 +251,59 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
         "{stderr}"
     );
 
-    // The genesis header has two places after its fixed members
-    // (newConsensus, authCode). `more` places after them, each holding
-    // nothing, and the row with that header.
+    // The first block's header has five places after its fixed members:
+    // the last is that of deploymentRoot, which every header a node takes
+    // has, and its 32 bytes are the header's last. The row with other
+    // bytes where its header is:
     let header = psibase::stored_header_bytes(&rows[0]).unwrap().to_vec();
-    let with_more_places = |more: usize| -> (Vec<u8>, Vec<u8>) {
-        let fixed = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
-        let grown = 4 * more;
-        let mut longer = ((fixed + grown) as u32).to_le_bytes().to_vec();
-        longer.extend_from_slice(&header[4..4 + 152]);
-        for at in (4 + 152..4 + fixed).step_by(4) {
-            let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + grown as u32;
-            longer.extend_from_slice(&n.to_le_bytes());
-        }
-        for _ in 0..more {
-            longer.extend_from_slice(&((header.len() - 4 + grown) as u32).to_le_bytes());
-        }
-        longer.extend_from_slice(&header[4 + fixed..]);
+    let fixed = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+    assert_eq!(fixed, 152 + 4 * 5, "the places of the first block's header");
+    assert!(psibase::from_stored(&rows[0])
+        .unwrap()
+        .header
+        .deploymentRoot
+        .is_some());
+    let row_with = |other: &[u8]| -> Vec<u8> {
         let mut row = vec![1u8];
-        row.extend_from_slice(&(longer.len() as u32).to_le_bytes());
-        row.extend_from_slice(&longer);
+        row.extend_from_slice(&(other.len() as u32).to_le_bytes());
+        row.extend_from_slice(other);
         row.extend_from_slice(&rows[0][5 + header.len()..]);
-        (longer, row)
+        row
     };
 
-    // A malformed header (not L3): one more place holding nothing is the
-    // place of previousDelta, empty, which no reader takes as a header
-    // (`fourPlacesFourthEmpty` of the vectors).
-    let (malformed, row) = with_more_places(1);
+    // A malformed header (not L3): without the 32 bytes of the root the
+    // fifth place holds nothing, and a member that is absent at the end
+    // has no place, so no reader takes these bytes as a header (as
+    // `fourPlacesFourthEmpty` of the vectors, one member later).
+    let malformed = header[..header.len() - 32].to_vec();
     assert!(
         psio::from_pssz::<psibase::BlockHeader>(&malformed).is_err(),
         "no reader takes it"
     );
-    let (status, stderr) = run("malformed-header.wat", &[row]);
+    let (status, stderr) = run("malformed-header.wat", &[row_with(&malformed)]);
     assert_eq!(status, 1, "{stderr}");
     assert!(
         stderr.contains("not a stored block: its header is not a header"),
         "{stderr}"
     );
 
-    // L3: three more places holding nothing (previousDelta and deltaSet
-    // absent, and a fifth place no node knows). A reader that skips reads
-    // it as the genesis header; it is not exactly that header's packing,
-    // and the row is refused.
-    let (not_exact, row) = with_more_places(3);
+    // L3: one more place that holds nothing, a sixth, which no node knows
+    // (`sixthEmptyAfterDeploymentRoot` of the vectors is the form). A
+    // reader that skips reads it as the first block's header; it is not
+    // exactly that header's packing, and the row is refused.
+    let mut not_exact = ((fixed + 4) as u32).to_le_bytes().to_vec();
+    not_exact.extend_from_slice(&header[4..4 + 152]);
+    for at in (4 + 152..4 + fixed).step_by(4) {
+        let n = u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) + 4;
+        not_exact.extend_from_slice(&n.to_le_bytes());
+    }
+    not_exact.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    not_exact.extend_from_slice(&header[4 + fixed..]);
     let read: psibase::BlockHeader =
         psio::from_pssz(&not_exact).expect("a reader that skips reads it");
-    assert_eq!(psio::to_pssz(&read), header, "as the genesis header");
+    assert_eq!(psio::to_pssz(&read), header, "as the first block's header");
     assert!(psibase::exact_pssz::<psibase::BlockHeader>(&not_exact).is_err());
-    let (status, stderr) = run("not-exact.wat", &[row]);
+    let (status, stderr) = run("not-exact.wat", &[row_with(&not_exact)]);
     assert_eq!(status, 1, "{stderr}");
     assert!(
         stderr.contains("not a stored block: its header is not a header"),

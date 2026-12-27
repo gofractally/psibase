@@ -1,7 +1,20 @@
 //! The `setcode` service: the code of accounts, its reference counts, the
 //! staged code and the flags of services. The Rust form of
 //! `../../src/SetCode.cpp`: the same tables, rows, order of checks and
-//! texts. Privileged: it writes the native code tables.
+//! texts, and two things more until that build has moved: an account can
+//! hold stored code without running it (`holdCode`, `releaseCode`;
+//! doc/consensus/claims-build.md, 3.3), and an account has further code
+//! entries beside its code row, the folder of its pages first (`setEntry`,
+//! `authEntry`; gofractally/psibase#3374). Privileged: it writes the
+//! native code tables.
+//!
+//! THE BUILT MODULE HOLDS ONE LINE NUMBER OF THIS FILE: where `setEntry`
+//! inserts into the list of entries, an insert that can panic, and the
+//! compiler keeps where. A line added or taken away above that place
+//! changes one byte of the module, also where the change is a comment. So
+//! a change of this file that moves its lines rides a commit that builds
+//! the stored module again (`build.sh`; `tools/check-stored-modules.py`
+//! says whether the stored file is what the tree builds).
 
 #[psibase::service_tables]
 pub mod tables {
@@ -99,6 +112,34 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    // Code an account holds without running it (`holdCode`): it counts as
+    // one more holder of the code, so the code stays stored while the row
+    // is there. A service that stores a key with the id of its checker's
+    // code holds that code (doc/consensus/claims-build.md, 3.3).
+    #[table(name = "CodeHoldTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CodeHoldRow {
+        pub holder: AccountNumber,
+        pub codeHash: Checksum256,
+        pub vmType: u8,
+        pub vmVersion: u8,
+    }
+    impl CodeHoldRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, Checksum256, u8, u8) {
+            (self.holder, self.codeHash, self.vmType, self.vmVersion)
+        }
+    }
 }
 
 /// The UI event of a change of code (C++ `SystemService::CodeChanged`)
@@ -122,6 +163,51 @@ pub struct CodeSet {
     pub vmVersion: u8,
 }
 
+/// The UI event of a change of an account's code entries
+/// (gofractally/psibase#3374): the entry of the kind `kind` is `hash` from
+/// here on. All zeros: the account has no entry of that kind any more.
+/// Public, as `CodeChanged` is: it says what the row says to whoever reads
+/// it. One for each write that changes the row; none for one that does not.
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct EntryChanged {
+    pub account: psibase::AccountNumber,
+    pub kind: u8,
+    pub hash: psibase::Checksum256,
+}
+
+/// THE MERKLE EVENT OF A CHANGE OF AN ACCOUNT'S CODE ENTRIES: its value,
+/// packed (41 bytes: the account, least significant byte first, the kind,
+/// the hash). Emitted through the `merkle` service by every `setEntry`
+/// that changes the account's row, as `CodeSet` is for the code row, so
+/// whoever holds its proof holds a receipt of the write.
+///
+/// The leaf is (emitter `setcode`, key, value): the key is the account, 8
+/// bytes, least significant first, and then the kind, 1 byte
+/// (`entry_set_key`), so the latest event of one kind of an account is
+/// asked of `merkle+1` by that key, and no key of a `CodeSet` (8 bytes) is
+/// one of these. `hash` all zeros: the entry was removed.
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+pub struct EntrySet {
+    pub account: psibase::AccountNumber,
+    pub kind: u8,
+    pub hash: psibase::Checksum256,
+}
+
+/// The key of the merkle event `EntrySet` of one kind of an account.
+pub fn entry_set_key(account: psibase::AccountNumber, kind: u8) -> Vec<u8> {
+    let mut key = account.value.to_le_bytes().to_vec();
+    key.push(kind);
+    key
+}
+
+/// The event bit of `CodeChanged` among the service's UI events, and of
+/// `EntryChanged`.
+pub const CODE_CHANGED_EVENT_BIT: u64 = 1;
+pub const ENTRY_CHANGED_EVENT_BIT: u64 = 2;
+
 /// The row of `transact` that names the chain's event indexer
 #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
 pub struct EventIndexer {
@@ -132,7 +218,10 @@ pub struct EventIndexer {
 #[psibase::service(name = "setcode", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use crate::{CodeChanged, CodeSet, EventIndexer};
+    use crate::{
+        entry_set_key, CodeChanged, CodeSet, EntryChanged, EntrySet, EventIndexer,
+        CODE_CHANGED_EVENT_BIT, ENTRY_CHANGED_EVENT_BIT,
+    };
     use psibase::services::{events, merkle};
     use psibase::*;
 
@@ -140,7 +229,15 @@ pub mod service {
     // The stated size of code (doc/consensus/claims.md, section 5)
     const REMOVAL_STATES_NO_SIZE: &str = "removing code states no size";
     const STORED_WITH_ANOTHER_SIZE: &str = "the code is stored with another size than was stated";
-    const CODE_CHANGED_EVENT_BIT: u64 = 1;
+    // Code that is held (`holdCode`, `releaseCode`)
+    const NOT_STORED: &str = "the code to hold is not stored";
+    const NO_HOLD: &str = "the sender does not hold that code";
+    // An account's further code entries (`setEntry`, `authEntry`)
+    const ENTRY_KIND_ZERO: &str = "kind 0 is the account's own program, which is set with setCode";
+    const ENTRY_NO_ACCOUNT: &str =
+        "an account whose primary is 0 is no account: it has no code entries";
+    const ENTRY_NOT_AUTHORISED: &str = "sender must match the account, or the account must have authorised this entry, with this kind and hash, (authEntry) in this transaction";
+    const ENTRY_AUTH_BY: &str = "only the account itself, or the primary account of a sub-account, may authorise its code entries";
     const CODE_SET_DAYS: u16 = 30;
     const TRANSACT: AccountNumber = account!("transact");
     // The place of EventIndexerTable among transact's tables
@@ -291,7 +388,7 @@ pub mod service {
                 .map_or(DEFAULT_VM_VERSION, |row| row.vmVersion);
         }
         check(
-            requested <= VM_VERSION_PERFORMANCE,
+            requested <= VM_VERSION_TAIL_CALLS,
             "unsupported type or version",
         );
         requested
@@ -309,7 +406,7 @@ pub mod service {
             "only setcode may set the default version",
         );
         check(
-            vmVersion <= VM_VERSION_PERFORMANCE,
+            vmVersion <= VM_VERSION_TAIL_CALLS,
             "unsupported type or version",
         );
         DefaultVmVersionTable::read_write()
@@ -352,6 +449,10 @@ pub mod service {
         for row in staged.get_index_pk().iter() {
             count_stored(&refs, &native, row.codeHash, row.vmType, row.vmVersion);
         }
+        // and the code that is held (`holdCode`)
+        for row in CodeHoldTable::read().get_index_pk().iter() {
+            count_stored(&refs, &native, row.codeHash, row.vmType, row.vmVersion);
+        }
     }
 
     // One more reference to code that is stored, for `init`: the size is
@@ -364,16 +465,24 @@ pub mod service {
         vm_type: u8,
         vm_version: u8,
     ) {
-        let size = match refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) {
-            Some(count) => count.inflatedSize,
-            None => kv_get::<CodeByHashRow, _>(
-                native,
-                &code_by_hash_key(&code_hash, vm_type, vm_version),
-            )
-            .unwrap()
-            .map_or(0, |stored| stored.inflatedSize),
-        };
+        let size = stored_size(refs, native, code_hash, vm_type, vm_version).unwrap_or(0);
         increment_ref_count(refs, code_hash, vm_type, vm_version, size);
+    }
+
+    // The size code is stored with, if it is stored: from its count, or
+    // (before `init` has counted it) from the head of the code's own row.
+    // The size is read, not the code (`stored_code_size`).
+    fn stored_size(
+        refs: &CodeRefCountTable,
+        native: &KvHandle,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+    ) -> Option<u32> {
+        match refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) {
+            Some(count) => Some(count.inflatedSize),
+            None => psibase::stored_code_size(native, &code_hash, vm_type, vm_version),
+        }
     }
 
     fn code_changed(row: &CodeRow) {
@@ -399,6 +508,21 @@ pub mod service {
             .is_some_and(|indexer| indexer.service == account!("events"))
     }
 
+    // WHETHER A MERKLE EVENT CAN BE EMITTED NOW: `merkle` and `events` have
+    // code, `events` is the chain's event service, and it holds the tree of
+    // the block's merkle events (from its init or its first block on; not
+    // yet in the transactions of a boot).
+    fn merkle_events_open() -> bool {
+        let native = native(KvMode::Read);
+        let installed = |service: AccountNumber| {
+            code_row(&native, service).is_some_and(|code| code.codeHash != NO_CODE)
+        };
+        installed(account!("merkle"))
+            && installed(account!("events"))
+            && events_is_the_chains()
+            && events::Wrapper::call().merkleOpen()
+    }
+
     // The merkle event of a change of code. Called after the code row AND
     // the code itself are written: the change may be of `merkle`'s or
     // `events`' own code, which the call below then runs. NOT for the code
@@ -407,15 +531,7 @@ pub mod service {
         if row.codeNum == account!("merkle") || row.codeNum == account!("events") {
             return;
         }
-        let native = native(KvMode::Read);
-        let installed = |service: AccountNumber| {
-            code_row(&native, service).is_some_and(|code| code.codeHash != NO_CODE)
-        };
-        if !installed(account!("merkle"))
-            || !installed(account!("events"))
-            || !events_is_the_chains()
-            || !events::Wrapper::call().merkleOpen()
-        {
+        if !merkle_events_open() {
             return;
         }
         merkle::Wrapper::call().emit(
@@ -682,6 +798,205 @@ pub mod service {
         kv_put(&native, &code_key(service), &account);
         code_changed(&account);
         prove_code(&account);
+    }
+
+    // THE SENDER HOLDS CODE THAT IS STORED: one more holder of it, so the
+    // code stays stored while the hold stands, whoever else lets go of it.
+    // For a service that stores what only that code can check: a key, with
+    // the id of its checker's code. `vmVersion` is the version the code is
+    // stored under (no default is put in its place). A hold the sender has
+    // already changes nothing.
+    #[action]
+    fn holdCode(codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        let holds = CodeHoldTable::read_write();
+        let row = CodeHoldRow {
+            holder: get_sender(),
+            codeHash,
+            vmType,
+            vmVersion,
+        };
+        if holds
+            .get_index_pk()
+            .get(&(row.holder, codeHash, vmType, vmVersion))
+            .is_some()
+        {
+            return;
+        }
+        // (the zero hash names no code, whatever is counted under it: the
+        // rows of accounts that have flags and no code)
+        if codeHash == Checksum256::default() {
+            abort_message(NOT_STORED)
+        }
+        let refs = CodeRefCountTable::read_write();
+        let Some(size) = stored_size(&refs, &native(KvMode::Read), codeHash, vmType, vmVersion)
+        else {
+            abort_message(NOT_STORED)
+        };
+        increment_ref_count(&refs, codeHash, vmType, vmVersion, size);
+        holds.put(&row).unwrap();
+    }
+
+    // The sender lets go of code it holds. The code's row is removed where
+    // it was the last holder, as for any holder.
+    #[action]
+    fn releaseCode(codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        let holds = CodeHoldTable::read_write();
+        let Some(row) = holds
+            .get_index_pk()
+            .get(&(get_sender(), codeHash, vmType, vmVersion))
+        else {
+            abort_message(NO_HOLD)
+        };
+        decrement_ref_count(
+            &CodeRefCountTable::read_write(),
+            &native(KvMode::ReadWrite),
+            codeHash,
+            vmType,
+            vmVersion,
+        );
+        holds.remove(&row);
+    }
+
+    // AN ACCOUNT'S FURTHER CODE ENTRIES (gofractally/psibase#3374): the row
+    // of native table 34 beside its code row, one entry a kind, kinds
+    // rising. The node holds every put of the row to its canonical form
+    // (`CodeEntriesRow::canonical`) and gives no kind any meaning. This
+    // service is the one that writes it, and it reads and writes through
+    // that same check.
+
+    // The consents given with authEntry in this transaction that no
+    // setEntry has used yet, kept as authCode's are: in memory only, for
+    // exactly the account, the kind and the hash.
+    static mut AUTHORIZED_ENTRIES: Vec<(AccountNumber, u8, Checksum256)> = Vec::new();
+
+    #[allow(static_mut_refs)]
+    fn authorized_entries() -> &'static mut Vec<(AccountNumber, u8, Checksum256)> {
+        unsafe { &mut AUTHORIZED_ENTRIES }
+    }
+
+    // Uses up the consent for exactly this write, if there is one.
+    fn take_entry_auth(account: AccountNumber, kind: u8, hash: Checksum256) -> bool {
+        let wanted = (account, kind, hash);
+        match authorized_entries().iter().position(|auth| *auth == wanted) {
+            Some(at) => {
+                authorized_entries().remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    // The account's entries as the chain holds them: none where it has no
+    // row. A row that is there is held to the canonical form HERE. No put
+    // of a service and no state delta leaves another, but a row that came
+    // with a snapshot is held by nothing, and this service builds on no
+    // row that is not in the form: it refuses in the words of the rule
+    // the row breaks, whatever the write asked for.
+    fn entries_of(key: &[u8]) -> Vec<CodeEntry> {
+        match kv_get_bytes(&native(KvMode::Read), key) {
+            None => Vec::new(),
+            Some(row) => match CodeEntriesRow::canonical(key, &row) {
+                Ok(row) => row.entries,
+                Err(why) => abort_message(&why.to_string()),
+            },
+        }
+    }
+
+    fn entry_changed(account: AccountNumber, kind: u8, hash: Checksum256) {
+        let data = psio::to_pssz(&EntryChanged {
+            account,
+            kind,
+            hash,
+        });
+        let packed = pack_history_event(None, ENTRY_CHANGED_EVENT_BIT, &data);
+        unsafe { native_raw::emitEvent(EVENT_KIND_UI, packed.as_ptr(), packed.len() as u32) }
+    }
+
+    // The merkle event of a change of an account's entries (`EntrySet`),
+    // where the chain takes merkle events now. No account is left out: an
+    // entry changes nobody's code, `merkle`'s and `events`' included.
+    fn prove_entry(account: AccountNumber, kind: u8, hash: Checksum256) {
+        if !merkle_events_open() {
+            return;
+        }
+        merkle::Wrapper::call().emit(
+            0,
+            entry_set_key(account, kind),
+            psio::to_pssz(&EntrySet {
+                account,
+                kind,
+                hash,
+            }),
+            CODE_SET_DAYS,
+        );
+    }
+
+    #[action]
+    fn authEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
+        // AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, refused before
+        // anything else is looked at: account 0, and the numbers 1 to 255,
+        // whose primary is 0 by arithmetic. Account 0 is the sender of
+        // what a node runs by itself, so neither "the sender is the
+        // account" nor "the sender is the account's primary" may be asked
+        // of one of them.
+        check(account.base().value != 0, ENTRY_NO_ACCOUNT);
+        let sender = get_sender();
+        check(
+            sender == account || (account.is_subaccount() && sender == account.base()),
+            ENTRY_AUTH_BY,
+        );
+        check(kind != 0, ENTRY_KIND_ZERO);
+        authorized_entries().push((account, kind, hash));
+    }
+
+    #[action]
+    fn setEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
+        // (an account whose primary is 0: as in authEntry, before
+        // anything else)
+        check(account.base().value != 0, ENTRY_NO_ACCOUNT);
+        check(kind != 0, ENTRY_KIND_ZERO);
+        // The account itself, or anyone the account gave its consent to
+        // for exactly this account, kind and hash (authEntry): the consent
+        // is used up here, whether or not the write then changes the row.
+        // The account's own write needs no consent and uses none up: one
+        // it gave earlier stands until its transaction ends.
+        if get_sender() != account {
+            check(take_entry_auth(account, kind, hash), ENTRY_NOT_AUTHORISED);
+        }
+        let key = psio::to_key(&code_entries_key(account));
+        let mut entries = entries_of(&key);
+        let removing = hash == NO_CODE;
+        match entries.binary_search_by_key(&kind, |entry| entry.kind) {
+            // THE ROW IS AS THE WRITE WOULD LEAVE IT: nothing is written
+            // (no put and no removal), and nothing is said.
+            Ok(at) if entries[at].hash == hash => return,
+            Err(_) if removing => return,
+            Ok(at) if removing => {
+                entries.remove(at);
+            }
+            Ok(at) => entries[at].hash = hash,
+            Err(at) => entries.insert(at, CodeEntry { kind, hash }),
+        }
+        let native = native(KvMode::ReadWrite);
+        if entries.is_empty() {
+            // An account with no entry has no row.
+            kv_remove_bytes(&native, &key);
+        } else {
+            let row = psio::to_pssz(&CodeEntriesRow { account, entries });
+            // THE NODE'S CHECK AT THE PUT IS THE ONE THAT HOLDS THE FORM:
+            // it is made of every put, whoever writes. This call of the
+            // same function cannot fail while the arms above are right
+            // (each leaves in the form a row that was in the form), and no
+            // test reaches its refusal. It stays as the guard of those
+            // arms: a fault made in them ends here, in the rule's words,
+            // before this service asks the node for such a row.
+            if let Err(why) = CodeEntriesRow::canonical(&key, &row) {
+                abort_message(&why.to_string())
+            }
+            kv_put_bytes(&native, &key, &row);
+        }
+        entry_changed(account, kind, hash);
+        prove_entry(account, kind, hash);
     }
 
     #[action]

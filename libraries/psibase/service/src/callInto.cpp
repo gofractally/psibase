@@ -1,5 +1,8 @@
 #include <psibase/api.hpp>
 #include <psibase/arguments.hpp>
+#include <psibase/checker.hpp>
+#include <psibase/serviceEntry.hpp>
+#include <psibase/serviceState.hpp>
 
 // The stack pointer of a wasm instance is a global that no C++ expression
 // names: these two read and write it.
@@ -35,6 +38,17 @@ namespace psibase
                          CallFlags             flags,
                          std::span<char>       dest)
    {
+      // THE RUN MODE `verify` IS ASKED THROUGH `checkerAccepts`, below, and
+      // through nothing else of the SDK (doc/consensus/claims-build.md,
+      // 3.5): what such code answered is taken for a yes only where it is
+      // exactly the one byte 01, and no reader of a returned value above
+      // this call is held to that. Every other call of the SDK comes
+      // through here, a typed call of an action among them. (The words are
+      // the Rust SDK's, which names its function: rust/psibase/src/
+      // native.rs, `not_run_mode_verify`.)
+      if (flags == CallFlags::runModeVerify) [[unlikely]]
+         abortMessage("the run mode verify is asked through checker_accepts");
+
       // WHAT AN ENTRY THAT NEVER RETURNS LEAVES BEHIND. If the callee, or
       // something below it, enters this service again and that entry
       // aborts, the node drops its frames and tells each caller in turn;
@@ -64,5 +78,39 @@ namespace psibase
          internal::running = running;
       }
       return answer;
+   }
+
+   // See psibase/checker.hpp. The one use of the run mode `verify` in the
+   // SDK, and with `callInto` the one place that makes the node's `call`.
+   bool checkerAccepts(const CodeId&         id,
+                       const Checksum256&    signedHash,
+                       std::span<const char> key,
+                       std::span<const char> proof)
+   {
+      // The id as a number: its 8 bytes, the first the lowest (3.2). The
+      // claim that is handed to the code names the code itself.
+      std::uint64_t code = 0;
+      for (std::size_t i = 0; i < id.size(); ++i)
+         code |= std::uint64_t{id[i]} << (8 * i);
+      const auto args = psio::to_pssz(
+          VerifyArgs{signedHash,
+                     Claim{AccountNumber{code}, std::vector<char>(key.begin(), key.end())},
+                     std::vector<char>(proof.begin(), proof.end())});
+      // A buffer of this question's own, zeroed. The node states the full
+      // size of what the code returned, whatever fits here, and a negative
+      // number for an abort, whose bytes it writes here in place of a
+      // value: so `true` is a size of exactly 1 and the byte 01, and an
+      // abort whose first byte is 01 is none.
+      //
+      // Nothing of this instance is put back after the call, as `callInto`
+      // does it: the code that is asked runs in instances made for the
+      // question, of which none is this service's, so no entry of this
+      // service is dropped by an abort below; and after an abort of the
+      // code this run goes on.
+      char       answer[1] = {0};
+      const auto size      = raw::call(getReceiver().value, code, MethodNumber{"verifySys"}.value,
+                                       args.data(), static_cast<std::uint32_t>(args.size()),
+                                       CallFlags::runModeVerify, answer, sizeof(answer));
+      return size == 1 && answer[0] == 1;
    }
 }  // namespace psibase

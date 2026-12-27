@@ -24,7 +24,7 @@ use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
-use psinode_native::transaction_context::TransactionContext;
+use psinode_native::transaction_context::{ClaimDraws, ProofsOf, TransactionContext};
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
@@ -43,6 +43,41 @@ const TRANSACT_WAT: &str = r#"
   (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
+/// A `transact` that runs what a transaction asks for. A transaction that
+/// holds the marker `RUN!` has after it the size of a script (4 bytes)
+/// and the script: the conformance service is called with it, as itself
+/// (`run`), as [`Chain::run`] calls it. So a test's transaction does what
+/// a script does, in a transaction a node takes or applies.
+fn runs_transact() -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 2)
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $p i32) (local $end i32)
+    (local.set $end (i32.add (local.get $at) (local.get $size)))
+    (local.set $p (local.get $at))
+    (block $found
+      (loop $scan
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 8)) (local.get $end))
+          (then (return)))
+        (br_if $found (i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x214e5552)))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $scan)))
+    (drop (call $call (i64.const {conf}) (i64.const {conf}) (i64.const {run})
+      (i32.add (local.get $p) (i32.const 8))
+      (i32.load align=1 (i32.add (local.get $p) (i32.const 4)))
+      (i64.const 0) (i32.const 130000) (i32.const 8)))))"#,
+        conf = conf().value as i64,
+        run = MethodNumber::from("run").value as i64,
+    ))
+    .unwrap()
+}
+
 struct Chain {
     _scratch: Scratch,
     system_context: Rc<SystemContext>,
@@ -52,10 +87,25 @@ struct Chain {
     /// whose place gave none is the node's, 12). `None`: it succeeded.
     last_cause: Option<u32>,
     revision: ConstRevisionPtr,
+    /// The last block this chain made or applied.
+    last: Option<psibase::Block>,
 }
 
 fn conf() -> AccountNumber {
     "conformcap".parse().unwrap()
+}
+
+/// What names the code of [`conf`] where code is named by its id (verify
+/// mode for a transaction's claim): the id of the stored code the account
+/// holds, as the number its 8 bytes are.
+fn conf_id(chain: &Chain) -> AccountNumber {
+    let code: CodeRow = chain
+        .block()
+        .db
+        .kv_get(CodeRow::DB, &psibase::code_key(conf()))
+        .unwrap()
+        .expect("the service's code row");
+    AccountNumber::new(u64::from_le_bytes(psibase::code_id(&code.codeHash)))
 }
 
 impl Chain {
@@ -87,6 +137,33 @@ impl Chain {
         debug: Option<bool>,
         conformance: GenesisService,
     ) -> Result<Chain, String> {
+        let transact = wat::parse_str(TRANSACT_WAT).unwrap();
+        Chain::with_services(name, debug, &transact, conformance)
+    }
+
+    /// A chain whose `transact` runs the script a transaction holds
+    /// ([`runs_transact`]), and whose conformance service has the
+    /// privilege.
+    fn running(name: &str) -> Chain {
+        let mut chain = Chain::with_services(
+            name,
+            None,
+            &runs_transact(),
+            Chain::conformance_service(CONFORMANCE_WASM),
+        )
+        .unwrap_or_else(|e| panic!("genesis: {e}"));
+        chain.set_privileged(true);
+        chain
+    }
+
+    /// A chain whose first block has this module as `transact` and this
+    /// record for the conformance service, or what its genesis failed with.
+    fn with_services(
+        name: &str,
+        debug: Option<bool>,
+        transact: &[u8],
+        conformance: GenesisService,
+    ) -> Result<Chain, String> {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -106,8 +183,9 @@ impl Chain {
             writer,
             last_cause: None,
             revision,
+            last: None,
         };
-        chain.genesis(debug, conformance)?;
+        chain.genesis(debug, transact, conformance)?;
         Ok(chain)
     }
 
@@ -128,10 +206,15 @@ impl Chain {
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
             .unwrap();
         self.revision = revision;
+        self.last = Some(bc.current.borrow().clone());
     }
 
-    fn genesis(&mut self, debug: Option<bool>, conformance: GenesisService) -> Result<(), String> {
-        let transact = wat::parse_str(TRANSACT_WAT).unwrap();
+    fn genesis(
+        &mut self,
+        debug: Option<bool>,
+        transact: &[u8],
+        conformance: GenesisService,
+    ) -> Result<(), String> {
         let data = GenesisActionData {
             debug,
             memo: String::new(),
@@ -140,7 +223,7 @@ impl Chain {
                     psibase::TRANSACTION_SERVICE,
                     CodeRow::IS_PRIVILEGED,
                     1,
-                    &transact,
+                    transact,
                 ),
                 conformance,
             ],
@@ -164,6 +247,97 @@ impl Chain {
         result.map_err(|e| e.what())?;
         self.finish(bc);
         Ok(())
+    }
+
+    /// A context at the state the next block starts from that writes
+    /// nothing, with that block begun: where a node checks the proofs of
+    /// the block's transactions.
+    fn proofs_block(&self) -> Rc<BlockContext> {
+        let bc = BlockContext::new_read_only(&self.system_context, self.revision.clone()).unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        bc
+    }
+
+    /// The check of all the proofs of a transaction under its budget, as
+    /// a node makes it before it runs the transaction
+    /// (`BlockContext::verify_proofs`, with no token): what the check
+    /// left, or the text it refused the transaction with.
+    fn check_proofs(
+        &self,
+        trx: &SignedTransaction,
+    ) -> Result<psinode_native::block_context::ProofsChecked, String> {
+        self.proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[])
+            .1
+            .map_err(|e| e.what())
+    }
+
+    /// ONE TRANSACTION AS A PRODUCER TAKES IT INTO A BLOCK
+    /// (`ForkDb::push_transaction`): all its proofs under its budget, on
+    /// the state the block starts from; what that check left is handed to
+    /// the block; then the transaction is run in it. The block is kept
+    /// where the transaction was taken. The text it was refused with, by
+    /// the check or by its run.
+    fn take(&mut self, trx: SignedTransaction) -> Result<(), String> {
+        let bc = self.block();
+        bc.proofs_checked(self.check_proofs(&trx)?);
+        let (_trace, result) = bc.push_transaction(trx, true, true);
+        result.map_err(|e| e.what())?;
+        self.finish(bc);
+        Ok(())
+    }
+
+    /// The same without the check of its proofs: the transaction is run
+    /// in a block with nothing said of them.
+    fn take_unchecked(&mut self, trx: SignedTransaction) -> Result<(), String> {
+        let bc = self.block();
+        let (_trace, result) = bc.push_transaction(trx, true, true);
+        result.map_err(|e| e.what())?;
+        self.finish(bc);
+        Ok(())
+    }
+
+    /// A BLOCK ANOTHER CHAIN MADE, AS A NODE APPLIES IT on the state this
+    /// chain is at (the two chains were built alike): the block is begun;
+    /// where the node `checks`, all the proofs of each of its
+    /// transactions are checked under the transaction's budget on the
+    /// state before the block (`fork_db::validate_transaction_signatures`);
+    /// then its transactions are run. The text the block was refused
+    /// with; where it was taken the chain is at it.
+    fn apply(&mut self, block: &psibase::Block, checks: bool) -> Result<(), String> {
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            false,
+        )
+        .unwrap();
+        bc.make_state_delta(block.header.previousDelta)
+            .map_err(|e| e.what())?;
+        bc.start_block(block.clone()).map_err(|e| e.what())?;
+        if checks {
+            psinode_native::fork_db::validate_transaction_signatures(
+                &self.system_context,
+                &bc,
+                block,
+                &self.revision,
+            )
+            .map_err(|e| e.what())?;
+        }
+        bc.exec_all_in_block().map_err(|e| e.what())?;
+        self.finish(bc);
+        Ok(())
+    }
+
+    /// The `refBlockIndex` that names the chain's head.
+    fn head_slot(&self) -> u8 {
+        let status: psibase::StatusRow = self
+            .block()
+            .db
+            .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap();
+        psibase::recent_block_slots(status.head.expect("a head").header.blockNum).0
     }
 
     /// Gives or takes the conformance service's privilege, as `setcode`
@@ -203,6 +377,10 @@ impl Chain {
             Rc::new(SignedTransaction::default()),
             DbMode::transaction(),
         );
+        // (as a node's trial run: it has no check of a transaction's
+        // proofs in hand, and the one rule that asks for it is not asked
+        // of it; claims-build.md, 4.2, G6)
+        *tc.proofs.borrow_mut() = ProofsOf::NotJudged;
         let session = bc.db.start_write(self.writer.clone()).unwrap();
         let result = tc.exec_non_trx_action(
             0,
@@ -486,7 +664,10 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
+    assert!(
+        taken >= 4 && refused >= 18,
+        "{taken} accepted, {refused} refused"
+    );
 
     // A row's own checks come first, in their order: its form, its hash,
     // its key, the limit; then its code. Every refused row of the file is
@@ -519,14 +700,21 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
         match case["outcome"].as_str().unwrap() {
             "accepted" => {
                 let size = u32::try_from(case["inflatedSize"].as_u64().unwrap()).unwrap();
-                assert_eq!(chain.run(row_of(&code, size, 1)).error_text(), None, "{name}");
+                assert_eq!(
+                    chain.run(row_of(&code, size, 1)).error_text(),
+                    None,
+                    "{name}"
+                );
                 taken += 1;
             }
             "refused" => {
                 for stated in [0, 16, 41, code.len() as u32] {
                     let error = chain.run(row_of(&code, stated, 1)).error_text();
                     assert!(
-                        matches!(error.as_deref(), Some(OTHER_SIZE | NOT_A_STREAM | AFTER_THE_END)),
+                        matches!(
+                            error.as_deref(),
+                            Some(OTHER_SIZE | NOT_A_STREAM | AFTER_THE_END)
+                        ),
                         "{name}, stated {stated}: {error:?}"
                     );
                 }
@@ -535,7 +723,10 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
+    assert!(
+        taken >= 13 && refused >= 13,
+        "{taken} accepted, {refused} refused"
+    );
 
     // The limit itself may be stated (the stream is then held to it), and
     // one byte above it is refused before anything is inflated.
@@ -739,11 +930,58 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
         // (and it is gone: written again, it is counted again)
         let (trace, usage) = chain.run_usage(native_put(&key, &value));
         assert_eq!(trace.error_text(), None, "{size}");
-        assert_eq!(usage.objectiveAdded, counted, "{size}: written after it was removed");
+        assert_eq!(
+            usage.objectiveAdded, counted,
+            "{size}: written after it was removed"
+        );
         assert_eq!(chain.run(native_remove(&key)).error_text(), None, "{size}");
     }
     // Both sides of the rule were among the cases.
-    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    assert!(
+        by_value >= 6 && by_size >= 6,
+        "{by_value} by value, {by_size} by size"
+    );
+    // CODE OF THE KIND THE CHAIN RUNS (vmType 0). The rows above are of a
+    // kind it does not run and pass no admission; this one is admitted
+    // before it is counted, which is another path through the write. It
+    // is counted once by its size, and the same row written again, in a
+    // later block, over the row that is there, is counted nothing more.
+    // (The node program written in C++ read the old row's count after the
+    // checks on exactly this path; found by reading, and this is the case
+    // its test is a twin of.) The module is the chain's own service, which
+    // a chain that is not a debug chain admits, compressed the other way:
+    // other bytes, so another id, and a row the first block did not store.
+    let run = psibase::CodeByHashRow::of_code(
+        psibase::compress_code(CONFORMANCE_WASM),
+        CONFORMANCE_WASM.len() as u32,
+        0,
+        1,
+    );
+    let first_block = psibase::CodeByHashRow::of_module(CONFORMANCE_WASM, 0, 1);
+    assert_ne!(run.codeHash, first_block.codeHash);
+    let (key, value) = (psio::to_key(&run.key()), psio::to_pssz(&run));
+    let counted = psibase::storage_cost(
+        key.len() as u64,
+        (value.len() as u64).max(4 * CONFORMANCE_WASM.len() as u64),
+    );
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        usage,
+        psibase::StorageUsage {
+            objectiveAdded: counted,
+            ..none.clone()
+        },
+        "code the chain runs: written"
+    );
+    for _ in 0..2 {
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None);
+        assert_eq!(usage, none, "code the chain runs: written again");
+    }
+    let (trace, usage) = chain.run_usage(native_remove(&key));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage, none, "code the chain runs: removed");
     // A row that is not code is counted when it is removed, as ever: the
     // account's code row (table 2) beside it.
     let account = psibase::CodeRow {
@@ -767,6 +1005,882 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
             ..none.clone()
         }
     );
+}
+
+/// The data of a run of the conformance service that opens the native
+/// database to read and write and removes every row from `lower` up to
+/// `upper` (kvRemoveRange).
+fn native_remove_range(lower: &[u8], upper: &[u8]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    word(&mut data, 19);
+    word(&mut data, 0);
+    bytes(&mut data, lower);
+    bytes(&mut data, upper);
+    word(&mut data, 0);
+    word(&mut data, 100);
+    data
+}
+
+/// The data of a run of the conformance service that opens the native
+/// database to read and write and puts these rows, one after the other,
+/// each under its condition (`flags` of kvPut: 0 always, 1 where there is
+/// no row, 2 where there is one).
+fn native_puts(rows: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    for (key, value, flags) in rows {
+        word(&mut data, 16);
+        word(&mut data, 0);
+        bytes(&mut data, key);
+        bytes(&mut data, value);
+        word(&mut data, *flags);
+    }
+    data
+}
+
+/// THE BINDING OF CODE IDS (doc/consensus/claims-build.md, 3.1; native
+/// table 31). A claim is to name its checker by the first 8 bytes of the
+/// hash of its code, and two codes with the same 8 bytes are cheap to
+/// make: so the chain binds each id to the first code stored under it, for
+/// good. The node writes the binding when a service puts a code row (and
+/// for each code of the first block); other code that meets a bound id is
+/// refused, with its transaction; removing the code leaves the binding; a
+/// service neither puts nor removes a row of the table; the row is not
+/// counted. The rule's own cases are the vector file's, which the C++ node
+/// reads too.
+#[test]
+fn a_code_row_binds_the_id_of_its_code_for_good() {
+    use psibase::{CodeByHashRow, CodeIdRow, DbId};
+    const TAKEN: &str = "the code's id is bound to other code";
+    const ZERO: &str = "the code's id is zero, which names no code";
+    const NODE_ONLY: &str = "Unrecognized key in nativeConstrained";
+    const OTHER_SIZE: &str = "the code does not inflate to the size stated for it";
+    let mut chain = Chain::new("code-id");
+    chain.set_privileged(true);
+    // Every row of table 31, in the order of its keys: each under the key
+    // of its id.
+    let bindings = |chain: &Chain| -> Vec<CodeIdRow> {
+        let bc = chain.block();
+        let mut rows = Vec::new();
+        let mut key = vec![0u8, 31, 0];
+        while let Some(found) = bc.db.kv_greater_equal_raw(DbId::Native, &key, 3).unwrap() {
+            let row: CodeIdRow = psio::from_pssz(&found.value).unwrap();
+            assert_eq!(psio::to_key(&row.key()), found.key);
+            rows.push(row);
+            key = found.key;
+            key.push(0);
+        }
+        rows
+    };
+    let stored = |chain: &Chain, key: &[u8]| {
+        let bc = chain.block();
+        bc.db.kv_get_raw(DbId::Native, key).unwrap()
+    };
+    let node_writes = |chain: &mut Chain, key: &[u8], value: Option<&[u8]>| {
+        let bc = chain.block();
+        match value {
+            Some(value) => bc.db.kv_put_raw(DbId::Native, key, value).unwrap(),
+            None => bc.db.kv_remove_raw(DbId::Native, key).unwrap(),
+        }
+        chain.finish(bc);
+    };
+    let pair = |row: &CodeByHashRow| (psio::to_key(&row.key()), psio::to_pssz(row));
+    let binding_pair = |row: &CodeIdRow| (psio::to_key(&row.key()), psio::to_pssz(row));
+
+    // THE FIRST BLOCK bound the code of each of its services.
+    let transact = wat::parse_str(TRANSACT_WAT).unwrap();
+    let first_block = [
+        GenesisService::of_module(
+            psibase::TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            &transact,
+        ),
+        Chain::conformance_service(CONFORMANCE_WASM),
+    ];
+    let first: Vec<CodeIdRow> = first_block
+        .iter()
+        .map(|service| CodeIdRow::of_code(&psibase::sha256(&service.code)))
+        .collect();
+    let with = |more: &[CodeIdRow]| {
+        let mut all = first.clone();
+        all.extend_from_slice(more);
+        all.sort_by_key(|row| row.codeId);
+        all
+    };
+    assert_eq!(bindings(&chain), with(&[]));
+    assert_eq!(bindings(&chain).len(), 2);
+    // Two services of a first block with the same code bind once.
+    let twice = Chain::with_service(
+        "code-id-twice",
+        None,
+        GenesisService::of_module(conf(), 0, 1, &transact),
+    )
+    .unwrap();
+    assert_eq!(bindings(&twice), [first[0]]);
+
+    // Code of a kind the chain does not run (vmType 1): no admission rule.
+    let code_a = CodeByHashRow::of_module(b"code a, which a service stores", 1, 1);
+    let (key_a, value_a) = pair(&code_a);
+    let bound_a = CodeIdRow::of_code(&code_a.codeHash);
+    assert_eq!(binding_pair(&bound_a).0.len(), 11);
+    assert_eq!(binding_pair(&bound_a).1.len(), 40);
+
+    // A PUT WHOSE CONDITION DOES NOT HOLD writes nothing and binds nothing.
+    assert_eq!(
+        chain
+            .run(native_puts(&[(&key_a, &value_a, 2)]))
+            .error_text(),
+        None
+    );
+    assert_eq!(stored(&chain, &key_a), None);
+    assert_eq!(bindings(&chain), with(&[]));
+
+    // STORED: its id is bound to its hash. THE BINDING IS NOT COUNTED: the
+    // counters are what the code row alone gives.
+    let (trace, usage) = chain.run_usage(native_put(&key_a, &value_a));
+    assert_eq!(trace.error_text(), None);
+    let counted = (value_a.len() as u64).max(4 * u64::from(code_a.inflatedSize));
+    assert_eq!(
+        (usage.objectiveAdded, usage.objectiveRemoved),
+        (psibase::storage_cost(key_a.len() as u64, counted), 0)
+    );
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+    assert_eq!(
+        stored(&chain, &binding_pair(&bound_a).0),
+        Some(binding_pair(&bound_a).1)
+    );
+
+    // The same code again, and under another version (another code row of
+    // the same hash): taken, and the id is bound as it was.
+    let version_2 = CodeByHashRow {
+        vmVersion: 2,
+        ..code_a.clone()
+    };
+    let (key_a2, value_a2) = pair(&version_2);
+    assert_ne!(key_a2, key_a);
+    assert_eq!(chain.run(native_put(&key_a, &value_a)).error_text(), None);
+    assert_eq!(chain.run(native_put(&key_a2, &value_a2)).error_text(), None);
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+
+    // REMOVING THE CODE LEAVES THE BINDING, and the same code is stored
+    // again under it.
+    for key in [&key_a, &key_a2] {
+        assert_eq!(chain.run(native_remove(key)).error_text(), None);
+        assert_eq!(stored(&chain, key), None);
+    }
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+    assert_eq!(chain.run(native_put(&key_a, &value_a)).error_text(), None);
+    assert!(stored(&chain, &key_a).is_some());
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+
+    // OTHER CODE THAT MEETS A BOUND ID IS REFUSED. Two codes of one id are
+    // not made for a test (2^32 hashes): the node's own hand writes the
+    // binding of code b's id to a hash that is made up, as if other code
+    // had been stored first.
+    let code_b = CodeByHashRow::of_module(b"code b, whose id is taken", 1, 1);
+    let (key_b, value_b) = pair(&code_b);
+    let mut made_up = code_b.codeHash;
+    made_up[31] ^= 1;
+    let taken = CodeIdRow::of_code(&made_up);
+    assert_eq!(taken.codeId, psibase::code_id(&code_b.codeHash));
+    let (taken_key, taken_value) = binding_pair(&taken);
+    node_writes(&mut chain, &taken_key, Some(&taken_value));
+    assert_eq!(
+        chain
+            .run(native_put(&key_b, &value_b))
+            .error_text()
+            .as_deref(),
+        Some(TAKEN)
+    );
+    assert_eq!(stored(&chain, &key_b), None);
+    assert_eq!(bindings(&chain), with(&[bound_a, taken]));
+    // WITH ITS TRANSACTION: code c, which the same transaction stored
+    // before it, is not stored and its id is not bound.
+    let code_c = CodeByHashRow::of_module(b"code c, stored beside it", 1, 1);
+    let (key_c, value_c) = pair(&code_c);
+    let bound_c = CodeIdRow::of_code(&code_c.codeHash);
+    assert_eq!(
+        chain
+            .run(native_puts(&[(&key_c, &value_c, 0), (&key_b, &value_b, 0)]))
+            .error_text()
+            .as_deref(),
+        Some(TAKEN)
+    );
+    assert_eq!(stored(&chain, &key_c), None);
+    assert_eq!(bindings(&chain), with(&[bound_a, taken]));
+    // THE ID IS LOOKED AT AFTER THE ROW'S OTHER CHECKS: code b, whose id
+    // is taken, with a stated size one more than it inflates to is refused
+    // for its size.
+    let wrong_size = CodeByHashRow {
+        inflatedSize: code_b.inflatedSize + 1,
+        ..code_b.clone()
+    };
+    let refused = chain.run(native_put(&key_b, &psio::to_pssz(&wrong_size)));
+    assert_eq!(refused.error_text().as_deref(), Some(OTHER_SIZE));
+    assert_eq!(bindings(&chain), with(&[bound_a, taken]));
+    // By itself c is stored and bound, where no row was (flags 1).
+    assert_eq!(
+        chain
+            .run(native_puts(&[(&key_c, &value_c, 1)]))
+            .error_text(),
+        None
+    );
+    assert!(stored(&chain, &key_c).is_some());
+    assert_eq!(bindings(&chain), with(&[bound_a, taken, bound_c]));
+
+    // A SERVICE WRITES NO ROW OF THE TABLE AND REMOVES NONE, privileged or
+    // not: a new binding (whether or not the put's condition holds),
+    // another hash over one that is there, a removal, a removal of a range
+    // that holds rows. The removal of a key that has no row is nothing, as
+    // in every table of `native` (delta-set-attestation.md).
+    let bound_d = CodeIdRow::of_code(&psibase::sha256(b"code d, which nobody stored"));
+    let (key_d, value_d) = binding_pair(&bound_d);
+    let (bound_a_key, bound_a_value) = binding_pair(&bound_a);
+    let mut other_hash = bound_a;
+    other_hash.codeHash[31] ^= 1;
+    for privileged in [true, false] {
+        chain.set_privileged(privileged);
+        let refused = |error: Option<String>| {
+            // (a service without the privilege does not open `native` to
+            // write at all)
+            if privileged {
+                assert_eq!(error.as_deref(), Some(NODE_ONLY));
+            } else {
+                assert!(error.is_some());
+            }
+        };
+        refused(chain.run(native_put(&key_d, &value_d)).error_text());
+        for condition in [1, 2] {
+            let put = native_puts(&[(&key_d, &value_d, condition)]);
+            refused(chain.run(put).error_text());
+        }
+        refused(
+            chain
+                .run(native_put(&bound_a_key, &psio::to_pssz(&other_hash)))
+                .error_text(),
+        );
+        refused(chain.run(native_remove(&bound_a_key)).error_text());
+        refused(
+            chain
+                .run(native_remove_range(&[0, 31, 0], &[0, 32]))
+                .error_text(),
+        );
+        if privileged {
+            assert_eq!(chain.run(native_remove(&key_d)).error_text(), None);
+            let none = native_remove_range(&[0, 31, 1], &[0, 32]);
+            assert_eq!(chain.run(none).error_text(), None);
+        }
+        assert_eq!(stored(&chain, &key_d), None);
+        assert_eq!(stored(&chain, &bound_a_key), Some(bound_a_value.clone()));
+        assert_eq!(bindings(&chain), with(&[bound_a, taken, bound_c]));
+    }
+
+    // THE RULE ITSELF, by the vector file's cases, through the one function
+    // that a code row's put and the first block both call: what the id is
+    // bound to before (the node's own hand puts it there, or removes it),
+    // the hash of the code that is stored, whether it is taken, and what
+    // the id is bound to after.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-id.json"
+    ))
+    .unwrap();
+    let lower = |text: &serde_json::Value| unhex(text.as_str().unwrap());
+    let row_of = |binding: &serde_json::Value| -> Option<CodeIdRow> {
+        (!binding.is_null()).then(|| CodeIdRow {
+            codeId: lower(&binding["codeId"]).try_into().unwrap(),
+            codeHash: lower(&binding["codeHash"]).try_into().unwrap(),
+        })
+    };
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["binding"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let put: psibase::Checksum256 = lower(&case["put"]).try_into().unwrap();
+        let key = psio::to_key(&psibase::code_id_key(psibase::code_id(&put)));
+        let before = row_of(&case["bound"]);
+        node_writes(
+            &mut chain,
+            &key,
+            before.as_ref().map(|row| psio::to_pssz(row)).as_deref(),
+        );
+        let bc = chain.block();
+        let result = psinode_native::native_functions::bind_code(&bc.db, &put);
+        let error = result.err().map(|e| e.what());
+        chain.finish(bc);
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => assert_eq!(error, None, "{name}"),
+            "refused" => {
+                let why = if put[..8] == [0u8; 8] { ZERO } else { TAKEN };
+                assert_eq!(error.as_deref(), Some(why), "{name}");
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+        texts.insert(error);
+        assert_eq!(
+            stored(&chain, &key),
+            row_of(&case["after"]).map(|row| psio::to_pssz(&row)),
+            "{name}: what the id is bound to after"
+        );
+    }
+    assert_eq!(
+        texts.len(),
+        3,
+        "taken, and each of the two refusals: {texts:?}"
+    );
+}
+
+/// A checker for the test below: a module whose `called` is `body`. At
+/// address 0 its memory holds the bytes 01 00 and the text "no".
+fn checker(body: &str) -> Vec<u8> {
+    checker_with("", body)
+}
+
+/// The same with more of a module before `called`: `items` (a start
+/// function, a `start` export).
+fn checker_with(items: &str, body: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "getResult" (func $getResult (param i32 i32 i32) (result i64)))
+  (import "env" "sha256" (func $sha256 (param i32 i32 i32)))
+  (import "env" "importHandles" (func $importHandles (param i32 i32) (result i64)))
+  (import "env" "exportHandles" (func $exportHandles (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  {items}
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    {body}))"#
+    ))
+    .unwrap()
+}
+
+/// A TRANSACTION'S CLAIM IS CHECKED BY THE CODE ITS ID NAMES
+/// (doc/consensus/claims-build.md, 3.2). The 8 bytes of a claim are the
+/// id of code (the first 8 bytes of the hash of the stored, compressed
+/// module), not an account: the node finds what the id is bound to (table
+/// 31), a stored row of that hash, runs it under the strict profile with
+/// no account and no flag, and takes the claim only where it returns the
+/// one byte 01.
+#[test]
+fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
+    use psibase::{CodeByHashRow, StatusRow, Tapos};
+    const NO_CODE: &str = "a transaction's claim names no code";
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    const CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
+    const OTHER_SENDER: &str = "service is not authorized to call as another sender";
+    const NO_DATABASE: &str = "service may not open databases";
+    const NOT_ADMITTED_FOR_PROOFS: &str = "native WASM exceeds max_pages: 2 is more than 1";
+    let _tokens = token_tests();
+    let mut chain = Chain::new("claim-by-id");
+    chain.set_privileged(true);
+    // The transaction of one claim that names `verifier`, for the chain's
+    // head now. A check of it made later is a check of the same action, as
+    // long as the block it names is in the chain's record.
+    let claim_of = |chain: &Chain, verifier: [u8; 8], proof: &[u8]| -> Rc<SignedTransaction> {
+        let bc = chain.block();
+        let status: StatusRow = bc
+            .db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap();
+        let head = status.head.expect("a head").header.blockNum;
+        let transaction = Transaction {
+            tapos: Tapos {
+                refBlockIndex: psibase::recent_block_slots(head).0,
+                // (ample for every checker here: this test is of what a
+                // claim's code is, not of its budget)
+                claimBudget: one_claim_budget(),
+                ..Default::default()
+            },
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                ..Default::default()
+            }],
+            claims: vec![Claim {
+                service: AccountNumber::new(u64::from_le_bytes(verifier)),
+                rawData: b"a key".to_vec(),
+            }],
+        };
+        Rc::new(SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+            proofs: vec![proof.to_vec()],
+            subjectiveData: None,
+        })
+    };
+    // The check of that claim against the chain's head, as a node checks a
+    // transaction's proof, with the token the node has for it (zeros:
+    // none): the error or None where the claim is taken, and whether the
+    // node went to run the claim's code (the check then leaves the trace of
+    // the claim's action; a token that stood for the run leaves none).
+    let check_with =
+        |chain: &Chain, trx: &Rc<SignedTransaction>, token: &[u8; 32]| -> (Option<String>, bool) {
+            let bc = chain.block();
+            let (traces, result) =
+                bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[*token]);
+            (
+                result.err().map(|e| e.what()),
+                traces.iter().any(|trace| !trace.action_traces.is_empty()),
+            )
+        };
+    let check = |chain: &Chain, verifier: [u8; 8]| {
+        check_with(chain, &claim_of(chain, verifier, b"a proof"), &[0u8; 32]).0
+    };
+    // A node's own pre-check of that claim: the claim's action run as a
+    // posted verify row on the chain's head. The token it leaves, and what
+    // the run ended with.
+    let pre_check = |chain: &Chain, trx: &Rc<SignedTransaction>| -> ([u8; 32], Option<String>) {
+        let bc = chain.block();
+        let id = psibase::sha256(trx.transaction.bytes());
+        let signed = bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap();
+        let row = psibase::RunRow {
+            id: 1,
+            mode: psibase::RunMode::VERIFY,
+            maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
+            action: psibase::make_verify_for(trx, &signed, 0).unwrap(),
+            continuation: psibase::ServiceMethod::new(conf(), MethodNumber::from("done")),
+        };
+        let done = psinode_native::run_queue::run_action(&bc, &row, None, None);
+        (
+            done.token.map_err(|e| e.what()).expect("a token"),
+            done.trace.error.map(|e| e.to_string()),
+        )
+    };
+    // The other entry to the check of a claim (`exec_verify_proof`)
+    let entry = |chain: &Chain, verifier: [u8; 8]| -> Option<String> {
+        let bc = chain.block();
+        let tc =
+            TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.count_claim(AMPLE_GAS, ClaimDraws::NOTHING);
+        tc.exec_verify_proof(
+            &[0u8; 32],
+            Claim {
+                service: AccountNumber::new(u64::from_le_bytes(verifier)),
+                rawData: b"a key".to_vec(),
+            },
+            b"a proof".to_vec(),
+        )
+        .err()
+        .map(|e| e.what())
+    };
+    // Stores a module as code the chain runs, under a version; its row.
+    let store = |chain: &mut Chain, module: &[u8], vm_version: u8| -> CodeByHashRow {
+        let row = CodeByHashRow::of_module(module, 0, vm_version);
+        let put = native_put(&psio::to_key(&row.key()), &psio::to_pssz(&row));
+        assert_eq!(chain.run(put).error_text(), None);
+        row
+    };
+    let id_of = |row: &CodeByHashRow| psibase::code_id(&row.codeHash);
+    let returns = |len: u32| format!("(call $setRetval (i32.const 0) (i32.const {len}))");
+
+    // RETURNS TRUE: taken, by its id. No account holds the code and none
+    // has the flag of a verify service: the row alone is enough.
+    let accepts = store(&mut chain, &checker(&returns(1)), 0);
+    assert_eq!(check(&chain, id_of(&accepts)), None);
+
+    // ONLY A RETURNED TRUE ACCEPTS: nothing returned, the byte 00, two
+    // bytes, are refused; an abort is refused with the checker's text.
+    let nothing = store(&mut chain, &checker(""), 0);
+    assert_eq!(
+        check(&chain, id_of(&nothing)).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    let zero = store(
+        &mut chain,
+        &checker("(call $setRetval (i32.const 1) (i32.const 1))"),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&zero)).as_deref(), Some(NOT_ACCEPTED));
+    let two = store(&mut chain, &checker(&returns(2)), 0);
+    assert_eq!(check(&chain, id_of(&two)).as_deref(), Some(NOT_ACCEPTED));
+    let aborts = store(
+        &mut chain,
+        &checker("(call $abort (i32.const 2) (i32.const 2))"),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&aborts)).as_deref(), Some("no"));
+
+    // BEFORE `called`, THE SAME ACTION: the first time a check enters a
+    // code the node runs the module's start function and then its `start`
+    // export, handed the id as `called` is. What either leaves with
+    // `setRetval` is the action's value unless `called` sets another, and
+    // an abort in either refuses the claim. FOUND by the second reading:
+    // the text named the start function and not the export, and neither
+    // had a case.
+    let in_start = "(func $init (call $setRetval (i32.const 0) (i32.const 1))) (start $init)";
+    let in_export =
+        r#"(func (export "start") (param i64) (call $setRetval (i32.const 0) (i32.const 1)))"#;
+    let by_start = store(&mut chain, &checker_with(in_start, "(nop)"), 0);
+    assert_eq!(check(&chain, id_of(&by_start)), None);
+    let by_export = store(&mut chain, &checker_with(in_export, "(nop) (nop)"), 0);
+    assert_eq!(check(&chain, id_of(&by_export)), None);
+    // (the last value counts: `called` says 00 after `start` said 01)
+    let overruled = store(
+        &mut chain,
+        &checker_with(in_export, "(call $setRetval (i32.const 1) (i32.const 1))"),
+        0,
+    );
+    assert_eq!(
+        check(&chain, id_of(&overruled)).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    let start_aborts = store(
+        &mut chain,
+        &checker_with(
+            "(func $init (call $abort (i32.const 2) (i32.const 2))) (start $init)",
+            &returns(1),
+        ),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&start_aborts)).as_deref(), Some("no"));
+    let export_aborts = store(
+        &mut chain,
+        &checker_with(
+            r#"(func (export "start") (param i64) (call $abort (i32.const 2) (i32.const 2)))"#,
+            &returns(1),
+        ),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&export_aborts)).as_deref(), Some("no"));
+    // (the export is handed the id `called` is handed: it keeps its
+    // argument, and `called` accepts only where its own is the same)
+    let same_id = store(
+        &mut chain,
+        &checker_with(
+            r#"(func (export "start") (param i64) (i64.store (i32.const 600) (local.get 0)))"#,
+            "(if (i64.eq (i64.load (i32.const 600)) (local.get $service)) \
+             (then (call $setRetval (i32.const 0) (i32.const 1))))",
+        ),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&same_id)), None);
+    // (a call that reaches a code while its first entry is still in
+    // `start` is refused as for any service: here it calls its own id)
+    let calls_early = store(
+        &mut chain,
+        &checker_with(
+            r#"(func (export "start") (param i64)
+                 (drop (call $call (local.get 0) (local.get 0) (i64.const 0)
+                   (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))))"#,
+            &returns(1),
+        ),
+        0,
+    );
+    assert_eq!(
+        check(&chain, id_of(&calls_early)).as_deref(),
+        Some("service was called while it was being initialized")
+    );
+
+    // NO CODE, AND CODE THE CHAIN DOES NOT HOLD: the zero id; an id that
+    // was never bound; code of a kind the chain does not run (vmType 1).
+    assert_eq!(check(&chain, [0u8; 8]).as_deref(), Some(NO_CODE));
+    assert_eq!(check(&chain, [7u8; 8]).as_deref(), Some(NOT_HELD));
+    let other_kind = CodeByHashRow::of_module(&checker("(nop)"), 1, 0);
+    let put = native_put(
+        &psio::to_key(&other_kind.key()),
+        &psio::to_pssz(&other_kind),
+    );
+    assert_eq!(chain.run(put).error_text(), None);
+    assert_eq!(check(&chain, id_of(&other_kind)).as_deref(), Some(NOT_HELD));
+
+    // REMOVED: refused, though this node has the module compiled (the
+    // checks of the state are made in every check); and taken again once
+    // the same bytes are stored again, under whatever version.
+    let key = psio::to_key(&accepts.key());
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(check(&chain, id_of(&accepts)).as_deref(), Some(NOT_HELD));
+    let again = store(&mut chain, &checker(&returns(1)), 1);
+    assert_eq!(again.codeHash, accepts.codeHash);
+    assert_eq!(check(&chain, id_of(&accepts)), None);
+
+    // WHAT IT MAY CALL: other verify code, by its id, as itself. This one
+    // calls the code whose id is built into it and returns what it got.
+    let calls = |callee: [u8; 8], sender: &str| {
+        checker(&format!(
+            "(call $setRetval (i32.const 512) (i32.wrap_i64 (call $call {sender} \
+             (i64.const {}) (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+             (i32.const 512) (i32.const 16))))",
+            u64::from_le_bytes(callee) as i64
+        ))
+    };
+    let own = "(local.get $service)";
+    let through = store(&mut chain, &calls(id_of(&again), own), 0);
+    assert_eq!(check(&chain, id_of(&through)), None);
+    let through_refusing = store(&mut chain, &calls(id_of(&zero), own), 0);
+    assert_eq!(
+        check(&chain, id_of(&through_refusing)).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    let to_nothing = store(&mut chain, &calls([9u8; 8], own), 0);
+    assert_eq!(
+        check(&chain, id_of(&to_nothing)).as_deref(),
+        Some(CALLS_NOT_HELD)
+    );
+    let as_another = store(&mut chain, &calls(id_of(&again), "(i64.const 7)"), 0);
+    assert_eq!(
+        check(&chain, id_of(&as_another)).as_deref(),
+        Some(OTHER_SENDER)
+    );
+    // THE OTHER ENTRY makes the same checks with the same texts. FAULT
+    // (found by the second reading): it went to the code without them, and
+    // refused a claim that names no code with the text of a call.
+    assert_eq!(entry(&chain, [0u8; 8]).as_deref(), Some(NO_CODE));
+    assert_eq!(entry(&chain, [7u8; 8]).as_deref(), Some(NOT_HELD));
+    assert_eq!(entry(&chain, id_of(&again)), None);
+    assert_eq!(entry(&chain, id_of(&zero)).as_deref(), Some(NOT_ACCEPTED));
+
+    // A NODE'S OWN SHORTCUT. The token its pre-check of a claim leaves
+    // stands for that run where nothing its outcome hangs on has changed:
+    // the same action, the same code, the same limits for proofs, and
+    // only for a run that called no other code.
+    // FAULT (found by the second reading): the token stood for a run
+    // whatever it had called. A node that held it took a claim whose
+    // checker called code that was gone from the chain; a node without it
+    // refused: two honest nodes disagreeing about a block.
+    let direct = claim_of(&chain, id_of(&again), b"a proof");
+    let (token, ended) = pre_check(&chain, &direct);
+    assert_eq!(ended, None);
+    // Taken without a run. With no token, and with the token of another
+    // claim, it is run.
+    assert_eq!(check_with(&chain, &direct, &token), (None, false));
+    assert_eq!(check_with(&chain, &direct, &[0u8; 32]), (None, true));
+    let other_proof = claim_of(&chain, id_of(&again), b"another proof");
+    assert_eq!(check_with(&chain, &other_proof, &token), (None, true));
+    // A run that called other code is made again, token or not
+    let calling = claim_of(&chain, id_of(&through), b"a proof");
+    let (calling_token, ended) = pre_check(&chain, &calling);
+    assert_eq!(ended, None);
+    assert_eq!(check_with(&chain, &calling, &calling_token), (None, true));
+    // A TOKEN STANDS FOR A RUN ONLY WHERE THE NODE REMEMBERS WHAT THE RUN
+    // USED (4.5): the claim is held to its budget by that, and a node that
+    // does not remember it (it was started again since) runs the claim.
+    psinode_native::block_context::forget_claim_runs();
+    assert_eq!(check_with(&chain, &direct, &token), (None, true));
+    let (token, ended) = pre_check(&chain, &direct);
+    assert_eq!(ended, None);
+    assert_eq!(check_with(&chain, &direct, &token), (None, false));
+    // A token made under other limits for proofs stands for nothing here
+    let limits_key = psio::to_key(&psibase::WasmConfigRow::key(
+        psibase::PROOF_WASM_CONFIG_TABLE,
+    ));
+    let mut limits = psibase::WasmConfigRow::default();
+    limits.numExecutionMemories -= 1;
+    let put = native_put(&limits_key, &psio::to_pssz(&limits));
+    assert_eq!(chain.run(put).error_text(), None);
+    assert_eq!(check_with(&chain, &direct, &token), (None, true));
+    let (token, ended) = pre_check(&chain, &direct);
+    assert_eq!(ended, None);
+    assert_eq!(check_with(&chain, &direct, &token), (None, false));
+    // The code the checker calls is gone from the chain: refused, with the
+    // token as without it. And the claim that names the code which is
+    // gone: its own token does not help it, nor one the zero id.
+    let key = psio::to_key(&again.key());
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(
+        check_with(&chain, &calling, &calling_token),
+        (Some(CALLS_NOT_HELD.to_string()), true)
+    );
+    assert_eq!(
+        check_with(&chain, &direct, &token),
+        (Some(NOT_HELD.to_string()), false)
+    );
+    assert_eq!(
+        check_with(&chain, &claim_of(&chain, [0u8; 8], b"a proof"), &token),
+        (Some(NO_CODE.to_string()), false)
+    );
+    // NOTHING ELSE: no database.
+    let opens = store(
+        &mut chain,
+        &checker("(drop (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 1)))"),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&opens)).as_deref(), Some(NO_DATABASE));
+
+    // ONE PROFILE. This checker returns true only where (a * b) + c of a
+    // relaxed multiply-add is computed in two steps, as the strict profile
+    // does: a = b = 1 + 2^-12 and c = -(1 + 2^-11) give exactly 0 in two
+    // steps and 2^-24 fused. Stored under the performance version only, it
+    // is still run strict.
+    let strict_only = checker(
+        "(if (i32.eqz (i32x4.extract_lane 0 (f32x4.relaxed_madd \
+         (v128.const i32x4 0x3f800800 0 0 0) (v128.const i32x4 0x3f800800 0 0 0) \
+         (v128.const i32x4 0xbf801000 0 0 0)))) \
+         (then (call $setRetval (i32.const 0) (i32.const 1))))",
+    );
+    let profiled = store(&mut chain, &strict_only, 1);
+    assert_eq!(check(&chain, id_of(&profiled)), None);
+
+    // THE COUNT of different codes one check may run is the number in the
+    // limits for proofs, the claim's own code included: with room for one,
+    // code that calls other code is refused; with room for two it is taken.
+    let through = store(&mut chain, &calls(id_of(&profiled), own), 0);
+    let put_limits = |chain: &mut Chain, limits: &psibase::WasmConfigRow| {
+        let put = native_put(&limits_key, &psio::to_pssz(limits));
+        assert_eq!(chain.run(put).error_text(), None);
+    };
+    limits.numExecutionMemories = 1;
+    put_limits(&mut chain, &limits);
+    assert_eq!(check(&chain, id_of(&profiled)), None);
+    assert_eq!(
+        check(&chain, id_of(&through)).as_deref(),
+        Some("exceeded maximum number of running services")
+    );
+    // (an id is counted before it is looked for: with no room, a call to
+    // an id the chain does not hold is refused by the count)
+    assert_eq!(
+        check(&chain, id_of(&to_nothing)).as_deref(),
+        Some("exceeded maximum number of running services")
+    );
+    limits.numExecutionMemories = 2;
+    put_limits(&mut chain, &limits);
+    assert_eq!(check(&chain, id_of(&through)), None);
+    assert_eq!(
+        check(&chain, id_of(&to_nothing)).as_deref(),
+        Some(CALLS_NOT_HELD)
+    );
+
+    // V4. A MODULE THE LIMITS FOR PROOFS DO NOT ADMIT refuses every claim
+    // that names it, though the chain holds it: it was stored under the
+    // limits for transactions. Under limits that admit it, it is taken.
+    let two_pages = wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap();
+    let large = store(&mut chain, &two_pages, 0);
+    assert_eq!(check(&chain, id_of(&large)), None);
+    limits.vmOptions.max_pages = 1;
+    put_limits(&mut chain, &limits);
+    assert_eq!(
+        check(&chain, id_of(&large)).as_deref(),
+        Some(NOT_ADMITTED_FOR_PROOFS)
+    );
+    assert_eq!(check(&chain, id_of(&profiled)), None);
+    limits.vmOptions.max_pages = psibase::WasmConfigRow::default().vmOptions.max_pages;
+    put_limits(&mut chain, &limits);
+    assert_eq!(check(&chain, id_of(&large)), None);
+
+    // TWO VERSIONS of one code are one code: the same bytes stored under
+    // version 0 and under version 1. The claim is taken while either row
+    // is there, and refused when both are gone.
+    let v0 = store(&mut chain, &checker(&returns(1)), 0);
+    let v1 = store(&mut chain, &checker(&returns(1)), 1);
+    assert_eq!(v0.codeHash, v1.codeHash);
+    assert_eq!(check(&chain, id_of(&v0)), None);
+    let key = psio::to_key(&v0.key());
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(check(&chain, id_of(&v0)), None);
+    let key = psio::to_key(&v1.key());
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(check(&chain, id_of(&v0)).as_deref(), Some(NOT_HELD));
+
+    // THE ENTRY, as the code is entered and as the trace has it: no
+    // sender, the service its own id as a number, the method `verifySys`,
+    // the arguments the packed `VerifyArgs`. The conformance module puts
+    // the three words it was entered with and the size of its arguments
+    // into what it returns (so its claim is refused: that is not `true`).
+    let entered = psibase::code_id(
+        &chain
+            .block()
+            .db
+            .kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(conf()))
+            .unwrap()
+            .expect("the service's code row")
+            .codeHash,
+    );
+    let mut proof = MAGIC.to_vec();
+    proof.extend_from_slice(&8u32.to_le_bytes());
+    let trx = claim_of(&chain, entered, &proof);
+    let bc = chain.block();
+    let (traces, result) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    assert_eq!(
+        result.err().map(|e| e.what()).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    assert_eq!(traces.len(), 1);
+    let trace = &traces[0];
+    let signed = bc
+        .signed_hash_of(
+            trx.transaction.bytes(),
+            &psibase::sha256(trx.transaction.bytes()),
+        )
+        .unwrap();
+    let arguments = psio::to_pssz(&psibase::VerifyArgs {
+        transactionHash: signed,
+        claim: Claim {
+            service: AccountNumber::new(u64::from_le_bytes(entered)),
+            rawData: b"a key".to_vec(),
+        },
+        proof: proof.clone(),
+    });
+    let verify_sys = MethodNumber::from("verifySys");
+    let root = &trace.action_traces[0];
+    assert_eq!(
+        (
+            root.action.sender.value,
+            root.action.service.value.to_le_bytes(),
+            root.action.method,
+            &root.action.rawData[..]
+        ),
+        (0, entered, verify_sys, &arguments[..])
+    );
+    let mut words = 0u64.to_le_bytes().to_vec();
+    words.extend_from_slice(&entered);
+    words.extend_from_slice(&verify_sys.value.to_le_bytes());
+    words.extend_from_slice(&(arguments.len() as u32).to_le_bytes());
+    assert_eq!(&root.raw_retval[..], &words[..]);
+    drop(bc);
+
+    // THE SAME LOOKUP ON A STATE THE NODE ONLY READS (no block is being
+    // written): an id bound to code that is held, its hash and the version
+    // of its row; bound to code that is gone; never bound; the zero id.
+    use psinode_native::execution_context::code_of_id;
+    let database = psinode_native::db::Database::new(
+        chain.system_context.shared_database.clone(),
+        chain.revision.clone(),
+    );
+    let _reading = database.start_read().unwrap();
+    assert_eq!(
+        code_of_id(&database, id_of(&profiled)).unwrap(),
+        Some((profiled.codeHash, 1))
+    );
+    assert_eq!(
+        code_of_id(&database, id_of(&large)).unwrap(),
+        Some((large.codeHash, 0))
+    );
+    assert_eq!(code_of_id(&database, id_of(&v0)).unwrap(), None);
+    assert_eq!(code_of_id(&database, [7u8; 8]).unwrap(), None);
+    assert_eq!(code_of_id(&database, [0u8; 8]).unwrap(), None);
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach
@@ -796,15 +1910,25 @@ fn modes_and_local_checks() {
         Bytes(Vec<u8>),
     }
     use Arg::*;
+    // In verify mode by id the code is named by the id of its stored code
+    // (doc/consensus/claims-build.md, 3.2): the same module, with no
+    // account and no flag.
+    let by_id = conf_id(&chain);
     let run_in = |chain: &Chain, mode: DbMode, data: Vec<u8>| -> Option<String> {
         let bc = chain.block();
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        count_by_id(&tc);
+        let (sender, service) = if mode.verify_by_id() {
+            (AccountNumber::default(), by_id)
+        } else {
+            (conf(), conf())
+        };
         tc.exec_non_trx_action(
             0,
             Action {
-                sender: conf(),
-                service: conf(),
+                sender,
+                service,
                 method: MethodNumber::from("run"),
                 rawData: data,
             },
@@ -812,6 +1936,24 @@ fn modes_and_local_checks() {
         .err()
         .map(|e| e.what())
     };
+    // A 64-bit number of a script: its two halves, the low one first
+    let wide = |value: u64| [U32(value as u32), U32((value >> 32) as u32)];
+    // `call` (op 9) from the code named by id: as whom, to whom, with which
+    // flags; the callee's script is `inner`
+    let calls = |sender: u64, service: u64, flags: u64, inner: Vec<u8>| {
+        let mut args = Vec::new();
+        args.extend(wide(sender));
+        args.extend(wide(service));
+        args.extend(wide(MethodNumber::from("run").value));
+        args.push(Bytes(inner));
+        args.extend(wide(flags));
+        args.push(U32(16));
+        // (and it returns `true`, so what refuses is the call)
+        script(&[(9, args), (10, vec![Bytes(vec![1])])])
+    };
+    const NO_SECTIONS: &str = "subjective sections are disabled during proof verification";
+    const NOT_SUBJECTIVE: &str = "Sockets are only available during subjective execution";
+    const NO_HANDLE: &str = "Invalid bucket";
     let open = |db: u32, mode: u32| script(&[(11, vec![U32(db), Bytes(vec![]), U32(mode)])]);
     // (mode, script, the error or None), from plan 2.6 and
     // NativeFunctions.cpp:868-932.
@@ -822,27 +1964,271 @@ fn modes_and_local_checks() {
         // reached (NOTES.md).
         (
             "verify: native",
-            DbMode::verify(),
+            DbMode::verify_listed(),
             open(2, 1),
             Some("service may not open databases"),
         ),
         (
             "verify: service",
-            DbMode::verify(),
+            DbMode::verify_listed(),
             open(0, 1),
             Some("service may not open databases"),
         ),
         (
             "verify: clockTimeGet",
-            DbMode::verify(),
+            DbMode::verify_listed(),
             script(&[(5, vec![U32(0)])]),
             Some("clockGetTime cannot be called in a deterministic context"),
         ),
         (
             "verify: emitEvent",
+            DbMode::verify_listed(),
+            script(&[(29, vec![U32(0), Bytes(vec![1])])]),
+            Some("events can only be emitted by a transaction"),
+        ),
+        // Verify code of either kind opens, commits and aborts no section
+        // of the node's own data. FAULT (found by the second reading): the
+        // three calls were answered in verify mode.
+        (
+            "verify: checkoutSubjective",
+            DbMode::verify_listed(),
+            script(&[(22, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "verify: commitSubjective",
+            DbMode::verify_listed(),
+            script(&[(23, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "verify: abortSubjective",
+            DbMode::verify_listed(),
+            script(&[(24, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        // THE CODE A CLAIM NAMES BY ITS ID: what it is refused, each with
+        // its text. It is accepted only where it returns `true`.
+        (
+            "by id: returns true",
+            DbMode::verify(),
+            script(&[(10, vec![Bytes(vec![1])])]),
+            None,
+        ),
+        (
+            "by id: returns nothing",
+            DbMode::verify(),
+            script(&[(10, vec![Bytes(vec![])])]),
+            Some("the claim's code did not accept the proof"),
+        ),
+        (
+            "by id: native",
+            DbMode::verify(),
+            open(2, 1),
+            Some("service may not open databases"),
+        ),
+        (
+            "by id: service",
+            DbMode::verify(),
+            open(0, 1),
+            Some("service may not open databases"),
+        ),
+        (
+            "by id: clockTimeGet",
+            DbMode::verify(),
+            script(&[(5, vec![U32(0)])]),
+            Some("clockGetTime cannot be called in a deterministic context"),
+        ),
+        (
+            "by id: getRandom",
+            DbMode::verify(),
+            script(&[(6, vec![U32(8)])]),
+            Some("getRandom cannot be called in a deterministic context"),
+        ),
+        (
+            "by id: setMaxCpuTime",
+            DbMode::verify(),
+            script(&[(7, wide(1).into())]),
+            Some("setMaxCpuTime requires privileges"),
+        ),
+        (
+            "by id: checkoutSubjective",
+            DbMode::verify(),
+            script(&[(22, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "by id: commitSubjective",
+            DbMode::verify(),
+            script(&[(23, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "by id: abortSubjective",
+            DbMode::verify(),
+            script(&[(24, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "by id: socketOpen",
+            DbMode::verify(),
+            script(&[(25, vec![Bytes(vec![])])]),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "by id: socketSend",
+            DbMode::verify(),
+            script(&[(26, vec![U32(0), Bytes(vec![]), U32(0)])]),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "by id: socketSetFlags",
+            DbMode::verify(),
+            script(&[(27, vec![U32(0), U32(0), U32(0)])]),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "by id: readFile",
+            DbMode::verify(),
+            script(&[(28, vec![Bytes(b"x".to_vec()), U32(0)])]),
+            Some("Files are only available during subjective execution"),
+        ),
+        (
+            "by id: emitEvent",
             DbMode::verify(),
             script(&[(29, vec![U32(0), Bytes(vec![1])])]),
             Some("events can only be emitted by a transaction"),
+        ),
+        // It has no database handle and can come by none: every call on a
+        // handle finds none, nothing can be exported, and what it imports
+        // is an empty list (a close of handle 0 after it finds no handle).
+        (
+            "by id: kvOpenAt",
+            DbMode::verify(),
+            script(&[(12, vec![U32(0), Bytes(vec![]), U32(1)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvClose",
+            DbMode::verify(),
+            script(&[(13, vec![U32(0)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvPut",
+            DbMode::verify(),
+            script(&[(
+                16,
+                vec![U32(0), Bytes(b"k".to_vec()), Bytes(b"v".to_vec()), U32(0)],
+            )]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvRemove",
+            DbMode::verify(),
+            script(&[(17, vec![U32(0), Bytes(b"k".to_vec())])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvGet",
+            DbMode::verify(),
+            script(&[(18, vec![U32(0), Bytes(b"k".to_vec()), U32(8), U32(0)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvRemoveRange",
+            DbMode::verify(),
+            script(&[(
+                19,
+                vec![U32(0), Bytes(vec![]), Bytes(vec![]), U32(0), U32(1)],
+            )]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvScan",
+            DbMode::verify(),
+            script(&[(
+                2,
+                vec![
+                    U32(0),
+                    Bytes(vec![]),
+                    Bytes(vec![]),
+                    U32(0),
+                    U32(64),
+                    U32(1),
+                    U32(8),
+                ],
+            )]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: exportHandles, a handle",
+            DbMode::verify(),
+            script(&[(14, vec![Bytes(psio::to_pssz(&vec![0u32]))])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: exportHandles, none",
+            DbMode::verify(),
+            script(&[
+                (14, vec![Bytes(psio::to_pssz(&Vec::<u32>::new()))]),
+                (10, vec![Bytes(vec![1])]),
+            ]),
+            None,
+        ),
+        (
+            "by id: importHandles",
+            DbMode::verify(),
+            script(&[(15, vec![U32(16)]), (10, vec![Bytes(vec![1])])]),
+            None,
+        ),
+        (
+            "by id: importHandles gives no handle",
+            DbMode::verify(),
+            script(&[(15, vec![U32(16)]), (13, vec![U32(0)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvGetStorageUsage",
+            DbMode::verify(),
+            script(&[(20, vec![U32(16)])]),
+            Some("kvGetStorageUsage requires privileges"),
+        ),
+        // What it may call: verify code by its id, as itself; itself too.
+        (
+            "by id: calls itself",
+            DbMode::verify(),
+            calls(
+                by_id.value,
+                by_id.value,
+                0,
+                script(&[(10, vec![Bytes(vec![1])])]),
+            ),
+            None,
+        ),
+        (
+            "by id: calls as another sender",
+            DbMode::verify(),
+            calls(7, by_id.value, 0, script(&[])),
+            Some("service is not authorized to call as another sender"),
+        ),
+        (
+            "by id: calls an account",
+            DbMode::verify(),
+            calls(by_id.value, conf().value, 0, script(&[])),
+            Some("verify code calls code this chain does not hold"),
+        ),
+        (
+            "by id: a call in another run mode",
+            DbMode::verify(),
+            calls(by_id.value, by_id.value, 1, script(&[])),
+            Some("Can only change run mode in a transaction"),
+        ),
+        (
+            "by id: a call with a flag that is none",
+            DbMode::verify(),
+            calls(by_id.value, by_id.value, 99, script(&[])),
+            Some("Invalid call flags: 99"),
         ),
         ("rpc: read service", DbMode::rpc(), open(0, 1), None),
         (
@@ -1361,6 +2747,940 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// ── The claim gas record: native table 32 ──────────────────────────────────
+//
+// doc/consensus/claims-build.md, 4.2. The chain's limit for the proofs of
+// one transaction and its charge for making one verify code ready, the
+// pair that was in force before, and the block that changed it: one row,
+// which a privileged service writes and the node holds to the record's
+// rule (G1 to G5), and which is never removed.
+
+/// The key of the record's row.
+fn claim_gas_key() -> Vec<u8> {
+    psio::to_key(&psibase::claim_gas_key())
+}
+
+/// The row of a record.
+fn claim_gas_row(record: &psibase::claim_gas::Record) -> Vec<u8> {
+    psio::to_pssz(&psibase::ClaimGasRow::of_record(record))
+}
+
+/// The row the chain holds, if it has one.
+fn claim_gas_stored(chain: &Chain) -> Option<Vec<u8>> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(psibase::DbId::Native, &claim_gas_key())
+        .unwrap()
+}
+
+/// The record the node reads from the chain's state.
+fn claim_gas_read(chain: &Chain) -> Result<psibase::claim_gas::Record, String> {
+    psinode_native::native_functions::claim_gas_record(&chain.block().db).map_err(|e| e.what())
+}
+
+/// The number of the block the next run is in.
+fn next_block(chain: &Chain) -> u32 {
+    chain.block().current.borrow().header.blockNum
+}
+
+/// The privileged service puts the row of the record `make` gives for the
+/// number of the block the put is in: what the run ended with.
+fn put_claim_gas(
+    chain: &mut Chain,
+    make: impl Fn(u32) -> psibase::claim_gas::Record,
+) -> Option<String> {
+    let block = next_block(chain);
+    let value = claim_gas_row(&make(block));
+    chain.run(native_put(&claim_gas_key(), &value)).error_text()
+}
+
+/// A chain whose conformance service is privileged and has changed the
+/// pair once, and the record since.
+fn chain_with_a_changed_pair(name: &str) -> (Chain, psibase::claim_gas::Record) {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new(name);
+    chain.set_privileged(true);
+    let block = next_block(&chain);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let record = changed(&DEFAULT_RECORD, block, to);
+    let error = put_claim_gas(&mut chain, |block| changed(&DEFAULT_RECORD, block, to));
+    assert_eq!(error, None, "the first change");
+    assert_eq!(claim_gas_stored(&chain), Some(claim_gas_row(&record)));
+    (chain, record)
+}
+
+const CLAIM_GAS_FORMAT: &str = "ClaimGasRow has invalid format";
+const CLAIM_GAS_KEY: &str = "ClaimGasRow has incorrect key";
+const CLAIM_GAS_WITHOUT_PAIR: &str = "ClaimGasRow changes its record without its pair";
+const CLAIM_GAS_TOO_SOON: &str = "the claim gas pair changed less than 1,048,576 blocks ago";
+const CLAIM_GAS_NOT_RECORDED: &str = "ClaimGasRow does not record its change";
+const CLAIM_GAS_REMOVED: &str = "the claim gas record is not removed";
+
+/// A chain that never wrote the row is held to the default record: the
+/// pair a chain boots with as both pairs, never changed.
+#[test]
+fn a_chain_with_no_claim_gas_row_is_held_to_the_default_record() {
+    use psibase::claim_gas::{in_force, DEFAULT_PAIR, DEFAULT_RECORD};
+    let chain = Chain::new("claim-gas-default");
+    assert_eq!(
+        claim_gas_stored(&chain),
+        None,
+        "the first block writes no row"
+    );
+    assert_eq!(claim_gas_read(&chain), Ok(DEFAULT_RECORD));
+    // (whatever block a transaction names, and where it names none)
+    let record = claim_gas_read(&chain).unwrap();
+    assert_eq!(in_force(&record, Some(2)), DEFAULT_PAIR);
+    assert_eq!(in_force(&record, None), DEFAULT_PAIR);
+}
+
+/// A privileged service changes the pair by putting the record changed in
+/// the block of its put, and the node reads the new record from the state
+/// after. Which pair a transaction would be held to is shown here ON THE
+/// LIBRARY'S FUNCTION ALONE (`in_force` of the record read back: the pair
+/// before for a transaction that names a block before the change): no
+/// node holds a transaction to a pair yet. The row is counted for storage
+/// as any row a service writes.
+#[test]
+fn a_service_changes_the_claim_gas_pair_by_writing_its_record() {
+    use psibase::claim_gas::{changed, in_force, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-change");
+    chain.set_privileged(true);
+    let none = psibase::StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    let key = claim_gas_key();
+    let block = next_block(&chain);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let record = changed(&DEFAULT_RECORD, block, to);
+    let value = claim_gas_row(&record);
+    assert_eq!((key.as_slice(), value.len()), (&[0u8, 32, 0][..], 36));
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(claim_gas_stored(&chain), Some(value.clone()));
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    assert_eq!(
+        usage,
+        psibase::StorageUsage {
+            objectiveAdded: psibase::storage_cost(3, 36),
+            ..none.clone()
+        },
+        "counted by its key and its value"
+    );
+    assert_eq!(in_force(&record, Some(block - 1)), DEFAULT_PAIR);
+    assert_eq!(in_force(&record, Some(block)), to);
+    assert_eq!(in_force(&record, None), to);
+    // The same record again, a block later: taken, and nothing changes.
+    assert_eq!(next_block(&chain), block + 1);
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage, none);
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    // A service without the privilege opens no write handle to `native`:
+    // the record is as it was.
+    chain.set_privileged(false);
+    assert!(chain.run(native_put(&key, &value)).error_text().is_some());
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+}
+
+/// G1: the value is exactly a packing of the row, and that is looked at
+/// before the key.
+#[test]
+fn a_claim_gas_row_of_another_form_is_refused() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-form");
+    chain.set_privileged(true);
+    let key = claim_gas_key();
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let row = |chain: &Chain| claim_gas_row(&changed(&DEFAULT_RECORD, next_block(chain), to));
+    type Spoil = fn(Vec<u8>) -> Vec<u8>;
+    let forms: [(&str, Spoil); 4] = [
+        ("one byte short", |row: Vec<u8>| row[..35].to_vec()),
+        ("one byte more", |mut row: Vec<u8>| {
+            row.push(0);
+            row
+        }),
+        ("no bytes", |_: Vec<u8>| Vec::new()),
+        ("other bytes", |_: Vec<u8>| b"junk".to_vec()),
+    ];
+    for (name, spoil) in forms {
+        let value = spoil(row(&chain));
+        let error = chain.run(native_put(&key, &value)).error_text();
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    let mut other_key = key.clone();
+    other_key.push(0);
+    let short = row(&chain)[..35].to_vec();
+    let error = chain.run(native_put(&other_key, &short)).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT), "before the key");
+    // The row whole is taken: only its bytes were at fault.
+    let whole = row(&chain);
+    assert_eq!(chain.run(native_put(&key, &whole)).error_text(), None);
+    assert_eq!(claim_gas_stored(&chain), Some(whole));
+}
+
+/// G2: the key is the table's one key.
+#[test]
+fn a_claim_gas_row_under_another_key_is_refused() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-key");
+    chain.set_privileged(true);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let row = |chain: &Chain| claim_gas_row(&changed(&DEFAULT_RECORD, next_block(chain), to));
+    for (name, key) in [
+        ("index 1", vec![0u8, 32, 1]),
+        ("a byte after the index", vec![0, 32, 0, 0]),
+        ("the table alone", vec![0, 32]),
+    ] {
+        let value = row(&chain);
+        let error = chain.run(native_put(&key, &value)).error_text();
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_KEY), "{name}");
+        let there = chain
+            .block()
+            .db
+            .kv_get_raw(psibase::DbId::Native, &key)
+            .unwrap();
+        assert_eq!(there, None, "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The same row under the table's key is taken.
+    let value = row(&chain);
+    assert_eq!(
+        chain.run(native_put(&claim_gas_key(), &value)).error_text(),
+        None
+    );
+    assert_eq!(claim_gas_stored(&chain), Some(value));
+}
+
+/// G3: a put that keeps the pair in force keeps the whole record. FAULT:
+/// a row that makes the previous pair equal to the pair reads as a record
+/// that never changed, and could then change again at once; a row that
+/// moves the change block moves which pair a transaction is held to.
+#[test]
+fn the_claim_gas_record_does_not_change_without_its_pair() {
+    use psibase::claim_gas::{Pair, Record, DEFAULT_RECORD};
+    // No row: the default pair is in force.
+    let mut chain = Chain::new("claim-gas-without-pair-none");
+    chain.set_privileged(true);
+    let other = Pair {
+        limit: 1_000_000_000,
+        setup: 50_000,
+    };
+    let cases: [(&str, &dyn Fn(u32) -> Record); 3] = [
+        ("the default pair with a change block", &|block: u32| {
+            Record {
+                change_block: block,
+                ..DEFAULT_RECORD
+            }
+        }),
+        ("the default pair with another previous pair", &|_: u32| {
+            Record {
+                previous: other,
+                ..DEFAULT_RECORD
+            }
+        }),
+        ("both", &|block: u32| Record {
+            previous: other,
+            change_block: block,
+            ..DEFAULT_RECORD
+        }),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_WITHOUT_PAIR), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The default record as it is, is taken: the chain then has the row.
+    assert_eq!(put_claim_gas(&mut chain, |_| DEFAULT_RECORD), None);
+    assert_eq!(
+        claim_gas_stored(&chain),
+        Some(claim_gas_row(&DEFAULT_RECORD))
+    );
+
+    // A row: the pair changed once.
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-without-pair");
+    let cases: [(&str, &dyn Fn(u32) -> Record); 3] = [
+        ("the change block moved to this block", &|block: u32| {
+            Record {
+                change_block: block,
+                ..record
+            }
+        }),
+        ("the previous pair made equal to the pair", &|_: u32| {
+            Record {
+                previous: record.current,
+                ..record
+            }
+        }),
+        (
+            "the record of a chain that never changed, with this pair",
+            &|_: u32| Record {
+                previous: record.current,
+                change_block: 0,
+                ..record
+            },
+        ),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_WITHOUT_PAIR), "{name}");
+        assert_eq!(
+            claim_gas_stored(&chain),
+            Some(claim_gas_row(&record)),
+            "{name}"
+        );
+    }
+}
+
+/// G4: the pair changes once in 1,048,576 blocks, whatever it changes to.
+/// Each put here is the record changed in the block of its put: only the
+/// time is wrong. FAULT: a second change while transactions can still name
+/// a block under the pair before the first would leave them held to a pair
+/// their signers never read.
+#[test]
+fn the_claim_gas_pair_does_not_change_again_within_its_reach() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-too-soon");
+    let other = Pair {
+        limit: 3_000_000_000,
+        setup: 60_000,
+    };
+    for (name, to) in [
+        ("another pair", other),
+        ("back to the pair before", record.previous),
+        (
+            "another setup alone",
+            Pair {
+                setup: 70_000,
+                ..record.current
+            },
+        ),
+    ] {
+        let error = put_claim_gas(&mut chain, |block| changed(&record, block, to));
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON), "{name}");
+        assert_eq!(
+            claim_gas_stored(&chain),
+            Some(claim_gas_row(&record)),
+            "{name}"
+        );
+    }
+
+    // Twice in one block: the second put finds the record the first left.
+    // The run fails, and the first change with it.
+    let mut chain = Chain::new("claim-gas-twice");
+    chain.set_privileged(true);
+    let key = claim_gas_key();
+    let block = next_block(&chain);
+    let first = changed(&DEFAULT_RECORD, block, other);
+    let second = changed(
+        &first,
+        block,
+        Pair {
+            limit: 4_000_000_000,
+            setup: 60_000,
+        },
+    );
+    let (first, second) = (claim_gas_row(&first), claim_gas_row(&second));
+    let error = chain
+        .run(native_puts(&[(&key, &first, 0), (&key, &second, 0)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON));
+    assert_eq!(claim_gas_stored(&chain), None);
+    // The first change put twice in one run is one change.
+    let first = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&chain), other));
+    let error = chain
+        .run(native_puts(&[(&key, &first, 0), (&key, &first, 0)]))
+        .error_text();
+    assert_eq!(error, None);
+    assert_eq!(claim_gas_stored(&chain), Some(first));
+}
+
+/// G5: a put that changes the pair is the record changed in the block of
+/// the put: the pair that was in force as its previous pair, that block as
+/// its change block. FAULT: a change block in the past holds transactions
+/// already signed under the old pair to the new one; one in the future
+/// holds every transaction to the previous pair the row names.
+#[test]
+fn a_change_of_the_claim_gas_pair_is_recorded_in_its_row() {
+    use psibase::claim_gas::{changed, Pair, Record, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-recorded");
+    chain.set_privileged(true);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let change = |block: u32| changed(&DEFAULT_RECORD, block, to);
+    let cases: [(&str, &dyn Fn(u32) -> Record); 5] = [
+        ("recorded one block back", &|block: u32| Record {
+            change_block: block - 1,
+            ..change(block)
+        }),
+        ("recorded one block on", &|block: u32| Record {
+            change_block: block + 1,
+            ..change(block)
+        }),
+        ("recorded in block 0", &|block: u32| Record {
+            change_block: 0,
+            ..change(block)
+        }),
+        ("another previous pair", &|block: u32| Record {
+            previous: Pair { limit: 1, setup: 1 },
+            ..change(block)
+        }),
+        ("the new pair as its own previous pair", &|block: u32| {
+            Record {
+                previous: to,
+                ..change(block)
+            }
+        }),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_NOT_RECORDED), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The record changed in the block of the put is taken.
+    let block = next_block(&chain);
+    assert_eq!(put_claim_gas(&mut chain, &change), None);
+    assert_eq!(
+        claim_gas_stored(&chain),
+        Some(claim_gas_row(&change(block)))
+    );
+}
+
+/// A put whose condition does not hold writes nothing, and its row is held
+/// to the rule all the same, as every row of `native` a service writes.
+#[test]
+fn a_put_of_the_claim_gas_row_is_checked_whether_or_not_its_condition_holds() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let other = Pair {
+        limit: 3_000_000_000,
+        setup: 60_000,
+    };
+    let key = claim_gas_key();
+    // A row is there, and the condition is "where there is none" (1).
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-condition");
+    let stored = claim_gas_row(&record);
+    let soon = claim_gas_row(&changed(&record, next_block(&chain), other));
+    let error = chain.run(native_puts(&[(&key, &soon, 1)])).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON));
+    let error = chain
+        .run(native_puts(&[(&key, &b"junk"[..], 1)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT));
+    assert_eq!(claim_gas_stored(&chain), Some(stored.clone()));
+    // No row is there, and the condition is "where there is one" (2).
+    let mut chain = Chain::new("claim-gas-condition-none");
+    chain.set_privileged(true);
+    let error = chain
+        .run(native_puts(&[(&key, &b"junk"[..], 2)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT));
+    let unrecorded = claim_gas_row(&changed(&DEFAULT_RECORD, 0, other));
+    let error = chain
+        .run(native_puts(&[(&key, &unrecorded, 2)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_NOT_RECORDED));
+    // A row the rule takes, under that condition: no error, and no row.
+    let taken = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&chain), other));
+    assert_eq!(
+        chain.run(native_puts(&[(&key, &taken, 2)])).error_text(),
+        None
+    );
+    assert_eq!(claim_gas_stored(&chain), None);
+}
+
+/// The row is never removed, by its key or in a range: a chain that has
+/// set a pair does not fall back to the default record.
+#[test]
+fn the_claim_gas_record_is_not_removed() {
+    use psibase::claim_gas::DEFAULT_RECORD;
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-removed");
+    let key = claim_gas_key();
+    let stored = claim_gas_row(&record);
+    let error = chain.run(native_remove(&key)).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_REMOVED));
+    assert_eq!(claim_gas_stored(&chain), Some(stored.clone()));
+    let error = chain
+        .run(native_remove_range(&[0, 32], &[0, 33]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_REMOVED), "in a range");
+    assert_eq!(claim_gas_stored(&chain), Some(stored));
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    // Of a key that has no row nothing is asked, as everywhere in `native`.
+    let mut chain = Chain::new("claim-gas-removed-none");
+    chain.set_privileged(true);
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(claim_gas_read(&chain), Ok(DEFAULT_RECORD));
+}
+
+/// The rule itself, by the vector file's cases (`table.puts` of
+/// `claim-gas.json`, which the node program written in C++ is to read
+/// too), through the one function a put of the row calls: the row there,
+/// the number of the block, the key and the value, and what the put ends
+/// with. A test chain does not reach 1,048,576 blocks: the cases at the
+/// reach are held here. Then the file's `change` cases, each as a put.
+#[test]
+fn a_put_of_the_claim_gas_row_is_as_the_vectors_say() {
+    use psibase::claim_gas::{changed, Pair, Record};
+    use psinode_native::native_functions::verify_claim_gas_put;
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let table = &file["table"];
+    assert_eq!(table["number"].as_u64(), Some(32));
+    assert_eq!(unhex(table["key"].as_str().unwrap()), claim_gas_key());
+    assert_eq!(table["removed"].as_str(), Some(CLAIM_GAS_REMOVED));
+    let bytes = |v: &serde_json::Value| unhex(v.as_str().unwrap());
+    let mut failures = Vec::new();
+    let mut texts = std::collections::BTreeMap::new();
+    let mut accepted = 0;
+    for case in table["puts"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let before = case["before"].as_str().map(unhex);
+        let block = u32::try_from(case["block"].as_u64().unwrap()).unwrap();
+        let result = verify_claim_gas_put(
+            &bytes(&case["key"]),
+            &bytes(&case["value"]),
+            before.as_deref(),
+            block,
+        )
+        .map_err(|e| e.what());
+        let expected = match case["outcome"].as_str().unwrap() {
+            "accepted" => Ok(()),
+            "refused" => Err(case["why"].as_str().unwrap().to_string()),
+            other => panic!("{name}: outcome {other}"),
+        };
+        if result != expected {
+            failures.push(format!("{name}: {result:?}, the file: {expected:?}"));
+        }
+        match expected {
+            Ok(()) => accepted += 1,
+            Err(why) => *texts.entry(why).or_insert(0) += 1,
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let seen: Vec<&str> = texts.keys().map(String::as_str).collect();
+    let mut all = vec![
+        CLAIM_GAS_FORMAT,
+        CLAIM_GAS_KEY,
+        CLAIM_GAS_WITHOUT_PAIR,
+        CLAIM_GAS_TOO_SOON,
+        CLAIM_GAS_NOT_RECORDED,
+    ];
+    all.sort();
+    assert_eq!(seen, all, "G1 to G5");
+    assert!(accepted >= 11, "{accepted}");
+
+    let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let (mut may, mut may_not) = (0, 0);
+    for case in file["change"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let before = Record {
+            current: Pair {
+                limit: n64(&case["limit"]),
+                setup: n64(&case["setup"]),
+            },
+            previous: Pair {
+                limit: n64(&case["previousLimit"]),
+                setup: n64(&case["previousSetup"]),
+            },
+            change_block: u32::try_from(case["changeBlock"].as_u64().unwrap()).unwrap(),
+        };
+        let block = u32::try_from(case["block"].as_u64().unwrap()).unwrap();
+        let to = Pair {
+            limit: before.current.limit + 1,
+            setup: before.current.setup,
+        };
+        let result = verify_claim_gas_put(
+            &claim_gas_key(),
+            &claim_gas_row(&changed(&before, block, to)),
+            Some(claim_gas_row(&before).as_slice()),
+            block,
+        )
+        .map_err(|e| e.what());
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(result, Ok(()), "{name}");
+                may += 1;
+            }
+            "refused" => {
+                assert_eq!(result, Err(CLAIM_GAS_TOO_SOON.to_string()), "{name}");
+                may_not += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(may >= 3 && may_not >= 3, "{may} and {may_not}");
+}
+
+// THE FURTHER CODE ENTRIES OF ACCOUNTS (gofractally/psibase#3374): native
+// table 34, one row an account beside its code row, which a privileged
+// service writes (`setcode`) and the node holds, at every put, to the one
+// canonical form (`psibase::CodeEntriesRow::canonical`).
+
+/// The key of an account's row of code entries.
+fn entries_key(name: &str) -> Vec<u8> {
+    psio::to_key(&psibase::code_entries_key(name.parse().unwrap()))
+}
+
+/// The row of an account with these entries, packed: each a kind and the
+/// byte its hash is 32 of.
+fn entries_row(name: &str, entries: &[(u8, u8)]) -> Vec<u8> {
+    psio::to_pssz(&psibase::CodeEntriesRow {
+        account: name.parse().unwrap(),
+        entries: entries
+            .iter()
+            .map(|(kind, byte)| psibase::CodeEntry {
+                kind: *kind,
+                hash: [*byte; 32],
+            })
+            .collect(),
+    })
+}
+
+/// `code-entries.json`: the rows of table 34 and what each is held to,
+/// written by a program that packs and reads the row by itself. The node
+/// program written in C++ is to read the same file.
+fn code_entries_vectors() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-entries.json"
+    ))
+    .unwrap()
+}
+
+/// The cases of the vector file with a member this node does not know
+/// (in the row, in each entry, in one entry among others): each its name
+/// and its bytes. A reader that skips what it does not know reads a row
+/// from every one of them, so a check built on such a reader takes them;
+/// that is asserted here, of each.
+fn rows_with_a_member_more() -> Vec<(String, Vec<u8>)> {
+    let file = code_entries_vectors();
+    let rows: Vec<(String, Vec<u8>)> = file["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case.get("skipping").is_some())
+        .map(|case| {
+            assert_eq!(case["key"].as_str().map(unhex), Some(entries_key("alice")));
+            (
+                case["name"].as_str().unwrap().to_string(),
+                unhex(case["value"].as_str().unwrap()),
+            )
+        })
+        .collect();
+    assert!(rows.len() >= 4);
+    for (name, value) in &rows {
+        assert!(
+            psio::from_pssz::<psibase::CodeEntriesRow>(value).is_ok(),
+            "{name}: a reader that skips what it does not know reads a row"
+        );
+    }
+    rows
+}
+
+/// The row the chain holds under a key of `native`, if it has one.
+fn native_stored(chain: &Chain, key: &[u8]) -> Option<Vec<u8>> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(psibase::DbId::Native, key)
+        .unwrap()
+}
+
+/// A privileged service puts, changes and removes an account's row of
+/// code entries, and each write is counted for storage as any row a
+/// service writes: by the row's key and value, and by the difference when
+/// a row takes the place of another. A service without the privilege
+/// writes none.
+#[test]
+fn a_privileged_service_writes_an_accounts_code_entries() {
+    use psibase::{storage_cost, StorageUsage};
+    let mut chain = Chain::new("code-entries");
+    chain.set_privileged(true);
+    let none = StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    let key = entries_key("alice");
+    assert_eq!(key, [0, 34, 0, 0x09, 0x17, 0x8f, 0, 0, 0, 0, 0]);
+    let one = entries_row("alice", &[(psibase::SITE_KIND, 0xab)]);
+    let two = entries_row("alice", &[(psibase::SITE_KIND, 0xab), (2, 0xcd)]);
+    assert_eq!((one.len(), two.len()), (54, 92));
+    assert_eq!(native_stored(&chain, &key), None, "no account has a row");
+
+    let (trace, usage) = chain.run_usage(native_put(&key, &one));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(one.clone()));
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveAdded: storage_cost(11, 54),
+            ..none.clone()
+        },
+        "a new row: its key and its value"
+    );
+    // One entry more: the difference.
+    let (trace, usage) = chain.run_usage(native_put(&key, &two));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(two.clone()));
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveAdded: storage_cost(11, 92) - storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    // Another hash under a kind: the row is as long as it was.
+    let other = entries_row("alice", &[(psibase::SITE_KIND, 0xef), (2, 0xcd)]);
+    let (trace, usage) = chain.run_usage(native_put(&key, &other));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(other));
+    assert_eq!(usage, none);
+    // A ROW WITH A MEMBER THIS NODE DOES NOT KNOW IS NOT WRITTEN, though
+    // a reader that skips such members reads a row from it: the check is
+    // of the exact bytes. What was there stays.
+    let there = native_stored(&chain, &key);
+    for (name, wider) in rows_with_a_member_more() {
+        let (trace, usage) = chain.run_usage(native_put(&key, &wider));
+        assert_eq!(
+            trace.error_text().as_deref(),
+            Some("CodeEntriesRow has invalid format"),
+            "{name}"
+        );
+        assert_eq!(usage, none, "{name}");
+        assert_eq!(native_stored(&chain, &key), there, "{name}");
+    }
+    // One entry fewer: the difference, as removed.
+    let (trace, usage) = chain.run_usage(native_put(&key, &one));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveRemoved: storage_cost(11, 92) - storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    // Another account's row is another row.
+    let bob = entries_key("bob");
+    let bobs = entries_row("bob", &[(7, 1)]);
+    assert_eq!(chain.run(native_put(&bob, &bobs)).error_text(), None);
+    assert_eq!(native_stored(&chain, &bob), Some(bobs.clone()));
+    assert_eq!(native_stored(&chain, &key), Some(one.clone()));
+    // The row removed: an account with no entry has no row.
+    let (trace, usage) = chain.run_usage(native_remove(&key));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), None);
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveRemoved: storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    assert_eq!(native_stored(&chain, &bob), Some(bobs.clone()));
+
+    // A service without the privilege opens no write handle to `native`:
+    // it neither puts a row nor removes one.
+    chain.set_privileged(false);
+    const NO_DATABASE: &str = "service may not open databases";
+    let error = chain.run(native_put(&key, &one)).error_text();
+    assert_eq!(error.as_deref(), Some(NO_DATABASE));
+    assert_eq!(native_stored(&chain, &key), None);
+    let error = chain.run(native_remove(&bob)).error_text();
+    assert_eq!(error.as_deref(), Some(NO_DATABASE));
+    assert_eq!(native_stored(&chain, &bob), Some(bobs));
+}
+
+/// Every put of a row of table 34 is held to the canonical form, whoever
+/// makes it: a row that breaks a rule is refused in that rule's own words
+/// (the library's, `psibase::NotCodeEntries`), fails its transaction, and
+/// leaves what was there. Where there was no row, and where there was one.
+#[test]
+fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
+    const FORMAT: &str = "CodeEntriesRow has invalid format";
+    const KEY: &str = "CodeEntriesRow has incorrect key";
+    const NO_ACCOUNT: &str =
+        "CodeEntriesRow is of an account whose primary is 0, which is no account";
+    const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
+    const KIND_ZERO: &str =
+        "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
+    const ZERO_HASH: &str = "CodeEntriesRow has an entry whose hash is all zeros";
+    const NOT_RISING: &str = "CodeEntriesRow's kinds do not strictly rise";
+    const NUMBER_255: &str = "#aaaaaaaaaaaaa+255";
+    assert_eq!(entries_key(NUMBER_255)[3..], [0, 0, 0, 0, 0, 0, 0, 255]);
+    let key = entries_key("alice");
+    let good = entries_row("alice", &[(1, 0xab), (2, 0xcd)]);
+    let mut longer = good.clone();
+    longer.push(0);
+    let mut longer_key = key.clone();
+    longer_key.push(0);
+    let cases: Vec<(&str, Vec<u8>, Vec<u8>, &str)> = vec![
+        ("other bytes", key.clone(), b"junk".to_vec(), FORMAT),
+        ("no bytes", key.clone(), Vec::new(), FORMAT),
+        ("one byte more", key.clone(), longer, FORMAT),
+        (
+            "one byte short",
+            key.clone(),
+            good[..good.len() - 1].to_vec(),
+            FORMAT,
+        ),
+        (
+            "another account's key",
+            entries_key("bob"),
+            good.clone(),
+            KEY,
+        ),
+        ("a key that goes on", longer_key, good.clone(), KEY),
+        // (account 0, whose name is the empty one, is no account; nor is
+        // a number whose primary is 0: the last of them, 255, is written
+        // as the primary 0 in 13 letters and its last byte)
+        (
+            "account 0",
+            entries_key(""),
+            entries_row("", &[(1, 0xab), (2, 0xcd)]),
+            NO_ACCOUNT,
+        ),
+        (
+            "account 0 with no entry",
+            entries_key(""),
+            entries_row("", &[]),
+            NO_ACCOUNT,
+        ),
+        (
+            "the account numbered 255",
+            entries_key(NUMBER_255),
+            entries_row(NUMBER_255, &[(1, 0xab), (2, 0xcd)]),
+            NO_ACCOUNT,
+        ),
+        ("no entry", key.clone(), entries_row("alice", &[]), NO_ENTRY),
+        (
+            "kind 0",
+            key.clone(),
+            entries_row("alice", &[(0, 0xab), (1, 0xcd)]),
+            KIND_ZERO,
+        ),
+        (
+            "a hash of zeros",
+            key.clone(),
+            entries_row("alice", &[(1, 0xab), (2, 0)]),
+            ZERO_HASH,
+        ),
+        (
+            "a kind twice",
+            key.clone(),
+            entries_row("alice", &[(1, 0xab), (1, 0xcd)]),
+            NOT_RISING,
+        ),
+        (
+            "kinds falling",
+            key.clone(),
+            entries_row("alice", &[(2, 0xab), (1, 0xcd)]),
+            NOT_RISING,
+        ),
+    ];
+    let texts: std::collections::BTreeSet<&str> = cases.iter().map(|case| case.3).collect();
+    assert_eq!(texts.len(), 7, "a text for each rule");
+
+    // THE CAUSE of each refusal is the node's cause for an argument (8,
+    // `causes` of host-api.json; the vector file states it), never the
+    // service's own abort (0).
+    let file = code_entries_vectors();
+    let cause = file["put"]["cause"].as_u64().map(|cause| cause as u32);
+    assert_eq!(cause, Some(psinode_native::error::Cause::Argument as u32));
+    assert_eq!(cause, Some(8));
+
+    // Where the account has no row.
+    let mut chain = Chain::new("code-entries-rules");
+    chain.set_privileged(true);
+    for (name, at, value, text) in &cases {
+        let error = chain.run(native_put(at, value)).error_text();
+        assert_eq!(error.as_deref(), Some(*text), "{name}");
+        assert_eq!(chain.last_cause, cause, "{name}");
+        assert_eq!(native_stored(&chain, at), None, "{name}");
+    }
+    // The row in canonical form is taken: only the rows were at fault.
+    assert_eq!(chain.run(native_put(&key, &good)).error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(good.clone()));
+    // Where it has one: the row stays as it was.
+    for (name, at, value, text) in &cases {
+        let error = chain.run(native_put(at, value)).error_text();
+        assert_eq!(error.as_deref(), Some(*text), "{name}, over a row");
+        assert_eq!(chain.last_cause, cause, "{name}, over a row");
+        assert_eq!(native_stored(&chain, &key), Some(good.clone()), "{name}");
+    }
+    // A row with a member this node does not know, over the row: refused
+    // for its format, as any bytes that are not exactly a packed row.
+    for (name, wider) in rows_with_a_member_more() {
+        let error = chain.run(native_put(&key, &wider)).error_text();
+        assert_eq!(error.as_deref(), Some(FORMAT), "{name}");
+        assert_eq!(chain.last_cause, cause, "{name}");
+        assert_eq!(native_stored(&chain, &key), Some(good.clone()), "{name}");
+    }
+
+    // THE VECTOR FILE, row by row, each as a put where its key has no
+    // row: taken and stored as it is, or refused in the file's words with
+    // that cause, nothing stored. The table is the key's first two bytes,
+    // and every key of table 34 reaches this check whatever follows them
+    // (another index, a longer key). A key that is not of table 34 does
+    // not: such a put ends with another table's refusal, and the case is
+    // the library's alone.
+    let mut chain = Chain::new("code-entries-vectors");
+    chain.set_privileged(true);
+    let (mut taken, mut refused, mut elsewhere) = (0, 0, 0);
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let at = unhex(case["key"].as_str().unwrap());
+        let value = unhex(case["value"].as_str().unwrap());
+        let error = chain.run(native_put(&at, &value)).error_text();
+        if !at.starts_with(&[0, 34]) {
+            assert!(error.is_some(), "{name}");
+            assert_ne!(error.as_deref(), case["why"].as_str(), "{name}");
+            elsewhere += 1;
+            continue;
+        }
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(error, None, "{name}");
+                assert_eq!(native_stored(&chain, &at), Some(value), "{name}");
+                assert_eq!(chain.run(native_remove(&at)).error_text(), None);
+                taken += 1;
+            }
+            "refused" => {
+                assert_eq!(error.as_deref(), case["why"].as_str(), "{name}");
+                assert_eq!(chain.last_cause, cause, "{name}");
+                texts.insert(error.unwrap());
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+        assert_eq!(native_stored(&chain, &at), None, "{name}");
+    }
+    assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
+    assert!(taken >= 9 && refused >= 43 && elsewhere == 3);
+}
+
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what
 /// a service's put and remove in the two tables of attesting delta sets end
 /// with, and the row after. The outcomes are the file's, written by hand in
@@ -1469,7 +3789,11 @@ fn a_transactions_claim_that_names_no_service_is_refused() {
         cases += 1;
         assert_eq!(case["outcome"], "refused");
         let transaction = Transaction {
-            tapos: Default::default(),
+            tapos: psibase::Tapos {
+                refBlockIndex: chain.head_slot(),
+                claimBudget: one_claim_budget(),
+                ..Default::default()
+            },
             actions: vec![Action {
                 sender: conf(),
                 service: conf(),
@@ -1477,14 +3801,19 @@ fn a_transactions_claim_that_names_no_service_is_refused() {
             }],
             claims: vec![Claim::default()],
         };
-        let trx = Rc::new(SignedTransaction {
+        let trx = SignedTransaction {
             transaction: psio::pssz::Nested::new(&transaction).unwrap(),
             proofs: vec![unhex(case["proof"].as_str().unwrap())],
             subjectiveData: None,
-        });
-        let bc = chain.block();
-        let (_trace, result) = bc.verify_proof(&trx, 0, None, &[0u8; 32]);
-        assert!(result.is_err(), "a proof of {:?} was taken", case["proof"]);
+        };
+        // (with the budget of a claim, so that it is the claim that is
+        // refused)
+        assert_eq!(
+            chain.check_proofs(&trx).err().as_deref(),
+            Some("a transaction's claim names no code"),
+            "a proof of {:?}",
+            case["proof"]
+        );
     }
     assert_eq!(cases, 2);
 }
@@ -1511,14 +3840,22 @@ fn get_sequence_is_a_transactions_and_a_block_has_2_to_the_24() {
     // (a verify service, so that it runs in proof verification at all;
     // in a transaction it may call like any other)
     chain.set_privileged(true);
+    // (the code a claim names is the same module, named by its id)
+    let by_id = conf_id(&chain);
     let run = |bc: &Rc<BlockContext>, mode: DbMode| -> Option<String> {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        count_by_id(&tc);
+        let (sender, service) = if mode.verify_by_id() {
+            (AccountNumber::default(), by_id)
+        } else {
+            (conf(), conf())
+        };
         tc.exec_non_trx_action(
             0,
             Action {
-                sender: conf(),
-                service: conf(),
+                sender,
+                service,
                 method: MethodNumber::from("run"),
                 rawData: Vec::new(),
             },
@@ -1533,7 +3870,8 @@ fn get_sequence_is_a_transactions_and_a_block_has_2_to_the_24() {
         ("speculative", DbMode::speculative(), None),
         ("rpc", DbMode::rpc(), Some(REFUSED)),
         ("callback", DbMode::callback(), Some(REFUSED)),
-        ("verify", DbMode::verify(), Some(REFUSED)),
+        ("verify", DbMode::verify_listed(), Some(REFUSED)),
+        ("the code a claim names", DbMode::verify(), Some(REFUSED)),
     ] {
         assert_eq!(run(&bc, mode).as_deref(), expected, "{name}");
     }
@@ -1662,4 +4000,5955 @@ fn a_blocks_time_is_later_than_its_parents_and_within_range() {
         Some("a block's time must be within 1970 to 2106")
     );
     assert_eq!(start_at(psibase::BlockTime::from_ticks(u32::MAX - 1)), None);
+}
+
+// ---------------------------------------------------------------------
+// A SERVICE HAS A CLAIM CHECKED: `call` IN THE RUN MODE `verify`
+// (doc/consensus/claims-build.md, 3.5). The value 3 of `call`'s `flags`:
+// `service` is then the id of stored code, and the node runs that code as
+// it runs the code a transaction's claim names (3.2), for whoever asks.
+
+/// `call`'s flag value for the run mode `verify`. The number is the rule:
+/// these tests do not read it from the node.
+const RUN_MODE_VERIFY: u64 = 3;
+
+/// A script of the conformance service (`rust/node/conformance`), op by
+/// op.
+struct Ops(Vec<u8>);
+
+impl Ops {
+    fn new() -> Ops {
+        Ops(MAGIC.to_vec())
+    }
+    fn word(mut self, value: u32) -> Ops {
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+    /// The number of an operation: what follows are its arguments
+    fn op(self, number: u32) -> Ops {
+        self.word(number)
+    }
+    fn wide(self, value: u64) -> Ops {
+        self.word(value as u32).word((value >> 32) as u32)
+    }
+    fn bytes(self, bytes: &[u8]) -> Ops {
+        let mut ops = self.word(bytes.len() as u32);
+        ops.0.extend_from_slice(bytes);
+        ops
+    }
+    /// Op 9, `call`: what it appends to the output is the call's result
+    /// (8 bytes) and the `dest` bytes of its destination, which hold EE
+    /// where nothing was written.
+    fn call(
+        self,
+        sender: u64,
+        service: u64,
+        method: u64,
+        args: &[u8],
+        flags: u64,
+        dest: u32,
+    ) -> Ops {
+        self.op(9)
+            .wide(sender)
+            .wide(service)
+            .wide(method)
+            .bytes(args)
+            .wide(flags)
+            .word(dest)
+    }
+    /// Op 10, `setRetval`: the script's output is then not what the
+    /// service returns.
+    fn returns(self, value: &[u8]) -> Ops {
+        self.op(10).bytes(value)
+    }
+    fn done(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// What one `call` of a script appended to its output at `at`: the call's
+/// result and the `dest` bytes of its destination.
+fn call_answer(output: &[u8], at: usize, dest: usize) -> (i64, Vec<u8>) {
+    (
+        i64::from_le_bytes(output[at..at + 8].try_into().unwrap()),
+        output[at + 8..at + 8 + dest].to_vec(),
+    )
+}
+
+/// The errors of the calls an action made, in their order, as its trace
+/// has them: `None` for a call that did not fail.
+fn errors_of_calls(action: &psibase::ActionTrace) -> Vec<Option<String>> {
+    action
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One action in this mode, in a block that is not kept: what the action
+/// returned, or the text it failed with.
+fn act_in(chain: &Chain, mode: DbMode, action: Action) -> Result<Vec<u8>, String> {
+    let bc = chain.block();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    count_by_id(&tc);
+    let result = tc.exec_non_trx_action(0, action);
+    let trace = tc.take_trace();
+    match result {
+        Ok(()) => Ok(trace.action_traces[0].raw_retval.clone()),
+        Err(e) => {
+            tc.set_failed();
+            Err(e.what())
+        }
+    }
+}
+
+/// A script run by the conformance service under its account, in this
+/// mode: [`act_in`].
+fn script_in(chain: &Chain, mode: DbMode, script: Vec<u8>) -> Result<Vec<u8>, String> {
+    act_in(
+        chain,
+        mode,
+        Action {
+            sender: conf(),
+            service: conf(),
+            method: MethodNumber::from("run"),
+            rawData: script,
+        },
+    )
+}
+
+/// Stores a module as code the chain runs, under a version: its row. (The
+/// conformance service writes the row, so it has the privilege here.)
+fn store_code(chain: &mut Chain, module: &[u8], vm_version: u8) -> psibase::CodeByHashRow {
+    let row = psibase::CodeByHashRow::of_module(module, 0, vm_version);
+    let put = native_put(&psio::to_key(&row.key()), &psio::to_pssz(&row));
+    assert_eq!(chain.run(put).error_text(), None);
+    row
+}
+
+/// The id of a row's code, as the number its 8 bytes are
+fn id_number(row: &psibase::CodeByHashRow) -> u64 {
+    u64::from_le_bytes(psibase::code_id(&row.codeHash))
+}
+
+/// A checker that reads its proof: the last byte of its arguments, which
+/// is the last byte of the proof of a packed `VerifyArgs`. `y`: it returns
+/// 01. `n`: 00. `2`: the two bytes 01 00. `a`: it aborts with "no".
+/// Anything else, and no arguments: it returns nothing.
+fn reads_proof() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $args i32) (param $len i32)
+    (local $last i32)
+    (if (i32.eqz (local.get $len)) (then (return)))
+    (local.set $last
+      (i32.load8_u (i32.sub (i32.add (local.get $args) (local.get $len)) (i32.const 1))))
+    (if (i32.eq (local.get $last) (i32.const 121))
+      (then (call $setRetval (i32.const 0) (i32.const 1))))
+    (if (i32.eq (local.get $last) (i32.const 110))
+      (then (call $setRetval (i32.const 1) (i32.const 1))))
+    (if (i32.eq (local.get $last) (i32.const 50))
+      (then (call $setRetval (i32.const 0) (i32.const 2))))
+    (if (i32.eq (local.get $last) (i32.const 97))
+      (then (call $abort (i32.const 2) (i32.const 2))))))"#,
+    )
+    .unwrap()
+}
+
+/// The arguments of a claim's check for the code `id`, with this proof
+fn verify_args(id: u64, proof: &[u8]) -> Vec<u8> {
+    let args = psio::to_pssz(&psibase::VerifyArgs {
+        transactionHash: [0x5a; 32],
+        claim: Claim {
+            service: AccountNumber::new(id),
+            rawData: b"a key".to_vec(),
+        },
+        proof: proof.to_vec(),
+    });
+    // (what `reads_proof` reads)
+    assert_eq!(args.last(), proof.last());
+    args
+}
+
+/// A service that asks: the first 8 bytes of its arguments are the id of
+/// the code it has asked, the rest are the arguments for that code, and
+/// the method is passed on. It returns exactly what it was answered. Told
+/// of an abort it aborts in its turn with "told " and the bytes it was
+/// given, unless its method is 1: then it goes on and returns nothing.
+fn asker() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "told ")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param $args i32) (param $len i32)
+    (local $answer i64)
+    (local.set $answer
+      (call $call (local.get $service) (i64.load align=1 (local.get $args)) (local.get $method)
+        (i32.add (local.get $args) (i32.const 8)) (i32.sub (local.get $len) (i32.const 8))
+        (i64.const 3) (i32.const 5) (i32.const 64)))
+    (if (i64.ge_s (local.get $answer) (i64.const 0))
+      (then
+        (call $setRetval (i32.const 5) (i32.wrap_i64 (local.get $answer)))
+        (return)))
+    (if (i64.eq (local.get $method) (i64.const 1)) (then (return)))
+    ;; -size - 1: the abort's bytes are at the destination, after "told "
+    (call $abort (i32.const 0)
+      (i32.add (i32.const 5) (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $answer)))))))"#,
+    )
+    .unwrap()
+}
+
+/// Test 1 of 3.5. A SERVICE ASKS, AND IS GIVEN WHAT THE CHECKER RETURNED:
+/// `call` with the flag value 3 answers as any call does. The node decides
+/// nothing: 01 is the checker's yes and the caller reads it. A checker's
+/// abort reaches the caller as an answer, and the caller goes on.
+#[test]
+fn a_service_has_a_claim_checked_by_the_code_an_id_names() {
+    let mut chain = Chain::new("verify-call");
+    chain.set_privileged(true);
+    let id = id_number(&store_code(&mut chain, &reads_proof(), 0));
+    let asking = store_code(&mut chain, &asker(), 0);
+    // (the service that asks needs no privilege)
+    chain.set_privileged(false);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    // What the conformance service, under its account, is answered: the
+    // result of `call` and the 8 bytes of its destination
+    let ask = |chain: &mut Chain, proof: &[u8]| -> Result<(i64, Vec<u8>), String> {
+        let script = Ops::new()
+            .call(
+                conf().value,
+                id,
+                verify_sys,
+                &verify_args(id, proof),
+                RUN_MODE_VERIFY,
+                8,
+            )
+            .done();
+        let trace = chain.run(script);
+        match trace.error_text() {
+            Some(error) => Err(error),
+            None => Ok(call_answer(&trace.action_traces[0].raw_retval, 0, 8)),
+        }
+    };
+    let untouched = 0xEE;
+    // A GOOD PROOF: the one byte 01, as the checker returned it
+    assert_eq!(
+        ask(&mut chain, b"a proof: y"),
+        Ok((1, [vec![1], vec![untouched; 7]].concat()))
+    );
+    // A BAD PROOF, by a checker that returns 00: the caller is given 00.
+    // The node does not refuse for it: the caller's run goes on.
+    assert_eq!(
+        ask(&mut chain, b"a proof: n"),
+        Ok((1, [vec![0], vec![untouched; 7]].concat()))
+    );
+    // Two bytes, and nothing: given as they are
+    assert_eq!(
+        ask(&mut chain, b"a proof: 2"),
+        Ok((2, [vec![1, 0], vec![untouched; 6]].concat()))
+    );
+    assert_eq!(ask(&mut chain, b"a proof: ?"), Ok((0, vec![untouched; 8])));
+
+    // THE CHECKER'S ABORT IS AN ANSWER TOO: the caller is told as any
+    // caller is told of an abort (`-size - 1`, the bytes at the
+    // destination), and its run goes on. (The rule has a test of its own
+    // below.)
+    assert_eq!(
+        ask(&mut chain, b"a proof: a"),
+        Ok((-3, [b"no".to_vec(), vec![untouched; 6]].concat()))
+    );
+
+    // The same through a service that says what it was told. Its account
+    // is given the code by the node's own hand, as `set_privileged` writes
+    // a code row.
+    let asker_account: AccountNumber = "asker".parse().unwrap();
+    {
+        let bc = chain.block();
+        let row = CodeRow {
+            codeNum: asker_account,
+            flags: 0,
+            codeHash: asking.codeHash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
+        chain.finish(bc);
+    }
+    let through = |chain: &Chain, method: u64, proof: &[u8]| -> Result<Vec<u8>, String> {
+        let mut data = id.to_le_bytes().to_vec();
+        data.extend_from_slice(&verify_args(id, proof));
+        act_in(
+            chain,
+            DbMode::transaction(),
+            Action {
+                sender: asker_account,
+                service: asker_account,
+                method: MethodNumber::new(method),
+                rawData: data,
+            },
+        )
+    };
+    assert_eq!(through(&chain, verify_sys, b"y"), Ok(vec![1]));
+    assert_eq!(through(&chain, verify_sys, b"n"), Ok(vec![0]));
+    assert_eq!(through(&chain, verify_sys, b"2"), Ok(vec![1, 0]));
+    assert_eq!(through(&chain, verify_sys, b"?"), Ok(vec![]));
+    // Told of the checker's abort, this caller aborts in its turn. The
+    // abort is its own and the first of its run: the text is what `call`
+    // gave it (the size as `-size - 1`, the checker's bytes at the
+    // destination), not the checker's.
+    assert_eq!(
+        through(&chain, verify_sys, b"a"),
+        Err("told no".to_string())
+    );
+    // (and one that goes on and returns is not stopped for it)
+    assert_eq!(through(&chain, 1, b"a"), Ok(vec![]));
+    // The same on a node that does not show where an abort began (a node
+    // as it runs for users)
+    let mut context = SystemContext::new(
+        chain.system_context.shared_database.clone(),
+        WasmCache::new(16, None).unwrap(),
+    );
+    context.trace = false;
+    chain.system_context = Rc::new(context);
+    assert_eq!(through(&chain, verify_sys, b"y"), Ok(vec![1]));
+    assert_eq!(
+        through(&chain, verify_sys, b"a"),
+        Err("told no".to_string())
+    );
+    assert_eq!(through(&chain, 1, b"a"), Ok(vec![]));
+}
+
+/// Test 2 of 3.5. THE CALLEE IS ENTERED AS A CLAIM'S CODE IS: no sender,
+/// its own id as the service, whoever asked and as whomever. The method
+/// and the arguments are the caller's.
+#[test]
+fn the_code_a_service_asks_sees_no_sender_and_its_own_id() {
+    let mut chain = Chain::new("verify-call-entry");
+    // The conformance module asks its own code, by the id of that code:
+    // another instance, with no account.
+    let id = conf_id(&chain).value;
+    let method = MethodNumber::from("anything").value;
+    // (op 8: the callee returns the three words it was entered with and
+    // the size of its arguments)
+    let inner = Ops::new().op(8).done();
+    let asks = |sender: u64| {
+        Ops::new()
+            .call(sender, id, method, &inner, RUN_MODE_VERIFY, 28)
+            .done()
+    };
+    let entered = |output: &[u8]| -> (i64, u64, u64, u64, u32) {
+        let (result, words) = call_answer(output, 0, 28);
+        let word = |at: usize| u64::from_le_bytes(words[at..at + 8].try_into().unwrap());
+        (
+            result,
+            word(0),
+            word(8),
+            word(16),
+            u32::from_le_bytes(words[24..28].try_into().unwrap()),
+        )
+    };
+    let expected = (28, 0, id, method, inner.len() as u32);
+
+    // An account without the privilege, as itself
+    let trace = chain.run(asks(conf().value));
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(entered(&root.raw_retval), expected);
+    // The trace has the callee's action in the caller's, as it was entered
+    let called: Vec<&psibase::ActionTrace> = root
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(called.len(), 1);
+    assert_eq!(
+        (
+            called[0].action.sender.value,
+            called[0].action.service.value,
+            called[0].action.method.value,
+            &called[0].action.rawData[..]
+        ),
+        (0, id, method, &inner[..])
+    );
+    // As another sender, without the privilege: the rule of any call
+    assert_eq!(
+        chain.run(asks(7)).error_text().as_deref(),
+        Some("service is not authorized to call as another sender")
+    );
+    // With the privilege, as another sender: the callee is told of none
+    chain.set_privileged(true);
+    assert_eq!(conf_id(&chain).value, id);
+    let trace = chain.run(asks(7));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(entered(&trace.action_traces[0].raw_retval), expected);
+    // In a node's own runs (a query, a callback) and a trial run
+    for mode in [DbMode::rpc(), DbMode::callback(), DbMode::speculative()] {
+        let output = script_in(&chain, mode, asks(conf().value));
+        assert_eq!(output.as_deref().map(entered), Ok(expected), "{mode:?}");
+    }
+}
+
+/// A checker that calls the code of another id, as itself, and returns
+/// what it got.
+fn calls_code(callee: u64) -> Vec<u8> {
+    checker(&format!(
+        "(call $setRetval (i32.const 512) (i32.wrap_i64 (call $call (local.get $service) \
+         (i64.const {}) (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+         (i32.const 512) (i32.const 16))))",
+        callee as i64
+    ))
+}
+
+/// Test 3 of 3.5. V1 TO V4 AND THE COUNT ARE THE NODE'S REFUSALS: each
+/// ends the run of the service that asked, with the text 3.2 has for it,
+/// and is no abort that the caller could answer. They are made on the
+/// state as it is at the call.
+#[test]
+fn the_checks_of_a_claims_code_end_the_run_of_the_service_that_asks() {
+    use psibase::{CodeByHashRow, WasmConfigRow};
+    const NO_CODE: &str = "a transaction's claim names no code";
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    const CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
+    const COUNT: &str = "exceeded maximum number of running services";
+    const NOT_ADMITTED_FOR_PROOFS: &str = "native WASM exceeds max_pages: 2 is more than 1";
+    let mut chain = Chain::new("verify-call-checks");
+    chain.set_privileged(true);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    // The service asks, and then returns `true` whatever it was told. Where
+    // the node refuses, the text is the node's and its cause is not a
+    // service's abort (0): the caller was not told and did not go on.
+    let ask = |chain: &mut Chain, id: u64| -> Option<String> {
+        let script = Ops::new()
+            .call(conf().value, id, verify_sys, &[], RUN_MODE_VERIFY, 8)
+            .returns(&[1])
+            .done();
+        let error = chain.run(script).error_text();
+        assert_eq!(
+            error.is_some(),
+            chain.last_cause.is_some_and(|cause| cause != 0),
+            "{error:?} with the cause {:?}",
+            chain.last_cause
+        );
+        error
+    };
+    let returns_true = "(call $setRetval (i32.const 0) (i32.const 1))";
+
+    // Taken: stored code that returns
+    let accepts = store_code(&mut chain, &checker(returns_true), 0);
+    assert_eq!(ask(&mut chain, id_number(&accepts)), None);
+    // V1: the zero id. V2: an id that was never bound. V3: no row of that
+    // hash that the chain runs (a row with `vmType` 1 only; a row that was
+    // removed, though this node holds its module compiled).
+    assert_eq!(ask(&mut chain, 0).as_deref(), Some(NO_CODE));
+    assert_eq!(
+        ask(&mut chain, u64::from_le_bytes([7; 8])).as_deref(),
+        Some(NOT_HELD)
+    );
+    let other_kind = CodeByHashRow::of_module(&checker("(nop)"), 1, 0);
+    let put = native_put(
+        &psio::to_key(&other_kind.key()),
+        &psio::to_pssz(&other_kind),
+    );
+    assert_eq!(chain.run(put).error_text(), None);
+    assert_eq!(
+        ask(&mut chain, id_number(&other_kind)).as_deref(),
+        Some(NOT_HELD)
+    );
+    let accepts_key = psio::to_key(&accepts.key());
+    assert_eq!(chain.run(native_remove(&accepts_key)).error_text(), None);
+    assert_eq!(
+        ask(&mut chain, id_number(&accepts)).as_deref(),
+        Some(NOT_HELD)
+    );
+    let again = store_code(&mut chain, &checker(returns_true), 1);
+    assert_eq!(again.codeHash, accepts.codeHash);
+    assert_eq!(ask(&mut chain, id_number(&accepts)), None);
+
+    // Code the callee calls and the chain does not hold
+    let through = store_code(&mut chain, &calls_code(id_number(&again)), 0);
+    assert_eq!(ask(&mut chain, id_number(&through)), None);
+    let to_nothing = store_code(&mut chain, &calls_code(u64::from_le_bytes([9; 8])), 0);
+    assert_eq!(
+        ask(&mut chain, id_number(&to_nothing)).as_deref(),
+        Some(CALLS_NOT_HELD)
+    );
+
+    // THE COUNT is of the limits for proofs, for this call, and the caller
+    // is not one of the codes counted: with room for one, the code that is
+    // asked runs, and a second code it calls does not (an id is counted
+    // before it is looked for).
+    let limits_key = psio::to_key(&WasmConfigRow::key(psibase::PROOF_WASM_CONFIG_TABLE));
+    let put_limits = |chain: &mut Chain, limits: &WasmConfigRow| {
+        let put = native_put(&limits_key, &psio::to_pssz(limits));
+        assert_eq!(chain.run(put).error_text(), None);
+    };
+    let mut limits = WasmConfigRow::default();
+    limits.numExecutionMemories = 1;
+    put_limits(&mut chain, &limits);
+    assert_eq!(ask(&mut chain, id_number(&again)), None);
+    assert_eq!(ask(&mut chain, id_number(&through)).as_deref(), Some(COUNT));
+    assert_eq!(
+        ask(&mut chain, id_number(&to_nothing)).as_deref(),
+        Some(COUNT)
+    );
+    limits.numExecutionMemories = 2;
+    put_limits(&mut chain, &limits);
+    assert_eq!(ask(&mut chain, id_number(&through)), None);
+    assert_eq!(
+        ask(&mut chain, id_number(&to_nothing)).as_deref(),
+        Some(CALLS_NOT_HELD)
+    );
+
+    // V4: a module the limits for proofs do not admit, though the chain
+    // holds it (it was stored under the limits for transactions)
+    let two_pages = wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap();
+    let large = store_code(&mut chain, &two_pages, 0);
+    assert_eq!(ask(&mut chain, id_number(&large)), None);
+    let mut one_page = limits.clone();
+    one_page.vmOptions.max_pages = 1;
+    put_limits(&mut chain, &one_page);
+    assert_eq!(
+        ask(&mut chain, id_number(&large)).as_deref(),
+        Some(NOT_ADMITTED_FOR_PROOFS)
+    );
+    assert_eq!(ask(&mut chain, id_number(&again)), None);
+    put_limits(&mut chain, &limits);
+    assert_eq!(ask(&mut chain, id_number(&large)), None);
+
+    // ON THE STATE AS IT IS AT THE CALL, the run's own writes included.
+    // Each of these is one run that writes and then asks; the run is not
+    // kept, so what it wrote is gone after it.
+    // Code stored in the run is found, bound and run.
+    let fresh = CodeByHashRow::of_module(&checker(&format!("{returns_true} (nop)")), 0, 0);
+    let stores_and_asks = Ops(native_put(
+        &psio::to_key(&fresh.key()),
+        &psio::to_pssz(&fresh),
+    ))
+    .call(
+        conf().value,
+        id_number(&fresh),
+        verify_sys,
+        &[],
+        RUN_MODE_VERIFY,
+        8,
+    )
+    .done();
+    let output = script_in(&chain, DbMode::transaction(), stores_and_asks).unwrap();
+    // (after what the open and the put appended: 4 and 8 bytes)
+    assert_eq!(
+        call_answer(&output, 12, 8),
+        (1, [vec![1], vec![0xEE; 7]].concat())
+    );
+    assert_eq!(
+        ask(&mut chain, id_number(&fresh)).as_deref(),
+        Some(NOT_HELD)
+    );
+    // Code removed in the run is not held.
+    let again_key = psio::to_key(&again.key());
+    let removes_and_asks = Ops(native_remove(&again_key))
+        .call(
+            conf().value,
+            id_number(&again),
+            verify_sys,
+            &[],
+            RUN_MODE_VERIFY,
+            8,
+        )
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), removes_and_asks),
+        Err(NOT_HELD.to_string())
+    );
+    assert_eq!(ask(&mut chain, id_number(&again)), None);
+    // Limits for proofs written in the run are the limits of its call.
+    let limits_and_asks = Ops(native_put(&limits_key, &psio::to_pssz(&one_page)))
+        .call(
+            conf().value,
+            id_number(&large),
+            verify_sys,
+            &[],
+            RUN_MODE_VERIFY,
+            8,
+        )
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), limits_and_asks),
+        Err(NOT_ADMITTED_FOR_PROOFS.to_string())
+    );
+    let mut one_code = limits.clone();
+    one_code.numExecutionMemories = 1;
+    let count_and_asks = Ops(native_put(&limits_key, &psio::to_pssz(&one_code)))
+        .call(
+            conf().value,
+            id_number(&through),
+            verify_sys,
+            &[],
+            RUN_MODE_VERIFY,
+            8,
+        )
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), count_and_asks),
+        Err(COUNT.to_string())
+    );
+    assert_eq!(ask(&mut chain, id_number(&large)), None);
+    assert_eq!(ask(&mut chain, id_number(&through)), None);
+}
+
+/// Test 4 of 3.5. THE CALLEE IS VERIFY CODE, WHOEVER ASKED: a caller with
+/// the privilege, in a transaction or in a node's own run, gives it
+/// nothing of its own. It opens no database, is refused each call of the
+/// table of 3.2, and is handed no handle. After the call the caller is
+/// what it was.
+#[test]
+fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
+    const NO_DATABASE: &str = "service may not open databases";
+    const NO_SECTIONS: &str = "subjective sections are disabled during proof verification";
+    const NOT_SUBJECTIVE: &str = "Sockets are only available during subjective execution";
+    const NO_HANDLE: &str = "Invalid bucket";
+    const RUN_MODE: &str = "Can only change run mode in a transaction";
+    let mut chain = Chain::new("verify-call-table");
+    chain.set_privileged(true);
+    // The callee is the conformance module, named by the id of its code
+    let id = conf_id(&chain).value;
+    let run = MethodNumber::from("run").value;
+    let o = Ops::new;
+    // The service asks the callee to run `inner`, and then returns `true`
+    let asks = |inner: &[u8]| {
+        o().call(conf().value, id, run, inner, RUN_MODE_VERIFY, 16)
+            .returns(&[1])
+            .done()
+    };
+    let returns_true = o().returns(&[1]).done();
+    let no_handles = psio::to_pssz(&Vec::<u32>::new());
+    let one_handle = psio::to_pssz(&vec![0u32]);
+    // (what the callee does, the error or None): the rows of 3.2's table
+    // that the conformance module can make, and what verify code may do
+    let table: Vec<(&str, Vec<u8>, Option<&str>)> = vec![
+        (
+            "kvOpen native",
+            o().op(11).word(2).bytes(&[]).word(1).done(),
+            Some(NO_DATABASE),
+        ),
+        (
+            "kvOpen service",
+            o().op(11).word(0).bytes(&[]).word(1).done(),
+            Some(NO_DATABASE),
+        ),
+        (
+            "kvOpen subjective",
+            o().op(11).word(64).bytes(&[]).word(1).done(),
+            Some(NO_DATABASE),
+        ),
+        (
+            "clockTimeGet",
+            o().op(5).word(0).done(),
+            Some("clockGetTime cannot be called in a deterministic context"),
+        ),
+        (
+            "getRandom",
+            o().op(6).word(8).done(),
+            Some("getRandom cannot be called in a deterministic context"),
+        ),
+        (
+            "setMaxCpuTime",
+            o().op(7).wide(1).done(),
+            Some("setMaxCpuTime requires privileges"),
+        ),
+        ("checkoutSubjective", o().op(22).done(), Some(NO_SECTIONS)),
+        ("commitSubjective", o().op(23).done(), Some(NO_SECTIONS)),
+        ("abortSubjective", o().op(24).done(), Some(NO_SECTIONS)),
+        (
+            "socketOpen",
+            o().op(25).bytes(&[]).done(),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "socketSend",
+            o().op(26).word(0).bytes(&[]).word(0).done(),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "socketSetFlags",
+            o().op(27).word(0).word(0).word(0).done(),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "readFile",
+            o().op(28).bytes(b"x").word(0).done(),
+            Some("Files are only available during subjective execution"),
+        ),
+        (
+            "emitEvent",
+            o().op(29).word(0).bytes(&[1]).done(),
+            Some("events can only be emitted by a transaction"),
+        ),
+        (
+            "kvOpenAt",
+            o().op(12).word(0).bytes(&[]).word(1).done(),
+            Some(NO_HANDLE),
+        ),
+        ("kvClose", o().op(13).word(0).done(), Some(NO_HANDLE)),
+        (
+            "kvPut",
+            o().op(16).word(0).bytes(b"k").bytes(b"v").word(0).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvRemove",
+            o().op(17).word(0).bytes(b"k").done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvGet",
+            o().op(18).word(0).bytes(b"k").word(8).word(0).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvRemoveRange",
+            o().op(19)
+                .word(0)
+                .bytes(&[])
+                .bytes(&[])
+                .word(0)
+                .word(1)
+                .done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvScan",
+            o().op(2)
+                .word(0)
+                .bytes(&[])
+                .bytes(&[])
+                .word(0)
+                .word(64)
+                .word(1)
+                .word(8)
+                .done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "exportHandles, a handle",
+            o().op(14).bytes(&one_handle).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "exportHandles, none",
+            o().op(14).bytes(&no_handles).done(),
+            None,
+        ),
+        ("importHandles", o().op(15).word(16).done(), None),
+        (
+            "importHandles gives no handle",
+            o().op(15).word(16).op(13).word(0).done(),
+            Some(NO_HANDLE),
+        ),
+        (
+            "kvGetStorageUsage",
+            o().op(20).word(16).done(),
+            Some("kvGetStorageUsage requires privileges"),
+        ),
+        // What it may call: verify code by its id, as itself, with no flag
+        (
+            "calls its own id",
+            o().call(id, id, run, &returns_true, 0, 16).done(),
+            None,
+        ),
+        (
+            "calls as another sender",
+            o().call(7, id, run, &o().done(), 0, 16).done(),
+            Some("service is not authorized to call as another sender"),
+        ),
+        (
+            "calls as the account that asked",
+            o().call(conf().value, id, run, &o().done(), 0, 16).done(),
+            Some("service is not authorized to call as another sender"),
+        ),
+        (
+            "calls an account",
+            o().call(id, conf().value, run, &o().done(), 0, 16).done(),
+            Some("verify code calls code this chain does not hold"),
+        ),
+        (
+            "a call in another run mode",
+            o().call(id, id, run, &o().done(), 1, 16).done(),
+            Some(RUN_MODE),
+        ),
+        (
+            "a call with a flag that is none",
+            o().call(id, id, run, &o().done(), 99, 16).done(),
+            Some("Invalid call flags: 99"),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for mode in [DbMode::transaction(), DbMode::rpc(), DbMode::callback()] {
+        for (name, inner, expected) in &table {
+            let error = script_in(&chain, mode, asks(inner)).err();
+            if error.as_deref() != *expected {
+                failures.push(format!(
+                    "{name} ({mode:?}): expected {expected:?}, got {error:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // NO HANDLE OF THE CALLER'S. The caller opens a database and exports
+    // the handle for its next call. Called with no flag under its account,
+    // the callee imports one handle. Asked by its id it imports none, and
+    // a close of handle 0 finds no handle.
+    let imports = o().op(15).word(16).done();
+    let imports_and_closes = o().op(15).word(16).op(13).word(0).done();
+    let exports_and_calls = |service: u64, flags: u64, inner: &[u8]| {
+        o().op(11)
+            .word(2)
+            .bytes(&[])
+            .word(1)
+            .op(14)
+            .bytes(&one_handle)
+            .call(conf().value, service, run, inner, flags, 24)
+            .done()
+    };
+    // What the callee imported: after the caller's open (4 bytes), the
+    // call's result and the callee's output, which is the size of the
+    // list `importHandles` gave it and the list
+    let imported = |output: &[u8]| -> Vec<u32> {
+        let (result, callee) = call_answer(output, 4, 24);
+        assert_eq!(result, 24);
+        let size = u64::from_le_bytes(callee[..8].try_into().unwrap()) as usize;
+        psio::from_pssz(&callee[8..8 + size]).unwrap()
+    };
+    for mode in [DbMode::transaction(), DbMode::rpc()] {
+        let output = script_in(&chain, mode, exports_and_calls(conf().value, 0, &imports));
+        assert_eq!(imported(&output.unwrap()).len(), 1, "{mode:?}");
+        let output = script_in(
+            &chain,
+            mode,
+            exports_and_calls(id, RUN_MODE_VERIFY, &imports),
+        );
+        assert_eq!(imported(&output.unwrap()), Vec::<u32>::new(), "{mode:?}");
+        assert_eq!(
+            script_in(
+                &chain,
+                mode,
+                exports_and_calls(id, RUN_MODE_VERIFY, &imports_and_closes)
+            ),
+            Err(NO_HANDLE.to_string()),
+            "{mode:?}"
+        );
+    }
+
+    // AFTER THE CALL THE CALLER IS WHAT IT WAS. In a transaction it opens
+    // its database to write and puts a row (handle 0, no row was there);
+    // in a query it reads the clock.
+    let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
+    let output = script_in(
+        &chain,
+        DbMode::transaction(),
+        asked
+            .op(11)
+            .word(0)
+            .bytes(&[])
+            .word(3)
+            .op(16)
+            .word(0)
+            .bytes(b"k")
+            .bytes(b"v")
+            .word(0)
+            .done(),
+    )
+    .unwrap();
+    assert_eq!(call_answer(&output, 0, 16).0, 1);
+    assert_eq!(output[24..28], 0u32.to_le_bytes());
+    assert_eq!(output[28..36], (-1i64).to_le_bytes());
+    let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
+    let output = script_in(&chain, DbMode::rpc(), asked.op(5).word(0).done()).unwrap();
+    assert_eq!(output[24..28], 0u32.to_le_bytes());
+    // The same where the caller is in another run mode of a transaction
+    // (the service called itself there, with the flag value 1 or 2). It
+    // opens a database, asks, reads the clock, and has itself close its
+    // handle: the clock is not a transaction's to read, and the handle is
+    // this instance's, not that of the service in the transaction's own
+    // mode.
+    let closes = o().op(13).word(0).done();
+    for flags in [1, 2] {
+        let inner = o()
+            .op(11)
+            .word(0)
+            .bytes(&[])
+            .word(1)
+            .call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16)
+            .op(5)
+            .word(0)
+            .call(conf().value, conf().value, run, &closes, 0, 8)
+            .done();
+        let outer = o()
+            .call(conf().value, conf().value, run, &inner, flags, 48)
+            .done();
+        let output = script_in(&chain, DbMode::transaction(), outer).unwrap();
+        let (result, inner) = call_answer(&output, 0, 48);
+        assert_eq!(result, 48, "{flags}");
+        // (its handle; what it was answered; the clock's result; the
+        // result of the call that closed the handle)
+        assert_eq!(inner[..4], 0u32.to_le_bytes(), "{flags}");
+        assert_eq!(
+            call_answer(&inner, 4, 16),
+            (1, [vec![1], vec![0xEE; 15]].concat()),
+            "{flags}"
+        );
+        assert_eq!(inner[28..32], 0u32.to_le_bytes(), "{flags}");
+        assert_eq!(call_answer(&inner, 32, 8), (0, vec![0xEE; 8]), "{flags}");
+    }
+    // Its count of services is its own again: with room for one code in
+    // the limits for proofs, the caller asks and then calls an account it
+    // has not called before.
+    let mut limits = psibase::WasmConfigRow::default();
+    limits.numExecutionMemories = 1;
+    let limits_key = psio::to_key(&psibase::WasmConfigRow::key(
+        psibase::PROOF_WASM_CONFIG_TABLE,
+    ));
+    let put = native_put(&limits_key, &psio::to_pssz(&limits));
+    assert_eq!(chain.run(put).error_text(), None);
+    let asked = o().call(conf().value, id, run, &returns_true, RUN_MODE_VERIFY, 16);
+    let then_calls = asked
+        .call(
+            conf().value,
+            psibase::TRANSACTION_SERVICE.value,
+            0,
+            &[],
+            0,
+            16,
+        )
+        .done();
+    let output = script_in(&chain, DbMode::transaction(), then_calls).unwrap();
+    assert_eq!(call_answer(&output, 0, 16).0, 1);
+    assert_eq!(call_answer(&output, 24, 16).0, 0);
+}
+
+/// Test 5 of 3.5. NEW INSTANCES FOR EACH SUCH CALL: nothing a checker
+/// keeps in its memory or in a global reaches the next question, in the
+/// same run. Inside one call a code has one instance, as in the check of a
+/// claim.
+#[test]
+fn each_call_in_the_run_mode_verify_has_new_instances() {
+    let mut chain = Chain::new("verify-call-instances");
+    chain.set_privileged(true);
+    // Counts its entries, in its memory and in a global, and returns both
+    let counter = wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (global $entries (mut i32) (i32.const 0))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (global.set $entries (i32.add (global.get $entries) (i32.const 1)))
+    (i32.store8 (i32.const 0) (i32.add (i32.load8_u (i32.const 0)) (i32.const 1)))
+    (i32.store8 (i32.const 1) (global.get $entries))
+    (call $setRetval (i32.const 0) (i32.const 2))))"#,
+    )
+    .unwrap();
+    let counter = id_number(&store_code(&mut chain, &counter, 0));
+    // Calls the counter twice, as itself, and returns the second answer
+    let twice = checker(&format!(
+        "(drop (call $call (local.get $service) (i64.const {counter}) (i64.const 0) \
+         (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))) \
+         (call $setRetval (i32.const 512) (i32.wrap_i64 (call $call (local.get $service) \
+         (i64.const {counter}) (i64.const 0) (i32.const 0) (i32.const 0) (i64.const 0) \
+         (i32.const 512) (i32.const 16))))",
+        counter = counter as i64
+    ));
+    let twice = id_number(&store_code(&mut chain, &twice, 0));
+    chain.set_privileged(false);
+    let asks = |ops: Ops, id: u64| ops.call(conf().value, id, 0, &[], RUN_MODE_VERIFY, 2);
+    // One run: the counter, the counter, twice, twice, the counter
+    let mut script = Ops::new();
+    for id in [counter, counter, twice, twice, counter] {
+        script = asks(script, id);
+    }
+    let trace = chain.run(script.done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    let answers: Vec<(i64, Vec<u8>)> = (0..5).map(|i| call_answer(output, i * 10, 2)).collect();
+    let new = (2, vec![1, 1]);
+    let second_entry = (2, vec![2, 2]);
+    assert_eq!(
+        answers,
+        [
+            new.clone(),
+            new.clone(),
+            second_entry.clone(),
+            second_entry,
+            new
+        ]
+    );
+}
+
+/// Test 6 of 3.5. WHERE THE CALL MAY NOT BE MADE: from verify code of
+/// either kind, which calls verify code with no flag, and on an index
+/// thread, where a service calls no service. (The second was so before
+/// this flag value: an index service is refused every call but its one.)
+#[test]
+fn verify_code_and_an_index_service_cannot_ask() {
+    const RUN_MODE: &str = "Can only change run mode in a transaction";
+    let mut chain = Chain::new("verify-call-where");
+    // (with the flag of a verify service, for the listed mode)
+    chain.set_privileged(true);
+    let by_id = conf_id(&chain);
+    let run = MethodNumber::from("run");
+    let returns_true = Ops::new().returns(&[1]).done();
+    // The module asks its own code by id, as `sender`, and returns `true`
+    let asks = |sender: u64, flags: u64| {
+        Ops::new()
+            .call(sender, by_id.value, run.value, &returns_true, flags, 16)
+            .returns(&[1])
+            .done()
+    };
+    let as_claims_code = |script: Vec<u8>| {
+        act_in(
+            &chain,
+            DbMode::verify(),
+            Action {
+                sender: AccountNumber::default(),
+                service: by_id,
+                method: run,
+                rawData: script,
+            },
+        )
+    };
+    // The code a claim names: with no flag it calls verify code; with the
+    // flag it is refused
+    assert_eq!(as_claims_code(asks(by_id.value, 0)), Ok(vec![1]));
+    assert_eq!(
+        as_claims_code(asks(by_id.value, RUN_MODE_VERIFY)),
+        Err(RUN_MODE.to_string())
+    );
+    // A listed verify service, named by its account
+    assert_eq!(
+        script_in(
+            &chain,
+            DbMode::verify_listed(),
+            asks(conf().value, RUN_MODE_VERIFY)
+        ),
+        Err(RUN_MODE.to_string())
+    );
+    // The code a service asked, when it asks in its turn
+    let asks_through = Ops::new()
+        .call(
+            conf().value,
+            by_id.value,
+            run.value,
+            &asks(by_id.value, RUN_MODE_VERIFY),
+            RUN_MODE_VERIFY,
+            16,
+        )
+        .returns(&[1])
+        .done();
+    assert_eq!(
+        script_in(&chain, DbMode::transaction(), asks_through),
+        Err(RUN_MODE.to_string())
+    );
+    // On an index thread
+    assert_eq!(
+        script_in(
+            &chain,
+            DbMode::index(1),
+            asks(conf().value, RUN_MODE_VERIFY)
+        ),
+        Err("an index service cannot call another service".to_string())
+    );
+}
+
+/// Test 7 of 3.5. NOTHING IS RECORDED, AND EVERY NODE MAKES THE CALL: a
+/// block whose transactions ask is applied by a second node to the same
+/// block ids and the same state as the node that produced it, and holds no
+/// subjective data for them.
+#[test]
+fn a_block_with_a_call_in_the_run_mode_verify_replays_the_same() {
+    use psibase::{Block, Checksum256, DbId, Tapos, TimePointSec};
+    let checker_module = reads_proof();
+    let id = psibase::code_id(&psibase::CodeByHashRow::of_module(&checker_module, 0, 0).codeHash);
+    // A `transact` that asks. A transaction that holds the marker `ASK!`
+    // has after it the id of the code to ask (8 bytes), the size of the
+    // arguments (4 bytes) and the arguments. What `call` returned (8
+    // bytes) and the first 8 bytes of its destination are put under the
+    // key `answer` of the `service` database.
+    let transact = wat::parse_str(format!(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "answer")
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $p i32) (local $end i32)
+    (local.set $end (i32.add (local.get $at) (local.get $size)))
+    (local.set $p (local.get $at))
+    (block $found
+      (loop $scan
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 16)) (local.get $end))
+          (then (return)))
+        (br_if $found (i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x214b5341)))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $scan)))
+    (i64.store (i32.const 512)
+      (call $call (i64.const {transact})
+        (i64.load align=1 (i32.add (local.get $p) (i32.const 4)))
+        (i64.const 0)
+        (i32.add (local.get $p) (i32.const 16))
+        (i32.load align=1 (i32.add (local.get $p) (i32.const 12)))
+        (i64.const 3) (i32.const 520) (i32.const 8)))
+    (drop (call $kvPut
+      (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 3))
+      (i32.const 16) (i32.const 6) (i32.const 512) (i32.const 16) (i32.const 0)))))"#,
+        transact = psibase::TRANSACTION_SERVICE.value as i64
+    ))
+    .unwrap();
+    let signed = |transaction: Transaction| SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    };
+    // The first block: the `transact` above, and the checker as the code
+    // of an account, which stores it and binds its id
+    let genesis = signed(Transaction {
+        tapos: Default::default(),
+        actions: vec![Action {
+            rawData: psio::to_pssz(&GenesisActionData {
+                debug: None,
+                memo: String::new(),
+                services: vec![
+                    GenesisService::of_module(
+                        psibase::TRANSACTION_SERVICE,
+                        CodeRow::IS_PRIVILEGED,
+                        1,
+                        &transact,
+                    ),
+                    GenesisService::of_module("checker".parse().unwrap(), 0, 1, &checker_module),
+                ],
+            }),
+            ..Default::default()
+        }],
+        claims: Vec::new(),
+    });
+    // A transaction that has the checker asked about this proof
+    let asking = |n: i64, proof: &[u8]| {
+        let args = verify_args(u64::from_le_bytes(id), proof);
+        let mut data = b"ASK!".to_vec();
+        data.extend_from_slice(&id);
+        data.extend_from_slice(&(args.len() as u32).to_le_bytes());
+        data.extend_from_slice(&args);
+        signed(Transaction {
+            tapos: Tapos {
+                expiration: TimePointSec::from_ticks(n),
+                ..Default::default()
+            },
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                rawData: data,
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        })
+    };
+
+    struct Node {
+        _scratch: Scratch,
+        system_context: Rc<SystemContext>,
+        writer: WriterPtr,
+        revision: ConstRevisionPtr,
+    }
+    impl Node {
+        fn new(name: &str) -> Node {
+            let scratch = Scratch::new(name);
+            let shared = SharedDatabase::open(
+                &scratch.join("node"),
+                &DatabaseConfig::with_sizes(1 << 27),
+                OpenMode::CreateNew,
+            )
+            .unwrap();
+            let system_context = Rc::new(SystemContext::new(
+                shared.clone(),
+                WasmCache::new(16, None).unwrap(),
+            ));
+            let writer = shared.create_writer();
+            let revision = shared.get_head();
+            Node {
+                _scratch: scratch,
+                system_context,
+                writer,
+                revision,
+            }
+        }
+        fn context(&self, producing: bool) -> Rc<BlockContext> {
+            BlockContext::new(
+                &self.system_context,
+                self.revision.clone(),
+                self.writer.clone(),
+                producing,
+            )
+            .unwrap()
+        }
+        /// Produces a block of these transactions: the block and its id.
+        fn produce(
+            &mut self,
+            transactions: Vec<SignedTransaction>,
+            undo: bool,
+        ) -> (Block, Checksum256) {
+            let bc = self.context(true);
+            bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+            for transaction in transactions {
+                let (trace, result) = bc.push_transaction(transaction, undo, true);
+                result.unwrap_or_else(|e| panic!("{}\n{trace}", e.what()));
+            }
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .unwrap();
+            self.revision = revision;
+            let block = bc.current.borrow().clone();
+            (block, id)
+        }
+        /// Applies a block another node produced: its id here.
+        fn apply(&mut self, block: &Block) -> Result<Checksum256, String> {
+            let bc = self.context(false);
+            bc.make_state_delta(block.header.previousDelta)
+                .map_err(|e| e.what())?;
+            bc.start_block(block.clone()).map_err(|e| e.what())?;
+            bc.exec_all_in_block().map_err(|e| e.what())?;
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .map_err(|e| e.what())?;
+            self.revision = revision;
+            Ok(id)
+        }
+        /// The row the `transact` above keeps, as this node's head has it
+        fn answer(&self) -> Option<Vec<u8>> {
+            let database = psinode_native::db::Database::new(
+                self.system_context.shared_database.clone(),
+                self.revision.clone(),
+            );
+            let _reading = database.start_read().unwrap();
+            database
+                .kv_get_raw(DbId::Service, b"answer")
+                .unwrap()
+                .map(|row| row.to_vec())
+        }
+    }
+    let told = |result: i64, first: u8| {
+        let mut row = result.to_le_bytes().to_vec();
+        row.extend_from_slice(&[first, 0, 0, 0, 0, 0, 0, 0]);
+        Some(row)
+    };
+
+    let mut producer = Node::new("verify-call-producer");
+    let mut follower = Node::new("verify-call-follower");
+    let (first, first_id) = producer.produce(vec![genesis], false);
+    assert_eq!(follower.apply(&first), Ok(first_id));
+    assert_eq!((producer.answer(), follower.answer()), (None, None));
+
+    // A block with one transaction that asks about a good proof
+    let (block, id_here) = producer.produce(vec![asking(1, b"a proof: y")], true);
+    assert_eq!(block.transactions.len(), 1);
+    // Nothing was recorded for the call
+    assert_eq!(block.subjectiveData, vec![Vec::<Vec<u8>>::new()]);
+    assert_eq!(producer.answer(), told(1, 1));
+    // The node that applies it makes the call itself, and agrees
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told(1, 1));
+
+    // A block with two: a bad proof (the checker's 00), then one for which
+    // the checker returns nothing. The row is the second's.
+    let (block, id_here) = producer.produce(
+        vec![asking(2, b"a proof: n"), asking(3, b"a proof: ?")],
+        true,
+    );
+    assert_eq!(block.subjectiveData, vec![Vec::<Vec<u8>>::new(); 2]);
+    assert_eq!(producer.answer(), told(0, 0));
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told(0, 0));
+    let (block, id_here) = producer.produce(vec![asking(4, b"a proof: n")], true);
+    assert_eq!(producer.answer(), told(1, 0));
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told(1, 0));
+
+    // A block whose transaction is answered an ABORT by the checker. The
+    // transaction went on and is in the block where it was made, with the
+    // abort as its row (`-size - 1`, the checker's "no"); the node that
+    // applies the block is answered the same and agrees.
+    let (block, id_here) = producer.produce(vec![asking(5, b"a proof: a")], true);
+    assert_eq!(block.transactions.len(), 1);
+    assert_eq!(block.subjectiveData, vec![Vec::<Vec<u8>>::new()]);
+    let told_no = Some([(-3i64).to_le_bytes().to_vec(), b"no\0\0\0\0\0\0".to_vec()].concat());
+    assert_eq!(producer.answer(), told_no);
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told_no);
+}
+
+/// A service that does nothing when it is called
+const IDLE_WAT: &str = r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#;
+
+/// A module of two pages that returns `true`
+fn two_pages() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap()
+}
+
+/// Gives accounts stored code by the node's own hand, as `set_privileged`
+/// writes a code row: each runs `code`, with no flag.
+fn give_code(chain: &mut Chain, accounts: &[AccountNumber], code: &psibase::CodeByHashRow) {
+    let bc = chain.block();
+    for account in accounts {
+        let row = CodeRow {
+            codeNum: *account,
+            flags: 0,
+            codeHash: code.codeHash,
+            vmType: code.vmType,
+            vmVersion: code.vmVersion,
+        };
+        bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
+    }
+    chain.finish(bc);
+}
+
+/// Writes a row of limits by the node's own hand (not `kvPut`: the row is
+/// not held to the checks of a write).
+fn put_limits(chain: &mut Chain, table: psibase::NativeTable, limits: &psibase::WasmConfigRow) {
+    let bc = chain.block();
+    bc.db
+        .kv_put(
+            psibase::WasmConfigRow::DB,
+            &psibase::WasmConfigRow::key(table),
+            limits,
+        )
+        .unwrap();
+    chain.finish(bc);
+}
+
+/// Sets how many services a transaction may enter, by the node's own hand
+fn put_services_limit(chain: &mut Chain, limit: u32) {
+    let bc = chain.block();
+    let mut config: psibase::ConfigRow = bc
+        .db
+        .kv_get_or_default(psibase::ConfigRow::DB, &psibase::config_key())
+        .unwrap();
+    config.maxServicesPerTransaction = Some(limit);
+    bc.db
+        .kv_put(psibase::ConfigRow::DB, &psibase::config_key(), &config)
+        .unwrap();
+    chain.finish(bc);
+}
+
+/// Test 8 of 3.5. AN ABORT MADE BY THE CODE THAT IS ASKED IS AN ANSWER, NOT
+/// THE END OF THE ASKING RUN. The caller is told as any caller is told of
+/// an abort, and then goes on: it asks again, writes, returns, and its
+/// transaction is taken. Everything else that ends the call still ends the
+/// run of the service that asked.
+#[test]
+fn an_abort_by_the_code_a_service_asks_is_an_answer() {
+    const WENT_ON: &str = "a service went on after it was told of an abort";
+    let mut chain = Chain::new("verify-call-abort");
+    chain.set_privileged(true);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    let run = MethodNumber::from("run").value;
+    let id = id_number(&store_code(&mut chain, &reads_proof(), 0));
+    let o = Ops::new;
+    let ask = |ops: Ops, id: u64, proof: &[u8]| {
+        ops.call(
+            conf().value,
+            id,
+            verify_sys,
+            &verify_args(id, proof),
+            RUN_MODE_VERIFY,
+            8,
+        )
+    };
+    // The caller opens its database to write (the run's first handle, 0)
+    // and puts a row
+    let puts = |ops: Ops, key: &[u8]| {
+        ops.op(11)
+            .word(0)
+            .bytes(&[])
+            .word(3)
+            .op(16)
+            .word(0)
+            .bytes(key)
+            .bytes(b"v")
+            .word(0)
+    };
+    // What a later run reads under the key: `kvGet`'s result and 8 bytes
+    let row = |chain: &mut Chain, key: &[u8]| -> (i64, Vec<u8>) {
+        let reads = o()
+            .op(11)
+            .word(0)
+            .bytes(&[])
+            .word(3)
+            .op(18)
+            .word(0)
+            .bytes(key)
+            .word(8)
+            .word(0)
+            .done();
+        let trace = chain.run(reads);
+        assert_eq!(trace.error_text(), None);
+        call_answer(&trace.action_traces[0].raw_retval, 4, 8)
+    };
+    let there = (1, [b"v".to_vec(), vec![0xEE; 7]].concat());
+    let told_no = (-3, [b"no".to_vec(), vec![0xEE; 6]].concat());
+    let accepted = (1, [vec![1], vec![0xEE; 7]].concat());
+
+    // TOLD OF THE ABORT, THE CALLER WRITES A ROW AND RETURNS. Its run is
+    // taken: the row is there.
+    let trace = chain.run(puts(ask(o(), id, b"a"), b"after-no").done());
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(chain.last_cause, None);
+    let root = &trace.action_traces[0];
+    assert_eq!(call_answer(&root.raw_retval, 0, 8), told_no);
+    // (its handle; the put's answer: no row was there)
+    assert_eq!(root.raw_retval[16..20], 0u32.to_le_bytes());
+    assert_eq!(root.raw_retval[20..28], (-1i64).to_le_bytes());
+    assert_eq!(row(&mut chain, b"after-no"), there);
+    // The trace of the call keeps the abort's text, in a run that has none
+    let errors: Vec<Option<String>> = root
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, [Some("no".to_string())]);
+
+    // THE SAME WITH A SECOND QUESTION, WHICH IS ACCEPTED, and a third
+    // that is refused again
+    let asked = ask(ask(ask(o(), id, b"a"), id, b"y"), id, b"a");
+    let trace = chain.run(puts(asked, b"after-yes").done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), told_no);
+    assert_eq!(call_answer(output, 16, 8), accepted);
+    assert_eq!(call_answer(output, 32, 8), told_no);
+    assert_eq!(row(&mut chain, b"after-yes"), there);
+
+    // An abort with no bytes, and one made in the code's start function
+    let silent = store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 0) (i32.const 0))"),
+        0,
+    );
+    let at_start = store_code(
+        &mut chain,
+        &checker_with(
+            "(func $init (call $abort (i32.const 2) (i32.const 2))) (start $init)",
+            "(call $setRetval (i32.const 0) (i32.const 1))",
+        ),
+        0,
+    );
+    let asked = ask(
+        ask(o(), id_number(&silent), b"-"),
+        id_number(&at_start),
+        b"-",
+    );
+    let trace = chain.run(puts(asked, b"after-two").done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (-1, vec![0xEE; 8]));
+    assert_eq!(call_answer(output, 16, 8), told_no);
+    assert_eq!(row(&mut chain, b"after-two"), there);
+
+    // In a node's own runs the caller goes on as well: it reads the clock
+    for mode in [DbMode::rpc(), DbMode::callback()] {
+        let output = script_in(&chain, mode, ask(o(), id, b"a").op(5).word(0).done()).unwrap();
+        assert_eq!(call_answer(&output, 0, 8), told_no, "{mode:?}");
+        assert_eq!(output[16..20], 0u32.to_le_bytes(), "{mode:?}");
+    }
+
+    // WHAT WAS ANSWERED IS NOT WHERE A LATER ABORT BEGAN. After it the
+    // caller calls itself, with no flag, and that call aborts with "b": of
+    // this abort the caller may only say what it tells its own caller. It
+    // goes on, and the node ends the run naming "b", not the "no" before.
+    let aborts = o().op(4).bytes(b"b").done();
+    let then_told = ask(o(), id, b"a")
+        .call(conf().value, conf().value, run, &aborts, 0, 8)
+        .done();
+    assert_eq!(
+        chain.run(then_told).error_text(),
+        Some(format!("{WENT_ON}: b"))
+    );
+    // (and its own abort, after an answer, has its own text and cause)
+    let then_aborts = ask(o(), id, b"a").op(4).bytes(b"mine").done();
+    assert_eq!(chain.run(then_aborts).error_text().as_deref(), Some("mine"));
+    assert_eq!(chain.last_cause, Some(0));
+
+    // AN ABORT INSIDE A NESTED CALL BY ID reaches the code that made the
+    // call as it reaches any caller: that code may only say what it tells
+    // its own caller. `always_no` aborts with "no".
+    let always_no = id_number(&store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 2) (i32.const 2))"),
+        0,
+    ));
+    let calls_no = format!(
+        "(call $call (local.get $service) (i64.const {}) (local.get $method) (i32.const 0) \
+         (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))",
+        always_no as i64
+    );
+    // It aborts in its turn, with "o": the service that asked is told "o"
+    // and goes on.
+    let passes_on = id_number(&store_code(
+        &mut chain,
+        &checker(&format!(
+            "(if (i64.lt_s {calls_no} (i64.const 0)) \
+             (then (call $abort (i32.const 3) (i32.const 1)))) \
+             (call $setRetval (i32.const 0) (i32.const 1))"
+        )),
+        0,
+    ));
+    let trace = chain.run(puts(ask(o(), passes_on, b"-"), b"after-nested").done());
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        call_answer(&trace.action_traces[0].raw_retval, 0, 8),
+        (-2, [b"o".to_vec(), vec![0xEE; 7]].concat())
+    );
+    assert_eq!(row(&mut chain, b"after-nested"), there);
+    // It goes on instead, by returning or by a host call: the node ends
+    // the call as it ends any service that does, and that is no abort of
+    // the code's: the run of the service that asked ends with it.
+    let returns = store_code(&mut chain, &checker(&format!("(drop {calls_no})")), 0);
+    let sets = store_code(
+        &mut chain,
+        &checker(&format!(
+            "(drop {calls_no}) (call $setRetval (i32.const 0) (i32.const 1))"
+        )),
+        0,
+    );
+    for went_on in [&returns, &sets] {
+        let trace = chain.run(puts(ask(o(), id_number(went_on), b"-"), b"never").done());
+        assert_eq!(trace.error_text(), Some(format!("{WENT_ON}: no")));
+        assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    }
+    assert_eq!(row(&mut chain, b"never").0, -1);
+    // THE SAME ONE CALL DOWN. A code UNDER the asked code is told and
+    // returns (`returns`, above), and the asked code, which was handed
+    // nothing that tells it of an abort, then aborts for itself with "o".
+    // The node ends the code that went on where its caller's `call`
+    // returns, and with it the run of the service that asked. (Let
+    // through, the asked code's abort would be an answer, "o", and the
+    // service would go on.)
+    let over_one_that_returns = store_code(
+        &mut chain,
+        &checker(&format!(
+            "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
+             (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))) \
+             (call $abort (i32.const 3) (i32.const 1))",
+            id_number(&returns) as i64
+        )),
+        0,
+    );
+    let asked = ask(o(), id_number(&over_one_that_returns), b"-");
+    let trace = chain.run(puts(asked, b"never").done());
+    assert_eq!(trace.error_text(), Some(format!("{WENT_ON}: no")));
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    assert_eq!(row(&mut chain, b"never").0, -1);
+    // The third way of going on is an event for the user interface, the
+    // one thing beside an abort that a service which was told may ask of
+    // the node. Verify code may send no event: the asked code is refused
+    // it by its mode, with the mode's text, told or not, and that ends the
+    // run of the service that asked. (Were the event let through, this
+    // code would abort in its turn and the service would be answered.) An
+    // event of another kind is going on, as any other host call is.
+    let sends_event = |kind: u32, told: bool| {
+        let first = if told {
+            format!("(drop {calls_no})")
+        } else {
+            String::new()
+        };
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "emitEvent" (func $emitEvent (param i32 i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    {first}
+    (call $emitEvent (i32.const {kind}) (i32.const 0) (i32.const 4))
+    (call $abort (i32.const 2) (i32.const 2))))"#
+        ))
+        .unwrap()
+    };
+    const NO_EVENTS: &str = "events can only be emitted by a transaction";
+    for (kind, told, text) in [
+        (0, true, NO_EVENTS.to_string()),
+        (0, false, NO_EVENTS.to_string()),
+        (1, true, format!("{WENT_ON}: no")),
+    ] {
+        let code = store_code(&mut chain, &sends_event(kind, told), 0);
+        let trace = chain.run(puts(ask(o(), id_number(&code), b"-"), b"never").done());
+        assert_eq!(trace.error_text(), Some(text), "kind {kind}, told {told}");
+        assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    }
+    assert_eq!(row(&mut chain, b"never").0, -1);
+
+    // A TRAP IN THE CODE, AND MEMORY IT DOES NOT HAVE, END THE RUN OF THE
+    // SERVICE THAT ASKED, as before: neither is an abort made by the code.
+    let traps = store_code(&mut chain, &checker("(unreachable)"), 0);
+    let trace = chain.run(puts(ask(o(), id_number(&traps), b"-"), b"never").done());
+    assert_eq!(
+        trace.error_text().as_deref(),
+        Some("wasm trap: wasm `unreachable` instruction executed")
+    );
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    // (it asks for more memory than any limit gives, is refused it, and
+    // writes there)
+    let out_of_memory = store_code(
+        &mut chain,
+        &checker(
+            "(if (i32.eq (memory.grow (i32.const 65535)) (i32.const -1)) \
+             (then (i32.store (i32.const 0x7fff0000) (i32.const 1)))) \
+             (call $setRetval (i32.const 0) (i32.const 1))",
+        ),
+        0,
+    );
+    let trace = chain.run(puts(ask(o(), id_number(&out_of_memory), b"-"), b"never").done());
+    let error = trace.error_text().unwrap_or_default();
+    assert!(
+        error.ends_with("wasm trap: out of bounds memory access"),
+        "{error}"
+    );
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    assert_eq!(row(&mut chain, b"never").0, -1);
+}
+
+/// A chain for the tests of the count: three stored codes (`x` and `y`
+/// return `true`; the third calls `x`, so asking it runs two codes) and 63
+/// accounts that do nothing when called. The conformance service has no
+/// privilege.
+fn counting_chain(name: &str) -> (Chain, [u64; 3], Vec<AccountNumber>) {
+    let mut chain = Chain::new(name);
+    chain.set_privileged(true);
+    let returns_true = "(call $setRetval (i32.const 0) (i32.const 1))";
+    let x = id_number(&store_code(&mut chain, &checker(returns_true), 0));
+    let y = id_number(&store_code(
+        &mut chain,
+        &checker(&format!("{returns_true} (nop)")),
+        0,
+    ));
+    let through = id_number(&store_code(&mut chain, &calls_code(x), 0));
+    let idle_code = store_code(&mut chain, &wat::parse_str(IDLE_WAT).unwrap(), 0);
+    chain.set_privileged(false);
+    let idle: Vec<AccountNumber> = (0..63)
+        .map(|i| format!("idle{i}").parse().unwrap())
+        .collect();
+    give_code(&mut chain, &idle, &idle_code);
+    (chain, [x, y, through], idle)
+}
+
+/// The service enters each of these accounts: a call with no flag
+fn enters_each(mut ops: Ops, names: &[AccountNumber]) -> Ops {
+    for name in names {
+        ops = ops.call(conf().value, name.value, 0, &[], 0, 8);
+    }
+    ops
+}
+
+/// The service asks the code of this id
+fn asks_code(ops: Ops, id: u64) -> Ops {
+    ops.call(conf().value, id, 0, &[], RUN_MODE_VERIFY, 8)
+}
+
+/// A checker that calls the code of each of these ids in turn, as itself,
+/// and then returns `true`: asking it runs one code more than `callees`.
+fn calls_codes(callees: &[u64]) -> Vec<u8> {
+    let calls: String = callees
+        .iter()
+        .map(|callee| {
+            format!(
+                "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
+                 (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16)))",
+                *callee as i64
+            )
+        })
+        .collect();
+    checker(&format!(
+        "{calls} (call $setRetval (i32.const 0) (i32.const 1))"
+    ))
+}
+
+/// What a transaction's run of the script ended with. A refusal is the
+/// node's: no abort of a service.
+fn run_counted(chain: &mut Chain, script: Ops) -> Option<String> {
+    let error = chain.run(script.done()).error_text();
+    assert_eq!(
+        error.is_some(),
+        chain.last_cause.is_some_and(|cause| cause != 0),
+        "{error:?} with the cause {:?}",
+        chain.last_cause
+    );
+    error
+}
+
+/// Test 9 of 3.5. THE CODES A SERVICE ASKS ARE COUNTED WITH THE SERVICES
+/// ITS RUN ENTERS (doc/consensus/service-count.md): once for each id in
+/// one execution, in the group of the service that asks, against that
+/// group's limit, and the count is not given back when the call ends. The
+/// codes the asked code calls are counted the same way. So services
+/// entered and distinct ids run are together at most the group's limit,
+/// and no call has more instances than the room that is left.
+#[test]
+fn the_codes_a_service_asks_are_counted_with_the_services_it_enters() {
+    const TRANSACTIONS: &str = "service limit exceeded: at most 16 services in one transaction";
+    const NODES: &str = "exceeded maximum number of running services";
+    let (mut chain, [x, y, through], idle) = counting_chain("verify-call-count");
+    put_services_limit(&mut chain, 16);
+    let o = Ops::new;
+    let (enters, asks, run) = (enters_each, asks_code, run_counted);
+
+    // A TRANSACTION, WITH ROOM FOR 16. The service that runs is the first;
+    // it enters 14 more and asks: the id is the 16th, and is taken. The
+    // call has ended, and its instance is gone: the id stays counted, and
+    // a service the run has not entered is refused with the words of the
+    // transaction's count.
+    let fifteen = |ops: Ops| asks(enters(ops, &idle[..14]), x);
+    assert_eq!(run(&mut chain, fifteen(o())), None);
+    assert_eq!(
+        run(&mut chain, enters(fifteen(o()), &idle[14..15])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // (one it has entered is called again, and the id is asked again)
+    assert_eq!(
+        run(&mut chain, asks(enters(fifteen(o()), &idle[..1]), x)),
+        None
+    );
+    // The services entered before the question are still counted after
+    // it: 13 and the id leave room for one, not for two.
+    let fourteen = |ops: Ops| asks(enters(ops, &idle[..13]), x);
+    assert_eq!(run(&mut chain, enters(fourteen(o()), &idle[13..14])), None);
+    assert_eq!(
+        run(&mut chain, enters(fourteen(o()), &idle[13..15])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // AN ID ASKED TWICE COUNTS ONCE; another id counts
+    assert_eq!(
+        run(&mut chain, enters(asks(fourteen(o()), x), &idle[13..14])),
+        None
+    );
+    assert_eq!(
+        run(&mut chain, enters(asks(fourteen(o()), y), &idle[13..14])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // THE SERVICES ENTERED COUNT AGAINST A QUESTION: with 16 entered no
+    // id is asked, and with 15 entered and one id asked no second id is.
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &idle[..15]), x)).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    assert_eq!(
+        run(&mut chain, asks(fifteen(o()), y)).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // A CALL THAT NEEDS MORE INSTANCES THAN THE ROOM LEFT IS REFUSED: the
+    // code that is asked calls a second code. With room for both it runs,
+    // and both stay counted.
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &idle[..14]), through)).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    let both = |ops: Ops| asks(enters(ops, &idle[..13]), through);
+    assert_eq!(run(&mut chain, asks(both(o()), x)), None);
+    assert_eq!(
+        run(&mut chain, enters(both(o()), &idle[13..14])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+
+    // INSIDE ONE CALL NO MORE THAN THE LIMITS FOR PROOFS ALLOW, whatever
+    // room the group has: that count is asked first, and its words are
+    // those of the check of a transaction's claim (3.2).
+    let mut proofs = psibase::WasmConfigRow::default();
+    proofs.numExecutionMemories = 1;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &proofs);
+    assert_eq!(run(&mut chain, asks(o(), through)).as_deref(), Some(NODES));
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &idle[..14]), through)).as_deref(),
+        Some(NODES)
+    );
+    assert_eq!(run(&mut chain, asks(asks(o(), x), y)), None);
+
+    // A NODE'S OWN RUN (a query) has the node's bound, 32 here, and its
+    // words.
+    let query = |script: Ops| script_in(&chain, DbMode::rpc(), script.done()).err();
+    let thirty_two = |ops: Ops| asks(enters(ops, &idle[..30]), x);
+    assert_eq!(query(enters(thirty_two(o()), &idle[..1])), None);
+    assert_eq!(
+        query(enters(thirty_two(o()), &idle[30..31])).as_deref(),
+        Some(NODES)
+    );
+    assert_eq!(
+        query(asks(enters(o(), &idle[..31]), x)).as_deref(),
+        Some(NODES)
+    );
+}
+
+/// Test 9, at the largest limits a chain can have: 64 services for a
+/// transaction, 64 for its calls in another run mode, 64 codes in the
+/// check of a claim. THE SUM NEVER PASSES A GROUP'S LIMIT, so a context,
+/// which has room for 128 instances, never has more. (Before the codes
+/// asked were counted in their caller's group, a run could have 64 and 64
+/// and the 64 of one call: 192.)
+#[test]
+fn two_groups_and_the_codes_they_ask_have_no_more_than_128_instances() {
+    const TRANSACTIONS_64: &str = "service limit exceeded: at most 64 services in one transaction";
+    const NODES: &str = "exceeded maximum number of running services";
+    let (mut chain, [x, _, through], idle) = counting_chain("verify-call-count-128");
+    let o = Ops::new;
+    let run_method = MethodNumber::from("run").value;
+    let (enters, asks, run) = (enters_each, asks_code, run_counted);
+    let mut limits = psibase::WasmConfigRow::default();
+    limits.numExecutionMemories = 64;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &limits);
+    put_limits(&mut chain, psibase::TRANSACTION_WASM_CONFIG_TABLE, &limits);
+    put_services_limit(&mut chain, 64);
+    // The service calls itself in the run mode `rpc`, where it runs `inner`
+    let in_rpc = |ops: Ops, inner: Ops| {
+        ops.call(conf().value, conf().value, run_method, &inner.done(), 1, 8)
+    };
+    // One call that runs as many codes as the limits for proofs allow: a
+    // code that calls 63 others (and one that calls 62 of them).
+    chain.set_privileged(true);
+    let leaves: Vec<u64> = (2..65)
+        .map(|i| {
+            let body = format!(
+                "(call $setRetval (i32.const 0) (i32.const 1)) {}",
+                "(nop)".repeat(i)
+            );
+            id_number(&store_code(&mut chain, &checker(&body), 0))
+        })
+        .collect();
+    let sixty_four_codes = id_number(&store_code(&mut chain, &calls_codes(&leaves), 0));
+    let sixty_three_codes = id_number(&store_code(&mut chain, &calls_codes(&leaves[..62]), 0));
+    chain.set_privileged(false);
+    // 64 AND 64 AND 64. 64 services entered by the transaction, 64 in the
+    // other run mode, and there a call of 64 codes: 192 instances at once,
+    // in a context that has room for 128. Refused at the call's first code,
+    // with the words of that group.
+    assert_eq!(
+        run(
+            &mut chain,
+            in_rpc(
+                enters(o(), &idle[..63]),
+                asks(enters(o(), &idle[..63]), sixty_four_codes)
+            )
+        )
+        .as_deref(),
+        Some(NODES)
+    );
+    // The most one call can run for a service: the room its group has
+    // left, which is one less than the limit, for the service that asks is
+    // counted itself. 63 codes are taken and fill the count; the 64 are
+    // refused at the last of them, inside the call, and that ends the run.
+    assert_eq!(run(&mut chain, asks(o(), sixty_three_codes)), None);
+    assert_eq!(
+        run(&mut chain, enters(asks(o(), sixty_three_codes), &idle[..1])).as_deref(),
+        Some(TRANSACTIONS_64)
+    );
+    assert_eq!(
+        run(&mut chain, asks(o(), sixty_four_codes)).as_deref(),
+        Some(TRANSACTIONS_64)
+    );
+    // 64 services entered by the transaction, and 64 in the other run mode,
+    // where an id is then asked: refused, with the words of that group.
+    assert_eq!(
+        run(
+            &mut chain,
+            in_rpc(enters(o(), &idle[..63]), asks(enters(o(), &idle[..63]), x))
+        )
+        .as_deref(),
+        Some(NODES)
+    );
+    // 64 entered by the transaction; in the other run mode 63 and an id,
+    // which is taken. Back in the transaction an id is asked: refused,
+    // with the words of the transaction's count.
+    let sixty_four_there = |ops: Ops| in_rpc(ops, asks(enters(o(), &idle[..62]), x));
+    assert_eq!(
+        run(
+            &mut chain,
+            asks(sixty_four_there(enters(o(), &idle[..63])), x)
+        )
+        .as_deref(),
+        Some(TRANSACTIONS_64)
+    );
+    // 63 and an id on each side: 64 and 64, and the run is taken. One code
+    // more on either side is refused.
+    assert_eq!(
+        run(
+            &mut chain,
+            asks(sixty_four_there(enters(o(), &idle[..62])), x)
+        ),
+        None
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            asks(sixty_four_there(enters(o(), &idle[..62])), through)
+        )
+        .as_deref(),
+        Some(TRANSACTIONS_64)
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            in_rpc(
+                enters(o(), &idle[..62]),
+                asks(enters(o(), &idle[..62]), through)
+            )
+        )
+        .as_deref(),
+        Some(NODES)
+    );
+}
+
+/// Test 10 of 3.5. AFTER THE CALL THE CALLER'S RUN IS WHAT IT WAS, however
+/// the call ended: the limits it runs under are its own again, and so is
+/// what the node keeps of it. And two things of the call itself: the stack
+/// is no more than the limits for proofs give, and a value set while the
+/// code starts is its answer.
+#[test]
+fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
+    const TOO_LARGE_FOR_PROOFS: &str = "native WASM exceeds max_pages: 2 is more than 1";
+    let mut chain = Chain::new("verify-call-restore");
+    chain.set_privileged(true);
+    let o = Ops::new;
+    let run = MethodNumber::from("run").value;
+    let returns_true = "(call $setRetval (i32.const 0) (i32.const 1))";
+    let x = id_number(&store_code(&mut chain, &checker(returns_true), 0));
+    let through = id_number(&store_code(&mut chain, &calls_code(x), 0));
+    let large = store_code(&mut chain, &two_pages(), 0);
+    let large_account: AccountNumber = "large".parse().unwrap();
+    give_code(&mut chain, &[large_account], &large);
+    let asks = |ops: Ops, id: u64| ops.call(conf().value, id, 0, &[], RUN_MODE_VERIFY, 8);
+    let accepted = (1, [vec![1], vec![0xEE; 7]].concat());
+
+    // THE LIMITS. The limits for proofs give a code one page; those for
+    // transactions give a service many. The service asks a code of one
+    // page and then enters, for the first time in its run, a service of
+    // two pages: admitted, under the limits of the transaction.
+    let mut one_page = psibase::WasmConfigRow::default();
+    one_page.vmOptions.max_pages = 1;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &one_page);
+    let enters_large = |ops: Ops| ops.call(conf().value, large_account.value, 0, &[], 0, 8);
+    let output = script_in(
+        &chain,
+        DbMode::transaction(),
+        enters_large(asks(o(), x)).done(),
+    )
+    .unwrap();
+    assert_eq!(call_answer(&output, 0, 8), accepted);
+    assert_eq!(call_answer(&output, 16, 8), accepted);
+    // (asked by its id, the same module is held to the limits for proofs)
+    assert_eq!(
+        script_in(
+            &chain,
+            DbMode::transaction(),
+            asks(o(), id_number(&large)).done()
+        ),
+        Err(TOO_LARGE_FOR_PROOFS.to_string())
+    );
+
+    // AFTER A REFUSAL, WHERE THE RUN GOES ON. A node that applies a block
+    // makes a call in the run mode `callback` and drops its failure: the
+    // transaction is answered what the block recorded. Here the call asks
+    // the code of two pages, which the node refuses inside the question.
+    // The transaction then enters the service of two pages, asks a code,
+    // and writes a row.
+    {
+        let bc = BlockContext::new(
+            &chain.system_context,
+            chain.revision.clone(),
+            chain.writer.clone(),
+            false,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        let recorded = b"recorded".to_vec();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction {
+                subjectiveData: Some(vec![recorded.clone()]),
+                ..Default::default()
+            }),
+            DbMode::transaction(),
+        );
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let refused = asks(o(), id_number(&large)).done();
+        let script = asks(
+            enters_large(o().call(conf().value, conf().value, run, &refused, 2, 16)),
+            x,
+        )
+        .op(11)
+        .word(0)
+        .bytes(&[])
+        .word(3)
+        .op(16)
+        .word(0)
+        .bytes(b"k")
+        .bytes(b"v")
+        .word(0)
+        .done();
+        let result = tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::new(run),
+                rawData: script,
+            },
+        );
+        assert_eq!(result.map_err(|e| e.what()), Ok(()));
+        let output = tc.take_trace().action_traces[0].raw_retval.clone();
+        assert_eq!(
+            call_answer(&output, 0, 16),
+            (8, [recorded, vec![0xEE; 8]].concat())
+        );
+        assert_eq!(call_answer(&output, 24, 8), accepted);
+        assert_eq!(call_answer(&output, 40, 8), accepted);
+        assert_eq!(output[56..60], 0u32.to_le_bytes());
+        assert_eq!(output[60..68], (-1i64).to_le_bytes());
+    }
+
+    // WHAT THE NODE KEEPS OF A RUN. That the code of a claim asked for a
+    // call is kept of a run in verify mode by id; the code a service asked
+    // made a call, and the run of the service has no such mark after it.
+    {
+        let bc = chain.block();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::transaction(),
+        );
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let result = tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::new(run),
+                rawData: asks(o(), through).done(),
+            },
+        );
+        assert_eq!(result.map_err(|e| e.what()), Ok(()));
+        let output = tc.take_trace().action_traces[0].raw_retval.clone();
+        assert_eq!(call_answer(&output, 0, 8), accepted);
+        assert!(!tc.verify_made_call.get());
+    }
+
+    // THE STACK of the code that is asked is what its caller has left, and
+    // no more than the limits for proofs give. A recursion of 1,000 calls
+    // has room in 65,536 bytes; one of 10,000 has not, though the caller
+    // has that room left and the limits for proofs, as a chain starts with
+    // them, give it.
+    let recursion = |depth: u32| {
+        checker_with(
+            "(func $deep (param $n i32) (result i32)
+               (if (result i32) (i32.eqz (local.get $n))
+                 (then (i32.const 0))
+                 (else (i32.add (call $deep (i32.sub (local.get $n) (i32.const 1)))
+                   (i32.const 1)))))",
+            &format!(
+                "(drop (call $deep (i32.const {depth}))) \
+                 (call $setRetval (i32.const 0) (i32.const 1))"
+            ),
+        )
+    };
+    let shallow = id_number(&store_code(&mut chain, &recursion(1_000), 0));
+    let deep = id_number(&store_code(&mut chain, &recursion(10_000), 0));
+    let answered = |chain: &Chain, id: u64| {
+        script_in(chain, DbMode::transaction(), asks(o(), id).done())
+            .map(|output| call_answer(&output, 0, 8))
+    };
+    put_limits(
+        &mut chain,
+        psibase::PROOF_WASM_CONFIG_TABLE,
+        &psibase::WasmConfigRow::default(),
+    );
+    assert_eq!(answered(&chain, shallow), Ok(accepted.clone()));
+    assert_eq!(answered(&chain, deep), Ok(accepted.clone()));
+    let mut small_stack = psibase::WasmConfigRow::default();
+    small_stack.vmOptions.max_stack_bytes = 65_536;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &small_stack);
+    assert_eq!(answered(&chain, shallow), Ok(accepted.clone()));
+    assert_eq!(answered(&chain, deep), Err("stack overflow".to_string()));
+
+    // A VALUE SET WHILE THE CODE STARTS, in its start function or in its
+    // export `start`, is its answer where `called` sets none; the last
+    // value set counts. As in the check of a transaction's claim (3.2).
+    let in_start = "(func $init (call $setRetval (i32.const 0) (i32.const 1))) (start $init)";
+    let in_export =
+        r#"(func (export "start") (param i64) (call $setRetval (i32.const 0) (i32.const 1)))"#;
+    let by_start = id_number(&store_code(&mut chain, &checker_with(in_start, "(nop)"), 0));
+    let by_export = id_number(&store_code(
+        &mut chain,
+        &checker_with(in_export, "(nop) (nop)"),
+        0,
+    ));
+    let overruled = id_number(&store_code(
+        &mut chain,
+        &checker_with(in_start, "(call $setRetval (i32.const 1) (i32.const 1))"),
+        0,
+    ));
+    assert_eq!(answered(&chain, by_start), Ok(accepted.clone()));
+    assert_eq!(answered(&chain, by_export), Ok(accepted));
+    assert_eq!(
+        answered(&chain, overruled),
+        Ok((1, [vec![0], vec![0xEE; 7]].concat()))
+    );
+}
+
+/// Code that says as many bytes as the number of its method: with `aborts`
+/// it aborts with them, without it returns them. The bytes are [`said`].
+fn says_as_many(aborts: bool) -> Vec<u8> {
+    says_as_many_after(aborts, "")
+}
+
+/// [`says_as_many`], after `first`: instructions that write over some of
+/// the bytes. They are in the code's memory from address 1024 on.
+fn says_as_many_after(aborts: bool, first: &str) -> Vec<u8> {
+    let say = if aborts { "abortMessage" } else { "setRetval" };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "{say}" (func $say (param i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 60000))
+  (func (export "called") (param i64 i64) (param $method i64) (param i32 i32)
+    (local $i i32)
+    (loop $fill
+      (i32.store8 (i32.add (i32.const 1024) (local.get $i))
+        (i32.add (i32.const 97) (i32.rem_u (local.get $i) (i32.const 23))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $fill (i32.lt_u (local.get $i) (i32.const 40000))))
+    {first}
+    (call $say (i32.const 1024) (i32.wrap_i64 (local.get $method)))))"#
+    ))
+    .unwrap()
+}
+
+/// The first `count` bytes of what [`says_as_many`] says: a text that
+/// comes round every 23 bytes, so no two stretches of it that begin at
+/// neighbouring places are alike.
+fn said(count: usize) -> Vec<u8> {
+    (0..count).map(|i| b'a' + (i % 23) as u8).collect()
+}
+
+/// Test 13 of 3.5. AN ABORT IS ITS FIRST 4,096 BYTES AND NO MORE
+/// (doc/consensus/host-api.md, section 4, `MAX_ABORT_BYTES`). The bytes of
+/// an abort that is an answer are part of a transaction's outcome, so how
+/// many there can be is a number every node has to have. The node keeps
+/// the first 4,096 of whatever a service aborts with: the service that
+/// asked is told of 4,096 and given those, `getResult` holds those, and
+/// the trace shows their words. An abort is not refused for its length.
+/// The cut is by bytes, and the range a code states is read before it.
+#[test]
+fn an_abort_is_its_first_4096_bytes_and_no_more() {
+    let mut chain = Chain::new("verify-call-long-abort");
+    chain.set_privileged(true);
+    let aborts = id_number(&store_code(&mut chain, &says_as_many(true), 0));
+    let returns = id_number(&store_code(&mut chain, &says_as_many(false), 0));
+    // Code that calls the code above by its id, with its own method, and,
+    // told of the abort, aborts in its turn with all it was given
+    let passes_on = id_number(&store_code(
+        &mut chain,
+        &checker(&format!(
+            "(local $told i64) \
+             (local.set $told (call $call (local.get $service) (i64.const {}) \
+               (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+               (i32.const 2048) (i32.const 8192))) \
+             (if (i64.lt_s (local.get $told) (i64.const 0)) \
+               (then (call $abort (i32.const 2048) \
+                 (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))))",
+            aborts as i64
+        )),
+        0,
+    ));
+    // Code that calls the first code in the same way and, told of the
+    // abort, aborts with a report of 24 bytes: what `call` returned to it,
+    // the last 8 of the 4,096 bytes it must have been given, and the 8
+    // bytes after them in its destination, which nothing may have written
+    let reports = id_number(&store_code(
+        &mut chain,
+        &checker(&format!(
+            "(i64.store (i32.const 1000) (call $call (local.get $service) (i64.const {}) \
+               (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+               (i32.const 2048) (i32.const 8192))) \
+             (i64.store (i32.const 1008) (i64.load (i32.const 6136))) \
+             (i64.store (i32.const 1016) (i64.load (i32.const 6144))) \
+             (call $abort (i32.const 1000) (i32.const 24))",
+            aborts as i64
+        )),
+        0,
+    ));
+    // Code that aborts with the same bytes but for two: its bytes 4,096
+    // and 4,097 are the two bytes of one character (C3 A9, an e with an
+    // acute accent), so the cut falls inside the character
+    let across = id_number(&store_code(
+        &mut chain,
+        &says_as_many_after(
+            true,
+            "(i32.store8 (i32.const 5119) (i32.const 0xC3)) \
+             (i32.store8 (i32.const 5120) (i32.const 0xA9))",
+        ),
+        0,
+    ));
+    // Codes of one page of memory (65,536 bytes) whose abort states the
+    // 4,096 bytes that end where the memory ends, and 4,097 from the same
+    // place: one byte past it
+    let to_the_end = id_number(&store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 61440) (i32.const 4096))"),
+        0,
+    ));
+    let past_the_end = id_number(&store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 61440) (i32.const 4097))"),
+        0,
+    ));
+    chain.set_privileged(false);
+    let o = Ops::new;
+    // The service asks the code for `count` bytes, with room for `dest`
+    let asks = |ops: Ops, id: u64, count: u64, dest: u32| {
+        ops.call(conf().value, id, count, &[], RUN_MODE_VERIFY, dest)
+    };
+    // (a destination of `dest` bytes that was given these)
+    let given =
+        |bytes: &[u8], dest: usize| [bytes.to_vec(), vec![0xEE; dest - bytes.len()]].concat();
+    // What the service was answered with room for 5,000 bytes; its run is
+    // taken
+    let answered = |chain: &mut Chain, id: u64, count: u64| -> (i64, Vec<u8>) {
+        let trace = chain.run(asks(o(), id, count, 5000).done());
+        assert_eq!(trace.error_text(), None, "{count} bytes");
+        call_answer(&trace.action_traces[0].raw_retval, 0, 5000)
+    };
+    let first_4096 = (-4097, given(&said(4096), 5000));
+
+    // AN ABORT OF 4,097 BYTES: the service is told of 4,096 and has the
+    // first 4,096 of them, and nothing after them
+    assert_eq!(answered(&mut chain, aborts, 4097), first_4096);
+    // OF EXACTLY 4,096, and of one less: all of them
+    assert_eq!(answered(&mut chain, aborts, 4096), first_4096);
+    assert_eq!(
+        answered(&mut chain, aborts, 4095),
+        (-4096, given(&said(4095), 5000))
+    );
+    // (and of far more)
+    assert_eq!(answered(&mut chain, aborts, 40_000), first_4096);
+    // A VALUE IS NOT HELD TO IT: 4,097 bytes that were returned
+    assert_eq!(
+        answered(&mut chain, returns, 4097),
+        (4097, given(&said(4097), 5000))
+    );
+    // INSIDE THE CALL the code that called is told the same, and passes on
+    // what it was given
+    assert_eq!(answered(&mut chain, passes_on, 4097), first_4096);
+    // (it was TOLD of 4,096 and given no byte more: its report. What it
+    // passes on would be cut to the same bytes whatever it had been told.)
+    let report = [
+        (-4097i64).to_le_bytes().to_vec(),
+        said(4096)[4088..].to_vec(),
+        vec![0; 8],
+    ]
+    .concat();
+    assert_eq!(
+        answered(&mut chain, reports, 4097),
+        (-25, given(&report, 5000))
+    );
+
+    // THE CUT IS BY BYTES: the node does not look at what they are. Of the
+    // character that lies across byte 4,096 the service has the first
+    // byte, and is told of 4,096 bytes, not of the 4,095 that end with a
+    // whole character.
+    let cut = [said(4095), vec![0xC3]].concat();
+    let trace = chain.run(asks(o(), across, 4097, 5000).done());
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(
+        call_answer(&root.raw_retval, 0, 5000),
+        (-4097, given(&cut, 5000))
+    );
+    // The trace has the WORDS of those bytes, not the bytes: the half of
+    // a character is a replacement character there, three bytes for one
+    let words = format!("{}\u{fffd}", String::from_utf8(said(4095)).unwrap());
+    assert_eq!(words.len(), 4098);
+    assert_eq!(errors_of_calls(root), [Some(words)]);
+
+    // THE RANGE IS READ BEFORE THE CUT. An abort whose range ends where
+    // the memory ends is an abort, of its first 4,096 bytes (nothing was
+    // written there: zeros). One byte longer, the range is not all memory:
+    // that is the node's refusal, not an abort of the code's, although the
+    // 4,096 bytes the node would keep are the same. It ends the run of
+    // the service that asked.
+    assert_eq!(
+        answered(&mut chain, to_the_end, 0),
+        (-4097, given(&[0; 4096], 5000))
+    );
+    let trace = chain.run(asks(o(), past_the_end, 0, 5000).done());
+    assert_eq!(
+        trace.error_text().as_deref(),
+        Some("host span is outside linear memory")
+    );
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+
+    // `getResult` HOLDS THE SAME BYTES. The service asks with room for 8
+    // and then reads its result, from the start and from near the end.
+    let script = asks(o(), aborts, 4097, 8)
+        .op(1)
+        .word(5000)
+        .word(0)
+        .op(1)
+        .word(16)
+        .word(4090)
+        .done();
+    let trace = chain.run(script);
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(call_answer(&root.raw_retval, 0, 8), (-4097, said(8)));
+    assert_eq!(
+        call_answer(&root.raw_retval, 16, 5000),
+        (4096, given(&said(4096), 5000))
+    );
+    assert_eq!(
+        call_answer(&root.raw_retval, 16 + 5008, 16),
+        (4096, given(&said(4096)[4090..], 16))
+    );
+    // THE TRACE of the call has them as the action's error
+    let errors: Vec<Option<String>> = root
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, [Some(String::from_utf8(said(4096)).unwrap())]);
+
+    // AN ANSWERED ABORT THAT IS LONGER THAN THE ROOM GIVEN IT stays the
+    // service's result as the value of any call does: 17 bytes into room
+    // for 8, and `getResult` has the rest.
+    let script = asks(o(), aborts, 17, 8).op(1).word(16).word(8).done();
+    let trace = chain.run(script);
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (-18, said(8)));
+    assert_eq!(call_answer(output, 16, 16), (17, given(&said(17)[8..], 16)));
+
+    // EVERY ABORT IS KEPT SO, not only one that is an answer: the
+    // service's own abort of 4,097 bytes ends its run with the first 4,096
+    // as the error, and it is the service's abort still.
+    let trace = chain.run(o().op(4).bytes(&said(4097)).done());
+    assert_eq!(
+        trace.error_text(),
+        Some(String::from_utf8(said(4096)).unwrap())
+    );
+    assert_eq!(chain.last_cause, Some(0));
+}
+
+/// Test 14 of 3.5. AN ID AND AN ACCOUNT ARE COUNTED APART, even where the
+/// two are one number. The count of a group is of the services it entered
+/// by their names and of the codes run for it by their ids; an account
+/// named by the number of an id is not that code, and neither stands for
+/// the other in the count.
+#[test]
+fn an_id_and_an_account_of_one_number_are_counted_apart() {
+    const TWO: &str = "service limit exceeded: at most 2 services in one transaction";
+    const THREE: &str = "service limit exceeded: at most 3 services in one transaction";
+    let (mut chain, [x, _, _], idle) = counting_chain("verify-call-count-apart");
+    // An account whose name is the number of the id of `x`. It does
+    // nothing when called; `x`, asked by its id, returns `true`.
+    let same = AccountNumber::new(x);
+    let idle_code = psibase::CodeByHashRow::of_module(&wat::parse_str(IDLE_WAT).unwrap(), 0, 0);
+    give_code(&mut chain, &[same], &idle_code);
+    let o = Ops::new;
+    let (enters, asks, run) = (enters_each, asks_code, run_counted);
+    // The two are told apart by what they answer: the account nothing,
+    // the code `01`
+    let trace = chain.run(asks(enters(o(), &[same]), x).done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (0, vec![0xEE; 8]));
+    assert_eq!(
+        call_answer(output, 16, 8),
+        (1, [vec![1], vec![0xEE; 7]].concat())
+    );
+
+    // WITH ROOM FOR TWO the service that runs is the first. It enters the
+    // account: no room is left for the id, in either order.
+    put_services_limit(&mut chain, 2);
+    assert_eq!(run(&mut chain, enters(o(), &[same, same])), None);
+    assert_eq!(run(&mut chain, asks(asks(o(), x), x)), None);
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &[same]), x)).as_deref(),
+        Some(TWO)
+    );
+    assert_eq!(
+        run(&mut chain, enters(asks(o(), x), &[same])).as_deref(),
+        Some(TWO)
+    );
+    // WITH ROOM FOR THREE both are taken, each is then free, and the room
+    // is used up: a service the run has not entered is refused.
+    put_services_limit(&mut chain, 3);
+    let both = |ops: Ops| enters(asks(asks(enters(ops, &[same]), x), x), &[same]);
+    assert_eq!(run(&mut chain, both(o())), None);
+    assert_eq!(
+        run(&mut chain, enters(both(o()), &idle[..1])).as_deref(),
+        Some(THREE)
+    );
+}
+
+/// Far more gas than any run of these tests uses.
+const AMPLE_GAS: u64 = 1 << 40;
+
+/// A run of code by its id is counted, whoever makes it (4.4): a context
+/// of these tests that is in that mode is given ample gas, and the node
+/// draws nothing for a code or a page from it.
+fn count_by_id(tc: &TransactionContext) {
+    if tc.db_mode.get().verify_by_id() {
+        tc.count_claim(AMPLE_GAS, ClaimDraws::NOTHING);
+    }
+}
+
+/// The budget the transaction of one claim states in these tests where
+/// the budget is not what is tested: room for 100,000,000 units beyond
+/// the claim's setup, under the default pair.
+fn one_claim_budget() -> u16 {
+    psibase::claim_gas::budget(psibase::claim_gas::DEFAULT_PAIR, &[100_000_000]).unwrap()
+}
+
+/// What a call to the node costs a counted run, before the call is looked
+/// at (doc/consensus/claims-build.md, 4.1, "The node's calls"). The
+/// number is the rule: these tests do not read it from the node.
+const NODE_CALL: u64 = 500;
+/// How a checker of these tests accepts: `setRetval` with the one byte
+/// 01. The call, and the byte.
+const ACCEPTS: u64 = NODE_CALL + 1;
+
+/// ONE RUN OF THE CODE `id` NAMES, AS A CLAIM'S CODE IS RUN (verify mode
+/// by id, a context of its own), handed `args`, given `gas`, the node
+/// drawing by `draws`: what it failed with, what the node kept of the run
+/// (`None`: it is over what it was given), and the gas left.
+fn claim_run_of(
+    chain: &Chain,
+    id: u64,
+    args: &[u8],
+    gas: u64,
+    draws: ClaimDraws,
+) -> (Result<(), String>, Option<psibase::claim_gas::Run>, u64) {
+    let bc = chain.block();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    tc.count_claim(gas, draws);
+    let result = tc.exec_non_trx_action(
+        0,
+        Action {
+            sender: AccountNumber::default(),
+            service: AccountNumber::new(id),
+            method: MethodNumber::from("verifySys"),
+            rawData: args.to_vec(),
+        },
+    );
+    if result.is_err() {
+        tc.set_failed();
+    }
+    (
+        result.map_err(|e| e.what()),
+        tc.claim_run(),
+        tc.fuel.get().expect("gas is counted"),
+    )
+}
+
+/// [`claim_run_of`] with no arguments and nothing drawn for a code or a
+/// page: what the run failed with, and the gas left.
+fn counted_outcome(chain: &Chain, id: u64, gas: u64) -> (Result<(), String>, u64) {
+    let (outcome, _, left) = claim_run_of(chain, id, &[], gas, ClaimDraws::NOTHING);
+    (outcome, left)
+}
+
+/// [`counted_outcome`]: whether the run ended, and the gas left.
+fn counted_run(chain: &Chain, id: u64, gas: u64) -> (bool, u64) {
+    let (outcome, left) = counted_outcome(chain, id, gas);
+    (outcome.is_ok(), left)
+}
+
+/// What a run uses, given far more than it needs: the engine's count and
+/// what the node takes for its calls.
+fn counted(chain: &Chain, id: u64) -> u64 {
+    let (outcome, left) = counted_outcome(chain, id, AMPLE_GAS);
+    assert_eq!(outcome, Ok(()));
+    AMPLE_GAS - left
+}
+
+/// Stores a checker ([`checker_with`]) as code the chain runs: its id.
+/// Its `called` is `body` and then the three operators by which it accepts
+/// (`i32.const`, `i32.const`, the call of `setRetval` with the byte 01).
+fn stored_checker(chain: &mut Chain, items: &str, body: &str) -> u64 {
+    let body = format!("{body} (call $setRetval (i32.const 0) (i32.const 1))");
+    id_number(&store_code(chain, &checker_with(items, &body), 0))
+}
+
+/// A function body of `n` operators and nothing else.
+fn nops(n: usize) -> String {
+    "nop ".repeat(n)
+}
+
+/// `call` of the code `callee` names, as the caller itself, with this
+/// method and no arguments, the answer dropped: ten operators (eight
+/// arguments, `call`, `drop`).
+fn call_and_drop(callee: &str, method: &str) -> String {
+    format!(
+        "(drop (call $call (local.get $service) {callee} {method} (i32.const 0) (i32.const 0) \
+         (i64.const 0) (i32.const 512) (i32.const 16)))"
+    )
+}
+
+/// EVERYTHING A CLAIM'S CODE ITSELF RUNS IS COUNTED, FROM ITS FIRST
+/// OPERATOR (doc/consensus/claims-build.md, 4.4, "The order of calls").
+/// The gas is given after the instance is made and before anything of the
+/// module runs: the function its start section names, its export `start`,
+/// then `called`. So what the code does while it starts is the run's, and
+/// code that never ends stops when the gas is used, wherever it loops.
+/// What is done to make the instance (an active data segment: every
+/// module here has one) is in no count.
+///
+/// The counts are by hand: one for each operator, one for each function
+/// of the module that begins to run. Every `called` here is 6 with two
+/// `nop`: the function, the two, and the three by which it accepts; and
+/// the call by which it accepts costs what a call to the node does
+/// ([`ACCEPTS`]; 4.1, "The node's calls").
+#[test]
+fn what_a_claims_code_runs_while_it_starts_is_counted() {
+    let mut chain = Chain::new("claim-gas-start");
+    chain.set_privileged(true);
+    let mut stored = |items: &str, body: &str| stored_checker(&mut chain, items, body);
+    let section = format!("(func $begin {}) (start $begin)", nops(4));
+    let export = format!(r#"(func (export "start") (param i64) {})"#, nops(3));
+    let plain = stored("", &nops(2));
+    let with_export = stored(&export, &nops(2));
+    let with_section = stored(&section, &nops(2));
+    let with_both = stored(&format!("{section} {export}"), &nops(2));
+    const FOR_EVER: &str = "(loop $again (br $again))";
+    let export_for_ever = stored(
+        &format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+        &nops(2),
+    );
+    let section_for_ever = stored(
+        &format!("(func $begin {FOR_EVER}) (start $begin)"),
+        &nops(2),
+    );
+    let called_for_ever = stored("", FOR_EVER);
+
+    // `called` alone
+    assert_eq!(counted(&chain, plain), 6 + ACCEPTS);
+    // The export `start` before it: the function, and its three
+    assert_eq!(counted(&chain, with_export), 4 + 6 + ACCEPTS);
+    // The function of the start section before it: the function, its four
+    assert_eq!(counted(&chain, with_section), 5 + 6 + ACCEPTS);
+    // Both, the start section's first
+    assert_eq!(counted(&chain, with_both), 5 + 4 + 6 + ACCEPTS);
+
+    // A limit is held as for any run (4.4): given one more than the limit,
+    // over is nothing left. What `with_both` uses, 15 and its call, to
+    // the unit. (Given one under that, it ends, with nothing left: over.)
+    let uses = 15 + ACCEPTS;
+    assert_eq!(counted_run(&chain, with_both, uses + 1), (true, 1));
+    assert_eq!(counted_run(&chain, with_both, uses), (true, 0));
+    // (the last three: the gas ends in the call to the node, at its 500
+    // and at its byte)
+    for limit in [0, 4, 5, 8, 9, 10, 13, 14, 15, 15 + NODE_CALL - 1] {
+        let (ended, left) = counted_run(&chain, with_both, limit + 1);
+        assert_eq!((ended, left), (false, 0), "a limit of {limit}");
+    }
+
+    // CODE THAT NEVER ENDS: it stops with nothing left, whatever it is
+    // given and wherever it loops
+    for (name, id) in [
+        ("the export start", export_for_ever),
+        ("the start section's function", section_for_ever),
+        ("called", called_for_ever),
+    ] {
+        for gas in [1, 2, 1000, 1_000_000] {
+            assert_eq!(
+                counted_run(&chain, id, gas),
+                (false, 0),
+                "{name}, given {gas}"
+            );
+        }
+    }
+}
+
+/// WHAT THE CODE A CLAIM'S CODE CALLS RUNS IS THE SAME RUN'S: the gas goes
+/// with the call and comes back with what is left (4.4, "The order of
+/// calls"). One count for the whole check, across every code it enters: a
+/// callee is given no gas of its own, what it uses while it starts and in
+/// `called` is counted, and a callee that never ends stops the whole run
+/// with nothing left.
+///
+/// What a call to the node costs besides its operator (4.1) is in every
+/// count: [`ACCEPTS`] for each code that accepts, and for each `call`
+/// here the 500 and the one byte of its answer.
+#[test]
+fn what_a_callee_runs_is_counted_in_the_callers_run() {
+    let mut chain = Chain::new("claim-gas-callee");
+    chain.set_privileged(true);
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    const METHOD: &str = "(local.get $method)";
+    let export = format!(r#"(func (export "start") (param i64) {})"#, nops(3));
+    let section = format!("(func $begin {}) (start $begin)", nops(4));
+    const FOR_EVER: &str = "(loop $again (br $again))";
+
+    // What the node takes for a `call` with no arguments that is answered
+    // one byte (the callee's 01)
+    const ANSWERED: u64 = NODE_CALL + 1;
+    // A callee by itself: its export `start` (4), `called` (6)
+    let callee = stored_checker(&mut chain, &export, &nops(2));
+    assert_eq!(counted(&chain, callee), 4 + 6 + ACCEPTS);
+    // Called once: the caller's function, the ten operators of the call
+    // and the three by which it accepts; and the callee's ten
+    let once = stored_checker(&mut chain, "", &call_and_drop(&id_of(callee), METHOD));
+    let once_uses = 14 + ANSWERED + ACCEPTS + 10 + ACCEPTS;
+    assert_eq!(counted(&chain, once), once_uses);
+    // Called twice: the callee has one instance for the whole check, so
+    // its `start` runs once
+    let twice = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "{} {}",
+            call_and_drop(&id_of(callee), METHOD),
+            call_and_drop(&id_of(callee), METHOD)
+        ),
+    );
+    assert_eq!(
+        counted(&chain, twice),
+        24 + 2 * ANSWERED + ACCEPTS + 10 + 6 + 2 * ACCEPTS
+    );
+    // A callee with a start section (5), then `called` (6)
+    let with_section = stored_checker(&mut chain, &section, &nops(2));
+    let calls_section =
+        stored_checker(&mut chain, "", &call_and_drop(&id_of(with_section), METHOD));
+    assert_eq!(
+        counted(&chain, calls_section),
+        14 + ANSWERED + ACCEPTS + 11 + ACCEPTS
+    );
+    // Through two codes: each caller's fourteen, and the last callee's ten
+    let through = stored_checker(&mut chain, "", &call_and_drop(&id_of(once), METHOD));
+    assert_eq!(
+        counted(&chain, through),
+        2 * (14 + ANSWERED + ACCEPTS) + 10 + ACCEPTS
+    );
+    // A code that calls its own id: the same instance is entered again.
+    // The first entry: the function, four operators that look at the
+    // method, the ten of the call, the three by which it accepts. The
+    // second: the function, the four, and `nop nop return`: it returns
+    // nothing, so its caller's `call` is answered no byte.
+    let own = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "(if (i64.eq (local.get $method) (i64.const 1)) (then nop nop (return))) {}",
+            call_and_drop("(local.get $service)", "(i64.const 1)")
+        ),
+    );
+    assert_eq!(counted(&chain, own), 18 + NODE_CALL + ACCEPTS + 8);
+
+    // THE LIMIT IS OF THE WHOLE RUN: of what `once` uses the callee uses
+    // its ten and its call, in the middle. Given one more than a limit
+    // under the whole it is over (nothing left), wherever the gas ran out:
+    // in the caller, in the call to the node, in the callee, in the
+    // callee's call, and after it in the caller again; given one more
+    // than the whole it is not.
+    assert_eq!(counted_run(&chain, once, once_uses + 1), (true, 1));
+    for limit in [
+        9,
+        10,
+        11,
+        10 + NODE_CALL - 1,
+        10 + NODE_CALL + 5,
+        10 + NODE_CALL + 10 + 7,
+        10 + NODE_CALL + 10 + ACCEPTS + 1,
+        once_uses - ACCEPTS,
+        once_uses - 2,
+    ] {
+        let (ended, left) = counted_run(&chain, once, limit + 1);
+        assert_eq!((ended, left), (false, 0), "a limit of {limit}");
+    }
+
+    // A CALLEE THAT NEVER ENDS stops the whole run, with nothing left:
+    // in its export `start`, in its start section's function, in `called`
+    for (name, items, body) in [
+        (
+            "the export start",
+            format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+            nops(2),
+        ),
+        (
+            "the start section's function",
+            format!("(func $begin {FOR_EVER}) (start $begin)"),
+            nops(2),
+        ),
+        ("called", String::new(), FOR_EVER.to_string()),
+    ] {
+        let endless = stored_checker(&mut chain, &items, &body);
+        let calls = stored_checker(&mut chain, "", &call_and_drop(&id_of(endless), METHOD));
+        for gas in [15, 1000, 1_000_000] {
+            assert_eq!(
+                counted_run(&chain, calls, gas),
+                (false, 0),
+                "a callee that loops in {name}, given {gas}"
+            );
+        }
+    }
+}
+
+/// A RUN ON THE ENGINES THAT COUNT A CLAIM'S GAS HAS NO GAS UNLESS IT WAS
+/// GIVEN SOME (4.4, "The order of calls"). Nothing but a claim's metered
+/// run may use those engines; a run on them that states no amount is not
+/// run on whatever the engine or an earlier run left in the store: it
+/// ends at once, a new instance and one that ran before alike.
+#[test]
+fn a_run_on_the_claim_engines_that_is_given_no_gas_has_none() {
+    let mut chain = Chain::new("claim-gas-none-given");
+    chain.set_privileged(true);
+    let plain = stored_checker(&mut chain, "", &nops(2));
+    let counting = Rc::new(SystemContext::new(
+        chain.system_context.shared_database.clone(),
+        WasmCache::for_claims(16, None).unwrap(),
+    ));
+    let bc = BlockContext::new(
+        &counting,
+        chain.revision.clone(),
+        chain.writer.clone(),
+        true,
+    )
+    .unwrap();
+    bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let action = || Action {
+        sender: AccountNumber::default(),
+        service: AccountNumber::new(plain),
+        method: MethodNumber::from("verifySys"),
+        rawData: Vec::new(),
+    };
+    // No amount stated: the run ends before the code's first operator.
+    assert_eq!(tc.fuel.get(), None);
+    let no_gas = tc.exec_non_trx_action(0, action()).map_err(|e| e.what());
+    println!("given no gas: {no_gas:?}");
+    assert!(no_gas.is_err());
+    drop(tc);
+    // Given what it uses and ten more, it runs and leaves the ten...
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    tc.fuel.set(Some(6 + ACCEPTS + 10));
+    assert_eq!(
+        tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
+        Ok(())
+    );
+    assert_eq!(tc.fuel.get(), Some(10));
+    // ...and a second run on the instance it made (the same 6 and its
+    // call: this code has no `start`) leaves what it does not use...
+    assert_eq!(
+        tc.exec_again(6 + ACCEPTS + 10, action())
+            .map_err(|e| e.what()),
+        Ok(())
+    );
+    assert_eq!(tc.fuel.get(), Some(10));
+    // ...none of which is there for a run on that instance that states no
+    // amount.
+    tc.fuel.set(None);
+    assert_eq!(
+        tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
+        no_gas
+    );
+}
+
+// ── Step 4: what the node draws from a counted run, and the budget of a
+// transaction's proofs (doc/consensus/claims-build.md, 4.1 to 4.5) ──────────
+
+/// The node's refusal of a run that used more than it was given.
+const OVER: &str = "a run is over the budget";
+
+/// Stores a module as code the chain runs: its id as a number.
+fn stored(chain: &mut Chain, module: &[u8]) -> u64 {
+    id_number(&store_code(chain, module, 0))
+}
+
+/// What the run of a counted claim's code kept, given far more than it
+/// needs: it is accepted.
+fn kept(chain: &Chain, id: u64, draws: ClaimDraws) -> psibase::claim_gas::Run {
+    let (outcome, run, _) = claim_run_of(chain, id, &[], AMPLE_GAS, draws);
+    assert_eq!(outcome, Ok(()));
+    run.expect("not over")
+}
+
+/// A CLAIM'S CODE PAYS FOR ITS CALLS TO THE NODE (4.1, "The node's
+/// calls"): 500 for each call, taken before the call is looked at, and 1
+/// for each byte the node copies out of or into the caller's memory; 20
+/// for each byte `sha256` hashes; nothing for an abort. A call the node
+/// refuses costs its 500 and no more. The counts are by hand: every
+/// `called` here is the function (1), its body, and the three operators
+/// and the call by which it accepts.
+#[test]
+fn a_claims_code_pays_for_its_calls_to_the_node() {
+    let mut chain = Chain::new("claim-gas-node-calls");
+    chain.set_privileged(true);
+    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    fn uses(chain: &mut Chain, body: &str) -> u64 {
+        let id = stored_checker(chain, "", body);
+        counted(chain, id)
+    }
+    assert_eq!(uses(&mut chain, ""), FRAME);
+
+    // `setRetval`: the bytes given (two constants and the call: 3)
+    assert_eq!(
+        uses(&mut chain, "(call $setRetval (i32.const 8) (i32.const 0))"),
+        FRAME + 3 + NODE_CALL
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(call $setRetval (i32.const 8) (i32.const 300))"
+        ),
+        FRAME + 3 + NODE_CALL + 300
+    );
+    // `sha256`: 20 for each byte hashed, nothing for the 32 bytes written
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(call $sha256 (i32.const 0) (i32.const 0) (i32.const 2000))"
+        ),
+        FRAME + 4 + NODE_CALL
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(call $sha256 (i32.const 0) (i32.const 100) (i32.const 2000))"
+        ),
+        FRAME + 4 + NODE_CALL + 20 * 100
+    );
+    // `importHandles`: the bytes written to the caller, which are the
+    // empty list, packed. `exportHandles`: the bytes of the list given
+    // (here the list the node has just written there).
+    let none = psio::to_pssz(&Vec::<u32>::new()).len() as u64;
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(drop (call $importHandles (i32.const 3000) (i32.const 64)))"
+        ),
+        FRAME + 4 + NODE_CALL + none
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            &format!(
+                "(drop (call $importHandles (i32.const 3000) (i32.const 64))) \
+                 (call $exportHandles (i32.const 3000) (i32.const {none}))"
+            )
+        ),
+        FRAME + 4 + 3 + 2 * NODE_CALL + 2 * none
+    );
+
+    // `call`: the bytes of the arguments given, then the bytes of the
+    // answer written to the caller. This callee returns 300 bytes. It is
+    // handed 40 bytes of arguments, for which its `psibase_alloc` runs
+    // (the function and its one operator); its own count is that, its
+    // function, three operators, and the call with its 300 bytes.
+    let long = stored(
+        &mut chain,
+        &checker("(call $setRetval (i32.const 8) (i32.const 300))"),
+    );
+    let callee_uses = 2 + 1 + 3 + NODE_CALL + 300;
+    let asks = format!(
+        "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
+         (i32.const 100) (i32.const 40) (i64.const 0) (i32.const 512) (i32.const 16)))",
+        long as i64
+    );
+    // (ten operators; of the answer 16 bytes are written: the size of the
+    // destination)
+    let call_uses = 10 + NODE_CALL + 40 + callee_uses + 16;
+    assert_eq!(uses(&mut chain, &asks), FRAME + call_uses);
+    // `getResult`: the bytes written to the caller (three constants, the
+    // call, the drop: 5). 100 of the 300; and from the 250th on, the 50
+    // that are left.
+    assert_eq!(
+        uses(
+            &mut chain,
+            &format!(
+                "{asks} (drop (call $getResult (i32.const 3000) (i32.const 100) (i32.const 0)))"
+            )
+        ),
+        FRAME + call_uses + 5 + NODE_CALL + 100
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            &format!(
+                "{asks} (drop (call $getResult (i32.const 3000) (i32.const 400) (i32.const 250)))"
+            )
+        ),
+        FRAME + call_uses + 5 + NODE_CALL + 50
+    );
+
+    // THE TEXT OF A CALLEE'S ABORT IS AN ANSWER WRITTEN TO THE CALLER LIKE
+    // ANY OTHER. This callee aborts with "no" (its function, two constants
+    // and the call: 4; the abort itself costs nothing), and its caller,
+    // told, aborts in its turn (two constants and the call: 3).
+    let aborts = stored(
+        &mut chain,
+        &checker("(call $abort (i32.const 2) (i32.const 2))"),
+    );
+    let told = stored(
+        &mut chain,
+        &checker(&format!(
+            "{} (call $abort (i32.const 2) (i32.const 2))",
+            call_and_drop(
+                &format!("(i64.const {})", aborts as i64),
+                "(local.get $method)"
+            )
+        )),
+    );
+    let (outcome, run, _) = claim_run_of(&chain, told, &[], AMPLE_GAS, ClaimDraws::NOTHING);
+    assert_eq!(outcome, Err("no".to_string()));
+    assert_eq!(
+        run.map(|run| run.counted),
+        Some(1 + 10 + NODE_CALL + 2 + 4 + 3)
+    );
+
+    // AN ABORT COSTS NOTHING, not the 500 either
+    let (outcome, run, _) = claim_run_of(&chain, aborts, &[], AMPLE_GAS, ClaimDraws::NOTHING);
+    assert_eq!(
+        (outcome, run.map(|run| run.counted)),
+        (Err("no".to_string()), Some(4))
+    );
+
+    // A CALL THE NODE REFUSES IS PAID ALL THE SAME, and nothing more is
+    // paid for it: `kvOpen`, also with a prefix it names (four constants
+    // and the call; the `drop` is not reached).
+    for prefix in [0, 16] {
+        let opens = stored(
+            &mut chain,
+            &checker(&format!(
+                "(drop (call $kvOpen (i32.const 0) (i32.const 0) (i32.const {prefix}) \
+                 (i32.const 1)))"
+            )),
+        );
+        let (outcome, run, _) = claim_run_of(&chain, opens, &[], AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Err("service may not open databases".to_string()));
+        assert_eq!(
+            run.map(|run| run.counted),
+            Some(1 + 5 + NODE_CALL),
+            "a prefix of {prefix}"
+        );
+    }
+
+    // A CALL THE RUN CANNOT PAY FOR is refused as a run over its budget:
+    // before the call is looked at where it is the 500 it cannot pay, and
+    // before the bytes are copied where it is they. This code returns 300
+    // bytes and then accepts: 4 for its function and three operators, the
+    // call's 500, its 300, and the accept.
+    let returns = stored_checker(
+        &mut chain,
+        "",
+        "(call $setRetval (i32.const 8) (i32.const 300))",
+    );
+    let whole = FRAME + 3 + NODE_CALL + 300;
+    assert_eq!(counted_outcome(&chain, returns, whole + 1), (Ok(()), 1));
+    for given in [
+        4,
+        4 + NODE_CALL - 1,
+        4 + NODE_CALL,
+        4 + NODE_CALL + 299,
+        whole - ACCEPTS,
+        whole - 1,
+    ] {
+        assert_eq!(
+            counted_outcome(&chain, returns, given),
+            (Err(OVER.to_string()), 0),
+            "given {given}"
+        );
+    }
+
+    // `writeConsole` (a debug chain alone admits code that imports it):
+    // the bytes given.
+    let mut debug = Chain::with(
+        "claim-gas-node-calls-debug",
+        Some(true),
+        CONFORMANCE_DEBUG_WASM,
+    )
+    .unwrap();
+    debug.set_privileged(true);
+    let says = stored(
+        &mut debug,
+        &wat::parse_str(
+            r#"(module
+  (import "env" "writeConsole" (func $console (param i32 i32)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $console (i32.const 0) (i32.const 40))
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(counted(&debug, says), 1 + 3 + NODE_CALL + 40 + 3 + ACCEPTS);
+}
+
+/// A CODE THE RUN CALLS DRAWS THE CHAIN'S `setup` THE FIRST TIME THE CHECK
+/// ENTERS IT (4.1, "`setup`"): after the callee is found, before it is
+/// loaded, from the gas of the run. A second call to it draws nothing, nor
+/// does a call of a code to its own id, nor the claim's own code (the
+/// budget holds its setup before anything runs: 4.3, B2). Code the chain
+/// does not hold draws nothing and is refused as 3.2 says. What the node
+/// keeps of a run has the setups apart from the count, by their number.
+#[test]
+fn a_code_a_claims_code_calls_draws_its_setup_once() {
+    use psibase::claim_gas::Run;
+    let mut chain = Chain::new("claim-gas-callee-setup");
+    chain.set_privileged(true);
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    const METHOD: &str = "(local.get $method)";
+    const ANSWERED: u64 = NODE_CALL + 1;
+    // (a page costs nothing here: the draws of this test are the setups)
+    let draws = ClaimDraws {
+        setup: 10_000,
+        page: 0,
+    };
+    let callee = stored_checker(&mut chain, "", &nops(2));
+    let once = stored_checker(&mut chain, "", &call_and_drop(&id_of(callee), METHOD));
+    let twice = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "{} {}",
+            call_and_drop(&id_of(callee), METHOD),
+            call_and_drop(&id_of(callee), METHOD)
+        ),
+    );
+    let through = stored_checker(&mut chain, "", &call_and_drop(&id_of(once), METHOD));
+    let own = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "(if (i64.eq (local.get $method) (i64.const 1)) (then nop nop (return))) {}",
+            call_and_drop("(local.get $service)", "(i64.const 1)")
+        ),
+    );
+    // The claim's own code: none
+    assert_eq!(
+        kept(&chain, callee, draws),
+        Run {
+            counted: 6 + ACCEPTS,
+            called: 0,
+            pages: 1
+        }
+    );
+    // One code called: one
+    let once_counted = 14 + ANSWERED + ACCEPTS + 6 + ACCEPTS;
+    assert_eq!(
+        kept(&chain, once, draws),
+        Run {
+            counted: once_counted,
+            called: 1,
+            pages: 2
+        }
+    );
+    // A second call to it: nothing more
+    assert_eq!(
+        kept(&chain, twice, draws),
+        Run {
+            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (6 + ACCEPTS),
+            called: 1,
+            pages: 2
+        }
+    );
+    // Two codes, one through the other: two
+    assert_eq!(
+        kept(&chain, through, draws),
+        Run {
+            counted: 2 * (14 + ANSWERED + ACCEPTS) + 6 + ACCEPTS,
+            called: 2,
+            pages: 3
+        }
+    );
+    // A call of a code to its own id: none
+    assert_eq!(
+        kept(&chain, own, draws),
+        Run {
+            counted: 18 + NODE_CALL + ACCEPTS + 8,
+            called: 0,
+            pages: 1
+        }
+    );
+
+    // IT IS DRAWN FROM THE RUN'S GAS: what `once` uses is its count and
+    // one setup, to the unit. Given exactly that, it ends with nothing
+    // left, which is over.
+    let whole = once_counted + draws.setup;
+    let (outcome, run, left) = claim_run_of(&chain, once, &[], whole + 1, draws);
+    assert_eq!(
+        (outcome, run.map(|run| run.called), left),
+        (Ok(()), Some(1), 1)
+    );
+    assert_eq!(claim_run_of(&chain, once, &[], whole, draws).1, None);
+    // WHERE: after the caller's ten operators and the 500 of its call. A
+    // run that has one unit less than the setup there is over, by the
+    // node's refusal.
+    let before = 10 + NODE_CALL;
+    assert_eq!(
+        claim_run_of(&chain, once, &[], before + draws.setup - 1, draws),
+        (Err(OVER.to_string()), None, 0)
+    );
+
+    // CODE THE CHAIN DOES NOT HOLD DRAWS NOTHING and is refused as 3.2
+    // says: also for a run that could not have paid a setup.
+    let to_nothing = stored_checker(
+        &mut chain,
+        "",
+        &call_and_drop("(i64.const 0x0909090909090909)", METHOD),
+    );
+    for gas in [AMPLE_GAS, before + 1] {
+        let (outcome, run, _) = claim_run_of(&chain, to_nothing, &[], gas, draws);
+        assert_eq!(
+            outcome,
+            Err("verify code calls code this chain does not hold".to_string())
+        );
+        assert_eq!(
+            run.map(|run| (run.counted, run.called)),
+            Some((before, 0)),
+            "given {gas}"
+        );
+    }
+}
+
+/// A module of these tests whose memory is `memory`: `items`, and a
+/// `called` that is `body` and then accepts. At address 0 its memory holds
+/// the bytes 01 00 and the text "no".
+fn with_memory(memory: &str, items: &str, body: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") {memory})
+  (data (i32.const 0) "\01\00no")
+  {items}
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    {body}
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+    ))
+    .unwrap()
+}
+
+/// MEMORY IS PAID BY THE PAGE (4.1, "Memory"). For each 64 KiB page an
+/// instance of a check holds, the node draws the chain's page from the
+/// run: the pages its memory is made with before anything of it runs, the
+/// pages it grows by when the entry that grew it ends. Every instance of
+/// the check pays for its own; a second entry of an instance pays nothing
+/// for the pages already paid. A run that cannot pay is over its budget.
+///
+/// The counts are by hand: the function (1), the body, and the three
+/// operators and the call of the accept; a grow is three operators (the
+/// constant, `memory.grow`, `drop`) and costs nothing by its size in the
+/// engine's count.
+#[test]
+fn the_memory_of_a_claims_code_is_paid_by_the_page() {
+    use psibase::claim_gas::Run;
+    let mut chain = Chain::new("claim-gas-pages");
+    chain.set_privileged(true);
+    let draws = ClaimDraws {
+        setup: 400,
+        page: 100,
+    };
+    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const GROW: &str = "(drop (memory.grow (i32.const 2)))";
+
+    // THE PAGES IT IS MADE WITH: one, and three
+    let one = stored(&mut chain, &with_memory("1", "", ""));
+    let three = stored(&mut chain, &with_memory("3", "", ""));
+    assert_eq!(
+        kept(&chain, one, draws),
+        Run {
+            counted: FRAME,
+            called: 0,
+            pages: 1
+        }
+    );
+    assert_eq!(
+        kept(&chain, three, draws),
+        Run {
+            counted: FRAME,
+            called: 0,
+            pages: 3
+        }
+    );
+    // (from the run's gas, to the unit: its count and three pages)
+    let whole = FRAME + 3 * draws.page;
+    let (outcome, run, left) = claim_run_of(&chain, three, &[], whole + 1, draws);
+    assert_eq!(
+        (outcome, run.map(|run| run.pages), left),
+        (Ok(()), Some(3), 1)
+    );
+    assert_eq!(claim_run_of(&chain, three, &[], whole, draws).1, None);
+
+    // THEY ARE DRAWN BEFORE ANYTHING OF THE MODULE RUNS. The function the
+    // start section of this one names aborts (its function, two constants
+    // and the call: 4). A run that cannot pay the three pages is the
+    // node's refusal, and the abort is never reached; one that can pay
+    // them and the four is refused by the abort.
+    let aborts_first = stored(
+        &mut chain,
+        &with_memory(
+            "3",
+            "(func $begin (call $abort (i32.const 2) (i32.const 2))) (start $begin)",
+            "",
+        ),
+    );
+    assert_eq!(
+        claim_run_of(&chain, aborts_first, &[], 3 * draws.page - 1, draws),
+        (Err(OVER.to_string()), None, 0)
+    );
+    let (outcome, run, left) =
+        claim_run_of(&chain, aborts_first, &[], 3 * draws.page + 4 + 1, draws);
+    assert_eq!(
+        (outcome, run, left),
+        (
+            Err("no".to_string()),
+            Some(Run {
+                counted: 4,
+                called: 0,
+                pages: 3
+            }),
+            1
+        )
+    );
+
+    // THE PAGES IT GROWS BY: made with one, grown by two. In the count the
+    // grow is its three operators; the two pages are drawn when the entry
+    // ends.
+    let grows = stored(&mut chain, &with_memory("1 4", "", GROW));
+    let grows_counted = FRAME + 3;
+    assert_eq!(
+        kept(&chain, grows, draws),
+        Run {
+            counted: grows_counted,
+            called: 0,
+            pages: 3
+        }
+    );
+    // A RUN THAT GROWS AND CAN PAY THE COUNT BUT NOT THE PAGES IS REFUSED;
+    // ONE UNIT MORE AND IT IS ACCEPTED. A limit is held by giving one more
+    // than it (4.4): the run is over where nothing is left.
+    let whole = grows_counted + 3 * draws.page;
+    let under = |limit: u64| claim_run_of(&chain, grows, &[], limit + 1, draws);
+    let (outcome, run, left) = under(whole);
+    assert_eq!(
+        (outcome, run, left),
+        (
+            Ok(()),
+            Some(Run {
+                counted: grows_counted,
+                called: 0,
+                pages: 3
+            }),
+            1
+        )
+    );
+    // (one unit under: the pages are paid with the last unit, and nothing
+    // is left)
+    assert_eq!(under(whole - 1).1, None);
+    // (the count and the page it was made with, and all but one unit of
+    // the two it grew by: the code ran to its end, and the node refuses)
+    assert_eq!(under(whole - 2), (Err(OVER.to_string()), None, 0));
+    // (the count and the page it was made with, and no more)
+    assert_eq!(
+        under(grows_counted + draws.page),
+        (Err(OVER.to_string()), None, 0)
+    );
+    // (grown in the function the start section names: paid the same)
+    let grows_first = stored(
+        &mut chain,
+        &with_memory("1 4", &format!("(func $begin {GROW}) (start $begin)"), ""),
+    );
+    assert_eq!(
+        kept(&chain, grows_first, draws),
+        Run {
+            counted: 4 + FRAME,
+            called: 0,
+            pages: 3
+        }
+    );
+    // (a grow the memory's limit refuses adds no page)
+    let refused = stored(
+        &mut chain,
+        &with_memory("1 2", "", "(drop (memory.grow (i32.const 2)))"),
+    );
+    assert_eq!(kept(&chain, refused, draws).pages, 1);
+
+    // EVERY INSTANCE OF THE CHECK PAYS FOR ITS OWN: this code (one page)
+    // calls a code of three pages.
+    const ANSWERED: u64 = NODE_CALL + 1;
+    const METHOD: &str = "(local.get $method)";
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    let calls_three = stored_checker(&mut chain, "", &call_and_drop(&id_of(three), METHOD));
+    assert_eq!(
+        kept(&chain, calls_three, draws),
+        Run {
+            counted: 14 + ANSWERED + ACCEPTS + FRAME,
+            called: 1,
+            pages: 4
+        }
+    );
+    // (what it draws: its count, the callee's setup, and the four pages)
+    let whole = 14 + ANSWERED + ACCEPTS + FRAME + draws.setup + 4 * draws.page;
+    let (outcome, _, left) = claim_run_of(&chain, calls_three, &[], whole + 1, draws);
+    assert_eq!((outcome, left), (Ok(()), 1));
+    assert_eq!(claim_run_of(&chain, calls_three, &[], whole, draws).1, None);
+
+    // A SECOND ENTRY OF AN INSTANCE PAYS NOTHING FOR THE PAGES ALREADY
+    // PAID, and pays for what it grows by. This callee is made with one
+    // page and grows by one each time it is entered: called twice, it
+    // holds three, and with the caller's one the check holds four.
+    let grows_each = stored(
+        &mut chain,
+        &with_memory("1 4", "", "(drop (memory.grow (i32.const 1)))"),
+    );
+    let calls_twice = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "{} {}",
+            call_and_drop(&id_of(grows_each), METHOD),
+            call_and_drop(&id_of(grows_each), METHOD)
+        ),
+    );
+    assert_eq!(
+        kept(&chain, calls_twice, draws),
+        Run {
+            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (FRAME + 3),
+            called: 1,
+            pages: 4
+        }
+    );
+    // An instance entered again while its first entry waits (a code that
+    // calls its own id) pays for what that entry grew by: the first entry
+    // is the function, four operators that look at the method, the ten of
+    // the call and the accept; the second the function, the four, the
+    // three of the grow and `return`.
+    let grows_inside = stored(
+        &mut chain,
+        &with_memory(
+            "1 4",
+            "",
+            &format!(
+                "(if (i64.eq (local.get $method) (i64.const 1)) \
+                 (then (drop (memory.grow (i32.const 1))) (return))) {}",
+                call_and_drop("(local.get $service)", "(i64.const 1)")
+            ),
+        ),
+    );
+    assert_eq!(
+        kept(&chain, grows_inside, draws),
+        Run {
+            counted: 18 + NODE_CALL + ACCEPTS + 9,
+            called: 0,
+            pages: 2
+        }
+    );
+
+    // A PAGE IS A QUARTER OF THE SETUP, ROUNDED DOWN: under a setup of 3
+    // it costs nothing, and the pages are counted all the same.
+    let free = ClaimDraws::of(psibase::claim_gas::Pair {
+        limit: 1 << 20,
+        setup: 3,
+    });
+    assert_eq!(free, ClaimDraws { setup: 3, page: 0 });
+    let (outcome, run, left) = claim_run_of(&chain, grows, &[], grows_counted + 1, free);
+    assert_eq!(
+        (outcome, run.map(|run| run.pages), left),
+        (Ok(()), Some(3), 1)
+    );
+    // (and the default pair's page: 250,000)
+    assert_eq!(
+        ClaimDraws::of(psibase::claim_gas::DEFAULT_PAIR),
+        ClaimDraws {
+            setup: 1_000_000,
+            page: 250_000
+        }
+    );
+}
+
+/// What [`burner`] uses besides what its proof asks for, where it is
+/// handed arguments and accepts: its `psibase_alloc` (2), its function
+/// (1), reading the number (7), `block` and `loop` (2), the test that ends
+/// the loop (4), the last fill's operators (5), and the accept (3 and its
+/// call).
+const BURNER_FIXED: u64 = 2 + 1 + 7 + 1 + 1 + 4 + 5 + 3 + ACCEPTS;
+/// The same for one that aborts in place of accepting (an abort costs
+/// nothing).
+const BURNER_ABORTS: u64 = BURNER_FIXED - ACCEPTS;
+
+/// A CHECKER THAT USES WHAT ITS PROOF SAYS: the last 8 bytes of its
+/// arguments (of a packed `VerifyArgs`, the last 8 bytes of the proof) are
+/// a number `n`, and its run counts [`BURNER_FIXED`] and exactly `n` more
+/// before it accepts (or aborts with "no": `accepts` false). A whole turn
+/// of its loop is 32,768 units: 13 operators and a fill of 32,755 bytes;
+/// what is left under a turn is one fill of that many bytes. `grows`: it
+/// first grows its memory, made with one page, by so many (3 more).
+fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
+    let grow = if grows == 0 {
+        String::new()
+    } else {
+        format!("(drop (memory.grow (i32.const {grows})))")
+    };
+    let ends = if accepts {
+        "(call $setRetval (i32.const 0) (i32.const 1))"
+    } else {
+        "(call $abort (i32.const 2) (i32.const 2))"
+    };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1 8)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $args i32) (param $len i32)
+    (local $n i64)
+    {grow}
+    (local.set $n
+      (i64.load align=1
+        (i32.sub (i32.add (local.get $args) (local.get $len)) (i32.const 8))))
+    (block $done
+      (loop $more
+        (br_if $done (i64.lt_u (local.get $n) (i64.const 32768)))
+        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32755))
+        (local.set $n (i64.sub (local.get $n) (i64.const 32768)))
+        (br $more)))
+    (memory.fill (i32.const 4096) (i32.const 0) (i32.wrap_i64 (local.get $n)))
+    {ends}))"#
+    ))
+    .unwrap()
+}
+
+fn burner() -> Vec<u8> {
+    burner_with(0, true)
+}
+
+/// The transaction of these claims (the id of each claim's code, and its
+/// proof), which names the block of `slot` and states `budget`. Its one
+/// action holds `script` for a chain whose `transact` runs it
+/// ([`Chain::running`]).
+fn claims_trx(
+    slot: u8,
+    budget: u16,
+    claims: &[(u64, Vec<u8>)],
+    script: Option<Vec<u8>>,
+) -> SignedTransaction {
+    let mut data = Vec::new();
+    if let Some(script) = script {
+        data.extend_from_slice(b"RUN!");
+        data.extend_from_slice(&(script.len() as u32).to_le_bytes());
+        data.extend_from_slice(&script);
+    }
+    let transaction = Transaction {
+        tapos: psibase::Tapos {
+            refBlockIndex: slot,
+            claimBudget: budget,
+            ..Default::default()
+        },
+        actions: vec![Action {
+            sender: conf(),
+            service: conf(),
+            rawData: data,
+            ..Default::default()
+        }],
+        claims: claims
+            .iter()
+            .map(|(id, _)| Claim {
+                service: AccountNumber::new(*id),
+                rawData: b"a key".to_vec(),
+            })
+            .collect(),
+    };
+    SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: claims.iter().map(|(_, proof)| proof.clone()).collect(),
+        subjectiveData: None,
+    }
+}
+
+/// The claim of [`burner`]'s code `id` whose run counts `counted`.
+fn burns(id: u64, counted: u64) -> (u64, Vec<u8>) {
+    (id, (counted - BURNER_FIXED).to_le_bytes().to_vec())
+}
+
+/// THE BURNER COUNTS WHAT IT SAYS, to the unit, whatever its proof asks
+/// for: under a turn of its loop, a whole turn, many. (The tests of the
+/// budget below stand on it.)
+#[test]
+fn the_checker_of_the_budget_tests_counts_what_its_proof_says() {
+    let mut chain = Chain::new("claim-gas-burner");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let aborting = stored(&mut chain, &burner_with(0, false));
+    let growing = stored(&mut chain, &burner_with(2, true));
+    for more in [
+        0u64,
+        1,
+        5,
+        32_767,
+        32_768,
+        32_769,
+        65_536,
+        1_000_000,
+        123_456_789,
+    ] {
+        let args = verify_args(id, &more.to_le_bytes());
+        let (outcome, run, _) = claim_run_of(&chain, id, &args, AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Ok(()), "{more}");
+        assert_eq!(
+            run,
+            Some(psibase::claim_gas::Run {
+                counted: BURNER_FIXED + more,
+                called: 0,
+                pages: 1
+            }),
+            "{more}"
+        );
+        let (outcome, run, _) =
+            claim_run_of(&chain, aborting, &args, AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Err("no".to_string()), "{more}");
+        assert_eq!(
+            run.map(|run| run.counted),
+            Some(BURNER_ABORTS + more),
+            "{more}"
+        );
+        let (outcome, run, _) =
+            claim_run_of(&chain, growing, &args, AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Ok(()), "{more}");
+        assert_eq!(
+            run,
+            Some(psibase::claim_gas::Run {
+                counted: BURNER_FIXED + 3 + more,
+                called: 0,
+                pages: 3
+            }),
+            "{more}"
+        );
+    }
+    assert_eq!(BURNER_FIXED, 525);
+}
+
+/// A chain whose conformance service has the privilege, which holds the
+/// code of [`burner`] and whose claim gas pair is `pair` (changed once, by
+/// the service's put): the chain and the burner's id.
+fn chain_under(name: &str, pair: psibase::claim_gas::Pair) -> (Chain, u64) {
+    use psibase::claim_gas::{changed, DEFAULT_RECORD};
+    let mut chain = Chain::new(name);
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let error = put_claim_gas(&mut chain, |block| changed(&DEFAULT_RECORD, block, pair));
+    assert_eq!(error, None, "the pair of this chain");
+    (chain, id)
+}
+
+/// THE BUDGET OF A TRANSACTION'S PROOFS, BY THE VECTOR FILE'S CASES
+/// (`budget` of `claim-gas.json`, which the native node program written in
+/// C++ is to read too), through the check a node makes of every
+/// transaction (`BlockContext::verify_proofs`; 4.3): on a chain whose pair
+/// is the case's, a transaction that states the case's budget and has a
+/// claim for each run of the case, whose code uses exactly what the case
+/// says the run used (its count and the page of its instance). What the
+/// check answers is the file's outcome, with the file's text; accepted, it
+/// says what the sender is billed.
+///
+/// A run of code uses at least its page and what it takes to accept: the
+/// three cases with a run of nothing or of one unit are of the library's
+/// arithmetic and cannot be made with code. They are counted here.
+#[test]
+fn a_transactions_proofs_are_held_to_its_budget_as_the_vectors_say() {
+    use psibase::claim_gas::{self, Pair};
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let mut chains: Vec<(Pair, Chain, u64)> = Vec::new();
+    let (mut made, mut not_made) = (0, Vec::new());
+    let mut outcomes = std::collections::BTreeSet::new();
+    for case in file["budget"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let pair = Pair {
+            limit: n64(&case["limit"]),
+            setup: n64(&case["setup"]),
+        };
+        let pattern = u16::try_from(case["claimBudget"].as_u64().unwrap()).unwrap();
+        let used: Vec<u64> = case["used"].as_array().unwrap().iter().map(n64).collect();
+        let outcome = case["outcome"].as_str().unwrap();
+        // What a run of the burner uses at least under this pair
+        let least = BURNER_FIXED + claim_gas::page(pair.setup);
+        // (a transaction refused for its budget alone has no run)
+        let runs = !matches!(
+            outcome,
+            "refused: the budget is under the setup of its claims"
+                | "refused: a transaction with no claim states the budget 0"
+        );
+        if runs && used.iter().any(|used| *used < least) {
+            not_made.push(name);
+            continue;
+        }
+        if !chains.iter().any(|(of, _, _)| *of == pair) {
+            let (chain, id) = chain_under(&format!("claim-budget-vectors-{}", chains.len()), pair);
+            chains.push((pair, chain, id));
+        }
+        let (_, chain, id) = chains.iter().find(|(of, _, _)| *of == pair).unwrap();
+        let claims: Vec<(u64, Vec<u8>)> = used
+            .iter()
+            .map(|used| (*id, used.saturating_sub(least).to_le_bytes().to_vec()))
+            .collect();
+        let trx = claims_trx(chain.head_slot(), pattern, &claims, None);
+        let result = chain.check_proofs(&trx);
+        match outcome.strip_prefix("refused: ") {
+            None => {
+                assert_eq!(outcome, "accepted", "{name}");
+                let checked = result.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(checked.gas, n64(&case["billed"]), "{name}: billed");
+                assert_eq!(checked.budget, pattern, "{name}");
+                assert_eq!(
+                    checked.id,
+                    psibase::sha256(trx.transaction.bytes()),
+                    "{name}"
+                );
+                let ran: Vec<u128> = checked.runs.iter().map(|run| run.used(pair)).collect();
+                let said: Vec<u128> = used.iter().map(|used| u128::from(*used)).collect();
+                assert_eq!(ran, said, "{name}: what each run used");
+            }
+            Some(why) => assert_eq!(result.err().as_deref(), Some(why), "{name}"),
+        }
+        outcomes.insert(outcome);
+        made += 1;
+    }
+    assert_eq!(
+        not_made,
+        [
+            "two claims, exactly two setups, runs of nothing",
+            "exactly the setups of two claims, runs of nothing",
+            "exactly the setups of two claims, a run of one unit",
+        ]
+    );
+    assert_eq!(made, 12);
+    assert_eq!(
+        outcomes.len(),
+        5,
+        "accepted and each of the four refusals: {outcomes:?}"
+    );
+}
+
+/// THE CHECKS OF 4.3 IN THEIR ORDER, AND WHAT A RUN IS HELD TO, on a chain
+/// under the default pair (a limit of 2^32, a setup of 1,000,000, so a
+/// page of 250,000): B0, the block the transaction names is held; B0a, as
+/// many proofs as claims; B1, no claim states the budget 0; B2, the budget
+/// covers a setup for each claim; B3, each claim's run, held to what the
+/// budget leaves after the setups, to the unit, by its count AND the
+/// pages of its instance; B4, the runs together. A run that ends with
+/// nothing left is over whatever else it did.
+#[test]
+fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
+    use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
+    const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does not hold";
+    const SIZES: &str = "proofs and claims must have same size";
+    const NO_CLAIM: &str = "a transaction with no claim states the budget 0";
+    const UNDER_SETUP: &str = "the budget is under the setup of its claims";
+    const TOGETHER: &str = "the runs together are over the budget";
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    const PAGE: u64 = 250_000;
+    let mut chain = Chain::new("claim-budget-order");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let aborting = stored(&mut chain, &burner_with(0, false));
+    let growing = stored(&mut chain, &burner_with(2, true));
+    let refusing = stored(
+        &mut chain,
+        &checker("(call $setRetval (i32.const 1) (i32.const 1))"),
+    );
+    let slot = chain.head_slot();
+    let check = |budget: u16, claims: &[(u64, Vec<u8>)]| {
+        chain.check_proofs(&claims_trx(slot, budget, claims, None))
+    };
+    let refused = |budget: u16, claims: &[(u64, Vec<u8>)]| check(budget, claims).err();
+    // What a budget leaves one run after the setups of `claims` claims
+    let left = |budget: u16, claims: u64| {
+        claim_gas::gas(DEFAULT_PAIR.limit, budget) - claims * DEFAULT_PAIR.setup
+    };
+    // The budget of one claim that needs 300,000 beyond its setup, and of
+    // two
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let two = claim_gas::budget(DEFAULT_PAIR, &[300_000, 300_000]).unwrap();
+    assert_eq!((left(one, 1), left(two, 2)), (302_607, 601_118));
+    let least = BURNER_FIXED + PAGE;
+
+    // B0 before all: a slot of the record that holds no block
+    let unheld = claims_trx(100, one, &[burns(id, 600)], None);
+    assert_eq!(
+        chain.check_proofs(&unheld).err().as_deref(),
+        Some(NAMES_NO_BLOCK)
+    );
+    let mut no_proof = unheld.clone();
+    no_proof.proofs.clear();
+    assert_eq!(
+        chain.check_proofs(&no_proof).err().as_deref(),
+        Some(NAMES_NO_BLOCK)
+    );
+    // (a proof and no claim: the same)
+    let mut stray = claims_trx(100, 0, &[], None);
+    stray.proofs.push(b"a proof".to_vec());
+    assert_eq!(
+        chain.check_proofs(&stray).err().as_deref(),
+        Some(NAMES_NO_BLOCK)
+    );
+    // A TRANSACTION WITH NO CLAIM AND NO PROOF IS NOT ASKED WHICH BLOCK IT
+    // NAMES: no key signed it for a block, and no run of it is held to a
+    // pair. That it names one is the rule of the service that runs it
+    // (2.4), and the first transactions of a chain name none. It states
+    // the budget 0 all the same (B1).
+    let checked = chain.check_proofs(&claims_trx(100, 0, &[], None)).unwrap();
+    assert_eq!((checked.gas, checked.budget, checked.runs.len()), (0, 0, 0));
+    assert_eq!(
+        chain
+            .check_proofs(&claims_trx(100, 1, &[], None))
+            .err()
+            .as_deref(),
+        Some(NO_CLAIM)
+    );
+    // B0a before the budget: a claim with no proof, and a proof with no
+    // claim, under a budget that is refused too
+    let mut no_proof = claims_trx(slot, 0, &[burns(id, 600)], None);
+    no_proof.proofs.clear();
+    assert_eq!(chain.check_proofs(&no_proof).err().as_deref(), Some(SIZES));
+    let mut no_claim = claims_trx(slot, one, &[], None);
+    no_claim.proofs.push(b"a proof".to_vec());
+    assert_eq!(chain.check_proofs(&no_claim).err().as_deref(), Some(SIZES));
+    // B1: no claim. The budget 0 is accepted, with nothing run and nothing
+    // billed; any other is refused.
+    let checked = check(0, &[]).unwrap();
+    assert_eq!((checked.gas, checked.budget, checked.runs.len()), (0, 0, 0));
+    assert_eq!(refused(1, &[]).as_deref(), Some(NO_CLAIM));
+    assert_eq!(refused(0xffff, &[]).as_deref(), Some(NO_CLAIM));
+    // B2: under a setup for each claim, before any claim is looked at (a
+    // claim that names no code is not refused as that)
+    let under = claim_gas::smallest(DEFAULT_PAIR.limit, DEFAULT_PAIR.setup).unwrap() - 1;
+    assert_eq!(refused(0, &[burns(id, 600)]).as_deref(), Some(UNDER_SETUP));
+    assert_eq!(
+        refused(under, &[burns(id, 600)]).as_deref(),
+        Some(UNDER_SETUP)
+    );
+    assert_eq!(
+        refused(under, &[(0, Vec::new())]).as_deref(),
+        Some(UNDER_SETUP)
+    );
+    assert_eq!(
+        refused(one, &[burns(id, 600), burns(id, 600)]).as_deref(),
+        Some(UNDER_SETUP)
+    );
+    assert_eq!(
+        refused(under + 1, &[(0, Vec::new())]).as_deref(),
+        Some("a transaction's claim names no code")
+    );
+
+    // B3: ONE RUN, TO THE UNIT. What the budget leaves is 302,607: a run
+    // that uses exactly that (its count and its one page) is accepted,
+    // and one unit more is over.
+    let most = left(one, 1);
+    let checked = check(one, &[burns(id, most - PAGE)]).unwrap();
+    assert_eq!(
+        (checked.gas, checked.runs.clone()),
+        (
+            claim_gas::gas(DEFAULT_PAIR.limit, one),
+            vec![Run {
+                counted: most - PAGE,
+                called: 0,
+                pages: 1
+            }]
+        )
+    );
+    assert_eq!(
+        refused(one, &[burns(id, most - PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    assert_eq!(
+        check(one, &[burns(id, BURNER_FIXED)]).unwrap().runs[0].used(DEFAULT_PAIR),
+        u128::from(least)
+    );
+    // THE PAGES ARE IN IT. This code grows by two pages: it holds three.
+    // A run whose count the budget covers but not its pages is over, and
+    // one that fits with its pages to the unit is accepted.
+    let wide = claim_gas::budget(DEFAULT_PAIR, &[800_000]).unwrap();
+    let most = left(wide, 1);
+    assert_eq!(most, 802_350);
+    let grown = |counted: u64| (growing, (counted - BURNER_FIXED - 3).to_le_bytes().to_vec());
+    assert_eq!(
+        check(wide, &[grown(most - 3 * PAGE)]).unwrap().runs,
+        vec![Run {
+            counted: most - 3 * PAGE,
+            called: 0,
+            pages: 3
+        }]
+    );
+    assert_eq!(
+        refused(wide, &[grown(most - 3 * PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    // (the same count fits the budget by far where the code does not grow)
+    assert!(check(wide, &[burns(id, most - 3 * PAGE + 1)]).is_ok());
+    // (under the budget of one page its count alone would fit: over)
+    assert_eq!(refused(one, &[grown(600)]).as_deref(), Some(OVER));
+    // NOTHING LEFT IS OVER, WHATEVER ELSE THE RUN DID. This code aborts
+    // when it has used what its proof says: within the budget the claim
+    // is refused by its abort; where the run has used the budget and one
+    // unit, by the node.
+    let most = left(one, 1);
+    let aborts = |counted: u64| (aborting, (counted - BURNER_ABORTS).to_le_bytes().to_vec());
+    assert_eq!(refused(one, &[aborts(most - PAGE)]).as_deref(), Some("no"));
+    assert_eq!(
+        refused(one, &[aborts(most - PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    // CODE THAT NEVER ENDS is over, wherever it loops (4.4)
+    const FOR_EVER: &str = "(loop $again (br $again))";
+    for (place, items, body) in [
+        (
+            "the start section's function",
+            format!("(func $begin {FOR_EVER}) (start $begin)"),
+            "",
+        ),
+        (
+            "the export start",
+            format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+            "",
+        ),
+        ("called", String::new(), FOR_EVER),
+    ] {
+        let endless = stored_checker(&mut chain, &items, body);
+        let trx = claims_trx(slot, one, &[(endless, b"a proof".to_vec())], None);
+        assert_eq!(
+            chain.check_proofs(&trx).err().as_deref(),
+            Some(OVER),
+            "{place}"
+        );
+    }
+    let check = |budget: u16, claims: &[(u64, Vec<u8>)]| {
+        chain.check_proofs(&claims_trx(slot, budget, claims, None))
+    };
+    let refused = |budget: u16, claims: &[(u64, Vec<u8>)]| check(budget, claims).err();
+
+    // B4: THE RUNS TOGETHER. Two claims under a budget that leaves
+    // 601,118: each run may use that, and the two together no more.
+    let most = left(two, 2);
+    let half = most / 2;
+    let checked = check(
+        two,
+        &[burns(id, half - PAGE), burns(id, most - half - PAGE)],
+    )
+    .unwrap();
+    assert_eq!(
+        checked
+            .runs
+            .iter()
+            .map(|run| run.used(DEFAULT_PAIR))
+            .sum::<u128>(),
+        u128::from(most)
+    );
+    assert_eq!(
+        refused(
+            two,
+            &[burns(id, half - PAGE), burns(id, most - half - PAGE + 1)]
+        )
+        .as_deref(),
+        Some(TOGETHER)
+    );
+    // (in either order of the claims)
+    assert_eq!(
+        refused(
+            two,
+            &[burns(id, most - half - PAGE + 1), burns(id, half - PAGE)]
+        )
+        .as_deref(),
+        Some(TOGETHER)
+    );
+    // One run alone may use all of it where the other could: here the
+    // other uses its least, and the first all that is left; a unit more,
+    // and the two together are over.
+    assert!(check(
+        two,
+        &[burns(id, most - least - PAGE), burns(id, BURNER_FIXED)]
+    )
+    .is_ok());
+    assert_eq!(
+        refused(
+            two,
+            &[burns(id, most - least - PAGE + 1), burns(id, BURNER_FIXED)]
+        )
+        .as_deref(),
+        Some(TOGETHER)
+    );
+    // A RUN THAT IS OVER BY ITSELF is refused as that, also where the
+    // runs together are over too, and whichever claim it is
+    assert_eq!(
+        refused(two, &[burns(id, most - PAGE + 1), burns(id, BURNER_FIXED)]).as_deref(),
+        Some(OVER)
+    );
+    assert_eq!(
+        refused(two, &[burns(id, BURNER_FIXED), burns(id, most - PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    // A CLAIM ITS CODE REFUSES is refused as that, within its budget; the
+    // claims after it are not run (one trace: the first claim's)
+    assert_eq!(
+        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 600)]).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    let trx = claims_trx(
+        slot,
+        two,
+        &[(refusing, b"a proof".to_vec()), burns(id, 600)],
+        None,
+    );
+    let (traces, _) =
+        chain
+            .proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    assert_eq!(traces.len(), 1);
+    // (accepted: a trace for each claim that was run)
+    let trx = claims_trx(slot, two, &[burns(id, 600), burns(id, 700)], None);
+    let (traces, checked) =
+        chain
+            .proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    assert_eq!((traces.len(), checked.unwrap().runs.len()), (2, 2));
+}
+
+/// THE PAIR A TRANSACTION IS HELD TO IS THE ONE IN FORCE AT THE BLOCK IT
+/// NAMES (4.2, 4.3; `inForce` of `claim-gas.json` has the rule's cases,
+/// which the library is held to). A chain changes its pair; a transaction
+/// that names a block before the change is held to the pair before, and
+/// the same transaction naming a block from the change on to the new one.
+/// Each way round: a budget and a run the old pair takes and the new one
+/// does not, and a budget the new pair takes and the old one does not.
+#[test]
+fn a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names() {
+    use psibase::claim_gas::{changed, gas, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-budget-in-force");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let before = chain.head_slot();
+    let to = Pair {
+        limit: 1_000_000_000,
+        setup: 50_000,
+    };
+    assert_eq!(
+        put_claim_gas(&mut chain, |block| changed(&DEFAULT_RECORD, block, to)),
+        None
+    );
+    let after = chain.head_slot();
+    assert_ne!(before, after);
+    let check = |slot: u8, budget: u16, counted: u64| {
+        chain
+            .check_proofs(&claims_trx(slot, budget, &[burns(id, counted)], None))
+            .map(|checked| checked.gas)
+    };
+    // The budget 420 states 1,720,425 under the old pair, which leaves
+    // 720,425 after the setup, and 400,567 under the new, which leaves
+    // 350,567. A count of 400,000 is 650,000 with the old pair's page and
+    // 412,500 with the new one's.
+    assert_eq!(
+        (gas(DEFAULT_PAIR.limit, 420), gas(to.limit, 420)),
+        (1_720_425, 400_567)
+    );
+    assert_eq!(check(before, 420, 400_000), Ok(1_720_425));
+    assert_eq!(check(after, 420, 400_000), Err(OVER.to_string()));
+    // The budget 105 states 430,106 under the old pair, which is under
+    // its setup, and 100,141 under the new, which covers its setup and a
+    // run of 1,000 with its page (13,500).
+    assert_eq!(
+        check(before, 105, 1_000),
+        Err("the budget is under the setup of its claims".to_string())
+    );
+    assert_eq!(check(after, 105, 1_000), Ok(100_141));
+}
+
+/// What a node remembers of its pre-checks is the process's, and one test
+/// here has a node forget it: the tests that hand a token to a check hold
+/// this while they do.
+fn token_tests() -> std::sync::MutexGuard<'static, ()> {
+    static TOKENS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TOKENS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A node's own pre-check of a claim, as the first test of this file has
+/// it: the token it leaves, and what the run ended with.
+fn pre_check_of(chain: &Chain, trx: &SignedTransaction) -> ([u8; 32], Option<String>) {
+    let bc = chain.block();
+    let id = psibase::sha256(trx.transaction.bytes());
+    let signed = bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap();
+    let row = psibase::RunRow {
+        id: 1,
+        mode: psibase::RunMode::VERIFY,
+        maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
+        action: psibase::make_verify_for(trx, &signed, 0).unwrap(),
+        continuation: psibase::ServiceMethod::new(conf(), MethodNumber::from("done")),
+    };
+    let done = psinode_native::run_queue::run_action(&bc, &row, None, None);
+    (
+        done.token.map_err(|e| e.what()).expect("a token"),
+        done.trace.error.map(|e| e.to_string()),
+    )
+}
+
+/// A CLAIM TAKEN BY A NODE'S OWN SHORTCUT IS HELD TO THE BUDGET ALL THE
+/// SAME (4.5). A pre-check has no transaction and so no budget: it is
+/// counted, and the node remembers what the run used. Where the claim's
+/// transaction is checked and the token stands for the run, the claim is
+/// not run again, and the budget rules take what the remembered run used
+/// under the pair the transaction is held to: the same verdict, the same
+/// text and the same runs as a node that has no token.
+#[test]
+fn a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used() {
+    use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
+    const PAGE: u64 = 250_000;
+    let _tokens = token_tests();
+    let mut chain = Chain::new("claim-budget-token");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let endless = stored_checker(&mut chain, "", "(loop $again (br $again))");
+    let slot = chain.head_slot();
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let most = claim_gas::gas(DEFAULT_PAIR.limit, one) - DEFAULT_PAIR.setup;
+    // The check with these tokens: what it answers, and how many claims
+    // it ran
+    let check = |trx: &SignedTransaction, tokens: &[[u8; 32]]| {
+        let (traces, result) = chain.proofs_block().verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            tokens,
+        );
+        (
+            result.map(|checked| checked.runs).map_err(|e| e.what()),
+            traces
+                .iter()
+                .filter(|trace| !trace.action_traces.is_empty())
+                .count(),
+        )
+    };
+    // Exactly within the budget: taken by the token without a run, and
+    // the run the check keeps is the one a node without the token makes
+    let fits = claims_trx(slot, one, &[burns(id, most - PAGE)], None);
+    let run = Run {
+        counted: most - PAGE,
+        called: 0,
+        pages: 1,
+    };
+    let (token, ended) = pre_check_of(&chain, &fits);
+    assert_eq!(ended, None);
+    assert_eq!(check(&fits, &[token]), (Ok(vec![run]), 0));
+    assert_eq!(check(&fits, &[]), (Ok(vec![run]), 1));
+    // One unit over the budget. The pre-check accepts (the code returned
+    // true, within the chain's limit); the check of the transaction
+    // refuses it by the token as it does by the run.
+    let over = claims_trx(slot, one, &[burns(id, most - PAGE + 1)], None);
+    let (token, ended) = pre_check_of(&chain, &over);
+    assert_eq!(ended, None);
+    assert_eq!(check(&over, &[token]), (Err(OVER.to_string()), 0));
+    assert_eq!(check(&over, &[]).0, Err(OVER.to_string()));
+    // Two claims, the first by its token and the second by its run: the
+    // two together are held to the budget (B4)
+    let two = claim_gas::budget(DEFAULT_PAIR, &[300_000, 300_000]).unwrap();
+    let most = claim_gas::gas(DEFAULT_PAIR.limit, two) - 2 * DEFAULT_PAIR.setup;
+    let half = most / 2;
+    let pair_of = |second: u64| {
+        claims_trx(
+            slot,
+            two,
+            &[burns(id, half - PAGE), burns(id, second)],
+            None,
+        )
+    };
+    let together = pair_of(most - half - PAGE);
+    let (token, ended) = pre_check_of(&chain, &together);
+    assert_eq!(ended, None);
+    let (runs, ran) = check(&together, &[token, [0; 32]]);
+    assert_eq!((runs.map(|runs| runs.len()), ran), (Ok(2), 1));
+    let together_over = pair_of(most - half - PAGE + 1);
+    let (token, ended) = pre_check_of(&chain, &together_over);
+    assert_eq!(ended, None);
+    assert_eq!(
+        check(&together_over, &[token, [0; 32]]),
+        (Err("the runs together are over the budget".to_string()), 1)
+    );
+    // A PRE-CHECK IS COUNTED TOO: code that never ends stops at the
+    // chain's limit, by the node's refusal, and leaves a token that stands
+    // for a failed run.
+    let never = claims_trx(slot, one, &[(endless, b"a proof".to_vec())], None);
+    let (token, ended) = pre_check_of(&chain, &never);
+    assert_eq!(ended.as_deref(), Some(OVER));
+    assert_eq!(check(&never, &[token]), (Err(OVER.to_string()), 1));
+}
+
+/// G6 (4.2) BY THE VECTOR FILE'S CASES (`table.changedBy` of
+/// `claim-gas.json`), through the function a put of the row asks
+/// (`claim_gas_changed_by`): a put that changes the pair is held to the
+/// proofs of the transaction that makes it, by what the check of its
+/// proofs left: its budget, and of each claim's run the count, the codes
+/// it called and the pages it held. A run that is no transaction whose
+/// proofs were checked changes no pair; of a run the rule is not asked of
+/// (a trial run; a block applied by a node that takes the producers' word
+/// for proofs) nothing is asked.
+#[test]
+fn a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say() {
+    use psibase::claim_gas::{Pair, Run};
+    use psinode_native::block_context::ProofsChecked;
+    use psinode_native::native_functions::claim_gas_changed_by;
+    const NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let mut texts = std::collections::BTreeMap::new();
+    let cases = file["table"]["changedBy"].as_array().unwrap();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let written = Pair {
+            limit: n64(&case["written"]["limit"]),
+            setup: n64(&case["written"]["setup"]),
+        };
+        let list = |member: &str| case[member].as_array().unwrap().clone();
+        let runs: Vec<Run> = list("counted")
+            .iter()
+            .zip(list("called"))
+            .zip(list("pages"))
+            .map(|((counted, called), pages)| Run {
+                counted: n64(counted),
+                called: called.as_u64().unwrap(),
+                pages: pages.as_u64().unwrap(),
+            })
+            .collect();
+        let checked = ProofsOf::Checked(Rc::new(ProofsChecked {
+            id: [0; 32],
+            gas: 0,
+            budget: u16::try_from(case["claimBudget"].as_u64().unwrap()).unwrap(),
+            runs,
+        }));
+        let result = claim_gas_changed_by(written, &checked).map_err(|e| e.what());
+        let expected = match case["outcome"].as_str().unwrap() {
+            "accepted" => Ok(()),
+            "refused" => Err(case["why"].as_str().unwrap().to_string()),
+            other => panic!("{name}: outcome {other}"),
+        };
+        assert_eq!(result, expected, "{name}");
+        *texts.entry(expected.err().unwrap_or_default()).or_insert(0) += 1;
+        // The same put by a run that is no transaction whose proofs were
+        // checked, and by one the rule is not asked of
+        assert_eq!(
+            claim_gas_changed_by(written, &ProofsOf::Unchecked)
+                .map_err(|e| e.what())
+                .err()
+                .as_deref(),
+            Some(NO_CLAIM),
+            "{name}"
+        );
+        assert!(
+            claim_gas_changed_by(written, &ProofsOf::NotJudged).is_ok(),
+            "{name}"
+        );
+    }
+    assert!(cases.len() >= 16);
+    assert_eq!(
+        texts.len(),
+        5,
+        "accepted, no claim and the three refusals of a budget: {texts:?}"
+    );
+}
+
+/// A chain for [`claims_trx`]'s scripts that holds the code of the
+/// checkers G6 is tested with: the burner, one that grows by two pages,
+/// and one that calls a third code.
+struct Changing {
+    chain: Chain,
+    burner: u64,
+    growing: u64,
+    calling: u64,
+}
+
+impl Changing {
+    fn new(name: &str) -> Changing {
+        let mut chain = Chain::running(name);
+        let burner = stored(&mut chain, &burner());
+        let growing = stored(&mut chain, &burner_with(2, true));
+        let callee = stored_checker(&mut chain, "", &nops(2));
+        let calling = stored_checker(
+            &mut chain,
+            "",
+            &call_and_drop(
+                &format!("(i64.const {})", callee as i64),
+                "(local.get $method)",
+            ),
+        );
+        Changing {
+            chain,
+            burner,
+            growing,
+            calling,
+        }
+    }
+
+    /// The transaction of these claims, stating a budget that covers
+    /// `needs` under the default pair, whose action puts the claim gas
+    /// row of the record changed to `to` in the next block, under the
+    /// condition `flags` of the put.
+    fn changes(
+        &self,
+        to: psibase::claim_gas::Pair,
+        needs: &[u64],
+        claims: &[(u64, Vec<u8>)],
+        flags: u32,
+    ) -> SignedTransaction {
+        use psibase::claim_gas::{budget, changed, DEFAULT_PAIR, DEFAULT_RECORD};
+        let row = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&self.chain), to));
+        claims_trx(
+            self.chain.head_slot(),
+            budget(DEFAULT_PAIR, needs).unwrap(),
+            claims,
+            Some(native_puts(&[(&claim_gas_key(), &row, flags)])),
+        )
+    }
+}
+
+/// G6 IN THE NODE (4.2): A TRANSACTION THAT CHANGES THE CLAIM GAS PAIR IS
+/// HELD TO THE PAIR IT WRITES, by what the check of its own proofs left
+/// when a producer took it (`BlockContext::proofs_checked`). The
+/// transaction of each case here is taken by a chain under the default
+/// pair (a limit of 2^32, a setup of 1,000,000, a page of 250,000): its
+/// proofs are accepted under that pair every time, and its action puts
+/// the row of a new pair. The put is refused where the same proofs would
+/// not be accepted under the pair written: the transaction fails, and the
+/// row is not written.
+///
+/// A transaction can so fail for a change it asked for and could not
+/// have made (under a condition that does not hold the put writes
+/// nothing): the rule is asked of every put of the row whose pair differs
+/// from the record there, before the condition is looked at, as G4 and G5
+/// are.
+#[test]
+fn a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    const NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    const NOT_ACCEPTED: &str =
+        "this transaction's proofs are not accepted under the claim gas pair it writes: ";
+    const UNDER_SETUP: &str = "the budget is under the setup of its claims";
+    const TOGETHER: &str = "the runs together are over the budget";
+    let not_accepted = |why: &str| Some(format!("{NOT_ACCEPTED}{why}"));
+    let larger = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    // A new chain for each case (a pair changes once within its reach):
+    // what the transaction ended with, and the row the chain then holds
+    let mut cases = 0;
+    let mut case = |to: Pair,
+                    needs: &[u64],
+                    claims: &dyn Fn(&Changing) -> Vec<(u64, Vec<u8>)>|
+     -> (Option<String>, Option<psibase::claim_gas::Record>) {
+        cases += 1;
+        let mut on = Changing::new(&format!("claim-gas-changed-by-{cases}"));
+        let row = changed(&DEFAULT_RECORD, next_block(&on.chain), to);
+        let trx = on.changes(to, needs, &claims(&on), 0);
+        let error = on.chain.take(trx).err();
+        let stored = claim_gas_stored(&on.chain);
+        assert_eq!(
+            stored,
+            error.is_none().then(|| claim_gas_row(&row)),
+            "the row is written where the transaction was taken, and only there"
+        );
+        (error, stored.map(|_| row))
+    };
+    let least = |on: &Changing| vec![burns(on.burner, BURNER_FIXED)];
+
+    // ACCEPTED: one claim whose run fits the budget under both pairs
+    assert_eq!(case(larger, &[300_000], &least).0, None);
+    // A SETUP THE BUDGET DOES NOT COVER under the pair written
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 2_000_000,
+    };
+    assert_eq!(case(to, &[300_000], &least).0, not_accepted(UNDER_SETUP));
+    // A LIMIT UNDER THE TRANSACTION'S OWN RUN, TO THE UNIT. The budget
+    // (318 of 1,048,512) states 1,272 under a limit of 4 * 1,048,512; the
+    // setup written is 0, so a page costs nothing and the run may use
+    // 1,272: a run that counted 1,272 is within it, one of 1,273 is over.
+    let to = Pair {
+        limit: 4 * 1_048_512,
+        setup: 0,
+    };
+    assert_eq!(
+        psibase::claim_gas::budget(DEFAULT_PAIR, &[300_000]),
+        Some(318)
+    );
+    assert_eq!(
+        case(to, &[300_000], &|on: &Changing| vec![burns(
+            on.burner, 1_272
+        )])
+        .0,
+        None
+    );
+    assert_eq!(
+        case(to, &[300_000], &|on: &Changing| vec![burns(
+            on.burner, 1_273
+        )])
+        .0,
+        not_accepted(OVER)
+    );
+    // TWO CLAIMS, EACH RUN WITHIN THE PAIR WRITTEN AND THE TWO TOGETHER
+    // OVER. The budget (635) states 635 under a limit of 1,048,512; two
+    // setups of 4 leave 627, a page is 1, and each run used 526.
+    let to = Pair {
+        limit: 1_048_512,
+        setup: 4,
+    };
+    let two = |on: &Changing| {
+        vec![
+            burns(on.burner, BURNER_FIXED),
+            burns(on.burner, BURNER_FIXED),
+        ]
+    };
+    assert_eq!(
+        case(to, &[300_000, 300_000], &two).0,
+        not_accepted(TOGETHER)
+    );
+    // (one of them alone is within it)
+    assert_eq!(case(to, &[300_000, 300_000], &least).0, None);
+    let to = Pair {
+        limit: 2 * 1_048_512,
+        setup: 4,
+    };
+    assert_eq!(case(to, &[300_000, 300_000], &two).0, None);
+
+    // A RUN THAT CALLED A CODE is counted with the setup written for the
+    // code and the page written for each of its two instances. Its budget
+    // (635) leaves 1,601,118 under the default pair, where the run used
+    // its count and 1,500,000. Under a setup of 1,040,000 it leaves
+    // 1,561,118, and the run used its count and 1,560,000: over by its
+    // count. A run that called nothing fits by far.
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 1_040_000,
+    };
+    let calls = |on: &Changing| vec![(on.calling, b"a proof".to_vec())];
+    assert_eq!(case(to, &[1_600_000], &calls).0, not_accepted(OVER));
+    assert_eq!(case(to, &[1_600_000], &least).0, None);
+    // (and it fits a setup under which the code and the pages cost less
+    // than the budget leaves: 1,030,000 leaves 1,571,118 for 1,545,000
+    // and the count)
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 1_030_000,
+    };
+    assert_eq!(case(to, &[1_600_000], &calls).0, None);
+    // THE PAGES A RUN HELD are counted with the page written. This code
+    // grew to three pages. Its budget (440) leaves 802,350 under the
+    // default pair, where the pages are 750,000; under a setup of
+    // 1,100,000 it leaves 702,350, and three pages are 825,000.
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 1_100_000,
+    };
+    let grew = |on: &Changing| vec![(on.growing, 0u64.to_le_bytes().to_vec())];
+    assert_eq!(case(to, &[800_000], &grew).0, not_accepted(OVER));
+    assert_eq!(case(to, &[800_000], &least).0, None);
+
+    // NO CLAIM: a transaction that shows nothing changes no pair
+    assert_eq!(
+        case(larger, &[], &|_: &Changing| Vec::new()).0.as_deref(),
+        Some(NO_CLAIM)
+    );
+
+    // A TRANSACTION OF WHOSE PROOFS NOTHING WAS SAID to the block that
+    // runs it changes no pair, whatever its claims
+    let mut on = Changing::new("claim-gas-changed-by-unchecked");
+    let trx = on.changes(larger, &[300_000], &least(&on), 0);
+    assert_eq!(
+        on.chain.take_unchecked(trx.clone()).err().as_deref(),
+        Some(NO_CLAIM)
+    );
+    assert_eq!(claim_gas_stored(&on.chain), None);
+    // (the same transaction, its proofs checked: taken)
+    assert_eq!(on.chain.take(trx), Ok(()));
+    let record = claim_gas_read(&on.chain).unwrap();
+    assert_eq!(record.current, larger);
+    // THE RECORD THAT IS THERE, PUT AGAIN, changes no pair: the rule is
+    // not asked, and a transaction with no claim makes the put
+    let again = claims_trx(
+        on.chain.head_slot(),
+        0,
+        &[],
+        Some(native_puts(&[(
+            &claim_gas_key(),
+            &claim_gas_row(&record),
+            0,
+        )])),
+    );
+    assert_eq!(on.chain.take(again), Ok(()));
+    assert_eq!(claim_gas_read(&on.chain), Ok(record));
+
+    // A PUT THAT WRITES NOTHING IS HELD TO THE RULE ALL THE SAME: the rule
+    // is asked before the put's condition is looked at.
+    // No row is there, and the condition is "where there is one" (2):
+    for (claims, expected) in [(true, None), (false, Some(NO_CLAIM))] {
+        let mut on = Changing::new(&format!("claim-gas-changed-by-absent-{claims}"));
+        let trx = if claims {
+            on.changes(larger, &[300_000], &least(&on), 2)
+        } else {
+            on.changes(larger, &[], &[], 2)
+        };
+        assert_eq!(
+            on.chain.take(trx).err().as_deref(),
+            expected,
+            "claims: {claims}"
+        );
+        assert_eq!(claim_gas_stored(&on.chain), None);
+    }
+    // A row is there (the default record, written out: its pair may
+    // change), and the condition is "where there is none" (1):
+    for (claims, expected) in [(true, None), (false, Some(NO_CLAIM))] {
+        let mut on = Changing::new(&format!("claim-gas-changed-by-present-{claims}"));
+        let default_row = claim_gas_row(&DEFAULT_RECORD);
+        let writes = claims_trx(
+            on.chain.head_slot(),
+            0,
+            &[],
+            Some(native_puts(&[(&claim_gas_key(), &default_row, 0)])),
+        );
+        assert_eq!(on.chain.take(writes), Ok(()));
+        assert_eq!(claim_gas_stored(&on.chain), Some(default_row.clone()));
+        let trx = if claims {
+            on.changes(larger, &[300_000], &least(&on), 1)
+        } else {
+            on.changes(larger, &[], &[], 1)
+        };
+        assert_eq!(
+            on.chain.take(trx).err().as_deref(),
+            expected,
+            "claims: {claims}"
+        );
+        assert_eq!(claim_gas_stored(&on.chain), Some(default_row));
+    }
+}
+
+/// A BLOCK IS APPLIED BY THE SAME CHECK (4.3, 4.6): a node that applies a
+/// block checks all the proofs of each of its transactions under the
+/// transaction's budget on the state the block starts from
+/// (`fork_db::validate_transaction_signatures`), and what that check left
+/// is the transaction's when the block's transactions are run, for G6.
+///
+/// Two chains are built alike, block for block; one makes a block and the
+/// other applies it.
+#[test]
+fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
+    use psibase::claim_gas::{self, Pair, DEFAULT_PAIR};
+    const NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    const FOR_EVER: &str = "(loop $again (br $again))";
+    let larger = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    // The chains, alike: each holds the burner and three codes that never
+    // end, each looping in another place
+    let twin = |name: &str| -> (Changing, [u64; 3]) {
+        let mut on = Changing::new(name);
+        let endless = [
+            stored_checker(
+                &mut on.chain,
+                &format!("(func $begin {FOR_EVER}) (start $begin)"),
+                "",
+            ),
+            stored_checker(
+                &mut on.chain,
+                &format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+                "",
+            ),
+            stored_checker(&mut on.chain, "", FOR_EVER),
+        ];
+        (on, endless)
+    };
+    let least = |on: &Changing| vec![burns(on.burner, BURNER_FIXED)];
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+
+    // A BLOCK WHOSE TRANSACTION CHANGES THE PAIR, made by a producer that
+    // checked its proofs
+    let (mut producer, _) = twin("claim-budget-apply-producer");
+    let changing = producer.changes(larger, &[300_000], &least(&producer), 0);
+    assert_eq!(producer.chain.take(changing), Ok(()));
+    let block = producer.chain.last.clone().expect("the block");
+    assert_eq!(block.transactions.len(), 1);
+    let record = claim_gas_read(&producer.chain).unwrap();
+    assert_eq!(record.current, larger);
+    // A node that applies it checks the proofs and takes the change
+    let (mut follower, _) = twin("claim-budget-apply-follower");
+    assert_eq!(follower.chain.apply(&block, true), Ok(()));
+    assert_eq!(claim_gas_read(&follower.chain), Ok(record));
+    // A node that runs the block's transactions with nothing said of
+    // their proofs refuses the block: the change is made by no
+    // transaction whose proofs it checked
+    let (mut unchecked, _) = twin("claim-budget-apply-unchecked");
+    assert_eq!(
+        unchecked.chain.apply(&block, false).err().as_deref(),
+        Some(NO_CLAIM)
+    );
+    // A node that takes the producers' word for the proofs of the blocks
+    // it applies takes it for this rule too
+    let (mut trusting, _) = twin("claim-budget-apply-trusting");
+    trusting
+        .chain
+        .system_context
+        .trust_producers_for_transaction_proofs();
+    assert_eq!(trusting.chain.apply(&block, true), Ok(()));
+    assert_eq!(claim_gas_read(&trusting.chain), Ok(record));
+
+    // A BLOCK NO PRODUCER THAT HOLDS TO THE RULES MAKES is refused by the
+    // node that applies it, with the text of the check. Each is made here
+    // by a producer that did not check its transaction's proofs.
+    let refused_block =
+        |name: &str, trx: &dyn Fn(&Changing, &[u64; 3]) -> SignedTransaction| -> Option<String> {
+            let (mut producer, endless) = twin(&format!("claim-budget-apply-{name}-producer"));
+            let trx = trx(&producer, &endless);
+            assert_eq!(producer.chain.take_unchecked(trx), Ok(()), "{name}");
+            let block = producer.chain.last.clone().expect("the block");
+            let (mut follower, _) = twin(&format!("claim-budget-apply-{name}-follower"));
+            let head = follower.chain.head_slot();
+            let error = follower.chain.apply(&block, true).err();
+            assert_eq!(
+                follower.chain.head_slot(),
+                head,
+                "{name}: the block is not applied"
+            );
+            error
+        };
+    // Code that never ends stops at the budget, wherever it loops: no
+    // block holds a node for longer than its transactions state
+    for (code, place) in ["the start section", "the export start", "called"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            refused_block(
+                &format!("endless-{code}"),
+                &|on: &Changing, endless: &[u64; 3]| claims_trx(
+                    on.chain.head_slot(),
+                    one,
+                    &[(endless[code], b"a proof".to_vec())],
+                    None
+                )
+            )
+            .as_deref(),
+            Some(OVER),
+            "{place}"
+        );
+    }
+    // A run one unit over its budget
+    let most = claim_gas::gas(DEFAULT_PAIR.limit, one) - DEFAULT_PAIR.setup;
+    assert_eq!(
+        refused_block("over", &|on: &Changing, _: &[u64; 3]| claims_trx(
+            on.chain.head_slot(),
+            one,
+            &[burns(on.burner, most - 250_000 + 1)],
+            None
+        ))
+        .as_deref(),
+        Some(OVER)
+    );
+    // A budget under the setup of its claims; and a transaction with no
+    // claim that states a budget: every transaction of a block is held
+    // to the rule, also one with no claim
+    assert_eq!(
+        refused_block("under", &|on: &Changing, _: &[u64; 3]| claims_trx(
+            on.chain.head_slot(),
+            0,
+            &least(on),
+            None
+        ))
+        .as_deref(),
+        Some("the budget is under the setup of its claims")
+    );
+    assert_eq!(
+        refused_block("no-claim", &|on: &Changing, _: &[u64; 3]| claims_trx(
+            on.chain.head_slot(),
+            1,
+            &[],
+            None
+        ))
+        .as_deref(),
+        Some("a transaction with no claim states the budget 0")
+    );
+    // (and the same transactions within their budgets are applied)
+    let (mut producer, _) = twin("claim-budget-apply-within-producer");
+    let within = claims_trx(
+        producer.chain.head_slot(),
+        one,
+        &[burns(producer.burner, most - 250_000)],
+        None,
+    );
+    assert_eq!(producer.chain.take(within), Ok(()));
+    let block = producer.chain.last.clone().expect("the block");
+    let (mut follower, _) = twin("claim-budget-apply-within-follower");
+    assert_eq!(follower.chain.apply(&block, true), Ok(()));
+}
+
+/// THE CODE A SERVICE ASKS IS HELD TO THE BUDGET OF ONE CLAIM (3.5, "What
+/// it costs"; 4.3, "A service's question"): `call` with the flag value 3
+/// runs the code counted, by the same table and with the same draws as a
+/// transaction's claim, under the pair in force where the call is made.
+/// It may use what the one claim of a transaction that states the whole
+/// limit may: the limit less one setup. Over that, the node refuses, and
+/// the refusal ends the run of the service that asked: it is no answer.
+#[test]
+fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
+    use psibase::claim_gas::Pair;
+    // A limit of 10,000 and a setup of 400: a page is 100, and the code a
+    // service asks may use 9,600
+    let pair = Pair {
+        limit: 10_000,
+        setup: 400,
+    };
+    let (mut chain, id) = chain_under("verify-call-budget", pair);
+    let aborting = stored(&mut chain, &burner_with(0, false));
+    let growing = stored(&mut chain, &burner_with(2, true));
+    let callee = stored_checker(&mut chain, "", &nops(2));
+    let calling = stored_checker(
+        &mut chain,
+        "",
+        &call_and_drop(
+            &format!("(i64.const {})", callee as i64),
+            "(local.get $method)",
+        ),
+    );
+    let endless = stored_checker(&mut chain, "", "(loop $again (br $again))");
+    // (the service that asks needs no privilege)
+    chain.set_privileged(false);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    // What the conformance service is answered when it asks the code `id`
+    // with this proof: the result of `call` and the 8 bytes of its
+    // destination, or the text its run ended with
+    let ask = |chain: &mut Chain, id: u64, proof: &[u8]| -> Result<(i64, Vec<u8>), String> {
+        let script = Ops::new()
+            .call(
+                conf().value,
+                id,
+                verify_sys,
+                &verify_args(id, proof),
+                RUN_MODE_VERIFY,
+                8,
+            )
+            .done();
+        let trace = chain.run(script);
+        match trace.error_text() {
+            Some(error) => Err(error),
+            None => Ok(call_answer(&trace.action_traces[0].raw_retval, 0, 8)),
+        }
+    };
+    let number = |n: u64| n.to_le_bytes().to_vec();
+    let accepted: Result<(i64, Vec<u8>), String> = Ok((1, [vec![1], vec![0xEE; 7]].concat()));
+    let most = pair.limit - pair.setup;
+    let page = 100;
+    // To the unit: the code's count and its one page
+    assert_eq!(
+        ask(&mut chain, id, &number(most - page - BURNER_FIXED)),
+        accepted
+    );
+    assert_eq!(
+        ask(&mut chain, id, &number(most - page - BURNER_FIXED + 1)),
+        Err(OVER.to_string())
+    );
+    // The pages it grows by are in it: this code holds three
+    assert_eq!(
+        ask(
+            &mut chain,
+            growing,
+            &number(most - 3 * page - BURNER_FIXED - 3)
+        ),
+        accepted
+    );
+    assert_eq!(
+        ask(
+            &mut chain,
+            growing,
+            &number(most - 3 * page - BURNER_FIXED - 3 + 1)
+        ),
+        Err(OVER.to_string())
+    );
+    // Code that never ends
+    assert_eq!(ask(&mut chain, endless, b"a proof"), Err(OVER.to_string()));
+    // AN ABORT WITHIN THE BUDGET IS AN ANSWER (3.5); a run that has used
+    // the budget and one unit when it aborts is the node's refusal
+    assert_eq!(
+        ask(&mut chain, aborting, &number(most - page - BURNER_ABORTS)),
+        Ok((-3, [b"no".to_vec(), vec![0xEE; 6]].concat()))
+    );
+    assert_eq!(
+        ask(
+            &mut chain,
+            aborting,
+            &number(most - page - BURNER_ABORTS + 1)
+        ),
+        Err(OVER.to_string())
+    );
+    // A code it calls draws its setup and its page from the same budget:
+    // answered here, and refused under a pair that leaves less than the
+    // two cost. (The asked code is handed arguments: its `psibase_alloc`
+    // is 2; then its 14 and the callee's 6, the call's 501 and the two
+    // accepts.)
+    assert_eq!(ask(&mut chain, calling, b"a proof"), accepted);
+    let counted = 2 + 14 + (NODE_CALL + 1) + ACCEPTS + 6 + ACCEPTS;
+    let fits = |pair: Pair| pair.limit - pair.setup >= counted + pair.setup + 2 * (pair.setup / 4);
+    assert!(fits(pair));
+    for (limit, expected) in [
+        (3_000 + counted, accepted.clone()),
+        (3_000 + counted - 1, Err(OVER.to_string())),
+    ] {
+        // (a setup of 1,200 and so a page of 300: the asked code may use
+        // the limit less 1,200, and uses its count, 1,200 and 600)
+        let tight = Pair {
+            limit,
+            setup: 1_200,
+        };
+        assert_eq!(fits(tight), expected.is_ok());
+        let (mut chain, _) = chain_under(&format!("verify-call-budget-{limit}"), tight);
+        let callee = stored_checker(&mut chain, "", &nops(2));
+        let calling = stored_checker(
+            &mut chain,
+            "",
+            &call_and_drop(
+                &format!("(i64.const {})", callee as i64),
+                "(local.get $method)",
+            ),
+        );
+        assert_eq!(
+            ask(&mut chain, calling, b"a proof"),
+            expected,
+            "a limit of {limit}"
+        );
+    }
+    // A PAIR WHOSE SETUP IS ABOVE ITS LIMIT: no code can be asked
+    let (mut chain, id) = chain_under(
+        "verify-call-budget-none",
+        Pair {
+            limit: 100,
+            setup: 101,
+        },
+    );
+    assert_eq!(
+        ask(&mut chain, id, &number(0)),
+        Err("the budget is under the setup of its claims".to_string())
+    );
+}
+
+/// WHAT THE TESTS OF A CALL IN THE CALLBACK MODE ON A NODE THAT APPLIES A
+/// BLOCK SHARE (gofractally/psibase#3326): one chain, nodes on it, and the
+/// code a node may run in place of the chain's.
+///
+/// The chain's services. `transact` reads the transaction it is handed.
+/// For one that holds the marker `CALL` it calls `cb` in the callback mode
+/// (the value 2 of `call`'s flags) and keeps what it was answered: two
+/// host calls after the call. For one that holds `GOTO` and an account it
+/// calls that account with no flag, and where it is told of an abort
+/// there it aborts in its turn with the bytes it was given; what a call
+/// that returned was answered it keeps as for `CALL`. `cb` returns
+/// "ok". `aborts` aborts with "no" and `denies` with "theirs", whoever
+/// calls them. `goeson` and `traps` call `cb` in the callback mode
+/// themselves, and then: `goeson` calls `denies`, is told of its abort,
+/// and goes on; `traps` traps.
+///
+/// FOR A CLAIM CHECKED INSIDE SUCH A CALL (`call` with the value 3 of its
+/// flags, which names code by its id and has it run as a claim's checker
+/// is: doc/consensus/claims-build.md, 3.5) the chain holds code to ask,
+/// each under an account that nothing calls. The code of `accepts` returns
+/// the byte 01 and that of `refuses` 00. That of `trapsin` traps. That of
+/// `toldturn` calls the code of `aborts` by its id, is told of its abort,
+/// and aborts in its turn with the bytes it was given; that of `toldon`
+/// is told the same and returns. And two services more that make the call
+/// in the callback mode themselves, and then, in the transaction's own
+/// run: `after` has a claim checked by the code of `accepts`, calls `cb`
+/// with no flag, has a claim checked by the code of `aborts`, calls `cb`
+/// in the callback mode once more, and returns what the four answered
+/// (`AFTER`); `asksnone` names, with the value 3, an id that no code of
+/// the chain has.
+///
+/// AND TO FILL A TRANSACTION'S ROOM FOR SERVICES, which is 32 by the
+/// default of a chain (`transact` and the service it calls are two of
+/// them): 30 accounts more, `code2` to `code31`, each with code of its
+/// own that returns one byte. `asks30` makes the call in the callback
+/// mode and then has a claim checked by the code of each of the 30;
+/// `calls30` calls each of the 30 accounts with no flag instead. Both
+/// fill the room to the one. `asks31` and `calls31` do the same and then
+/// one more, with the code and with the account of `accepts`: one too
+/// many.
+mod callback_mode {
+    use super::*;
+    use psibase::{Block, Checksum256, DbId, Tapos};
+    pub use psinode_native::error::Cause;
+
+    pub fn account(name: &str) -> AccountNumber {
+        name.parse().unwrap()
+    }
+
+    const CALL_IMPORT: &str = r#"(import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))"#;
+
+    fn transact() -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  {CALL_IMPORT}
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "answer")
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  ;; Where these four bytes are in the transaction, or 0
+  (func $find (param $p i32) (param $end i32) (param $marker i32) (result i32)
+    (loop $scan
+      (if (i32.gt_u (i32.add (local.get $p) (i32.const 4)) (local.get $end))
+        (then (return (i32.const 0))))
+      (if (i32.eq (i32.load align=1 (local.get $p)) (local.get $marker))
+        (then (return (local.get $p))))
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br $scan))
+    (unreachable))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $end i32) (local $p i32) (local $told i64)
+    (local.set $end (i32.add (local.get $at) (local.get $size)))
+    ;; CALL: `call`'s result (8 bytes) and the first 8 bytes of its
+    ;; destination go under the key `answer` of the `service` database
+    (if (call $find (local.get $at) (local.get $end) (i32.const 0x4c4c4143))
+      (then
+        (i64.store (i32.const 512)
+          (call $call (i64.const {transact}) (i64.const {cb}) (i64.const 0)
+            (i32.const 0) (i32.const 0) (i64.const 2) (i32.const 520) (i32.const 8)))
+        (drop (call $kvPut
+          (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 3))
+          (i32.const 16) (i32.const 6) (i32.const 512) (i32.const 16) (i32.const 0)))
+        (return)))
+    ;; GOTO, then the 8 bytes of an account
+    (local.set $p (call $find (local.get $at) (local.get $end) (i32.const 0x4f544f47)))
+    (if (i32.eqz (local.get $p)) (then (return)))
+    (local.set $told
+      (call $call (i64.const {transact})
+        (i64.load align=1 (i32.add (local.get $p) (i32.const 4)))
+        (i64.const 0) (i32.const 0) (i32.const 0) (i64.const 0)
+        (i32.const 2048) (i32.const 64)))
+    ;; -size - 1: the bytes of the abort are at the destination
+    (if (i64.lt_s (local.get $told) (i64.const 0))
+      (then (call $abort (i32.const 2048)
+        (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))))
+    ;; It returned: `call`'s result and the first 8 bytes it was given go
+    ;; under `answer`, as for CALL
+    (i64.store (i32.const 512) (local.get $told))
+    (i64.store (i32.const 520) (i64.load (i32.const 2048)))
+    (drop (call $kvPut
+      (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 3))
+      (i32.const 16) (i32.const 6) (i32.const 512) (i32.const 16) (i32.const 0)))))"#,
+            transact = psibase::TRANSACTION_SERVICE.value as i64,
+            cb = account("cb").value as i64
+        ))
+        .unwrap()
+    }
+
+    /// Code that says `text` and nothing else: with the import
+    /// `abortMessage` it aborts with it, with `setRetval` it returns it.
+    pub fn says(import: &str, text: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "{import}" (func $say (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{text}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $say (i32.const 0) (i32.const {}))))"#,
+            text.len()
+        ))
+        .unwrap()
+    }
+
+    /// Code that calls `callee`, as itself and with this value of `flags`,
+    /// and then does `then`. What `call` returned is in `$told`, and the
+    /// bytes it was given are at address 64.
+    fn calls(callee: &str, flags: u64, then: &str) -> Vec<u8> {
+        calls_number(account(callee).value, flags, then)
+    }
+
+    /// The same for a callee that is named by a number: an account's, or
+    /// the id of code the chain holds (with the value 3 of `flags`, and
+    /// with no flag in code that was itself asked so).
+    fn calls_number(callee: u64, flags: u64, then: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  {CALL_IMPORT}
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64) (param $service i64) (param i64 i32 i32)
+    (local $told i64)
+    (local.set $told {call})
+    {then}))"#,
+            call = a_call(callee, flags)
+        ))
+        .unwrap()
+    }
+
+    /// One call of [`calls`]'s code, as wat: of `callee`, as the code
+    /// itself, with no arguments and this value of `flags`. What it is
+    /// given is written at address 64.
+    fn a_call(callee: u64, flags: u64) -> String {
+        format!(
+            "(call $call (local.get $service) (i64.const {}) (i64.const 0) \
+             (i32.const 0) (i32.const 0) (i64.const {flags}) (i32.const 64) (i32.const 16))",
+            callee as i64
+        )
+    }
+
+    /// After a call, in [`calls`]'s code: it aborts with the bytes it was
+    /// told of an abort with (-size - 1: they are at the destination).
+    const ABORTS_IN_ITS_TURN: &str = "(call $abort (i32.const 64) \
+        (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))";
+
+    /// After a call: it returns the bytes it was given, whether they are
+    /// what the callee returned or what the callee aborted with.
+    const RETURNS_THEM: &str = "(if (i64.lt_s (local.get $told) (i64.const 0)) \
+        (then (local.set $told (i64.sub (i64.const -1) (local.get $told))))) \
+        (call $setRetval (i32.const 64) (i32.wrap_i64 (local.get $told)))";
+
+    /// After a call: it aborts with `text`.
+    fn aborts_with(text: &str) -> String {
+        let written: String = text
+            .bytes()
+            .enumerate()
+            .map(|(at, byte)| format!("(i32.store8 (i32.const {at}) (i32.const {byte})) "))
+            .collect();
+        format!(
+            "{written}(call $abort (i32.const 0) (i32.const {}))",
+            text.len()
+        )
+    }
+
+    /// What a node runs in place of the chain's `cb`: code that calls the
+    /// chain's `aborts`, is told of its abort, and aborts in its turn with
+    /// the bytes it was given (-size - 1: they are at the destination).
+    pub fn told_and_aborts() -> Vec<u8> {
+        calls("aborts", 0, ABORTS_IN_ITS_TURN)
+    }
+
+    /// The same, but told of the abort it returns: it goes on.
+    pub fn told_and_returns() -> Vec<u8> {
+        calls("aborts", 0, "")
+    }
+
+    /// Code that returns this one byte. Asked as a claim's checker, 01 is
+    /// its yes and 00 its no; the node reads neither.
+    fn answers(byte: u8) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\{byte:02x}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    }
+
+    /// Code that traps.
+    fn trapping() -> Vec<u8> {
+        wat::parse_str(
+            r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32) (unreachable)))"#,
+        )
+        .unwrap()
+    }
+
+    /// Code that calls the code of the chain's `aborts` by its id, with no
+    /// flag as code that was asked calls, is told of its abort, and then
+    /// does `then`.
+    fn told_inside(then: &str) -> Vec<u8> {
+        calls_number(id_of(&says("abortMessage", "no")), 0, then)
+    }
+
+    /// The id of a module's code as the chain stores it, as the number a
+    /// call names it by.
+    fn id_of(module: &[u8]) -> u64 {
+        id_number(&psibase::CodeByHashRow::of_module(module, 0, 0))
+    }
+
+    pub const TRAP: &str = "wasm trap: wasm `unreachable` instruction executed";
+    /// The node's refusal of a service that goes on after `call` told it
+    /// of an abort; the abort that began it is named after it.
+    pub const WENT_ON: &str = "a service went on after it was told of an abort";
+
+    /// How the run of a node's own `cb` ends.
+    pub enum Ends {
+        /// It returns these bytes
+        Returns(&'static [u8]),
+        /// It aborts, with these
+        Aborts(&'static str),
+        /// The node ends it, with this error
+        Fails(String),
+    }
+
+    /// Code a node runs in place of the chain's `cb`, which has a claim
+    /// checked: it asks code the chain holds, with the value 3 of `call`'s
+    /// flags, and then does one more thing.
+    pub struct Asks {
+        pub name: &'static str,
+        pub own: Vec<u8>,
+        /// What the call with the value 3 is answered: the bytes the asked
+        /// code returned, or the error its run ended with
+        pub answered: Result<&'static [u8], String>,
+        pub ends: Ends,
+    }
+
+    /// EVERY WAY A CHECK INSIDE A CALL IN THE CALLBACK MODE GOES, AND WHAT
+    /// THE CODE THAT ASKED DOES NEXT. The asked code accepts, refuses, or
+    /// aborts, or is told of an abort of code IT called and aborts in its
+    /// turn: each is an answer, after which the code that asked returns
+    /// what it was given, or aborts with "mine". Or the asked code traps,
+    /// or is told of an abort and returns: the node ends the run there. And
+    /// one that has a claim checked, then calls the chain's `aborts`, is
+    /// told, and aborts in its turn.
+    pub fn checks_in_the_callback() -> Vec<Asks> {
+        let asks = |checker: Vec<u8>, then: &str| calls_number(id_of(&checker), 3, then);
+        let no = || says("abortMessage", "no");
+        let told_and_aborts = || told_inside(ABORTS_IN_ITS_TURN);
+        let mine = aborts_with("mine");
+        let went_on = format!("{WENT_ON}: no");
+        let aborts_in_the_callback = format!(
+            "(local.set $told {}) {ABORTS_IN_ITS_TURN}",
+            a_call(account("aborts").value, 0)
+        );
+        let row = |name, own, answered: Result<&'static [u8], &str>, ends| Asks {
+            name,
+            own,
+            answered: answered.map_err(str::to_string),
+            ends,
+        };
+        vec![
+            row(
+                "accepts-returns",
+                asks(answers(1), RETURNS_THEM),
+                Ok(&[1]),
+                Ends::Returns(&[1]),
+            ),
+            row(
+                "refuses-returns",
+                asks(answers(0), RETURNS_THEM),
+                Ok(&[0]),
+                Ends::Returns(&[0]),
+            ),
+            row(
+                "aborts-returns",
+                asks(no(), RETURNS_THEM),
+                Err("no"),
+                Ends::Returns(b"no"),
+            ),
+            row(
+                "told-returns",
+                asks(told_and_aborts(), RETURNS_THEM),
+                Err("no"),
+                Ends::Returns(b"no"),
+            ),
+            row(
+                "accepts-aborts",
+                asks(answers(1), &mine),
+                Ok(&[1]),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "refuses-aborts",
+                asks(answers(0), &mine),
+                Ok(&[0]),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "aborts-aborts",
+                asks(no(), &mine),
+                Err("no"),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "told-aborts",
+                asks(told_and_aborts(), &mine),
+                Err("no"),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "accepts-then-told",
+                asks(answers(1), &aborts_in_the_callback),
+                Ok(&[1]),
+                Ends::Aborts("no"),
+            ),
+            row(
+                "traps",
+                asks(trapping(), RETURNS_THEM),
+                Err(TRAP),
+                Ends::Fails(TRAP.to_string()),
+            ),
+            row(
+                "told-goes-on",
+                asks(told_inside(""), RETURNS_THEM),
+                Err(&went_on),
+                Ends::Fails(went_on.clone()),
+            ),
+        ]
+    }
+
+    /// What the chain's `after` returns: for each of the four calls it
+    /// makes after its first, the lowest byte of `call`'s result and the
+    /// first byte it was given. The check that accepts: one byte, 01. `cb`
+    /// with no flag: two bytes, "ok". The check that aborts: -3, which is
+    /// an abort of two bytes, "no". `cb` in the callback mode: "ok".
+    pub const AFTER: [u8; 8] = [1, 1, 2, b'o', 0xFD, b'n', 2, b'o'];
+
+    pub fn signed(transaction: &Transaction) -> SignedTransaction {
+        SignedTransaction {
+            transaction: psio::pssz::Nested::new(transaction).unwrap(),
+            proofs: Vec::new(),
+            subjectiveData: None,
+        }
+    }
+
+    /// A transaction of the chain after its first block, with these bytes
+    /// for `transact` to read: `CALL`, or [`goto`] an account.
+    pub fn transaction(data: &[u8]) -> Transaction {
+        Transaction {
+            tapos: Tapos::default(),
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                rawData: data.to_vec(),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        }
+    }
+
+    pub fn goto(callee: &str) -> Vec<u8> {
+        [b"GOTO".as_slice(), &account(callee).value.to_le_bytes()].concat()
+    }
+
+    fn genesis() -> SignedTransaction {
+        let service = |name: &str, flags: u64, code: Vec<u8>| {
+            GenesisService::of_module(account(name), flags, 1, &code)
+        };
+        let then_told_and_goes_on = format!(
+            "(drop (call $call (local.get $service) (i64.const {}) (i64.const 0) \
+             (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 64) (i32.const 16))) \
+             (call $setRetval (i32.const 0) (i32.const 1))",
+            account("denies").value as i64
+        );
+        // (`call`'s result and the first byte it was given, kept at `at`)
+        let keeps = |at: u32, call: String| {
+            format!(
+                "(i32.store8 (i32.const {at}) (i32.wrap_i64 {call})) \
+                 (i32.store8 (i32.const {}) (i32.load8_u (i32.const 64))) ",
+                at + 1
+            )
+        };
+        let then_asks_and_calls = [
+            keeps(32, a_call(id_of(&answers(1)), 3)),
+            keeps(34, a_call(account("cb").value, 0)),
+            keeps(36, a_call(id_of(&says("abortMessage", "no")), 3)),
+            keeps(38, a_call(account("cb").value, 2)),
+            "(call $setRetval (i32.const 32) (i32.const 8))".to_string(),
+        ]
+        .concat();
+        // (an id that no code of the chain has)
+        let then_asks_none = format!("(drop {})", a_call(0x0101_0101_0101_0101, 3));
+        // The 30 that fill a transaction's room, and what asks or calls
+        // each of them in turn, and `accepts` after them where that is
+        // one too many: codes by their ids with the value 3, accounts by
+        // their names with no flag.
+        let fillers = || (2u8..32).map(|byte| (format!("code{byte}"), answers(byte)));
+        let then_each = |flags: u64, and_one_more: bool| {
+            let number = |name: &str, code: Vec<u8>| match flags {
+                3 => id_of(&code),
+                _ => account(name).value,
+            };
+            fillers()
+                .map(|(name, code)| number(&name, code))
+                .chain(and_one_more.then(|| number("accepts", answers(1))))
+                .map(|callee| format!("(drop {}) ", a_call(callee, flags)))
+                .collect::<String>()
+        };
+        signed(&Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                rawData: psio::to_pssz(&GenesisActionData {
+                    debug: None,
+                    memo: String::new(),
+                    services: [
+                        GenesisService::of_module(
+                            psibase::TRANSACTION_SERVICE,
+                            CodeRow::IS_PRIVILEGED,
+                            1,
+                            &transact(),
+                        ),
+                        service("cb", CodeRow::ALLOW_CALLBACK_MODE, says("setRetval", "ok")),
+                        service("aborts", 0, says("abortMessage", "no")),
+                        service("denies", 0, says("abortMessage", "theirs")),
+                        service("goeson", 0, calls("cb", 2, &then_told_and_goes_on)),
+                        service("traps", 0, calls("cb", 2, "(unreachable)")),
+                        service("accepts", 0, answers(1)),
+                        service("refuses", 0, answers(0)),
+                        service("trapsin", 0, trapping()),
+                        service("toldturn", 0, told_inside(ABORTS_IN_ITS_TURN)),
+                        service("toldon", 0, told_inside("")),
+                        service("after", 0, calls("cb", 2, &then_asks_and_calls)),
+                        service("asksnone", 0, calls("cb", 2, &then_asks_none)),
+                        service("asks30", 0, calls("cb", 2, &then_each(3, false))),
+                        service("asks31", 0, calls("cb", 2, &then_each(3, true))),
+                        service("calls30", 0, calls("cb", 2, &then_each(0, false))),
+                        service("calls31", 0, calls("cb", 2, &then_each(0, true))),
+                    ]
+                    .into_iter()
+                    .chain(fillers().map(|(name, code)| service(&name, 0, code)))
+                    .collect(),
+                }),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        })
+    }
+
+    pub struct Node {
+        _scratch: Scratch,
+        system_context: Rc<SystemContext>,
+        writer: WriterPtr,
+        revision: ConstRevisionPtr,
+        /// The traces of the transactions of the last block this node
+        /// applied, or began to apply
+        pub traces: Vec<TransactionTrace>,
+    }
+
+    impl Node {
+        fn new(name: &str) -> Node {
+            let scratch = Scratch::new(name);
+            let shared = SharedDatabase::open(
+                &scratch.join("node"),
+                &DatabaseConfig::with_sizes(1 << 27),
+                OpenMode::CreateNew,
+            )
+            .unwrap();
+            let system_context = Rc::new(SystemContext::new(
+                shared.clone(),
+                WasmCache::new(16, None).unwrap(),
+            ));
+            let writer = shared.create_writer();
+            let revision = shared.get_head();
+            Node {
+                _scratch: scratch,
+                system_context,
+                writer,
+                revision,
+                traces: Vec::new(),
+            }
+        }
+        fn context(&self, producing: bool) -> Rc<BlockContext> {
+            BlockContext::new(
+                &self.system_context,
+                self.revision.clone(),
+                self.writer.clone(),
+                producing,
+            )
+            .unwrap()
+        }
+        /// This node runs `module` in place of the chain's code of
+        /// `account` wherever a node may run its own (a call in the
+        /// callback mode): a node-local service that stands for a
+        /// chain's, as the node's own packages are stored.
+        fn runs_its_own(&self, account: AccountNumber, module: &[u8]) {
+            // (stored as the chain stores code: known by the hash of
+            // what is kept)
+            let by_hash = psibase::CodeByHashRow::of_module(module, 0, 0);
+            let row = CodeRow {
+                codeNum: account,
+                flags: CodeRow::IS_REPLACEMENT,
+                codeHash: by_hash.codeHash.clone(),
+                vmType: 0,
+                vmVersion: 0,
+            };
+            let shared = &self.system_context.shared_database;
+            shared
+                .kv_put_subjective(
+                    &self.writer,
+                    DbId::NativeSubjective,
+                    &psio::to_key(&row.key()),
+                    &psio::to_pssz(&row),
+                )
+                .unwrap();
+            shared
+                .kv_put_subjective(
+                    &self.writer,
+                    DbId::NativeSubjective,
+                    &psio::to_key(&by_hash.key()),
+                    &psio::to_pssz(&by_hash),
+                )
+                .unwrap();
+        }
+        /// Produces a block of these transactions, or says why the first
+        /// that was refused was refused.
+        pub fn produce(
+            &mut self,
+            transactions: Vec<SignedTransaction>,
+            undo: bool,
+        ) -> Result<(Block, Checksum256), String> {
+            let bc = self.context(true);
+            bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+            for transaction in transactions {
+                let (_trace, result) = bc.push_transaction(transaction, undo, true);
+                result.map_err(|e| e.what())?;
+            }
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .unwrap();
+            self.revision = revision;
+            let block = bc.current.borrow().clone();
+            Ok((block, id))
+        }
+        /// Applies a block another node produced: its id here.
+        pub fn apply(&mut self, block: &Block) -> Result<Checksum256, String> {
+            let bc = self.context(false);
+            bc.make_state_delta(block.header.previousDelta)
+                .map_err(|e| e.what())?;
+            bc.start_block(block.clone()).map_err(|e| e.what())?;
+            let executed = bc.exec_all_in_block();
+            self.traces = bc.transaction_traces.borrow().clone();
+            executed.map_err(|e| e.what())?;
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .map_err(|e| e.what())?;
+            self.revision = revision;
+            Ok(id)
+        }
+        /// What this node refuses a block with that no node could have
+        /// produced: `like`, a block this node could apply, with
+        /// `transaction` for its transactions and these answers recorded
+        /// for it. The text, and the cause in the transaction's trace.
+        /// Nothing of the block is kept.
+        pub fn refuses(
+            &mut self,
+            like: &Block,
+            transaction: &Transaction,
+            recorded: &[&[u8]],
+        ) -> Result<(), (String, Option<u8>)> {
+            let mut block = like.clone();
+            block.transactions = vec![psio::pssz::Nested::new(transaction).unwrap()];
+            block.subjectiveData = vec![recorded.iter().map(|answer| answer.to_vec()).collect()];
+            block.proofs = block.proofs.map(|_| vec![Vec::new()]);
+            let bc = self.context(false);
+            bc.make_state_delta(block.header.previousDelta).unwrap();
+            bc.start_block(block).unwrap();
+            let executed = bc.exec_all_in_block();
+            self.traces = bc.transaction_traces.borrow().clone();
+            let cause = self.traces.last().and_then(|trace| trace.cause);
+            executed.map_err(|e| (e.what(), cause))
+        }
+        /// The row the chain's `transact` keeps, as this node's head has it
+        pub fn answer(&self) -> Option<Vec<u8>> {
+            let database = psinode_native::db::Database::new(
+                self.system_context.shared_database.clone(),
+                self.revision.clone(),
+            );
+            let _reading = database.start_read().unwrap();
+            database
+                .kv_get_raw(DbId::Service, b"answer")
+                .unwrap()
+                .map(|row| row.to_vec())
+        }
+        /// The error the trace of the last block's first transaction has
+        /// at the first call its first action made: for a transaction
+        /// with `CALL`, at the call in the callback mode.
+        pub fn error_at_the_call(&self) -> Option<String> {
+            self.traces[0].action_traces[0]
+                .inner_traces
+                .iter()
+                .find_map(|inner| match &inner.inner {
+                    psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+                    _ => None,
+                })
+                .expect("the action made a call")
+        }
+        /// What the same trace has of the first call that the service
+        /// called there made in its turn: what it returned, or the error
+        /// its run ended with. For a node whose own `cb` has a claim
+        /// checked, that is the check.
+        pub fn check_at_the_call(&self) -> Option<Result<Vec<u8>, String>> {
+            let first_call = |trace: &psibase::ActionTrace| {
+                trace
+                    .inner_traces
+                    .iter()
+                    .find_map(|inner| match &inner.inner {
+                        psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.clone()),
+                        _ => None,
+                    })
+            };
+            let check = first_call(&first_call(&self.traces[0].action_traces[0])?)?;
+            Some(match check.error_text() {
+                Some(error) => Err(error),
+                None => Ok(check.raw_retval),
+            })
+        }
+    }
+
+    /// The chain: its first block, and the node that produced it.
+    pub struct CallbackChain {
+        name: String,
+        pub producer: Node,
+        first: Block,
+        first_id: Checksum256,
+    }
+
+    impl CallbackChain {
+        pub fn new(name: &str) -> CallbackChain {
+            let mut producer = Node::new(&format!("{name}-producer"));
+            let (first, first_id) = producer.produce(vec![genesis()], false).unwrap();
+            CallbackChain {
+                name: name.to_string(),
+                producer,
+                first,
+                first_id,
+            }
+        }
+        /// One more node, which has applied the first block. `own`: what
+        /// it runs in place of the chain's `cb`.
+        pub fn node(&self, name: &str, own: Option<&[u8]>) -> Node {
+            let mut node = Node::new(&format!("{}-{name}", self.name));
+            assert_eq!(node.apply(&self.first), Ok(self.first_id));
+            if let Some(own) = own {
+                node.runs_its_own(account("cb"), own);
+            }
+            node
+        }
+    }
+
+    /// What `transact` keeps of a call that was answered "ok": the size 2,
+    /// and the bytes in a destination of 8.
+    pub fn told_ok() -> Option<Vec<u8>> {
+        Some([2i64.to_le_bytes().to_vec(), b"ok\0\0\0\0\0\0".to_vec()].concat())
+    }
+
+    /// The same of a call that was answered these bytes, which are at
+    /// most 8.
+    pub fn told(answer: &[u8]) -> Option<Vec<u8>> {
+        let mut given = [0u8; 8];
+        given[..answer.len()].copy_from_slice(answer);
+        Some([(answer.len() as i64).to_le_bytes(), given].concat())
+    }
+}
+
+/// A NODE THAT APPLIES A BLOCK DROPS THE FAILURE OF A CALL IN THE CALLBACK
+/// MODE, WHATEVER THE FAILURE WAS. What a service does in the callback mode
+/// is a node's own business: a node may run code of its own in place of
+/// the chain's there, and what the call answers a transaction is what the
+/// block recorded. So the node that produced the block ran the call, it
+/// returned, and the transaction is in the block; a node that applies the
+/// block runs the call for itself, and where it fails there the failure is
+/// dropped and the transaction goes on with the recorded answer.
+///
+/// Here the call fails on the applying node in two ways. The service
+/// called aborts: dropped, and the node agrees with the block. The service
+/// called is told of the abort of a service IT called, and aborts in its
+/// turn: that has to be dropped the same way. (As the node was, the second
+/// left the transaction aborting on that node, which then refused a block
+/// the producer had made: gofractally/psibase#3326.)
+#[test]
+fn a_node_that_applies_a_block_drops_a_callbacks_failure_that_began_in_its_callee() {
+    use callback_mode::*;
+    // What a node runs in place of the chain's `cb`. One aborts with
+    // "mine". The other calls the chain's `aborts`, is told of its abort,
+    // and aborts in its turn with the bytes it was given.
+    let aborts_itself = says("abortMessage", "mine");
+    let told_and_aborts = told_and_aborts();
+    // A transaction for which `transact` makes the call
+    let calling = signed(&transaction(b"CALL"));
+
+    // Four nodes on one chain. Two run the chain's `cb`; the two others
+    // run code of their own in its place.
+    let mut chain = CallbackChain::new("callback-abort");
+    let mut plain = chain.node("plain", None);
+    let mut direct = chain.node("direct", Some(&aborts_itself));
+    let mut nested = chain.node("nested", Some(&told_and_aborts));
+
+    // THE NODE THAT PRODUCES runs the chain's `cb`: the call returns "ok",
+    // the transaction is in the block, and the block records the answer.
+    let (block, id_here) = chain.producer.produce(vec![calling.clone()], true).unwrap();
+    assert_eq!(block.transactions.len(), 1);
+    assert_eq!(block.subjectiveData, vec![vec![b"ok".to_vec()]]);
+    assert_eq!(chain.producer.answer(), told_ok());
+    // A node that applies it and runs the chain's `cb` too agrees
+    assert_eq!(plain.apply(&block), Ok(id_here));
+    assert_eq!(plain.answer(), told_ok());
+
+    // WHERE A NODE THAT RUNS SUCH CODE OF ITS OWN PRODUCES, the failure is
+    // not dropped: the caller of the call is told of the abort as of any
+    // callee's, so the transaction fails on that node and is in no block
+    // of its making. With either code.
+    for (name, own) in [
+        ("produces-1", &aborts_itself),
+        ("produces-2", &told_and_aborts),
+    ] {
+        let mut node = chain.node(name, Some(own));
+        let refused = node.produce(vec![calling.clone()], true).err();
+        assert!(
+            refused.as_deref().is_some_and(
+                |text| text.starts_with("a service went on after it was told of an abort")
+            ),
+            "{refused:?}"
+        );
+    }
+
+    // A NODE WHOSE OWN `cb` ABORTS. The failure is dropped: the
+    // transaction is answered what the block recorded, and the node
+    // agrees with the block. THAT THE NODE RAN ITS OWN CODE FOR THE CALL,
+    // AND THAT THE RUN FAILED, is in the node's own trace: the error at
+    // the call is that code's abort, beside the recorded answer. (A node
+    // that did not run the call at all would agree with the block too.)
+    assert_eq!(direct.apply(&block), Ok(id_here));
+    assert_eq!(direct.answer(), told_ok());
+    assert_eq!(direct.error_at_the_call().as_deref(), Some("mine"));
+
+    // A NODE WHOSE OWN `cb` IS TOLD OF AN ABORT AND ABORTS IN ITS TURN.
+    // The same: the failure of the call is this node's own business. The
+    // error at the call is "no": the node's code aborted with the bytes
+    // it was told, which are those of the abort of the chain's `aborts`.
+    assert_eq!(nested.apply(&block), Ok(id_here));
+    assert_eq!(nested.answer(), told_ok());
+    assert_eq!(nested.error_at_the_call().as_deref(), Some("no"));
+}
+
+/// THE SAME WHERE THE SERVICE CALLED IS TOLD OF AN ABORT AND RETURNS. A
+/// service that was told of an abort and goes on has failed, by the node's
+/// rule; in the callback mode on a node that applies a block that failure
+/// is dropped as every other is. The node's own trace shows it at the
+/// call, beside the answer the block recorded.
+#[test]
+fn a_callback_that_was_told_of_an_abort_and_returned_is_dropped_as_one_that_failed() {
+    use callback_mode::*;
+    let mut chain = CallbackChain::new("callback-returns");
+    let mut plain = chain.node("plain", None);
+    let mut returns = chain.node("returns", Some(&told_and_returns()));
+    let (block, id_here) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+
+    assert_eq!(plain.apply(&block), Ok(id_here));
+    assert_eq!(plain.error_at_the_call(), None);
+
+    assert_eq!(returns.apply(&block), Ok(id_here));
+    assert_eq!(returns.answer(), told_ok());
+    assert_eq!(
+        returns.error_at_the_call().as_deref(),
+        Some("a service went on after it was told of an abort: no")
+    );
+}
+
+/// AN ABORT THAT IS THE TRANSACTION'S OWN STILL ENDS IT, after a failure
+/// of a call in the callback mode that the node dropped. The chain's
+/// `goeson` makes the call in the callback mode, then calls `denies`, is
+/// told of its abort ("theirs"), and goes on. No node takes that
+/// transaction: not one that produces, and not one that applies a block
+/// with it, whatever the node ran for the call before and however that
+/// failed. And the abort that is named is the transaction's own, not one
+/// that was dropped with the call.
+#[test]
+fn an_abort_of_the_transactions_own_still_ends_it_after_a_dropped_callback_failure() {
+    use callback_mode::*;
+    const WENT_ON: &str = "a service went on after it was told of an abort: theirs";
+    let told_and_goes_on = transaction(&goto("goeson"));
+    let mut chain = CallbackChain::new("callback-then-told");
+    let own: [(&str, Option<Vec<u8>>); 4] = [
+        ("plain", None),
+        ("direct", Some(says("abortMessage", "mine"))),
+        ("nested", Some(told_and_aborts())),
+        ("returns", Some(told_and_returns())),
+    ];
+    let mut nodes: Vec<Node> = own
+        .iter()
+        .map(|(name, own)| chain.node(name, own.as_deref()))
+        .collect();
+
+    // The node that produces refuses the transaction
+    assert_eq!(
+        chain
+            .producer
+            .produce(vec![signed(&told_and_goes_on)], true)
+            .err()
+            .as_deref(),
+        Some(WENT_ON)
+    );
+    // A block the chain can have next, for its header
+    let (like, _) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+    // Every node that applies a block with it refuses the block, for the
+    // same reason
+    for ((name, _), node) in own.iter().zip(&mut nodes) {
+        assert_eq!(
+            node.refuses(&like, &told_and_goes_on, &[b"ok"]),
+            Err((WENT_ON.to_string(), Some(Cause::Refused as u8))),
+            "{name}"
+        );
+    }
+}
+
+/// NOTHING OF A DROPPED FAILURE IS TOLD TO THE TRANSACTION LATER. Where a
+/// node's own code aborted in the callback mode and the failure was
+/// dropped, what the node raises afterwards is the node's failure still: a
+/// trap of the transaction's own code is a trap, and its caller is not
+/// told of an abort, with the bytes of the dropped one, to run on with. The
+/// chain's `traps` makes the call in the callback mode and traps; and a
+/// block that records no answer for the call is refused for that.
+#[test]
+fn a_trap_after_a_dropped_callback_abort_is_a_trap_and_no_abort() {
+    use callback_mode::*;
+    const TRAP: &str = "wasm trap: wasm `unreachable` instruction executed";
+    const NO_ANSWER: &str = "missing subjective data";
+    let then_traps = transaction(&goto("traps"));
+    let calling = transaction(b"CALL");
+    let mut chain = CallbackChain::new("callback-then-trap");
+    let own: [(&str, Option<Vec<u8>>); 3] = [
+        ("plain", None),
+        ("direct", Some(says("abortMessage", "mine"))),
+        ("nested", Some(told_and_aborts())),
+    ];
+    let mut nodes: Vec<Node> = own
+        .iter()
+        .map(|(name, own)| chain.node(name, own.as_deref()))
+        .collect();
+
+    assert_eq!(
+        chain
+            .producer
+            .produce(vec![signed(&then_traps)], true)
+            .err()
+            .as_deref(),
+        Some(TRAP)
+    );
+    let (like, _) = chain
+        .producer
+        .produce(vec![signed(&calling)], true)
+        .unwrap();
+    for ((name, _), node) in own.iter().zip(&mut nodes) {
+        // The trap of the transaction's own code, after the call
+        assert_eq!(
+            node.refuses(&like, &then_traps, &[b"ok"]),
+            Err((TRAP.to_string(), Some(Cause::Trap as u8))),
+            "{name}"
+        );
+        // No answer recorded for the call: the node's refusal, raised
+        // where the call would be answered
+        assert_eq!(
+            node.refuses(&like, &calling, &[]),
+            Err((NO_ANSWER.to_string(), Some(Cause::Node as u8))),
+            "{name}"
+        );
+    }
+}
+
+/// A CLAIM CHECKED INSIDE A CALL IN THE CALLBACK MODE, ON A NODE THAT
+/// APPLIES A BLOCK, IS THAT NODE'S OWN BUSINESS LIKE THE REST OF THE RUN.
+/// The node that produced the block ran the chain's `cb`, which asks
+/// nothing. Each node here runs code of its own in its place, which has a
+/// claim checked (a call with the value 3 of `call`'s flags) and then
+/// returns or aborts: every way of [`callback_mode::checks_in_the_callback`].
+///
+/// Each of them agrees with the block and keeps the answer the block
+/// recorded. And each made the check: its own trace has, under the call
+/// in the callback mode, what the check was answered, and at the call how
+/// the run ended. That is where the two things the node puts back meet.
+/// What a check was told of aborts ends with the check: code that asked,
+/// and whose check was told of an abort inside, is told of none itself,
+/// and returns. What the run in the callback mode knows of aborts ends
+/// with that run: the transaction goes on and is in the block.
+#[test]
+fn a_check_asked_in_the_callback_mode_is_an_applying_nodes_own_business() {
+    use callback_mode::*;
+    let mut chain = CallbackChain::new("callback-check");
+    let (block, id_here) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+    assert_eq!(block.subjectiveData, vec![vec![b"ok".to_vec()]]);
+
+    for asks in checks_in_the_callback() {
+        let name = asks.name;
+        let mut node = chain.node(name, Some(&asks.own));
+        assert_eq!(node.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(node.answer(), told_ok(), "{name}");
+        // The check, as this node ran it
+        assert_eq!(
+            node.check_at_the_call(),
+            Some(asks.answered.map(|bytes| bytes.to_vec())),
+            "{name}"
+        );
+        // and how the run of the node's own code ended
+        let failure = match asks.ends {
+            Ends::Returns(_) => None,
+            Ends::Aborts(text) => Some(text.to_string()),
+            Ends::Fails(text) => Some(text),
+        };
+        assert_eq!(node.error_at_the_call(), failure, "{name}");
+    }
+}
+
+/// THE SAME CODE WHERE A BLOCK IS PRODUCED. A node that produces runs the
+/// call in the callback mode for the block: what its own code returns is
+/// the answer the block records, and a failure is not dropped there.
+///
+/// Where the code returns after its check, the block records what it
+/// returned, which is what the check was answered: and a node that
+/// applies the block with the same code, and one with the chain's, agree
+/// with it and keep the same answer. The node with the same code ran the
+/// check too, and its run ended as the producer's did: with no error.
+///
+/// Where the code aborts after its check, the caller is told and goes on:
+/// the node's refusal, which names the abort of the code that asked and
+/// not an abort its check was told of. Where the node ended the check,
+/// the transaction ends with that. Neither is in a block of that node.
+#[test]
+fn a_check_asked_in_the_callback_mode_answers_alike_where_a_block_is_made_and_applied() {
+    use callback_mode::*;
+    let chain = CallbackChain::new("callback-check-made");
+    let calling = signed(&transaction(b"CALL"));
+
+    for asks in checks_in_the_callback() {
+        let name = asks.name;
+        let mut produces = chain.node(&format!("{name}-produces"), Some(&asks.own));
+        let produced = produces.produce(vec![calling.clone()], true);
+        let answer = match asks.ends {
+            Ends::Returns(answer) => answer,
+            Ends::Aborts(text) => {
+                assert_eq!(produced.err(), Some(format!("{WENT_ON}: {text}")), "{name}");
+                continue;
+            }
+            Ends::Fails(text) => {
+                assert_eq!(produced.err(), Some(text), "{name}");
+                continue;
+            }
+        };
+        let (block, id_here) = produced.unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(block.subjectiveData, vec![vec![answer.to_vec()]], "{name}");
+        assert_eq!(produces.answer(), told(answer), "{name}");
+
+        let mut same = chain.node(&format!("{name}-applies"), Some(&asks.own));
+        assert_eq!(same.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(same.answer(), told(answer), "{name}");
+        assert_eq!(
+            same.check_at_the_call(),
+            Some(asks.answered.map(|bytes| bytes.to_vec())),
+            "{name}"
+        );
+        assert_eq!(same.error_at_the_call(), None, "{name}");
+
+        let mut plain = chain.node(&format!("{name}-plain"), None);
+        assert_eq!(plain.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(plain.answer(), told(answer), "{name}");
+    }
+}
+
+/// WHAT A TRANSACTION DOES AFTER A CALL IN THE CALLBACK MODE GOES ON A
+/// NODE THAT APPLIES THE BLOCK AS IT WENT WHERE THE BLOCK WAS MADE,
+/// whatever that node's own code asked inside the call, and however the
+/// check and the run around it ended. Nothing of the check is left on
+/// the transaction. The nodes: one that runs the chain's `cb`, and one
+/// for each way of [`callback_mode::checks_in_the_callback`].
+///
+/// One block of three transactions, each of which makes the call first.
+///
+/// THE ROOM FOR SERVICES. A check asked inside the call is counted with
+/// the call's own services, which are the node's business, and takes
+/// none of the transaction's room. `asks30` then has claims checked by 30
+/// codes and `calls30` calls 30 accounts: with `transact` and the service
+/// itself that is the 32 a transaction of this chain may have, to the
+/// one. A node that had counted its own check among them would refuse
+/// the block.
+///
+/// THE TRANSACTION'S OWN CHECKS AND CALLS (`after`). A claim checked
+/// after the call is answered as on the producer, by code that returns
+/// and by code that aborts; a call with no flag reaches the account it
+/// names, and is not taken for a call inside a check, where the number
+/// would name code by its id; and a second call in the callback mode is
+/// answered what the block recorded. What `after` was answered is in the
+/// chain's state, the same on every node.
+#[test]
+fn what_follows_a_check_asked_in_the_callback_mode_goes_as_where_the_block_was_made() {
+    use callback_mode::*;
+    let mut chain = CallbackChain::new("callback-check-then");
+    let mut nodes = vec![("plain", chain.node("plain", None))];
+    for asks in checks_in_the_callback() {
+        nodes.push((asks.name, chain.node(asks.name, Some(&asks.own))));
+    }
+
+    let (block, id_here) = chain
+        .producer
+        .produce(
+            ["asks30", "calls30", "after"]
+                .map(|service| signed(&transaction(&goto(service))))
+                .to_vec(),
+            true,
+        )
+        .unwrap();
+    // (the answers recorded: of one call in the callback mode each, and
+    // of two for `after`)
+    let ok = || b"ok".to_vec();
+    assert_eq!(
+        block.subjectiveData,
+        vec![vec![ok()], vec![ok()], vec![ok(), ok()]]
+    );
+    assert_eq!(chain.producer.answer(), told(&AFTER));
+
+    for (name, node) in &mut nodes {
+        assert_eq!(node.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(node.answer(), told(&AFTER), "{name}");
+    }
+}
+
+/// AND WHAT NO NODE TAKES AFTER SUCH A CALL, NO NODE TAKES, for the same
+/// reason and with the same cause: the node that produces, a node that
+/// applies with the chain's `cb`, and one for each way of
+/// [`callback_mode::checks_in_the_callback`].
+///
+/// NO ABORT INSIDE THE CALL IS THE TRANSACTION'S. An abort of the
+/// transaction's own of which a service was told and went on (`goeson`)
+/// is named by itself: not by an abort the check was told of, and not by
+/// the abort of the code that asked. A trap of the transaction's own
+/// (`traps`) is a trap, and no abort handed to a caller with the bytes of
+/// one that was dropped.
+///
+/// A CHECK THAT IS REFUSED IS REFUSED ALIKE: one that names code the
+/// chain does not hold (`asksnone`), and one that is one more than the
+/// transaction has room for (`asks31`).
+///
+/// A CALL THAT IS REFUSED IS REFUSED ALIKE, and as a call of the
+/// transaction's: `calls31` calls one account more than the transaction
+/// has room for, and is refused with the chain's limit. (A node on which
+/// something of its check were still open would count those calls with
+/// the check, and not refuse them so.)
+#[test]
+fn what_no_node_takes_after_a_check_asked_in_the_callback_mode_no_node_takes() {
+    use callback_mode::*;
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    const NO_ROOM: &str = "service limit exceeded: at most 32 services in one transaction";
+    let went_on = format!("{WENT_ON}: theirs");
+    let no_node_takes: Vec<(Transaction, &str, u8)> = [
+        ("goeson", went_on.as_str(), Cause::Refused),
+        ("traps", TRAP, Cause::Trap),
+        ("asksnone", NOT_HELD, Cause::Code),
+        ("asks31", NO_ROOM, Cause::Limit),
+        ("calls31", NO_ROOM, Cause::Limit),
+    ]
+    .into_iter()
+    .map(|(service, why, cause)| (transaction(&goto(service)), why, cause as u8))
+    .collect();
+
+    let mut chain = CallbackChain::new("callback-check-refused");
+    let mut nodes = vec![("plain", chain.node("plain", None))];
+    for asks in checks_in_the_callback() {
+        nodes.push((asks.name, chain.node(asks.name, Some(&asks.own))));
+    }
+
+    // The node that produces refuses each
+    for (refused, why, _) in &no_node_takes {
+        assert_eq!(
+            chain
+                .producer
+                .produce(vec![signed(refused)], true)
+                .err()
+                .as_deref(),
+            Some(*why)
+        );
+    }
+    // A block the chain can have next, for its header
+    let (like, _) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+    // Every node that applies a block with one of them refuses the block
+    // (the answer recorded is for its one call in the callback mode)
+    for (name, node) in &mut nodes {
+        for (refused, why, cause) in &no_node_takes {
+            assert_eq!(
+                node.refuses(&like, refused, &[b"ok"]),
+                Err((why.to_string(), Some(*cause))),
+                "{name}: {why}"
+            );
+        }
+    }
 }

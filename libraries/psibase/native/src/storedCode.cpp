@@ -61,6 +61,16 @@ namespace psibase
       return static_cast<std::uint32_t>(size);
    }
 
+   std::optional<std::uint32_t> inflatedSizeOfHeaderCodeOrNone(
+       std::span<const std::uint8_t> code)
+   {
+      std::string_view why;
+      const auto       size = codeInflatedSize(code, why);
+      if (size < 0)
+         return std::nullopt;
+      return static_cast<std::uint32_t>(size);
+   }
+
    StatedCode compressCode(std::span<const char> module, bool quick)
    {
       check(module.size() <= maxInflatedCode,

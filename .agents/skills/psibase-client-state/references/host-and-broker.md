@@ -2,7 +2,9 @@
 
 The browser's Supervisor and the terminal client both host plugins. Each host routes every message through its broker.
 
-Treat client plugins and pages as untrusted. **The host validates.** Never put a check that guards a plugin inside that plugin.
+Treat client plugins and pages as untrusted. **The host validates messages.**
+
+**Who checks callers, the plugin or the broker, is an open design question.** Until it is decided, leave the access checks already in the code as they are. Do not remove them, or move them between a plugin and the broker.
 
 ## Messages
 

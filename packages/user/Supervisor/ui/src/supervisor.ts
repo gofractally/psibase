@@ -1586,6 +1586,12 @@ export class Supervisor implements AppInterface {
     // (a test gives another). `signingClock`: the host's own clock, in ms, that a transaction's life is counted on.
     readHead: () => HeadAnswer = () => askNode(HEAD_PATH);
     signingClock: () => number = () => Date.now();
+    // `readKeyIds`: THE IDS A KEY'S CLAIM OF `user` MAY CARRY (host/key-ids.ts; gofractally/psibase#3275), read now
+    // from this origin's own node (its list of key checkers, and the user's own record through `ask`: the record's
+    // prepared query, answered in bytes). Asked by every round's check (`checkHostSubmit`), whose answer the door
+    // holds that round's push to (consent.ts `whyNotSigned`); nothing of it is kept here. (A test gives another.)
+    readKeyIds: (user: string, ask: (service: string, request: Uint8Array) => Promise<Uint8Array | undefined>) => Promise<readonly bigint[]> = async (user, ask) =>
+        (await import("./host/key-ids")).readKeyIds(user, ask);
     private signing: Signing | undefined;
     private finishing = false;
 
@@ -1808,6 +1814,17 @@ export class Supervisor implements AppInterface {
             });
             return answer.ok ? answer.text() : undefined;
         };
+        /** One prepared query of a service (its `/pql`), with the user's token, asked now; undefined: the node did not answer it. */
+        const askPrepared = async (service: string, request: Uint8Array) => {
+            const token = this.getActiveQueryToken();
+            const answer = await fetch(siblingUrl(null, service, "/pql"), {
+                method: "POST",
+                cache: "no-store",
+                headers: { "Content-Type": "application/x-pql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                body: request as BodyInit,
+            });
+            return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : undefined;
+        };
         return checkSubmit(transaction, app, user, {
             // Which verify services the page's app may name in evidence: the chain's word, read
             // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
@@ -1822,6 +1839,11 @@ export class Supervisor implements AppInterface {
             },
             // The vault's answer of before the first round, for this user and this page's app and nobody else.
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
+            // The ids a key's claim may carry, read by THIS round's check: what the round's push is held to.
+            keyIds: (u) => this.readKeyIds(u, askPrepared),
+            // The id of the code an account named in evidence holds, read by THIS round's check and written into the
+            // claim by the host alone (host/key-ids.ts `readCodeId`: `setcode`'s row, and no flag asked).
+            codeId: async (account) => (await import("./host/key-ids")).readCodeId(account, ask),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
             // The person's switch "Background transactions" (host/background-store.ts), read here once more, for a
@@ -1933,7 +1955,7 @@ export class Supervisor implements AppInterface {
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
-                const { whyNotSigned, signerOutOfBounds } = await import("./host/consent");
+                const { whyNotSigned, signerOutOfBounds, signerClaim } = await import("./host/consent");
                 // (Before the rounds and outside their lock: see `checkHostSubmit`.)
                 const own = await this.ownKeysOfSubmit(app, user, transaction);
                 await this.preload([pluginId("transact", "plugin")]);
@@ -2053,12 +2075,14 @@ export class Supervisor implements AppInterface {
                                 // The CHECKED evidence, piece by piece in its order, under the page's app's name: the
                                 // legacy plugin puts each claim after the key's own and each proof after the signature
                                 // (`add-evidence`). What leaves is compared with the same list (`whyNotSigned`).
+                                // ONLY THE HOST WRITES THE ID: the plugin is handed the 8 bytes this round's check
+                                // read for the piece's account (`signerClaim`), and no name.
                                 for (const piece of evidence) {
                                     this.context.stack.push(app, "client-plugin");
                                     try {
                                         this.call(
                                             getCallArgs("transact", "plugin", "api", "add-evidence", [
-                                                { verifyService: piece.verifyService, rawData: piece.claim.data },
+                                                signerClaim(piece),
                                                 piece.proof,
                                             ]),
                                         );

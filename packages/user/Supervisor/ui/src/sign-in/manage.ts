@@ -13,17 +13,19 @@ import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./con
 import {
     type ChainRecord,
     adoptFromVault,
-    dropFromDevice,
+    chooseWayFor,
     fetchRecord,
-    forgetAccount,
     keysFor,
     loadDevice,
     noteTerminal,
     rememberOnDevice,
+    removeDoors,
     sameKey,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
+import { CONFIRM_TITLE, accountsLede, notTheOwner, signedOutOthers } from "./manage-words";
+import { removalSaid, removeHere } from "./remove-here";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
 
@@ -69,6 +71,18 @@ export const runManageStep = async (ctx: PageContext) => {
         node.textContent = message ?? "";
     };
 
+    // "SIGN OUT OF THIS BROWSER" STOPPED WITH ACCOUNTS STILL HERE (main.ts; remove-here.ts): the page's sentence
+    // stands above the list AT ONCE, on the list as it stood, and the list is then drawn again, so that the accounts
+    // that went leave it. At once, and said from this step's first moment: drawing the list reads every account's
+    // record, and the commonest cause of a stop is a network that does not answer.
+    // (`draw`: how the list is drawn, from where this step can draw it, below.)
+    const list: { draw?: () => Promise<void> } = {};
+    ctx.listed(async (say) => {
+        ctx.show("manage");
+        notice(say);
+        await list.draw?.();
+    });
+
     const sponsor = await fetch(`${net.siblingOrigin("x-signup")}/status`, {
         headers: { Authorization: `Bearer ${net.token}` },
     })
@@ -101,13 +115,10 @@ export const runManageStep = async (ctx: PageContext) => {
         let unlocked: Unlocked | undefined;
         let message: string | void = undefined;
         try {
-            unlocked = await ctx.unlock("Confirm with your passkey", why, name, { what, account: name, arg });
+            // (Said of every account: with a passkey, or a secret key in its place, is the vault's page's to ask. manage-words.ts.)
+            unlocked = await ctx.unlock(CONFIRM_TITLE, why, name, { what, account: name, arg });
             const found = await keysFor(net, unlocked, name);
-            if (!found || !found.ownsIt) {
-                throw new Error(
-                    `This passkey does not hold the owner key of ${name}. Whoever holds it makes this change.`,
-                );
-            }
+            if (!found || !found.ownsIt) throw new Error(notTheOwner(name));
             ctx.working("Working", why);
             message = await run(unlocked, found.keys, found.record);
             // Queries can trail the transaction by a block.
@@ -141,7 +152,7 @@ export const runManageStep = async (ctx: PageContext) => {
             const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
             await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
             rememberOnDevice(entry, false);
-            return `Other devices can no longer sign as ${name}. They get the new key the next time they sign in with your passkey.`;
+            return signedOutOthers(name);
         }, "rotate");
 
     const pause = (name: string) =>
@@ -193,6 +204,9 @@ export const runManageStep = async (ctx: PageContext) => {
         try {
             const record = await fetchRecord(authOrigin, name, net.token);
             if (!record) throw new Error(`${name} could not be read.`);
+            // (The way is the account's own, by this browser's record: its secret key where it signs in here with
+            // that, and then no passkey is asked for on the vault's page. device.ts `chooseWayFor`.)
+            chooseWayFor(name);
             await toExportKeyPage(name, record.owner.seq, record.active.seq, topAddress().href);
         } catch (e) {
             notice(e instanceof Error ? e.message : "Something went wrong.");
@@ -200,12 +214,22 @@ export const runManageStep = async (ctx: PageContext) => {
     };
 
     const remove = async (name: string) => {
+        // (Read before the account leaves this browser's list: how it was held here says what brings it back.)
+        const fromKeyFile = loadDevice().accounts.find((a) => a.name === name)?.source === "imported";
         ctx.working("Removing " + name, "from this browser");
-        await forgetAccount(name).catch((e) => console.warn(e));
-        dropFromDevice(name);
+        // (It leaves the list only where the plugins forgot it: remove-here.ts.)
+        const removal = await removeHere(name, removeDoors);
+        const said = removalSaid(name, fromKeyFile, removal, (app) => `${app}.${ctx.rootName}`);
+        if (!removal.removed) {
+            // NOT REMOVED. Nothing of this page's changed, so the list comes back AS IT STOOD, with its press, and is
+            // not drawn anew: the press is in the account's panel, which is drawn only where the account's record
+            // could be read, and the commonest cause of this is a network that cannot be reached.
+            ctx.show("manage");
+            return notice(said);
+        }
         selected = loadDevice().current ?? "";
         await render();
-        notice(`${name} is no longer on this browser. Your passkey can bring it back.`);
+        notice(said);
     };
 
     // ---------------------------------------------------------- views
@@ -582,9 +606,8 @@ export const runManageStep = async (ctx: PageContext) => {
     const render = async () => {
         const device = loadDevice();
         $("mg-title").textContent = "Your accounts";
-        $("mg-lede").textContent = device.accounts.length
-            ? "Each account has its own keys, all made by your passkey."
-            : "This browser has no accounts yet.";
+        // (Said of every account, whatever it is signed in with: manage-words.ts.)
+        $("mg-lede").textContent = accountsLede(device.accounts.length);
         if (!device.accounts.some((a) => a.name === selected)) {
             selected = device.current ?? device.accounts[0]?.name ?? "";
         }
@@ -657,9 +680,12 @@ export const runManageStep = async (ctx: PageContext) => {
         ctx.show("manage");
     };
 
+    list.draw = render;
     await render();
     // In the dock's frame: what this page, in a tab of its own, did with the passkey just now (in-dock.ts).
-    if (inDock) notice(takeNotice());
+    // (Only where there is something: a line that is standing already, the sign-out's above, is left.)
+    const done = inDock ? takeNotice() : undefined;
+    if (done) notice(done);
 
     // The visitor chose one of the actions above, was sent to the vault's
     // page for the passkey, and is back with it used: the action is carried

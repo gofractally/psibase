@@ -13,8 +13,8 @@ use crate::db::Database;
 use crate::error::{check, Error, Result};
 use psibase as nt;
 use psibase::{
-    AccountNumber, BlockHeaderAuthAccount, BlockHeaderCode, BlockHeaderWasmConfig, CodeByHashRow,
-    CodeRow, Consensus, ConsensusData, Producer, WasmConfigRow,
+    AccountNumber, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode, BlockHeaderWasmConfig,
+    Checksum256, CodeByHashRow, CodeRow, Consensus, ConsensusData, Producer, WasmConfigRow,
 };
 
 /// A change of consensus that changes both sides (header-v2.md, L5).
@@ -28,6 +28,35 @@ pub const CLAIM_WITHOUT_SERVICE: &str =
 pub const CHANGE_PENDING: &str = "a change of consensus is pending";
 /// A verify service that a claim names is taken away (header-v2.md, L5: what keeps a change of the services inside the rule).
 pub const SERVICE_OF_A_CLAIM: &str = "a producer's claim names this verify service";
+
+/// A header without the root of the deployment tree
+/// (doc/consensus/deployment-directory.md).
+pub const NO_DEPLOYMENT_ROOT: &str = "the header has no deploymentRoot";
+
+/// THE ONE RULE OF THE MEMBER `deploymentRoot`: every header of every
+/// chain has it, the first block's too. No chain is without the
+/// deployment tree, and no setting of a node makes one. The root of the
+/// header, or the refusal.
+///
+/// It is asked at every place a header is taken: where a block's header
+/// is read, before the block has a state (`BlockHeaderState::next`), and
+/// where the block is executed (`BlockContext::start_block`); where a light
+/// record's header is read (`read_light_header`); where a header comes
+/// before a snapshot (`ForkDb::push_light_header`) and from a snapshot's
+/// file (psinode `load_snapshot.rs`); where a state is taken as the state
+/// of its head (`check_deployment_head` for a snapshot, from a peer or
+/// from a file; `check_own_deployment_head` for a store that is opened
+/// and for a stored state that is signed, where a failure is this node's
+/// own damage); and where a state delta or a set of them makes a head and
+/// is named by the header of the block after (`state_deltas.rs`). What
+/// the root must BE is another rule: the block that is executed has the
+/// root its own end computes, and a state that is taken has the root row
+/// its head names.
+pub fn deployment_root(header: &BlockHeader) -> Result<Checksum256> {
+    header
+        .deploymentRoot
+        .ok_or_else(|| Error::msg(NO_DEPLOYMENT_ROOT))
+}
 
 fn producers_of(data: &ConsensusData) -> &[Producer] {
     match data {
@@ -143,8 +172,13 @@ fn includes<T: Ord>(a: &[T], b: &[T]) -> bool {
     true
 }
 
+/// The verify services a header (or a state's consensus) names, as code
+/// rows flagged for verify mode. These rows are held to the rule of every
+/// such row: verify code is stored without tail calls
+/// (doc/consensus/tail-calls.md, section 1).
 pub fn write_code(db: &Database, accounts: &[BlockHeaderAuthAccount]) -> Result<()> {
     for account in accounts {
+        crate::native_functions::check_verify_code_version(CodeRow::IS_VERIFY, account.vmVersion)?;
         let row = CodeRow {
             codeNum: account.codeNum,
             flags: CodeRow::IS_VERIFY,

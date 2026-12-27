@@ -55,7 +55,7 @@ The four-port checker requires Node, the PSIO JS dependencies, Rust and a C++23 
 
 Method IDs are present in action bytes, embedded WASM modules and the hashes of blocks that contain them. When combining account and method changes, regenerate the shared fixtures from the combined sources. Choosing either branch's generated files can silently preserve the other codec's old IDs.
 
-Build the Rust services with the `build.sh` scripts under `packages/system/*/service-rs` and `rust/node/conformance/sdk` after rebuilding `cargo-psibase`. Copy the rebuilt C++ `SdkConform.wasm` to `rust/node/psinode-native/tests/data/sdkconform-cpp.wasm`. Check service behavior first. Then run the following from the Psibase root with the native node dependencies configured.
+Build the Rust services with the `build.sh` scripts under `packages/system/*/service-rs`, `rust/node/conformance/sdk` and `rust/node/conformance/asker` after rebuilding `cargo-psibase`. Copy the rebuilt C++ `SdkConform.wasm` to `rust/node/psinode-native/tests/data/sdkconform-cpp.wasm`. Check service behavior first. Then run the following from the Psibase root with the native node dependencies configured.
 
 ```sh
 node_fixture_tests() {

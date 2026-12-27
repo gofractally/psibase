@@ -59,7 +59,15 @@
 //!   that satisfy enough Approve members. A key member is satisfied by
 //!   its own claim. An account member is satisfied by one claim its own
 //!   auth service accepts for it. EACH CLAIM COUNTS FOR ONE MEMBER: a key
-//!   two members share does not count twice.
+//!   two members share does not count twice. (ON THIS PATH ONE KEY IS ONE
+//!   MEMBER, WHATEVER IDS IT IS CLAIMED UNDER: the claims are taken key by
+//!   key. A member is still met only by its own whole claim, the id and
+//!   the key's bytes. So a claim carried twice, and one key under two ids
+//!   that are each another member's stored claim, are one approval.)
+//!   ONE KEY IS ONE KEY IN EITHER OF ITS FORMS, here and wherever this
+//!   service tells keys apart: a key with its point compressed and the
+//!   same key with it uncompressed are compared in the one form
+//!   (`psibase::compressed_key`). A record keeps the bytes it was given.
 //!
 //! `checkAuthSys` says yes in exactly those two cases. A View or Propose
 //! member gets no. A transaction with no sufficient claims is accepted
@@ -71,15 +79,85 @@
 //! it runs.)
 //!
 //! WHILE A MEMBER'S SEND RUNS A PROPOSAL'S ACTIONS, THE KEYS OF ITS
-//! TRANSACTION ARE THE MEMBER'S AND NOBODY ELSE'S: nothing the account
-//! then does in this service is counted by them (an approval or a
-//! proposal it makes at another account carries no key; they are not
-//! read for the control rule). What a proposal does never depends on who
-//! paid for its send.
+//! TRANSACTION ARE THE MEMBER'S AND NOBODY ELSE'S: they are not read for
+//! the control rule of anything the account then does in this service
+//! (`transaction_claims`). What a proposal does never depends on who paid
+//! for its send.
 //!
-//! Approvals of a proposal are counted the same way: over distinct
-//! Approve members that are accounts, and two approvals brought by
-//! transactions that carried the same one key count once.
+//! APPROVALS OF A PROPOSAL ARE COUNTED BY SEAT, NOT BY KEY. A seat is one
+//! Approve member that is an account. An approval is the explicit act of
+//! one seat: `approve(id)` sent as that member, and what `propose`
+//! records for a proposer that may approve. It reaches this service by
+//! whatever route the member's own auth service allows (a transaction of
+//! the member's own; a proposal of its own, for a member that is itself
+//! an account of this service; its owner, for an account under
+//! `auth-delg`), and this service asks nothing more of it: no claim is
+//! read, no key is kept. (Three routes do not ask the member's auth
+//! service: `transact::runAs` runs an action as the member when the
+//! member's BASE ACCOUNT asks, where the member is a sub-account, and
+//! when a CONSENT IS IN FORCE for that method, the `allowedActions` of a
+//! `runAs` that is still running as the member; and a service with the
+//! PRIVILEGE calls as any sender. Those are the chain's rules, not this
+//! service's, and an approval that comes by them is the member's seat
+//! like any other.) It counts for that seat and for no other, and a seat
+//! approves once: `approvals_of` is the number of seats that have
+//! approved and are approvers now.
+//!
+//! So ONE KEY THAT STANDS BEHIND TWO MEMBER ACCOUNTS IS TWO APPROVALS OF
+//! A PROPOSAL, one given as each (the same person in two capacities).
+//! That is so only on a proposal: on the direct path the same key is one
+//! member, above. An account whose members each have a key of their own
+//! is not affected. Whoever signs and pays for a send is no approver by
+//! it. (The rule and whose words it is: doc/consensus/claims-build.md,
+//! 3.3.)
+//!
+//! BY THIS SERVICE'S ANSWERS, AN ACCOUNT THAT NEEDS TWO OR MORE IS ACTED
+//! FOR IN THOSE TWO WAYS, BY ITS OWN PROPOSAL OR BY ITS OWN TRANSACTION
+//! WITH ENOUGH KEYS, AND NOT BY A WALK. `transact::runAs` and the
+//! staged-transaction service act for an account on the word of its
+//! members, whom they find by a walk of who stands behind whom
+//! (`getDlgsSys`, `isAuthSys`). FROM A WALK THIS SERVICE COUNTS AT MOST ONE
+//! SEAT: `isAuthSys` says yes for one member where the number asked is one,
+//! and never where it is two or more. A walk cannot tell two acts of two
+//! people from one act of one person behind two members: an account one
+//! member owns is found behind that member's one signature. `isRejectSys`
+//! by the same rule: one seat, only where a member that is an account and
+//! may approve rejected, weighed against every approving seat, keys
+//! included; and THE ACCOUNT'S OWN WORD REJECTS, whatever the method. A
+//! question with NO METHOD NAMED asks about every action: the larger of the
+//! two numbers, and the account's own word is no acceptance of it (its own
+//! rejection is taken, as always). (Transact asks this service nothing
+//! where the account itself asks it to run an action, or the base account
+//! of a SUB-ACCOUNT, and a service with the PRIVILEGE calls as any sender:
+//! the chain's rules, for the account as for a member, above.)
+//!
+//! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
+//! (doc/consensus/claims-build.md, 3.3), in the action and in the record
+//! alike: its 8 bytes are the first 8 bytes of the hash of the code that
+//! checks the key, never a checker account's number. A transaction's
+//! claim counts for the key where the two are equal.
+//!
+//! - A key that comes into a record (`setRecord`; `setDefiner` giving the
+//!   members back) and is in the stored record already, with the same 8
+//!   bytes and the same key, is KEPT AS IT IS, whatever its checker's
+//!   account holds by then.
+//! - Any other key is NEW: it must be of a type the table of verifiers
+//!   knows and name the code that a verifier allowed for that type holds
+//!   now, and this service then holds that code at `setcode`, so the key
+//!   goes on being checked by it whatever the verifier's account is given
+//!   later (`settle_keys`). The service never lets go of code it holds.
+//! - A key in a DEFINER's answer was never settled here: it counts only
+//!   while its id is that of the code a verifier allowed for its type
+//!   holds (`claims_meet`).
+//! - A LIST OF MEMBERS NEVER HOLDS ONE KEY TWICE: no two members that are
+//!   keys have the same key, whatever code each names and in whichever of
+//!   its forms each has it. (A claim is an id and a key's bytes: one key
+//!   under two ids, or in its two forms, would be two claims, and its one
+//!   holder two approvals.) Such a list is refused as a record
+//!   (`validate`). A DEFINER's answer is taken as it is and may be one:
+//!   THE KEY THEN COUNTS ONCE, FOR ONE MEMBER, and the account goes on by
+//!   its other keys (`claims_meet`); given back to the record, each key
+//!   stays once (`each_key_once`).
 //!
 //! CONTROL. Changing the record (`setRecord`, `setDefiner`), the
 //! account's auth service (`accounts::setAuthServ`) or anything sent
@@ -154,8 +232,7 @@ pub const MAX_DEPTH: usize = 5;
 /// The most questions (calls of a member's auth service) one top-level
 /// check asks, at every depth together.
 pub const MAX_QUESTIONS: u32 = 64;
-/// The most claims of a transaction the direct path looks at, and the
-/// most an approval remembers.
+/// The most claims of a transaction the direct path looks at.
 pub const MAX_CLAIMS: usize = 8;
 
 /// The most invites one account may have open; members and
@@ -256,16 +333,6 @@ pub fn is_control_pattern(service: AccountNumber, method: MethodNumber) -> bool 
         // (Who owns an account under auth-delg: sent as an account this
         // one owns, it is put to this account.)
         || (service == psibase::services::auth_delegate::SERVICE && is("setOwner"))
-}
-
-/// A claim as one number, for telling claims apart. (Two different
-/// claims with the same number would count as one: fewer approvals,
-/// never more.)
-pub fn claim_number(claim: &Claim) -> u64 {
-    let mut bytes = claim.service.value.to_le_bytes().to_vec();
-    bytes.extend_from_slice(&claim.rawData);
-    let hash = psibase::sha256(&bytes);
-    u64::from_le_bytes(hash[..8].try_into().unwrap())
 }
 
 pub use roles::RoleInfo;
@@ -376,36 +443,19 @@ impl MemberSet {
         }
     }
 
-    /// How many approvals `proposal` has that count now: of Approve
-    /// members that are accounts, each once, and no two of them by the
-    /// same one key.
+    /// How many approvals `proposal` has that count now: BY SEAT, the
+    /// Approve members that are accounts and have approved, each once.
+    /// Whatever key stood behind an approval is not looked at: one key
+    /// behind two seats is two.
     pub fn approvals_of(&self, proposal: &tables::Proposal) -> usize {
         let approvers = self.approvers();
-        let mut seen: Vec<AccountNumber> = Vec::new();
-        let mut free = 0;
-        let mut keyed: Vec<&Vec<u64>> = Vec::new();
+        let mut seats: Vec<AccountNumber> = Vec::new();
         for approval in &proposal.approvals {
-            if !approvers.contains(&approval.member) || seen.contains(&approval.member) {
-                continue;
-            }
-            seen.push(approval.member);
-            if approval.keys.is_empty() {
-                free += 1;
-            } else {
-                keyed.push(&approval.keys);
+            if approvers.contains(&approval.member) && !seats.contains(&approval.member) {
+                seats.push(approval.member);
             }
         }
-        let mut keys: Vec<u64> = Vec::new();
-        for list in &keyed {
-            for key in list.iter() {
-                if !keys.contains(key) {
-                    keys.push(*key);
-                }
-            }
-        }
-        free + matching(keyed.len(), keys.len(), usize::MAX, &mut |left, right| {
-            keyed[left].contains(&keys[right])
-        })
+        seats.len()
     }
 
     /// How many of `accounts` are Approve members: each member once.
@@ -497,6 +547,16 @@ pub fn matching(
 /// in force now. An account's record names its definer (`setDefiner`).
 /// It is asked by `auth-multi` (and its query service) every time the
 /// members are needed; nothing of the answer is stored.
+///
+/// THE ANSWER IS TAKEN AS IT IS; it is not refused for what a record is
+/// refused for. Where it names ONE KEY TWICE (the same claim in two
+/// members; one key under two ids, or in its two forms), THE KEY COUNTS
+/// ONCE, FOR ONE MEMBER: its holder is one approval, and the account goes
+/// on by its other keys (`claims_meet`). A key of the answer counts only
+/// under the id of a current checker of its type. When the members are
+/// given back to the record (`setDefiner` with none), each key stays once
+/// (`each_key_once`), and the list that stays is held to the rule of
+/// `setRecord`.
 pub fn ask_definer(definer: AccountNumber, account: AccountNumber) -> MemberSet {
     #[derive(psio::PsszPack)]
     struct AuthSet {
@@ -535,8 +595,9 @@ pub mod tables {
     )]
     pub struct Member {
         pub account: Option<AccountNumber>,
-        /// The claim a transaction carries for this key: the verifier
-        /// service and the public key. A key is always Approve.
+        /// The claim a transaction carries for this key: the id of the
+        /// code that checks it (the 8 bytes of `service`) and the public
+        /// key. A key is always Approve.
         pub key: Option<Claim>,
         /// 1 view, 2 propose, 3 approve.
         pub level: u8,
@@ -577,6 +638,8 @@ pub mod tables {
         pub changed: u32,
     }
 
+    /// One seat's approval of a proposal: the member that sent `approve`
+    /// (or proposed), and when. Nothing of the key that stood behind it.
     #[derive(
         Debug,
         Clone,
@@ -593,9 +656,6 @@ pub mod tables {
         pub member: AccountNumber,
         /// Block time, seconds.
         pub when: u32,
-        /// The claims of the transaction that brought it, as numbers
-        /// (`claim_number`): what keeps one key from counting twice.
-        pub keys: Vec<u64>,
     }
 
     #[derive(
@@ -890,7 +950,9 @@ pub mod read {
 
     /// The members of `record`'s account: the stored ones, or the
     /// definer's answer, read to `MAX_DEFINED` members. A definer's
-    /// answer is taken as it is; counts that cannot be met are never met.
+    /// answer is taken as it is; counts that cannot be met are never met,
+    /// and a key that an answer holds twice counts once, for one member
+    /// (`claims_meet`).
     pub fn set_of(record: &Record) -> MemberSet {
         match record.definer {
             None => MemberSet {
@@ -1037,12 +1099,29 @@ pub mod read {
 }
 
 // (`recursive`: a member may itself be controlled by this service, so
-// checkAuthSys is entered while it runs; and a sent action may be one of
-// this service's own, sent by the account. No action keeps a row in memory
-// across a call it makes: a proposal is erased before its actions run.
-// What such an action finds here is what anybody's action finds: the
-// proposal that is being sent is gone, another needs its own approvals,
-// and the keys of a member who sent it count for nothing: `SENDING`.)
+// checkAuthSys is entered while it runs; a sent action may be one of this
+// service's own, sent by the account; and CODE THAT IS NOT THE CHAIN'S OWN
+// RUNS WHILE THIS SERVICE ASKS IT: a definer asked who the members are
+// (`set_of`), and a member's own auth service asked about a claim
+// (`claims_meet`). Either may send this service's actions meanwhile.
+// SO NO ACTION WRITES BACK, CLOSES OR SENDS A ROW IT READ BEFORE SUCH A
+// CALL: it reads the row again after the call and goes on from that. The
+// proposal, after the definer: `approve`, `reject`, `sendPreApproved`, and
+// the check that lets the account's own send in. The record, after the
+// members' auth services: `setRecord`, `setDefiner`, `inviteMembers`; and
+// after the definer, where `setDefiner` gives its answer back to the
+// record. Where the proposal was closed meanwhile, `approve` and `reject`
+// do nothing more and return: it stays closed. A SEND IS REFUSED (`no such
+// proposal`), AND A REFUSAL ENDS THE TRANSACTION: what the definer's code
+// did in it is undone with it, so the proposal is open again as it was
+// before the send, and nothing of it was sent. The other calls an
+// action makes are to the chain's own services (`accounts`, `transact`,
+// `setcode`, the registry, events), which run nobody's code but the
+// actions of the proposal that is sent, and A PROPOSAL IS ERASED BEFORE
+// ITS ACTIONS RUN. What such an action finds here is what anybody's action
+// finds: the proposal that is being sent is gone, another needs its own
+// approvals, and the keys of a member who sent it count for nothing:
+// `SENDING`.)
 #[psibase::service(
     name = "auth-multi",
     recursive = true,
@@ -1071,6 +1150,8 @@ pub mod service {
     const NOT_CONTROLLED: &str = "account is not controlled by auth-multi";
     const NEEDS_CONTROL: &str = "changing who controls the account needs its control rule";
     const DEFINED: &str = "only the definer of this account's members may change them";
+    const NEW_KEY: &str = "a new key must name the code a verifier allowed for its type holds now";
+    const KEY_TWICE: &str = "the same key is a member twice";
 
     // What the direct path keeps while it asks: the accounts being asked
     // about (outermost first) and how many questions the outermost check
@@ -1149,11 +1230,11 @@ pub mod service {
     }
 
     /// The claims of the transaction that runs, the first `MAX_CLAIMS`:
-    /// what an action sent in it was signed with. NONE WHILE A MEMBER'S
-    /// SEND RUNS A PROPOSAL'S ACTIONS: those are the account's by its
-    /// approvals, and the transaction's keys are the keys of the member
-    /// who sent it, which stand for no member of anything the account
-    /// then does.
+    /// what an action sent in it was signed with, read for the control
+    /// rule alone (`has_control`). NONE WHILE A MEMBER'S SEND RUNS A
+    /// PROPOSAL'S ACTIONS: those are the account's by its approvals, and
+    /// the transaction's keys are the keys of the member who sent it,
+    /// which stand for no member of anything the account then does.
     fn transaction_claims() -> Vec<Claim> {
         if unsafe { SENDING } > 0 || !transact::Wrapper::call().isTransaction() {
             return Vec::new();
@@ -1173,10 +1254,12 @@ pub mod service {
     // ---- the direct path -------------------------------------------------
 
     /// Whether `claims` satisfy at least `needed` Approve members of
-    /// `set`, each by a claim of its own. `account` is whose set it is.
+    /// `set`, each by a KEY of its own. `account` is whose set it is.
+    /// `defined`: the set is a definer's answer, not the stored members.
     fn claims_meet(
         account: AccountNumber,
         set: &MemberSet,
+        defined: bool,
         needed: usize,
         flags: u32,
         action: &ServiceMethod,
@@ -1191,46 +1274,78 @@ pub mod service {
         if stack.is_empty() {
             unsafe { QUESTIONS = 0 }
         }
-        let claims = &claims[..claims.len().min(MAX_CLAIMS)];
+        // ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER AND IN
+        // WHICHEVER OF ITS FORMS. The transaction's claims are taken KEY
+        // BY KEY: those of the same key (`compressed_key`) are one thing a
+        // member is paired with, each of them once. (Nothing refuses a
+        // transaction that lists a claim twice; one key can be claimed
+        // under two ids, and with its point compressed and not, each the
+        // stored claim of another member. Paired claim by claim, its one
+        // holder would be two approvals.)
+        let mut keys: Vec<(Vec<u8>, Vec<&Claim>)> = Vec::new();
+        for claim in &claims[..claims.len().min(MAX_CLAIMS)] {
+            let key = compressed_key(&claim.rawData);
+            match keys.iter_mut().find(|(of, _)| *of == key) {
+                Some((_, of_key)) if of_key.contains(&claim) => {}
+                Some((_, of_key)) => of_key.push(claim),
+                None => keys.push((key, vec![claim])),
+            }
+        }
         let approvers: Vec<&Member> = set
             .members
             .iter()
             .filter(|member| member.level == APPROVE)
             .collect();
-        if needed == 0 || claims.is_empty() || approvers.len() < needed {
+        if needed == 0 || keys.is_empty() || approvers.len() < needed {
             return false;
         }
+        // (A DEFINER'S ANSWER MAY HOLD ONE KEY TWICE: the same claim in
+        // two members, one key under two ids or in its two forms. A stored
+        // record never does: `validate`. The key is one thing to pair
+        // with, above: it counts once, for one of them, and the other
+        // members of the answer are met as they always are.)
         stack.push(account.value);
-        let met = matching(
-            approvers.len(),
-            claims.len(),
-            needed,
-            &mut |member, claim| {
-                let (member, claim) = (approvers[member], &claims[claim]);
-                if let Some(key) = &member.key {
-                    return key == claim;
-                }
-                let Some(member) = member.account else {
+        // Whether `claim` is this member's: ITS OWN WHOLE CLAIM, the id and
+        // the key.
+        let is_of = |member: &Member, claim: &Claim| {
+            if let Some(key) = &member.key {
+                // The claim is the member's where the two are equal: the
+                // same 8 bytes and the same key. A stored key was settled
+                // when it came into the record (`settle_keys`). A definer's
+                // key never was: it counts only under the id of the code a
+                // verifier allowed for its type holds now (asked for a
+                // claim that equals it, not before).
+                return key == claim
+                    && (!defined || is_current_checker(claimed_code_id(claim), &claim.rawData));
+            }
+            let Some(member) = member.account else {
+                return false;
+            };
+            unsafe {
+                if QUESTIONS >= MAX_QUESTIONS {
                     return false;
-                };
-                unsafe {
-                    if QUESTIONS >= MAX_QUESTIONS {
-                        return false;
-                    }
-                    QUESTIONS += 1;
                 }
-                if !accounts::Wrapper::call().exists(member) {
-                    return false;
-                }
-                let auth = accounts::Wrapper::call().getAuthOf(member);
-                AuthWrapper::call_to(auth).checkAuthSys(
-                    flags,
-                    member,
-                    action.clone(),
-                    vec![claim.clone()],
-                )
-            },
-        );
+                QUESTIONS += 1;
+            }
+            if !accounts::Wrapper::call().exists(member) {
+                return false;
+            }
+            let auth = accounts::Wrapper::call().getAuthOf(member);
+            AuthWrapper::call_to(auth).checkAuthSys(
+                flags,
+                member,
+                action.clone(),
+                vec![claim.clone()],
+            )
+        };
+        // A member is met by a key where one of that key's claims is the
+        // member's: no claim that is rightly there is dropped.
+        let met = matching(approvers.len(), keys.len(), needed, &mut |member, key| {
+            keys[key]
+                .1
+                .iter()
+                .any(|claim| is_of(approvers[member], claim))
+        });
         asking().pop();
         met >= needed
     }
@@ -1267,13 +1382,14 @@ pub mod service {
         else {
             return false;
         };
+        // (the proposal is read after the definer was asked)
+        let set = read::set_of(record);
         let Some(proposal) = read::proposal(args.id) else {
             return false;
         };
         if proposal.account != account || now() >= proposal.expires {
             return false;
         }
-        let set = read::set_of(record);
         set.approvals_of(&proposal) >= set.needed_for(&proposal)
     }
 
@@ -1341,6 +1457,7 @@ pub mod service {
         claims_meet(
             record.account,
             &set,
+            record.definer.is_some(),
             set.control as usize,
             0,
             &ServiceMethod {
@@ -1349,6 +1466,67 @@ pub mod service {
             },
             &transaction_claims(),
         )
+    }
+
+    /// Whether one key is two of `members`: two members that are keys
+    /// have the same key (`compressed_key`: in whichever of its forms each
+    /// has it), whatever code each names. A claim is an id and a key's
+    /// bytes, so such a key would be two claims, and its one holder two
+    /// approvals.
+    fn one_key_twice(members: &[Member]) -> bool {
+        let keys: Vec<Vec<u8>> = members
+            .iter()
+            .filter_map(|member| member.key.as_ref())
+            .map(|key| compressed_key(&key.rawData))
+            .collect();
+        (1..keys.len()).any(|at| keys[..at].contains(&keys[at]))
+    }
+
+    /// A DEFINER'S ANSWER AS THE MEMBERS OF A RECORD: EACH KEY ONCE. Where
+    /// several members that are keys have one key (`compressed_key`), one
+    /// of them stays and the others leave: the first that the key counts
+    /// by while the definer is named (it may approve, and its id is that
+    /// of the code a verifier allowed for the key's type holds now:
+    /// `claims_meet`), or the first of them where it counts by none (and
+    /// the rule of `setRecord` then refuses it as it refuses any such key).
+    fn each_key_once(members: Vec<Member>) -> Vec<Member> {
+        let keys: Vec<Option<Vec<u8>>> = members
+            .iter()
+            .map(|member| member.key.as_ref().map(|key| compressed_key(&key.rawData)))
+            .collect();
+        let counts = |member: &Member| {
+            member.level == APPROVE
+                && member
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| is_current_checker(claimed_code_id(key), &key.rawData))
+        };
+        let mut stays = vec![true; members.len()];
+        for at in 0..members.len() {
+            if keys[at].is_none() || keys[..at].contains(&keys[at]) {
+                continue;
+            }
+            // (the first member of this key: which of them stays)
+            let same: Vec<usize> = (at..members.len())
+                .filter(|other| keys[*other] == keys[at])
+                .collect();
+            if same.len() > 1 {
+                let one = same
+                    .iter()
+                    .copied()
+                    .find(|other| counts(&members[*other]))
+                    .unwrap_or(at);
+                for other in same {
+                    stays[other] = other == one;
+                }
+            }
+        }
+        members
+            .into_iter()
+            .zip(stays)
+            .filter(|(_, stays)| *stays)
+            .map(|(member, _)| member)
+            .collect()
     }
 
     fn validate(account: AccountNumber, members: &[Member], needed: u8, control: u8) {
@@ -1389,6 +1567,9 @@ pub mod service {
                 approvers += 1;
             }
         }
+        // (the same claim twice was refused above, as a member named
+        // twice; this is one key under two ids, or in its two forms)
+        check(!one_key_twice(members), KEY_TWICE);
         check(approvers >= 1, "a record has at least one approver");
         check(
             needed >= 1 && needed as usize <= approvers,
@@ -1398,6 +1579,39 @@ pub mod service {
             control >= needed && control as usize <= approvers,
             "the control rule is from the approvals needed to the number of approvers",
         );
+    }
+
+    /// SETTLES THE KEYS THAT COME INTO A RECORD (`members`) against the
+    /// members it has stored (`stored`), by the rule of
+    /// doc/consensus/claims-build.md, 3.3.
+    ///
+    /// A key that is stored already, with the same 8 bytes and the same
+    /// key, is kept as it is: it names the code it was settled with, which
+    /// this service holds, whatever its verifier's account holds by now.
+    ///
+    /// Any other key is new. It must name the code that a verifier allowed
+    /// for its type holds now (so a key of a type the table of verifiers
+    /// does not know is refused, and so is the number of a verifier's
+    /// account, which names no code). This service then holds that code
+    /// (`setcode::holdCode`): it stays stored when the verifier's account
+    /// is given other code, and the key goes on being checked by it.
+    fn settle_keys(stored: &[Member], members: &[Member]) {
+        for key in members.iter().filter_map(|member| member.key.as_ref()) {
+            if stored.iter().any(|member| member.key.as_ref() == Some(key)) {
+                continue;
+            }
+            let id = claimed_code_id(key);
+            check(is_current_checker(id, &key.rawData), NEW_KEY);
+            // (the code row to hold: that of the verifier which holds it)
+            let Some(code) = allowed_verifiers(&key.rawData)
+                .iter()
+                .filter_map(|verifier| checker_code(*verifier))
+                .find(|code| code_id(&code.codeHash) == id)
+            else {
+                abort_message(NEW_KEY)
+            };
+            hold_checker_code(&code);
+        }
     }
 
     /// Tells the registry who may act as `account` now, and emits the
@@ -1686,6 +1900,9 @@ pub mod service {
         let record = controlling(account);
         check(record.definer.is_none(), DEFINED);
         check(has_control(&record, "inviteMembers"), NEEDS_CONTROL);
+        // (the members' auth services were asked: the record as it is now)
+        let record = controlling(account);
+        check(record.definer.is_none(), DEFINED);
         check(!invites.is_empty(), "nobody is invited");
         check(invites.len() <= MAX_INVITES, "too many people");
         let by = match unsafe { (CONTROL_PASS, CONTROL_BY) } {
@@ -1849,12 +2066,16 @@ pub mod service {
             get_sender() == account,
             "an account's record is changed by the account itself",
         );
+        if let Some(existing) = read::record(account) {
+            check(existing.definer.is_none(), DEFINED);
+            if read::in_force(account) {
+                check(has_control(&existing, "setRecord"), NEEDS_CONTROL);
+            }
+        }
+        // (the members' auth services were asked: the record as it is now)
         let existing = read::record(account);
         if let Some(existing) = &existing {
             check(existing.definer.is_none(), DEFINED);
-            if read::in_force(account) {
-                check(has_control(existing, "setRecord"), NEEDS_CONTROL);
-            }
         }
         validate(account, &members, needed, control);
         let accounts_of =
@@ -1870,6 +2091,14 @@ pub mod service {
         check(
             (MIN_LIFETIME..=MAX_LIFETIME).contains(&lifetime),
             "the lifetime is out of bounds",
+        );
+        // A KEY THAT IS NOT IN THE STORED RECORD NAMES THE CODE A VERIFIER
+        // OF ITS TYPE HOLDS NOW, and that code is held from here.
+        settle_keys(
+            existing
+                .as_ref()
+                .map_or(&[][..], |record| &record.members[..]),
+            &members,
         );
         let record = Record {
             account,
@@ -1894,7 +2123,8 @@ pub mod service {
     /// Names the service that defines this account's members (then no
     /// list is stored here, and the definer is asked each time), or with
     /// none gives the members back to the record: the definer's answer at
-    /// that moment becomes the stored list.
+    /// that moment becomes the stored list, each key of it once
+    /// (`each_key_once`).
     ///
     /// Sent by the account, as a change of control, while it has no
     /// definer; by the definer once it has one.
@@ -1913,6 +2143,12 @@ pub mod service {
                 );
                 if read::in_force(account) {
                     check(has_control(&record, "setDefiner"), NEEDS_CONTROL);
+                    // (the members' auth services were asked: the record as
+                    // it is now)
+                    record = match read::record(account) {
+                        Some(record) if record.definer.is_none() => record,
+                        _ => abort_message(DEFINED),
+                    };
                 }
             }
         }
@@ -1925,8 +2161,23 @@ pub mod service {
                 record.members = Vec::new();
             }
             None => {
-                let set = read::set_of(&record);
+                let mut set = read::set_of(&record);
+                // (a definer was asked: the record as it is now. If its
+                // code named another definer meanwhile, nothing is given
+                // back here.)
+                let asked = record.definer;
+                record = match read::record(account) {
+                    Some(record) if record.definer == asked => record,
+                    _ => abort_message(DEFINED),
+                };
+                // A RECORD NEVER HOLDS ONE KEY TWICE, and a definer's
+                // answer may: each key stays once, as it counted.
+                set.members = each_key_once(set.members);
                 validate(account, &set.members, set.needed, set.control);
+                // The answer becomes the stored list by the rule of
+                // `setRecord`. No members are stored while a definer is
+                // named, so every key of its answer is a new key.
+                settle_keys(&record.members, &set.members);
                 record.members = set.members;
                 record.needed = set.needed;
                 record.control = set.control;
@@ -1984,7 +2235,15 @@ pub mod service {
         } else {
             set.needed
         };
-        claims_meet(sender, &set, needed as usize, flags, &action, &claims)
+        claims_meet(
+            sender,
+            &set,
+            record.definer.is_some(),
+            needed as usize,
+            flags,
+            &action,
+            &claims,
+        )
     }
 
     #[action]
@@ -2003,16 +2262,81 @@ pub mod service {
         read::record(sender).map_or(Vec::new(), |record| read::set_of(&record).approvers())
     }
 
+    /// The number asked: `control` for a method that changes control (or
+    /// a pattern that can), `needed` for any other method. WITH NO METHOD
+    /// NAMED THE QUESTION IS ABOUT EVERY ACTION (`psibase::auth::is_auth`),
+    /// the control actions among them: the larger of the two.
     fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
         match method {
             Some(method) if is_control_pattern(method.service, method.method) => {
                 set.control as usize
             }
-            _ => set.needed as usize,
+            Some(_) => set.needed as usize,
+            None => set.needed.max(set.control) as usize,
         }
     }
 
-    /// Whether enough Approve members are among `authorizers`.
+    /// Every approving seat of a set: its Approve members that are accounts
+    /// and its keys (always approvers), each once (a key by
+    /// `compressed_key`). For a STORED record these are the seats
+    /// `validate` counts toward `needed`. A DEFINER'S ANSWER is taken as it
+    /// is (`read::set_of`): an account or a key named twice is one seat
+    /// here, while `claims_meet` takes every Approve entry and pairs a key
+    /// named twice once. (The main line's mend of gofractally/psibase#3339
+    /// pairs no keys: two seats there. At the join this count stands.)
+    fn approving_seats(set: &MemberSet) -> usize {
+        let mut keys: Vec<Vec<u8>> = Vec::new();
+        for member in &set.members {
+            if let (None, Some(key), APPROVE) = (member.account, &member.key, member.level) {
+                let key = compressed_key(&key.rawData);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        set.approvers().len() + keys.len()
+    }
+
+    /// Whether the accounts a walk found may act for `sender`:
+    /// `authorizers` are those a caller found by a walk of who stands
+    /// behind whom. THE CALLERS: transact's `check_auth` (both builds), for
+    /// the requester of a `runAs` and for `transact::isAuth`, whose answers
+    /// change with this rule too; the staged-transaction service's policy
+    /// (`does_auth`, `does_reject`) at its four call places; auth-delg,
+    /// with this account alone, for an account it owns that stands behind
+    /// the question itself; and the library's `psibase::is_auth` (two query
+    /// services, each about the one account signed in: unchanged).
+    ///
+    /// FROM A WALK AT MOST ONE SEAT IS COUNTED: a walk cannot tell two acts
+    /// of two people from one act of one person who stands behind two
+    /// members (an account one member owns is found behind that member's
+    /// one signature). The answer is yes only where
+    /// - the account itself is among them, for what `needed` may do: a
+    ///   method that is named and changes no control
+    ///   (gofractally/psibase#2666); or
+    /// - the number asked (`needed`, or `control` for a change of control)
+    ///   is at most 1, and at least one Approve member is among them.
+    ///
+    /// WITH NO METHOD NAMED the question is about every action, the control
+    /// actions among them: the number asked is the larger of the two, and
+    /// the account's own word is not taken as an acceptance, as it is not
+    /// for a control action (as a REJECTION it always is: `isRejectSys`).
+    /// Only `transact::isAuth` asks so, and only tests call that; where its
+    /// target is among the accounts given, it answers yes by itself and
+    /// asks nothing here, so through it the half about the account's own
+    /// word is never seen, only the number. ONE INPUT WHERE THE LETTER IS
+    /// NOT MET, by reading: a definer's answer may name the account itself
+    /// as an Approve member (a stored record cannot); asked about the
+    /// account behind itself, with no method named or a control method, the
+    /// answer is then yes by the count of members where the number asked is
+    /// 1. Nothing is gained: one approval is asked.
+    ///
+    /// So BY THIS SERVICE'S ANSWERS an account that needs two or more is
+    /// acted for only (i) by its own transaction with enough keys
+    /// (`checkAuthSys`: one key, one member) or (ii) by its own proposal,
+    /// by seat. (Transact asks no auth service where the account itself, or
+    /// a sub-account's base account, asks it to run an action, and a
+    /// service with the privilege calls as any sender: the chain's rules.)
     #[action]
     fn isAuthSys(
         sender: AccountNumber,
@@ -2023,20 +2347,44 @@ pub mod service {
             // The account itself stands behind the question (it accepted a
             // staged transaction, by a route that does not say with how
             // many approvals): that is enough for what `needed` may do, and
-            // for nothing else (gofractally/psibase#2666). For anything
-            // else its members are counted as if it had not.
+            // for nothing else (gofractally/psibase#2666): not for a
+            // control action, and not where no method is named, which asks
+            // about every action. For anything else its members are looked
+            // at as if it had not.
             if authorizers.contains(&sender)
-                && !matches!(&method, Some(m) if is_control_pattern(m.service, m.method))
+                && matches!(&method, Some(m) if !is_control_pattern(m.service, m.method))
             {
                 return true;
             }
             let set = read::set_of(&record);
-            set.count_among(&authorizers) >= needed_for_method(&set, &method)
+            needed_for_method(&set, &method) <= 1 && set.count_among(&authorizers) >= 1
         })
     }
 
-    /// Whether so many Approve members are among `rejecters` that the
-    /// approvals needed can no longer be reached.
+    /// Whether the rejecters a walk found close the question for `sender`.
+    ///
+    /// THE ACCOUNT'S OWN WORD REJECTS: yes where the account itself is
+    /// among `rejecters`, whatever the method (a refusal needs no control
+    /// rule). It rejects by its own transaction with enough keys, by its
+    /// own proposal and, where it needs one, by one member's
+    /// `transact::runAs`: such a member so closes any staged transaction of
+    /// the account, a change of control too. Nothing that could run is
+    /// lost: with control two or more no acceptance runs a staged change of
+    /// control; with control one, one member acts for it in everything.
+    ///
+    /// Otherwise A WALK GIVES ONE SEAT (the rule of `isAuthSys`), however
+    /// many members it found behind whoever rejected: yes only where
+    /// - an Approve member that is an account is among `rejecters` (nobody
+    ///   rejecting closes nothing); and
+    /// - with that one seat taken away, fewer approving seats are left than
+    ///   the number asked (`needed_for_method`). The seats are EVERY
+    ///   approving seat of the record, its keys included
+    ///   (`approving_seats`): a key rejects nothing through a walk, and is
+    ///   a seat that may still approve.
+    ///
+    /// (Weighed against the accounts alone, one account and one key that
+    /// need two "rejected" all that was staged, with nobody rejecting:
+    /// gofractally/psibase#3339.)
     #[action]
     fn isRejectSys(
         sender: AccountNumber,
@@ -2044,8 +2392,12 @@ pub mod service {
         method: Option<ServiceMethod>,
     ) -> bool {
         read::record(sender).is_some_and(|record| {
+            if rejecters.contains(&sender) {
+                return true;
+            }
             let set = read::set_of(&record);
-            set.count_among(&rejecters) + needed_for_method(&set, &method) > set.approvers().len()
+            set.count_among(&rejecters) >= 1
+                && 1 + needed_for_method(&set, &method) > approving_seats(&set)
         })
     }
 
@@ -2147,11 +2499,11 @@ pub mod service {
         ids.put(&NextId { next: id + 1 }).unwrap();
 
         let now = now();
+        // An Approve member's proposal carries the approval of ITS SEAT
         let approvals = if level == APPROVE {
             vec![Approval {
                 member: sender,
                 when: now,
-                keys: transaction_claims().iter().map(claim_number).collect(),
             }]
         } else {
             Vec::new()
@@ -2227,16 +2579,28 @@ pub mod service {
     }
 
     /// The sender, an Approve member of the proposal's account, approves
-    /// it, as itself. Returns whether the approvals it needs are now
-    /// there: then it can be sent, `sendPreApproved` (by the account,
-    /// which anybody may push; or by a member who may send).
+    /// it, as itself: THE APPROVAL OF ITS SEAT, and of no other. The
+    /// sender is whoever the chain says sent this action, by whatever
+    /// route its own auth service allows; no claim is read here and no
+    /// key is kept, so a key that stands behind two members approves once
+    /// as each. Returns whether the approvals it needs are now there:
+    /// then it can be sent, `sendPreApproved` (by the account, which
+    /// anybody may push; or by a member who may send). A proposal that
+    /// was closed while this action asked a definer who the members are
+    /// stays closed: nothing is approved, and the answer is no.
     #[action]
     fn approve(id: u64) -> bool {
         let sender = get_sender();
-        let mut proposal = proposal(id);
-        check(now() < proposal.expires, EXPIRED_TEXT);
-        let set = read::set_of(&controlling(proposal.account));
+        let asked = proposal(id);
+        check(now() < asked.expires, EXPIRED_TEXT);
+        let set = read::set_of(&controlling(asked.account));
         check(set.level_of(sender) == APPROVE, NOT_APPROVER);
+        // THE PROPOSAL AS IT IS NOW: a definer was asked who the members
+        // are, and its code may have acted on this proposal meanwhile.
+        // Closed meanwhile, it stays closed: nothing is approved.
+        let Some(mut proposal) = read::proposal(id) else {
+            return false;
+        };
         check(
             !proposal.approvals.iter().any(|a| a.member == sender),
             "already approved",
@@ -2244,7 +2608,6 @@ pub mod service {
         proposal.approvals.push(Approval {
             member: sender,
             when: now(),
-            keys: transaction_claims().iter().map(claim_number).collect(),
         });
         proposal.rejections.retain(|r| r.member != sender);
         ProposalTable::read_write().put(&proposal).unwrap();
@@ -2291,8 +2654,11 @@ pub mod service {
     #[action]
     fn sendPreApproved(id: u64) {
         let sender = get_sender();
+        let set = read::set_of(&controlling(proposal(id).account));
+        // THE PROPOSAL AS IT IS NOW: a definer was asked who the members
+        // are, and its code may have acted on this proposal meanwhile.
+        // Closed meanwhile, nothing is sent: `no such proposal`.
         let proposal = proposal(id);
-        let set = read::set_of(&controlling(proposal.account));
         let by_the_account = sender == proposal.account;
         // The proposal this one sends as a member of another account, if
         // its actions are exactly that one send.
@@ -2384,11 +2750,16 @@ pub mod service {
     #[action]
     fn reject(id: u64, reason: String) {
         let sender = get_sender();
-        let mut proposal = proposal(id);
-        check(now() < proposal.expires, EXPIRED_TEXT);
+        let asked = proposal(id);
+        check(now() < asked.expires, EXPIRED_TEXT);
         check(reason.len() <= MAX_REASON_BYTES, "the reason is too long");
-        let set = read::set_of(&controlling(proposal.account));
+        let set = read::set_of(&controlling(asked.account));
         check(set.level_of(sender) == APPROVE, NOT_APPROVER);
+        // THE PROPOSAL AS IT IS NOW (`approve`): closed meanwhile, it stays
+        // as it was closed, and there is nothing left to reject.
+        let Some(mut proposal) = read::proposal(id) else {
+            return;
+        };
         check(
             !proposal.rejections.iter().any(|r| r.member == sender),
             "already rejected",

@@ -15,7 +15,7 @@ use der::{
 use spki::SubjectPublicKeyInfo;
 
 #[cfg(not(target_family = "wasm"))]
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 #[cfg(not(target_family = "wasm"))]
 use subprocess::{Exec, Redirection};
@@ -75,7 +75,12 @@ struct PKCS8PrivateKeyK1 {
 
 #[cfg(not(target_family = "wasm"))]
 pub trait Signer: std::fmt::Debug + Sync + Send {
-    fn get_claim(&self) -> crate::Claim;
+    /// The public key: the DER bytes of its SubjectPublicKeyInfo. A signer
+    /// knows its key and how to sign with it, not which code checks its
+    /// signatures on a chain: the id a transaction's claim names is given
+    /// by whoever forms the transaction ([`CheckedKey`];
+    /// doc/consensus/claims-build.md, 3.4).
+    fn public_key(&self) -> Vec<u8>;
     fn sign(&self, data: &[u8]) -> Vec<u8>;
     /// Whether signing is done by a device or a person (a PKCS #11 token, a
     /// hardware key), which may ask for a PIN or a touch and take longer
@@ -95,11 +100,8 @@ const OID_NIST_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10
 
 #[cfg(not(target_family = "wasm"))]
 impl Signer for PKCS8PrivateKeyK1 {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: claim_service(&self.pubkey),
-            rawData: self.pubkey.clone().into(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let digest = secp256k1::Message::from_hashed_data::<secp256k1::hashes::sha256::Hash>(data);
@@ -108,13 +110,6 @@ impl Signer for PKCS8PrivateKeyK1 {
             .serialize_compact()
             .into()
     }
-}
-
-/// The verifier for a key that a signer holds. Signers are only created for
-/// keys that have one (see `check_supported`).
-#[cfg(not(target_family = "wasm"))]
-fn claim_service(pubkey: &[u8]) -> AccountNumber {
-    crate::verifier_for(pubkey).expect("signer holds a key that no verifier accepts")
 }
 
 /// Refuses a key that no verifier accepts, so that it fails where it is
@@ -152,28 +147,43 @@ fn group_order(spki: &[u8]) -> Option<[u8; 32]> {
     }
 }
 
-/// Rewrites a 64-byte r || s ECDSA signature into the low-S form, s <= n/2.
-/// The verifiers accept no other form. (r, n - s) is the same signature with
-/// the other of its two encodings.
+/// The group order n of P-384, big-endian
+#[cfg(not(target_family = "wasm"))]
+const P384_ORDER: [u8; 48] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+    0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+];
+
+/// Rewrites an r || s ECDSA signature (64 bytes; 96 for a P-384 key) into
+/// the low-S form, s <= n/2. The verifiers accept no other form. (r, n - s)
+/// is the same signature with the other of its two encodings.
 #[cfg(not(target_family = "wasm"))]
 fn normalize_signature(mut signature: Vec<u8>, pubkey: &[u8]) -> Vec<u8> {
-    let Some(order) = group_order(pubkey) else {
+    let order_256;
+    let order: &[u8] = if crate::key_type(pubkey) == Some(crate::KeyType::Secp384r1) {
+        &P384_ORDER
+    } else if let Some(order) = group_order(pubkey) {
+        order_256 = order;
+        &order_256
+    } else {
         return signature;
     };
-    if signature.len() != 64 {
+    let size = order.len();
+    if signature.len() != 2 * size {
         return signature;
     }
     // other = n - s
-    let mut other = [0u8; 32];
+    let mut other = vec![0u8; size];
     let mut borrow = 0i16;
-    for i in (0..32).rev() {
-        let d = order[i] as i16 - signature[32 + i] as i16 - borrow;
+    for i in (0..size).rev() {
+        let d = order[i] as i16 - signature[size + i] as i16 - borrow;
         borrow = (d < 0) as i16;
         other[i] = (d + 256 * borrow) as u8;
     }
     // s > n/2 exactly when n - s < s, because n is odd.
-    if other[..] < signature[32..] {
-        signature[32..].copy_from_slice(&other);
+    if other[..] < signature[size..] {
+        signature[size..].copy_from_slice(&other);
     }
     signature
 }
@@ -193,11 +203,8 @@ fn get_system_random() -> &'static ring::rand::SystemRandom {
 
 #[cfg(not(target_family = "wasm"))]
 impl Signer for EcdsaPrivateKey {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: claim_service(&self.pubkey),
-            rawData: self.pubkey.clone(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let signature = self
@@ -324,11 +331,8 @@ fn p384_point(
 /// the signer module.
 #[cfg(not(target_family = "wasm"))]
 impl Signer for P384PrivateKey {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: crate::VERIFY_384,
-            rawData: self.pubkey.clone().into(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let id: [u8; 32] = Sha256::digest(data).into();
@@ -390,16 +394,27 @@ fn lookup_public_key(session: &Session, key: ObjectHandle) -> Result<ObjectHandl
     ])?)?)
 }
 
+/// What a token is handed to sign `data` with the key `pubkey`: the token
+/// signs the digest it is given as it is. For the 256-bit curves that is
+/// the transaction id, SHA-256 of the data. verify-384 holds a proof
+/// against SHA-384 of that id (what `P384PrivateKey` signs), so a P-384 key
+/// is handed that.
+#[cfg(not(target_family = "wasm"))]
+fn token_digest(pubkey: &[u8], data: &[u8]) -> Vec<u8> {
+    let id = Sha256::digest(data);
+    match crate::key_type(pubkey) {
+        Some(crate::KeyType::Secp384r1) => Sha384::digest(id).to_vec(),
+        _ => id.to_vec(),
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Signer for PKCS11PrivateKey {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: claim_service(&self.pubkey),
-            rawData: self.pubkey.clone(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
-        let digest = Sha256::digest(data);
+        let digest = token_digest(&self.pubkey, data);
         let session = self.session.lock().unwrap();
         // The token returns whichever s it computed.
         let signature = session.sign(&Mechanism::Ecdsa, self.key, &digest).unwrap();
@@ -927,28 +942,119 @@ pub struct AnyPrivateKey {
     key: Arc<dyn Signer>,
 }
 
-/// A signer whose claims name a verifier other than the default for its key
+/// A key that signs a transaction, with the id of the code that checks
+/// its signature there: the 8 bytes its claim names. The id is not the
+/// key's to know. Whoever forms the transaction read it from the chain
+/// (`psibase::ClaimIds`, `psibase::get_checked_keys`): the id stored with
+/// the key for the account that signs, or the id of the code the key
+/// type's checker account holds now (doc/consensus/claims-build.md, 3.4).
 #[cfg(not(target_family = "wasm"))]
-#[derive(Debug)]
-struct WithVerifier {
-    key: Arc<dyn Signer>,
-    verifier: AccountNumber,
+#[derive(Debug, Clone)]
+pub struct CheckedKey {
+    key: AnyPrivateKey,
+    checker: crate::CodeId,
+    /// For a key whose id is the list's: the accounts `auth-sig` was asked
+    /// about. It holds this key for none of them.
+    asked: Option<crate::SignsFor>,
 }
 
 #[cfg(not(target_family = "wasm"))]
-impl Signer for WithVerifier {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: self.verifier,
-            rawData: self.key.get_claim().rawData,
+impl CheckedKey {
+    /// The claim the key's signature is the proof of.
+    pub fn claim(&self) -> crate::Claim {
+        crate::key_claim(self.checker, &self.key.public_key())
+    }
+
+    pub fn key(&self) -> &AnyPrivateKey {
+        &self.key
+    }
+
+    pub fn checker(&self) -> crate::CodeId {
+        self.checker
+    }
+
+    /// Whether the id is the one the key type's checker account holds
+    /// now, taken from the node's list because no record that was read
+    /// holds the key: the key signs as a key no account holds.
+    pub fn from_the_list(&self) -> bool {
+        self.asked.is_some()
+    }
+}
+
+/// The ending of a public key (the DER bytes of its SubjectPublicKeyInfo)
+/// as a person sees the key: the last 8 characters of its PEM text, which
+/// is what `psibase key show KEY` prints and a public key file holds.
+pub fn key_ending(spki: &[u8]) -> String {
+    let pem = public_key_pem(spki);
+    let body: Vec<char> = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .flat_map(str::chars)
+        .collect();
+    body[body.len().saturating_sub(8)..].iter().collect()
+}
+
+/// One line for a person whose transaction a node refused, where a key
+/// signed as a key no account holds ([`CheckedKey::from_the_list`]): the
+/// key, and the accounts `auth-sig` was asked about, for none of which it
+/// holds the key. `None` where every key's id came from a record.
+///
+/// The accounts are the ones that were asked about, with a record or
+/// without one, whatever the tool sends as: a tool that asks about fewer
+/// accounts than it has senders says so by this.
+///
+/// Where the tool has the option `--key-of` ([`crate::SignsFor::has_key_of`])
+/// and no account was named with it, the line says how to name the account
+/// that holds the key. The usual reason for such a refusal is that the key
+/// is the key of an account that is not a sender (the account that owns
+/// the sender), and it was stored with the id of code its checker's
+/// account no longer holds. The line says too that the option does not
+/// reach the key of a member of a shared account (`auth-multi`): only
+/// `auth-sig`'s records are read. A tool without the option is told of
+/// none.
+///
+/// The line is for a node's REFUSAL of what was sent
+/// ([`crate::refused_key_line`] gives it there and nowhere else): it says
+/// how a key signed, not why a send failed.
+#[cfg(not(target_family = "wasm"))]
+pub fn key_of_hint(keys: &[CheckedKey]) -> Option<String> {
+    let listed: Vec<(&CheckedKey, &crate::SignsFor)> = keys
+        .iter()
+        .filter_map(|key| Some((key, key.asked.as_ref()?)))
+        .collect();
+    let endings: Vec<String> = listed
+        .iter()
+        .map(|(key, _)| format!("`...{}`", key_ending(&key.key.public_key())))
+        .collect();
+    let (which, what, held, advice) = match endings.len() {
+        0 => return None,
+        1 => (
+            "The key ending in",
+            "a key",
+            "auth-sig holds it for none of",
+            "If auth-sig holds it for another account",
+        ),
+        _ => (
+            "The keys ending in",
+            "keys",
+            "auth-sig holds none of them for any of",
+            "If auth-sig holds one of them for another account",
+        ),
+    };
+    // One reading asks about the same accounts for every key
+    let asked = listed[0].1;
+    let mut line = format!(
+        "{which} {} signed as {what} no account holds: {held} {}",
+        endings.join(", "),
+        asked.asked_words()
+    );
+    if asked.has_key_of {
+        if asked.named.is_empty() {
+            line += &format!(". {advice}, name that account with --key-of ACCOUNT");
         }
+        line += " (the option does not reach a shared account's member keys, auth-multi)";
     }
-    fn sign(&self, data: &[u8]) -> Vec<u8> {
-        self.key.sign(data)
-    }
-    fn confirmed_by_device(&self) -> bool {
-        self.key.confirmed_by_device()
-    }
+    Some(line)
 }
 
 /// Splits `VERIFIER=KEY`, the form in which a key is given together with
@@ -966,25 +1072,34 @@ fn split_verifier(s: &str) -> (Option<AccountNumber>, &str) {
 
 #[cfg(not(target_family = "wasm"))]
 impl AnyPrivateKey {
-    /// The same key, signing for an account that chose `verifier` for it
-    /// (the verifier stored with the key in auth-sig): its claims name `verifier` instead of
-    /// the default for the key's type. Fails unless `verifier` is one of the
-    /// verifiers allowed for the key.
-    pub fn with_verifier(&self, verifier: AccountNumber) -> Result<Self, Error> {
-        let claim = self.key.get_claim();
-        if !crate::is_allowed_verifier(verifier, &claim.rawData) {
-            return Err(Error::VerifierNotAllowed);
-        }
-        Ok(Self {
-            key: Arc::new(WithVerifier {
-                key: self.key.clone(),
-                verifier,
-            }),
-        })
+    /// The public key: the DER bytes of its SubjectPublicKeyInfo.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.key.public_key()
     }
 
-    pub fn claim(&self) -> crate::Claim {
-        self.key.get_claim()
+    /// The key as it signs a transaction whose claim names the code of id
+    /// `checker` ([`CheckedKey`]).
+    pub fn checked_by(&self, checker: crate::CodeId) -> CheckedKey {
+        CheckedKey {
+            key: self.clone(),
+            checker,
+            asked: None,
+        }
+    }
+
+    /// The same, `checker` being the id the key type's checker account
+    /// holds now, taken from the node's list because no record that was
+    /// read holds the key ([`CheckedKey::from_the_list`]). `asked`: the
+    /// accounts `auth-sig` was asked about.
+    pub fn checked_by_the_list(
+        &self,
+        checker: crate::CodeId,
+        asked: &crate::SignsFor,
+    ) -> CheckedKey {
+        CheckedKey {
+            asked: Some(asked.clone()),
+            ..self.checked_by(checker)
+        }
     }
 
     /// Whether the key is held by a device (given as a PKCS #11 URI): see
@@ -1010,21 +1125,24 @@ impl crate::ReplayMode {
 }
 
 /// `KEY` is a PKCS #11 URI, the path of a PEM or DER private key file, or a
-/// secp256k1 private key in WIF (the string, or a file holding it).
-/// `VERIFIER=KEY` is the same key for an account that chose that verify
-/// service for it, e.g. `verify-br1=alice.pem`.
+/// secp256k1 private key in WIF (the string, or a file holding it). The
+/// key alone: which code checks its signatures is read from the chain when
+/// a transaction is formed, and is not said with the key.
 #[cfg(not(target_family = "wasm"))]
 impl FromStr for AnyPrivateKey {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (verifier, s) = split_verifier(s);
-        let key = Self {
-            key: load_private_key(s)?,
-        };
-        match verifier {
-            Some(verifier) => Ok(key.with_verifier(verifier)?),
-            None => Ok(key),
+        // (The key's own text is not repeated: it may be the key.)
+        if let (Some(verifier), _) = split_verifier(s) {
+            anyhow::bail!(
+                "`{verifier}=KEY` is not a key to sign with: give the key alone. The checker \
+                 of its signatures is read from the chain, from the record of the account \
+                 that signs"
+            );
         }
+        Ok(Self {
+            key: load_private_key(s)?,
+        })
     }
 }
 
@@ -1112,21 +1230,62 @@ impl FromStr for AnyPublicKey {
 
 /// Signs `trx` with `keys` for the block that `head` names
 /// (`doc/consensus/claims.md`, section 8). The transaction's claims become
-/// the keys' claims; its header names the head's block and states the
+/// the keys' claims, each naming the id its key was given
+/// ([`CheckedKey::claim`]); its header names the head's block and states the
 /// budget for those claims; each key signs [`crate::signed_hash`] of that
 /// block's whole id and the transaction's id. The header's other members
 /// (its expiration or sequence, its flags) are the caller's.
 ///
-/// `head` is what the node the transaction goes to answered just before
-/// ([`crate::get_signing_head`]): a signature made for one block is not
-/// one for another.
+/// THE BUDGET is the smallest that covers, for each key, a setup and what
+/// the check of a key of its type needs: the need of the type's default
+/// verifier ([`crate::key_check_need`]). A key of a type whose verifier
+/// has no need there signs nothing: the error says that the need is not
+/// measured yet, and no figure is guessed ([`sign_transaction_stating`] is
+/// for a caller that knows one). The need goes by the key's TYPE and not
+/// by the id its claim names: the library has a number for the code of a
+/// verifier that was measured and none for an id, and an id stored with a
+/// key may be that of other code (doc/consensus/claims-build.md, 4.1).
+///
+/// `head` and the keys' ids are what the node the transaction goes to
+/// answered just before ([`crate::get_signing_head`],
+/// [`crate::get_checked_keys`]): a signature made for one block is not one
+/// for another, and an id is read each time a transaction is formed.
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_transaction(
     trx: crate::Transaction,
     head: &crate::SigningHead,
-    keys: &[AnyPrivateKey],
+    keys: &[CheckedKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
-    sign_naming(trx, head.refBlockIndex, &head.refBlockId, head.pair(), keys)
+    sign_naming(
+        trx,
+        head.refBlockIndex,
+        &head.refBlockId,
+        head.pair(),
+        keys,
+        None,
+    )
+}
+
+/// [`sign_transaction`] by a caller that states itself what the check of
+/// each key's signature needs beyond its setup: `needs`, one for each key
+/// in the keys' order. For a key of a type whose verifier the library's
+/// table has no need for, and for a key whose id names code the caller
+/// knows to need another number; the table is not asked.
+#[cfg(not(target_family = "wasm"))]
+pub fn sign_transaction_stating(
+    trx: crate::Transaction,
+    head: &crate::SigningHead,
+    keys: &[CheckedKey],
+    needs: &[u64],
+) -> Result<crate::SignedTransaction, K1Error> {
+    sign_naming(
+        trx,
+        head.refBlockIndex,
+        &head.refBlockId,
+        head.pair(),
+        keys,
+        Some(needs),
+    )
 }
 
 /// Signs a SIGN-IN with `keys`: a transaction that is never put in a
@@ -1138,9 +1297,9 @@ pub fn sign_transaction(
 pub fn sign_login(
     trx: crate::Transaction,
     pair: crate::claim_gas::Pair,
-    keys: &[AnyPrivateKey],
+    keys: &[CheckedKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
-    sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys)
+    sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys, None)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1149,23 +1308,42 @@ fn sign_naming(
     ref_block_index: u8,
     block_id: &crate::Checksum256,
     pair: crate::claim_gas::Pair,
-    keys: &[AnyPrivateKey],
+    keys: &[CheckedKey],
+    stated: Option<&[u64]>,
 ) -> Result<crate::SignedTransaction, K1Error> {
-    trx.claims = keys.iter().map(|k| k.key.get_claim()).collect();
+    trx.claims = keys.iter().map(CheckedKey::claim).collect();
     trx.tapos.refBlockIndex = ref_block_index;
-    let needs = vec![crate::claim_gas::SIGNATURE_CHECK; keys.len()];
-    trx.tapos.claimBudget =
-        crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
-            s: format!(
-                "{} signatures need more than the chain allows one transaction's proofs",
-                keys.len()
-            ),
-        })?;
+    // What the check of each key's signature needs: what the caller
+    // states, or else the need of the default verifier of the key's type.
+    // (The claim names an id, and no number goes by an id.)
+    let needs = match stated {
+        Some(needs) if needs.len() == keys.len() => needs.to_vec(),
+        Some(needs) => {
+            return Err(K1Error::Msg {
+                s: format!("{} needs are stated for {} keys", needs.len(), keys.len()),
+            })
+        }
+        None => trx
+            .claims
+            .iter()
+            .map(|claim| crate::key_check_need(&claim.rawData))
+            .collect::<Result<Vec<u64>, _>>()
+            .map_err(|why| K1Error::Msg { s: why.to_string() })?,
+    };
+    trx.tapos.claimBudget = crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
+        s: format!(
+            "{} signatures need more than the chain allows one transaction's proofs",
+            keys.len()
+        ),
+    })?;
     let transaction = psio::to_pssz(&trx);
     // A key signs the SHA-256 of what it is given: given the 86 bytes, it
     // signs `signed_hash`.
     let signed = crate::signed_hash_preimage(block_id, &crate::sha256(&transaction));
-    let proofs = keys.iter().map(|k| k.key.sign(&signed).into()).collect();
+    let proofs = keys
+        .iter()
+        .map(|k| k.key.key.sign(&signed).into())
+        .collect();
     Ok(crate::SignedTransaction {
         transaction: psio::pssz::Nested::unchecked(transaction),
         proofs,
@@ -1335,11 +1513,8 @@ mod tests {
         device: bool,
     }
     impl super::Signer for KeyOfKind {
-        fn get_claim(&self) -> crate::Claim {
-            crate::Claim {
-                service: crate::AccountNumber::new(0),
-                rawData: vec![].into(),
-            }
+        fn public_key(&self) -> Vec<u8> {
+            vec![]
         }
         fn sign(&self, _data: &[u8]) -> Vec<u8> {
             vec![]
@@ -1377,14 +1552,9 @@ mod tests {
             ReplayMode::for_keys(true, &[file.clone()]),
             ReplayMode::Sequenced
         );
-        // The verifier named for a key does not change who confirms
-        let wrapped = super::AnyPrivateKey {
-            key: std::sync::Arc::new(super::WithVerifier {
-                key: token.key.clone(),
-                verifier: crate::AccountNumber::new(0),
-            }),
-        };
-        assert!(wrapped.confirmed_by_device());
+        // The id a key's claim names does not change who confirms
+        assert!(token.checked_by([7; 8]).key().confirmed_by_device());
+        assert!(!file.checked_by([7; 8]).key().confirmed_by_device());
     }
 
     use super::*;
@@ -1393,6 +1563,41 @@ mod tests {
 
     const K1_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a];
     const R1_PARAMS: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const P384_PARAMS: [u8; 7] = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+
+    /// What the verify-384 service does with a claim's key, a transaction
+    /// id and a proof, or the step that refuses them. It follows
+    /// `verify_message` of the verify-384 core
+    /// (packages/system/VerifyP384/core/src/lib.rs) step for step, in its
+    /// order: the proof's length, the key's encoding, the point's form, the
+    /// point on the curve, r and s in range, s low, and the signature
+    /// against SHA-384 of the id.
+    fn verify_384(spki: &[u8], id: &[u8; 32], proof: &[u8]) -> Result<(), &'static str> {
+        use p384::ecdsa::signature::hazmat::PrehashVerifier;
+        use p384::elliptic_curve::scalar::IsHigh;
+        if proof.len() != 96 {
+            return Err("the proof is not 96 bytes");
+        }
+        let point = crate::ec_point(spki, crate::KeyType::Secp384r1)
+            .ok_or("the key is not a P-384 SubjectPublicKeyInfo")?;
+        let prefix = if point.len() == 97 {
+            0x04
+        } else {
+            0x02 | (point[0] & 1)
+        };
+        if point[0] != prefix {
+            return Err("the point is in a form that is not accepted");
+        }
+        let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(point)
+            .map_err(|_| "the point is not on the curve")?;
+        let signature =
+            p384::ecdsa::Signature::from_slice(proof).map_err(|_| "r or s is out of range")?;
+        if bool::from(signature.s().is_high()) {
+            return Err("s is high");
+        }
+        key.verify_prehash(&sha2::Sha384::digest(id), &signature)
+            .map_err(|_| "not the key's signature over SHA-384 of the id")
+    }
 
     /// n / 2 for the curve of `pubkey`
     fn half_order(pubkey: &[u8]) -> [u8; 32] {
@@ -1468,13 +1673,140 @@ mod tests {
         }
     }
 
+    /// The SubjectPublicKeyInfo of a key on the curve `params` with the
+    /// encoded point `point`, byte by byte. Nothing that is given one of
+    /// these looks at the point, which need not be on the curve.
+    fn spki_of(params: &[u8], point: &[u8]) -> Vec<u8> {
+        // id-ecPublicKey
+        const EC_PUBLIC_KEY: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+        let algorithm = EC_PUBLIC_KEY.len() + params.len();
+        let mut key = vec![0x30, (2 + algorithm + 3 + point.len()) as u8];
+        key.extend_from_slice(&[0x30, algorithm as u8]);
+        key.extend_from_slice(&EC_PUBLIC_KEY);
+        key.extend_from_slice(params);
+        key.extend_from_slice(&[0x03, (point.len() + 1) as u8, 0x00]);
+        key.extend_from_slice(point);
+        key
+    }
+
+    /// The low-S rewrite for a P-384 key, with no token: the order it uses
+    /// is the curve's, and what it makes of a 96-byte signature is what the
+    /// `p384` crate makes of it. A signature of another curve's size is not
+    /// its to rewrite.
+    #[test]
+    fn normalize_signature_picks_the_low_s_form_for_p384() {
+        use p384::elliptic_curve::bigint::{Encoding, U384};
+        use p384::elliptic_curve::scalar::IsHigh;
+        use p384::elliptic_curve::Curve;
+
+        let n = p384::NistP384::ORDER;
+        assert_eq!(P384_ORDER, n.to_be_bytes());
+
+        // A key with a compressed point and one with an uncompressed point
+        let keys = [
+            spki_of(&P384_PARAMS, &[&[0x02][..], &[0x11; 48]].concat()),
+            spki_of(&P384_PARAMS, &[&[0x04][..], &[0x11; 96]].concat()),
+        ];
+        for key in &keys {
+            assert_eq!(crate::key_type(key), Some(crate::KeyType::Secp384r1));
+        }
+        let signature_with = |s: &U384| [[7u8; 48], s.to_be_bytes()].concat();
+
+        let one = U384::ONE;
+        // (n - 1) / 2, the largest low s, and (n + 1) / 2, the smallest high
+        let half = n.shr_vartime(1);
+        let above = half.wrapping_add(&one);
+        let last = n.wrapping_sub(&one);
+        for (s, low) in [(one, one), (half, half), (above, half), (last, one)] {
+            assert_eq!(
+                normalize_signature(signature_with(&s), &keys[0]),
+                signature_with(&low)
+            );
+        }
+
+        // Those and a few others (the last borrows in every byte), each
+        // with its other encoding, against the crate's own answer
+        let mut borrows = [0xffu8; 48];
+        borrows[0] = 0x80;
+        let others = [[0x5a; 48], [0xa5; 48], borrows].map(|s| U384::from_be_slice(&s));
+        for s in [one, half, above, last].into_iter().chain(others) {
+            let pair = [s, n.wrapping_sub(&s)]
+                .map(|s| p384::ecdsa::Signature::from_slice(&signature_with(&s)).unwrap());
+            // Exactly one of the two encodings is high.
+            assert_ne!(
+                bool::from(pair[0].s().is_high()),
+                bool::from(pair[1].s().is_high())
+            );
+            for signature in pair {
+                let low = signature.normalize_s().unwrap_or(signature);
+                for key in &keys {
+                    assert_eq!(
+                        normalize_signature(signature.to_bytes().to_vec(), key),
+                        low.to_bytes().to_vec()
+                    );
+                }
+            }
+        }
+
+        // A signature of the 256-bit curves' size under a P-384 key, and
+        // one of P-384's size under a key of those curves, come back as
+        // they are. (Their s would be a high one: a rewrite would show.)
+        for key in &keys {
+            assert_eq!(normalize_signature(vec![0xa5; 64], key), vec![0xa5; 64]);
+        }
+        let point = [&[0x04][..], &[0x11; 64]].concat();
+        for (params, key_type) in [
+            (&K1_PARAMS[..], crate::KeyType::Secp256k1),
+            (&R1_PARAMS[..], crate::KeyType::Secp256r1),
+        ] {
+            let key = spki_of(params, &point);
+            assert_eq!(crate::key_type(&key), Some(key_type));
+            assert_eq!(normalize_signature(vec![0xa5; 96], &key), vec![0xa5; 96]);
+        }
+    }
+
+    /// What a token is handed for a key of each type, with no token: the
+    /// transaction id (SHA-256 of the data) for the two 256-bit curves,
+    /// SHA-384 of that id for P-384. The digests here are of "abc" and were
+    /// made by another program (`openssl dgst`), not by this one's hashes.
+    #[test]
+    fn a_token_is_handed_the_digest_its_key_type_signs() {
+        fn unhex(text: &str) -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        }
+        // SHA-256("abc"), and SHA-384 of those 32 bytes
+        let id = unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let id_384 = unhex(concat!(
+            "707c665f3478082cad5b4e4c2e616b4672949438b4811f82",
+            "6031de3a6f5ac1d46b019655abfd5802adafe4b5bc2f61a7"
+        ));
+        for (params, key_type, coordinate, digest) in [
+            (&K1_PARAMS[..], crate::KeyType::Secp256k1, 32, &id),
+            (&R1_PARAMS[..], crate::KeyType::Secp256r1, 32, &id),
+            (&P384_PARAMS[..], crate::KeyType::Secp384r1, 48, &id_384),
+        ] {
+            // the key with a compressed point, and with an uncompressed one
+            for point in [
+                [&[0x02][..], &vec![0x11; coordinate]].concat(),
+                [&[0x04][..], &vec![0x11; 2 * coordinate]].concat(),
+            ] {
+                let key = spki_of(params, &point);
+                assert_eq!(crate::key_type(&key), Some(key_type));
+                assert_eq!(&token_digest(&key, b"abc"), digest, "{key_type:?}");
+            }
+        }
+    }
+
     #[test]
     fn p256_key_file_signs_low_s() {
         let (_public, private) = generate_keypair().unwrap();
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), private).unwrap();
         let signer = load_private_key(file.path().to_str().unwrap()).unwrap();
-        let pubkey = signer.get_claim().rawData;
+        let pubkey = signer.public_key();
         for i in 0u32..128 {
             let data = i.to_le_bytes();
             let signature = signer.sign(&data);
@@ -1485,7 +1817,10 @@ mod tests {
 
     /// Signs with keys held by a PKCS #11 token (SoftHSM). A token returns
     /// whichever s it computed and cannot be told otherwise, so this checks
-    /// that the signer normalizes afterwards.
+    /// that the signer normalizes afterwards. It also holds every proof of
+    /// a P-384 key on the token to verify-384's rule (`verify_384`): such a
+    /// key is handed another digest than the 256-bit curves' keys are, and
+    /// its proof is 96 bytes.
     ///
     /// Runs when PSIBASE_TEST_SOFTHSM2 is the path of libsofthsm2.so.
     #[test]
@@ -1532,7 +1867,7 @@ mod tests {
             session
                 .login(UserType::User, Some(&AuthPin::from_str(PIN).unwrap()))
                 .unwrap();
-            for (label, params) in keys {
+            for (label, params) in keys.into_iter().chain([("p384", &P384_PARAMS[..])]) {
                 session
                     .generate_key_pair(
                         &Mechanism::EccKeyPairGen,
@@ -1560,7 +1895,7 @@ mod tests {
                 "pkcs11:token=psibase-test;object={label}?module-path={module}&pin-value={PIN}"
             );
             let signer = load_private_key(&uri).unwrap();
-            let pubkey = signer.get_claim().rawData;
+            let pubkey = signer.public_key();
             for i in 0u32..64 {
                 let data = i.to_le_bytes();
                 let signature = signer.sign(&data);
@@ -1598,5 +1933,63 @@ mod tests {
                 "{label}: the token never returned a high-S signature"
             );
         }
+
+        // A P-384 key on the token signs for verify-384, whose rule is not
+        // the 256-bit verifiers': the digest is SHA-384 of the transaction
+        // id, and the proof is 96 bytes (gofractally/psibase#3360). Every
+        // proof is put to that rule; the refusals are counted by the step
+        // that refused.
+        let uri =
+            format!("pkcs11:token=psibase-test;object=p384?module-path={module}&pin-value={PIN}");
+        let signer = load_private_key(&uri).unwrap();
+        // (a signer knows its key, not which code checks it on a chain:
+        // what is held of the key here is that it is a P-384 one)
+        let pubkey = signer.public_key();
+        assert!(crate::ec_point(&pubkey, crate::KeyType::Secp384r1).is_some());
+        let mut refused = std::collections::BTreeMap::<&str, u32>::new();
+        for i in 0u32..64 {
+            let data = i.to_le_bytes();
+            let id: [u8; 32] = Sha256::digest(data).into();
+            if let Err(why) = verify_384(&pubkey, &id, &signer.sign(&data)) {
+                *refused.entry(why).or_default() += 1;
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "verify-384 refuses proofs of the token's P-384 key, of 64: {refused:?}"
+        );
+
+        // What the token returns for that digest before normalization. If
+        // these were all high-S or all low-S, the loop above would not have
+        // met both.
+        let mut modules = PKCS11ModuleSet::instance().lock().unwrap();
+        let (context, sessions) = modules.get_or_create(module.clone()).unwrap();
+        let slot = context.get_slots_with_initialized_token().unwrap()[0];
+        let session = get_session(context, sessions, slot)
+            .unwrap()
+            .lock()
+            .unwrap();
+        let key = extract_first(
+            session
+                .find_objects(&[
+                    Attribute::Class(ObjectClass::PRIVATE_KEY),
+                    Attribute::Label("p384".into()),
+                ])
+                .unwrap(),
+        )
+        .unwrap();
+        let high = (0u32..64)
+            .filter(|i| {
+                use p384::elliptic_curve::scalar::IsHigh;
+                let digest = sha2::Sha384::digest(Sha256::digest(i.to_le_bytes()));
+                let raw = session.sign(&Mechanism::Ecdsa, key, &digest).unwrap();
+                let raw = p384::ecdsa::Signature::from_slice(&raw).unwrap();
+                bool::from(raw.s().is_high())
+            })
+            .count();
+        assert!(
+            high > 0 && high < 64,
+            "p384: the token returned {high} high-S signatures of 64"
+        );
     }
 }

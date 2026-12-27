@@ -49,10 +49,22 @@ const supervisor = () => getSupervisor({ progress: false });
 
 const LIFETIMES = [[0, "As the account has it set"], [86400, "1 day"], [3 * 86400, "3 days"], [7 * 86400, "7 days"], [30 * 86400, "30 days"]];
 
+// THE RULE OF AN ACCOUNT, AS THE PLUGIN ANSWERS IT (api.account-rule), and it has three answers: a rule; none (the
+// account is not shown to whoever is signed in); or THE READ FAILED, and then the plugin says why in words. A FAILED
+// READ IS NEVER "NO RULE": `unread` is what the plugin said, as it came, and the page shows it in the rule's place.
+// Where a failure came with no words the page says that the rule could not be read, itself.
+// (This frame has nobody signed in of its own; the plugin, which the supervisor calls as the person, reads the rule.)
+const ruleOf = (account) =>
+    supervisor()
+        .functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "accountRule", params: [account] })
+        .then(
+            (rule) => ({ rule: rule ?? null }),
+            (e) => ({ rule: null, unread: String(e?.message ?? "").trim() || `The rule of ${account} could not be read.` }),
+        );
+
 const draw = async () => {
     const { account, parent, actions } = whole;
-    // (This frame has nobody signed in of its own; the plugin, which the supervisor calls as the person, reads the rule.)
-    const [lines, rule] = await Promise.all([Promise.all(actions.map(rendered)), supervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "accountRule", params: [account] }).catch((e) => (console.error(`ask: the rule of ${account} was not read: ${e?.message ?? e}`), null))]);
+    const [lines, { rule, unread }] = await Promise.all([Promise.all(actions.map(rendered)), ruleOf(account)]);
     const reason = el("textarea", { id: "reason", maxlength: "500", placeholder: "Say why, for the other approvers", "aria-describedby": "reason-note" });
     const lifetime = el("select", { id: "lifetime" }, LIFETIMES.map(([seconds, label]) => el("option", { value: String(seconds), text: seconds === 0 && rule ? `${count(Math.round(Number(rule.lifetime) / 86400), "day")} (as ${account} has it set)` : label })));
     const status = el("p", { class: "note", id: "status", role: "status" });
@@ -75,7 +87,10 @@ const draw = async () => {
     });
     page.replaceChildren(
         el("h1", { text: `${account} sends by proposal`, data: { account } }),
-        el("p", { class: "lead dim", data: { rule: "" }, text: rule ? `${rule.needed} of its ${count(Number(rule.approvers), "approver")} must approve before this is sent.${parent ? ` It is proposed by ${parent}.` : ""}` : parent ? `It is proposed by ${parent}; its approvers decide.` : "Its approvers decide." }),
+        // (The send goes by proposal whatever the rule says, read or not: the way on stays, and who proposes is still said.)
+        ...(unread === undefined
+            ? [el("p", { class: "lead dim", data: { rule: "" }, text: rule ? `${rule.needed} of its ${count(Number(rule.approvers), "approver")} must approve before this is sent.${parent ? ` It is proposed by ${parent}.` : ""}` : parent ? `It is proposed by ${parent}; its approvers decide.` : "Its approvers decide." })]
+            : [el("p", { class: "lead bad", data: { unread: "" }, text: unread }), ...(parent ? [el("p", { class: "lead dim", data: { proposer: "" }, text: `It is proposed by ${parent}.` })] : [])]),
         el("ul", { class: "whole", data: { whole: "" } }, actions.map((a, i) => el("li", { data: { action: `${a.service}/${a.method}` } }, el("b", { text: lines[i].headline }), el("small", { text: `${a.service} · sent by ${a.sender}` })))),
         el("label", { for: "reason", text: "Why" }),
         reason,

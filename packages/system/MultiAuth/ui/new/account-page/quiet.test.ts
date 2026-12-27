@@ -1,6 +1,6 @@
 // THE ACCOUNT PAGE'S FIELD THAT TAKES WHO TO ADD (the People tab), drawn in happy-dom: the account page's own module
 // (packages/system/AuthSig/ui/site/main.js, which draws the shared account's page too) as it is, over
-// ../../site/hooks.js as it is. The field takes an account's name and is NOBODY'S SIGN-IN.
+// ../src/account-hooks.js as it is. The field takes an account's name and is NOBODY'S SIGN-IN.
 //
 // THE FAULT THIS HOLDS OFF (the owner, 21 Dec 2026, on "New account": a browser's list of saved passwords drawn over
 // the form). A password manager decides by guessing: a text field whose id, `name`, placeholder or label says
@@ -15,12 +15,12 @@
 // What a real password manager draws is not something happy-dom has: the walk asks an engine for the same
 // (../../e2e/public-walk.mjs), and no engine here is Safari.
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
 import { world } from "./world";
 
-const { hooks } = (await import("../../site/hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
+const { hooks } = (await import("../src/account-hooks.js" as string)) as { hooks: Record<string, (...args: any[]) => any> };
 
 const ME = "erin";
 const ACCOUNT = "larimer1";
@@ -39,9 +39,9 @@ const RECORD = {
     account: ACCOUNT,
     status: "ok",
     members: [
-        { account: "alice", key_service: "", key: "", level: "approve", label: "" },
-        { account: ME, key_service: "", key: "", level: "approve", label: "" },
-        { account: "carol", key_service: "", key: "", level: "view", label: "" },
+        { account: "alice", checker: "", checker_account: "", key: "", level: "approve", label: "" },
+        { account: ME, checker: "", checker_account: "", key: "", level: "approve", label: "" },
+        { account: "carol", checker: "", checker_account: "", key: "", level: "view", label: "" },
     ],
     members_hidden: false,
     invited: [],
@@ -84,8 +84,6 @@ const leavings = (one: HTMLElement) => {
 };
 
 beforeAll(async () => {
-    // (The page asks nothing by the clock in a test.)
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     document.body.innerHTML = `<div class="frame"><div class="acct-page tabbed" id="page"></div></div>`;
     world.hooks = hooks;
     await import("../../../../AuthSig/ui/site/main.js" as string);

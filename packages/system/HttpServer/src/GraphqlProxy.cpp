@@ -1,6 +1,7 @@
 #include <services/system/GraphqlProxy.hpp>
 
 #include <psibase/dispatch.hpp>
+#include <psibase/pem.hpp>
 #include <psibase/psibase.hpp>
 #include <psibase/schema.hpp>
 #include <psibase/serveGraphQL.hpp>
@@ -41,6 +42,58 @@ namespace SystemService
       {
          return answer(status, "application/json", pql::request_error(why));
       }
+
+      // A PUBLIC KEY (`SystemService::AuthSig::SubjectPublicKeyInfo`: on the
+      // wire the DER bytes of an X.509 SubjectPublicKeyInfo and nothing
+      // else) AS ITS PEM TEXT, which is the JSON the type itself writes and
+      // what a service's own text door answers. The type is the AuthSig
+      // package's, which this one does not include: the handler is written
+      // over the library's PEM functions (<psibase/pem.hpp>), the ones the
+      // type's text adapter calls, with the adapter's label and its words
+      // for a text it refuses. No check: the type has no invariant (a key's
+      // bytes are not parsed when it is unpacked).
+      constexpr std::string_view publicKeyLabel = "PUBLIC KEY";
+
+      psio::codec_status publicKeyToText(std::span<const char> pssz, std::string& text)
+      {
+         std::vector<unsigned char> der;
+         bool                       unknown = false;
+         if (auto status = psio::decode_pssz_checked(psio::pssz{}, pssz, der, unknown);
+             !status.ok())
+            return status;
+         text += psibase::pemEncode(der, publicKeyLabel);
+         return psio::codec_ok();
+      }
+
+      psio::codec_status publicKeyFromText(std::string_view text, std::vector<char>& pssz)
+      {
+         const auto der = psibase::pemDecode(text, publicKeyLabel);
+         if (!der)
+            return psio::codec_fail("SubjectPublicKeyInfo: not a PEM encoded public key", 0,
+                                    "SubjectPublicKeyInfo");
+         if (!psibase::hasSubjectPublicKeyInfoShape(*der))
+            return psio::codec_fail(
+                "SubjectPublicKeyInfo: the PEM content is not a SubjectPublicKeyInfo", 0,
+                "SubjectPublicKeyInfo");
+         return psio::encode_pssz_checked(psio::pssz{}, *der, pssz);
+      }
+
+      // THE PROXY'S OWN TABLE: psibase_types() and that one handler more.
+      // It is local because the proxy answers a text as the service's own
+      // text door does, and the shared table has twins in Rust and in
+      // JavaScript that this does not move.
+      const psio::pssz_ir::CustomHandlers& proxyTypes()
+      {
+         static const psio::pssz_ir::CustomHandlers table = []
+         {
+            auto result = psibase::psibase_types();
+            result.add("SubjectPublicKeyInfo",
+                       psio::pssz_ir::CustomHandlers::Handler{.to_text   = publicKeyToText,
+                                                              .from_text = publicKeyFromText});
+            return result;
+         }();
+         return table;
+      }
    }  // namespace
 
    GraphqlProxy::Compiled GraphqlProxy::compile(std::vector<char> schemaBytes, HttpRequest request)
@@ -72,9 +125,9 @@ namespace SystemService
          return {.reply = answer(HttpStatus::ok, "application/json",
                                  pql::introspect(*schema, asked.query, asked.variables))};
 
-      // Accounts and methods are written by their names.
-      const auto           handlers = psibase::psibase_types();
-      pql::compile_options options{.variables = asked.variables, .handlers = &handlers};
+      // Accounts and methods are written by their names, a public key as
+      // its PEM text (proxyTypes).
+      pql::compile_options options{.variables = asked.variables, .handlers = &proxyTypes()};
       if (!asked.operationName.empty())
          options.operation_name = asked.operationName;
       // A text the schema does not have is refused here, in the words of
@@ -118,10 +171,10 @@ namespace SystemService
 
       // The pssz answer straight to the JSON of a GraphQL response: one
       // pass, no value in between. 64-bit integers are JSON numbers, as
-      // the chain's text doors write them.
-      const auto handlers = psibase::psibase_types();
-      auto       json     = pql::read_answer(*schema, query, answerBytes,
-                                             pql::read_options{.handlers = &handlers, .plain = true});
+      // the chain's text doors write them, and a public key is its PEM
+      // text, as they write it (proxyTypes).
+      auto json = pql::read_answer(*schema, query, answerBytes,
+                                   pql::read_options{.handlers = &proxyTypes(), .plain = true});
       if (!json)
          return refused("the service's answer cannot be read: " + json.error(), HttpStatus::badGateway);
       return answer(HttpStatus::ok, "application/json", *json);

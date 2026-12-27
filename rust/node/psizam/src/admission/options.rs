@@ -173,8 +173,8 @@ pub(crate) mod policy {
     /// `NativeVMOptions::enable_exception_handling`, and `PSIZAM_DISABLE_EH`
     /// in the build, which forces it off whatever the options say.
     pub const EXCEPTION_HANDLING: bool = false;
-    /// `NativeVMOptions::enable_tail_calls`
-    pub const TAIL_CALLS: bool = false;
+    // `NativeVMOptions::enable_tail_calls` is not a switch of the build: it
+    // follows the code version (`admission::admits_tail_calls`).
     /// `NativeVMOptions::enable_typed_references`
     pub const TYPED_REFERENCES: bool = false;
     /// `NativeVMOptions::enable_const_defined_globals`
@@ -196,7 +196,6 @@ pub(crate) mod policy {
             && SIGN_EXT
             && NONTRAPPING_FPTOINT
             && !EXCEPTION_HANDLING
-            && !TAIL_CALLS
             && !TYPED_REFERENCES
             && !CONST_DEFINED_GLOBALS
             && !MEMORY64

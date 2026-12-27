@@ -1,0 +1,1 @@
+query($market: Int!) { marginMarket(market: $market) { market open openMarginPpm base { token borrowed ratePpm minBorrow } quote { token borrowed ratePpm minBorrow } asOf } }

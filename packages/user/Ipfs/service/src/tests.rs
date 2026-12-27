@@ -230,6 +230,77 @@ fn entry_at(chain: &Chain, who: AccountNumber, path: &str) -> Option<Entry> {
     Some(at)
 }
 
+/// One transaction of these actions. The error it failed with, if it did.
+fn in_one_transaction(chain: &Chain, actions: Vec<Action>) -> Option<String> {
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    chain
+        .push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: Default::default(),
+            subjectiveData: None,
+        })
+        .error_text()
+}
+
+/// The folder `account`'s code entry of the kind `psibase::SITE_KIND`
+/// names: read from the node's row of the account's code entries (native
+/// table 34) from outside any service, through the one check of its form.
+fn site_entry(chain: &Chain, account: AccountNumber) -> Option<Cid> {
+    let key = psio::to_key(&psibase::code_entries_key(account));
+    let row = chain.kv_get_bytes(DbId::Native, &key)?;
+    psibase::CodeEntriesRow::canonical(&key, &row)
+        .expect("a row of code entries is in its canonical form")
+        .entry(psibase::SITE_KIND)
+        .map(|hash| Cid::node(*hash))
+}
+
+/// The folder the store holds as `account`'s published pages (its row).
+fn published(chain: &Chain, account: AccountNumber) -> Option<Cid> {
+    chain
+        .open::<_, PublishedTable>()
+        .get_index_pk()
+        .get(&account)
+        .map(|row: Published| Cid::node(row.folder))
+}
+
+/// The account's own `setcode.setEntry` for its pages, alone in a
+/// transaction: the entry names `folder`, or (none) is removed.
+fn set_entry(chain: &Chain, who: AccountNumber, folder: Option<&Cid>) {
+    psibase::services::setcode::Wrapper::push_from(chain, who)
+        .setEntry(
+            who,
+            psibase::SITE_KIND,
+            folder.map_or([0u8; 32], |cid| cid.digest),
+        )
+        .get()
+        .unwrap();
+}
+
+/// PUBLISHES THE FOLDER `id` AS `who`'S PAGES, with the very actions a
+/// tool sends (`psibase::publish_actions`) in one transaction: the
+/// account's own `setcode.setEntry` with the digest of the folder's id,
+/// then `followEntry`. No path is changed.
+fn publish_folder(chain: &Chain, who: AccountNumber, id: &Cid) {
+    let folder = psibase::files_format::Cid::node(id.digest);
+    let failed = in_one_transaction(chain, psibase::publish_actions(who, &folder).to_vec());
+    assert_eq!(failed, None, "publishing {id} as the pages of {who}");
+}
+
+/// Publishes what `/site` of `who`'s files names now (`publish_folder`).
+/// Its id.
+fn publish_site(chain: &Chain, who: AccountNumber) -> Cid {
+    let id = entry_at(chain, who, "/site")
+        .expect("the account's files have a folder site")
+        .cid;
+    publish_folder(chain, who, &id);
+    id
+}
+
 fn rows<R: TableRecord, T: Table<R>>(chain: &Chain) -> usize {
     chain.open::<R, T>().get_index_pk().iter().count()
 }
@@ -429,12 +500,20 @@ fn everything_named_is_whole(chain: &Chain, when: &str) -> usize {
             &format!("{}'s top row", root.account),
         );
     }
+    for row in chain.open::<_, PublishedTable>().get_index_pk().iter() {
+        let row: Published = row;
+        held(
+            &Cid::node(row.folder),
+            &format!("{}'s published row", row.account),
+        );
+    }
     looked
 }
 
 /// When nothing waits to be released: every count is exactly the number
 /// of things that name the row (folder entries, node links, top rows,
-/// uploaders' holds), and no row is left that nothing names.
+/// uploaders' holds, published rows), and no row is left that nothing
+/// names.
 fn every_count_is_exact(chain: &Chain, when: &str) {
     assert_eq!(rows::<Work, WorkTable>(chain), 0, "{when}: nothing waits");
     everything_named_is_whole(chain, when);
@@ -472,6 +551,10 @@ fn every_count_is_exact(chain: &Chain, when: &str) {
                 digest: hold.hash,
             })
             .or_default() += 1;
+    }
+    for row in chain.open::<_, PublishedTable>().get_index_pk().iter() {
+        let row: Published = row;
+        *named.entry(Cid::node(row.folder)).or_default() += 1;
     }
     let mut counted = 0;
     for row in chain.open::<_, ChunkTable>().get_index_pk().iter() {
@@ -2834,6 +2917,7 @@ mod apps;
 mod compressed;
 mod deploy;
 mod install;
+mod published;
 mod put_stat;
 mod site;
 mod store_listings;

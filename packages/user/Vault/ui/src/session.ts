@@ -144,6 +144,12 @@ export const openWith = async (
      * made at random.
      */
     derived?: Uint8Array,
+    /**
+     * WHAT WAS JUST USED WAS THE ACCOUNT'S SECRET KEY, typed in a passkey's place (passkey/ops.ts `openedByKey`),
+     * and no passkey. Noted on the vault's record once it has made or opened the vault (store.ts `noteOpenedBy`):
+     * while the vault is locked its pages then ask for the key, and name no passkey to the device.
+     */
+    byKey = false,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
     let record = await store.load(id);
@@ -199,6 +205,8 @@ export const openWith = async (
         }
     }
     if (!forNewAccount) await store.confirm(id);
+    // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
+    await store.noteOpenedBy(id, byKey);
     await store.remember(id, v);
     v.fill(0);
     if (fresh) await store.markProved(id);
@@ -559,6 +567,13 @@ export const importPhrase = async (account: string, service: string, name: strin
 // second or two). The specification names Argon2id, with its parameters
 // still open; the file says which function and parameters made it, so
 // another can be added without breaking this one.
+//
+// In the clear beside the sealed V: which network and account the vault is of (`chainId`, `account`: the file opens
+// only for those two), and `byKey: true` where the vault was last opened with the account's secret key and no
+// passkey (gofractally/psibase#3314). `byKey` is a HINT and nothing else: it is read as exactly `true` or as not
+// there; it decides only which of the two is asked for first once the file is read; and what makes the restored
+// vault this browser's is still the account's own key or passkey, checked as ever. A file without it is asked as a
+// vault with no such word is: a passkey first, with the key one press away.
 
 const BACKUP_KIND = "psibase-vault-backup";
 const SCRYPT = { N: 2 ** 17, r: 8, p: 1 };
@@ -569,6 +584,8 @@ interface BackupFile {
     version: 1;
     chainId: string;
     account: string;
+    /** The vault was last opened with the account's secret key: a hint for which is asked first at the restore. */
+    byKey?: true;
     kdf: { name: "scrypt"; N: number; r: number; p: number; salt: string };
     nonce: string;
     data: string;
@@ -605,15 +622,18 @@ export const backupFile = async (account: string, password: string): Promise<str
             await passwordKey(password, kdf, "encrypt"),
             v as BufferSource,
         );
+        const record = await store.load(await idOf(account));
         const file: BackupFile = {
             kind: BACKUP_KIND,
             version: 1,
             ...head,
+            // (What the record says opened this vault last, for the restore's first question: store.ts `opensByKey`.)
+            ...(store.opensByKey(record) ? { byKey: true as const } : {}),
             kdf,
             nonce: bytesToHex(nonce),
             data: bytesToHex(new Uint8Array(data)),
         };
-        const kept = (await store.load(await idOf(account)))?.state;
+        const kept = record?.state;
         if (kept) file.state = { nonce: bytesToHex(kept.nonce), data: bytesToHex(kept.data) };
         return JSON.stringify(file, null, 2) + "\n";
     } finally {
@@ -657,6 +677,8 @@ export const restoreVault = async (account: string, text: string, password: stri
         id,
         v,
         file.state && { nonce: hexToBytes(file.state.nonce), data: hexToBytes(file.state.data) },
+        // (The file's hint, exactly `true` or not there: it goes with what is held to the unlock that follows.)
+        file.byKey === true,
     );
     v.fill(0);
 };

@@ -8,8 +8,12 @@
 # a cargo that is started in this directory or below; the CMake build starts
 # cargo-psibase from the build directory, with whatever toolchain is the
 # machine's default or is named by RUSTUP_TOOLCHAIN (as the builder image
-# does). It is here so that a developer working in packages/ gets the
-# compiler of record, and as the one place that says which it is.
+# does). The exception: the Rust builds of system services that the root
+# CMakeLists.txt makes with cargo_psibase_service are started in their
+# crates' directories, below this one, and are built with this toolchain
+# unless RUSTUP_TOOLCHAIN names another. It is here so that a developer
+# working in packages/ gets the compiler of record, and as the one place
+# that says which it is.
 [toolchain]
 channel = "1.100.0"
 targets = ["wasm32-wasip1", "wasm32-unknown-unknown"]

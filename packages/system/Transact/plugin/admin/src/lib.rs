@@ -13,6 +13,8 @@ use helpers::*;
 #[path = "../../shared/open_tx_table.rs"]
 mod open_tx_table;
 use open_tx_table::OpenTx;
+#[path = "../../shared/packed_claim.rs"]
+mod packed_claim;
 mod refusal;
 mod replay;
 #[path = "../../shared/signing_head.rs"]

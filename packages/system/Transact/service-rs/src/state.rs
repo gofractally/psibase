@@ -140,7 +140,10 @@ pub fn block_summary() -> &'static BlockSummary {
 /// genesis block (index 0, nothing named). Until the chain keeps a pair of
 /// its own the pair is the default one.
 pub fn signing_head() -> SigningHead {
-    let Some(head) = optional_status().as_ref().and_then(|stat| stat.head.as_ref()) else {
+    let Some(head) = optional_status()
+        .as_ref()
+        .and_then(|stat| stat.head.as_ref())
+    else {
         return SigningHead::default();
     };
     SigningHead::of_chain(

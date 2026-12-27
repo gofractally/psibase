@@ -20,6 +20,7 @@ mod apps;
 mod background;
 mod brokerd;
 mod checker;
+mod checkers;
 
 mod config;
 mod driver;
@@ -236,6 +237,14 @@ enum Command {
     },
     /// The apps that have a client plugin or a terminal view
     Apps,
+    /// The code each of the network's key checkers holds now, as the node named with -a lists it (nothing this terminal remembers is read): clpsi -a https://psibase.example checkers
+    Checkers {
+        /// One checker account: its id alone, 16 hex digits
+        account: Option<String>,
+        /// The id as the text of an account: what a claim's `service` member takes in JSON until that member is renamed (this option goes when it is)
+        #[arg(long, requires = "account")]
+        as_account_text: bool,
+    },
     /// The vault process: the user's keys, in a process of their own
     Vault {
         #[command(subcommand)]
@@ -604,7 +613,7 @@ fn context_in(home: Home, options: &NodeOptions) -> Result<Context_> {
         proxy: session.proxy.clone(),
         ca: session.ca.clone(),
         local: options.local,
-        token: session.token.clone(),
+        token: node::Held::of(session.token.clone()),
     };
     // The first network this home is used with is remembered (with how it
     // is reached), so that `clpsi` alone works afterwards. A home that has
@@ -640,7 +649,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     // one that does not needs none, and its refusal is no failure).
     if context.session.user.is_none() && context.args.token.is_none() {
         match context.args.node()?.guest_login().await {
-            Ok(token) => context.args.token = Some(token),
+            Ok(token) => context.args.token = node::Held::of(Some(token)),
             Err(error) => dev_log(&format!("no guest token: {error:#}")),
         }
     }
@@ -850,6 +859,7 @@ async fn run(cli: Cli) -> Result<()> {
                 home,
                 dev,
                 local: cli.node.local,
+                own: None,
             };
             if !across::send(
                 &setup,
@@ -1200,6 +1210,15 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Checkers {
+            account,
+            as_account_text,
+        } => {
+            for line in checkers_said(&cli.node, account.as_deref(), as_account_text).await? {
+                println!("{line}");
+            }
+            Ok(())
+        }
         Command::Open(args) => open(&cli.node, args).await,
         Command::App(words) => {
             let Some(app) = words.first() else {
@@ -1231,6 +1250,44 @@ async fn run(cli: Cli) -> Result<()> {
             open(&cli.node, args).await
         }
     }
+}
+
+/// `clpsi checkers [<account> [--as-account-text]]`: the lines it prints
+/// ([`checkers::said_of_list`]) of the list the node named with `-a` gives
+/// now. The list is read with the one request a signing and a client
+/// plugin's `key_checkers` are answered from
+/// ([`node::Node::checkers_asked`]: as nobody, bytes asked for, kept
+/// nowhere); where there is no list, it is said in the three sentences a
+/// plugin is told.
+///
+/// NOTHING OF THIS TERMINAL'S IS TOUCHED: no home is located, read or
+/// written, no vault and no broker is asked, nobody is signed in and no
+/// token is sent. That is why the node is named every time: the network
+/// clpsi remembers is kept in the home.
+async fn checkers_said(
+    options: &NodeOptions,
+    account: Option<&str>,
+    as_account_text: bool,
+) -> Result<Vec<String>> {
+    // (What was typed is looked at before the node is asked anything.)
+    let account = match account {
+        Some(typed) => Some((typed, checkers::account_asked(typed)?)),
+        None => None,
+    };
+    let Some(api) = options.api.as_deref() else {
+        bail!("which node? `clpsi checkers -a https://<node>`: this command reads nothing this terminal remembers, so the node is named every time");
+    };
+    let node = node::Node::new(
+        api,
+        options.proxy.as_deref(),
+        options.ca.as_deref(),
+        options.local,
+    )?;
+    let list = node
+        .checkers_asked()
+        .await
+        .map_err(|none| anyhow!("{}", none.to_a_plugin()))?;
+    checkers::said_of_list(&list, account, as_account_text)
 }
 
 /// `clpsi background [list | on <app> | off <app>]` on one account's
@@ -1336,7 +1393,10 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
             &format!("The passphrase of the key `{key}`: "),
         )?;
     }
-    context.args.token = None;
+    // (A person's sign-in is another session: a holder of its own, made
+    // as nobody. What still holds the holder of the session before is
+    // not touched by it.)
+    context.args.token = node::Held::default();
     let node = context.args.node()?;
     let chain = node
         .chain_id()
@@ -1367,11 +1427,13 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
             ),
             false => error,
         })?;
-    context.session.chain = Some(chain.clone());
-    context.session.user = Some(account.to_string());
-    context.session.token = Some(token.clone());
-    context.session.key = Some(key.to_string());
-    context.args.token = Some(token);
+    // (A person's sign-in: it takes the next number of the home's
+    // sign-ins, which is what tells it from a token the host got again by
+    // itself.)
+    context
+        .session
+        .signed_in(&context.home, &chain, account, &token, key);
+    context.args.token = node::Held::of(Some(token));
     Ok(context.session.clone())
 }
 
@@ -1405,7 +1467,7 @@ async fn sign_in_beside(
         proxy: None,
         ca: session.ca.clone(),
         local: options.local,
-        token: None,
+        token: node::Held::default(),
     };
     // (A context of its own: `sign_in` saves the HOME's session, so what
     // it did is taken from it and saved beside, and the home's own put back.)
@@ -1457,8 +1519,11 @@ async fn chain_of(context: &Context_) -> Result<String> {
 }
 
 /// What a broker process is started with, by name: what a terminal that
-/// comes to it must have the same of (see `brokerd`). The session's token
-/// is named by a digest of it, never itself.
+/// comes to it must have the same of (see `brokerd`). The session is
+/// named by WHICH SIGN-IN it is (the network, the account, the key and
+/// the number of the person's sign-in: [`config::WhichSignIn`]) and by
+/// nothing of its token: a token the host got again by itself (a quiet
+/// renewal) is the same sign-in, and its terminals go on being taken.
 fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> {
     let mut list = Vec::new();
     let mut put = |name: &str, value: String| {
@@ -1479,10 +1544,7 @@ fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> 
         "signed-in key",
         context.session.key.clone().unwrap_or_default(),
     );
-    put(
-        "sign-in (the session's token)",
-        brokerd::token_digest(context.session.token.as_deref().unwrap_or_default()),
-    );
+    put("sign-in", context.session.which_sign_in().to_string());
     for (service, dir) in &context.dev {
         put(&format!("--dev {service}"), dir.display().to_string());
     }
@@ -1727,7 +1789,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 context.session.token = None;
                 context.session.key = None;
                 context.session.save(&context.home)?;
-                context.args.token = None;
+                context.args.token = node::Held::default();
                 eprintln!("signed out");
             }
         }
@@ -2196,13 +2258,57 @@ mod tests {
                 proxy: None,
                 ca: None,
                 local: false,
-                token: None,
+                token: node::Held::default(),
             },
             dev: HashMap::new(),
             at_least: 0,
             floor_file: None,
         };
         (context, crate::driver::tests::OwnHome(dir))
+    }
+
+    /// A TERMINAL THAT COMES AFTER A QUIET RENEWAL IS TAKEN BY ITS USER'S
+    /// BROKER PROCESS. The process was started with a list of settings,
+    /// and a terminal that comes to it names its own: any that differs,
+    /// and the terminal is refused or the process started again
+    /// (`brokerd::differing`). The setting that stands for the sign-in
+    /// says WHICH SIGN-IN it is (the network, the account, the key, the
+    /// number of the person's sign-in) and nothing of the token. So a
+    /// renewal, which gives the home another token, leaves the settings as
+    /// they were; a person's new sign-in has the next number and they
+    /// differ, by the setting `sign-in`. No setting holds the token. THE
+    /// FAULT: the setting made of the token (a digest of it); or of
+    /// nothing that tells one person's sign-in from the next.
+    #[test]
+    fn a_broker_processs_settings_say_which_sign_in_it_is_and_nothing_of_the_token() {
+        let (mut context, _home) = a_new_home("settings-sign-in");
+        let options = Cli::try_parse_from(["clpsi", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .node;
+        let token = "eyJ0b2tlbiI6InRoZS1zZXNzaW9uLXRva2VuIn0.c2VjcmV0";
+        context.session.chain = Some("c0ffee".to_string());
+        context.session.user = Some("alice".to_string());
+        context.session.key = Some("alice".to_string());
+        context.session.token = Some(token.to_string());
+        context.session.sign_in = Some(4);
+        let started_with = settings(&options, &context);
+        // A quiet renewal: another token, the sign-in it was.
+        context.session.token = Some("the-renewed-token".to_string());
+        let after_a_renewal = settings(&options, &context);
+        // A person signs in again: the next number.
+        context.session.sign_in = Some(5);
+        let after_a_persons_sign_in = settings(&options, &context);
+        let holds_the_token = started_with
+            .iter()
+            .any(|setting| setting.value.contains(token));
+        assert_eq!(
+            (
+                brokerd::differing(&started_with, &after_a_renewal),
+                brokerd::differing(&started_with, &after_a_persons_sign_in),
+                holds_the_token
+            ),
+            (None, Some("sign-in".to_string()), false)
+        );
     }
 
     /// What a person reads who signs in with tkbznonku's number's text.

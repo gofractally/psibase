@@ -25,7 +25,11 @@ const HEAD = readSigningHead(
     ),
 );
 
-/** `checker`: what the account's record answers beside the key it signs with (not given: `verify-sig`). */
+/** Two ids of checker code as an account's record answers them beside a key (8 bytes, in order), and an id as the number a claim's 8 bytes are read as. */
+const [P256, K1] = ["98a79e4eef215b72", "93a44bbb96c75121"].map((id) => Uint8Array.from(id.match(/../g)!, (b) => parseInt(b, 16)));
+const idNumber = (id: Uint8Array) => new DataView(id.buffer, id.byteOffset, 8).getBigUint64(0, true);
+
+/** `checker`: what the account's record answers beside the key it signs with (not given: the first id above). */
 const made = (
     o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown } = {},
 ) => {
@@ -47,7 +51,7 @@ const made = (
             if (rows instanceof Error) throw rows;
             return rows.map((row) => ({ ...row }));
         },
-        activeKey: async () => ({ checker: "checker" in o ? o.checker : "verify-sig", der: DER }),
+        activeKey: async () => ({ checker: "checker" in o ? o.checker : P256, der: DER }),
         head: async () => (asked.push("head"), o.head ?? HEAD),
         push: async (signed) => {
             if (o.push) throw o.push;
@@ -123,7 +127,7 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         const { transaction, proofs } = signedOf(h.pushed[0]);
         const actions = actionsOf(transaction);
         expect(actions.map((a) => [a.sender, a.service, a.method, hex(a.data)])).toEqual([[accountNumber("bob"), accountNumber("key-roots"), methodNumber("removeAppKey"), hex(packRemove("chat")!)]]);
-        expect(claimsOf(transaction).map((c) => [c.service, hex(c.data)])).toEqual([[accountNumber("verify-sig"), DER]]);
+        expect(claimsOf(transaction).map((c) => [c.service, hex(c.data)])).toEqual([[idNumber(P256), DER]]);
         expect(proofs.map(hex)).toEqual([SIGNATURE]);
         // ITS HEADER IS FOR THE HEAD THAT WAS READ: the head's block, 8 seconds of life from the head's time, the budget for its one signature.
         expect(taposOf(transaction)).toEqual({ expiration: HEAD.headTime + 8n, flags: 0, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1) });
@@ -153,13 +157,14 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
     });
 
     it("THE CLAIM'S CHECKER IS THE ONE THE ACCOUNT'S RECORD HOLDS BESIDE ITS KEY (gofractally/psibase#3275): another of the chain's key checkers is carried as it is", async () => {
-        const h = made({ rows: ROWS, checker: "verify-k1" });
+        const h = made({ rows: ROWS, checker: K1 });
         await keyRowsAsked("bob", "chat", true, h.doors);
-        expect(h.pushed.map((signed) => claimsOf(signedOf(signed).transaction).map((c) => [c.service, hex(c.data)]))).toEqual([[[accountNumber("verify-k1"), DER]]]);
+        expect(h.pushed.map((signed) => claimsOf(signedOf(signed).transaction).map((c) => [c.service, hex(c.data)]))).toEqual([[[idNumber(K1), DER]]]);
     });
 
     it("A RECORD THAT GIVES NO CHECKER BESIDE THE KEY: the key could not be read; the vault is not asked to sign, nothing is sent, nothing stays held", async () => {
-        for (const checker of [undefined, null, "", 7, "Not A Name"]) {
+        // (Nothing; what is not 8 bytes; 8 zero bytes, which name no code; and AN ACCOUNT'S NAME or an id as text: no id is read from text.)
+        for (const checker of [undefined, null, "", 7, "verify-sig", "98a79e4eef215b72", Uint8Array.of(1, 2, 3, 4, 5, 6, 7), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), new Uint8Array(8)]) {
             const h = made({ rows: ROWS, checker });
             const said = await keyRowsAsked("bob", "chat", true, h.doors).then(
                 () => "done",

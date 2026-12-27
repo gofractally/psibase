@@ -6,6 +6,7 @@
 //! The engine is `psizam::engine`; this is the chain policy on top of it.
 
 use crate::action_context::ActionContext;
+use crate::db::Database;
 use crate::error::{check_as, Cause, Error, Result};
 use crate::native_functions::{vm_options, NativeFunctions};
 use crate::transaction_context::TransactionContext;
@@ -13,7 +14,7 @@ use psibase as nt;
 use psibase::{AccountNumber, CodeByHashRow, CodeRow, DbId, VMOptions};
 use psizam::engine::{
     CodeKey, Compiled, EntryPoint, HostContext, Instance, InstanceLimits, ObtainError, Scope,
-    NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
+    ENTRY_NATIVE_BYTES_PER_BUDGET, ENTRY_NATIVE_STACK_BYTES,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -31,6 +32,15 @@ pub struct ExecutionContext {
     vm_options: psizam::admission::VmOptions,
     key: CodeKey,
     compiled: Compiled,
+    /// The cache the code was compiled by and its instance is made by: the
+    /// thread's, or for verify code named by its id the cache of the
+    /// engines that count a claim's gas (`WasmCache::claims`).
+    cache: crate::vm_engine::WasmCache,
+    /// In a counted run of verify code: how many 64 KiB pages of this
+    /// code's instance the run has paid for. The pages its memory is made
+    /// with are drawn before the instance is made (`new`), those it grows
+    /// by when the entry that grew it ends (`pay_grown`).
+    pages_paid: Cell<u64>,
     /// Made by the first call (`init`). Borrowed for as long as wasm of the
     /// service is on the stack.
     instance: RefCell<Option<Instance<NativeFunctions>>>,
@@ -43,10 +53,92 @@ pub struct ExecutionContext {
     this: Weak<ExecutionContext>,
 }
 
+/// The texts of doc/consensus/claims-build.md, 3.2: a transaction's claim
+/// names its checker by the id of its code.
+pub const CLAIM_NAMES_NO_CODE: &str = "a transaction's claim names no code";
+pub const CLAIM_CODE_NOT_HELD: &str = "the claim names code this chain does not hold";
+pub const CLAIM_NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+pub const VERIFY_CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
+/// The text of doc/consensus/tail-calls.md, section 1: code that is named
+/// by its id (the code a claim names, code that such code calls, the code
+/// a service asks to check a claim) has a tail-call instruction in it.
+pub const CODE_BY_ID_HAS_TAIL_CALL: &str = "code named by its id has a tail call: \
+    it is run by the rules of code version 0, which have none";
+
+/// The id of code as the 8 bytes it is, where a claim or a call gives it
+/// as a number: the bytes in order are the number's, lowest first.
+pub fn code_id_of_number(number: AccountNumber) -> psibase::CodeId {
+    number.value.to_le_bytes()
+}
+
+/// THE CODE AN ID NAMES (claims-build.md, 3.2, checks V2 and V3): the
+/// hash the id is bound to (native table 31), and the version of the
+/// first row of stored code of that hash which the chain runs (table 3,
+/// `vmType` 0), in the order of the keys. `None`: the id is not bound (the
+/// zero id never is), or the chain holds no such row now. It is read from
+/// the chain's state every time, so that a node which has the module
+/// compiled and one which has not agree. No value is copied.
+pub fn code_of_id(
+    database: &Database,
+    id: psibase::CodeId,
+) -> Result<Option<(psibase::Checksum256, u8)>> {
+    let bound = database.kv_get::<nt::CodeIdRow, _>(nt::CodeIdRow::DB, &nt::code_id_key(id))?;
+    let Some(bound) = bound else {
+        return Ok(None);
+    };
+    // table 3, the hash, vmType 0: every version of this code that the
+    // chain runs, the lowest first
+    let mut versions = psio::to_key(&nt::code_by_hash_key(&bound.codeHash, 0, 0));
+    versions.pop();
+    let found = database.kv_greater_equal_key(DbId::Native, &versions, versions.len())?;
+    // (a key of this table is the matched bytes and the version's one)
+    Ok(found
+        .filter(|key| key.len() == versions.len() + 1)
+        .map(|key| (bound.codeHash, key[versions.len()])))
+}
+
+/// V1 to V3 for the code a transaction's claim names, with the claim's
+/// texts: made before the code is run and also where nothing is run (a
+/// node-local pre-check stood for the run).
+pub fn check_claimed_code(database: &Database, named: AccountNumber) -> Result<()> {
+    let id = code_id_of_number(named);
+    check_as(id != [0u8; 8], Cause::Code, CLAIM_NAMES_NO_CODE)?;
+    check_as(
+        code_of_id(database, id)?.is_some(),
+        Cause::Code,
+        CLAIM_CODE_NOT_HELD,
+    )
+}
+
 /// C++ `ExecutionContextImpl::getCode`: which code runs for an account, and
-/// the database its record is in.
-fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId)> {
+/// the database its record is in; then the version its stored row is
+/// under, which for an account is the row's own.
+///
+/// In verify mode by id (claims-build.md, 3.2) `service` is no account
+/// but the id of code, as a number: the code is what the id names, it has
+/// no flag, and it runs under the strict profile (`vmVersion` 0) whatever
+/// version its row was stored under. It is judged by the rules of that
+/// version too, where it is loaded ([`ExecutionContext::new`]): bytes
+/// with a tail call in them are refused, though a row of version 2 holds
+/// them (doc/consensus/tail-calls.md, section 1).
+fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId, u8)> {
     let database = &tc.block_context.db;
+    if tc.db_mode.get().verify_by_id() {
+        let Some((code_hash, stored_version)) = code_of_id(database, code_id_of_number(service))?
+        else {
+            // (the code a claim names was looked for before this, with
+            // the claim's text: what is not held here is code it calls)
+            return Err(Error::caused(Cause::Code, VERIFY_CALLS_NOT_HELD));
+        };
+        let code = CodeRow {
+            codeNum: service,
+            flags: 0,
+            codeHash: code_hash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        return Ok((code, DbId::Native, stored_version));
+    }
     if tc.db_mode.get().is_subjective {
         // Check subjective first, then objective
         let ca = database.kv_get::<CodeRow, _>(DbId::NativeSubjective, &nt::code_key(service))?;
@@ -54,7 +146,8 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
             if ca.codeHash != [0u8; 32] {
                 ca.flags &= CodeRow::LOCAL_SERVICE_FLAGS;
                 ca.flags |= IS_LOCAL;
-                return Ok((ca, DbId::NativeSubjective));
+                let version = ca.vmVersion;
+                return Ok((ca, DbId::NativeSubjective, version));
             }
         }
     }
@@ -72,23 +165,28 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
         "service account has no code",
     )?;
     ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
-    Ok((ca, DbId::Native))
+    let version = ca.vmVersion;
+    Ok((ca, DbId::Native, version))
 }
 
 impl ExecutionContext {
     /// C++ `ExecutionContextImpl`'s constructor: finds the code and its
     /// compiled module. Nothing runs.
+    ///
+    /// `called`: in verify mode by id, the code is one the code that was
+    /// named called (it draws its `setup` from the run, below).
     pub fn new(
         tc: &Rc<TransactionContext>,
         options: &VMOptions,
         service: AccountNumber,
+        called: bool,
     ) -> Result<Rc<ExecutionContext>> {
         let database = &tc.block_context.db;
-        let (mut code, db) = get_code(tc, service)?;
+        let (mut code, db, stored_version) = get_code(tc, service)?;
         // The code itself is read only to compile it. The record must
         // still exist, so that a node with the module cached and one
         // without agree.
-        let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
+        let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, stored_version);
         check_as(
             database.kv_contains(db, &psio::to_key(&code_key))?,
             Cause::Code,
@@ -102,25 +200,66 @@ impl ExecutionContext {
             Cause::Code,
             "vmVersion is not supported",
         )?;
-        if tc.db_mode.get().verify_only {
+        if tc.db_mode.get().verify_listed {
             check_as(
                 code.flags & CodeRow::IS_VERIFY != 0,
                 Cause::Refused,
                 &format!("service account {service} cannot be used in verify mode"),
             )?;
+            // The code that checks a claim has no tail calls, whatever
+            // version a chain stores code under by default
+            // (doc/consensus/tail-calls.md, section 1). The node refuses
+            // such a row wherever it writes or takes one
+            // (`check_verify_code_version`), so no block, header or delta
+            // leads here: this is the last lock, for a row that came into
+            // a database another way.
+            check_as(
+                !psizam::admission::admits_tail_calls(code.vmVersion),
+                Cause::Refused,
+                &format!(
+                    "service account {service} cannot be used in verify mode: \
+                     its code version admits tail calls"
+                ),
+            )?;
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
+        // The engine's limit of the native stack is of one entry into a
+        // service, and the budget has to be what runs out first: 10
+        // native bytes for a byte of budget within 160 MiB, under every
+        // code version (doc/consensus/tail-calls.md, section 5). That
+        // says `max_stack_bytes` is at most 16 MiB, which the ceiling of
+        // that limit says already wherever a chain's limits are written
+        // in a block. So this refuses only a setting that came into the
+        // state without that check, as with a state loaded from a
+        // snapshot.
         check_as(
-            u64::from(options.max_stack_bytes) * NATIVE_BYTES_PER_BUDGET
-                <= SERVICE_NATIVE_STACK_BYTES,
+            u64::from(options.max_stack_bytes) * ENTRY_NATIVE_BYTES_PER_BUDGET
+                <= ENTRY_NATIVE_STACK_BYTES,
             Cause::Node,
             "max_stack_bytes is larger than the wasmtime engine's native stack allows",
         )?;
 
         let vm_options = vm_options(options);
+        let by_id = tc.db_mode.get().verify_by_id();
         let key = CodeKey::new(code.codeHash, &vm_options, code.vmVersion);
-        let cache = &tc.block_context.system_context.wasm_cache;
+        // VERIFY CODE NAMED BY ITS ID RUNS COUNTED, WHOEVER ASKED
+        // (doc/consensus/claims-build.md, 4.4): on the engines that count a
+        // claim's gas, where a run has the gas it was given and no other.
+        let cache = &if by_id {
+            tc.block_context.system_context.wasm_cache.claims()?
+        } else {
+            tc.block_context.system_context.wasm_cache.clone()
+        };
+        let draws = tc.claim_draws.get().filter(|_| by_id);
+        if let (Some(draws), true) = (draws, called) {
+            // A CODE THE RUN CALLS DRAWS `setup` the first time the check
+            // enters it (4.1): here, after the code was found (V2, V3) and
+            // before it is loaded. A run that cannot pay is over its
+            // budget, and nothing is loaded for it.
+            tc.claim_called.set(tc.claim_called.get() + 1);
+            tc.draw(u128::from(draws.setup))?;
+        }
         let compiled = match cache.get(&key) {
             Some(compiled) => compiled,
             None => {
@@ -154,14 +293,22 @@ impl ExecutionContext {
                             tc.code_not_compiled(&code.codeHash, code.vmVersion)?;
                             // The row holds the module compressed; it was
                             // held to its stated size when it was written.
-                            crate::native_functions::stored_code_module(
-                                &row.code,
-                                row.inflatedSize,
-                            )
+                            crate::native_functions::stored_code_module(&row.code, row.inflatedSize)
                         })
                     })
                     .map_err(|e| match e {
                         ObtainError::Code(error) => error,
+                        // Code named by its id is judged by the rules of
+                        // version 0: that is the version of `key`, whatever
+                        // version the row is stored under. The judging is
+                        // admission's, made before a compiler is given the
+                        // bytes, and its refusal of a tail call is said in
+                        // the rule's own words (doc/consensus/tail-calls.md,
+                        // section 1). A module compiled for version 2 is
+                        // under another key and is never what is found here.
+                        ObtainError::Refused(refusal) if by_id && refusal.is_for_a_tail_call() => {
+                            Error::caused(Cause::Code, CODE_BY_ID_HAS_TAIL_CALL)
+                        }
                         other => Error::caused(Cause::Code, other.to_string()),
                     })?;
                 cache.add(&key, &compiled);
@@ -175,12 +322,24 @@ impl ExecutionContext {
                 compiled
             }
         };
+        // THE PAGES AN INSTANCE IS MADE WITH ARE PAID BEFORE IT IS MADE
+        // (4.1, "Memory"): for each 64 KiB page the module's memory
+        // declares, the chain's page, drawn from the run here, before a
+        // byte of a data segment is copied and before anything runs. The
+        // number is the module's own, the same on every host.
+        let pages = compiled.module.memory_pages();
+        if let Some(draws) = draws {
+            tc.claim_pages.set(tc.claim_pages.get() + pages);
+            tc.draw(u128::from(pages) * u128::from(draws.page))?;
+        }
         Ok(Rc::new_cyclic(|this| ExecutionContext {
             transaction_context: Rc::downgrade(tc),
             code,
             vm_options,
             key,
             compiled,
+            cache: cache.clone(),
+            pages_paid: Cell::new(pages),
             instance: RefCell::new(None),
             active: Cell::new(std::ptr::null_mut()),
             initializing: Cell::new(false),
@@ -198,6 +357,7 @@ impl ExecutionContext {
             result_value: Vec::new(),
             buckets: Default::default(),
             in_alloc: false,
+            claim_gas: self.cache.is_for_claims(),
             index_service: self
                 .transaction_context
                 .upgrade()
@@ -239,6 +399,15 @@ impl ExecutionContext {
         // context is the instance's while it does.
         let args: Vec<u8> = ac.action.rawData.to_vec();
         let index_service = tc.db_mode.get().index.is_some();
+        // What the instance is given for this entry: what the run has left,
+        // where it is counted. ON THE ENGINES THAT COUNT A CLAIM'S GAS A RUN
+        // THAT STATES NO AMOUNT HAS NONE: not what an earlier run left in
+        // the instance (the engine makes an instance with none).
+        let given = || {
+            tc.fuel
+                .get()
+                .or_else(|| self.cache.is_for_claims().then_some(0))
+        };
         let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
             Some(name) => instance.call_void(name),
             None => {
@@ -274,8 +443,8 @@ impl ExecutionContext {
             // The service is re-entered while one of its calls is suspended
             // in a host function.
             if self.initializing.get() {
-                // The C++ would construct a second instance over the running
-                // one here. No service does this; refuse it.
+                // Refused, with this text in both nodes
+                // (doc/consensus/host-api.md, section 9).
                 return (
                     ac,
                     Err(Error::caused(
@@ -294,6 +463,13 @@ impl ExecutionContext {
             // While the nested wasm runs, no host function is suspended at
             // this level; one that calls out again sets its own context.
             self.active.set(std::ptr::null_mut());
+            // The instance entered again is the one whose call is
+            // suspended. In a run that is counted its gas went with that
+            // call (`call_impl`): it is given what the run has left, and
+            // what it leaves is the run's.
+            if let Some(fuel) = given() {
+                cx.set_fuel(fuel);
+            }
             let outcome = cx.run(stack, |cx| match name {
                 Some(name) => cx.call_void(name),
                 None => {
@@ -321,28 +497,34 @@ impl ExecutionContext {
                     cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
                 }
             });
+            if tc.fuel.get().is_some() {
+                tc.fuel.set(cx.fuel());
+            }
+            let outcome = self.pay_grown(tc, cx.memory_size(), outcome.map_err(Error::from));
             self.active.set(active);
             let ac = cx.host_mut().act_stack.pop().expect("pushed above");
-            (ac, outcome.map_err(Error::from))
+            (ac, outcome)
         } else {
             let mut guard = self.instance.borrow_mut();
             match guard.as_mut() {
                 Some(instance) => {
                     instance.host_mut().act_stack.push(ac);
-                    if let Some(fuel) = tc.fuel.get() {
+                    if let Some(fuel) = given() {
                         instance.set_fuel(fuel);
                     }
                     let outcome = instance.run(stack, enter_instance);
                     if tc.fuel.get().is_some() {
                         tc.fuel.set(instance.fuel());
                     }
+                    let outcome =
+                        self.pay_grown(tc, instance.memory().len(), outcome.map_err(Error::from));
                     let ac = instance.host_mut().act_stack.pop().expect("pushed above");
-                    (ac, outcome.map_err(Error::from))
+                    (ac, outcome)
                 }
                 None => {
                     // init: instantiate, the module's start function, the
                     // `start` export, then the entry point.
-                    let cache = &tc.block_context.system_context.wasm_cache;
+                    let cache = &self.cache;
                     // Nothing runs while the instance is made (the start
                     // function is held back), so the host object gets the
                     // action once the instance exists.
@@ -364,9 +546,17 @@ impl ExecutionContext {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
                             tc.watch_instance(&mut instance);
-                            if let Some(fuel) = tc.fuel.get() {
-                                // (the module's start function and its
-                                // `start` export are the action's too)
+                            // THE ORDER (doc/consensus/claims-build.md,
+                            // 4.4): the instance is made, THEN given the
+                            // gas, and only then does anything of the
+                            // module run (`init`: the function its start
+                            // section names, its `start` export). What a
+                            // module runs while it starts is the action's
+                            // too, and code that never ends there stops
+                            // when the gas is used. What the engine counted
+                            // while it made the instance is thrown away
+                            // here: it is in no count.
+                            if let Some(fuel) = given() {
                                 instance.set_fuel(fuel);
                             }
                             instance.host_mut().act_stack.push(ac);
@@ -383,11 +573,16 @@ impl ExecutionContext {
                             if tc.fuel.get().is_some() {
                                 tc.fuel.set(instance.fuel());
                             }
+                            let outcome = self.pay_grown(
+                                tc,
+                                instance.memory().len(),
+                                outcome.map_err(Error::from),
+                            );
                             let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                             if initialized {
                                 *guard = Some(instance);
                             }
-                            (ac, outcome.map_err(Error::from))
+                            (ac, outcome)
                         }
                     }
                 }
@@ -404,6 +599,45 @@ impl ExecutionContext {
             other => other,
         };
         (ac, outcome)
+    }
+
+    /// THE PAGES AN ENTRY GREW THE MEMORY BY ARE PAID WHEN THE ENTRY ENDS
+    /// (doc/consensus/claims-build.md, 4.1, "Memory"), however it ended:
+    /// for each 64 KiB page the instance's memory has now beyond those the
+    /// run has paid for, the chain's page, drawn from what the run has
+    /// left. A memory does not shrink, so its size at the end is the most
+    /// it had. A run that cannot pay is over its budget, whatever else the
+    /// entry did.
+    ///
+    /// Not at the `memory.grow` itself: the engine's own charge for a page
+    /// is taken before or after the grow by what its compiler sees of the
+    /// operand (4.1), and its limiter, which is asked at every grow, cannot
+    /// reach the gas. The size is read from the instance here, which hangs
+    /// on no host; the total a run is held to is the same wherever the
+    /// draw is made.
+    ///
+    /// `outcome`: what the entry ended with; `memory_bytes`: the size of
+    /// the instance's memory now. Called after what the instance left is
+    /// in the context's `fuel`.
+    fn pay_grown(
+        &self,
+        tc: &TransactionContext,
+        memory_bytes: usize,
+        outcome: Result<()>,
+    ) -> Result<()> {
+        let Some(draws) = tc.claim_draws.get().filter(|_| self.cache.is_for_claims()) else {
+            return outcome;
+        };
+        let pages = (memory_bytes as u64).div_ceil(psizam::engine::claim_draws::PAGE_BYTES);
+        let paid = self.pages_paid.get();
+        if pages <= paid {
+            return outcome;
+        }
+        self.pages_paid.set(pages);
+        let grown = pages - paid;
+        tc.claim_pages.set(tc.claim_pages.get() + grown);
+        tc.draw(u128::from(grown) * u128::from(draws.page))
+            .and(outcome)
     }
 
     /// C++ `onTransferControl`: what a caller exported is what the callee

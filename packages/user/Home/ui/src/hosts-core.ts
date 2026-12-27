@@ -134,6 +134,66 @@ export const linesOf = (answer: unknown, app: string): OutsideLine[] => {
 /** Whether the list has the line the dock's question writes: `app`'s own plugin, the host of files at `domain`. */
 export const hasLine = (lines: OutsideLine[], app: string, domain: string): boolean => lines.some((l) => l.app === app && l.via === app && l.host === hostOf(domain));
 
+/**
+ * THE SUPERVISOR'S LIST, AS SETTINGS SHOWS IT: the lines of each of the account's apps, as they were last read from the
+ * supervisor. The dock keeps no list of its own: this is what was last read, for drawing, and is nothing an app is
+ * answered from.
+ *   `due`: said where Settings draws the section. The lines are read where what is held is not this account's, or not
+ *   of the apps the dock has now; else nothing is asked.
+ *   `read`: read again whatever is held (a line was taken back).
+ *   `shown`: the lines to draw, for who is signed in now; another account's are never shown.
+ *   `unread`: WHAT WAS READ HOLDS NO LONGER, because the supervisor's records were erased (erase-core.ts). The lines
+ *   are shown no longer, at once; they are read again when the section is next drawn, which is at once where it is the
+ *   one in view (whoever draws is told); and an answer to an asking from before the erasing is not kept.
+ * NOTHING HERE RUNS ON A CLOCK, and nothing asks by itself.
+ */
+export const linesKept = (deps: {
+    /** Who is signed in. */
+    who(): string | null;
+    /** The apps the dock has now. */
+    apps(): readonly string[];
+    /** The supervisor's lines for these apps, once it has answered for each. Undefined: there is nobody to ask yet. */
+    list(apps: readonly string[]): Promise<OutsideLine[]> | undefined;
+    /** What is to be drawn may be another now. */
+    changed(): void;
+}) => {
+    let lines: OutsideLine[] = [];
+    let linesFor = "";
+    /** How many apps the list was last asked for: asked again when the dock's apps are read. */
+    let linesOf = -1;
+    /** How often the supervisor's records were erased: what was asked before the last time is not kept. */
+    let erased = 0;
+    const read = () => {
+        const as = deps.who();
+        if (!as) return;
+        const asked = [...deps.apps()];
+        const answer = deps.list(asked);
+        if (!answer) return;
+        if (linesFor !== as) lines = [];
+        linesFor = as;
+        linesOf = asked.length;
+        const then = erased;
+        void answer.then((all) => {
+            if (deps.who() !== as || erased !== then) return;
+            lines = all;
+            deps.changed();
+        });
+    };
+    return {
+        due() {
+            if (linesFor !== deps.who() || linesOf !== deps.apps().length) read();
+        },
+        read,
+        shown: (): readonly OutsideLine[] => (linesFor === deps.who() ? lines : []),
+        unread() {
+            lines = [];
+            linesOf = -1;
+            erased++;
+            deps.changed();
+        },
+    };
+};
+
 /** The most of an account's own list of hosts the dock reads. */
 export const MAX_OWN_HOSTS = 16;
 /**

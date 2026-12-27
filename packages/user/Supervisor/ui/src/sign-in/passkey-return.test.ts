@@ -4,6 +4,8 @@
 // once, whether or not the address also carries a `pk_state`.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { renewedLogIn } from "./once-more";
+
 const asked: { op: string; handle?: string }[] = [];
 vi.mock("../vault-client", () => ({
     shareVaultFrame: () => undefined,
@@ -64,11 +66,85 @@ describe("a handle in the sign-in page's address", () => {
         expect(window.sessionStorage.getItem(HOP_KEY)).toBeNull();
     });
 
+    // THE VAULT'S PAGE MADE NO PASSKEY because this network cannot check a new account's key (Vault ui passkey/signing.ts
+    // `noNewPasskey`): it comes back with the code alone, and the sentence is this page's own, by the code.
+    for (const [code, sentence] of [
+        ["network-cannot", "This network cannot create accounts yet. No passkey was made."],
+        ["no-answer", "The network did not answer. No passkey was made: try again."],
+    ])
+        it(`back with pk_error=${code}: what was begun carries on with that code's own sentence, whatever message the address carries beside it`, async () => {
+            const { takeReturn } = await import("./passkey");
+            const said: (string | undefined)[] = [];
+            for (const beside of ["", "&pk_message=anything+else"]) {
+                window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "signin", name: "alice" } }));
+                at(`${PAGE}?app=tokens&pk_error=${code}${beside}&pk_state=s1`);
+                said.push((await takeReturn())?.error?.message);
+            }
+            expect(said).toEqual([sentence, sentence]);
+        });
+
+    it("a code this page has no sentence for is said in the vault's page's words, or in the general ones; a member every object has is no code", async () => {
+        const { takeReturn } = await import("./passkey");
+        const said: (string | undefined)[] = [];
+        for (const marks of ["pk_error=failed&pk_message=The+passkey+was+not+made.", "pk_error=failed", "pk_error=constructor"]) {
+            window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "signin", name: "alice" } }));
+            at(`${PAGE}?app=tokens&${marks}&pk_state=s1`);
+            said.push((await takeReturn())?.error?.message);
+        }
+        expect(said).toEqual(["The passkey was not made.", "Something went wrong. Try again.", "Something went wrong. Try again."]);
+    });
+
     it("an address with none of it is left as it is", async () => {
         const { takeReturn } = await import("./passkey");
         at(`${PAGE}?app=tokens&path=%2F`);
         expect(await takeReturn()).toBeUndefined();
         expect(window.location.href).toBe(`${PAGE}?app=tokens&path=%2F`);
         expect(asked).toEqual([]);
+    });
+});
+
+// THE WORD OF A LOG-IN PRESSED ON THE SCREEN THAT SAYS THE ACCOUNT'S KEYS WERE REPLACED (`Resume.renewed`; once-more.ts
+// `renewedLogIn`, gofractally/psibase#3369): after such a log-in the app's kept login is given up. Where the passkey
+// was asked for on the vault's own page the word comes back as the name does: in what this tab left for that visit,
+// for the visit's own state, once. Nothing else says it.
+describe("the word that a log-in was pressed on the replaced-keys screen, back from the vault's page", () => {
+    beforeEach(() => {
+        asked.length = 0;
+        window.sessionStorage.clear();
+    });
+
+    it("WHAT THIS TAB LEFT FOR THE VISIT comes back with it, the word beside the name: that log-in gives up the app's kept login", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s2", resume: { kind: "signin", name: "alice", renewed: true } }));
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=s2`);
+        const back = await takeReturn();
+        expect(back?.resume).toEqual({ kind: "signin", name: "alice", renewed: true });
+        expect(renewedLogIn("alice", undefined, back?.resume)).toBe(true);
+    });
+
+    it("TAKEN ONCE: the same address loaded again carries nothing on, and so gives up no login", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s2", resume: { kind: "signin", name: "alice", renewed: true } }));
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=s2`);
+        await takeReturn();
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=s2`);
+        expect(await takeReturn()).toBeUndefined();
+    });
+
+    it("NOT THIS TAB'S OWN (the address carries another state than the tab left): nothing carries on, whatever word was kept, and what was kept is gone", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s2", resume: { kind: "signin", name: "alice", renewed: true } }));
+        at(`${PAGE}?app=tokens&pk_error=cancelled&pk_state=other`);
+        expect(await takeReturn()).toBeUndefined();
+        expect(window.sessionStorage.getItem(HOP_KEY)).toBeNull();
+    });
+
+    it("AN ADDRESS CANNOT SAY IT: where the tab left no such word, none comes back, whatever the address carries and whatever this document shows", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s3", resume: { kind: "signin", name: "alice" } }));
+        at(`${PAGE}?app=tokens&renewed=true&pk_error=cancelled&pk_state=s3`);
+        const back = await takeReturn();
+        expect(back?.resume).toEqual({ kind: "signin", name: "alice" });
+        expect(renewedLogIn("alice", "alice", back?.resume)).toBe(false);
     });
 });

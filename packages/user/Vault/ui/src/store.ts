@@ -99,7 +99,18 @@ export interface VaultRecord {
      * the passkey anew.
      */
     lockedAt?: number;
+    /**
+     * WHAT LAST OPENED THIS VAULT WAS NO PASSKEY: the account's secret key was typed in a passkey's place, and the id
+     * its wrapper is kept under only stands in for a passkey's (passkey/secret-key.ts). Kept in the clear, as the id
+     * is; it opens nothing, and says only which question the vault's pages ask first while the vault is locked: the
+     * key, with no passkey named to the device (gofractally/psibase#3314). Absent: a passkey, or a vault from before
+     * this was kept, which is asked for a passkey as ever. One writer (`noteOpenedBy`), one reader (`opensByKey`).
+     */
+    byKey?: true;
 }
+
+/** The mark of a vault that is opened with its account's secret key: read here and nowhere else. */
+export const opensByKey = (record: Pick<VaultRecord, "byKey"> | undefined): boolean => record?.byKey === true;
 
 /** What the encrypted state holds. */
 export interface Contents {
@@ -276,6 +287,18 @@ export const addWrapper = async (id: string, wrapper: Wrapper) => {
     if (!record) throw new Error("No vault to add a passkey to.");
     await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
     await copied(id);
+};
+
+/**
+ * Notes what just opened (or made) the vault `id`: the account's secret key, typed (`byKey`), or a passkey. Written
+ * here and nowhere else, at every making and every unlock (session.ts `openWith`), so a passkey that opens the vault
+ * later takes the mark away, and a vault from before gets its mark the next time its key opens it.
+ */
+export const noteOpenedBy = async (id: string, byKey: boolean) => {
+    const record = await load(id);
+    if (!record || opensByKey(record) === byKey) return;
+    const { byKey: _was, ...rest } = record;
+    await save({ ...rest, ...(byKey ? { byKey: true as const } : {}) });
 };
 
 /** This vault's V was found to be P itself (a vault restored from a backup file of a vault made by the same passkey). */
@@ -456,15 +479,38 @@ interface Restoring {
     iv: Uint8Array;
     data: ArrayBuffer;
     state?: VaultRecord["state"];
+    /**
+     * The file said the vault it was saved from was last opened with the account's secret key (session.ts
+     * `BackupFile.byKey`). A HINT and nothing else: it decides only which of the two the unlock that follows asks for
+     * first (`heldRestore`). The record that unlock makes is marked from what was used there (`noteOpenedBy`).
+     */
+    byKey?: true;
     until: number;
 }
 
-export const holdRestore = async (id: string, v: Uint8Array, state?: VaultRecord["state"]) => {
+export const holdRestore = async (id: string, v: Uint8Array, state?: VaultRecord["state"], byKey = false) => {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, v as BufferSource);
-    await run("readwrite", (s) => s.put({ id: `restore:${id}`, key, iv, data, state, until: Date.now() + PROVED_MS }));
+    const held: Restoring = { id: `restore:${id}`, key, iv, data, state, ...(byKey ? { byKey: true as const } : {}), until: Date.now() + PROVED_MS };
+    await run("readwrite", (s) => s.put(held));
 };
+
+/**
+ * WHAT A VAULT HELD FROM ITS BACKUP FILE SAYS OPENED THE VAULT IT WAS SAVED FROM, read without taking it: it stands
+ * in a record's place for the one reader (`opensByKey`) where the account has no vault here yet. None where nothing
+ * is held, where what is held has run out, and where the file said nothing.
+ */
+export const heldRestore = async (id: string): Promise<Pick<VaultRecord, "byKey"> | undefined> => {
+    const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;
+    return found && found.until > Date.now() && found.byKey === true ? { byKey: true } : undefined;
+};
+
+/**
+ * WHAT SAYS WHICH OF THE TWO OPENS THE VAULT `id`, for the question its pages ask first: its record; and where the
+ * account has no vault here yet, a vault held from its backup file, in the record's place.
+ */
+export const markOf = async (id: string): Promise<Pick<VaultRecord, "byKey"> | undefined> => (await load(id)) ?? (await heldRestore(id));
 
 export const takeRestore = async (id: string): Promise<{ v: Uint8Array; state?: VaultRecord["state"] } | undefined> => {
     const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;

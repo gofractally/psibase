@@ -117,10 +117,36 @@ struct SigArgs {
     /// file holding one (see `psibase key generate`), a path to a
     /// PEM/DER-encoded private key file, or a PKCS #11 URI.
     /// Prefer a file: a key typed on the command line stays in the shell's history.
-    /// For an account that chose a verify service other than the default
-    /// for its key, write VERIFIER=KEY (e.g. verify-br1=alice.pem).
+    /// Which code checks a key's signature is read from the chain: from
+    /// the record of an account that sends (or of one named with
+    /// --key-of) where that account holds the key, otherwise from the
+    /// node's list of the chain's key checkers.
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
+
+    /// An account whose key a --sign key is, where it is not a sender: the
+    /// account that owns the sender (e.g. the producer's account, whose
+    /// key authorizes `root`). Repeatable.
+    ///
+    /// Its record is read for the checker stored with the key, and for a
+    /// key it holds it decides: the senders' records are not looked at
+    /// for that key. Two accounts named here that hold one key under
+    /// different checkers cannot be signed for in one transaction; without
+    /// this option the same holds among the senders.
+    ///
+    /// Name an account only where it is needed. If it holds the key under
+    /// one checker and a sender holds the same key under another, the
+    /// transaction is signed for the named account and the node refuses
+    /// that sender's own actions: a transaction that passes without this
+    /// option can fail with it.
+    ///
+    /// A record auth-sig still holds for an account that has since chosen
+    /// another auth service is read like any other. The records of
+    /// auth-multi (the member keys of a shared account) are not read by
+    /// this tool, and this option does not reach them.
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    key_of: Vec<AccountNumber>,
 
     /// Stages transactions instead of executing them immediately
     #[clap(long, value_name = "ACCOUNT")]
@@ -154,7 +180,8 @@ struct AccountArgs {
     /// one that does changes its keys with auth-sig's setActive and
     /// requestOwnerChange actions. VERIFIER=KEY chooses a verify service
     /// other than the default for the key (e.g. verify-br1=alice.pub);
-    /// the account then signs with -s VERIFIER=KEY.
+    /// the account signs with -s KEY all the same: the checker stored
+    /// with its key is read from its record.
     /// KEY may be a PEM/DER-encoded public key file, a PKCS #11 URI, or a
     /// secp256k1 private key in WIF or a file holding one, which stands for
     /// its public key.
@@ -438,8 +465,10 @@ enum FilesCommand {
     /// List a folder of an account's files (default: the top one, where
     /// its releases are)
     ///
-    /// A folder that holds an app.json is marked as an app folder, and the
-    /// one whose site is the account's site now as live.
+    /// A folder that holds an app.json is marked as an app folder, and
+    /// such a folder whose id is the id of the folder kept at /site as
+    /// kept at /site. The mark is of the path: what the account's
+    /// address serves is not read here.
     Ls(FilesLsArgs),
 
     /// Print the IPFS handle of each file: what the Files app names a
@@ -655,6 +684,14 @@ struct LoginArgs {
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
 
+    /// An account whose key a --sign key is, where it is not the account
+    /// logging in but one that owns it (repeatable). For a key it holds
+    /// its record decides. Records of auth-multi are not read: see the
+    /// same option of the commands that push transactions.
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    key_of: Vec<AccountNumber>,
+
     /// The account logging in
     #[arg(value_parser = AccountNumber::from_exact)]
     user: AccountNumber,
@@ -752,11 +789,68 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
 
+    /// Print the id of each file as code: the id `deploy` stores it under
+    ///
+    /// The chain names code by the first 8 bytes of the SHA-256 of the
+    /// bytes that are stored for it, and what is stored is the module
+    /// COMPRESSED. This prints the id of what THIS build of the tool
+    /// would store for the file: the module compressed exactly as
+    /// `deploy` sends it. Another compressor, or another build of this
+    /// one, can make other bytes of the same module, and so another id
+    /// for the same program, which the chain allows. To compare deployed
+    /// code with a build, compare the modules, never the ids.
+    ///
+    /// One line for each file, as sha256sum writes one: the id (its 8
+    /// bytes as 16 hex digits, in lower case), two spaces, the file. No
+    /// node is asked.
+    CodeId(CodeIdArgs),
+
     /// Print help for the subcommands
     Help { command: Vec<OsString> },
 
     #[command(external_subcommand)]
     External(Vec<OsString>),
+}
+
+#[derive(Args, Debug)]
+struct CodeIdArgs {
+    /// The files: each a module as it was built, not compressed
+    #[clap(required = true, value_name = "FILE")]
+    files: Vec<PathBuf>,
+
+    /// Write the 8 bytes of each id as they are, in the order of the
+    /// files, and nothing else
+    #[clap(long)]
+    raw: bool,
+}
+
+/// `psibase code-id`: what it writes to standard output. The id of a file
+/// is that of the code `deploy` sends for it: the module compressed as
+/// [`set_code_action`] compresses one ([`psibase::compress_code`]), the
+/// SHA-256 of that, its first 8 bytes ([`psibase::code_id`]). Every file
+/// is read before anything is handed back: a file that cannot be read
+/// fails the whole.
+fn code_id_output(args: &CodeIdArgs) -> Result<Vec<u8>, anyhow::Error> {
+    let mut out = Vec::new();
+    for path in &args.files {
+        let module =
+            std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        let id = psibase::code_id(&Sha256::digest(psibase::compress_code(&module)).into());
+        if args.raw {
+            out.extend_from_slice(&id);
+        } else {
+            // In lower case, as an id is written wherever a person reads one.
+            let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+            out.extend_from_slice(format!("{hex}  {}\n", path.display()).as_bytes());
+        }
+    }
+    Ok(out)
+}
+
+fn code_id(args: &CodeIdArgs) -> Result<(), anyhow::Error> {
+    use std::io::Write;
+    std::io::stdout().write_all(&code_id_output(args)?)?;
+    Ok(())
 }
 
 fn store_sys(
@@ -805,6 +899,13 @@ fn sequenced_turn() -> &'static futures::lock::Mutex<()> {
 /// (`ReplayMode::for_keys`). In hash mode the expiration is the head
 /// block's time + 8 seconds, and a refusal of it is answered by reading
 /// the head and signing again, once.
+///
+/// Each key's claim names the id of the code that checks it, read from
+/// the same node at the same moment (doc/consensus/claims-build.md, 3.4):
+/// the id stored with the key for a --key-of account or, where none of
+/// those holds the key, for a sender (`psibase::SignsFor`); else the id
+/// of the code the key type's checker account holds now. A refused push
+/// names a key that signed as a key no account holds.
 async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
     base_url: &Url,
     client: &reqwest::Client,
@@ -820,14 +921,17 @@ async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
         ReplayMode::Sequenced => Some(sequenced_turn().lock().await),
         ReplayMode::Hash => None,
     };
+    let signs_for = psibase::SignsFor::of_actions(&actions, &sig_args.key_of).with_key_of();
     push_at_head(
         base_url,
         client,
-        |head| {
+        &sig_args.sign,
+        &signs_for,
+        |head, keys| {
             Ok(sign_transaction(
                 head.transaction(mode, actions.clone()),
                 head,
-                &sig_args.sign,
+                keys,
             )?)
         },
         false,
@@ -1993,6 +2097,9 @@ async fn upload_steps(
 ) -> Result<(), anyhow::Error> {
     let account = args.sender;
     let plan = &folder.plan;
+    // (Said last: an upload below /site changes the folder kept there and
+    // publishes nothing.)
+    let not_published = upload.not_published(account.number());
     // Chunks: any order, each action (at most two chunks) a transaction of its own.
     for group in upload.chunks.chunks(4) {
         try_join_all(
@@ -2009,19 +2116,30 @@ async fn upload_steps(
         send_actions(args, client, batch).await?;
         *structure_done += n;
     }
-    // The folder gets its name in the account's files: one write.
-    match upload.name {
-        None => println!(
+    // The folder gets its name in the account's files and, where that
+    // name is /site, is published as the account's pages: one transaction.
+    let (names, publishes) = (upload.names, upload.publishes);
+    if !upload.last.is_empty() {
+        send_actions(args, client, upload.last).await?;
+    }
+    if names {
+        println!(
+            "Uploaded. {account}{} is now folder {}",
+            folder.path, plan.id
+        );
+    } else if publishes {
+        println!("{account}{} is this folder already", folder.path);
+    } else {
+        println!(
             "{account}{} is this folder already: nothing to do",
             folder.path
-        ),
-        Some(action) => {
-            send_actions(args, client, vec![action]).await?;
-            println!(
-                "Uploaded. {account}{} is now folder {}",
-                folder.path, plan.id
-            );
-        }
+        );
+    }
+    if publishes {
+        println!("Published. The code entry of {account}'s pages names this folder and the file store holds it: it is what the address of {account} serves");
+    }
+    if let Some(line) = not_published {
+        println!("{line}");
     }
     Ok(())
 }
@@ -2289,7 +2407,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
         &code,
         site_before.as_deref(),
         listed.as_deref(),
-    );
+    )?;
     let actions = deploy.actions.clone();
     if let Err(error) = send_actions(args, &client, actions).await {
         eprintln!(
@@ -2319,6 +2437,7 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     } else {
         println!("  site   {app_name}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
+    println!("  pages  published: the code entry of {app_name}'s pages names this folder and the file store holds it");
     {
         use psibase::app_deploy::StoreOutcome;
         // What the store shows is asked again after the deploy (a
@@ -2461,7 +2580,8 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
     let api = &args.node_args.api;
     let account = args.sender;
     let path = format!("/{}", args.path.as_deref().unwrap_or("").trim_matches('/'));
-    let site_now = folder_at(api, &mut client, account, "/site").await?;
+    // The folder kept at /site: the path, not what is published.
+    let kept_at_site = folder_at(api, &mut client, account, "/site").await?;
     let mut after = String::new();
     let mut first = true;
     loop {
@@ -2497,11 +2617,11 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
                     stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await?
                 {
                     if kind == "file" {
-                        notes.push("app folder".to_string());
-                        // Live: it is the account's site now (the same folder under the name /site).
-                        if entry.name != "site" && Some(&entry.handle) == site_now.as_ref() {
-                            notes.push("live".to_string());
-                        }
+                        notes = psibase::app_deploy::app_folder_notes(
+                            &inside,
+                            &entry.handle,
+                            kept_at_site.as_deref(),
+                        );
                     }
                 }
             }
@@ -3800,11 +3920,10 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         root_host,
         made_at,
     )];
-    // A login names no block. The chain's current pair, which its budget
-    // is counted in, is read from the node it is sent to.
-    let pair = psibase::get_signing_head(&args.node_args.api, client.clone())
-        .await?
-        .pair();
+    // A login is signed with the keys the account would sign a
+    // transaction with: each claim names the id read for its key, from
+    // the account's record first.
+    let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of).with_key_of();
     let tapos = Tapos {
         expiration: expiration,
         flags: Tapos::DO_NOT_BROADCAST_FLAG,
@@ -3817,12 +3936,25 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         claims: vec![],
     };
 
-    let reply: LoginReply = as_json(
-        client
-            .post(transact::SERVICE.url(&args.node_args.api)?.join("/login")?)
-            .header("Content-Type", "application/octet-stream")
-            .header("Accept", "application/json")
-            .body(psio::to_pssz(&psibase::sign_login(trx, pair, &args.sign)?)),
+    // A login names no block. The ids and the chain's current pair, which
+    // its budget is counted in, are read from the node it is sent to. A
+    // refused login names a key that signed as a key no account holds.
+    let login = transact::SERVICE.url(&args.node_args.api)?.join("/login")?;
+    let reply: LoginReply = psibase::login_at_head(
+        &args.node_args.api,
+        &client,
+        &args.sign,
+        &signs_for,
+        trx,
+        |signed| {
+            as_json(
+                client
+                    .post(login)
+                    .header("Content-Type", "application/octet-stream")
+                    .header("Accept", "application/json")
+                    .body(signed),
+            )
+        },
     )
     .await?;
     println!("{} {}", reply.token_type, reply.access_token);
@@ -4018,6 +4150,42 @@ async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::E
 }
 
 #[cfg(test)]
+mod signing_tests {
+    use super::BasicArgs;
+    use clap::Parser;
+
+    /// `--key-of` is taken by a command that pushes and by `login`, as
+    /// often as it is given; `VERIFIER=KEY` is no key to sign with.
+    #[test]
+    fn the_signing_options_name_accounts_and_keys_alone() {
+        let parsed = BasicArgs::try_parse_from([
+            "psibase", "login", "alice", "--key-of", "prod", "--key-of", "bob",
+        ])
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+        assert_eq!(parsed, Ok(()));
+        let parsed =
+            BasicArgs::try_parse_from(["psibase", "login", "alice", "--key-of", "Not A Name"]);
+        assert!(parsed.is_err());
+
+        let key = psibase::generate_k1_private_key();
+        let wif = psibase::wif_encode(&key.secret, key.compressed, key.network).unwrap();
+        assert!(BasicArgs::try_parse_from(["psibase", "login", "alice", "-s", &wif]).is_ok());
+        let refused = BasicArgs::try_parse_from([
+            "psibase",
+            "login",
+            "alice",
+            "-s",
+            &format!("verify-k1={wif}"),
+        ])
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("give the key alone"), "{refused}");
+    }
+}
+
+#[cfg(test)]
 mod token_tests {
     use super::authorization_of;
 
@@ -4039,6 +4207,170 @@ mod token_tests {
         assert!(authorization_of("").is_err());
         assert!(authorization_of("Bearer ").is_err());
         assert!(authorization_of("Basic abc def").is_err());
+    }
+}
+
+#[cfg(test)]
+mod code_id_tests {
+    use super::{code_id_output, BasicArgs, CodeIdArgs, Command};
+    use clap::Parser;
+    use psibase::services::setcode;
+    use sha2::{Digest, Sha256};
+    use std::path::{Path, PathBuf};
+
+    /// A small module: no section but one custom one.
+    const SMALL: &[u8] = b"\0asm\x01\0\0\0\0\x06\x04note\x2a";
+
+    /// A module that is not small, and that a compressor makes much
+    /// smaller: the same, with a custom section of 3,000 bytes after it.
+    fn larger() -> Vec<u8> {
+        let mut module = SMALL.to_vec();
+        // The section: id 0, its size (3,005, as LEB128), a name of 4
+        // bytes and the bytes.
+        module.extend([0x00, 0xbd, 0x17, 0x04]);
+        module.extend(b"data");
+        module.extend((0..3000u32).map(|i| (i % 7) as u8));
+        module
+    }
+
+    /// A folder of this test's own, beside the test program (inside the
+    /// build tree), and the files written into it: removed when dropped.
+    struct Files(PathBuf);
+
+    impl Files {
+        fn new(test: &str) -> Files {
+            let folder = std::env::current_exe()
+                .expect("the test program's path")
+                .parent()
+                .expect("its folder")
+                .join(format!("code-id-{test}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).expect("the folder");
+            Files(folder)
+        }
+
+        fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).expect("the file");
+            path
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The id of the code `deploy` would send for `module`: of the `code`
+    /// argument of the action it forms, by the library's own id function.
+    fn id_of_what_deploy_sends(module: &[u8]) -> [u8; 8] {
+        let action = psibase::set_code_action(psibase::account!("alice"), module.to_vec());
+        let sent: setcode::action_structs::setCode =
+            psio::from_pssz(&action.rawData).expect("setCode's arguments");
+        assert_ne!(sent.code, module, "what is sent is the module compressed");
+        psibase::code_id(&Sha256::digest(&sent.code).into())
+    }
+
+    fn line(id: [u8; 8], file: &Path) -> String {
+        let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{hex}  {}\n", file.display())
+    }
+
+    /// THE FAULTS THIS CATCHES: an id printed that is not the id the chain
+    /// stores the file's code under when this tool deploys it (the id of
+    /// the module's own bytes, which are not what is stored; another
+    /// compression than `deploy` sends; other bytes of the hash than its
+    /// first 8, or in another order); the ids of two files swapped; and
+    /// the 8 raw bytes written as text, or with anything around them.
+    #[test]
+    fn the_id_printed_is_the_id_of_the_code_deploy_would_send() {
+        let files = Files::new("printed");
+        let larger = larger();
+        let small_at = files.file("small.wasm", SMALL);
+        let larger_at = files.file("larger.wasm", &larger);
+        let small = id_of_what_deploy_sends(SMALL);
+        let large = id_of_what_deploy_sends(&larger);
+        assert_ne!(small, large);
+        // The library's own id function, on the small module as the
+        // library compresses one.
+        assert_eq!(
+            small,
+            psibase::code_id(&Sha256::digest(psibase::compress_code(SMALL)).into())
+        );
+        // It is not the id of the module as it was built.
+        assert_ne!(small, psibase::code_id(&Sha256::digest(SMALL).into()));
+
+        let asked = |files: &[&PathBuf], raw: bool| {
+            code_id_output(&CodeIdArgs {
+                files: files.iter().map(|file| (*file).clone()).collect(),
+                raw,
+            })
+            .expect("the files can be read")
+        };
+        assert_eq!(
+            String::from_utf8(asked(&[&small_at, &larger_at], false)).expect("text"),
+            line(small, &small_at) + &line(large, &larger_at)
+        );
+        assert_eq!(
+            String::from_utf8(asked(&[&larger_at], false)).expect("text"),
+            line(large, &larger_at)
+        );
+        assert_eq!(
+            asked(&[&small_at, &larger_at], true),
+            [small, large].concat()
+        );
+        assert_eq!(
+            asked(&[&larger_at, &small_at], true),
+            [large, small].concat()
+        );
+    }
+
+    /// THE FAULT THIS CATCHES: a file that cannot be read printed with an
+    /// id (of no bytes), or the ids of the files before it written as if
+    /// all had been read. Nothing is written, and the file is named.
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_and_nothing_is_printed() {
+        let files = Files::new("unread");
+        let small_at = files.file("small.wasm", SMALL);
+        let missing = files.0.join("missing.wasm");
+        for raw in [false, true] {
+            let refused = code_id_output(&CodeIdArgs {
+                files: vec![small_at.clone(), missing.clone()],
+                raw,
+            })
+            .unwrap_err()
+            .to_string();
+            assert_eq!(refused, format!("Cannot read {}", missing.display()));
+        }
+    }
+
+    /// THE FAULT THIS CATCHES: the subcommand under another name, taking
+    /// no file, or `--raw` not taken.
+    #[test]
+    fn the_subcommand_takes_files_and_raw() {
+        let parsed =
+            |args: &[&str]| match BasicArgs::try_parse_from(args).map(|parsed| parsed.command) {
+                Ok(Some(Command::CodeId(args))) => Ok((args.files, args.raw)),
+                Ok(other) => panic!("parsed as {other:?}"),
+                Err(why) => Err(why.kind()),
+            };
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            parsed(&["psibase", "code-id", "a.wasm", "b.wasm"]),
+            Ok((paths(&["a.wasm", "b.wasm"]), false))
+        );
+        assert_eq!(
+            parsed(&["psibase", "code-id", "--raw", "a.wasm"]),
+            Ok((paths(&["a.wasm"]), true))
+        );
+        assert_eq!(
+            parsed(&["psibase", "code-id", "a.wasm", "--raw"]),
+            Ok((paths(&["a.wasm"]), true))
+        );
+        assert_eq!(
+            parsed(&["psibase", "code-id"]),
+            Err(clap::error::ErrorKind::MissingRequiredArgument)
+        );
     }
 }
 
@@ -4094,6 +4426,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::ProveKey(args) => prove_key(&args).await?,
         Command::Config(config) => handle_cli_config_cmd(&config)?,
         Command::Key(command) => handle_cli_key_cmd(&command)?,
+        Command::CodeId(args) => code_id(&args)?,
         Command::Help { command } => print_help(&command)?,
         Command::External(argv) => handle_external(&argv)?,
     }
