@@ -69,8 +69,8 @@ export function peerPermission(context: Context) {
     };
     const rule = (app: string, account: string, known: boolean): Access =>
         current() && p ? access(p, app, account, known, account === owner) : never;
-    const permission = async (app: string, account: string) => {
-        const granted = () => valid(app) && !!p && status(p, app) === "allowed";
+    const permission = async (app: string, account: string, listening?: () => boolean) => {
+        const granted = () => valid(app) && !!p && (status(p, app) === "allowed" || !!listening?.());
         if (!granted() || !accountNamePattern.test(account) || p?.people.get(account)?.blocked) return never;
         const db = store;
         const known = account === owner || await context.contact(account);

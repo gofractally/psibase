@@ -929,6 +929,38 @@ describe("Supervisor peer controls", () => {
         expect(told).toEqual([]);
     });
 
+    it("takes live commands and events only for the current Home identity, channel and installed app", async () => {
+        const value = { receive: true, notify: true, presence: "away" as const, receipts: false };
+        const peerLive = vi.fn(), peerAccess = vi.fn(), peerLiveAccess = vi.fn(async () => value);
+        const { carry, posted, unserved } = made("alice", { peerLive, peerLiveAccess, peerAccess });
+        const command = { op: "live", id: 1, app: "chat", action: "present" };
+        expect(carry.peerLive("alice", command)).toBe(false);
+        carry.back(event({ op: "chain" }));
+        unserved.add("gone");
+        expect(carry.peerLive("alice", { ...command, app: "gone" })).toBe(false);
+        expect(carry.peerLive("alice", { ...command, op: "apps" })).toBe(false);
+        expect(carry.peerLive("bob", command)).toBe(false);
+        expect(carry.peerLive("alice", command)).toBe(true);
+        expect(posted).toEqual([ask("peer-control", {command:{ ...command, user:"alice", chain:"dev" }}, "dock")]);
+        const access = { op: "access", id: 4, live: true, app: "chat", account: "bob" };
+        carry.back(event(access));
+        await Promise.resolve();
+        expect(peerLiveAccess).toHaveBeenCalledWith("chat", "bob");
+        expect(peerAccess).not.toHaveBeenCalled();
+        expect(posted.at(-1)?.command).toMatchObject({op:"answer",id:4,value});
+        for (const op of ["live-result", "live-event", "ring", "ring-end"]) {
+            const m = {op, app:"chat"};
+            carry.back(event(m, "dock/chat"));
+            carry.back(event({...m,app:"gone"}));
+            carry.back(event({...m,user:"bob"}));
+            carry.back(event({...m,chain:"wrong"}));
+            expect(peerLive).not.toHaveBeenCalled();
+            carry.back(event(m));
+            expect(peerLive).toHaveBeenCalledWith({...m,user:"alice",chain:"dev"});
+            peerLive.mockClear();
+        }
+    });
+
     it("drops a pending peer read on a network switch and ignores late or misaddressed responses", async () => {
         const { carry, posted } = made();
         const cid = Uint8Array.from([1, 85, 18, 32, ...new Uint8Array(32)]);

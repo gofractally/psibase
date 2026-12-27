@@ -147,3 +147,43 @@ describe("Supervisor background delivery", () => {
         session.close();
     });
 });
+
+describe("Foreground channels", () => {
+    it("waits for unlock and rebinds a listener without opening a background outbox", async () => {
+        vi.stubGlobal("RTCPeerConnection", class {});
+        const f = fixture(),
+            events: Record<string, unknown>[] = [];
+        let serial = 0;
+        const session = peerSession({
+            user: "alice",
+            chain: "chain",
+            open() {
+                const name = (++serial).toString().padStart(16, "0");
+                return { ...port, instance: async () => name };
+            },
+            post: (e) => events.push(e as Record<string, unknown>),
+            invoke: f.broker,
+        });
+        const m = { op: "live", action: "present", app: "demo", id: 1, user: "alice", chain: "chain" };
+        session.command({ ...m, chain: "other" });
+        session.command({ ...m, user: "carol" });
+        expect(events).toHaveLength(0);
+        session.command(m);
+        await turn();
+        expect(events).toHaveLength(0);
+        session.active(true);
+        await turn();
+        expect(events).toMatchObject([{ op: "live-result", id: 1, value: "0000000000000001" }]);
+        session.command({ op: "flush", user: "alice", chain: "chain", app: "demo" });
+        session.active(false);
+        session.active(true);
+        await turn();
+        expect(events.at(-1)).toMatchObject({ op: "live-event", event: { reset: true, instance: "0000000000000002" } });
+        expect(f.broker).not.toHaveBeenCalled();
+        session.command({ ...m, action: "absent", id: 2 });
+        expect(f.close).toHaveBeenCalledTimes(2);
+        session.command({ ...m, action: "send", account: "bob", kind: "data", data: new Uint8Array(), id: 3 });
+        expect(events.at(-1)).toMatchObject({ op: "live-result", id: 3, error: "Peer unavailable" });
+        session.close();
+    });
+});

@@ -210,6 +210,7 @@ export type Asked = { app: string; request: string; asker: PageId; askerApp: str
 export interface Carrier {
     backgroundPeers(user: string, apps: readonly string[]): void;
     peerFlush(user: string, app: string): void;
+    peerLive(user: string, command: Record<string, unknown> & {app:string}): boolean;
     peerStatus(user: string, app: string, account: string): void;
     peerFetch(user: string, app: string, account: string, cid: Uint8Array): Promise<Uint8Array | undefined>;
     /** A message from the page `page` (a frame the dock made for `app`). `true`: it was one of the supervisor's requests. */
@@ -478,6 +479,8 @@ export const userOfState = (payload: unknown): string | undefined => {
 
 export const carrier = (deps: {
     peerChain?(chain: string): void;
+    peerLive?(event: Record<string, unknown>): void;
+    peerLiveAccess?(app: string, account: string): Promise<import("./peer-privacy").Access>;
     peerAccess?(app: string, account: string): Promise<import("./peer-privacy").Access>;
     peerNotice?(app: string, account: string, kind: "message" | "read" | "online" | "away" | "hidden"): void;
     deviceSync?(report: DeviceReport): void;
@@ -862,15 +865,21 @@ export const carrier = (deps: {
             peerReads.get(m.id)?.(m.data instanceof Uint8Array && m.data.length <= 1048576 ? m.data : undefined);
             return;
         }
-        if (typeof m.app !== "string" || typeof m.account !== "string" || !deps.serves(m.app)) return;
+        if (typeof m.app !== "string" || !deps.serves(m.app)) return;
+        if (m.op === "live-result" || m.op === "live-event" || m.op === "ring" || m.op === "ring-end") {
+            deps.peerLive?.(m);
+            return;
+        }
+        if (typeof m.account !== "string") return;
         const app = m.app,
             account = m.account;
         if (m.op === "access" && typeof m.id === "number") {
             const answer = (value?: import("./peer-privacy").Access) => {
                 if (peerChain === chain) control(user, { op: "answer", id: m.id, value: deps.serves(app) ? value : undefined });
             };
-            if (!deps.peerAccess) return answer();
-            void deps.peerAccess(app, account).then(answer, () => answer());
+            const check = m.live === true ? deps.peerLiveAccess : deps.peerAccess;
+            if (!check) return answer();
+            void check(app, account).then(answer, () => answer());
         } else if (
             m.op === "notice" &&
             (m.kind === "message" || m.kind === "read" || m.kind === "online" || m.kind === "away" || m.kind === "hidden")
@@ -924,6 +933,9 @@ export const carrier = (deps: {
         },
         backgroundPeers(user, apps) {
             control(user, { op: "apps", apps: apps.filter((a) => deps.serves(a)).slice(0, 64) });
+        },
+        peerLive(user, command) {
+            return (command.op === "live" || command.op === "decline") && deps.serves(command.app) && control(user,command);
         },
         peerFlush(user, app) {
             if (deps.serves(app)) control(user, { op: "flush", app });

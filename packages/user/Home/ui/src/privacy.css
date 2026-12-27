@@ -38,3 +38,17 @@
     .pp-setting select { min-height: 44px; }
     .pp-setting span { font-size: 15px; }
 }
+.incoming-call {
+    position: fixed; z-index: 31; inset: calc(var(--top) + 10px) 12px auto auto;
+    width: min(350px, calc(100% - 24px)); padding: 16px; border: 1px solid var(--line);
+    border-radius: 20px; background: var(--bar); color: var(--text); box-shadow: var(--shadow);
+}
+.incoming-call > div { display: flex; align-items: center; gap: 12px; }
+.incoming-call [role="alert"] { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; color: var(--dim); }
+.incoming-call .acct { font-size: 18px; font-weight: 600; color: var(--text); }
+.incoming-call .mark { flex: none; width: 42px; height: 42px; border-radius: 11px; }
+.incoming-call > div + div { margin-top: 14px; }
+.incoming-call button { flex: 1; appearance: none; border: 0; cursor: pointer; min-height: 44px; border-radius: 22px; background: #bf343e; color: white; font-weight: 600; }
+.incoming-call button + button { background: #177543; }
+.incoming-call button:disabled { opacity: .65; }
+.incoming-call button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

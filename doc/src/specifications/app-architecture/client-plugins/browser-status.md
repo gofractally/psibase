@@ -254,3 +254,37 @@ an account and a binary CIDv1 raw SHA-256 CID. Supervisor verifies the block loc
 The app still owns file grants, encryption, content retention and the meaning of a
 read. Mail sends a sealed letter and attachment together. Files serves individually
 authorized blocks. Neither exposes a remote directory listing.
+
+## Live peer channels
+
+Use `supervisorPeer()` from CommonApi once per app frame. Register `onMessage`
+and `onClose` before awaiting `present()`. That order matters when a call is
+already ringing. Call `absent()` on teardown. Home identifies the source frame,
+app and signed-in account. Supervisor obtains the remote account and device from
+the authenticated introduction. Apps cannot select another app as the sender.
+A foreground subscription grants no permission to run an outbox in the background.
+
+* `connect(account, instance?)` returns the remote instance and both 32-byte
+  SHA-256 DTLS fingerprints. Bind any app-level handshake to that connection.
+  Reauthenticate after a disconnect. Use `instance()` for the current local device.
+* `send(account, bytes, instance?, kind?, call?)` uses a typed PSSZ envelope.
+  Choose `data` for foreground bytes, `message` for a message eligible for a
+  notification, and `signal` for direct media negotiation. Payloads are bounded
+  to 1 MiB. Use the plugin outbox for durable delivery when a recipient is away.
+* Use `status(account)` for online or away. Treat hidden, blocked and unanswered
+  probes alike. Check `receipts(account)` on an actual read and send a dedicated
+  `receipt` frame. Supervisor checks permission again at send time. Applications
+  must keep read state out of opaque data, delivery acknowledgements and signals.
+* Use a unique call identifier of 1 to 96 ASCII letters, digits, underscores or
+  hyphens for `invite`, `accept`, `decline` and `cancel`. These carry up to
+  64 KiB. Match the authenticated sender, device and call identifier on replies.
+  Home can decline with an empty payload. Stop media on hangup or loss of the route.
+
+Offer `background("request", reason)` from a user gesture and provide a route
+back to `background("settings")`. With permission, Home can ring while the app
+is closed and the signed-in session is unlocked. A muted or blocked invitation
+does not ring. Supervisor holds up to 16 live invitations in memory for up to
+40 seconds. Opening the app delivers a pending invitation once. The app still
+checks conversation permissions and asks the recipient to accept. Media and
+device permission prompts belong in the foreground. Home never captures audio
+or video on an incoming invitation.

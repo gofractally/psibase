@@ -26,6 +26,7 @@ export type PeerTransport = {
     connect(app: string, account: string, instance?: string): Promise<PeerAddress>;
     send(app: string, account: string, bytes: Uint8Array, instance?: string): Promise<void>;
     peers(account?: string): PeerAddress[];
+    binding?(app: string, account: string, instance: string): { local: Uint8Array; remote: Uint8Array } | undefined;
     refresh(): void;
     close(): void;
 };
@@ -471,6 +472,11 @@ export function createPeerTransport({
             resolve();
         })().catch(cancel);
     });
+    function fingerprint(description: RTCSessionDescription | null) {
+        const match = description?.sdp.match(/^a=fingerprint:sha-256 ((?:[0-9a-f]{2}:){31}[0-9a-f]{2})\r?$/im);
+        if (!match) throw unavailable();
+        return Uint8Array.from(match[1].split(":"), (v) => Number.parseInt(v, 16));
+    }
     function refresh() {
         ++version;
         for (const query of pending.values()) if (!can(query.app, query.account)) query.finish();
@@ -518,6 +524,11 @@ export function createPeerTransport({
             return Array.from(links.values())
                 .filter((l) => l.active && (!account || account === l.account) && Array.from(l.apps).some((app) => can(app, l.account)))
                 .map(address);
+        },
+        binding(app, account, instance) {
+            const link = links.get(account + "/" + instance);
+            if (!link?.active || !current(link) || !can(app, account)) return;
+            return { local: fingerprint(link.pc.localDescription), remote: fingerprint(link.pc.remoteDescription) };
         },
         async connect(app, account, instance) {
             await ready;

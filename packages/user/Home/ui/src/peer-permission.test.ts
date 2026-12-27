@@ -157,3 +157,31 @@ describe("foreground peer fetch", () => {
         })).toBeUndefined();
     });
 });
+
+describe("live listener permissions", () => {
+    it("gates live traffic by the same contact rules without granting closed-page access", async () => {
+        const { control, state } = fixture();
+        control.change("dev");
+        await Promise.resolve();
+        let listening = true;
+        const live = (who: string) => control.permission("chat", who, () => listening);
+        expect((await control.permission("chat", "bob")).receive).toBe(false);
+        expect(await live("bob")).toEqual({receive:true,presence:"online",notify:true,receipts:false});
+        expect((await live("carol")).receive).toBe(false);
+        await control.edit(p => {
+            p.away = true;
+            p.quiet = true;
+            p.people.set("bob",{blocked:false, receipts:true});
+        });
+        expect(await live("bob")).toEqual({receive:true,presence:"away",notify:false,receipts:true});
+        const check = live("bob");
+        listening = false;
+        expect((await check).receive).toBe(false);
+        listening = true;
+        await control.edit(p => p.people.set("bob",{blocked:true,receipts:true,receive:true}));
+        expect((await live("bob")).receive).toBe(false);
+        state.apps = [];
+        expect((await live("bob")).receive).toBe(false);
+        expect(control.approved()).toEqual([]);
+    });
+});

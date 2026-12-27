@@ -1,3 +1,4 @@
+import { liveChannels } from "./peer-live";
 import { bool, bytes, boundedBytes, fixedBytes, list, optional, record, u8, utf8 } from "../../../../../../external/psio/js/src/types";
 import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/account-form";
 import { createPeerTransport, type PeerMessage, type PeerPort } from "./peer-transport";
@@ -7,6 +8,8 @@ export type PeerAccess = { receive: boolean; presence: Visibility; receipts: boo
 export type PeerNotice = "message" | "read" | Visibility;
 export type PeerHost = {
     port: PeerPort;
+    listeners?: ReadonlySet<string>;
+    post?(body: object): void;
     user: string;
     access(app: string, account: string): Promise<PeerAccess>;
     invoke(app: string, method: string, body: Uint8Array): Promise<Uint8Array>;
@@ -24,10 +27,11 @@ const OFFER = 1,
     HIDDEN = 8,
     READ = 9,
     CHUNK = 10,
-    MISS = 11;
+    MISS = 11,
+    LIVE = 12;
 const maxBytes = 1_048_576;
 const digest = fixedBytes(32);
-const frame = record("Delivery", { kind: u8, id: digest, receipt: bool, data: boundedBytes(maxBytes) });
+const frame = record("Delivery", { kind: u8, id: digest, receipt: bool, data: boundedBytes(maxBytes + 256) });
 const envelope = record("PeerPost", { id: digest, receipt: bool, data: bytes });
 const next = optional(envelope);
 const pending = list(utf8);
@@ -62,7 +66,9 @@ export function backgroundPeers(host: PeerHost) {
     const stats = peerCounters();
     let stopped = false,
         epoch = 0;
-    const enabled = (app: string) => !stopped && apps.has(app);
+    const background = (app: string) => !stopped && apps.has(app);
+    const listening = (app: string) => !stopped && host.listeners?.has(app) === true;
+    const enabled = (app: string) => background(app) || listening(app);
     const report = (e: unknown) => host.error?.(e);
     const allowed = (app: string, other: string) => enabled(app) && grants.get(key(app, other))?.receive === true;
     async function grant(app: string, other: string) {
@@ -88,6 +94,7 @@ export function backgroundPeers(host: PeerHost) {
         onMessage: (m) => receive(m).catch(report),
         onState: ({ account, instance, connected }) => {
             if (connected || stopped) return;
+            live.disconnect(account, instance);
             for (const app of apps) {
                 const k = key(app, account);
                 if (queue.get(k)?.instance === instance) {
@@ -99,6 +106,15 @@ export function backgroundPeers(host: PeerHost) {
                 if (asked.delete(k)) host.notice(app, account, "hidden");
             }
         },
+    });
+    const live = liveChannels({
+        transport,
+        listening,
+        background,
+        grant,
+        current: (app, account) => (enabled(app) ? grants.get(key(app, account)) : undefined),
+        post: (body) => host.post?.(body),
+        pack: (data) => packet(LIVE, zero, false, data),
     });
     function clear(k: string) {
         clearTimeout(queue.get(k)?.timer);
@@ -201,6 +217,12 @@ export function backgroundPeers(host: PeerHost) {
             receipt = message.get("receipt"),
             body = message.get("data"),
             kind = message.get("kind");
+        if (kind === LIVE) {
+            if (receipt || !equal(id, zero) || !host.post || (host.unlocked && !(await host.unlocked()))) return;
+            if (generation === epoch && allowed(app, from)) await live.receive(app, from, instance, body);
+            return;
+        }
+        if (!background(app) || body.length > maxBytes) return;
         if (kind !== BODY && kind !== CHUNK && body.length) return;
         const k = key(app, from),
             link = k + "/" + instance;
@@ -293,11 +315,21 @@ export function backgroundPeers(host: PeerHost) {
     }
     return {
         ready: transport.ready,
+        instance: () => host.port.instance(),
+        live,
+        detach(app: string) {
+            if (!background(app)) {
+                for (const k of grants.keys()) if (k.startsWith(app + "/")) grants.delete(k);
+                live.refresh();
+                transport.refresh();
+            }
+        },
         update(names: string[]) {
             if (stopped) return;
             ++epoch;
             apps.clear();
             for (const name of names) if (appNamePattern.test(name) && apps.size < 64) apps.add(name);
+            const before = Array.from(grants.keys()).filter((k) => listening(k.split("/")[0]));
             grants.clear();
             requests.clear();
             for (const download of downloads.values()) download.finish();
@@ -307,8 +339,22 @@ export function backgroundPeers(host: PeerHost) {
                     clearTimeout(timer);
                     retries.delete(app);
                 }
-            transport.refresh();
-            for (const app of apps) flush(app);
+            const generation = epoch;
+            const done = () => {
+                if (generation === epoch) {
+                    live.refresh();
+                    transport.refresh();
+                    for (const app of apps) flush(app);
+                }
+            };
+            if (!before.length) done();
+            else
+                void Promise.all(
+                    before.map((k) => {
+                        const [app, peer] = k.split("/");
+                        return grant(app, peer).catch(report);
+                    }),
+                ).then(done);
         },
         async status(app: string, account: string) {
             if (!(await grant(app, account))) return;
@@ -319,6 +365,7 @@ export function backgroundPeers(host: PeerHost) {
         fetch,
         stats,
         close() {
+            live.close();
             stopped = true;
             ++epoch;
             for (const k of queue.keys()) clear(k);

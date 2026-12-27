@@ -13,6 +13,12 @@ export function peerSession(opts: SessionHost) {
         stopped = false,
         unlocked = false,
         apps: string[] = [];
+    const listeners = new Set<string>(),
+        registered = new Set<string>();
+    const waiting = new Set<() => void>();
+    const wake = () => {
+        for (const resolve of waiting) resolve();
+    };
     let retry: ReturnType<typeof setTimeout> | undefined,
         last = 0;
     const access = new Map<number, (value?: PeerAccess) => void>();
@@ -26,20 +32,22 @@ export function peerSession(opts: SessionHost) {
         running = undefined;
         for (const done of access.values()) done();
     }
-    function open() {
-        if (stopped || !unlocked || !apps.length || typeof RTCPeerConnection !== "function") return;
+    function open(refresh = true) {
+        if (stopped || !unlocked || !(apps.length || listeners.size) || typeof RTCPeerConnection !== "function") return;
         if (running) {
-            running.update(apps);
+            if (refresh) running.update(apps);
             return;
         }
         clearTimeout(retry);
         const lost = () => {
             if (running !== session) return;
             stop();
-            if (!stopped && unlocked && apps.length) retry = setTimeout(open, 2000);
+            if (!stopped && unlocked && (apps.length || listeners.size)) retry = setTimeout(() => open(), 2000);
         };
         const session = backgroundPeers({
             user,
+            listeners,
+            post,
             port: opts.open(lost),
             error: opts.error,
             unlocked: opts.unlocked,
@@ -50,7 +58,7 @@ export function peerSession(opts: SessionHost) {
             },
             access(app, account) {
                 return new Promise((resolve, reject) => {
-                    if (access.size >= 64 || !apps.includes(app)) return reject(Error("No background access"));
+                    if (access.size >= 64 || (!apps.includes(app) && !listeners.has(app))) return reject(Error("No background access"));
                     const id = ++last;
                     const timer = setTimeout(() => access.get(id)?.(), 5000);
                     access.set(id, (answer) => {
@@ -59,7 +67,7 @@ export function peerSession(opts: SessionHost) {
                         if (answer) resolve(answer);
                         else reject(Error("No peer access"));
                     });
-                    post({ op: "access", app, account, id });
+                    post({ op: "access", app, account, id, live: listeners.has(app) });
                 });
             },
             notice(app, account, kind) {
@@ -67,10 +75,83 @@ export function peerSession(opts: SessionHost) {
             },
         });
         running = session;
-        void session.ready.catch(lost);
+        wake();
+        const previous = [...registered];
+        void session.ready
+            .then(async () => {
+                if (!previous.length) return;
+                const instance = await session.instance();
+                if (session !== running || stopped) return;
+                for (const app of previous) if (registered.has(app)) post({ op: "live-event", app, event: { reset: true, instance } });
+            })
+            .catch(lost);
         session.update(apps);
     }
+    function detach(app: string) {
+        registered.delete(app);
+        listeners.delete(app);
+        running?.detach(app);
+        if (!listeners.size && !apps.length) stop();
+    }
+    const generations = new Map<string, number>();
+    let operations = 0;
+    async function front(app: string, m: Record<string, unknown>) {
+        const id = m.id;
+        if (!Number.isSafeInteger(id)) return;
+        const reply = (value?: unknown, error?: string) => post({ op: "live-result", id, app, value, error });
+        if (m.action === "absent") {
+            generations.set(app, (generations.get(app) ?? 0) + 1);
+            detach(app);
+            wake();
+            return reply(true);
+        }
+        const generation = generations.get(app) ?? 0;
+        const active = () => !stopped && listeners.has(app) && (generations.get(app) ?? 0) === generation;
+        if (operations >= 128) return reply(undefined, "Too many requests");
+        operations++;
+        try {
+            if (m.action === "present") {
+                if (!listeners.has(app) && listeners.size >= 64) throw Error();
+                listeners.add(app);
+                open(false);
+                if (!running)
+                    await new Promise<void>((resolve) => {
+                        const done = () => {
+                            waiting.delete(done);
+                            clearTimeout(timer);
+                            resolve();
+                        };
+                        const timer = setTimeout(done, 10000);
+                        waiting.add(done);
+                    });
+                const started = running;
+                if (!started || !active()) throw Error();
+                await started.ready;
+                const instance = await started.instance();
+                if (!active() || running !== started) throw Error();
+                registered.add(app);
+                reply(instance);
+                started.live.resume(app);
+                return;
+            }
+            const session = running;
+            if (!session || !active()) throw Error();
+            const result = await session.live.command(app, m);
+            if (!active() || session !== running) throw Error();
+            reply(result);
+        } catch {
+            if (m.action === "present" && active()) detach(app);
+            if (m.action === "status") reply("hidden");
+            else if (m.action === "receipts") reply(false);
+            else reply(undefined, "Peer unavailable");
+        } finally {
+            operations--;
+        }
+    }
     return {
+        attached(app: string) {
+            return registered.has(app);
+        },
         get stats() {
             return running?.stats;
         },
@@ -87,6 +168,16 @@ export function peerSession(opts: SessionHost) {
             if (stopped || !input || typeof input !== "object") return;
             const m = input as Record<string, unknown>;
             if (m.user !== user || m.chain !== chain) return;
+            if (typeof m.app === "string" && appNamePattern.test(m.app)) {
+                if (m.op === "live") {
+                    void front(m.app, m);
+                    return;
+                }
+                if (m.op === "decline" && typeof m.account === "string" && typeof m.instance === "string" && typeof m.call === "string") {
+                    running?.live.decline(m.app, m.account, m.instance, m.call);
+                    return;
+                }
+            }
             if (
                 m.op === "apps" &&
                 Array.isArray(m.apps) &&
@@ -94,7 +185,7 @@ export function peerSession(opts: SessionHost) {
                 m.apps.every((n) => typeof n === "string" && appNamePattern.test(n))
             ) {
                 apps = [...new Set<string>(m.apps)];
-                if (!apps.length) stop();
+                if (!apps.length && !listeners.size) stop();
                 else open();
             } else if (m.op === "flush" && typeof m.app === "string" && apps.includes(m.app)) {
                 running?.flush(m.app);
@@ -122,7 +213,9 @@ export function peerSession(opts: SessionHost) {
         },
         close() {
             stopped = true;
+            wake();
             stop();
+            listeners.clear();
         },
     };
 }

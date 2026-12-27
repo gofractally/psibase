@@ -63,6 +63,8 @@ import { introLink } from "./intro-link";
 import { isAccount, peerRouter, type PeerRouter } from "./peer";
 import { erasePrivacy, openPrivacy } from "./peer-preferences";
 import { peerPermission, type PeerPermission } from "./peer-permission";
+import { livePeers } from "./peer-live";
+import { showIncomingCall } from "./incoming-call";
 import { privacyView } from "./privacy-view";
 import "./privacy.css";
 import { schemaCheck } from "./peer-schema";
@@ -305,6 +307,7 @@ const pageOfFrame = (frame: HTMLIFrameElement) => [...pages].find(([, shown]) =>
 const front = makeFront<PageId>();
 const shownNow = (page: Shown) => isShown(page, { active, visible: document.visibilityState === "visible" });
 const tellShown = () => {
+    live.shown();
     for (const [id, shown] of front.changes([...pages].map(([id, page]) => [id, shownNow(page)] as const))) {
         const page = pages.get(id);
         page?.frame.contentWindow?.postMessage({ dock: 1, type: "shown", shown }, originOf(page.app, here));
@@ -316,6 +319,7 @@ const forget = (frame: HTMLIFrameElement | undefined) => {
     if (id === undefined) return;
     carry?.gone(id);
     privacy.gone(id);
+    live.gone(id);
     peer.gone(id);
     loadNotes.gone(id);
     pages.delete(id);
@@ -1159,7 +1163,7 @@ const privacyUi = privacyView(el, acct, {
     appName: (app) => backgroundApp(app).name,
     mark: (app) => mark(app, appOf(app)?.name ?? app),
     open: (app) => {
-        if (privacy.approved().includes(app)) show(app, undefined, true, undefined, "pressed");
+        if (privacy.approved().includes(app) || live.listening(app)) show(app, undefined, true, undefined, "pressed");
     },
     check: (app, account) => {
         if (who && privacy.approved().includes(app) && !privacy.ready()?.people.get(account)?.blocked) carry?.peerStatus(who, app, account);
@@ -1167,6 +1171,26 @@ const privacyUi = privacyView(el, acct, {
     settings: () => openSettingsPage("apps"),
 });
 
+const liveShown = (app:string) => active === app && document.visibilityState === "visible" && !underBackground && !asking && !panel;
+const live: ReturnType<typeof livePeers> = livePeers({
+    user: () => who,
+    state: app => {
+        if (!who || rolePath.length || apart !== undefined || privacy.failed()) return "denied";
+        if (!peerReady() || !appsRead || !privacy.ready()) return "waiting";
+        return inDock(app) ? "ready" : "denied";
+    },
+    visible: liveShown,
+    background: app => privacy.approved().includes(app),
+    permission: (app, name) => privacy.permission(app, name),
+    send: (user, command) => carry?.peerLive(user, command) ?? false,
+    ring: (app, name, choose) => {
+        privacyUi.silence();
+        const label = backgroundApp(app).name;
+        return showIncomingCall(mark(app, label), label, acct(name), choose);
+    },
+    open: app => show(app, undefined, true, undefined, "pressed"),
+});
+let liveChain = "";
 const privacy: PeerPermission = peerPermission({
     user: () => who,
     apps: () => peerReady() && !rolePath.length ? apps.map(a => a.app) : [],
@@ -1177,7 +1201,10 @@ const privacy: PeerPermission = peerPermission({
     contact: name => peer.contact(name),
     ask: privacyUi.ask,
     settings: () => openSettingsPage("apps"),
-    refresh: (user, approved) => carry?.backgroundPeers(user, approved),
+    refresh: (user, approved) => {
+        carry?.backgroundPeers(user, approved);
+        live.refresh();
+    },
     flush: (user, app) => carry?.peerFlush(user, app),
     changed: () => {
         privacyUi.silence();
@@ -3962,6 +3989,7 @@ window.addEventListener("message", (event: MessageEvent) => {
                 page.frame.contentWindow?.postMessage(message, originOf(app, here));
         };
         if (privacy.message(page, event.data, reply)) return;
+        if (live.message(page, event.data, reply)) return;
         const request = event.data as { dock?: unknown; type?: unknown; id?: unknown; account?: unknown; cid?: unknown } | null;
         if (request?.dock === 1 && request.type === "peer-fetch") {
             const id = request.id;
@@ -5313,6 +5341,8 @@ const start = (account_: string | null) => {
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
     if (who !== account_) {
         peer.reset();
+        live.reset();
+        liveChain = "";
         privacy.clear();
     }
     // (Another account, or nobody: no role of the last one is in use. The account's own stack, kept across a reload of
@@ -5377,13 +5407,20 @@ const start = (account_: string | null) => {
         return;
     }
     carry ??= startCarrier(originOf("supervisor", here), {
-        peerChain: chain => privacy.change(chain),
+        peerChain: chain => {
+            if (liveChain && liveChain !== chain) live.reset();
+            liveChain = chain;
+            privacy.change(chain);
+        },
         peerAccess: (app, name) => privacy.permission(app, name),
+        peerLive: event => live.event(event),
+        peerLiveAccess: (app, name) => privacy.permission(app, name, () => live.listening(app)),
         peerNotice: (app, name, kind) => {
-            if (!privacy.approved().includes(app)) return;
-            void privacy.permission(app, name).then(rights => {
-                if (!privacy.approved().includes(app)) return;
-                if (kind === "message" || kind === "read" ? rights.notify : rights.receive)
+            const opened = () => live.listening(app);
+            if (!privacy.approved().includes(app) && !opened()) return;
+            void privacy.permission(app, name, opened).then(rights => {
+                if (!privacy.approved().includes(app) && !opened()) return;
+                if (kind === "message" || kind === "read" ? rights.notify && !liveShown(app) : rights.receive)
                     privacyUi.announce(app, name, kind);
             });
         },

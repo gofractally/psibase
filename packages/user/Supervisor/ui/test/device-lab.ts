@@ -65,8 +65,7 @@ export async function createDeviceClient({
         }
         const link = links.get(id);
         if (!link) return;
-        if (kind === "data")
-            void link.session.receive(data!).catch(() => port.postMessage({ id, kind: "progress", progress: "error" }));
+        if (kind === "data") void link.session.receive(data!).catch(() => port.postMessage({ id, kind: "progress", progress: "error" }));
         if (kind === "sent") link.waiting.shift()?.();
         if (kind === "close") {
             links.delete(id);
@@ -95,9 +94,7 @@ export async function createDeviceLab({ devices, openIntro }: Setup) {
         const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
         accounts.set(account, async (op, bytes) => {
             if (op === "open")
-                return new Uint8Array(
-                    await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12)),
-                );
+                return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12)));
             const iv = crypto.getRandomValues(new Uint8Array(12));
             const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes.slice()));
             const result = new Uint8Array(12 + encrypted.length);
@@ -133,6 +130,7 @@ export async function createDeviceLab({ devices, openIntro }: Setup) {
     };
 }
 
+import { list as peerList, utf8 as peerName } from "../../../../../external/psio/js/src/types";
 import { peerCounters, type PeerHost } from "../src/host/peer-service";
 import { peerSession } from "../src/host/peer-session";
 import { access, defaults, backgroundApps } from "../../../Home/ui/src/peer-privacy";
@@ -143,6 +141,9 @@ export function createBackgroundClient(
         enabled: boolean;
         receipts: boolean;
         muted: boolean;
+        away?: boolean;
+        hidden?: boolean;
+        live?: MessagePort;
         contacts: string[];
         blocked: string[];
     },
@@ -151,16 +152,36 @@ export function createBackgroundClient(
         chain = "test";
     const state = defaults();
     state.apps.set(app, { decision: config.enabled ? "allowed" : "denied", reason: "Test", notify: !config.muted });
+    state.away = !!config.away;
+    if (config.hidden) state.presence = "nobody";
+    const counts = { rings: 0, events: 0, receipts: 0, invites: 0, messages: 0, signals: 0 };
     state.receipts = config.receipts ? "contacts" : "nobody";
     for (const name of config.blocked) state.people.set(name, { blocked: true });
     const service = peerSession({
         chain,
         user,
         open: () => config.port,
-        invoke: config.invoke,
+        // A foreground-only fixture advertises no plugin outbox. It cannot supply
+        // a driver function in the privileged session.
+        invoke: (target, method, data) =>
+            config.live && method === "peer_pending"
+                ? Promise.resolve(peerList(peerName).encodeChecked([]))
+                : config.invoke(target, method, data),
         error: config.error,
         post(event) {
             const m = event as Record<string, unknown>;
+            if (m.op === "ring" && !service.attached(app)) counts.rings++;
+            if (m.op === "live-event") {
+                const e = m.event as { kind?: string };
+                if (!("reset" in e)) counts.events++;
+                if (e.kind === "receipt") counts.receipts++;
+                if (e.kind === "invite") counts.invites++;
+                if (e.kind === "message") counts.messages++;
+                if (e.kind === "signal") counts.signals++;
+                config.live?.postMessage({ dock: 1, type: "peer-live-event", event: e });
+            }
+            if (m.op === "live-result")
+                config.live?.postMessage({ dock: 1, type: "peer-live-result", id: m.id, value: m.value, error: m.error });
             if (m.op === "chain") service.command({ op: "apps", user, chain, apps: backgroundApps(state, [app]) });
             else if (m.op === "access" && m.app === app && typeof m.account === "string") {
                 const value = access(state, app, m.account, config.contacts.includes(m.account), user === m.account);
@@ -168,6 +189,27 @@ export function createBackgroundClient(
             }
         },
     });
+    if (config.live)
+        config.live.onmessage = ({ data: m }) => {
+            if (!m || m.dock !== 1 || !Number.isSafeInteger(m.id)) return;
+            if (m.type === "background-access") {
+                config.live?.postMessage({ dock: 1, type: "background-access-reply", id: m.id, status: config.enabled ? "allowed" : "denied" });
+            } else if (m.type === "peer-live") {
+                service.command({
+                    op: "live",
+                    app,
+                    user,
+                    chain,
+                    id: m.id,
+                    action: m.op,
+                    instance: m.instance,
+                    account: m.account,
+                    kind: m.kind,
+                    call: m.call,
+                    data: m.data,
+                });
+            }
+        };
     return {
         start() {
             service.start();
@@ -177,8 +219,11 @@ export function createBackgroundClient(
         flush() {
             service.command({ op: "flush", user, chain, app });
         },
+        get attached() {
+            return service.attached(app);
+        },
         get stats() {
-            return service.stats ?? peerCounters();
+            return { ...(service.stats ?? peerCounters()), ...counts };
         },
         close: service.close,
     };

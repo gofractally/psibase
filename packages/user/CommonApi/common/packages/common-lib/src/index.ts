@@ -50,3 +50,5 @@ export { fingerprintWords } from "./fingerprint";
 export { type Coin, type CoinColour, type CoinCount, type CoinOptions, type CoinRecipe, COIN_BANDS, COIN_BLANKS, COIN_CENTRES, COIN_EDGES, COIN_FIELDS, COIN_FOLDS, COIN_INKS, COIN_KINDS, COIN_LARGE_FROM, COIN_MARKS, COIN_METALS, COIN_POSES, COIN_RECIPE, coinLooks, tokenCoin } from "./coin";
 // Whether what a press lands on has stood still: a page that asks a person to decide takes a press on a button only when its buttons have stood where they are for a time (standing.ts).
 export { type Standing, type StandingButton, type StandingParts, type StandingWindow, STANDING_MS, standing, standingParts } from "./standing";
+
+export { supervisorPeer, type LiveKind, type LivePeer, type PeerEvent, type PeerRoute } from "./supervisor-peer";
