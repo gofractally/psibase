@@ -189,7 +189,11 @@
 //! Two things are its own: it is kept only where the holder still has the
 //! token the trial began with, and THERE IS NO "NO VERDICT YET" ON IT,
 //! for nothing is sent again with it. A read refused with it is renewed
-//! for, once, and a renewal that does not help is the stop.
+//! for, once, and a renewal that does not help is the stop. NO TRIAL IS
+//! MADE FOR A SESSION THAT IS OVER: the home's session file is looked at
+//! first, as before a transaction reaches the key, and where another
+//! process ended this session the node is asked nothing and nothing is
+//! signed ([`Driver::trial`]).
 //!
 //! THE TOKEN HAS ONE HOLDER ([`crate::node::Held`]). A renewal, and a look
 //! that takes another terminal's, WRITE it there, and whatever sends the
@@ -1217,21 +1221,23 @@ impl Driver {
     /// WHAT THE TRIAL OF THIS SESSION'S KEY NEEDS TO KEEP ITS TOKEN
     /// ([`Trial`]), as things are now: taken when the trial begins.
     ///
-    /// A SESSION ANOTHER PROCESS ENDED WRITES NOTHING TO THE HOME'S FILE
-    /// ([`Driver::look_at_session`]): what the file says by then is
-    /// somebody's new sign-in, though it be the same account's with the
-    /// same key. Its trial's token is this process's alone.
-    pub(super) fn trial(&self) -> Trial {
-        let which = match self.session_over {
-            Some(_) => None,
-            None => self.own_sign_in(),
-        };
-        Trial {
+    /// NONE WHERE THE SESSION IS OVER: NO TRIAL IS MADE. The home's
+    /// session file is looked at here first, as before a transaction
+    /// reaches the key ([`Driver::look_at_session`]). Nothing is signed
+    /// for a session that is over by the key of who was signed in, and a
+    /// trial is a sign-in that key signs: its token, kept, would be a new
+    /// sign-in for a session that may have none. The terminals are told
+    /// what the home says now, at their next turn.
+    pub(super) fn trial(&mut self) -> Option<Trial> {
+        if self.look_at_session() {
+            return None;
+        }
+        Some(Trial {
             home: self.home.clone(),
-            which,
+            which: self.own_sign_in(),
             holder: self.node.token.clone(),
             began_with: self.node.token.get(),
-        }
+        })
     }
 }
 
@@ -6489,16 +6495,20 @@ mod tests {
             let file = Session::load(&Home(home.0.clone()));
             (driver.node.token.get(), file.token, file.sign_in)
         };
-        let trial = driver.trial();
+        let a_trial = |driver: &mut Driver| driver.trial().expect("the session is not over");
+        let trial = a_trial(&mut driver);
         the_home_says(&home, "another-terminals", 4);
         driver.look_at_session();
         trial.keep(FIRST_GIVEN);
         let dropped = state(&driver);
-        driver.trial().keep(FIRST_GIVEN);
+        a_trial(&mut driver).keep(FIRST_GIVEN);
         let kept = state(&driver);
         let holder = driver.node.token.clone();
         keep_and_tell(&holder, 1, Renewed::Token("a-renewals".to_string()));
-        driver.trial().keep(SECOND_GIVEN);
+        // (A renewal writes its token to the home's file too, and a trial
+        // looks at that file before it begins.)
+        the_home_says(&home, "a-renewals", 4);
+        a_trial(&mut driver).keep(SECOND_GIVEN);
         let (which, carried) = (driver.own_sign_in(), Some(SECOND_GIVEN.to_string()));
         let refused = Refused {
             driver: &driver.tx,
@@ -6520,25 +6530,43 @@ mod tests {
         );
     }
 
-    /// A SESSION ANOTHER PROCESS ENDED WRITES NOTHING TO THE HOME'S FILE.
-    /// A person signed in again on the home, as the same account with the
-    /// same key, and a look found this session over. A trial of its key
-    /// that begins then keeps its token FOR THIS PROCESS ALONE: the holder
-    /// has it, and the home's file keeps the person's token and number.
-    /// THE FAULT: the trial's token written over the person's new sign-in
-    /// (what the file says by then taken for this session's own); the
-    /// holder left without it.
+    /// The trial of this session's key, as [`Driver::check_key`] takes it
+    /// before it asks the node anything. None: no trial is made.
+    fn the_trial(driver: &mut Driver) -> Option<Trial> {
+        driver.trial()
+    }
+
+    /// NO TRIAL FOR A SESSION THAT IS OVER. A person signed in again on
+    /// the home, as the same account with the same key, AND THIS DRIVER
+    /// HAS NOT LOOKED YET when a terminal opens. The trial of the key
+    /// looks at the home's session first, as a transaction does before it
+    /// reaches the key: the session is over, and NO TRIAL IS MADE. The
+    /// node is asked nothing, nothing is signed and nothing is kept: the
+    /// holder has the token it had, and the home's file keeps the
+    /// person's token and number. THE FAULT: a trial made for a session
+    /// that is over. With the look left out, its token comes to the
+    /// holder; with the look made and its answer not taken, its token is
+    /// written over the person's new sign-in too. (What a trial that is
+    /// made does with the token the node gives it is played here by the
+    /// keeping itself.)
     #[test]
-    fn a_session_another_process_ended_keeps_a_trials_token_out_of_the_homes_file() {
+    fn no_trial_is_made_for_a_session_that_is_over() {
         let (mut driver, home) = a_noted_session("trial-over");
         the_home_says(&home, "a-persons-new", 5);
-        let over = driver.look_at_session();
-        driver.trial().keep(FIRST_GIVEN);
+        let trial = the_trial(&mut driver);
+        if let Some(trial) = &trial {
+            trial.keep(FIRST_GIVEN);
+        }
         let held = driver.node.token.get();
         let file = Session::load(&Home(home.0.clone()));
         assert_eq!(
-            (over, held.as_deref(), file.token.as_deref(), file.sign_in),
-            (true, Some(FIRST_GIVEN), Some("a-persons-new"), Some(5))
+            (
+                trial.is_none(),
+                held.as_deref(),
+                file.token.as_deref(),
+                file.sign_in
+            ),
+            (true, Some(OLD), Some("a-persons-new"), Some(5))
         );
     }
 

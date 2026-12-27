@@ -2260,6 +2260,8 @@ impl Driver {
     ///   looks when a key or a press of the pointer arrives.
     /// - A transaction is about to reach the key ([`Driver::push`]), in
     ///   either.
+    /// - A terminal opens and the session's key is about to be tried at
+    ///   the node ([`Driver::check_key`]), in either.
     ///
     /// `true`: another process changed the home's session since this one
     /// began. That is found once and stays ([`Driver::session_moved`]
@@ -2697,6 +2699,13 @@ impl Driver {
     /// is the session's from then on ([`renewal::Trial`]), so a session
     /// that opens with a token whose time is over signs in once, here, and
     /// not once more at its first read.
+    ///
+    /// NOT FOR A SESSION THAT IS OVER. The home's session is looked at
+    /// first, as before a transaction reaches the key
+    /// ([`Driver::look_at_session`]): where another process ended this
+    /// session, the node is asked nothing, nothing is signed and nothing
+    /// is kept. No message comes then, and none is waited for; the
+    /// terminals are told what the home says now, at their next turn.
     pub fn check_key(&mut self) {
         let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else {
             return;
@@ -2707,6 +2716,9 @@ impl Driver {
         let Ok(user) = AccountNumber::from_exact(&self.user) else {
             return;
         };
+        let Some(trial) = self.trial() else {
+            return;
+        };
         let (node, vault, tx, account, chain) = (
             self.node.as_nobody(),
             self.vault.clone(),
@@ -2714,7 +2726,6 @@ impl Driver {
             self.user.clone(),
             self.chain.clone(),
         );
-        let trial = self.trial();
         // (On a thread of its own: a broker is not sent between threads.)
         std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
