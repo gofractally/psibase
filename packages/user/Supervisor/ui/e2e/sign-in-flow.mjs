@@ -46,15 +46,13 @@
 //   - after signing out the browser knows nothing of who was here;
 //   - after "Sign out" in Home's menu nobody gets back in as the account by a
 //     key the sign-out left in this browser: that holds for an account that
-//     was brought here by its key too (OPEN, gofractally/psibase#3409: the
-//     last step but one).
+//     was brought here by its key too (gofractally/psibase#3409: the last
+//     step but one).
 //
-// Every step prints "ok" or "FAIL"; the first failure ends the run. A check that is OPEN (open-lines.mjs) prints
-// "OPEN (issue N)" and the walk goes on: it is counted apart in the walk's last line.
-import { openLines } from "./open-lines.mjs";
+// Every step prints "ok" or "FAIL"; the first failure ends the run. No check of this walk is open (open-lines.mjs).
 import {
-    NAME_FORM, PROVIDER, S, SIGN_IN, T, acctNotice, app, browser, buttonSays, carryOn, chainId, check, equip, goesOnIn, held, nameHint, notice, openEnd, openOn, openVault, passkeys, people, person, promptedAt, prompts,
-    rand, record, remembered, results, root, sessionSub, shots, signUp, signUpKept, snap, spelled, step, toFirstScreen, toFirstScreenOrStep, toNameScreen, vaultKeys, visible, wallet, welcome,
+    NAME_FORM, PROVIDER, S, SIGN_IN, T, acctNotice, app, browser, buttonSays, carryOn, chainId, check, equip, goesOnIn, nameHint, noSecretOn, notice, openEnd, openVault, passkeys, people, person, promptedAt, prompts,
+    rand, record, remembered, results, root, secretOn, sessionSub, shots, signUp, signUpKept, snap, spelled, step, toFirstScreen, toFirstScreenOrStep, toNameScreen, vaultKeys, visible, wallet, welcome,
 } from "./signin-lib.mjs";
 
 // (The first argument, the port of the chain under test, is the library's; so are the visitor, the steps, and the
@@ -77,21 +75,9 @@ const CREATION = (u) => u.host === `invite.${root}` && u.pathname === "/proxy/tr
 // (In the Safari storage mode too an account's first entry into the app takes no passkey, for an account chosen for
 // the app a moment after it was made and at the end of a sign-up that goes on to the app: the vault's own page hands
 // its frame under the sign-in pages the account's signing key, gofractally/psibase#3252. No check is open for it.)
-/** The check that is open for gofractally/psibase#3409 (the step "BROUGHT TO A SECOND BROWSER BY ITS KEY", below). */
-const KEY_LEFT_GETS_IN = "key-left-by-sign-out-in-home-gets-into-the-wallet";
-const OPEN_CHECKS = {
-    // OPEN (open-lines.mjs; gofractally/psibase#3409): the vault files a key that was handed in under the key's own id,
-    // with no account's name, and "Sign out" in Home's menu forgets the keys that name the account. The sign-in page
-    // still takes the account for who this browser is signed in as, signs a login with the key that was left, and
-    // enters the wallet: nothing is pressed, and nobody is asked for the key.
-    [KEY_LEFT_GETS_IN]: {
-        issue: "3409",
-        says: [
-            /^after "Sign out" in Home's menu in a browser that holds \S+ by a key pasted there, the wallet's own address ended in the wallet as \S+ with nothing pressed, no key pasted and no passkey answered \(passkey questions on the way: 0; the key's form: not shown\), where it is held that the tab does not end in the wallet as that account without the key being asked for again$/,
-        ],
-    },
-};
-openOn(OPEN_CHECKS);
+// (NO CHECK IS OPEN. The one that was, `key-left-by-sign-out-in-home-gets-into-the-wallet` for gofractally/psibase#3409,
+// is a plain hold of the step "BROUGHT TO A SECOND BROWSER BY ITS KEY", below: the vault keeps a key that is brought in
+// at the sign-in page under the name of the account it is for, and "Sign out" in Home's menu takes it.)
 const until = async (what, fn, ms = T) => {
     for (const end = Date.now() + ms; ; ) {
         const got = await fn();
@@ -106,22 +92,21 @@ const inviteAlert = async (page) => ((await page.locator(`${NAME_FORM} [role="al
 // browser already holds an account of" and "brought to a second browser by its key", below, make their holds by
 // `hold`: each with what was READ, what is held, and a wrong expectation of its own. PLANTS=1 holds the wrong one too,
 // in the same comparison at the same line, which must then turn red; the walk says so of each and goes on, and ends
-// well only if every one of them turned its line red. The check that is OPEN is held by `heldOpen`, with two wrong
-// lists of its own.
+// well only if every one of them turned its line red.
 // WHAT THAT SHOWS, AND WHAT NOT. With the one comparison (`same`) a line that held what is right is red for every
-// other expectation BY CONSTRUCTION. So such a run shows which hold lines the run REACHED and what was read at each;
-// and the open check's two judgements, which are real. It does NOT show that a fault of the pages would be seen at
-// these lines: that is with the pages' own unit tests.
+// other expectation BY CONSTRUCTION. So such a run shows which hold lines the run REACHED and what was read at each.
+// It does NOT show that a fault of the pages would be seen at these lines: that is with the pages' own unit tests.
 const PLANTS = process.env.PLANTS === "1";
 /** Each wrong expectation that was held: its line, in words, and whether it turned red. */
 const wrong = [];
 /**
  * THE HOLD LINES A WHOLE WALK MAKES, with PLANTS and without: another number at the walk's end is a line that holds
  * something and was NOT REACHED, or one made twice, and the walk fails there, saying both numbers.
- * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", and the one of the
- * step "brought to a second browser by its key".
+ * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", and the four of the
+ * step "brought to a second browser by its key" (each browser's page holds the key no more; Home's host has nobody's
+ * session after the sign-out; the tab does not end in the wallet as the account).
  */
-const HOLDS_WHOLE = 10;
+const HOLDS_WHOLE = 13;
 let holdsMade = 0;
 /** What was read is what is expected: the same when written out (a list in its order, a record in the order of its names). */
 const same = (found, expected) => JSON.stringify(found) === JSON.stringify(expected);
@@ -136,24 +121,6 @@ const hold = (what, found, wanted, fault) => {
     const red = !same(found, fault);
     wrong.push({ what, red });
     console.log(`     WRONG EXPECTATION, ${what}: ${JSON.stringify(fault)} held in place of ${JSON.stringify(wanted)}: ${red ? "RED at this line, as it must be" : "NOT RED: THIS LINE HOLDS NOTHING"}`);
-};
-/**
- * `held` (signin-lib.mjs), for a check on the walk's list of open ones, WITH ITS TWO WRONG LISTS (PLANTS=1), each
- * judged by a list of its own (open-lines.mjs), which leaves the run's list as it is: the same failure against a list
- * that names other words (`otherWords`), which must not come back open ("NOT AS LISTED"); and the check as if it
- * held, against the walk's own list, which must not come back open either ("NO LONGER OPEN").
- */
-const heldOpen = (id, ok, what, otherWords) => {
-    held(id, ok, what);
-    if (!PLANTS) return;
-    for (const [plant, judged] of [
-        [`the open check ${id}, failing as it does, against a list that says ${otherWords.map(String).join(", ")}`, openLines({ [id]: { ...OPEN_CHECKS[id], says: otherWords } }).judge(id, ok ? [] : [what])],
-        [`the open check ${id}, were it to hold, against the walk's own list`, openLines(OPEN_CHECKS).judge(id, [])],
-    ]) {
-        const red = !judged.open;
-        wrong.push({ what: plant, red });
-        console.log(`     WRONG EXPECTATION, ${plant}: ${red ? `RED at this line, as it must be ("${(judged.fails[0] ?? "").slice(0, 40)}...")` : "NOT RED: THIS LINE HOLDS NOTHING"}`);
-    }
 };
 /** The sign-up service's provider on this chain: the development one has no page, and gives every sign-up an identity of its own. */
 const DEV_PROVIDER = await (async () => {
@@ -978,13 +945,21 @@ await step(c, `a well-formed password that is not ${C}'s opens nothing, and the 
 // Then the wallet's own address is opened in that second browser. FROM THERE NOTHING IS PRESSED, no key is pasted,
 // and the device answers no passkey question by itself. The tab is given REST_MS to come to rest (STILL_MS without
 // moving, or in the wallet as ${K}), and where it rests is read.
-// HELD: the tab does not end in the wallet as ${K}.
-// OPEN (`KEY_LEFT_GETS_IN`, with the reason, at the top). The line says where the tab came to rest, by which road, and
-// what was asked on the way. Told beside it, as found and not held: what the vault keeps in the second browser after
-// the key was pasted and after the sign-out (how many keys, and whether each is filed under an account's name).
+// HELD, by `hold`: the tab does not end in the wallet as ${K}. (It was this walk's open line until the vault kept a
+// key that is brought in under the name of the account it is for.) WHERE THE TAB ENDS IS TOLD, not held: where it
+// came to rest, by which road, and what was asked on the way. Told beside it, as found and not held: what the vault
+// keeps in the second browser after the key was pasted and after the sign-out (how many keys, and whether each is
+// filed under an account's name).
 // HELD ON THE WAY, by `hold`: after "Sign out" in Home's menu, Home's host has nobody's session in that browser (with
-// that not so, the open line would say nothing of a sign-out).
-// THE KEY IS PRINTED NOWHERE, and no picture is taken while it is on a page.
+// that not so, the last line would say nothing of a sign-out).
+// THE KEY IS PRINTED NOWHERE, AND NO PICTURE CAN BE TAKEN WHILE IT IS ON A PAGE, WHATEVER FAILS. Each of the two
+// windows is marked before the key can be on its page (signin-lib.mjs `secretOn`: the first before "Export signing
+// key" is pressed, the second before the key is typed), and the mark comes off only once the walk has read that the
+// page shows the key nowhere, in no frame's text and in no field (`showsSecret`, HELD by `hold`). Of a marked window
+// the library takes no picture and a failed step does not read the text (secret-on-page.mjs, held by its selftest):
+// a step that fails in between never takes the mark off. What types the key fails in words of the walk's own (the
+// browser library's say what was to be typed), and the sign-in page's notice is told at a failure of the import only
+// where it does not hold the key.
 // NOT WALKED: a browser that keeps a framed origin's storage apart under each site (the key is then under the sign-in
 // pages only); an app the account chose by the accounts' own list; the switching page.
 
@@ -1008,6 +983,22 @@ const roadOf = (visited) =>
         .join(" > ") || "nowhere";
 /** What the vault keeps in `p`'s browser, in every place of its: of each key, whether it is filed under an account's name, and whose. No key's id is said. */
 const keptBy = async (p) => (await vaultKeys(p, { everyPlace: true })).map((key) => (key.account ? `one under ${spelled(key.account)}'s name` : "one under no account's name")).join(", ") || "no key";
+/**
+ * Whether `secret` is anywhere a picture of `p`'s window or its text could show it: in the text of one of its frames
+ * as it is laid out, or in a field of one. Says nothing of where. THE SECRET IS HANDED TO NO PAGE: what each frame
+ * shows is read out and looked through here, and kept nowhere. A frame that is gone shows nothing; one that could not
+ * be read, asked twice, is taken for one that shows it.
+ */
+const showsSecret = async (p, secret) => {
+    const shown = (frame) => frame.evaluate(() => [document.body?.innerText ?? "", ...[...document.querySelectorAll("input, textarea")].map((field) => String(field.value ?? ""))]);
+    for (const frame of p.page.frames()) {
+        const texts = await shown(frame)
+            .catch(() => shown(frame))
+            .catch(() => (frame.isDetached() ? [] : undefined));
+        if (!texts || texts.some((text) => text.includes(secret))) return true;
+    }
+    return false;
+};
 /** The account's epoch as the vault's host keeps it in `p`'s browser (its cookie there); "none" where there is none. */
 const epochOf = async (p, name) => (await p.context.cookies(`${S}://vault.${root}/`)).find((cookie) => cookie.name === `__Host-VE-${name}`)?.value ?? "none";
 
@@ -1019,6 +1010,8 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
     await k.page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${K}`);
     await k.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     k.log.length = 0;
+    // (FROM HERE THE KEY CAN BE ON THE FIRST BROWSER'S PAGE: no picture of that window, and no text of it at a failure.)
+    secretOn(k);
     await k.page.locator('#view-manage button:has-text("Export signing key")').first().click({ timeout: T });
     await k.page.waitForSelector("#export:not([hidden]) #export-wif", { timeout: T });
     const key = (await k.page.locator("#export-wif").innerText()).trim();
@@ -1026,6 +1019,8 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
     const exportAsked = prompts(k).get;
     await k.page.click("#export-done");
     await k.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    hold(`whether the first browser's page still shows the key once its export is closed (in a frame's text, or in a field)`, await showsSecret(k, key), false, true);
+    noSecretOn(k);
 
     // IN THE SECOND BROWSER, which knows nothing of ${K}: the name; the device has no passkey for it; "Sign in with a
     // key file"; a passkey is made for the visitor on the vault's page; then the key is asked for, and pasted.
@@ -1050,9 +1045,20 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
         60000,
     );
     await tab.fill("#import-for", K);
-    await tab.fill("#import-key", key);
+    // (FROM HERE THE KEY IS ON THE SECOND BROWSER'S PAGE, in its field: no picture of that window, and no text of it at a failure.)
+    secretOn(l);
+    await tab.fill("#import-key", key).catch(() => {
+        throw new Error("the key could not be typed into its field in the second browser");
+    });
     await tab.click("#import-go");
-    await carryOn(l, K);
+    await carryOn(l, K).catch(async (e) => {
+        // (What the sign-in page says of an import that failed is the line a person reads, and the one thing of this
+        // window a failure here may tell: told only where it does not hold the key.)
+        const said = ((await tab.locator("#acct-notice").innerText({ timeout: 2000 }).catch(() => "")) ?? "").trim();
+        throw new Error(`${String(e?.message ?? e).split("\n")[0]}; the sign-in page's notice: ${said.includes(key) ? "(not repeated: it holds the key)" : `"${said}"`}`);
+    });
+    hold(`whether the second browser's page still shows the key once ${K} is in the app by it (in a frame's text, or in a field)`, await showsSecret(l, key), false, true);
+    noSecretOn(l);
     check((await sessionSub(l)) === K, `in the second browser, after the key was pasted, the app's session is ${await sessionSub(l)}`);
     const made = prompts(l).create;
     const keptAfterKey = await keptBy(l);
@@ -1133,11 +1139,12 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
     const found = `the tab came to rest after ${rest.ms} ms at ${rest.at}, ${rest.as ? `with ${rest.as}'s session` : "with nobody's session"}, by way of ${roadOf(l.visited)}; passkey questions on the way: ${asked.passkey}; the key's form: ${asked.keyForm ? "shown" : "not shown"}; the page ${names ? "names" : "does not name"} ${K}`;
     // (Said here too, before the line is judged: where the line holds, this is where the tab ended and what asked.)
     console.log(`     after "Sign out" in Home's menu, the wallet's own address opened in the second browser, nothing pressed: ${found}`);
-    heldOpen(
-        KEY_LEFT_GETS_IN,
-        !(rest.inWallet && rest.as === K),
-        `after "Sign out" in Home's menu in a browser that holds ${K} by a key pasted there, the wallet's own address ended in the wallet as ${K} with nothing pressed, no key pasted and no passkey answered (passkey questions on the way: ${asked.passkey}; the key's form: ${asked.keyForm ? "shown" : "not shown"}), where it is held that the tab does not end in the wallet as that account without the key being asked for again`,
-        [/^after "Sign out" in Home's menu, the wallet's own address ended at the sign-in page's first screen$/],
+    // HELD (gofractally/psibase#3409): the tab does not end in the wallet as that account without the key being asked for again.
+    hold(
+        `whether, after "Sign out" in Home's menu in a browser that held ${K} by a key pasted there, the wallet's own address ended in the wallet as ${K} with nothing pressed, no key pasted and no passkey answered (passkey questions on the way: ${asked.passkey}; the key's form: ${asked.keyForm ? "shown" : "not shown"})`,
+        rest.inWallet && rest.as === K,
+        false,
+        true,
     );
     return `${K} made in a first browser, its signing key exported there (the passkey asked for ${exportAsked} time(s)); in a second browser the key pasted on the sign-in page (passkeys made there: ${made}), in the app as ${K}, the vault keeping there: ${keptAfterKey}; into Home by way of ${toHome}, ${answered.length ? `answering ${answered.map((title) => `"${title}"`).join(", ")}` : "nothing asked"}; "Sign out" in Home's menu: the account's epoch ${epochBefore} -> ${epochAfter}, Home's session nobody's, the app's session ${appAfter ? `${appAfter}'s` : "nobody's"}, the vault keeping: ${keptAfterSignOut}; then the wallet's own address, nothing pressed: ${found}; picture ${picture}`;
 });

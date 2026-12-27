@@ -23,6 +23,7 @@
 // its WALK. Without PSIBASE_CA the browser is started as before and trusts what the machine trusts.
 import { openLines } from "./open-lines.mjs";
 import { OWN_PATH, requestRecord } from "./request-record.mjs";
+import { secretPages } from "./secret-on-page.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -323,16 +324,28 @@ export const person = async (label, hasPrf, { userAgent } = {}) => {
 
 let n = 0;
 export const results = [];
+// A WINDOW WITH A SECRET ON ITS PAGE (secret-on-page.mjs): a signing key shown, or typed into a field. A walk says so
+// before the key can be there (`secretOn`), and takes that back (`noSecretOn`) only once it has read that the page
+// holds the key no more. Of such a window NO PICTURE IS TAKEN (`snap`, by whoever asks) AND A FAILED STEP DOES NOT
+// READ ITS TEXT (`step`): a step that fails in between never takes the mark off, so its failure records the window's
+// address, its frames and the end of its log, and nothing of what the page shows.
+const secrets = secretPages();
+/** A secret can be on `p`'s page from here. */
+export const secretOn = (p) => secrets.on(p);
+/** It is there no more: the walk has read that it is not. */
+export const noSecretOn = (p) => secrets.off(p);
 /**
- * A picture of the visitor's page. `fullPage: false` for a page with a menu open: Chromium takes a full page's
+ * A picture of the visitor's page: its file, or words that say why there is none (a secret is on the page, above).
+ * `fullPage: false` for a page with a menu open: Chromium takes a full page's
  * picture by resizing the window for a moment (1 px wide, seen in the vault's window a sign-up ends in), and a
  * sidebar that has a narrow form (shared-ui `useIsMobile`) changes to it and back, which takes its open menu away.
  */
-export const snap = async (p, name, { fullPage = true } = {}) => {
-    const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
-    await p.page.screenshot({ path: file, fullPage }).catch(() => {});
-    return file;
-};
+export const snap = (p, name, { fullPage = true } = {}) =>
+    secrets.picture(p, async () => {
+        const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
+        await p.page.screenshot({ path: file, fullPage }).catch(() => {});
+        return file;
+    });
 // THE WINDOW A STEP STANDS IN. A step is started with one visitor and may go on in another's window (a second
 // browser of the same person, a visitor made inside the step): it says so as it goes (`goesOnIn`), and WHAT A FAILURE
 // RECORDS (the address, the frames, the picture, the text, the end of the log) IS OF THAT WINDOW, not of the one the
@@ -364,7 +377,8 @@ export const step = async (p, label, fn) => {
         console.log(`     what follows is of ${windowOf(w)}, where the step stood`);
         for (const f of w.page.frames()) console.log("     frame " + f.url().slice(0, 110));
         console.log("     at " + w.page.url() + "  (" + (await snap(w, "fail")) + ")");
-        const text = await w.page.locator("body").innerText().catch(() => "");
+        // (Not read where a secret is on that window's page, as no picture of it was taken: `secretOn`, above.)
+        const text = await secrets.text(w, () => w.page.locator("body").innerText().catch(() => ""));
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
         for (const l of w.log.slice(-25)) console.log("     " + l);
         console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
