@@ -717,6 +717,17 @@ add_test(
         -p login-prompt --test prompt
 )
 
+# host:crypto's own test (packages/user/Host/plugin/crypto/tests/unasked.rs): which callers have
+# a digest signed, and a key kept, with no question to the person. It includes `src/unasked.rs`
+# and links nothing of the component's bindings, so the one test target is named.
+add_test(
+    NAME plugin-host-crypto-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p host-crypto --test unasked
+)
+
 # host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where
 # the node no longer takes the token kept for the app (the token dropped, the log-in signed anew
 # once), where it refuses the new one too, and where the app's cookie door answers otherwise or
