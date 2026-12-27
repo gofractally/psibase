@@ -61,6 +61,17 @@
 //       page says in one line that this browser is not signed in to accounts as the person; nothing is published;
 //   16. the Accounts app's address is typed and the person says which account it is to see; back on Files, Publish:
 //       published, with no question.
+// THE QUESTION ANSWERED WHERE IT IS FIRST SHOWN (the Accounts app's page for its question, `approve.html`,
+// gofractally/psibase#3419: the same sheet as on the Accounts app's own page, for the one request):
+//   17. IN HOME AGAIN. The standing word of step 13 is taken away first, as in step 12 (with it standing nothing is
+//       asked). Files in Home: the file is changed; Publish; Home's window comes with the question, and "Allow" is
+//       pressed UNDER THE WINDOW'S BAR. HELD: with that one press the window goes, the banner says the address
+//       shows these files, and it does;
+//   18. AT THE PAGE'S OWN ADDRESS AGAIN. Files at its own address: the file is changed; Publish; "Continue". HELD:
+//       the question is on the Accounts app's page for it, which is the tab's own page there and is not handed to
+//       Home; "Allow", pressed on that page: it says "Allowed" and "Go back to @ipfs and try again.", with the one
+//       way on "Back to @ipfs", which leads to Files' first page, the person's own files (the hop that brought the
+//       person carried no place to go back to); the folder is opened, Publish: published, with no question.
 //
 // WHAT IS HELD, AND HOW. Every line that holds something is a `hold` of Supervisor ui e2e/hold-lines.mjs: what was
 // READ, what is held, and a wrong expectation of its own; the lines are counted, and a whole walk makes HOLDS_WHOLE
@@ -87,11 +98,10 @@
 //
 // NOT WALKED HERE: a narrow window; WebKit; an account whose name is stored hashed (the name is drawn readable on
 // purpose: its address is `<name>.<network>`); a folder inside `site`; taking pages down; making an account's pages
-// public (no page offers it yet); `psibase files deploy`. AND THE QUESTION ANSWERED WHERE IT IS FIRST SHOWN: under
-// the bar of Home's window (the box there, "Allow" and "Don't allow" there; ONE press of Publish that publishes
-// with nothing more pressed; Files' "You did not allow …" at that same press), and on the page "Continue" goes to
-// at the top of a tab, with that page's way back to Files. In steps 5, 8, 9 and 13 the question is shown and LEFT
-// UNANSWERED, and it is answered on the Accounts app's own page.
+// public (no page offers it yet); `psibase files deploy`. AND, OF THE QUESTION ANSWERED WHERE IT IS FIRST SHOWN,
+// all but "Allow" (steps 17 and 18): the box there and "Don't allow" there, under the bar of Home's window (with
+// Files' "You did not allow …" at that same press) and on the page "Continue" goes to (with its "Not allowed"). In
+// steps 5, 8, 9 and 13 the question is shown and LEFT UNANSWERED, and it is answered on the Accounts app's own page.
 //
 //   PSIBASE_CA=<the DIRECTORY of the walk's CA> PSIBASE_HOST=<the network's name> PLAYWRIGHT_CORE=<a directory that
 //   holds node_modules/playwright-core> WALK=<this file> [PLANTS=1] [SHOTS=<a folder for pictures>]
@@ -110,9 +120,9 @@ const NETWORK = root.replace(/:\d+$/, "");
 
 /**
  * THE HOLD LINES A WHOLE WALK MAKES: the lines of `hold` below, each made once, by counting them. Steps 1 to 3 make
- * 4 (1, 1 and 2); then, of steps 4 to 16 in their order: 1, 3, 8, 2, 4, 3, 5, 3, 2, 9, 2, 2 and 3.
+ * 4 (1, 1 and 2); then, of steps 4 to 18 in their order: 1, 3, 8, 2, 4, 3, 5, 3, 2, 9, 2, 2, 3, 3 and 5.
  */
-const HOLDS_WHOLE = 4 + 1 + 3 + 8 + 2 + 4 + 3 + 5 + 3 + 2 + 9 + 2 + 2 + 3;
+const HOLDS_WHOLE = 4 + 1 + 3 + 8 + 2 + 4 + 3 + 5 + 3 + 2 + 9 + 2 + 2 + 3 + 3 + 5;
 const lines = holdLines({ whole: HOLDS_WHOLE });
 const { hold } = lines;
 
@@ -156,7 +166,7 @@ const NOTHING_WAITS = { request: null, tabs: TABS };
 const ASKS_IN_WORDS = `its sentence, its one line, the box "Always trust …", "Allow" and "Don't allow"`;
 
 // ------------------------------------------------------------------ the website's one file, as it is changed
-const HEADINGS = ["the first page", "the second page", "the third page", "the fourth page", "the fifth page"];
+const HEADINGS = ["the first page", "the second page", "the third page", "the fourth page", "the fifth page", "the sixth page", "the seventh page"];
 const pageOf = (heading) => Buffer.from(`<!doctype html><meta charset="utf-8"><title>${heading}</title><h1>${heading}</h1>\n`);
 /** What the address shows when it shows the index.html with `heading`; and when it shows no pages. */
 const shows = (heading) => ({ says: null, heading });
@@ -497,6 +507,8 @@ const STEPS = {
     loggedOut: `14. the Accounts app's own sign-in in this browser is ended: the sign-in page asks "Log out of ${ACCOUNTS}.${NETWORK}?", and "Log out" is pressed`,
     notSignedIn: `15. Files at its own address, the Accounts app not signed in as ${A} in this browser and the standing word of step 13: the index.html is changed; Publish; nothing is asked, and the page says in one line that this browser is not signed in to ${ACCOUNTS} as ${A}; nothing is published`,
     signedInAgain: `16. the Accounts app's address is typed and ${A} says it is the account it is to see; back on Files, Publish: published, with no question`,
+    underTheBar: `17. THE QUESTION ANSWERED UNDER THE WINDOW'S BAR: the standing word of step 13 is taken away; Files in Home, the index.html is changed, Publish: Home's window comes with the question, and "Allow" is pressed there: the window goes, the banner says ${SITE_NAME} shows these files, and it does, with nothing more pressed`,
+    onItsPage: `18. THE QUESTION ANSWERED ON THE PAGE "Continue" GOES TO: Files at its own address, the index.html is changed, Publish, "Continue": the question is on the Accounts app's page for it, the tab's own page; "Allow" is pressed there: the page says "Allowed" and offers "Back to @${FILES}", which leads to Files' first page; the folder "site" is opened, Publish: published, with no question`,
 };
 
 // ====================================================================================================== IN HOME
@@ -695,6 +707,20 @@ const lacksInTheTab = async () => {
     }
     return least;
 };
+/**
+ * WHAT THE ACCOUNTS APP'S PAGE FOR ITS QUESTION SAYS IN PLACE OF THE QUESTION, in the tab's own page (Accounts ui
+ * src/approve.ts `card`): its title, its words, its one way on, and where that way leads as the page wrote it.
+ * Null: the tab's own page draws no such card (the question is still there, or it is another page).
+ */
+const cardOf = (tab) =>
+    tab
+        .evaluate(() => {
+            const one = (id) => document.querySelector(`[data-testid="${id}"]`);
+            const said = (node) => (node ? (node.textContent ?? "").replace(/\s+/g, " ").trim() : null);
+            if (!one("approve-state")) return null;
+            return { title: said(one("approve-title")), words: said(one("approve-words")), way: said(one("approve-way")), leadsTo: one("approve-way")?.getAttribute("href") ?? null };
+        })
+        .catch(() => null);
 
 await step(a, STEPS.folder, async () => {
     await files.goto(`${HOME}/@${FILES}/`);
@@ -993,6 +1019,118 @@ await step(a, STEPS.signedInAgain, async () => {
     // (Wrong expectation: the address still with what was published before.)
     hold(`what ${SITE_NAME} shows at the walk's end`, await siteShows(a), shows(HEADINGS[4]), shows(HEADINGS[3]));
     return `TOLD: the sign-in page asked which account the Accounts app is to see ${said} time(s)`;
+});
+
+// ============================================================ THE QUESTION ANSWERED WHERE IT IS FIRST SHOWN
+// The Accounts app's page for its question (Accounts ui approve.html, src/approve.ts) is the sheet of the Accounts
+// app's own page, for the one request. In the two steps below "Allow" is pressed ON THAT PAGE: under the bar of
+// Home's window, and at the top of the tab where "Continue" took it. The box is left as it is, so nothing stands
+// after either answer.
+await step(a, STEPS.underTheBar, async () => {
+    // THE STANDING WORD OF STEP 13 IS TAKEN AWAY FIRST, as step 12 holds it of step 10's: with it standing nothing is asked.
+    await accountsPage.goto(ACCOUNTS_ADDRESS);
+    await arrive(a, "the Accounts app's page", accountsReady);
+    await accountsPage.click('[data-testid="tab-services"]', { timeout: T });
+    const listed = await settle(a, standing, (list) => list.length > 0);
+    check(listed?.length === 1 && listed[0] === STANDING, `the Accounts app's page lists ${JSON.stringify(listed)} as the standing words for publishing pages, where step 13 left one`);
+    await accountsPage.click('[data-testid="trusted-pages-remove"]', { timeout: T });
+    const kept = await settle(a, standing, (list) => list.length === 0);
+    check(kept?.length === 0, `after "Remove" the Accounts app's page still lists ${JSON.stringify(kept)}`);
+    // FILES IN HOME, by Home's address of it, typed: a load of Home in which nobody has opened the Accounts app's page.
+    await files.goto(`${HOME}/@${FILES}/`);
+    await filesApp.shown();
+    await files.waitForSelector('[data-testid="new-folder"]', { state: "visible", timeout: T });
+    check(filesApp.where() === "home", `Files' page is not in Home's frame: the tab is at ${placeSaid(a.page.url())}`);
+    await files.click('[data-testid="file-row"][data-name="site"] button:has-text("site") >> nth=0');
+    await files.waitForSelector('[data-testid="site-banner"]', { state: "visible", timeout: T });
+    await changed(a, files, HEADINGS[5]);
+    await publishToTheWindow("with the standing word taken away and the file changed");
+    // (The page under the bar says "One moment" until the plugin has told it the request: step 5.)
+    const lacks = (await settle(a, async () => lacksOfQuestion(await underHomesBar()), (least) => least.length === 0)) ?? [...ALL_OF_IT];
+    const under = await underHomesBar();
+    check(!!under && lacks.length === 0, `the page under the bar of Home's window lacks ${lacks.join(", ")} of the Accounts app's question, so there is no "Allow" to press (${windowSaid(await windowOf(a.page), lacks)})`);
+    await snap(a, "home-window-to-allow", { fullPage: false });
+    const before = prompts(a).get;
+    // THE ONE PRESS: "Allow", on the page under the window's bar.
+    await under.click('[data-testid="request-allow"]:not([disabled])', { timeout: T });
+    const now = await afterAnswer(a, files);
+    // (Wrong expectation: the window left up over the page.)
+    hold(`Home's window after the one press of "Allow" under its bar`, (await askShown(a.page)) ? "still up" : "gone", "gone", "still up");
+    // (Wrong expectation: the answer taken and nothing published by it: Publish to be pressed once more.)
+    hold(`the banner once Home's window is gone, "Allow" pressed under its bar and nothing more pressed`, now, banner("same"), banner("differs"));
+    // (Wrong expectation: the address still with what was published before.)
+    hold(`what ${SITE_NAME} shows after "Allow" under the bar of Home's window`, await siteShows(a), shows(HEADINGS[5]), shows(HEADINGS[4]));
+    await snap(a, "allowed-under-the-bar");
+    return `TOLD: between the press of "Allow" and the banner's "Published" the passkey was asked for ${prompts(a).get - before} time(s)`;
+});
+
+await step(a, STEPS.onItsPage, async () => {
+    await files.goto(SITE_FOLDER);
+    const said = await arrive(a, "Files' page at its own address", filesUp);
+    await files.waitForSelector('[data-testid="site-banner"]', { state: "visible", timeout: T });
+    await changed(a, files, HEADINGS[6]);
+    const came = await publish(a, files);
+    check(came.banner?.asked === SENTENCE && came.banner.goesOn === "Continue", `after Publish at Files' own address the banner is ${JSON.stringify(came.banner)}: it does not show the question with "Continue"`);
+    a.visited.length = 0;
+    await files.click('[data-testid="publish-continue"]');
+    const left = await settle(a, async () => new URL(a.page.url()).host !== `${FILES}.${root}`, (yes) => yes);
+    check(left === true, `${T / 1000} s after "Continue" the tab is still at ${placeSaid(a.page.url())}`);
+    await restOf();
+    // (Where the sign-in page asks on the way which account the Accounts app is to see, the person says theirs.)
+    const mine = `#view-account:not([hidden]) #acct-list button:has-text("Continue as ${A}")`;
+    const again = (await visible(a.page, mine)) ? 1 : 0;
+    if (again) {
+        await a.page.click(mine);
+        await restOf();
+    }
+    const road = roadOf(a.visited);
+    // (The page says "One moment" until the plugin has told it the request: step 13.)
+    const lacks = (await settle(a, lacksInTheTab, (least) => least.length === 0)) ?? [...ALL_OF_IT];
+    const stands = await tabNow();
+    check(lacks.length === 0, `after "Continue" the tab lacks ${lacks.join(", ")} of the Accounts app's question, so there is no "Allow" to press (it is at ${stands.place}, where the page says "${stands.text}")`);
+    // HELD: the question is on the Accounts app's page for it, and that page is the tab's own (Accounts ui
+    // src/approve-main.ts: the one page of that app that stays at its own address).
+    // (Wrong expectation: the tab handed to Home, as the Accounts app's own page hands it, the question in Home's frame.)
+    hold(
+        `where the Accounts app's question is after "Continue" under Files' banner at its own address`,
+        { ...placeOf(a), question: (await a.page.locator('[data-testid="request"]').count()) > 0 ? "on the tab's own page" : "in a frame of the tab" },
+        { host: `${ACCOUNTS}.${root}`, path: "/approve.html", question: "on the tab's own page" },
+        { host: `home.${root}`, path: `/@${ACCOUNTS}/approve.html`, question: "in a frame of the tab" },
+    );
+    await snap(a, "question-on-its-own-page");
+    const before = prompts(a).get;
+    // THE ONE PRESS: "Allow", on that page.
+    await a.page.click('[data-testid="request-allow"]:not([disabled])', { timeout: T });
+    const card = await settle(a, () => cardOf(a.page), (drawn) => drawn.title !== "One moment");
+    const passkey = prompts(a).get - before;
+    // HELD as that page's unit tests have it (Accounts ui src/approve.test.ts, "on a page of its own"): "Allowed",
+    // one line that sends the person back to the app that asked, and the one way on, to that app's own first page.
+    // (Wrong expectation: the page of the other answer, "Not allowed", which has the way back alone.)
+    hold(
+        `what the Accounts app's page for its question says after "Allow", at the top of the tab: its title, its words, its one way on, and where that leads`,
+        card ?? "the page draws no card in the question's place",
+        { title: "Allowed", words: `Go back to @${FILES} and try again.`, way: `Back to @${FILES}`, leadsTo: `${S}://${FILES}.${root}/` },
+        { title: "Not allowed", words: null, way: `Back to @${FILES}`, leadsTo: `${S}://${FILES}.${root}/` },
+    );
+    await snap(a, "allowed-on-its-own-page");
+    // THE WAY ON, pressed: Files' first page, which shows somebody who is signed in their own files (Ipfs ui
+    // src/hooks/use-files.ts: "`/`, signed in: your own files").
+    await a.page.click('[data-testid="approve-way"]', { timeout: T });
+    const asked = await arrive(a, "Files' first page", filesUp);
+    const back = await settle(a, async () => ({ where: filesApp.where(), ...placeOf(a) }), (at) => at.path !== "/");
+    // (Wrong expectation: the folder the question was asked from. The hop that brought the person carried no place to go back to.)
+    hold(`where "Back to @${FILES}" took the tab, once Files' page is up`, back, { where: "tab", host: `${FILES}.${root}`, path: `/@${A}/` }, { where: "tab", host: `${FILES}.${root}`, path: `/@${A}/site/` });
+    // "TRY AGAIN", as that page said: the folder is opened, and Publish.
+    await files.click('[data-testid="file-row"][data-name="site"] button:has-text("site") >> nth=0');
+    await files.waitForSelector('[data-testid="site-banner"]', { state: "visible", timeout: T });
+    const offered = await settle(a, () => bannerOf(files), (b) => b.state === "differs" && b.button === "Publish");
+    check(offered?.state === "differs" && offered.button === "Publish", `back in the folder "site" the banner is ${JSON.stringify(offered)}: Publish is not offered`);
+    const second = await publish(a, files);
+    // (Wrong expectation: asked once more, the answer given on that page kept nowhere.)
+    hold(`the banner after Publish, pressed after "Allow" on the Accounts app's page for its question`, second.banner, banner("same"), banner("differs", { asked: SENTENCE, goesOn: "Continue" }));
+    // (Wrong expectation: the address still with what was published before.)
+    hold(`what ${SITE_NAME} shows after the Publish that followed "Allow" on that page`, await siteShows(a), shows(HEADINGS[6]), shows(HEADINGS[5]));
+    return `TOLD: the sign-in page asked which account Files is to see ${said} time(s); "Continue" took the tab by ${road || "(nothing recorded)"}, and on that way the sign-in page asked which account the Accounts app is to see ${again} time(s); for "Allow" on that page the passkey was asked for ${passkey} time(s); on the way back the sign-in page asked which account Files is to see ${asked} time(s)`;
 });
 
 // ------------------------------------------------------------------ the end
