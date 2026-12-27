@@ -214,9 +214,10 @@ in it reads a build from a fixed path.
 | Variable | What it names | Who makes it |
 |---|---|---|
 | `PSINODE_REQUIRE=1` | strict mode: a test that would print SKIPPED and pass because an input is missing panics instead, naming the input and its variable. Unset: as before. | set by the ctest entries |
+| `PSINODE_NO_CPP_PROGRAMS=1` | the build holds no program written in C++ (CMake: `PSIBASE_BUILD_CPP_NODE` is OFF). The parts of `psinode-native/tests/cpp_database.rs` and `psinode/tests/create_snapshot.rs` that run the C++ `psitest` are not run, under `PSINODE_REQUIRE=1` too; each writes one line `NOT RUN in <test>: ...` to standard error, which is seen also when the test passes. | set by the ctest entries of a build without that option |
 | `PSINODE_CPP_BUILD` | the C++ build directory: `psinode`, `psitest`, `*.wasm`, `share/psibase/packages`, `test-packages/`, `rust/release/psibase`. The one name for it: `PSINODE_HTTP_PREFIX` defaults to it, the scripts' `--build` defaults to it, `cpp-reference/build.sh` reads `CMakeCache.txt`, simdjson and the shim library from it. No script or test has another default; without it a script says what to pass and exits non-zero. | `${CMAKE_BINARY_DIR}` |
 | `PSINODE_DIFFTEST_CORPUS` | the full capture of `capture_chain.py`, scenarios `single` and `cluster` | `rust_node_ci.py corpus` |
-| `PSINODE_STORAGE_CPP_CAPTURE` | a `single` capture that kept its two C++ node directories, with every database dumped by the C++ `psitest` | `rust_node_ci.py kept` |
+| `PSINODE_STORAGE_CPP_CAPTURE` | a `single` capture that kept its two C++ node directories, with every database dumped by the build's tester (`--tester`: `state-dump.wasm` under `PSIBASE_TESTER_EXECUTABLE`) | `rust_node_ci.py kept` |
 | `PSINODE_REPLAY_CAPTURE` | `out/single` of the same capture (its `traces.jsonl` and dumps) | the same |
 | `PSINODE_LOG_CAPTURE` | the output of `psinode-config/capture/log_capture.py` | `rust_node_ci.py logs` |
 | `PSINODE_STATE_DUMP_WASM` | `state-dump.wasm` | `cargo build`, entry `rust-node-build-state-dump` |
@@ -243,6 +244,16 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 | `rust-node-live-p2p` | `psinode-net/live/p2p_live.py`: the ignored tests of `psinode-net/tests/live.rs` |
 | `rust-node-ui-events`, `rust-node-ui-events-<case>` | `rust_node_ci.py node-test`: `programs/psinode/tests/test_ui_events.py` with `psinode-rs` as the node. The first entry is the cases the node passes, with `test_block_without_room` (a transaction the block has no room for the events of is deferred, gofractally/psibase#2423). The two others are one case each that the node is known to fail (`test_first_subscriber_reads_again_once`, `test_slowest_is_shed`): `WILL_FAIL`, with what each needs beside the entry in `rust/CMakeLists.txt`. |
 
+**Without `-DPSIBASE_BUILD_CPP_NODE=ON`** (the default: the build holds no
+program written in C++) these entries are not registered:
+`rust-node-build-cpp-tester`; `rust-node-build-admission-reference` and
+`rust-node-admission-live`; `rust-node-build-vm-reference` and
+`rust-node-vm-live`; `rust-node-psitest-compare` (its `-selftest` stays);
+and the eleven `rust-node-live-<phase>` of `sync_live.py`, every one of
+which starts the node program written in C++. Every other entry stays and
+needs no C++ program. `rust-node-crates` then runs with
+`PSINODE_NO_CPP_PROGRAMS=1` (the table above).
+
 Cargo runs with `--locked`, release profile, and one target directory below
 the build directory (`<build>/rust/rust-node-target`), so the source tree
 stays as it was.
@@ -259,7 +270,8 @@ cargo build -r --locked --manifest-path rust/node/Cargo.toml --target-dir $T -p 
 cargo build --release --locked --manifest-path rust/node/psinode-difftest/state-dump/Cargo.toml \
     --target wasm32-wasip1 --target-dir $F/state-dump-target
 W=$F/state-dump-target/wasm32-wasip1/release/state-dump.wasm
-for step in corpus kept; do $CI $step --build $B --fixtures $F --tools $T/release --state-dump $W; done
+X=$T/release/psitest-rs    # the build's tester (CMake: PSIBASE_TESTER_EXECUTABLE)
+for step in corpus kept; do $CI $step --build $B --fixtures $F --tools $T/release --state-dump $W --tester $X; done
 for step in logs modules; do $CI $step --build $B --fixtures $F; done
 # the tests, strict
 export PSINODE_REQUIRE=1 PSINODE_CPP_BUILD=$B PSINODE_DIFFTEST_CORPUS=$F/corpus \
@@ -268,7 +280,7 @@ export PSINODE_REQUIRE=1 PSINODE_CPP_BUILD=$B PSINODE_DIFFTEST_CORPUS=$F/corpus 
     PSINODE_ADMISSION_MODULES=$F/modules
 cargo test -r --locked --manifest-path rust/node/Cargo.toml --target-dir $T --workspace
 # one live phase
-$CI live --build $B --fixtures $F --tools $T/release --state-dump $W \
+$CI live --build $B --fixtures $F --tools $T/release --state-dump $W --tester $X \
     --psinode-rs $T/release/psinode-rs --phase single --out $B/rust-node-live/single --time-limit 1450
 # and remove the generated inputs
 $CI clean --fixtures $F

@@ -104,6 +104,8 @@ The following are some of the common/useful build flags you can use to configure
 | CMAKE_EXPORT_COMPILE_COMMANDS | `yes`,`no`        | Tell CMake to generate compile_commands.json, used by various tools (e.g. clang format intellisense) |
 | CMAKE_INSTALL_PREFIX          | `psidk`           | Binary install location.                                                                             |
 
+The node program written in C++ (`programs/psinode`), its tester and its snapshot tools are built only with `-DPSIBASE_BUILD_CPP_NODE=ON` (the default is `OFF`); on this branch they are not maintained and may not compile.
+
 ## Running psibase infrastructure 🚀
 
 > 🔍 We currently do not provide an ARM binary or docker image. If your device uses an ARM chip, you should build psinode (or its [docker image](https://github.com/gofractally/image-builders)) yourself.
