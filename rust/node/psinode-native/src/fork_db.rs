@@ -5362,11 +5362,11 @@ impl ForkDb {
             bc.store_revision.set(false);
             let (revision, id) =
                 bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
-            // EVERYTHING THAT CAN FAIL FOR THE BLOCK COMES BEFORE THE
-            // STORE'S HEAD MOVES (gofractally/psibase#3434): the state of
-            // its header, which writes rows of its own and which every
-            // node that is sent the block makes of it too, and the read of
-            // its proof. A block that fails here is this node's head
+            // WHAT CAN FAIL FOR THE BLOCK ITSELF COMES BEFORE THE STORE'S
+            // HEAD MOVES (gofractally/psibase#3434): the state of its
+            // header, which writes rows of its own and which every node
+            // that is sent the block makes of it too, and the read of its
+            // proof. A block that fails here is this node's head
             // nowhere: not the fork database's, and not the store's, which
             // is what a node that is started again reads. (The store's
             // head used to move first: a block whose header's state could
@@ -5393,6 +5393,22 @@ impl ForkDb {
                 db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &state.block_num())?
                     .unwrap_or_default()
             };
+            // THE MOVE. ONE STEP THAT CAN FAIL IS INSIDE IT
+            // (`SharedDatabase::set_head`): the store commits the head's
+            // row with the block's entry, and then writes its copy of the
+            // head's state on a root of its own (the head cache), which
+            // can fail with the row moved. Then this call gives no block,
+            // the fork database stays on the block before, and the
+            // store's head row is the block. It is left so: the block is
+            // whole and valid by then (its header's state is made, its
+            // proof read); the failure is the store's own and has its
+            // type, so the node stops (`store_failed` below; a full store
+            // tells the node's full-store watch itself, at the write that
+            // found no room); and a node that is started again has a
+            // valid block as its head that nobody was sent, as after a
+            // stop between the head's move and the block's sending. The
+            // two are two publications of the store, and no order makes
+            // them one.
             // State deltas: the delta thread may still be at this block,
             // and closing a block waits for nothing. The state the block
             // was produced on stays beside the head until the head moves
@@ -5413,8 +5429,11 @@ impl ForkDb {
                     .shared_database
                     .set_head(&self.writer, revision)?,
             }
-            // NOTHING BELOW CAN FAIL: the store's head is the block, and
-            // the fork database's follows it.
+            // NOTHING BELOW LEAVES THIS CALL BY AN ERROR: the store's head
+            // is the block, and the fork database's follows it. (Two
+            // things below can go wrong and are dropped on purpose: the
+            // hub's thread having no room for the block's events, and
+            // the boot watch's own read, which is logged.)
             // The block is the head: its events go to the node's hub
             // (C++ `takeUiEvents`, `addBlockEvent`, `hub->publish`). The
             // hand-off is one move of the buffer; nothing is waited for.
@@ -5429,8 +5448,9 @@ impl ForkDb {
             // `block_context` above and goes with this call): the block's
             // body is moved out of it, not copied. Its header stays, for
             // whoever still holds the context and asks what it built
-            // (`tests/replaced_change.rs` reads it after a block the fork
-            // database then refuses).
+            // (`tests/replaced_change.rs` reads it after a block that was
+            // taken; a block that is refused does not come this far, and
+            // its context keeps the whole block).
             let block = {
                 let mut current = bc.current.borrow_mut();
                 let header_only = psibase::Block::header_only(current.header.clone());

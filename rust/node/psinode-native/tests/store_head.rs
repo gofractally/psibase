@@ -14,14 +14,25 @@
 //!
 //! HOW THE STEP IS MADE TO FAIL HERE: by a test's fault at the place
 //! `produce-state` (`fork_db::store_fault`, the feature `test-faults`,
-//! which the build's test run of the node turns on). One input was found
-//! that makes the header's state fail for a block whose end has passed
-//! (a first block whose service listed, in its change, a verify service
-//! the state did not have), and the rule of gofractally/psibase#3430
-//! refuses it where the service writes it: a test that came in by that
-//! way would stop reaching the step. No other is known. What is left is
-//! the store itself failing under that step's own writes, which is what
-//! the fault stands in for.
+//! which the build's test run of the node turns on). REAL INPUTS REACHED
+//! THE STEP until the rules of gofractally/psibase#3430, which are in
+//! this tree: a service's put of the status row that wrote the number of
+//! the block being built, so that the block's end announced a change
+//! while one was pending (seen by a run before those rules: no block was
+//! produced, the fork database stayed on block 3, and the store's head
+//! was block 4); and a first block whose change listed a verify service
+//! the state did not have. Those rules refuse both where the service
+//! writes them, and no other input is known, so the fault place is the
+//! test's way in. What is left is the store itself failing under that
+//! step's own writes, which is what the fault stands in for.
+//!
+//! WHAT THE TEST READS: the head the store has published to the process
+//! (`SharedDatabase::get_head`), which is what a fork database made anew
+//! in the same process starts on. It does not open the store again, so
+//! it does not see the one window in which that head and the head's row
+//! differ: a failure inside the store's own move, after the row is
+//! committed (`fork_db.rs`, `finish_block`, "ONE STEP THAT CAN FAIL IS
+//! INSIDE IT"), which is left as it is.
 //!
 //! One test, and no other in this file: the fault is the process's, not
 //! the thread's, and any block finished beside it would take it.
@@ -180,7 +191,9 @@ fn a_block_whose_headers_state_is_not_made_leaves_the_stores_head_where_it_was()
     );
     assert_eq!(node.head_of_a_node_started_again(), 3);
     assert!(node.chain.store_failed().is_none());
-    // The node goes on: block 4 again, on block 3.
+    // The fork database goes on: block 4 again, on block 3. (The fault
+    // tells no full-store watch; a node whose store is really full has
+    // been told by the store itself, and stops.)
     node.start();
     {
         let bc = node.chain.get_block_context().unwrap().clone();
