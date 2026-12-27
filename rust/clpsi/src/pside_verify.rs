@@ -7,26 +7,24 @@ use serde_json::Value;
 use std::{
     env,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 #[derive(Parser)]
 #[command(
     name = "clpsi pside verify",
-    about = "Rebuild a source-bearing ZIP, folder or App Store listing with your trusted PsiDE SDK (Node 22.13+)"
+    about = "Rebuild a source-bearing ZIP, folder or App Store listing with your trusted PsiDE SDK"
 )]
 struct Args {
     /// The downloaded app with its source/ snapshot, or @account on --network.
     bundle: String,
-    /// Network origin to read for @account. For a private issuer set
-    /// CLPSI_PSIDE_CA to the absolute path of a trusted PEM certificate.
-    #[arg(long)]
-    network: Option<String>,
-    /// Absolute path to your trusted local PsiDE installation.
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
-    sdk: PathBuf,
     #[command(flatten)]
-    jobs: super::pside_jobs::Jobs,
+    selection: super::pside_sdk::Selection,
+    #[command(flatten)]
+    resources: super::pside_jobs::Resources,
+    /// Also check a detached source record from build --release.
+    #[arg(long)]
+    record: Option<PathBuf>,
     /// Show full per-file results as JSON.
     #[arg(long, default_value = "text", value_parser=["json","text"])]
     report: String,
@@ -39,18 +37,6 @@ pub(super) fn node() -> Result<PathBuf> {
         .map(|p| p.join(if cfg!(windows) { "node.exe" } else { "node" }))
         .find(|p| p.is_file())
         .context("install Node 22.13+ on an absolute PATH entry to use the offline PsiDE SDK")
-}
-
-fn remote(args: &Args) -> Result<Option<&str>> {
-    let network = match (args.bundle.strip_prefix('@'), args.network.as_deref()) {
-        (None, None) => return Ok(None),
-        (None, Some(_)) => bail!("--network requires an @account"),
-        (Some(_), None) => bail!("supply --network https://network.tld for an @account"),
-        (Some(name), Some(_)) if !psibase_broker::valid_app(name) => bail!("invalid app account"),
-        (Some(_), Some(url)) => url,
-    };
-    validate_origin(network)?;
-    Ok(Some(network))
 }
 
 pub(super) fn validate_origin(network: &str) -> Result<()> {
@@ -111,69 +97,6 @@ pub(super) fn allow_network(
     Ok(())
 }
 
-fn command(args: &Args, executable: &Path) -> Result<Command> {
-    if !args.sdk.is_absolute() {
-        bail!("choose an absolute path to your trusted PsiDE installation with --sdk");
-    }
-    let sdk = args
-        .sdk
-        .canonicalize()
-        .context("locating the trusted SDK")?;
-    let network = remote(args)?;
-    let bundle = if network.is_some() {
-        None
-    } else {
-        let input = Path::new(&args.bundle);
-        if input.is_symlink() {
-            bail!("select the app bundle directly instead of a symbolic link");
-        }
-        let path = input.canonicalize().context("locating the app bundle")?;
-        if !path.is_file() && !path.is_dir() {
-            bail!("choose a ZIP or an app directory");
-        }
-        if sdk.starts_with(&path) {
-            bail!("select a trusted SDK outside the bundle");
-        }
-        Some(path)
-    };
-    let helper = sdk
-        .join("pside.mjs")
-        .canonicalize()
-        .context("locating the trusted SDK's pside.mjs")?;
-    if !helper.starts_with(&sdk) || !helper.is_file() {
-        bail!("pside.mjs must be installed in the trusted SDK directory");
-    }
-    let mut child = Command::new(executable);
-    // No inherited credentials, preloads, shell, writable directories,
-    // subprocess permissions or project-controlled working directory.
-    child
-        .env_clear()
-        .current_dir(&sdk)
-        .stdin(Stdio::null())
-        .arg("--permission");
-    args.jobs.configure(&mut child, &sdk)?;
-    for path in std::iter::once(&sdk).chain(bundle.iter()) {
-        let name = path
-            .to_str()
-            .context("the SDK and bundle paths must be UTF-8")?;
-        if name.contains('*') {
-            bail!("wildcards in SDK and bundle paths are not supported");
-        }
-        child.arg(format!("--allow-fs-read={name}"));
-    }
-    if network.is_some() {
-        allow_network(&mut child, executable, &sdk, true)?;
-    }
-    child.arg(helper).arg("verify");
-    if let Some(url) = network {
-        child.arg(&args.bundle).arg("--network").arg(url);
-    } else if let Some(path) = bundle {
-        child.arg(path);
-    }
-    child.args(["--report", "json"]);
-    Ok(child)
-}
-
 fn clean(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -205,16 +128,62 @@ fn matched(report: &Value) -> bool {
         })
 }
 
-pub(super) fn run(words: &[String]) -> Result<()> {
+pub(super) async fn run(opt: &crate::NodeOptions, words: &[String]) -> Result<()> {
     let args = Args::parse_from(
         std::iter::once("clpsi pside verify").chain(words.iter().map(String::as_str)),
     );
-    let result = command(&args, &node()?)?
-        .output()
-        .context("starting Node with the trusted PsiDE SDK")?;
-    let report: Value = serde_json::from_slice(&result.stdout).with_context(|| {
-        format!("no valid JSON report from PsiDE. Check the trusted SDK and Node 22.13+ installation. {}", clean(&String::from_utf8_lossy(&result.stderr)))
-    })?;
+    let account = args.bundle.strip_prefix('@');
+    let scratch = tempfile::tempdir()?;
+    let path = if let Some(name) = account {
+        args.selection.require_network()?;
+        anyhow::ensure!(psibase_broker::valid_app(name), "invalid App Store account");
+        scratch.path().join("release")
+    } else {
+        let input = Path::new(&args.bundle);
+        anyhow::ensure!(
+            !input.is_symlink() && (input.is_dir() || input.is_file()),
+            "choose a ZIP or release directory without links"
+        );
+        input.canonicalize()?
+    };
+    let source = path.is_dir().then(|| path.join("source"));
+    let sel = args
+        .selection
+        .select(
+            opt,
+            source.as_deref(),
+            if account.is_some() {
+                "remote"
+            } else {
+                "verify"
+            },
+        )
+        .await?;
+    let cid = if let Some(name) = account {
+        eprintln!("Checking App Store listing and Files contents for @{name}");
+        Some(
+            crate::pside_store::fetch(sel.node.as_ref().context("select a network")?, name, &path)
+                .await?,
+        )
+    } else {
+        None
+    };
+    anyhow::ensure!(
+        !sel.kit.dir.starts_with(&path),
+        "keep the SDK outside the app"
+    );
+    let mut cmd = sel.kit.cmd("verify");
+    cmd.arg(&path).args(["--report", "json"]);
+    args.resources.configure(&mut cmd);
+    if let Some(record) = args.record {
+        cmd.arg("--record").arg(std::path::absolute(record)?);
+    }
+    let result = super::pside_jobs::run(&mut cmd, &[])?;
+    let mut report: Value =
+        serde_json::from_slice(&result.stdout).context("no verification report from native SDK")?;
+    if let Some(cid) = cid {
+        report["cid"] = Value::String(cid);
+    }
     let ok = result.status.success()
         && matched(&report)
         && args.bundle.strip_prefix('@').is_none_or(|name| {
@@ -281,10 +250,10 @@ mod tests {
     fn accepts_bounded_job_limits_and_documents_short_option() {
         let parse =
             |flag: &str| Args::try_parse_from(["verify", "bundle.zip", "--sdk", "/sdk", flag]);
-        for flag in ["-j1", "--jobs=18", "-j256"] {
+        for flag in ["-j1", "--jobs=18", "-j64"] {
             assert!(parse(flag).is_ok());
         }
-        for flag in ["-j0", "--jobs=-1", "-j257", "--jobs=auto", "--jobs"] {
+        for flag in ["-j0", "--jobs=-1", "-j65", "--jobs=auto", "--jobs"] {
             assert!(parse(flag).is_err());
         }
         let help = parse("--help").err().unwrap().to_string();
@@ -312,39 +281,19 @@ mod tests {
 
     #[test]
     fn require_an_explicit_network_for_app_store() {
-        let mut args = Args {
-            bundle: "@tickets".into(),
-            network: None,
-            sdk: "/trusted".into(),
-            jobs: Default::default(),
-            report: "json".into(),
-        };
-        assert!(remote(&args).is_err());
-        for url in [
-            "https://network.tld",
-            "http://test.localhost:4444",
-            "http://127.0.0.1:1234",
-        ] {
-            args.network = Some(url.into());
-            assert_eq!(remote(&args).unwrap(), Some(url));
+        for good in ["https://network.tld", "http://test.localhost:4444"] {
+            validate_origin(good).unwrap();
         }
-        for url in [
+        for bad in [
             "http://network.tld",
             "https://user:pass@network.tld",
             "https://network.tld/app",
             "https://network.tld?token=ab",
             "file:///a",
         ] {
-            args.network = Some(url.into());
-            assert!(remote(&args).is_err());
-        }
-        args.network = Some("https://network.tld".into());
-        for name in ["@", "@wrong.name", "bundle.zip", "--key"] {
-            args.bundle = name.to_string();
-            assert!(remote(&args).is_err());
+            assert!(validate_origin(bad).is_err());
         }
     }
-
     #[test]
     fn extra_issuer_grants_read_access_to_one_canonical_file() {
         let mut cmd = Command::new("node");
@@ -371,27 +320,18 @@ mod tests {
 
     #[test]
     fn restrict_flags_and_require_a_trusted_sdk() {
-        for opt in [
-            "--sign",
-            "--record",
-            "--apply",
-            "--node",
-            "--out",
-            "--report=other",
-        ] {
+        for opt in ["--sign", "--apply", "--node", "--out", "--report=other"] {
             assert!(
                 Args::try_parse_from(["verify", "bundle.zip", "--sdk", "/trusted", opt]).is_err()
             );
         }
-        let args = Args::try_parse_from([
+        assert!(Args::try_parse_from([
             "verify",
             "bundle.zip",
-            "--sdk",
-            "./project",
-            "--report",
-            "json",
+            "--record",
+            "record.json",
+            "--offline"
         ])
-        .unwrap();
-        assert!(command(&args, Path::new("/node")).is_err());
+        .is_ok());
     }
 }

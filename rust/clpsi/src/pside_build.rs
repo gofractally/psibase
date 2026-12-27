@@ -1,6 +1,6 @@
 //! Build a local source snapshot without credentials or broker authority.
 //! Writes are confined to private staging and, for cached builds, the compiler cache.
-//! The operator's project and final output paths are never passed to Node.
+//! A digest-pinned native driver reads an immutable snapshot and stages all outputs.
 use anyhow::{bail, ensure, Context, Result};
 use clap::Parser;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -8,13 +8,13 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 #[derive(Parser)]
 #[command(
     name = "clpsi pside build",
-    about = "Build local project sources with your trusted PsiDE SDK (Node 22.13+)"
+    about = "Build local project sources with your trusted PsiDE SDK"
 )]
 struct Args {
     /// A local project with pside.json in its root.
@@ -22,15 +22,20 @@ struct Args {
     /// New release directory outside the project. Existing files are never replaced.
     #[arg(long)]
     out: PathBuf,
-    /// Absolute path to the trusted local PsiDE installation.
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
-    sdk: PathBuf,
     #[command(flatten)]
-    jobs: super::pside_jobs::Jobs,
+    selection: super::pside_sdk::Selection,
+    #[command(flatten)]
+    resources: super::pside_jobs::Resources,
+    /// Export a portable archive outside the project and release directory.
+    #[arg(long)]
+    zip: Option<PathBuf>,
+    /// Clean build with a detached SDK and source record.
+    #[arg(long)]
+    release: bool,
     /// Bypass the compiler cache for this build. Verify always builds clean.
     #[arg(long)]
     clean: bool,
-    /// Clear cached compiler outputs before building. PSIDE_CACHE_DIR overrides the cache root.
+    /// Clear managed native compiler products before building. Keeps compiled tools.
     #[arg(long)]
     clear_cache: bool,
 }
@@ -65,7 +70,7 @@ impl Drop for Scratch {
 }
 
 // Use the same source exclusions as the browser. Only ordinary files enter
-// the snapshot. A changed input cannot alter the tree while Node reads it.
+// the snapshot. A changed input cannot alter the tree while the compiler reads it.
 pub(super) fn snapshot(input: &Path, target: &Path, remaining: &mut u64, depth: u8) -> Result<()> {
     ensure!(
         depth <= 11,
@@ -321,90 +326,106 @@ pub(super) fn allow_cache(cmd: &mut Command, sdk: &Path, project: Option<&Path>)
     Ok(())
 }
 
-fn build(args: Args) -> Result<()> {
-    let (sdk, helper) = trusted_sdk(&args.sdk)?;
-    let project = source_dir(&args.project, &sdk, &helper)?;
-    let (parent, dest) = new_destination(&args.out, Some(&project))?;
-    let node = super::pside_verify::node()?.canonicalize()?;
+fn paths(args: &Args) -> Result<(PathBuf, PathBuf, PathBuf)> {
     ensure!(
-        !node.starts_with(&project),
-        "choose a Node installation outside the project"
+        args.project.symlink_metadata()?.is_dir(),
+        "choose a source directory without links"
     );
+    let project = args.project.canonicalize()?;
+    ensure!(
+        project.join("pside.json").symlink_metadata()?.is_file(),
+        "expected a project with pside.json"
+    );
+    let (parent, dest) = new_destination(&args.out, Some(&project))?;
+    Ok((project, parent, dest))
+}
+fn record(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".pside.json");
+    name.into()
+}
+
+pub(super) async fn run(opt: &crate::NodeOptions, words: &[String]) -> Result<()> {
+    let args = Args::parse_from(
+        std::iter::once("clpsi pside build").chain(words.iter().map(String::as_str)),
+    );
+    let (project, parent, dest) = paths(&args)?;
+    let zip = args
+        .zip
+        .as_ref()
+        .map(|z| new_destination(z, Some(&project)))
+        .transpose()?;
+    if let Some((_, z)) = &zip {
+        ensure!(
+            *z != dest && (!args.release || *z != record(&dest)),
+            "use separate output paths"
+        );
+    }
+    if args.release {
+        ensure!(!record(&dest).try_exists()?, "source record already exists");
+    }
     let temp = Scratch::new(&parent)?;
     let source = temp.0.join("source");
-    let staging = temp.0.join("output");
-    let release = staging.join("release");
-    let mut remaining = 64 << 20;
-    snapshot(&project, &source, &mut remaining, 0)?;
-    private_dir(&staging)?;
-
-    // Only SDK code runs on the host. No inherited credentials or preloads,
-    // no subprocess/native-addon grants, and no Git or network build mode.
-    // Older Node permission models do not mediate network I/O themselves.
-    let mut cmd = Command::new(node);
-    cmd.env_clear()
-        .current_dir(&sdk)
-        .stdin(Stdio::null())
-        .arg("--permission")
-        .arg(format!("--allow-fs-read={}", grant(&sdk)?))
-        .arg(format!("--allow-fs-read={}", grant(&source)?))
-        .arg(format!("--allow-fs-write={}", grant(&staging)?));
-    args.jobs.configure(&mut cmd, &sdk)?;
-    let mut clean_build = args.clean;
-    if !args.clean || args.clear_cache {
-        if let Err(e) = allow_cache(&mut cmd, &sdk, Some(&project)) {
-            if args.clear_cache {
-                return Err(e.context("cannot clear compiler cache"));
-            }
-            eprintln!("Compiler cache unavailable ({e}). Building clean.");
-            clean_build = true;
+    snapshot(&project, &source, &mut (64 << 20), 0)?;
+    let selected = args.selection.select(opt, Some(&source), "build").await?;
+    let kit = &selected.kit;
+    ensure!(
+        !kit.dir.starts_with(&project) && !kit.cache.starts_with(&project),
+        "keep the SDK and cache outside the source project"
+    );
+    if args.clear_cache {
+        let cache = kit.cache.join("psidk-objects-v1");
+        if cache.try_exists()? {
+            ensure!(
+                cache.symlink_metadata()?.is_dir(),
+                "unexpected compiler cache type"
+            );
+            fs::remove_dir_all(cache)?;
         }
     }
-    cmd.arg(helper)
-        .arg("build")
-        .arg(&source)
-        .arg("--out")
-        .arg(&release);
-    if clean_build {
+    let release = temp.0.join("release");
+    let mut cmd = kit.cmd("build");
+    cmd.arg(&source).arg("--out").arg(&release);
+    args.resources.configure(&mut cmd);
+    if args.clean {
         cmd.arg("--clean");
     }
-    if args.clear_cache {
-        cmd.arg("--clear-cache");
+    if args.release {
+        cmd.arg("--release");
     }
-    let status = cmd.output().context("starting Node with the trusted SDK")?;
-    let clean = |s: &[u8]| {
-        String::from_utf8_lossy(s)
-            .replace(release.to_string_lossy().as_ref(), &dest.to_string_lossy())
-            .chars()
-            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            .collect::<String>()
-    };
-    if !status.status.success() {
-        eprint!("{}", clean(&status.stdout));
-        bail!("build failed. {}", clean(&status.stderr).trim());
+    let archive = zip
+        .as_ref()
+        .map(|(parent, _)| Scratch::new(parent))
+        .transpose()?;
+    if let Some(tmp) = &archive {
+        cmd.arg("--zip").arg(tmp.0.join("app.zip"));
     }
+    let mut show = vec![(release.as_path(), dest.as_path())];
+    let staged_zip;
+    if let (Some(tmp), Some((_, z))) = (&archive, &zip) {
+        staged_zip = tmp.0.join("app.zip");
+        show.push((&staged_zip, z));
+    }
+    let result = super::pside_jobs::run(&mut cmd, &show)?;
+    ensure!(result.status.success(), "native PsiSDK build failed");
     ensure!(
-        release.symlink_metadata()?.is_dir()
-            && release
-                .join("source/pside.json")
-                .symlink_metadata()?
-                .is_file()
+        release
+            .join("source/pside.json")
+            .symlink_metadata()?
+            .is_file()
             && release.join("psibase.json").symlink_metadata()?.is_file(),
-        "the SDK did not produce a complete release"
+        "incomplete SDK output"
     );
-    install(&release, &dest)
-        .context("installing the new release without overwriting existing files")?;
-    print!("{}", clean(&status.stdout));
-    eprint!("{}", clean(&status.stderr));
+    install(&release, &dest)?;
+    if args.release {
+        install(&record(&release), &record(&dest))?;
+    }
+    if let (Some(tmp), Some((_, z))) = (archive, zip) {
+        install(&tmp.0.join("app.zip"), &z)?;
+    }
+    println!("Built {}", dest.display());
     Ok(())
 }
-
-pub(super) fn run(words: &[String]) -> Result<()> {
-    build(Args::parse_from(
-        std::iter::once("clpsi pside build").chain(words.iter().map(String::as_str)),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,10 +435,10 @@ mod tests {
         let parse = |flag: &str| {
             Args::try_parse_from(["build", "a", "--out", "out", "--sdk", "/sdk", flag])
         };
-        for flag in ["-j1", "--jobs=18", "-j256"] {
+        for flag in ["-j1", "--jobs=18", "-j64"] {
             assert!(parse(flag).is_ok());
         }
-        for flag in ["-j0", "--jobs=-1", "-j257", "--jobs=auto", "--jobs"] {
+        for flag in ["-j0", "--jobs=-1", "-j65", "--jobs=auto", "--jobs"] {
             assert!(parse(flag).is_err());
         }
         let help = parse("--help").err().unwrap().to_string();
@@ -455,15 +476,14 @@ mod tests {
 
     #[test]
     fn no_publishing_flags_or_implicit_paths() {
-        for option in ["--apply", "--sign", "--release", "--network", "--node"] {
+        for option in ["--apply", "--sign", "--network", "--node"] {
             assert!(
                 Args::try_parse_from(["build", "a", "--out", "out", "--sdk", "/sdk", option])
                     .is_err()
             );
         }
         assert!(Args::try_parse_from(["build", "a", "--sdk", "/sdk"]).is_err());
-        let args = Args::try_parse_from(["build", "a", "--out", "out", "--sdk", "."]).unwrap();
-        assert!(build(args).unwrap_err().to_string().contains("absolute"));
+        assert!(Args::try_parse_from(["build", "a", "--out", "out", "--release"]).is_ok());
         assert!(grant(Path::new("/tmp/sdk*")).is_err());
     }
 
@@ -500,20 +520,22 @@ mod tests {
         fs::write(sdk.join("pside.mjs"), "").unwrap();
         fs::write(project.join("pside.json"), "{}").unwrap();
         let args = |project: &Path, out: PathBuf| Args {
-            sdk: sdk.clone(),
-            jobs: Default::default(),
+            selection: Default::default(),
+            resources: Default::default(),
+            zip: None,
+            release: false,
             project: project.to_path_buf(),
             out,
             clean: false,
             clear_cache: false,
         };
-        assert!(build(args(&project, project.join("output")))
+        assert!(paths(&args(&project, project.join("output")))
             .unwrap_err()
             .to_string()
             .contains("outside"));
         let root_link = test.0.join("linked");
         symlink(&project, &root_link).unwrap();
-        assert!(build(args(&root_link, test.0.join("output")))
+        assert!(paths(&args(&root_link, test.0.join("output")))
             .unwrap_err()
             .to_string()
             .contains("links"));
@@ -524,7 +546,7 @@ mod tests {
             .to_string()
             .contains("links"));
         symlink("missing", test.0.join("output")).unwrap();
-        assert!(build(args(&project, test.0.join("output")))
+        assert!(paths(&args(&project, test.0.join("output")))
             .unwrap_err()
             .to_string()
             .contains("already exists"));

@@ -384,6 +384,31 @@ impl Node {
     /// `ca`: what `--ca` names, read as the `psibase` command line reads it
     /// ([`psibase::authority_pem`]: one rule, in one place, for both tools).
     pub fn new(api: &str, proxy: Option<&str>, ca: Option<&str>, local: bool) -> Result<Node> {
+        Self::connect(api, proxy, ca, local, false)
+    }
+
+    /// The SDK reader uses the normal endpoint, resolver and CA support
+    /// without a session token, cookies or automatic redirects.
+    pub(crate) fn for_sdk(
+        api: &str,
+        proxy: Option<&str>,
+        ca: Option<&str>,
+        local: bool,
+    ) -> Result<Node> {
+        Self::connect(api, proxy, ca, local, true)
+    }
+
+    pub(crate) fn sdk_client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    fn connect(
+        api: &str,
+        proxy: Option<&str>,
+        ca: Option<&str>,
+        local: bool,
+        sdk: bool,
+    ) -> Result<Node> {
         let api = Url::parse(api).with_context(|| format!("not a node address: {api}"))?;
         if api.domain().is_none() {
             bail!("the node's address must be a domain name (apps are its subdomains): {api}");
@@ -402,6 +427,11 @@ impl Node {
             // send twice on a guess: every request gets its own connection.
             .pool_max_idle_per_host(0)
             .dns_resolver(Arc::new(LocalhostResolver));
+        if sdk {
+            builder = builder
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(20));
+        }
         if let Some(pem) = &authority {
             for certificate in reqwest::Certificate::from_pem_bundle(pem)? {
                 builder = builder.add_root_certificate(certificate);

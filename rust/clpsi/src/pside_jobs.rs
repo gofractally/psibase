@@ -1,12 +1,16 @@
 //! Concurrency is a host resource limit. It never comes from a project, a
 //! downloaded bundle, or an inherited Node environment variable.
-use anyhow::{ensure, Result};
-use std::{fs, path::Path, process::Command};
+use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 
 #[derive(clap::Args, Default)]
 pub(super) struct Jobs {
-    /// Maximum compiler jobs (1–256). Defaults to CPU and memory based selection.
-    #[arg(short = 'j', long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=256))]
+    /// Maximum compiler jobs (1–64). Defaults to CPU and memory based selection.
+    #[arg(short = 'j', long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..=64))]
     jobs: Option<u16>,
 }
 
@@ -108,23 +112,35 @@ fn available_memory() -> Option<u64> {
     None
 }
 
-fn supports_workers(sdk: &Path) -> bool {
-    // Older SDKs can launch workers with an empty execArgv, which drops
-    // Node's permission flags. Only a trusted driver advertising the
-    // permission-preserving protocol may opt in. Never inspect app files.
-    let path = sdk.join("build-jobs.mjs");
-    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return false;
-    }
-    fs::read_to_string(path).is_ok_and(|s| {
-        s.lines()
-            .any(|l| l == "export const compilerWorkerProtocol = 1;")
-    })
+#[derive(clap::Args, Default)]
+pub(super) struct Resources {
+    #[command(flatten)]
+    jobs: Jobs,
+    /// Limit to 8 GiB of memory, 2 GiB of disk and 600 CPU seconds unless overridden.
+    #[arg(long)]
+    sandbox: bool,
+    /// Process RSS and aggregate compiler linear memory (bytes, KiB, MiB or GiB).
+    #[arg(long, visible_alias = "max-mem")]
+    max_memory: Option<String>,
+    /// Logical scratch and release bytes. Disables persistent JIT caching.
+    #[arg(long)]
+    max_disk: Option<String>,
+    /// Maximum CPU seconds across worker threads.
+    #[arg(long)]
+    max_cpu: Option<u64>,
+    /// Report compiler Wasm fuel (excludes host and web tooling).
+    #[arg(long)]
+    measure_gas: bool,
+    /// Enforce a shared fuel limit across compiler modules.
+    #[arg(long)]
+    gas_limit: Option<u64>,
+    /// Disable Wasmtime disk cache.
+    #[arg(long)]
+    no_jit_cache: bool,
 }
-
-impl Jobs {
-    pub(super) fn configure(&self, cmd: &mut Command, sdk: &Path) -> Result<()> {
-        let requested = self.jobs.unwrap_or_else(|| {
+impl Resources {
+    pub fn configure(&self, cmd: &mut Command) {
+        let jobs = self.jobs.jobs.unwrap_or_else(|| {
             automatic(
                 std::thread::available_parallelism()
                     .map(usize::from)
@@ -132,25 +148,31 @@ impl Jobs {
                 available_memory(),
             )
         });
-        let count = if requested > 1 && !supports_workers(sdk) {
-            ensure!(self.jobs.is_none(),
-                "this SDK lacks sandboxed parallel compiler support. Use -j 1 or upgrade the trusted SDK");
-            1
-        } else {
-            requested
-        };
-        cmd.env("PSIDE_BUILD_THREADS", count.to_string());
-        if count > 1 {
-            cmd.arg("--allow-worker");
+        cmd.arg("-j").arg(jobs.to_string());
+        for (k, v) in [
+            ("--sandbox", self.sandbox),
+            ("--measure-gas", self.measure_gas),
+            ("--no-jit-cache", self.no_jit_cache),
+        ] {
+            if v {
+                cmd.arg(k);
+            }
         }
-        Ok(())
+        for (k, v) in [
+            ("--max-memory", self.max_memory.clone()),
+            ("--max-disk", self.max_disk.clone()),
+            ("--max-cpu", self.max_cpu.map(|v| v.to_string())),
+            ("--gas-limit", self.gas_limit.map(|v| v.to_string())),
+        ] {
+            if let Some(n) = v {
+                cmd.arg(k).arg(n);
+            }
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pside_build::Scratch;
 
     #[test]
     fn automatic_limits_account_for_cpu_and_memory() {
@@ -165,44 +187,52 @@ mod tests {
     }
 
     #[test]
-    fn only_trusted_worker_aware_sdks_can_opt_in() {
-        let tmp = Scratch::new(&std::env::temp_dir()).unwrap();
-        let sdk = tmp.0.join("sdk");
-        fs::create_dir(&sdk).unwrap();
-        let driver = sdk.join("build-jobs.mjs");
-        let start = |jobs| {
-            let mut cmd = Command::new("node");
-            cmd.env_clear().arg("--permission");
-            Jobs { jobs }.configure(&mut cmd, &sdk)?;
-            Ok::<_, anyhow::Error>(cmd)
-        };
-        let check = |cmd: Command, n: &str| {
-            assert_eq!(
-                cmd.get_envs().collect::<Vec<_>>(),
-                vec![("PSIDE_BUILD_THREADS".as_ref(), Some(n.as_ref()))]
-            );
-            let mut expected = vec!["--permission"];
-            if n != "1" {
-                expected.push("--allow-worker");
-            }
-            assert_eq!(cmd.get_args().collect::<Vec<_>>(), expected);
-        };
-        check(start(None).unwrap(), "1");
-        assert!(start(Some(2)).is_err());
-        fs::write(&driver, "export const compilerWorkerProtocol = 2;").unwrap();
-        assert!(start(Some(2)).is_err());
-        let marker = "export const compilerWorkerProtocol = 1;\n";
-        #[cfg(unix)]
-        {
-            let outside = tmp.0.join("build-jobs.mjs");
-            fs::write(&outside, marker).unwrap();
-            fs::remove_file(&driver).unwrap();
-            std::os::unix::fs::symlink(outside, &driver).unwrap();
-            assert!(start(Some(2)).is_err());
-            fs::remove_file(&driver).unwrap();
+    fn native_controls_are_forwarded() {
+        let mut cmd = Command::new("psidk");
+        Resources {
+            jobs: Jobs { jobs: Some(4) },
+            sandbox: true,
+            measure_gas: true,
+            max_cpu: Some(12),
+            ..Default::default()
         }
-        fs::write(&driver, marker).unwrap();
-        check(start(Some(1)).unwrap(), "1");
-        check(start(Some(18)).unwrap(), "18");
+        .configure(&mut cmd);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["-j", "4", "--sandbox", "--measure-gas", "--max-cpu", "12"]
+        );
     }
+}
+
+// Keep machine-readable reports on stdout. Forward bounded, sanitized
+// diagnostics while a compiler runs, including when its result is a failure.
+pub(super) fn run(cmd: &mut Command, paths: &[(&Path, &Path)]) -> Result<Output> {
+    let mut child = cmd
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("launching the native SDK")?;
+    let stderr = child.stderr.take().context("opening SDK diagnostics")?;
+    let result = std::thread::scope(|s| {
+        let logs = s.spawn(move || -> std::io::Result<()> {
+            for line in BufReader::new(stderr).split(b'\n') {
+                let mut text = String::from_utf8_lossy(&line?)
+                    .chars()
+                    .filter(|c| !c.is_control() || *c == '\t')
+                    .take(8192)
+                    .collect::<String>();
+                for (staged, actual) in paths {
+                    text =
+                        text.replace(staged.to_string_lossy().as_ref(), &actual.to_string_lossy());
+                }
+                eprintln!("{text}");
+            }
+            Ok(())
+        });
+        let out = child.wait_with_output()?;
+        logs.join()
+            .map_err(|_| std::io::Error::other("compiler log reader failed"))??;
+        Ok::<_, std::io::Error>(out)
+    })?;
+    Ok(result)
 }

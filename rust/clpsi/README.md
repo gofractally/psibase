@@ -769,31 +769,45 @@ the notice then, before that key goes anywhere. A broker process does the same a
 terminal's key, for a word that did not reach it. And either reads the file where a
 transaction reaches the key: nothing is signed for a session that is over.
 
-## Parallel application builds and verification
+## Manage a network SDK
 
-From a prepared PsiDE SDK directory with Node 22.13 or later, choose a new
-output directory outside the project. Both commands accept `-j N` or
-`--jobs N` to cap concurrent compiler jobs. Omit the option for automatic
-selection.
+The native build and verification commands require only the matching `clpsi` executable. Extract the archive for Apple Silicon or Linux x86-64. Keep the accompanying `vault.wasm` beside it for wallet commands. No account, running local node, installed Node.js, Python, Cargo or LLVM is needed for an application build.
+
+Replace `https://network.example` with the root of a chain running a supported PsiDE release. Choose a fresh output directory. The first command automatically obtains the SDK and remembers the development network separately from a wallet login.
 
 ```sh
-./bin/clpsi pside build examples/tickets --sdk "$PWD" --out ../tickets-release
-./bin/clpsi pside verify ../tickets-release --sdk "$PWD" -j 4 --report json
+clpsi -a https://network.example pside sdk use
+clpsi pside new tickets --example tickets --implementation rust
+clpsi pside build tickets --out release --zip tickets.zip --release
+clpsi pside verify tickets.zip --record release.pside.json --offline
+clpsi pside verify @tickets --report json
 ```
 
-Automatic selection uses up to 12 available CPUs. It reserves 2 GiB of
-available memory and budgets 3 GiB per job, with a minimum of one. If memory
-information is unavailable it uses one. An explicit limit from 1 through 256
-overrides this estimate. The compiler starts only jobs whose dependencies
-are ready, so a higher limit may have no effect. The verification report
-includes `jobs.limit`, `jobs.peak` and `jobs.fallbacks` for SDKs with job
-reporting.
+You can also skip the setup command and use `clpsi -a https://network.example pside build my-app --out release` directly. Pass `--network URL` after the command as an alternative to `-a URL`. The same applies to `new`, `lock` and `verify`. Create a blank app with `clpsi pside new my-app --template cpp --account myapp`. Use `pside lock my-app` to add a missing SDK lock. Existing locks are never rewritten. For C++ Tickets use `--implementation cpp`. Both Tickets implementations include Rust modules.
 
-Use `-j 1` to run serially or `--clean` on a build to bypass the compiler
-cache. Verification always rebuilds cleanly. Older SDKs without support
-for restricted compiler workers run serially and reject explicit limits
-above one. The SDK and project locks determine release contents. The
-worker count is a local execution setting.
+The client reads the chain ID and the five `@pside/sdk/*.lock` files in parallel. The exact set of profile hashes must match one entry in the [reviewed catalog](src/pside_sdk/releases.json). A project lock must agree with the selected SDK. The native verifier also checks the lock inside an archive. The chain cannot specify an executable, download URL or trust root. Only the pinned platform archive and executable from the public [PsiSDK releases](https://github.com/gofractally/psisdk/releases) are accepted. The runner independently checks each compiler pack and the extracted inputs. New SDK families require an updated catalog in clpsi. Earlier development networks with different locks require a corresponding reviewed release.
+
+* `pside sdk install` preloads the selected toolchain. It includes both compilers, about 206 MiB of packs plus the native launcher. Concurrent starts share the installation. `pside sdk status` checks the selected installation and installs missing tools when online. Add `--report json` for the path, origin, chain ID and hashes.
+* `pside sdk list` shows supported releases and installed targets without contacting a network. `--sdk-version 0.2.0-rc.1` selects the previous native runner for one command if its compiler profiles match. `pside sdk repair` downloads and checks a complete replacement before retiring the damaged managed copy. Separate versions remain available.
+* `pside sdk reset` forgets the preferred development network. Selection uses an explicit address, the preferred development network, then the saved clpsi network. Without any network it uses the reviewed default compatible with a local project lock. `--sdk /absolute/path/to/sdk` chooses an installed native kit, still subject to executable and input checks. A directory containing only IDE source is insufficient.
+* `--offline` forbids downloads and network reads. For a selected network it requires the previous successful selection for that origin. Online failures never silently fall back to a stale selection. A change of chain ID at a known address requires an explicit `sdk use` after checking the network. The client always checks an existing matching wallet session's chain ID.
+* The managed SDK, network metadata and caches are under `$CLPSI_HOME/sdk`, normally `~/.clpsi/sdk`. No account keys or login tokens go to the compiler or download service. Public reads use HTTPS, with HTTP allowed for local test domains. Supply clpsi's normal `--ca`, `--proxy` and `--local` before `pside` as needed. The development preference stores only the origin. Explicit transport overrides must be supplied on each online command.
+* `verify @account` reads the current App Store listing, checks the Files folder tree and content IDs, then rebuilds the embedded source. It checks the listing again after download. This establishes reproducibility of the publicly served listing. It does not authenticate block headers, prove that a server reported the latest chain state, or attest to separately installed service code.
+
+### Parallel builds and limits
+
+Use `-j N` or `--jobs N` to choose 1–64 compiler jobs. Automatic selection uses up to 12 CPUs, reserves 2 GiB of available memory and budgets 3 GiB per job. It chooses one when memory information is unavailable. Only independent jobs whose dependencies are ready run together.
+
+`--clean` skips compiler products, `--clear-cache` clears the managed project cache, and `--no-jit-cache` disables persistent compiled-tool caching. Verification and `build --release` always rebuild cleanly. The detached release record identifies the exact source snapshot, SDK and release.
+
+```sh
+clpsi pside build tickets --out measured --sandbox --measure-gas
+clpsi pside verify tickets.zip --max-memory 8GiB --max-disk 2GiB --max-cpu 600
+```
+
+The second command spells out the three default sandbox limits. `--gas-limit N` enforces a shared Wasmtime fuel budget for the compiler modules. Gas excludes native host work, JIT compilation and web tools. Process RSS and aggregate disk checks are sampled. Limits apply to the native build worker. Network reads, SDK installation and clpsi's staging copies are outside those budgets. See [resource controls](https://github.com/gofractally/psisdk#limit-a-build).
+
+The separate deployment, agent, dependency and UI testing commands continue to use the prepared IDE workflow.
 
 ## Measure data efficiency
 

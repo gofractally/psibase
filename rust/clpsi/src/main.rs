@@ -41,6 +41,8 @@ mod pside_build;
 mod pside_deploy;
 mod pside_deps;
 mod pside_jobs;
+mod pside_sdk;
+mod pside_store;
 mod pside_ui;
 mod pside_verify;
 mod reflect;
@@ -1227,7 +1229,22 @@ async fn run(cli: Cli) -> Result<()> {
                     return Ok(());
                 }
             }
-            // The operator chooses a trusted local SDK for these commands.
+            if let [app, op, args @ ..] = &words[..] {
+                if app == "pside" {
+                    match op.as_str() {
+                        "sdk" => return pside_sdk::manage(&cli.node, args).await,
+                        "new" | "lock" => return pside_sdk::project(&cli.node, op, args).await,
+                        "build" => return pside_build::run(&cli.node, args).await,
+                        "verify" => return pside_verify::run(&cli.node, args).await,
+                        "help" | "--help" | "-h" => {
+                            println!("clpsi [-a URL] pside <command> --help\n\n  sdk      Install, check, repair or select the network SDK\n  new      Create a project or example\n  lock     Pin a project SDK\n  build    Build a local app and optionally export its ZIP\n  verify   Clean rebuild of a folder, ZIP or @account\n\nOther commands using a prepared IDE: deps, agent, deploy, test-ui, efficiency");
+                            return Ok(());
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            // The remaining commands use an operator-selected IDE directory.
             // They never dispatch through a downloaded app plugin.
             if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "deps") {
                 return pside_deps::run(&words[2..]);
@@ -1235,14 +1252,8 @@ async fn run(cli: Cli) -> Result<()> {
             if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "agent") {
                 return pside_agent::run(&words[2..]);
             }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "build") {
-                return pside_build::run(&words[2..]);
-            }
             if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "deploy") {
                 return pside_deploy::run(&words[2..]);
-            }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "verify") {
-                return pside_verify::run(&words[2..]);
             }
             if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "test-ui") {
                 return pside_ui::run(&words[2..], false);
