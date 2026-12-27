@@ -3022,8 +3022,8 @@ impl Driver {
                 }
                 self.connection = state;
             }
-            // The node's word on the token a connection's first message
-            // named: the sign-in's matter ([`renewal`]).
+            // The node's word on a connection's token: the sign-in's
+            // matter ([`renewal`]).
             events::Event::NotTaken { carried } => self.hello_not_taken(carried),
             events::Event::Taken { carried } => self.hello_taken(&carried),
             events::Event::Head(head) => {

@@ -26,13 +26,15 @@
 //! connection (`driver/renewal.rs`).
 //!
 //! A CONNECTION THE NODE CLOSES WITH THE CODE 4401 named a token the node
-//! does not take ([`after_a_close`]). That token is never presented again,
-//! and nothing here connects by a clock after it: the socket tells the
-//! driver ([`Event::NotTaken`]) and WAITS FOR ITS WORD
-//! ([`Command::Connect`]), which comes when the session holds another
-//! token. What the closed connection had not answered yet is kept and
-//! asked with the next one, its plugin told nothing; what it had answered
-//! is over, as at any drop.
+//! does not take ([`after_a_close`]): THE ONE THE NODE HOLDS THE SOCKET TO,
+//! which is the last that connection named that the node took
+//! ([`the_sockets_own`]), or its first message's where the node took none.
+//! That token is never presented again, and nothing here connects by a
+//! clock after it: the socket tells the driver ([`Event::NotTaken`]) and
+//! WAITS FOR ITS WORD ([`Command::Connect`]), which comes when the session
+//! holds another token. What the closed connection had not answered yet is
+//! kept and asked with the next one, its plugin told nothing; what it had
+//! answered is over, as at any drop.
 
 use crate::node::{Node, Socket};
 use futures_util::{SinkExt, StreamExt};
@@ -223,8 +225,8 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Event {
     /// THE NODE CLOSED THE CONNECTION WITH 4401: it does not take the
-    /// token the connection's first message named (`carried`). The socket
-    /// waits for [`Command::Connect`].
+    /// token it held the socket to (`carried`: [`the_sockets_own`]). The
+    /// socket waits for [`Command::Connect`].
     NotTaken {
         carried: Option<String>,
     },
@@ -400,8 +402,8 @@ pub async fn run(
     }
 }
 
-/// THE NODE CLOSED THE CONNECTION WITH 4401, for the token its first
-/// message named (`token`). What that connection had answered may no longer
+/// THE NODE CLOSED THE CONNECTION WITH 4401, for the token it held the
+/// socket to (`token`). What that connection had answered may no longer
 /// be complete: it is over, as at any drop, in the ordinary sentence with
 /// the code alone (the node's text is never shown). What it had not
 /// answered is kept for the next connection, and so is what is asked for
@@ -476,18 +478,32 @@ enum Ended {
     Shutdown,
     /// (why, whether the node was merely full)
     Closed(String, bool),
-    /// The node does not take the token the connection's first message
-    /// named: that token.
+    /// The node does not take the token it held the socket to: that token.
     NotTaken(String),
+}
+
+/// THE TOKEN THE NODE HOLDS A CONNECTION TO, as this end knows it (`own`:
+/// at first the one the connection's first message named), AFTER A QUERY'S
+/// ANSWER (`status`; `carried`: the token the query's message named). A
+/// node reads a token that comes with a query as the socket's own from
+/// then on ([`query_request`]). One it answers 401 it did not take, and
+/// the socket's own is as it was; so it is after a query that named none.
+/// Any other status is the service's word, to a query the node asked with
+/// that token.
+fn the_sockets_own(own: &mut Option<String>, status: u16, carried: &Option<String>) {
+    if let (false, Some(token)) = (status == 401, carried) {
+        *own = Some(token.clone());
+    }
 }
 
 /// WHAT A CLOSE BY THE NODE IS, BY ITS CODE ALONE (`text`, the node's words
 /// with it, is shown with an ordinary close and never read). 1013: the
 /// node is full, what is shown is not live, and it is asked again much
-/// later. 1008: this client read too slowly. 4401 ON A CONNECTION WHOSE
-/// FIRST MESSAGE NAMED A TOKEN (`named`): the node does not take that
-/// token, and nothing connects again by a clock ([`the_drivers_word`]).
-/// Every other code, and 4401 where no token was named: a lost connection.
+/// later. 1008: this client read too slowly. 4401 ON A CONNECTION THE NODE
+/// HOLDS TO A TOKEN (`named`: [`the_sockets_own`]): the node does not take
+/// that token, and nothing connects again by a clock
+/// ([`the_drivers_word`]). Every other code, and 4401 where no token was
+/// named: a lost connection.
 fn after_a_close(code: u16, text: &str, named: Option<String>) -> Ended {
     match (code, named) {
         (1013, _) => Ended::Closed(
@@ -531,8 +547,9 @@ async fn serve(
     };
     // Who is asking (the token the session holds NOW: each connection's
     // hello reads the holder), then the node's own "a block became the
-    // head".
-    let named = node.token.get();
+    // head". From then on: the token the node holds this connection to
+    // ([`the_sockets_own`]).
+    let mut named = node.token.get();
     let hello = EventSocketRequest {
         token: named.clone(),
         subscribe: Some(vec![EventFilterRequest {
@@ -619,6 +636,7 @@ async fn serve(
                     EventSocketMessage::Result(result) => {
                         if let Some(want) = wanted.get_mut(&result.sub) {
                             want.answered |= result.status == 200;
+                            the_sockets_own(&mut named, result.status, &want.carried);
                             let _ = events.send(Event::Answer {
                                 sub: result.sub, block: result.block, status: result.status, body: result.body,
                                 carried: want.carried.clone(),
@@ -1088,7 +1106,7 @@ pub(crate) mod tests {
     }
 
     /// WHAT FOLLOWS A CLOSE BY THE NODE GOES BY THE CLOSE'S CODE ALONE.
-    /// 4401 on a connection whose first message named a token: the node
+    /// 4401 on a connection the node holds to a token: the node
     /// does not take that token, whatever words came with the code, and
     /// the socket waits for the driver's word: no sentence, no pause.
     /// 1013: the node is full, and what is shown is not live. 1008: this
@@ -1130,7 +1148,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A 4401 ON A CONNECTION WHOSE FIRST MESSAGE NAMED NO TOKEN is an
+    /// A 4401 ON A CONNECTION THAT NAMED NO TOKEN is an
     /// ordinary lost connection: there is no token the node could have
     /// refused and nothing to renew, and the socket connects again by its
     /// clock, as after any drop. THE FAULT: such a close taken for the
@@ -1146,6 +1164,44 @@ pub(crate) mod tests {
                     "the node closed the connection (4401 invalid_token)"
                 ),
                 false
+            )
+        );
+    }
+
+    /// THE TOKEN THE NODE HOLDS A CONNECTION TO, AFTER A QUERY'S ANSWER.
+    /// On a connection whose first message named one token: a query that
+    /// named another and is answered 401: the node did not take that one,
+    /// and the socket's own is as it was; a query that named none, and is
+    /// answered: as it was; a query that named another, which its service
+    /// refuses in words of its own (404): the node asked it with that
+    /// token, the socket's own from then on. And on a connection whose
+    /// first message named none: the token of a query that is answered.
+    /// (A query that names another token and is answered, on a connection
+    /// that named one: `driver/renewal.rs` holds it, with what follows.)
+    /// THE FAULT: a token the node refused read as the socket's own; the
+    /// socket's own forgotten at a query that named none, so that the 4401
+    /// for it is read as an ordinary lost connection; a token read as the
+    /// socket's own only where the service answered 200; no token ever
+    /// read as the own of a socket whose first message named none.
+    #[test]
+    fn the_sockets_own_token_is_the_last_it_named_that_the_node_took() {
+        let after = |first: Option<&str>, status: u16, carried: Option<&str>| {
+            let mut own = first.map(str::to_string);
+            the_sockets_own(&mut own, status, &carried.map(str::to_string));
+            own
+        };
+        assert_eq!(
+            (
+                after(Some("first"), 401, Some("refused")),
+                after(Some("first"), 200, None),
+                after(Some("first"), 404, Some("second")),
+                after(None, 200, Some("second")),
+            ),
+            (
+                Some("first".to_string()),
+                Some("first".to_string()),
+                Some("second".to_string()),
+                Some("second".to_string()),
             )
         );
     }

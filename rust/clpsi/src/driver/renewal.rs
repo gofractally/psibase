@@ -50,6 +50,8 @@
 //!
 //! THE EVENT SOCKET'S CONNECTION says who is asking in its first message,
 //! and a node closes one whose token it does not take with the code 4401.
+//! (The token the node holds the connection to: the last that connection
+//! named that the node took, a query's among them.)
 //! That goes the same road, with the connection in the read's place
 //! ([`Driver::hello_not_taken`]). SENT AGAIN is connected again, with
 //! another token: the node's first message on that connection is the
@@ -217,8 +219,8 @@ pub(super) struct Renewal {
     /// did, or what it stopped was lifted.
     stop: Option<Stop>,
     /// THE EVENT SOCKET IS CLOSED FOR THE SIGN-IN: the node closed its
-    /// connection 4401, and it waits for this driver's word. The token that
-    /// connection's first message named, WHICH THE SOCKET NEVER PRESENTS
+    /// connection 4401, and it waits for this driver's word. The token the
+    /// node held that connection to, WHICH THE SOCKET NEVER PRESENTS
     /// AGAIN. None: it is not closed so.
     closed: Option<String>,
     /// With whose token the socket was told to connect ([`Again`]): that
@@ -487,7 +489,8 @@ impl Driver {
     }
 
     /// THE NODE CLOSED THE EVENT SOCKET'S CONNECTION WITH 4401: it does not
-    /// take the token that connection's first message named (`carried`).
+    /// take the token it held that connection to (`carried`: the last the
+    /// connection named that the node took, `events.rs`).
     /// The socket waits for this driver's word and presents that token no
     /// more ([`Renewal::closed`]). This goes the road of a read refused for
     /// the sign-in, with the connection in the read's place
@@ -5162,6 +5165,59 @@ mod tests {
                 vec![the_first_answer()],
                 (true, true),
                 named(&[OLD, "alices-renewed-1", "alices-renewed-2"]),
+                2,
+                (false, false, false),
+                vec![the_first_answer(), Err(CLOSED_4401.to_string())]
+            )
+        );
+    }
+
+    /// A 4401 ON A LIVING CONNECTION IS OF THE TOKEN THAT CONNECTION LAST
+    /// NAMED THAT THE NODE TOOK, NOT OF THE ONE ITS FIRST MESSAGE NAMED.
+    /// The connection was made with the token the session began with. That
+    /// token's time ends: shop's query is answered 401, the host signs in,
+    /// and the query, asked again ON THE SAME CONNECTION with the token
+    /// given, is answered: the node holds the socket to THAT token from
+    /// then on. When its time is over in its turn the node closes the
+    /// connection 4401: the honest end of a token the node took, renewed
+    /// for by ONE new sign-in. The socket connects with the next token and
+    /// lives; nobody is led anywhere, and no connection is made with the
+    /// token the close was for. THE FAULT: the close read as the node's
+    /// word on the first message's token, long since replaced: the socket
+    /// connects with the token given, as this process's own send again, is
+    /// closed for it, and that is taken for a renewal that did not help:
+    /// the stop and the sign-in screen, where one renewal mends it.
+    #[tokio::test]
+    async fn a_4401_is_of_the_token_the_connection_last_named_that_the_node_took() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("h-rebound", false, SignIn::Gives, &takes).await;
+        // The token's time is over; the node takes the one it gives next.
+        takes.now(&["alices-renewed-1"]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 2)).await;
+        // That token's time is over in its turn; the node takes the next.
+        takes.now(&["alices-renewed-2"]);
+        node.says(closes_4401());
+        let moved = until(&mut driver, &played, &node, (2, 2), |driver| {
+            rests(driver) || (lives(driver) && hellos(&node).len() == 2)
+        })
+        .await;
+        assert_eq!(
+            (
+                shops,
+                node.queries(),
+                (moved, lives(&driver)),
+                hellos(&node),
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver),
+                what_it_was_told(&plugin, 1)
+            ),
+            (
+                vec![the_first_answer()],
+                vec![asked(1, OLD), asked(1, "alices-renewed-1")],
+                (true, true),
+                named(&[OLD, "alices-renewed-2"]),
                 2,
                 (false, false, false),
                 vec![the_first_answer(), Err(CLOSED_4401.to_string())]
