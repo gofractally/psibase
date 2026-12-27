@@ -1031,10 +1031,23 @@ class TestSites(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TestUsers'])
         a.wait(new_block())
         self.make_long_name(a)
+        # What names a reader of an answer is the Access-Control- family, but
+        # for one member. The node stamps every answer that no cache keeps
+        # with the block it was read at (Psibase-Block, Psibase-Block-Id),
+        # and names those two in Access-Control-Expose-Headers so that a
+        # page which may read the answer may read them: that names two
+        # headers, and no page. Anything else it exposed is counted.
+        stamp = {'psibase-block', 'psibase-block-id'}
+        def readers(reply):
+            named = sorted(name for name in reply.headers
+                           if name.lower().startswith('access-control-') and name.lower() != 'access-control-expose-headers')
+            exposed = reply.headers.get('Access-Control-Expose-Headers', '')
+            if not {name.strip().lower() for name in exposed.split(',') if name.strip()} <= stamp:
+                named.append('Access-Control-Expose-Headers: ' + exposed)
+            return named
         def asked(query, host='supervisor', headers={}):
             with a.get('/common/account-exists' + query, host, headers=headers, allow_redirects=False) as reply:
-                cors = sorted(name for name in reply.headers if name.lower().startswith('access-control-'))
-                return reply.status_code, reply.headers.get('Content-Type'), reply.headers.get('Cache-Control'), cors, reply.text
+                return reply.status_code, reply.headers.get('Content-Type'), reply.headers.get('Cache-Control'), readers(reply), reply.text
         def answer(value):
             return 200, 'application/json', 'no-store', [], value
         wrong = []
@@ -1073,6 +1086,11 @@ class TestSites(unittest.TestCase):
             expect('true', '?name=alice', host='alice', headers={'Origin': origin})
             expect('false', '?name=nobodyhere1', host='alice', headers={'Origin': origin})
         self.assertEqual(wrong, [])
+        # (That look does find a reader where the node names one: the chain's
+        # head, asked at the same host by the sign-in page, names that page.)
+        sign_in_page = {'Origin': 'https://supervisor.%s' % a.hostname}
+        with a.get('/common/tapos/head', 'alice', headers=sign_in_page, allow_redirects=False) as reply:
+            self.assertIn('Access-Control-Allow-Origin', readers(reply))
         # No name, or an empty one, is no question: words, which no cache
         # keeps either
         for query in ['', '?', '?name=', '?name=&other=alice', '?other=alice', '?Name=alice']:

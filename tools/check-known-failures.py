@@ -20,6 +20,22 @@ file: in the `foreach` itself, or in the `set` of the list it goes over. The
 row's file is the CMake file and its case is the entry's name. `WILL_FAIL`
 written any other way is said to be a mark this does not read.
 
+NOT READ, AND NOT SAID TO BE SO: four forms of which this says nothing. None
+is in the tree today. Whoever writes one has a mark that is not seen, or a
+row that is not held to its mark.
+ 1. A list that grows after its `set`: `set(known p q)`, then
+    `list(APPEND known r)`, then the `foreach` over the list. The `set` alone
+    is read: the entry of `r` is marked and not seen.
+ 2. A `#` inside a quoted argument that stands before the property on one
+    line: `... PROPERTIES ENVIRONMENT "A=#1" WILL_FAIL TRUE)`. The rest of
+    that line is taken for a comment: the mark is not seen, and neither the
+    comment above it nor a row is asked for.
+ 3. The list given by a `set` in both branches of an `if`: the last `set` in
+    the text is the one read, and the other branch's entries are not seen.
+ 4. A row of the table left with four cells, as the rows were before the
+    table named the kind of mark: it is not read as a row, so a row left so
+    whose entry is no longer marked is not reported either.
+
 This prints the marks and says where marks and table (program, file, case,
 issue, mark) differ. A row's program is not checked.
 
