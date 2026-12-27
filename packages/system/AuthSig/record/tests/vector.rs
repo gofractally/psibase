@@ -305,7 +305,6 @@ fn an_accounts_record_is_asked_and_read_with_the_ids_of_its_sets_as_the_vector_h
 /// read with the ids of its sets (the three cases above have none
 /// pending); and a request for a paused account that is not the file's.
 #[test]
-#[ignore = "needs the case's bytes from the Linux run"]
 fn a_pending_change_is_read_with_the_record_and_its_ids_as_the_vector_has_it() {
     let case = with_ids_cases()
         .into_iter()

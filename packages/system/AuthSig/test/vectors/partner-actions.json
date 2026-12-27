@@ -11,29 +11,37 @@
   {
    "name": "the change that is pending takes effect now",
    "method": "confirm",
-   "account": "keyholder"
+   "account": "keyholder",
+   "requestId": null,
+   "data": "0800001815f409cf65"
   },
   {
    "name": "the change that is pending is dropped",
    "method": "reject",
-   "account": "keyholder"
+   "account": "keyholder",
+   "requestId": null,
+   "data": "0800001815f409cf65"
   },
   {
    "name": "a pause with no change pending is ended",
    "method": "endPause",
-   "account": "keyholder"
+   "account": "keyholder",
+   "requestId": null,
+   "data": "0800001815f409cf65"
   },
   {
    "name": "a set of new keys is dropped",
    "method": "rejectRecovery",
    "account": "keyholder",
-   "requestId": 1
+   "requestId": 1,
+   "data": "0c00001815f409cf6501000000"
   },
   {
    "name": "a frozen account is let back in with a set of new keys",
    "method": "unfreeze",
    "account": "keyholder",
-   "requestId": 2
+   "requestId": 2,
+   "data": "0c00001815f409cf6502000000"
   }
  ]
 }

@@ -519,7 +519,9 @@ TEST_CASE("auth-sig says what changed: to the account, and to its partner by the
          action = f.byAlice.rejectRecovery(account, *c.requestId);
       if (!action.has_value())
          FAIL("`" << c.method << "` is none of the five actions");
-      CHECK(action->method.str() == c.method);
+      // (by their numbers: a method's number reads back as text in small
+      // letters, and the file has the name as the service declares it)
+      CHECK(action->method.value == MethodNumber{std::string_view{c.method}}.value);
       // (whoever sent it: the sender is no part of an action's bytes)
       bool wasApplied = false;
       for (const auto& [method, sent] : f.applied)
