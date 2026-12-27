@@ -4,7 +4,7 @@
 // A query sent on the socket is answered at a block and followed by exactly
 // the events of its service after that block. Every plugin's subscription
 // goes over this one connection, each under a number of its own. Nothing on
-// it is JSON: requests and messages are packed (pssz) by live/psio.ts.
+// it is JSON: requests and messages are packed (pssz) by codec.ts.
 //
 // When what a subscription delivered can no longer be trusted to be
 // complete, the subscription is ENDED with the reason (a kind and a

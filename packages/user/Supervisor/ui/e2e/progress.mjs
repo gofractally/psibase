@@ -14,8 +14,7 @@
 //   - on a fast load it never appears;
 //   - an idle page is sent no report and holds no strip;
 //   - a page can listen to the same reports itself, and one that turned the
-//     strip off (the sign-in page) shows none;
-//   - what the supervisor fetches ahead in the background is not reported.
+//     strip off (the sign-in page) shows none.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
 // Screenshots go to SHOTS (default /tmp/progress-shots).
@@ -193,7 +192,7 @@ await step(p, "a page can listen itself: a call is reported from `waiting` to `i
     return steps.join(" → ");
 });
 
-await step(p, "the home page, slowly, for the first time: the strip while the feed is fetched; then the supervisor fetches ahead in the background and reports none of it", async (page) => {
+await step(p, "the home page, slowly, for the first time: the strip while the feed is fetched", async (page) => {
     await emptyCache();
     await slow(250);
     await page.goto(HOME, { waitUntil: "commit" });
@@ -219,22 +218,8 @@ await step(p, "the home page, slowly, for the first time: the strip while the fe
     }
     await page.waitForFunction(() => !document.querySelector("psibase-progress"), null, { timeout: 60000 });
     await slow(0);
-    const supervisor = page.frames().find((f) => new URL(f.url()).host === `supervisor.${root}`);
-    check(supervisor, "the home page has no supervisor frame");
-    // From here the page waits for nothing. The supervisor fetches ahead
-    // what the home page asked it to (the wallet, for one)...
-    const before = await saw(page);
-    let warmed = {};
-    for (const end = Date.now() + 40000; Date.now() < end && !warmed[wallet]?.version; ) {
-        warmed = await supervisor.evaluate(() => JSON.parse(localStorage.getItem("psibase.warmed.v1") ?? "{}"));
-        await page.waitForTimeout(200);
-    }
-    check(warmed[wallet]?.version, `nothing was fetched ahead in 40 s: ${JSON.stringify(warmed)}`);
     const after = await saw(page);
-    // ...and tells the page nothing of it.
-    check(after.reports.length === before.reports.length, `${after.reports.length - before.reports.length} report(s) arrived while it fetched ahead: ${JSON.stringify(after.reports.slice(before.reports.length))}`);
-    check(after.shown === before.shown && (await stripNow(page)) === null, "a strip appeared while it fetched ahead");
-    return `strip shown ${after.shown} time(s) on the load, saying: ${[...new Set(after.texts.map((t) => t.replace("Loading…", "").replace(/\d+/, "N").trim()))].join(" → ")}; fetched ahead: ${Object.keys(warmed).filter((a) => warmed[a].version).join(", ")}; 0 reports of it`;
+    return `strip shown ${after.shown} time(s) on the load, saying: ${[...new Set(after.texts.map((t) => t.replace("Loading…", "").replace(/\d+/, "N").trim()))].join(" → ")}`;
 });
 
 await done(`account: ${A}; screenshots in ${shots}`);

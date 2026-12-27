@@ -1,9 +1,10 @@
 2	branch hint func count exceeds section: branch hint func count exceeds section
 3	conflicting psizam.execution profiles: conflicting psizam.execution profiles
+138	externref not enabled: externref not enabled
 6	function multi-value return byte size exceeds implementation limit (N): function multi-value return byte size exceeds implementation limit (N)
 1	guarded_ptr not advanced: guarded_ptr not advanced
 3	invalid psizam.execution payload: invalid psizam.execution payload
-13	invalid value type for select: invalid value type for select
+6	invalid value type for select: invalid value type for select
 1	load offset too large.: load offset too large.
 2	memory.copy must end with NxN NxN: memory.copy must end with NxN NxN
 1	memory.fill must end with NxN: memory.fill must end with NxN

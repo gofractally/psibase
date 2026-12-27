@@ -145,7 +145,7 @@ const here = () => `${window.location.pathname}${window.location.search}${window
  * Undefined where the page's host is not an app's: a bare name (`localhost`) or an address (`127.0.0.1`, `[::1]`)
  * has no network above it, so there is no dock for it and the page goes by its own document. (A NAMED root host,
  * `net.example`, cannot be told from an app's host by its name. No page of ours is served there: the node sends
- * the root host on to `www.<network>`.)
+ * the root host on to the network's front page, which is the dock's own host until the network sets another.)
  */
 export const networkHost = (host: string): string | undefined => {
     const name = host.replace(/:\d+$/, "");

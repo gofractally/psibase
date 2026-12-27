@@ -3,7 +3,8 @@
 as numbers written from that text, and the maker of the vector file beside it:
 
     claim-code.json   modules by their bytes, and what a node says of each where it admits
-                      code to run it by its id: accept, or refuse with the words
+                      code to run it by its id: accept, or refuse with the words; and of a
+                      refusal that is admission's, for every code, that it is
 
     claim_code_vectors.py OUTPUT_DIRECTORY
     claim_code_vectors.py --check [DIRECTORY]
@@ -32,14 +33,22 @@ FUNCREF, EXTERNREF = 0x70, 0x6F
 REFUSED_TYPES = {F32: "f32", F64: "f64", V128: "v128"}
 # The two integer types, in which the rule finds nothing wherever they are written.
 INTEGER_TYPES = {I32: "i32", I64: "i64"}
-# The two reference types, likewise: a value of either is no float, no vector and no number
-# at all, and a module may write either wherever it writes a value type. (That is said of
-# the places that take a VALUE type. Where a REFERENCE type and no other is written, and in
-# a `select` that states no type, admission is narrower, for every code and by rules of its
-# own that are not this one: a table is of funcref alone, so an element segment that is put
-# into a table is of funcref too, and a `select` without a type takes no reference. No
-# module of this file has one of the three: each is a module that admission admits.)
-REFERENCE_TYPES = {FUNCREF: "funcref", EXTERNREF: "externref"}
+# The reference type funcref (FUNCREF above), likewise: a value of it is no float, no vector
+# and no number at all, and a module may write it wherever it writes a value type, and
+# where it writes a reference type and no other (a table, an element segment, `ref.null`).
+
+# WHAT ADMISSION REFUSES FOR EVERY CODE, a service's as a claim's, and so before this rule
+# is asked: the reference type externref, wherever a module writes it. A value type's
+# place (each of the nine below), the type of a table's elements, the type an element
+# segment states, and `ref.null` of it. No host function gives a module an external
+# reference and the engines run with no collector, so a null is all that could be. It is
+# admission's rule and not this one (claims.md, section 7, says where it is stated); its
+# cases are here because the nine places are, and a refusal of it says whose it is.
+# (the words are the Rust node program's and no rule between nodes; the refusal is)
+NO_EXTERNREF = "externref not enabled: externref not enabled"
+# A table that is not of funcref is refused before that, where admission reads what a
+# module declares, in these words.
+NO_SUCH_TABLE = "native WASM requires a funcref table"
 
 # The one-byte operators of floats: the loads, the stores, the constants, the comparisons, the
 # arithmetic, and the conversions from a float and to one (0xA7, 0xAC and 0xAD between them
@@ -98,17 +107,37 @@ def found_in_operator(encoded):
     return "the float operator 0x%02x" % first if first in FLOAT_OPERATORS else None
 
 
-def said_of(held):
-    """What is said of a module that holds these, in the order a module is read (its types,
-    its globals, the locals of every function, then the operators of every function): None
-    where it is admitted, else the words of the first thing found. (A type that a table or
-    an element segment writes is a reference type, in which nothing is found: where it
-    stands among the others changes nothing.)"""
+def refused_by_admission(held):
+    """What admission says of a module that holds these, where it refuses the module for
+    every code: its words, or None. A table that is not of funcref first; then externref,
+    as a type that is written or as what `ref.null` is the null of."""
     for kind, what in held:
-        found = found_in_type(what) if kind == "type" else found_in_operator(what)
-        if found is not None:
-            return found + NONE
+        if kind == "table" and what != FUNCREF:
+            return NO_SUCH_TABLE
+    for kind, what in held:
+        if kind in ("type", "table") and what == EXTERNREF:
+            return NO_EXTERNREF
+        if kind == "operator" and what[:2] == bytes([0xD0, EXTERNREF]):
+            return NO_EXTERNREF
     return None
+
+
+def said_of(held):
+    """What is said of a module that holds these, and whose refusal it is. Admission comes
+    first: (its words, "admission") where it refuses the module for every code. Then the
+    rule, in the order a module is read (its types, its globals, the locals of every
+    function, then the operators of every function): (None, None) where the module is
+    admitted, else (the words of the first thing found, None). (The type of a table's
+    elements, held as "table", and the type an element segment writes are reference types,
+    in which the rule finds nothing: where they stand among the others changes nothing.)"""
+    refused = refused_by_admission(held)
+    if refused is not None:
+        return refused, "admission"
+    for kind, what in held:
+        found = found_in_operator(what) if kind == "operator" else found_in_type(what)
+        if found is not None:
+            return found + NONE, None
+    return None, None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -306,13 +335,15 @@ def cases():
     out = []
 
     def case(name, wasm, held):
-        said = said_of(held)
+        said, by = said_of(held)
         entry = {"name": name, "wasm": wasm.hex()}
         if said is None:
             entry["verdict"] = "accept"
         else:
             entry["verdict"] = "refuse"
             entry["text"] = said
+            if by is not None:
+                entry["refused_by"] = by
         out.append(entry)
 
     # Each of the three types in each of nine places.
@@ -407,15 +438,47 @@ def cases():
             case("the type %s as %s" % (INTEGER_TYPES[value_type], place), built(value_type),
                  [("type", value_type)] + besides(value_type))
 
-    # THE TWO REFERENCE TYPES IN EACH OF THE NINE PLACES: funcref and externref, each
-    # accepted wherever a value type is written. Each module is the one of a refused type
-    # in the same place with the type alone changed (and, in the global, the constant: the
-    # null of the type). A reading of the rule that let i32 and i64 alone be written would
-    # refuse every one of them.
-    for value_type in (FUNCREF, EXTERNREF):
-        for place, built, besides in PLACES:
-            case("the type %s as %s" % (REFERENCE_TYPES[value_type], place), built(value_type),
-                 [("type", value_type)] + besides(value_type))
+    # FUNCREF IN EACH OF THE NINE PLACES, accepted wherever a value type is written. Each
+    # module is the one of a refused type in the same place with the type alone changed
+    # (and, in the global, the constant: the null of the type). A reading of the rule that
+    # let i32 and i64 alone be written would refuse every one of them.
+    for place, built, besides in PLACES:
+        case("the type funcref as %s" % place, built(FUNCREF),
+             [("type", FUNCREF)] + besides(FUNCREF))
+
+    # EXTERNREF IN EACH OF THE NINE PLACES, REFUSED, AND BY ADMISSION: the same modules with
+    # the type alone changed. Each is valid, and each is refused for every code.
+    for place, built, besides in PLACES:
+        case("the type externref as %s" % place, built(EXTERNREF),
+             [("type", EXTERNREF)] + besides(EXTERNREF))
+
+    # A GROUP OF NO LOCALS OF EXTERNREF, refused by admission too: the type is written, and
+    # the function has no local of it (as for the three refused types, below).
+    case("the type externref as the type of a group of no locals",
+         module(type_section([], []), ONE_FUNCTION, code_section_of([(0, EXTERNREF)], b"")),
+         [("type", EXTERNREF)])
+
+    # EXTERNREF WHERE A REFERENCE TYPE AND NO OTHER IS WRITTEN, REFUSED BY ADMISSION TOO: as
+    # the type of a table's elements; as the type an element segment states, with the
+    # flags 5 (a segment kept for the code to use) and 7 (one that declares); and as what
+    # `ref.null` is the null of, in a function. (An element segment that is put into a
+    # table is of the table's type, and the table is of funcref.) Each segment twice: with
+    # one item, the null of the type, as the segments of funcref below have; and with no
+    # item, where the type the segment states is the one thing of externref in the module,
+    # so a reading that looked at the items alone would admit it.
+    case("a table of externref", module(section(4, vector([bytes([EXTERNREF, 0x00]) + leb(1)]))),
+         [("table", EXTERNREF)])
+    for flags, kind in ((5, "kept for the code to use"), (7, "that declares")):
+        case("the type externref as the type of an element segment %s (flags %d)" % (kind, flags),
+             module(section(9, vector([bytes([flags, EXTERNREF])
+                                       + vector([ZERO[EXTERNREF] + END])]))),
+             [("type", EXTERNREF), ("operator", ZERO[EXTERNREF])])
+        case("the type externref as the type of an element segment of no item, %s "
+             "(flags %d)" % (kind, flags),
+             module(section(9, vector([bytes([flags, EXTERNREF]) + vector([])]))),
+             [("type", EXTERNREF)])
+    operator = ZERO[EXTERNREF]
+    case("the operator 0xd0 (ref.null) of externref", around(operator), [("operator", operator)])
 
     # A GROUP OF NO LOCALS OF A REFUSED TYPE. The count of a group may be 0: the group gives
     # the function no local, and its type is written all the same. The rule goes by the
@@ -443,7 +506,7 @@ def cases():
     # every one but the table alone and `call_indirect` alone.
     #
     # A table, of funcref.
-    case("a table of funcref", module(ONE_TABLE), [("type", FUNCREF)])
+    case("a table of funcref", module(ONE_TABLE), [("table", FUNCREF)])
 
     # An element segment that writes its type (the flags 5, 6 and 7; with the flags 0 to 4
     # a segment writes none): one item, the null of the type, as an expression. Flags 5:
@@ -456,7 +519,7 @@ def cases():
                         (7, "that declares")):
         if flags == 6:
             segment = bytes([6]) + leb(0) + ZERO[I32] + END + bytes([FUNCREF]) + item
-            before, held = ONE_TABLE, [("type", FUNCREF), ("operator", ZERO[I32])]
+            before, held = ONE_TABLE, [("table", FUNCREF), ("operator", ZERO[I32])]
         else:
             segment = bytes([flags, FUNCREF]) + item
             before, held = b"", []
@@ -481,7 +544,7 @@ def cases():
         operator = bytes([number]) + leb(0)
         case("the operator 0x%02x (%s)" % (number, name),
              around(operator, more_before_memory=ONE_TABLE),
-             [("type", FUNCREF), ("operator", operator)])
+             [("table", FUNCREF), ("operator", operator)])
 
     # A module of funcref alone, in which each of those operators is reached:
     #
@@ -503,7 +566,7 @@ def cases():
          "ref.is_null, ref.func, table.set and table.get, each reached",
          module(type_section([], []), ONE_FUNCTION, ONE_TABLE, declares,
                 code_section([], b"".join(operators))),
-         [("type", FUNCREF)] + [("operator", operator) for operator in operators])
+         [("table", FUNCREF)] + [("operator", operator) for operator in operators])
 
     # The other two, and the five that take and give no reference of their own. After the
     # prefix 0xFC: `table.init` (12) of element segment 0 into table 0, and `elem.drop`
@@ -523,10 +586,10 @@ def cases():
         operator = b"\xfc" + leb(number) + follows
         case("the operator 0xfc %d (%s)" % (number, name),
              around(operator, more_before_memory=table, more_before_code=segment),
-             ([("type", FUNCREF)] if table else []) + [("operator", operator)])
+             ([("table", FUNCREF)] if table else []) + [("operator", operator)])
     operator = bytes([0x11]) + leb(0) + leb(0)
     case("the operator 0x11 (call_indirect)", around(operator, more_before_memory=ONE_TABLE),
-         [("type", FUNCREF), ("operator", operator)])
+         [("table", FUNCREF), ("operator", operator)])
 
     # A module in which each of those seven is reached:
     #
@@ -556,7 +619,7 @@ def cases():
          "table.grow, table.size, table.fill and call_indirect, each reached",
          module(type_section([], []), ONE_FUNCTION, ONE_TABLE, kept,
                 code_section([], b"".join(operators))),
-         [("type", FUNCREF)] + [("operator", operator) for operator in operators])
+         [("table", FUNCREF)] + [("operator", operator) for operator in operators])
 
     # THE RULE GOES BY WHAT A MODULE HOLDS, NOT BY WHAT IT SAYS IT MAY USE. A module whose
     # custom section `target_features` names `simd128`, and that holds no vector operator
@@ -580,11 +643,14 @@ WHAT = (
     "What the code a claim names may hold (doc/consensus/claims.md, section 7): no float, no "
     "vector and no atomic operator. Written by claim_code_vectors.py beside this file: do not "
     "edit. cases: a module, as its bytes in lower-case hex, and what a node says of it where it "
-    "admits code to run it by its id: accept, or refuse with the text. Every module is one that "
-    "admission admits as code under the default limits, asked without the rules for a service "
-    "and under code version 0, so a refusal is this rule's. The text says the first thing found "
-    "in the order a module is read (its types, its globals, the locals of every function, then "
-    "the operators of every function); it is the Rust node program's and no rule between "
+    "admits code to run it by its id: accept, or refuse with the text. A case with no member "
+    "refused_by is a module that admission admits as code under the default limits, asked "
+    "without the rules for a service and under code version 0, so its refusal is this rule's. "
+    "Its text says the first thing found in the order a module is read (its types, its globals, "
+    "the locals of every function, then the operators of every function). A case whose "
+    "refused_by is admission is refused before the rule is asked, by admission and for every "
+    "code, a service's as a claim's: it holds the reference type externref, which no code may "
+    "write. A text is the Rust node program's and no rule between "
     "nodes, the refusal is. The rule takes nothing from a custom section, and of the section "
     "`target_features` admission reads the name alone: the features that it lists refuse "
     "nothing. (Admission does read one custom section in which a module says what it is "
