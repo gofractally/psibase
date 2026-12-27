@@ -1,14 +1,26 @@
-//! The command: `app-build plan [<project>]` reads the project's
-//! `app.toml` and prints what it comes to. Nothing is compiled.
+//! The command.
+//!
+//! `app-build plan [<project>]` reads the project's `app.toml` and prints
+//! what it comes to; nothing is compiled. `app-build build <project>
+//! <built> <target> <cargo-psibase>` compiles the app's Rust services.
 
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: app-build plan [<project>]
+       app-build build <project> <built> <target> <cargo-psibase>
 
   plan    read the project's app.toml and print every part, where its source
           is, which file of the folder to deploy it becomes, and the
-          psibase.json the build writes. Nothing is compiled.";
+          psibase.json the build writes. Nothing is compiled.
+  build   compile the app's parts. So far: Rust services, each by
+          <cargo-psibase> (the program, by its path) run in the crate's own
+          folder, so that the crate's own cargo settings are read. <target>
+          is cargo's target folder; it may be one folder for many apps.
+          Each module and its schema are copied into <built>, named by the
+          part's kind (service.wasm, service.schema.json, query.wasm, ...).
+          cargo-psibase writes the schema with the tester: it finds it as
+          it always does (CARGO_PSIBASE_PSITEST, or psitest beside it).";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +28,7 @@ fn main() -> ExitCode {
     let done = match args.as_slice() {
         ["plan"] => plan("."),
         ["plan", project] => plan(project),
+        ["build", project, built, target, builder] => build(project, built, target, builder),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -39,5 +52,20 @@ fn read(project: &str) -> Result<app_build::App, String> {
 
 fn plan(project: &str) -> Result<(), String> {
     print!("{}", app_build::plan(&read(project)?));
+    Ok(())
+}
+
+fn build(project: &str, built: &str, target: &str, builder: &str) -> Result<(), String> {
+    let app = read(project)?;
+    let said = app_build::build(
+        Path::new(project),
+        &app,
+        Path::new(built),
+        Path::new(target),
+        Path::new(builder),
+    )?;
+    for line in said {
+        println!("{line}");
+    }
     Ok(())
 }

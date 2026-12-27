@@ -55,12 +55,15 @@
 //!
 //! [`read`] reads a project's `app.toml` and holds it to the project's
 //! files; [`plan`] says what it found, in words; [`manifest`] is the
-//! `psibase.json` the build writes. A key or table that is not known is
-//! refused, never passed over.
+//! `psibase.json` the build writes; [`build`] compiles the parts (a Rust
+//! service, so far). A key or table that is not known is refused, never
+//! passed over.
 
+mod build;
 mod manifest;
 mod plan;
 
+pub use build::{build, steps, Step};
 pub use manifest::manifest;
 pub use plan::plan;
 
@@ -170,6 +173,14 @@ impl Role {
             Role::NodeLocal => "server/nodelocal.wasm".into(),
             Role::Plugin => "client/client-plugin.wasm.br".into(),
             Role::Cli => "cli/cli.wasm.br".into(),
+        }
+    }
+
+    /// The name of the part's module in the folder of what is built.
+    pub fn built(&self) -> String {
+        match self {
+            Role::Index(n) => format!("index{n}.wasm"),
+            other => format!("{}.wasm", other.table()),
         }
     }
 
