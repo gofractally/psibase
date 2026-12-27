@@ -64,7 +64,7 @@ A token's icon is a file in the content store (the Files app, service `ipfs`). `
 
 An NFT is a number with an issuer (who minted it) and an owner. It carries nothing else: other services give it meaning by storing its number.
 
-**`tokens` does not use it.** A token's issuer is an account named in the token's record; there is no NFT of a token and none of a name. `nft` is listed here because services that work with tokens also hold NFTs (billing's pricing records, below), and because it was once how a token and a symbol were owned.
+**`tokens` does not use it.** A token's issuer is an account named in the token's record; there is no NFT of a token and none of a name. `nft` is listed here because it was once how a token and a symbol were owned, and how billing held its three pricing records (below; billing holds no NFT now).
 
 | Feature | Action | Notes |
 |---|---|---|
