@@ -99,6 +99,13 @@ pub const CLOSE_TRY_AGAIN_LATER: u16 = 1013;
 /// `tokenNotTakenCode` and `tokenNotTakenReason`). One code and one word
 /// for both, so a client reads them alike: sign in again.
 pub const CLOSE_SIGN_IN_ENDED: u16 = 4401;
+/// What a socket is closed with whose sign-in was looked at on a branch
+/// of the chain that the node has left ([`Dispatcher::branch_taken`]): an
+/// ordinary close (1012, "service restart": the client may connect
+/// again), NOT the one of an ended sign-in. The client connects again and
+/// says its token, which is then looked at against the chain as it now is.
+pub const CLOSE_CONNECT_AGAIN: u16 = 1012;
+pub const BRANCH_SWITCHED_REASON: &str = "branch switched";
 pub const SIGN_IN_ENDED_REASON: &str = "invalid_token";
 
 /// `eventKindBit`
@@ -1221,7 +1228,8 @@ impl Dispatcher {
 
     fn remove_subscriptions(&mut self, key: u64) {
         self.set_end(key, None);
-        self.held.remove(&key);
+        // (a hold on the sink stays until the block in progress is over:
+        // what the sink subscribes to next is sent nothing more of it)
         if let Some(entry) = self.sinks.remove(&key) {
             for index in entry.subs {
                 self.link(index, false);
@@ -1297,6 +1305,40 @@ impl Dispatcher {
         sink.ui_close(CLOSE_SIGN_IN_ENDED, SIGN_IN_ENDED_REASON, true);
     }
 
+    /// THE CHAIN GOES ON FROM ANOTHER BRANCH, whose first block here is
+    /// `first` (gofractally/psibase#3381). A socket's end says from which
+    /// block a move of its account's number ends it: the block after the
+    /// one its token was looked at in. Where that is above `first`, the
+    /// token was looked at in a block of the branch that is left: what
+    /// that look found is not true of the chain any more, and a move of
+    /// the number in the new branch at or below the look would end
+    /// nothing. Such a socket is closed with an ordinary close
+    /// ([`CLOSE_CONNECT_AGAIN`]), whoever it is of: it connects again, and
+    /// its token is looked at against the chain as it now is. A socket
+    /// bound at or below `first` is held to the new branch's blocks as to
+    /// any other, and one with no end is nobody's.
+    ///
+    /// Once for each sink at a switch, as telling each to read again is.
+    fn branch_taken(&mut self, first: BlockNum) {
+        let mut bound_above: Vec<u64> = self
+            .sinks
+            .iter()
+            .filter(|(_, entry)| entry.end.as_ref().is_some_and(|end| end.from > first))
+            .map(|(key, _)| *key)
+            .collect();
+        bound_above.sort_unstable();
+        for key in bound_above {
+            let Some(entry) = self.sinks.get(&key) else {
+                continue;
+            };
+            let sink = entry.sink.clone();
+            self.remove_subscriptions(key);
+            log::info!(target: "psinode", "Closing a connection: its sign-in was looked at on a branch that was left");
+            sink.ui_close(CLOSE_CONNECT_AGAIN, BRANCH_SWITCHED_REASON, true);
+        }
+        self.count();
+    }
+
     /// Holds a sink to the end of its sign-in against what was dispatched
     /// before the end was given: a block kept from `from` on that carries
     /// the event ends it (`false`), and the block in progress that carries
@@ -1347,7 +1389,10 @@ impl Dispatcher {
         let mut subscription = subscription;
         let end = take_end(&mut subscription.filters);
         // The same filters again, under another end (the socket was given
-        // a renewed token): nothing is replaced, and nothing is said
+        // a renewed token): nothing is replaced, and nothing is said.
+        // (A hold that the block in progress put on the socket stays, here
+        // and below: whatever its service says of the socket next, it is
+        // sent nothing more of that block.)
         if !subscription.filters.is_empty()
             && self
                 .sinks
@@ -1355,7 +1400,6 @@ impl Dispatcher {
                 .is_some_and(|entry| entry.asked == subscription.filters)
         {
             self.set_end(key, end);
-            self.held.remove(&key);
             self.end_in_what_is_kept(key);
             return;
         }
@@ -1869,6 +1913,7 @@ impl Dispatcher {
                 // the chain goes another way from below it. Everyone reads
                 // again, before the first frame of what replaces it.
                 self.recent.clear();
+                self.branch_taken(block_num);
                 self.reset(block_num.wrapping_sub(1));
                 self.have_last = false;
                 self.last_num = block_num.wrapping_sub(1);
@@ -2040,6 +2085,7 @@ impl Dispatcher {
                 // What is kept is of another fork. Its subscribers read
                 // again, and are then given this block whole.
                 self.recent.clear();
+                self.branch_taken(block.block_num);
                 self.reset(block.block_num.wrapping_sub(1));
             }
             // How far behind the chain thread this thread is.
