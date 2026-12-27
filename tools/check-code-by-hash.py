@@ -41,13 +41,24 @@ WHAT IS LOOKED FOR, line by line:
     same shape (an entry that may stay says which);
   - in every source file: the method verifySys beside a member `service`,
     outside the one place of each language that forms that action
-    (ONE_PLACE).
+    (ONE_PLACE);
+  - in the files written in C++ (CPP_KINDS), which nothing of this set
+    compiles: where a claim is declared with its first member `service`,
+    and the record's `aggregateFinality` declared as an account.
 
 THE LIST. LISTED has every file that may still hold any of it, each with:
 
-  - its KEEPER: this set, which takes a claim to the whole hash, or the
-    browser side, by the file's folder (BROWSER_SIDE);
-  - the STEP that mends it;
+  - its KEEPER: this set, which takes a claim to the whole hash; the
+    browser side, by the file's folder (BROWSER_SIDE); or FOLLOWS IN C++,
+    for every file written in C++ that is to be mended. Only the Rust
+    side is built now, so no file written in C++ is this set's to mend:
+    each has its row in doc/consensus/cpp-follows.md, and its entry says
+    which of two groups it is of (CPP_GROUPS): the node program written
+    in C++ with its tools and the tests written in C++, which follow and
+    for which nothing waits; or a service that the package set builds
+    from C++ and a chain of the Rust node program runs, of which the
+    builders' text has the table (doc/consensus/claims-build.md, H.5);
+  - the STEP that mends it (for what follows in C++, its group);
   - its KIND. It FORMS OR SIGNS a claim: code of the file makes, signs,
     checks or carries a claim or the name of a claim's code, or is the
     test, the vector or the script of code that does; every file whose
@@ -60,13 +71,16 @@ THE LIST. LISTED has every file that may still hold any of it, each with:
     fails.
 
 A file that holds a pattern and is not listed fails. So does a listed file
-that holds none any more, and one listed under a keeper its folder is not
-of: the list only shrinks, and it is always the truth.
+that holds none any more, and one listed under a keeper that is not its
+own (its folder's; for a file written in C++ that is to be mended, the
+third): the list only shrinks, and it is always the truth.
 
 usage: check-code-by-hash.py SOURCE_DIR            fails where the tree and the list differ
        check-code-by-hash.py --landing SOURCE_DIR  the same, and fails while the list holds a file
-                                                   that forms or signs a claim, whoever keeps it,
-                                                   or any entry of this set but those that may stay
+                                                   that forms or signs a claim, this set's or the
+                                                   browser side's, or any entry of this set but
+                                                   those that may stay. What follows in C++ is
+                                                   passed over: it lands after
        check-code-by-hash.py --self-test           the patterns' and the list's own cases
 
 Looked at: every file git tracks under SOURCE_DIR that git judges to be
@@ -116,6 +130,9 @@ ONE_PLACE = {
     'rust/psibase/src/service_entry.rs',
     'libraries/psibase/common/src/serviceEntry.cpp',
 }
+
+# The kinds of file written in C++.
+CPP_KINDS = {'c', 'cc', 'cpp', 'h', 'hpp'}
 
 THIS_SCRIPT = 'tools/check-code-by-hash.py'
 
@@ -195,6 +212,16 @@ PATTERNS += [
     # bytes, which stand last: e4 87 71.
     (PACKED, None, re.compile(r'0c000000[0-9a-f]{10}e487710c000000', re.IGNORECASE), ['e487710c000000']),
     (PACKED_ZERO, None, re.compile(r'0c000000(?:00){8}0c000000'), ['0c00000000000000000000000c000000']),
+]
+# Written in C++: the claim declared with an account as its first member,
+# and the record's `aggregateFinality` declared as one. (`ClaimKey`, a key
+# at rest, keeps `service`.)
+DECLARED = 'a claim declared with service'
+DECLARED_AGGREGATE = 'aggregateFinality declared an account'
+PATTERNS += [
+    (DECLARED, CPP_KINDS, re.compile(r'PSIO_REFLECT\(\s*Claim\s*,\s*service(?![A-Za-z0-9_])'), ['psio_reflect']),
+    (DECLARED_AGGREGATE, CPP_KINDS, re.compile(
+        r'optional<\s*(?:psibase::)?AccountNumber\s*>\s+aggregateFinality(?![A-Za-z0-9_])'), ['aggregatefinality']),
 ]
 # The same pair with `rawData` on the line after `service`.
 PAIR_BEGUN = re.compile(_SERVICE + r'[^,{}]*,\s*$')
@@ -284,6 +311,11 @@ def found_in(path, lines, every_line=False):
 # Keepers.
 SET = 'this set'
 BROWSER = 'the browser side'
+CPP = 'follows in C++'
+# The two groups of what follows in C++: an entry's step is one of them.
+CPP_FOLLOWS = 'the node program written in C++, its tools and the tests written in C++'
+CPP_ON_A_RUST_CHAIN = 'a service the package set builds from C++, on a chain of the Rust node program'
+CPP_GROUPS = (CPP_FOLLOWS, CPP_ON_A_RUST_CHAIN)
 # What the browser side keeps, by folder: the browser's hosts and the pages
 # that show a key's checker, the pages' shared library, and the terminal's
 # signer with the two crates beside it. Every other folder is this set's.
@@ -309,8 +341,14 @@ FORMS, SHOWS, TEXT, STAYS = 'forms or signs a claim', 'shows a claim', 'a text',
 KINDS = (FORMS, SHOWS, TEXT, STAYS)
 
 
-def keeper_of(path):
-    return BROWSER if path.startswith(BROWSER_SIDE) else SET
+def keeper_of(path, kind=None):
+    """Who keeps a file's entry of this kind: its folder's keeper, but for
+    a file written in C++ that is to be mended, which follows in C++."""
+    if path.startswith(BROWSER_SIDE):
+        return BROWSER
+    if kind != STAYS and kind_of(path) in CPP_KINDS:
+        return CPP
+    return SET
 
 
 def listed(keeper, step, kind, paths, why=None):
@@ -319,6 +357,7 @@ def listed(keeper, step, kind, paths, why=None):
     the number of its lines, as `pattern=lines`, divided by two spaces."""
     assert kind in KINDS, kind
     assert (kind == STAYS) == (why is not None), 'an entry that may stay gives its reason, and no other does'
+    assert (keeper == CPP) == (step in CPP_GROUPS), 'what follows in C++ says its group, and nothing else does'
     entries = {}
     for line in paths.strip().splitlines():
         parts = [part.strip() for part in line.strip().split('  ') if part.strip()]
@@ -382,34 +421,11 @@ LISTED = together(
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/leaving.json
         doc/consensus/vectors/peer-messages.json
-        doc/verify-sig/diff/gen_cases.cpp
-        doc/verify-sig/gen/gen.cpp
-        libraries/psibase/common/include/psibase/checker.hpp
-        libraries/psibase/common/include/psibase/claims.hpp
-        libraries/psibase/common/tests/claims_vectors.cpp
         libraries/psibase/common/tests/rust-twins.json
-        libraries/psibase/native/src/TransactionContext.cpp
-        libraries/psibase/service/src/callInto.cpp
-        libraries/psibase/tester/include/psibase/tester.hpp
-        libraries/psibase/tester/src/tester.cpp
-        packages/local/XAdmin/src/Handover.cpp
         packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/local/XAdmin/ui/src/lib/vault-key.ts
         packages/local/XAdmin/ui/test/create-flow.test.mjs
         packages/local/XAdmin/ui/wasm/src/lib.rs
-        packages/local/XKeys/include/services/local/VaultSign.hpp
-        packages/local/XKeys/src/XKeys.cpp
-        packages/local/XKeys/test/XKeys-test.cpp
-        packages/local/XKeys/test/XKeysCaller.hpp
-        packages/local/XRun/src/XRun.cpp
-        packages/local/XSignup/src/XSignup.cpp
-        packages/psibase_tests/include/services/test/CheckerAsker.hpp
-        packages/psibase_tests/src/CheckerAsker.cpp
-        packages/psibase_tests/src/CredResThief.cpp
-        packages/psibase_tests/test/test_checker_accepts.cpp
-        packages/psibase_tests/test/test_service_count.cpp
-        packages/psibase_tests/test/test_verifier_differential.cpp
-        packages/psibase_tests/test/test_verifier_keys.cpp
         packages/system/AuthSig/cli-view/src/lib.rs
         packages/system/AuthSig/cli-view/tests/screen.rs
         packages/system/AuthSig/client-plugin/src/lib.rs
@@ -423,12 +439,9 @@ LISTED = together(
         packages/system/AuthSig/plugin/src/types.rs
         packages/system/AuthSig/record/tests/common/mod.rs
         packages/system/AuthSig/service-rs/src/lib.rs
-        packages/system/AuthSig/src/RAuthSig.cpp
-        packages/system/AuthSig/test/src/AuthSig-pql-test.cpp
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/system/Credentials/plugin/src/claim.rs
         packages/system/Credentials/service/src/lib.rs
-        packages/system/Db/test/StoredRowVectors.hpp
         packages/system/MultiAuth/client-plugin/src/lib.rs
         packages/system/MultiAuth/client-plugin/tests/checkers.rs
         packages/system/MultiAuth/client-plugin/tests/new_keys.rs
@@ -441,21 +454,16 @@ LISTED = together(
         packages/system/MultiAuth/service/src/tests.rs
         packages/system/MultiAuth/service/src/tests/queries.rs
         packages/system/Producers/service-rs/src/lib.rs
-        packages/system/Producers/src/Producers.cpp
         packages/system/Producers/test/candidate-key.json
-        packages/system/SetCode/test/RSetCode-test.cpp
         packages/system/Transact/plugin/admin/src/helpers.rs
         packages/system/Transact/plugin/query-auth/src/sign_in.rs
         packages/system/Transact/plugin/shared/packed_claim.rs
         packages/system/Transact/plugin/transact/src/lib.rs
-        packages/system/Transact/src/RTransact.cpp
-        packages/system/Transact/test/Transact-test.cpp
         packages/system/VerifyFalcon/service/src/tests.rs
         packages/system/VerifyMlDsa/service/src/tests.rs
         packages/system/VerifyP384/service/src/tests.rs
         packages/system/VirtualServer/service/src/lib.rs
         packages/user/Bridge/live/two-chains.sh
-        packages/user/CommonApi/test/CommonApi-test.cpp
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
         packages/user/Relay/verify/src/lib.rs
@@ -470,8 +478,6 @@ LISTED = together(
         programs/psinode/tests/test_signer_claims.py
         programs/psinode/tests/test_snapshot.py
         programs/psinode/tests/test_vault.py
-        programs/snapshot/LightValidator.hpp
-        programs/snapshot/load-snapshot.cpp
         rust/node/psinode-config/capture/log_capture.py
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
@@ -523,12 +529,8 @@ LISTED = together(
         doc/src/development/front-ends/reference/external.md
         doc/src/run-infrastructure/cli/psibase.md
         doc/src/specifications/app-architecture/client-plugins/hosts.md
-        doc/verify-sig/lean/VerifySig.cpp
-        libraries/net/test/test_snapshot_tools.cpp
-        libraries/psibase/common/include/psibase/nativeTables.hpp
         packages/local/XAdmin/ui/src/lib/open-signup.ts
         packages/local/XAdmin/ui/wasm/wit/world.wit
-        packages/local/XSignup/test/XSignup-test.cpp
         packages/system/AuthSig/client-plugin/api/schema.graphql
         packages/system/AuthSig/client-plugin/api/src/lib.rs
         packages/system/AuthSig/client-plugin/api/src/live.rs
@@ -539,7 +541,6 @@ LISTED = together(
         packages/system/AuthSig/record/src/lib.rs
         packages/system/AuthSig/record/src/lists.rs
         packages/system/AuthSig/record/tests/lists.rs
-        packages/system/AuthSig/test/src/AuthSig-control-test.cpp
         packages/system/Credentials/plugin/src/lib.rs
         packages/system/MultiAuth/client-plugin/api/src/lib.rs
         packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
@@ -548,7 +549,6 @@ LISTED = together(
         packages/system/Transact/plugin/query-auth/src/lib.rs
         packages/system/Transact/plugin/query-auth/wit/impl.wit
         packages/system/Transact/plugin/transact/wit/world.wit
-        packages/system/Transact/test/VerifyFlagsService.cpp
         packages/system/VirtualServer/service/src/tests/chain.rs
         packages/user/Relay/carrier/src/main.rs
         packages/user/Relay/core/src/lib.rs
@@ -632,6 +632,54 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
     ''', why=MODULE_OF),
+    listed(CPP, CPP_ON_A_RUST_CHAIN, FORMS, '''
+        libraries/psibase/common/include/psibase/block.hpp
+        libraries/psibase/common/include/psibase/checker.hpp
+        libraries/psibase/common/include/psibase/claims.hpp
+        libraries/psibase/service/src/callInto.cpp
+        packages/local/XAdmin/src/Handover.cpp
+        packages/local/XKeys/include/services/local/VaultSign.hpp
+        packages/local/XKeys/src/XKeys.cpp
+        packages/local/XRun/src/XRun.cpp
+        packages/local/XSignup/src/XSignup.cpp
+        packages/system/AuthSig/src/RAuthSig.cpp
+        packages/system/Transact/src/RTransact.cpp
+    '''),
+    listed(CPP, CPP_ON_A_RUST_CHAIN, TEXT, '''
+        libraries/psibase/common/include/psibase/nativeTables.hpp
+    '''),
+    listed(CPP, CPP_FOLLOWS, FORMS, '''
+        doc/verify-sig/diff/gen_cases.cpp
+        doc/verify-sig/gen/gen.cpp
+        libraries/psibase/common/tests/claims_vectors.cpp
+        libraries/psibase/native/src/TransactionContext.cpp
+        libraries/psibase/tester/include/psibase/tester.hpp
+        libraries/psibase/tester/src/tester.cpp
+        packages/local/XKeys/test/XKeys-test.cpp
+        packages/local/XKeys/test/XKeysCaller.hpp
+        packages/psibase_tests/include/services/test/CheckerAsker.hpp
+        packages/psibase_tests/src/CheckerAsker.cpp
+        packages/psibase_tests/src/CredResThief.cpp
+        packages/psibase_tests/test/test_checker_accepts.cpp
+        packages/psibase_tests/test/test_service_count.cpp
+        packages/psibase_tests/test/test_verifier_differential.cpp
+        packages/psibase_tests/test/test_verifier_keys.cpp
+        packages/system/AuthSig/test/src/AuthSig-pql-test.cpp
+        packages/system/Db/test/StoredRowVectors.hpp
+        packages/system/Producers/src/Producers.cpp
+        packages/system/SetCode/test/RSetCode-test.cpp
+        packages/system/Transact/test/Transact-test.cpp
+        packages/user/CommonApi/test/CommonApi-test.cpp
+        programs/snapshot/LightValidator.hpp
+        programs/snapshot/load-snapshot.cpp
+    '''),
+    listed(CPP, CPP_FOLLOWS, TEXT, '''
+        doc/verify-sig/lean/VerifySig.cpp
+        libraries/net/test/test_snapshot_tools.cpp
+        packages/local/XSignup/test/XSignup-test.cpp
+        packages/system/AuthSig/test/src/AuthSig-control-test.cpp
+        packages/system/Transact/test/VerifyFlagsService.cpp
+    '''),
     listed(BROWSER, 'Hc', FORMS, '''
         packages/user/Supervisor/ui/e2e/client-host.mjs
         packages/user/Supervisor/ui/src/auth-record.test.ts
@@ -736,15 +784,18 @@ def judge(found, entries, landing=False):
             wrong.append('%s: not on the list (%s)' % (path, _shown(found[path])))
     for path in sorted(entries):
         keeper, step, kind, why, counts = entries[path]
-        if keeper != keeper_of(path):
-            wrong.append('%s: listed as kept by %s, and its folder is kept by %s' % (path, keeper, keeper_of(path)))
+        if keeper != keeper_of(path, kind):
+            wrong.append('%s: listed as kept by %s, and it is kept by %s' % (path, keeper, keeper_of(path, kind)))
         if path not in found:
             wrong.append('%s: listed, and holds no pattern any more: its entry goes' % path)
         elif kind == STAYS and found[path] != counts:
             wrong.append('%s: may stay with (%s), and holds (%s)' % (path, _shown(counts), _shown(found[path])))
-        if landing and kind == FORMS:
+        if not landing or keeper == CPP:
+            # (what follows in C++ lands after: the landing passes over it)
+            continue
+        if kind == FORMS:
             wrong.append('%s: %s and is still listed (keeper: %s; step %s)' % (path, kind, keeper, step))
-        elif landing and keeper == SET and kind != STAYS:
+        elif keeper == SET and kind != STAYS:
             wrong.append('%s: %s, is of this set and is still listed (step %s)' % (path, kind, step))
     return wrong
 
@@ -933,6 +984,23 @@ def self_test():
     holds('a/b.rs', 'the verifySys of a verify service', {}, 'the method beside a word and no member')
     holds('a/b.md', by_hand, {}, 'a text that shows the entry')
 
+    # Written in C++: the claim declared with an account, and the record's
+    # `aggregateFinality` declared as one. In no other kind of file, and
+    # not the key at rest.
+    for kind in sorted(CPP_KINDS):
+        holds('a/b.' + kind, '      PSIO_REFLECT(Claim, service, rawData)', {DECLARED: 1}, 'a claim declared with service')
+        holds('a/b.' + kind, 'PSIO_REFLECT( Claim ,service,rawData)', {DECLARED: 1}, 'the same, spaced otherwise')
+        holds('a/b.' + kind, '      PSIO_REFLECT(Claim, verifier, rawData)', {}, 'a claim declared with its hash')
+        holds('a/b.' + kind, '      PSIO_REFLECT(ClaimKey, service, rawData)', {}, 'a key at rest, declared')
+        holds('a/b.' + kind, '      PSIO_REFLECT(Claim, serviceName, rawData)', {}, 'a longer member')
+        holds('a/b.' + kind, '      std::optional<AccountNumber> aggregateFinality;', {DECLARED_AGGREGATE: 1},
+              'aggregateFinality declared an account')
+        holds('a/b.' + kind, 'std::optional<psibase::AccountNumber>  aggregateFinality = {})', {DECLARED_AGGREGATE: 1},
+              'the same, as an argument')
+        holds('a/b.' + kind, '      std::optional<Checksum256> aggregateFinality;', {}, 'aggregateFinality declared a hash')
+    holds('a/b.rs', '// PSIO_REFLECT(Claim, service, rawData)', {}, 'the declaration quoted in another kind of file')
+    holds('a/b.md', '`std::optional<AccountNumber> aggregateFinality`', {}, 'the declaration quoted in a text')
+
     # The list. A key at rest may stay, with its pattern and its lines.
     verify_k1 = '"service": "verify-'
     key = {verify_k1: 2}
@@ -975,6 +1043,31 @@ def self_test():
            landing=True)
     judged({'a.ts': {'codeId': 1}}, listed(SET, 'Hc', SHOWS, 'a.ts'), 1,
            'the landing: a file of this set that shows a claim', landing=True)
+
+    # What is written in C++ and to be mended follows in C++, in one of
+    # its two groups, and the landing passes over it whatever its kind.
+    cpp = {'lib/claim.hpp': {DECLARED: 1}}
+    for group in CPP_GROUPS:
+        follows = listed(CPP, group, FORMS, 'lib/claim.hpp')
+        judged(cpp, follows, 0, 'a file written in C++ that follows in C++')
+        judged(cpp, follows, 0, 'the landing: a file written in C++ that forms a claim', landing=True)
+        judged({'lib/words.cpp': {'code id': 1}}, listed(CPP, group, TEXT, 'lib/words.cpp'), 0,
+               'the landing: a text written in C++', landing=True)
+        judged({}, follows, 1, 'a file written in C++ that holds nothing any more')
+        judged({}, follows, 1, 'the landing: a file written in C++ that holds nothing any more', landing=True)
+    judged(cpp, listed(SET, 'Hc', FORMS, 'lib/claim.hpp'), 1, "a file written in C++ listed as this set's to mend")
+    judged(cpp, {}, 1, 'a file written in C++ that is not listed')
+    judged({'lib/setcode.cpp': {'code id': 1}},
+           listed(SET, 'none', STAYS, 'lib/setcode.cpp  code id=1', why='a staged upload'), 0,
+           'a file written in C++ that may stay keeps its keeper')
+    judged({'node/run.rs': {'code_id': 1}}, listed(CPP, CPP_FOLLOWS, FORMS, 'node/run.rs'), 1,
+           'a file not written in C++ listed as following in C++')
+    for keeper, step in ((CPP, 'Hc'), (SET, CPP_FOLLOWS), (BROWSER, CPP_ON_A_RUST_CHAIN)):
+        try:
+            listed(keeper, step, FORMS, 'lib/claim.hpp')
+            failed.append('an entry of %s with the step %r was taken' % (keeper, step))
+        except AssertionError:
+            pass
 
     for line in failed:
         print('self-test: wrong answer: %s' % line)
@@ -1045,19 +1138,22 @@ def main(argv):
     for line in wrong:
         print(line)
     summary = '%d file(s) hold a short name for code; the list has %d' % (len(found), len(LISTED))
-    for keeper in (SET, BROWSER):
+    for keeper in (SET, BROWSER, CPP):
         kinds = [entry[2] for entry in LISTED.values() if entry[0] == keeper]
         if kinds:
             summary += '; %s %d (%s)' % (keeper, len(kinds), ', '.join(
                 '%d: %s' % (kinds.count(kind), kind) for kind in KINDS if kind in kinds))
+    groups = [entry[1] for entry in LISTED.values() if entry[0] == CPP]
+    for group in CPP_GROUPS:
+        summary += '; %d: %s' % (groups.count(group), group)
     if wrong:
         print()
         print('check-code-by-hash: %d wrong. %s.' % (len(wrong), summary))
         print('A file that is not listed names code by an id: name it by its hash, or give it an entry')
         print('with its keeper, step and kind. A listed file that holds nothing any more loses its entry.')
         if landing:
-            print('The landing waits for every file that forms or signs a claim, whoever keeps it, and for')
-            print('every entry of this set that is to be mended.')
+            print("The landing waits for every file that forms or signs a claim, this set's or the browser")
+            print("side's, and for every entry of this set that is to be mended. Not for what follows in C++.")
         return 1
     print('check-code-by-hash: %s' % summary)
     return 0

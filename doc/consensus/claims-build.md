@@ -8592,6 +8592,51 @@ forms one. Behind the service the node's root refuses such a row where it is run
 root's words, whoever wrote it. (Only `RTransact` may post at all: `checkAuth`, read.
 That it posts a claim's check through `verify` is the second reading's.)
 
+THE SERVICES THE PACKAGE SET BUILDS FROM C++, AND WHAT EACH DOES WITH A CLAIM. READ on 27
+December 2026, in the build list and in each source named; NOTHING OF IT IS EDITED OR
+BUILT, and no line below was run. Only the Rust side is built now, and whether these
+services are edited with the whole hash is the owner's to say. The table is what either
+answer starts from.
+
+Of the 68 service modules that the `psibase_package` blocks of the build list name
+(`CMakeLists.txt`), six come from a Rust crate: `auth-sig`, `verify-k1`, `verify-r1`,
+`verify-bls`, `producers`, `setcode`. The other 62 are compiled from C++ against the
+service library written in C++, whose `Claim` holds an account's 8 bytes. (The packages
+that cargo builds whole are Rust and are not among the 68.) FOUR OF THE 62 HAVE A RUST
+FORM IN THE TREE THAT THE SET DOES NOT PACKAGE: `transact`, `auth-delg`, `auth-any` and
+`auth-none` (`packages/system/<Package>/service-rs`). The others of the table have none.
+
+ONE EDIT IN THE LIBRARY REACHES ALL 62, AND THEN ALL ARE BUILT AGAIN. A module built
+before it reads a claim by the frame that left: a fixed part of 12 bytes, where the
+bytes have 36. By the frame of H.2 a reader takes a longer fixed part as the members it
+knows, so such a module takes the first 8 bytes of the hash for an account and bytes 8
+to 11 of the hash for the place of `rawData`: it refuses nearly every claim, and what it
+does not refuse is not the claim. "Left as it is" says what a chain of the Rust node
+program does at that place while the module is one built before the edit.
+
+| File and lines | What is there | The smallest edit | Left as it is |
+|---|---|---|---|
+| THE LIBRARY. `libraries/psibase/common/include/psibase/block.hpp:96-101`; `:353`, `:361`; `:409` | `Claim` with `AccountNumber service`; a producer's `auth` and `finality`, of that type; `std::optional<AccountNumber> aggregateFinality` | the member is `Checksum256 verifier`, in the struct and in its reflection; `aggregateFinality` is `std::optional<Checksum256>`. `ClaimKey` (`:112-116`) stays | every row below |
+| `libraries/psibase/common/src/serviceEntry.cpp:7-14` | `makeVerify` forms the entry with `.service = claim.service` | the action by hash: `sender` 0, `service` 0, the claim's hash before the packed arguments; the two functions of this section beside it | `x-run` has nothing to form an entry with that the root takes |
+| `libraries/psibase/common/include/psibase/checker.hpp:46-51`, `:55-61`, `:69`, `:83-95`, `:150`, `:161`, `:175-183`; `claims.hpp:147-192` | `checkerId`; `claimedCodeId`; `keyClaim`, `isCurrentChecker` and the declaration of `checkerAccepts`, each taking a `CodeId`; `checkers()`, an entry of 16 bytes; `CodeId`, `codeId`, `CodeIdRefusal`, `bindCodeId` | `checkerHash` gives the code row's `codeHash`; `claimedCodeId` leaves and a claim's `verifier` is read; the three take a `Checksum256`; an entry of `checkers()` holds the hash, 40 bytes; the four of `claims.hpp` leave (H.4) | the callers below |
+| `libraries/psibase/service/src/callInto.cpp:85-113` | `checkerAccepts`: the claim it shows the code holds the id as an account (`:97`), and the call names the id as its `service` (`:111`) | the claim holds the hash; the call has `service` 0 and the hash before the arguments | the node refuses each question, `an action that names code by its hash has service 0`, and that ends the asker's run (3.5) |
+| `packages/system/Transact/src/Transact.cpp:1108`, `:1140`, `:1175`, `:1352`, `:1405`; the status row, `:202` and on (`transact`; a Rust form is in the tree) | unpacks a transaction's claims and hands them to the sender's auth service; reads the status row, whose records hold every producer's claim | none in the source: built again. Or the set packages the Rust form | NO TRANSACTION WITH A CLAIM IS TAKEN: its claims are read by the frame that left, and what `transact` hands `auth-sig`, which reads by hash, is refused there. Whether the read of the status row fails every transaction was not established |
+| `packages/system/AuthDelegate/src/AuthDelegate.cpp:24`, `:29`, `:171`, `:193`; `packages/system/AuthAny/src/AuthAny.cpp:18`; `packages/system/AuthNone/src/AuthNone.cpp:9` (`auth-delg`, `auth-any`, `auth-none`; each has a Rust form in the tree) | take a list of claims and hand it on | none in the source: built again, or the Rust forms | as `transact`; they agree with it only while both are of one build |
+| `packages/system/Transact/src/RTransact.cpp:2280-2290`; `:3830-3833`; `:3984-3985` (`transact+1`, the queue; no Rust form) | hands each claim of a pushed transaction to `x-run`'s `verify`; `checkerId` and `checkerAccepts` for a guest's sign-in; `claimedCodeId` and `checkerAccepts` for the claims of a signed sign-in | `checkerHash` for `checkerId`; `claim.verifier` for `claimedCodeId(claim)`. The calls keep their shape | the pre-check of every pushed transaction is refused (the next row), so nothing pushed over HTTP reaches a block; both sign-ins end with the node's refusal of the question |
+| `packages/local/XRun/src/XRun.cpp:57-68` (`x-run`) | `verify` forms the entry by hand, `.service = args.claim.service`, and posts it in the mode `verify` | it calls `makeVerify`; `post` and `postFor` refuse the mode `verify` (above) | every posted check is refused at the root: `an action that names code by its hash has service 0` |
+| `packages/user/CommonApi/src/CommonApi.cpp:1159-1176`; `:1245-1261` (`common-api`, `x-common`) | answers `GET /common/checkers` from `checkers()`, 16 bytes an entry; packs a transaction from JSON by the library's declaration | none in the source but the comment's "16 bytes": built again | every signer reads 40 bytes an entry and refuses the answer, so no signer can name the checker of a key that no service has stored (test 15 of H.8); a transaction packed there has its claims in the frame that left |
+| `packages/local/XKeys/src/XKeys.cpp:37-43`, `:51`; `include/services/local/VaultSign.hpp:39-46`, `:84` (`x-keys`) | `claimedCodeId`, `isCurrentChecker` and `checkerAccepts` of a claim it is shown; `checkerId` and `keyClaim` for the claim of a transaction the node signs with a key of its own | `claim.verifier`; `checkerHash` | a transaction the node signs itself carries a claim in the frame that left and is refused where it is read; `askAs` ends with the node's refusal of the question |
+| `packages/local/XAdmin/src/Handover.cpp:501-510` (`x-admin`, the hand-over) | `checkerId`, and `keyClaim` into the transaction it forms | `checkerHash` | the hand-over's transaction is refused where it is read |
+| `packages/local/XSignup/src/XSignup.cpp:2981-2989` (`x-signup`) | `checkerId` and `checkerAccepts` for a signed write | `checkerHash` | the write ends with the node's refusal of the question |
+| `packages/system/AuthSig/src/RAuthSig.cpp:51`, `:62`, `:153-159` (`auth-sig+1`, the query side of the Rust `auth-sig`) | its own declaration of the stored rows, `psibase::CodeId checker` in `AuthKey` and in `PriorOwnerKey`; `checkerOf`, which makes 8 bytes of a stored account | both members are `Checksum256`; `checkerOf` leaves. `schema.bin` and `record-pql.json` turn with it (H.10) | it reads rows that hold 32 bytes as rows that hold 8: no stored key is answered rightly |
+| `packages/system/Producers/src/RProducers.cpp:19`, `:38-58` (`producers+1`, the query side of the Rust `producers`) | reads the candidates' rows and the records of the status row, each producer with its claims | none in the source: built again | reads each claim by the frame that left |
+| `packages/system/VerifyBr1/src/VerifyBr1.cpp:171-174` (`verify-br1`, the one checker the set builds from C++) | unpacks `VerifyArgs` and reads `claim.rawData` | none in the source: built again, and stored under its new hash | it is handed arguments whose claim has a fixed part of 36 bytes, reads them by 12, and accepts no proof |
+| `packages/system/Db/src/Db.cpp:271`; `packages/user/Explorer/src/Explorer.cpp:49`, `:209`, `:404`, `:413`; `packages/system/Transact/include/services/system/InclusionProof.hpp:99-101`, `:228-237` (`db`, `explorer`, and the proof that a transaction is in a block, in `transact+1`) | read a block's header, which carries a consensus record where the set changes, and make its id or hold it to its exact packing | none in the source: built again | a header that carries a record is read by the frame that left: its id comes out wrong, or the header is refused as not exact. A header without a record is read as before |
+
+What the table does not hold: the node program written in C++, its tools and every test
+written in C++. They follow, and nothing waits for them
+(`doc/consensus/cpp-follows.md`).
+
 What follows from it:
 
 - **Code cannot know its own hash.** No call is added by which code could ask for it, and
