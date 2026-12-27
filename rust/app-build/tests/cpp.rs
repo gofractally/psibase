@@ -1,8 +1,15 @@
-//! What builds a C++ part: where its compiler comes from.
+//! What builds a C++ part: where its compiler comes from, and the
+//! commands that are run, every word of them.
 //!
-//! No compiler is run by these tests, and none is looked for.
+//! No compiler is run by these tests, and none is looked for: the
+//! commands are read, not run. The real projects are read where they lie
+//! in the tree; the others are written into a folder of their own under
+//! the build's scratch folder and removed when their test ends.
 
-use app_build::cpp::{toolchain, TOOLCHAIN_VARIABLE};
+use app_build::cpp::{
+    self, commands, shown, toolchain, Command, Does, Kit, Library, Linked, TOOLCHAIN_VARIABLE,
+};
+use app_build::{read, App, Language, Role};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,5 +66,565 @@ fn a_toolchain_that_is_not_named() {
     assert_eq!(
         toolchain(name(""), name("/opt/wasi-sdk")).unwrap_err(),
         SAID
+    );
+}
+
+// ---- the commands of a part ---------------------------------------------------
+
+/// A project made for one test, under the build's scratch folder.
+struct Project(PathBuf);
+
+impl Project {
+    /// `files`: path in the project, and text. `app.toml` is one of them.
+    fn new(name: &str, files: &[(&str, &str)]) -> Project {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("app-cpp-{name}"));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        for (path, text) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        Project(dir)
+    }
+
+    fn read(&self) -> App {
+        read(&self.0).unwrap_or_else(|fault| panic!("{fault}"))
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Every file of `from`, at any depth, copied to `to`.
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap_or_else(|e| panic!("{}: {e}", from.display())) {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_folder(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// auth-any's service in C++, described as the project of its own that
+/// it is to be. Its folder in the tree (packages/system/AuthAny) holds
+/// the service twice, in Rust and in C++, and the description there is of
+/// the Rust one; a project holds one implementation of each part. So the
+/// project is made here: this description, and the folder's real src/ and
+/// include/ as they are in the tree.
+const AUTH_ANY_IN_CPP: &str = "\
+# auth-any's service in C++. The same account as the Rust one; the
+# project's own name keeps the two projects' code files apart.
+account = \"auth-any\"
+name = \"auth-any-cpp\"
+
+# Every .cpp file in src/. The project's include/ is given unasked.
+[service]
+source = \"src\"
+";
+
+fn auth_any_in_cpp() -> Project {
+    let project = Project::new("auth-any", &[("app.toml", AUTH_ANY_IN_CPP)]);
+    for folder in ["src", "include"] {
+        copy_folder(
+            &tree().join("packages/system/AuthAny").join(folder),
+            &project.0.join(folder),
+        );
+    }
+    project
+}
+
+/// The three things a part is built with, each in a place of its own.
+/// The library's are named as the tree's own build installs them
+/// (libraries/psibase/sdk/psibase-config.cmake: `${root}/include`,
+/// `${root}/include/wasm32-psibase`, `${root}/include/psio/external`,
+/// `${root}/lib`).
+fn kit() -> Kit {
+    Kit {
+        toolchain: "/toolchain".into(),
+        library: Library {
+            headers: vec![
+                "/psibase/include/wasm32-psibase".into(),
+                "/psibase/include".into(),
+                "/psibase/include/psio/external".into(),
+            ],
+            compiled: "/psibase/lib".into(),
+            scripts: "/psibase/cmake".into(),
+        },
+    }
+}
+
+/// The words of `text`, with the project's folder where `<project>` is
+/// written.
+fn words(text: &str, project: &Path) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| word.replace("<project>", &project.display().to_string()))
+        .collect()
+}
+
+const COMPILER: &str = "/toolchain/bin/clang++";
+
+/// What every compile begins with, and what follows the header folders.
+const COMPILE_BEGINS: &str = "
+    --target=wasm32-wasip1 --sysroot=/toolchain/share/wasi-sysroot
+    -DPSIO_EXCEPTIONS_ENABLED=0 -DPSIO_HAVE_SIMDJSON=0
+    -DPSIO_CODEC_ABORT_HANDLER=psibase_psio_codec_abort
+    -DCOMPILING_SERVICE";
+const LIBRARY_HEADERS: &str = "
+    -I/psibase/include/wasm32-psibase -I/psibase/include -I/psibase/include/psio/external";
+const COMPILE_ENDS: &str = "
+    -std=c++23
+    -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
+    -fno-exceptions -DCOMPILING_WASM -mthread-model single -O3";
+
+/// What every link begins with, the stack's size apart, and what a
+/// service is linked with after its own objects.
+const LINK_BEGINS: &str = "
+    --target=wasm32-wasip1 --sysroot=/toolchain/share/wasi-sysroot
+    -Wl,--stack-first -Wl,--entry,start -Wl,--export=called -Wl,--export=psibase_alloc";
+const LINK_GOES_ON: &str = "
+    -Wl,--no-merge-data-segments -nostdlib
+    -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
+    -B/psibase/cmake/psibase- -Wl,--strip-all -O3";
+const LINKED_WITH: &str = "
+    /psibase/lib/libpsibase-service-base.a
+    /psibase/lib/libpsibase.a
+    /psibase/lib/libcrypto.a
+    /psibase/lib/libz.a
+    /psibase/lib/libpsibase-service-verbose-abort.a
+    -lc++
+    /psibase/lib/libc++abi-replacements.a
+    /psibase/lib/libc-simple-malloc.a
+    /psibase/lib/libpsibase-service-wasi-polyfill.a
+    -lclang_rt.builtins";
+
+/// THE COMMANDS OF THE SMALLEST REAL C++ SERVICE, every word of them:
+/// one compile of its one source, given the project's own headers and
+/// then the library's, and one link of the object with what a service is
+/// linked with. As data, and as the text that is printed.
+#[test]
+fn auth_any_in_cpp_is_one_compile_and_one_link() {
+    let project = auth_any_in_cpp();
+    let app = project.read();
+    assert_eq!(app.project(), Some("auth-any-cpp"));
+    assert_eq!(
+        app.units[0].language,
+        Language::Cpp {
+            sources: vec!["src/AuthAny.cpp".to_string()]
+        }
+    );
+    assert_eq!(app.units[0].own_headers.as_deref(), Some("include"));
+
+    let all = commands(&project.0, &app, Path::new("/built"), &kit()).unwrap();
+    let compile = words(
+        &format!(
+            "{COMPILE_BEGINS} -I<project>/include {LIBRARY_HEADERS} {COMPILE_ENDS}
+             -o /built/objects/service/src/AuthAny.cpp.o -c <project>/src/AuthAny.cpp"
+        ),
+        &project.0,
+    );
+    let link = words(
+        &format!(
+            "{LINK_BEGINS} -Wl,-z,stack-size=8192 {LINK_GOES_ON}
+             /built/objects/service/src/AuthAny.cpp.o -o /built/service.wasm {LINKED_WITH}"
+        ),
+        &project.0,
+    );
+    assert_eq!(
+        all,
+        [
+            Command {
+                role: Role::Service,
+                does: Does::Compile {
+                    source: "src/AuthAny.cpp".to_string()
+                },
+                program: COMPILER.into(),
+                args: compile.clone(),
+                makes: "/built/objects/service/src/AuthAny.cpp.o".into(),
+            },
+            Command {
+                role: Role::Service,
+                does: Does::Link,
+                program: COMPILER.into(),
+                args: link.clone(),
+                makes: "/built/service.wasm".into(),
+            },
+        ]
+    );
+    assert_eq!(
+        shown(&all),
+        format!(
+            "[service] src/AuthAny.cpp: {COMPILER} {}\n[service] link: {COMPILER} {}\n",
+            compile.join(" "),
+            link.join(" ")
+        )
+    );
+}
+
+/// Each of the block's lines that names something, without `${suffix}`.
+fn block(text: &str, begins: &str) -> Vec<String> {
+    let rest = text
+        .split(begins)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no line {begins:?}"));
+    rest.split(')')
+        .next()
+        .unwrap()
+        .lines()
+        .map(|line| line.trim().replace("${suffix}", ""))
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// THE FLAGS ARE THE TREE'S OWN. Each is written once in this crate, as
+/// a copy of lines of the tree's CMake files; here each copy is held to
+/// its lines, so that a change there is seen here.
+#[test]
+fn the_flags_are_a_copy_of_the_trees_own() {
+    let wasm = text_of("wasm/CMakeLists.txt");
+    let library = text_of("libraries/psibase/CMakeLists.txt");
+    let features = cpp::FEATURES.join(" ");
+
+    // the compiler, the target and the C library it is given
+    let toolchain = text_of("wasm/toolchain.cmake");
+    assert!(toolchain.contains(&format!("set(triple {})", cpp::TARGET)));
+    assert!(toolchain.contains("set(CMAKE_CXX_COMPILER_TARGET ${triple})"));
+    assert!(
+        text_of("CMakeLists.txt").contains("-DCMAKE_SYSROOT=${WASI_SDK_PREFIX}/share/wasi-sysroot")
+    );
+    assert_eq!(cpp::STANDARD, "-std=c++23");
+    assert!(wasm.contains("set(CMAKE_CXX_STANDARD 23)"));
+    assert!(wasm.contains("set(CMAKE_CXX_EXTENSIONS OFF)"));
+
+    // how a source is compiled
+    assert!(wasm.contains(&format!("set(WASM_FEATURES {features})")));
+    assert!(wasm.contains(&format!(
+        "target_compile_options(wasm-base INTERFACE ${{WASM_FEATURES}} {})",
+        cpp::COMPILE.join(" ")
+    )));
+    assert!(library.contains(&format!(
+        "target_compile_options(psibase-service-base${{suffix}} PUBLIC {})",
+        cpp::SERVICE
+    )));
+    let psio: Vec<&str> = cpp::PSIO
+        .iter()
+        .map(|define| define.strip_prefix("-D").unwrap())
+        .collect();
+    assert!(text_of("libraries/CMakeLists.txt").contains(&format!(
+        "target_compile_definitions(psio INTERFACE {} {}\n        {})",
+        psio[0], psio[1], psio[2]
+    )));
+
+    // how a service is linked
+    assert_eq!(
+        block(
+            &library,
+            "target_link_options(psibase-service-base${suffix} PUBLIC"
+        ),
+        cpp::LINK_SERVICE
+    );
+    assert!(wasm.contains(&format!(
+        "target_link_options(wasm-base INTERFACE ${{WASM_FEATURES}} \
+         -B${{ROOT_SOURCE_DIR}}/libraries/psibase/sdk/{} {} -L${{ROOT_BINARY_DIR}}/wasm/deps/lib)",
+        cpp::OPTIMISER,
+        cpp::LINK.join(" ")
+    )));
+
+    // what a service is linked with, in the tree's order: auth-any is a
+    // service with the tree's small allocator
+    assert!(text_of("packages/system/AuthAny/CMakeLists.txt")
+        .contains("add_system_service(\"${suffix}\" AuthAny src/AuthAny.cpp)"));
+    assert!(text_of("packages/system/CMakeLists.txt").contains(
+        "target_link_libraries(${name}${suffix} PUBLIC services_system${suffix} services_local \
+         psibase-service-simple-malloc${suffix})"
+    ));
+    // (psibase-service-base brings psibase, and psibase OpenSSL's crypto and z)
+    assert!(library
+        .contains("target_link_libraries(psibase-service-base${suffix} PUBLIC psibase${suffix})"));
+    assert!(library.contains(
+        "target_link_libraries(psibase${suffix} PUBLIC psio::psio rapidjson boost \
+         OpenSSL::Crypto ZLIB::ZLIB "
+    ));
+    let mut linked = Vec::new();
+    for line in block(
+        &library,
+        "target_link_libraries(psibase-service-simple-malloc${suffix} INTERFACE",
+    ) {
+        match line.as_str() {
+            // every library is given by its path: no folder is searched
+            "-L${ROOT_BINARY_DIR}/wasm/libraries/psibase" => {}
+            "-lc++" => linked.push(Linked::Toolchain("c++")),
+            // (the tree looks for this file in the toolchain's folder,
+            // under two names; here the compiler is asked for it by name)
+            "${LIBCLANG_RT_BUILTINS}" => linked.push(Linked::Toolchain("clang_rt.builtins")),
+            "psibase-service-base" => linked.extend([
+                Linked::Library("psibase-service-base"),
+                Linked::Library("psibase"),
+                Linked::Library("crypto"),
+                Linked::Library("z"),
+            ]),
+            name => linked.push(Linked::Library(
+                match cpp::LINKED
+                    .iter()
+                    .find(|linked| matches!(linked, Linked::Library(known) if *known == name))
+                {
+                    Some(Linked::Library(known)) => known,
+                    _ => panic!("the tree links a service with `{name}`, which is not in LINKED"),
+                },
+            )),
+        }
+    }
+    assert_eq!(linked, cpp::LINKED);
+}
+
+/// Every source of a part's place is compiled, in the order of their
+/// names, each into an object named by its path; the link takes them in
+/// that order. A part that says its own stack is linked with it, in the
+/// place of the usual one. A project with no `include/` gives none. The
+/// next part's commands follow, and its files are named for its kind.
+#[test]
+fn every_source_of_a_part_and_a_stack_of_its_own() {
+    let project = Project::new(
+        "several",
+        &[
+            (
+                "app.toml",
+                "account = \"x\"\n[service]\nstack-size = 32768\n[query]\nsource = \"asks.cpp\"\n",
+            ),
+            ("service/b.cpp", ""),
+            ("service/a.cpp", ""),
+            ("service/deep/c.cpp", ""),
+            ("service/a.hpp", ""),
+            ("asks.cpp", ""),
+        ],
+    );
+    let app = project.read();
+    let all = commands(&project.0, &app, Path::new("/built"), &kit()).unwrap();
+    let did: Vec<(Role, &Does, String)> = all
+        .iter()
+        .map(|c| (c.role, &c.does, c.makes.display().to_string()))
+        .collect();
+    let compile = |source: &str| Does::Compile {
+        source: source.to_string(),
+    };
+    assert_eq!(
+        did,
+        [
+            (
+                Role::Service,
+                &compile("service/a.cpp"),
+                "/built/objects/service/service/a.cpp.o".to_string()
+            ),
+            (
+                Role::Service,
+                &compile("service/b.cpp"),
+                "/built/objects/service/service/b.cpp.o".to_string()
+            ),
+            (
+                Role::Service,
+                &compile("service/deep/c.cpp"),
+                "/built/objects/service/service/deep/c.cpp.o".to_string()
+            ),
+            (
+                Role::Service,
+                &Does::Link,
+                "/built/service.wasm".to_string()
+            ),
+            (
+                Role::Query,
+                &compile("asks.cpp"),
+                "/built/objects/query/asks.cpp.o".to_string()
+            ),
+            (Role::Query, &Does::Link, "/built/query.wasm".to_string()),
+        ]
+    );
+    // no include/ in the project: the library's headers alone
+    assert_eq!(
+        all[2].args,
+        words(
+            &format!(
+                "{COMPILE_BEGINS} {LIBRARY_HEADERS} {COMPILE_ENDS}
+                 -o /built/objects/service/service/deep/c.cpp.o -c <project>/service/deep/c.cpp"
+            ),
+            &project.0
+        )
+    );
+    // the service's own stack; the query service's is the usual one
+    assert_eq!(
+        all[3].args,
+        words(
+            &format!(
+                "{LINK_BEGINS} -Wl,-z,stack-size=32768 {LINK_GOES_ON}
+                 /built/objects/service/service/a.cpp.o
+                 /built/objects/service/service/b.cpp.o
+                 /built/objects/service/service/deep/c.cpp.o
+                 -o /built/service.wasm {LINKED_WITH}"
+            ),
+            &project.0
+        )
+    );
+    assert!(all[5].args.contains(&"-Wl,-z,stack-size=8192".to_string()));
+}
+
+/// An app of several languages: the commands are those of its C++ parts.
+/// auth-delg has a Rust service, a query service that is one C++ file of
+/// a folder that holds more, and a Rust plugin.
+#[test]
+fn auth_delegate_has_one_cpp_part_among_rust_ones() {
+    let project = tree().join("packages/system/AuthDelegate");
+    let app = read(&project).unwrap();
+    let all = commands(&project, &app, Path::new("/built"), &kit()).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        (all[0].role, &all[0].does),
+        (
+            Role::Query,
+            &Does::Compile {
+                source: "src/RAuthDelegate.cpp".to_string()
+            }
+        )
+    );
+    assert_eq!(
+        all[0].args,
+        words(
+            &format!(
+                "{COMPILE_BEGINS} -I<project>/include {LIBRARY_HEADERS} {COMPILE_ENDS}
+                 -o /built/objects/query/src/RAuthDelegate.cpp.o -c <project>/src/RAuthDelegate.cpp"
+            ),
+            &project
+        )
+    );
+    assert_eq!(
+        (all[1].role, &all[1].does, all[1].makes.as_path()),
+        (Role::Query, &Does::Link, Path::new("/built/query.wasm"))
+    );
+    // and none for an app with no C++ part
+    let rust = tree().join("packages/system/AuthAny");
+    assert_eq!(
+        commands(&rust, &read(&rust).unwrap(), Path::new("/built"), &kit()).unwrap(),
+        []
+    );
+}
+
+const ONE_SERVICE: &[(&str, &str)] = &[
+    ("app.toml", "account = \"x\"\n[service]\nsource = \"src\"\n"),
+    ("src/x.cpp", ""),
+    ("other/y.cpp", ""),
+    ("srcs/z.cpp", ""),
+];
+
+/// What is said of a part that lists `sources`.
+fn refused(name: &str, sources: &[&str]) -> String {
+    let project = Project::new(name, ONE_SERVICE);
+    let mut app = project.read();
+    app.units[0].language = Language::Cpp {
+        sources: sources.iter().map(|s| s.to_string()).collect(),
+    };
+    commands(&project.0, &app, Path::new("/built"), &kit()).unwrap_err()
+}
+
+/// A part with no source is not linked from nothing.
+#[test]
+fn a_part_with_no_source() {
+    assert_eq!(
+        refused("no-source", &[]),
+        "[service] has no source: a C++ part is built from the .cpp files of its place, and \
+         none of `src` is listed"
+    );
+}
+
+/// A part is built from the files of its own place: a file of another
+/// folder, of a folder whose name only begins the same, or reached by
+/// stepping up, is not compiled into it.
+#[test]
+fn a_source_outside_the_parts_place() {
+    for (case, source) in [
+        "other/y.cpp",
+        "srcs/z.cpp",
+        "src/../other/y.cpp",
+        "/src/x.cpp",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            refused(&format!("outside-{case}"), &["src/x.cpp", source]),
+            format!(
+                "[service] lists `{source}`, which is not a file of its place `src`: a part is \
+                 built from the files of its own place and from no other"
+            )
+        );
+    }
+}
+
+/// A part that names libraries: they are not built yet, so the part is
+/// refused, not built without them. verify-br1 is the real one.
+#[test]
+fn a_part_that_uses_a_library_is_not_built_yet() {
+    let project = tree().join("packages/system/VerifyBr1");
+    let app = read(&project).unwrap();
+    assert_eq!(
+        commands(&project, &app, Path::new("/built"), &kit()).unwrap_err(),
+        "[service] uses bearssl: the libraries a C++ part names are not built yet, and the \
+         part is not built without them"
+    );
+}
+
+/// Of C++ parts, a service is what is built so far: one whose module a
+/// deploy sets as an account's code. The others are linked with other
+/// things, and are refused until they are built as they are today.
+#[test]
+fn a_cpp_part_that_is_not_a_service_is_not_built_yet() {
+    for (kind, folder) in [("nodelocal", "nodelocal"), ("plugin", "client-plugin")] {
+        let project = Project::new(
+            &format!("not-a-service-{kind}"),
+            &[
+                (
+                    "app.toml",
+                    &format!("account = \"x\"\n[service]\n[{kind}]\n"),
+                ),
+                ("service/x.cpp", ""),
+                (&format!("{folder}/n.cpp"), ""),
+            ],
+        );
+        assert_eq!(
+            commands(&project.0, &project.read(), Path::new("/built"), &kit()).unwrap_err(),
+            format!(
+                "[{kind}] is written in C++: of C++ parts only a service whose module is set as \
+                 code is built so far ([service], [query], [index.N], [validate])"
+            )
+        );
+    }
+}
+
+/// The text is one a shell takes as the command that was meant: a word
+/// a shell would split or read is in quotes.
+#[test]
+fn a_word_a_shell_would_read_is_quoted() {
+    let command = Command {
+        role: Role::Index(2),
+        does: Does::Link,
+        program: "/tool chain/bin/clang++".into(),
+        args: vec![
+            "-I/my app/include".to_string(),
+            "-DSAID=it's".to_string(),
+            "-Wl,--entry,start".to_string(),
+            "$HOME/a.o".to_string(),
+            String::new(),
+        ],
+        makes: "/built/index2.wasm".into(),
+    };
+    assert_eq!(
+        shown(&[command]),
+        "[index.2] link: '/tool chain/bin/clang++' '-I/my app/include' '-DSAID=it'\\''s' \
+         -Wl,--entry,start '$HOME/a.o' ''\n"
     );
 }
