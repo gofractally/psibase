@@ -40,7 +40,8 @@ transaction, in this order:
    folder stays whole whatever the account's files become. HERE, and
    only here, the change of the account's site is proven and told (the
    merkle event `SiteSet` and the UI event for everybody; APP.md): once,
-   with the folder now published, where the store held another before.
+   where what the store holds becomes another folder, or none, with the
+   folder now published, or the folder of all zeros.
 
 **The rule.** The store serves an account's pages only while what it
 holds as published is what the account's entry names. Both are read when

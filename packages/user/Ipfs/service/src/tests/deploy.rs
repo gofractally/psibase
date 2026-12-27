@@ -7,7 +7,7 @@
 //! `setCode` with them, and points the account's `/site` at the folder's
 //! site. Code the account already runs is left alone (no consent is
 //! needed for it, which is how these tests see that `setCode` was not
-//! called). Deploying an earlier folder again is the roll-back.
+//! called). An earlier folder deployed and published again is the roll-back.
 //!
 //! WHAT IS SERVED IS WHAT THE ACCOUNT'S CODE ENTRY NAMES
 //! (gofractally/psibase#3374; `published.rs`): the store's `deploy` sets

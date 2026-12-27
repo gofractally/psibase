@@ -178,7 +178,7 @@
   "service": "ipfs",
   "what": "an emit site: this account's site changed",
   "path": "packages/user/Ipfs/service/src/store.rs",
-  "line": 186,
+  "line": 190,
   "symbol": "crate::UI_SITE_CHANGED,",
   "before": 5,
   "max": 14,

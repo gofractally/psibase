@@ -713,7 +713,9 @@ pub mod service {
     ///    `/site` is left as it is.
     ///
     /// A release that changes only pages sets no code. Deploying an
-    /// earlier folder again is the roll-back.
+    /// earlier folder again puts back its code and the path `/site`,
+    /// and publishes nothing: the roll-back of the pages is the
+    /// account's entry naming that folder again and `followEntry`.
     ///
     /// A CODE FILE'S BYTES MUST BE WHERE A TRANSACTION CAN READ THEM: the
     /// objective tier (`putChunks(chunks, 0)`). It is stored as it is (not

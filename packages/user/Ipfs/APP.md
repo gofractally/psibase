@@ -365,7 +365,7 @@ what is served is the folder the account's code entry names, where the
 store holds it as published. So none of them emits `SiteSet` or tells
 anybody of a site: an upload under `/site` is told to the account alone,
 as a change of its files. A tool that deploys sends the entry and
-`followEntry` in the same transaction, and the one event of that
+`followEntry` in the same transaction, and the one SITE event of that
 transaction comes from the follow. The entry's own change is proven and
 told by `setcode` where it is written (`EntrySet`, `EntryChanged`); the
 site's, here, where the store takes the entry up: only from there on are

@@ -146,8 +146,12 @@ fn changed(account: AccountNumber, op: u8, path: &str, to: &str, handle: &str) {
 /// What the store holds as the account's published pages is another
 /// folder than it was (`now`; none: it holds none any more): the merkle
 /// event (`crate::SiteSet`), and the UI event. Called from the one place
-/// the row `Published` is written or erased (`follow_entry`), so nothing
-/// that is served changes without it, and it is sent once for a change.
+/// the row `Published` is written or erased (`follow_entry`), once for a
+/// change: so no folder is served that was not told. What is served can
+/// still change with no site event: a change of the account's entry
+/// with no follow takes its address to "nothing is published", until the
+/// store follows or the entry names the held folder again
+/// (gofractally/psibase#3446).
 /// A change of a path of an account's files is no change of its site,
 /// `/site` or any other (gofractally/psibase#3435): a path is where a
 /// folder is kept.
