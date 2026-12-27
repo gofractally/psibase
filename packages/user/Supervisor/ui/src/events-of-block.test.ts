@@ -1,4 +1,4 @@
-// The message with a block's events, as each of the Supervisor's three
+// The message with a block's events, as each of the Supervisor's two
 // readers reads it (gofractally/psibase#2659: its last member is the
 // block's time). The bytes are the file every node's tests hold their
 // writer against, doc/consensus/vectors/events-of-block.json, written out
@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 
 import vectors from "../../../../../doc/consensus/vectors/events-of-block.json";
 import { socketCodec } from "./host/codec";
-import { liveCodec } from "./live/psio";
 import { ownEventsCodec } from "./own-events";
 
 const fromHex = (hex: string) =>
@@ -39,19 +38,6 @@ describe("the message with a block's events (doc/consensus/vectors/events-of-blo
                 bodies: m.bodies.map(fromHex),
             });
         for (const hex of BEFORE) expect(() => socketCodec.unpack(buffer(hex))).toThrow();
-    });
-
-    it("the home page's feed (live/psio.ts) reads the same", async () => {
-        const codec = await liveCodec();
-        for (const m of vectors.messages)
-            expect(codec.unpack(buffer(m.hex))).toEqual({
-                type: "events",
-                block: m.block,
-                sub: m.sub,
-                time: m.time,
-                bodies: m.bodies.map(fromHex),
-            });
-        for (const hex of BEFORE) expect(() => codec.unpack(buffer(hex))).toThrow();
     });
 
     it("a page's own events (own-events.ts) are read from it, and the page is given no time", async () => {
