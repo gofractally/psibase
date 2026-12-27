@@ -11,6 +11,8 @@
 mod forward;
 mod monitor;
 mod node;
+#[cfg(target_os = "macos")]
+mod notifications;
 mod passkeys;
 mod proxy;
 mod session;

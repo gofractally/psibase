@@ -33,6 +33,34 @@ one process
 | Light mode | `--light`: the proofs of the transactions in received blocks are not verified (`SystemContext::verify_transaction_proofs`, off). Blocks still need the producers' signatures and are still executed here |
 | Headless | `--headless`: the node only, with progress on standard output |
 
+## Local desktop notices
+
+A bundled Mac app with a bundle identifier on macOS 12 or later exposes
+`window.psibaseNotifications` to the top-level HTTPS Home of this network.
+Bare executables skip this integration. It uses local notifications only.
+Home controls which notices to show while it runs. No service can send
+through this bridge from its own page or an iframe.
+
+* `permission()` reads the current setting. Only `requestPermission()`
+  can prompt, and it requires a user gesture reported by WebKit.
+* `show(id, title, body, quiet)` accepts an opaque ASCII ID of up to 128
+  letters, digits, dots, hyphens or underscores. The title and body allow
+  100 and 300 UTF-8 bytes respectively. Home should send a count without
+  private message text. Reuse an ID for updates. A quiet replacement uses
+  the passive interruption level and no sound.
+* `clear(id)` removes both pending and delivered notices for that ID.
+  Clicking a notice while Home is loaded focuses the window and sends
+  `psibase-notification-click` with the ID in `event.detail`. Home resolves
+  that ID against its current account.
+
+The typed pSSZ `Command` in `src/notifications.rs` is local to this
+WebView. The native side checks the source frame, active origin and window
+capability before invoking the system notification center.
+
+Run `node --test tests/notifications.test.mts` with Node 24 or later and
+`cargo test --locked notifications::tests` on macOS. These checks do not
+request permission or schedule an OS notification.
+
 ## Where this is
 
 On `bytemaster/head`, beside the node and not in it: `rust/node/psibrowser`

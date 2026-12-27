@@ -10,7 +10,7 @@ const Person = record("AccountPrivacy", { name: account, blocked: bool, receive:
 const Preferences = record("HomePrivacy", {
     quiet: bool, away: bool,
     receive: u8, presence: u8, receipts: u8, notify: u8,
-    apps: boundedList(App, maxApps), people: boundedList(Person, maxPeople),
+    apps: boundedList(App, maxApps), people: boundedList(Person, maxPeople), desktop: rule,
 });
 function check(ok: unknown): asserts ok {
     if (!ok) throw new Error("Invalid privacy settings.");
@@ -18,7 +18,7 @@ function check(ok: unknown): asserts ok {
 
 export function encode(p: Privacy) {
     return Preferences.encodeChecked({
-        quiet: p.quiet, away: p.away,
+        quiet: p.quiet, away: p.away, desktop: p.desktop || null,
         receive: audiences.indexOf(p.receive), presence: audiences.indexOf(p.presence), receipts: audiences.indexOf(p.receipts), notify: audiences.indexOf(p.notify),
         apps: Array.from(p.apps, ([name, { decision, reason, notify, retain }]) => {
             check(appNamePattern.test(name) && reasonValid(reason));
@@ -37,6 +37,7 @@ export function decode(bytes: Uint8Array): Privacy {
     const p = defaults();
     p.away = view.get("away");
     p.quiet = view.get("quiet");
+    p.desktop = view.get("desktop") === true;
     for (const k of ["receive", "presence", "receipts", "notify"] as const) {
         const audience = audiences[view.get(k)];
         check(audience !== undefined);

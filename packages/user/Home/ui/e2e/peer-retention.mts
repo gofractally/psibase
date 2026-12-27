@@ -24,7 +24,8 @@ window.call = (op, extra) => new Promise(resolve => {
         resolve(e.data);
     }
     addEventListener("message", got);
-    parent.postMessage({ dock: 1, type: "background-access", op, id: 8, ...extra }, home);
+    const group = new Uint8Array(16).fill(extra.room || 1);
+    parent.postMessage({ dock: 1, type: "background-access", op, id: 8, ...extra, group }, home);
 });
 addEventListener("message", e => {
     if (e.source === window.parent && e.origin === home && e.data.id === 0)
@@ -35,6 +36,18 @@ addEventListener("message", e => {
 const browser = await drivers[engine].launch({ headless: true, ...(engine === "chromium" ? { chromiumSandbox: true } : {}) });
 try {
     const page = await browser.newPage();
+    // Exercise Home’s real permission and replacement path without opening an OS prompt.
+    await page.addInitScript(() => {
+        if (window.top !== window) return;
+        const posted: { id: string; title: string; body: string; quiet: boolean }[] = [];
+        const cleared: string[] = [];
+        Object.assign(window, { posted, cleared, psibaseNotifications: {
+            async permission() { return "granted"; },
+            async requestPermission() { return "granted"; },
+            async show(id: string, title: string, body: string, quiet: boolean) { posted.push({ id, title, body, quiet }); },
+            async clear(id: string) { cleared.push(id); },
+        } });
+    });
     const errors: Error[] = [];
     page.on("pageerror", error => errors.push(error));
     page.setDefaultTimeout(6000);
@@ -70,10 +83,37 @@ try {
     assert.deepEqual(denied, allowed);
     const words = await page.locator(".peer-notice").textContent();
     assert.ok(words?.includes("@bob") && !words.includes("carol") && !words.includes("not for display"));
+    const toggle = page.getByRole("switch", { name: "Desktop mention alerts" });
+    await toggle.click();
+    await page.locator('[aria-label="Desktop mention alerts"][aria-checked=true]').waitFor();
+    await page.reload();
+    await page.locator("iframe[hidden]").waitFor({ state: "attached" });
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    await post("mention", { account: "bob", room: 2 });
+    await page.waitForFunction("posted.length === 1");
+    await post("mention", { account: "bob", room: 2 });
+    await post("mention", { account: "carol", room: 2 });
+    await post("mention", { account: "bob", room: 2 });
+    await post("mention", { account: "bob", room: 7 });
+    await page.waitForFunction("posted.length === 3");
+    const items = await page.evaluate("posted") as { id: string; title: string; body: string; quiet: boolean }[];
+    assert.equal(items[0].id, items[1].id);
+    assert.notEqual(items[0].id, items[2].id);
+    assert.deepEqual(items.map(i => i.quiet), [false, true, false]);
+    assert.deepEqual(items.map(i => i.body), ["1 new mention in a room", "3 new mentions in a room", "1 new mention in a room"]);
+    assert.ok(items.every(i => i.title === "@discuss"));
+    await page.evaluate('dispatchEvent(new CustomEvent("psibase-notification-click", {detail: posted[0].id}))');
+    await page.locator("body[data-open='2']").waitFor();
+    await post("mention-clear", { room: 2 });
+    await page.waitForFunction("cleared.length === 1");
+    assert.deepEqual(await page.evaluate("cleared"), [items[0].id]);
+    await page.evaluate("display(true)");
     const keep = page.getByRole("switch", { name: /Keep discuss/ });
     await keep.click();
     await page.locator("iframe").waitFor({ state: "detached" });
     assert.deepEqual(await page.evaluate("ready()"), { status: "allowed", retained: false });
+    await page.waitForFunction("cleared.length === 2");
+    assert.deepEqual(await page.evaluate("cleared"), [items[0].id, items[2].id]);
     await keep.click();
     await frame.locator("body").waitFor({ state: "attached" });
     await page.evaluate("display(false)");
@@ -87,7 +127,7 @@ try {
     assert.equal(await page.locator("iframe").count(), 0);
     assert.deepEqual(await page.evaluate("ready()"), { status: "denied", retained: false });
     assert.deepEqual(errors, []);
-    console.log(engine, "passed persistence, hidden launch, contact mention, revocation, foreground update and reload");
+    console.log(engine, "passed persistence, hidden launch, grouped local desktop updates, click routing, clear on read, revocation, foreground update and reload");
 } finally {
     await browser.close();
 }

@@ -639,7 +639,7 @@ const peer: PeerRouter = peerRouter({
     receive: (app, account, contact) => privacy.rule(app, account, contact).receive,
     present: (app, account, contact) => privacy.rule(app, account, contact).presence === "online",
     notify: (app, account, contact) => privacy.rule(app, account, contact).notify,
-    contactChanged: () => refreshContacts(),
+    contactChanged: account => { privacy.contactChanged(account); refreshContacts(); },
     isContact: (other) => (carry && isListed(CONTACTS_APP) ? hooks.isContact(other) : always(false)),
     // WHERE AN ACCOUNT IS ASKED FOR: the node its public profile names (Profiles `provider`), as the profiles plugin
     // answers it live to the dock (the dock's hooks). None named, or this node: here.
@@ -1164,8 +1164,10 @@ const privacyUi = privacyView(el, acct, {
     user: () => who ?? "",
     appName: (app) => backgroundApp(app).name,
     mark: (app) => mark(app, appOf(app)?.name ?? app),
-    open: (app) => {
-        if (privacy.approved().includes(app) || live.listening(app)) show(app, undefined, true, undefined, "pressed");
+    open: (app, group) => {
+        if (!privacy.approved().includes(app) && !live.listening(app)) return;
+        show(app, undefined, true, undefined, "pressed");
+        if (group && privacy.stateOf(app).retained) tell(app, { type: "mention-open", group });
     },
     check: (app, account) => {
         if (who && privacy.approved().includes(app) && !privacy.ready()?.people.get(account)?.blocked) carry?.peerStatus(who, app, account);
@@ -1229,7 +1231,7 @@ const privacy: PeerPermission = peerPermission({
         const page = pages.get(id);
         return !!page && !page.asked && page.app === app && frames.get(app) === page.frame && !shownNow(page);
     },
-    mention: (app, account) => privacyUi.announce(app, account, "mention"),
+    mention: privacyUi.mention,
     contact: name => peer.contact(name),
     ask: privacyUi.ask,
     settings: () => openSettingsPage("apps"),
@@ -1264,6 +1266,7 @@ const refreshContacts = () => {
     });
 };
 hooks.contactsChanged?.(refreshContacts);
+window.addEventListener("pagehide", () => privacy.dropNotices());
 window.addEventListener("online", () => privacy.advertise());
 window.addEventListener("pageshow", () => privacy.refresh());
 

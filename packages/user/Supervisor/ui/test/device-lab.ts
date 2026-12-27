@@ -133,6 +133,7 @@ export async function createDeviceLab({ devices, openIntro }: Setup) {
 import { list as peerList, utf8 as peerName } from "../../../../../external/psio/js/src/types";
 import { peerCounters, type PeerHost } from "../src/host/peer-service";
 import { peerSession } from "../src/host/peer-session";
+import { mentionGroups, mentionKey } from "../../../Home/ui/src/mention-groups";
 import { access, defaults, backgroundApps } from "../../../Home/ui/src/peer-privacy";
 
 export function createBackgroundClient(
@@ -158,7 +159,22 @@ export function createBackgroundClient(
     const accessStatus = (id: number) => config.live?.postMessage({
         dock: 1, type: "background-access-reply", id, status: allowed ? "allowed" : "denied", retained,
     });
-    const counts = { mentions: 0, rings: 0, events: 0, receipts: 0, invites: 0, messages: 0, signals: 0 };
+    const counts = {
+        mentions: 0, mentionNotices: 0, mentionAlerts: 0,
+        rings: 0, events: 0, receipts: 0, invites: 0, messages: 0, signals: 0,
+    };
+    // Use Home's real batching and replacement identity. Only the OS sink
+    // is simulated, privately for this client. No content crosses the fixture.
+    const notices = new Map<Uint8Array, number>();
+    const groups = mentionGroups(({ group, count, quiet }) => {
+        if (!count) {
+            notices.delete(group);
+            return;
+        }
+        if (!notices.has(group)) counts.mentionNotices++;
+        if (!quiet) counts.mentionAlerts++;
+        notices.set(group, count);
+    });
     state.receipts = config.receipts ? "contacts" : "nobody";
     for (const name of config.blocked) state.people.set(name, { blocked: true });
     const service = peerSession({
@@ -201,10 +217,20 @@ export function createBackgroundClient(
             if (m.type === "background-access") {
                 if (m.op === "request" && m.retain === true && shown && allowed && typeof m.reason === "string" && m.reason.trim())
                     retained = true;
-                if (m.op === "release") retained = false;
-                if (m.op === "mention" && !shown && retained && allowed && typeof m.account === "string" && m.account !== user) {
-                    const rights = access(state, app, m.account, config.contacts.includes(m.account), false);
-                    if (rights.receive && rights.notify) counts.mentions++;
+                if (m.op === "release") {
+                    retained = false;
+                    groups.drop(app);
+                }
+                if (retained && allowed && mentionKey(m.group)) {
+                    if (m.op === "mention-clear" && (m.account === undefined || typeof m.account === "string"))
+                        groups.clear(app, m.group, m.account);
+                    if (m.op === "mention" && !shown && typeof m.account === "string" && m.account !== user) {
+                        const rights = access(state, app, m.account, config.contacts.includes(m.account), false);
+                        if (rights.receive && rights.notify) {
+                            counts.mentions++;
+                            groups.add(app, m.group, m.account);
+                        }
+                    }
                 }
                 accessStatus(m.id);
             } else if (m.type === "peer-live") {
@@ -235,7 +261,10 @@ export function createBackgroundClient(
         },
         backgroundAllowed(value: boolean) {
             allowed = value;
-            if (!allowed) retained = false;
+            if (!allowed) {
+                retained = false;
+                groups.drop(app);
+            }
             state.apps.set(app, { decision: allowed ? "allowed" : "denied", reason: "Test", notify: !config.muted });
             service.command({ op: "apps", user, chain, apps: backgroundApps(state, [app]) });
             accessStatus(0);
@@ -247,9 +276,16 @@ export function createBackgroundClient(
             return service.attached(app);
         },
         get stats() {
-            return { ...(service.stats ?? peerCounters()), ...counts, retained: Number(retained) };
+            return {
+                ...(service.stats ?? peerCounters()), ...counts, retained: Number(retained),
+                activeNotices: notices.size,
+                noticeCount: [...notices.values()].reduce((sum, count) => sum + count, 0),
+            };
         },
-        close: service.close,
+        close() {
+            groups.drop();
+            service.close();
+        },
     };
 }
 export { peerTransportSchema } from "../src/host/peer-transport";

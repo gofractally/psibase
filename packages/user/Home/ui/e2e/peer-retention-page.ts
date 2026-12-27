@@ -39,7 +39,7 @@ const pages = retainedPages({
 const update = accessUpdates();
 const ui: ReturnType<typeof privacyView> = privacyView(el, name => el("span", {}, "@" + name), {
     control: () => controller, user, appName: name => name, mark: () => el("span"),
-    check() {}, open: () => display(false), settings() {},
+    check() {}, open: (_, group) => { document.body.dataset.open = String(group?.[0]); display(false); }, settings() {},
 });
 const controller = peerPermission({
     user, apps,
@@ -57,10 +57,10 @@ const controller = peerPermission({
     },
     changed() {
         ui.silence();
-        document.querySelector("main")!.replaceChildren(...ui.appRows(apps()));
+        document.querySelector("main")!.replaceChildren(...ui.appRows(apps()), ...ui.privacyRows());
         document.body.dataset.ready = "yes";
     },
-    mention: (app, name) => ui.announce(app, name, "mention"),
+    mention: ui.mention,
 });
 window.addEventListener("message", event => {
     if (event.origin !== origin || !frame || frame.contentWindow !== event.source) return;

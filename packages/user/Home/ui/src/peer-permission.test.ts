@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { peerPermission } from "./peer-permission";
 import { defaults, type Decision, type Privacy } from "./peer-privacy";
 
@@ -11,7 +11,7 @@ function fixture() {
         present: () => state.present,
         front: () => state.front,
         hidden: () => state.present && !state.front,
-        mention: (app, account) => state.notices.push([app, account]),
+        mention: ({ app, authors, count }) => state.notices.push([app, ...authors, String(count)]),
         contact: async who => who === "bob",
         ask: async () => { state.asked++; return state.decision; },
         settings: () => { state.settings++; },
@@ -241,7 +241,7 @@ describe("approved background pages", () => {
     it("notifies only about allowed accounts in a hidden, present app without reporting delivery", async () => {
         const { control, state, send } = await open();
         const notify = async (account = "bob") => {
-            const ack = await send("mention", { account, app: "chat", message: "private text" });
+            const ack = await send("mention", { group: new Uint8Array(16), account, app: "chat", message: "private text" });
             await Promise.resolve();
             return ack;
         };
@@ -264,20 +264,48 @@ describe("approved background pages", () => {
         await notify();
         expect(state.notices).toEqual([]);
         state.present = true;
-        expect(await notify()).toEqual(ack);
-        await notify();
-        expect(state.notices).toEqual([["mail", "bob"]]);
+        vi.useFakeTimers();
+        try {
+            expect(await notify()).toEqual(ack);
+            await notify();
+            await vi.advanceTimersByTimeAsync(250);
+            expect(state.notices).toEqual([["mail", "bob", "2"]]);
+            await control.edit(p => { p.quiet = true; });
+            expect(state.notices.at(-1)).toEqual(["mail", "0"]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("cancels pending contacts on read and removes active notices when the sender ceases to be a contact", async () => {
+        const { control, state, send } = await open();
+        await send("request", { retain: true });
+        state.front = false;
+        const group = new Uint8Array(16);
+        vi.useFakeTimers();
+        try {
+            await Promise.all([send("mention", { account: "bob", group }), send("mention-clear", { group: group.slice() })]);
+            await send("mention", { account: "bob", group: "invalid" });
+            await vi.advanceTimersByTimeAsync(250);
+            expect(state.notices).toEqual([]);
+            await send("mention", { account: "bob", group });
+            await vi.advanceTimersByTimeAsync(250);
+            expect(state.notices).toEqual([["mail", "bob", "1"]]);
+            control.contactChanged("bob");
+            expect(state.notices.at(-1)).toEqual(["mail", "0"]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
     it("never announces from an old session or an unretained page", async () => {
         const { state, control, send } = await open();
         await send("request");
         state.front = false;
-        await send("mention", { account: "bob" });
+        await send("mention", { group: new Uint8Array(16), account: "bob" });
         await Promise.resolve();
         state.front = true;
         await send("request", { retain: true });
         state.front = false;
-        const pending = send("mention", { account: "bob" });
+        const pending = send("mention", { group: new Uint8Array(16), account: "bob" });
         control.clear();
         await pending;
         await Promise.resolve();

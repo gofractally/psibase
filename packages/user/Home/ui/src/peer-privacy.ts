@@ -12,6 +12,7 @@ export type Exceptions = { blocked: boolean } & Partial<Record<Feature, boolean>
 export type AppAccess = { decision: Decision; reason: string; notify: boolean; retain?: boolean };
 export type Privacy = Record<Feature, Audience> & {
     quiet: boolean;
+    desktop: boolean;
     away: boolean;
     apps: Map<string, AppAccess>;
     people: Map<string, Exceptions>;
@@ -22,7 +23,7 @@ export const maxApps = 256;
 export const maxPeople = 4096;
 
 export const defaults = (): Privacy => ({
-    quiet: false, away: false,
+    quiet: false, desktop: false, away: false,
     receive: "contacts", presence: "contacts", receipts: "nobody", notify: "contacts",
     apps: new Map(), people: new Map(),
 });

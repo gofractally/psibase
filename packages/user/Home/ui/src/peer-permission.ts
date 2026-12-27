@@ -1,3 +1,4 @@
+import { mentionGroups, mentionKey, type MentionSummary } from "./mention-groups";
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form";
 
 import { access, backgroundApps, consent, decide, never, reasonValid, status, type Access, type Decision, type Privacy } from "./peer-privacy";
@@ -12,7 +13,7 @@ type Context = {
     present(frame: Frame): boolean;
     front(frame: Frame): boolean;
     hidden(frame: Frame): boolean;
-    mention(app: string, account: string): void;
+    mention(item: MentionSummary): void;
     contact(account: string): Promise<boolean>;
     ask(request: Approval): Promise<Decision>;
     settings(): void;
@@ -40,17 +41,41 @@ export function peerPermission(context: Context) {
     };
     const legacyWake = (app: string) => current() && !!p && !p.apps.has(app);
     const advertise = () => {
+        trim();
         if (owner && owner === context.user()) context.refresh(owner, approved());
     };
     const cancel = () => {
         dialog?.stop.abort();
         dialog = undefined;
     };
-    const pendingNotices = new Set<string>();
-    const lastNotice = new Map<string, number>();
+    const pending = new Set<{ frame: Frame; group: Uint8Array; account: string }>();
+    const sources = new Map<string, Frame>();
+    const groups = mentionGroups(item => {
+        const frame = sources.get(item.app);
+        if (item.count && (!frame || !stateOf(item.app).retained || !context.present(frame))) {
+            groups.clear(item.app, item.group);
+            return;
+        }
+        context.mention(item);
+    });
+    const dropNotices = (app?: string) => {
+        for (const job of pending) if (app === undefined || job.frame.app === app) pending.delete(job);
+        groups.drop(app);
+        if (app === undefined) sources.clear();
+        else sources.delete(app);
+    };
+    const trim = (changedContact?: string) => {
+        for (const app of sources.keys()) if (!stateOf(app).retained) dropNotices(app);
+        for (const job of pending) {
+            if (job.account === changedContact || !stateOf(job.frame.app).retained || p?.quiet) pending.delete(job);
+        }
+        groups.filter((app, account, known) => {
+            const rights = rule(app, account, account === changedContact ? false : known);
+            return rights.receive && rights.notify;
+        });
+    };
     const clear = () => {
-        pendingNotices.clear();
-        lastNotice.clear();
+        dropNotices();
         cancel();
         store?.close();
         store = undefined;
@@ -68,7 +93,9 @@ export function peerPermission(context: Context) {
         chain = next;
         const db = context.connect(next, user, (rules) => {
             if (db !== store) return;
+            const switched = p?.desktop !== rules?.desktop;
             p = rules;
+            if (switched || !rules) dropNotices();
             unavailable = !rules;
             if (!rules) {
                 cancel();
@@ -134,25 +161,36 @@ export function peerPermission(context: Context) {
             if (dialog?.stop === stop) dialog = undefined;
         }
     };
-    // An app reports only the account behind a mention. Home chooses the title
-    // and wording, and never tells the app about notification delivery.
-    const mention = async (frame: Frame, account: unknown) => {
+    // An app supplies an opaque conversation key and an author, never OS
+    // wording. The reply acknowledges the request without revealing delivery.
+    const mention = async (frame: Frame, account: unknown, group: unknown) => {
         const { app } = frame;
-        const db = store;
-        const active = () => db === store && stateOf(app).retained && context.hidden(frame);
-        if (typeof account !== "string" || account === owner || !active() || pendingNotices.has(app)) return;
-        const previous = lastNotice.get(app);
-        if (previous !== undefined && performance.now() - previous < 3000) return;
-        pendingNotices.add(app);
+        const active = () => stateOf(app).retained && context.hidden(frame);
+        if (!mentionKey(group) || typeof account !== "string" || !accountNamePattern.test(account)
+            || account === owner || !active() || pending.size >= 512 || p?.quiet) return;
+        if (pending.size >= 256 && Array.from(pending).filter(t => t.frame.app === app).length >= 256) return;
+        const job = { frame, account, group: group.slice() };
+        pending.add(job);
         try {
             const rights = await permission(app, account);
-            if (!rights.receive || !rights.notify || !active()) return;
-            if (!rule(app, account, rights.contact === true).notify) return;
-            lastNotice.set(app, performance.now());
-            context.mention(app, account);
+            if (!pending.has(job) || !rights.receive || !rights.notify || !active()) return;
+            const known = rights.contact === true;
+            const latest = rule(app, account, known);
+            if (!latest.receive || !latest.notify) return;
+            sources.set(app, frame);
+            groups.add(app, job.group, account, known);
         } finally {
-            if (db === store) pendingNotices.delete(app);
+            pending.delete(job);
         }
+    };
+    const dismiss = (frame: Frame, group: unknown, account: unknown) => {
+        if (!context.present(frame) || !mentionKey(group)) return;
+        if (account !== undefined && (typeof account !== "string" || !accountNamePattern.test(account))) return;
+        for (const job of pending) {
+            if (job.frame.id === frame.id && job.frame.app === frame.app && (account === undefined || job.account === account)
+                && job.group.every((byte, i) => group[i] === byte)) pending.delete(job);
+        }
+        groups.clear(frame.app, group, account);
     };
     const fetching = new Set<number>();
     const fetch = async (frame: Frame, account: unknown, cid: unknown, get: (user: string, app: string, account: string, cid: Uint8Array) => Promise<Uint8Array | undefined>) => {
@@ -171,7 +209,7 @@ export function peerPermission(context: Context) {
         }
     };
     const message = (frame: Frame, raw: unknown, reply: (result: object) => void) => {
-        const m = raw as { dock?: unknown; type?: unknown; op?: unknown; id?: unknown; reason?: unknown; account?: unknown; retain?: unknown } | null;
+        const m = raw as { dock?: unknown; type?: unknown; op?: unknown; id?: unknown; reason?: unknown; group?: unknown; account?: unknown; retain?: unknown } | null;
         if (!m || m.dock !== 1 || m.type !== "background-access") return false;
         if (typeof m.id !== "number" || !Number.isSafeInteger(m.id)) return true;
         const db = store;
@@ -205,7 +243,10 @@ export function peerPermission(context: Context) {
             }).then(() => finish(stateOf(app).status), () => finish("unavailable"));
         } else if (m.op === "mention") {
             finish(state);
-            void mention(frame, m.account).catch(() => {});
+            void mention(frame, m.account, m.group).catch(() => {});
+        } else if (m.op === "mention-clear") {
+            finish(state);
+            dismiss(frame, m.group, m.account);
         } else if (m.op === "flush") {
             if (state === "allowed") context.flush(owner, app);
             finish(state);
@@ -217,11 +258,18 @@ export function peerPermission(context: Context) {
         ready: () => current() ? p : undefined,
         failed: () => unavailable,
         refresh: () => store?.refresh(),
-        gone(id: number) { if (dialog?.id === id) cancel(); },
+        contactChanged: (account: string) => trim(account),
+        dropNotices,
+        gone(id: number) {
+            if (dialog?.id === id) cancel();
+            for (const job of pending) if (job.frame.id === id) pending.delete(job);
+            for (const [app, frame] of sources) if (frame.id === id) dropNotices(app);
+        },
         pause(value: boolean) {
             if (paused === value) return;
             paused = value;
             if (paused) {
+                dropNotices();
                 cancel();
                 context.reset();
             }

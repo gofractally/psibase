@@ -308,6 +308,8 @@ enum UserEvent {
         origin: String,
         script: String,
     },
+    #[cfg(target_os = "macos")]
+    NoticeClick(String),
 }
 
 /// The menu bar. Without one a macOS window has no Copy and Paste either.
@@ -610,7 +612,7 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
     // directory is another network or another start, and sees none of it.
     // (macOS 14 and later; the web view has no directory of its own to set.)
     #[cfg(target_os = "macos")]
-    let builder = {
+    let (builder, notices) = {
         use sha2::{Digest, Sha256};
         use wry::WebViewBuilderExtDarwin;
         let place = config.database.parent().unwrap_or(&config.database);
@@ -618,7 +620,13 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
         let digest = Sha256::digest(format!("psibrowser pages of {}", place.display()).as_bytes());
         let mut identifier = [0u8; 16];
         identifier.copy_from_slice(&digest[..16]);
-        builder.with_data_store_identifier(identifier)
+        let builder = builder.with_data_store_identifier(identifier);
+        let notices = crate::notifications::Bridge::for_window(&network.app("home"), identifier);
+        let builder = match &notices {
+            Some(bridge) => builder.with_initialization_script(bridge.script()),
+            None => builder,
+        };
+        (builder, notices)
     };
     let builder = builder
         .with_html(own_page("Starting the node", waiting))
@@ -714,6 +722,16 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
             return 1;
         }
     };
+
+    // Keep the notification center's weak delegate alive for this window.
+    #[cfg(target_os = "macos")]
+    let _notice_delegate = notices.as_ref().map(|bridge| {
+        use wry::WebViewExtMacOS;
+        let proxy = event_loop.create_proxy();
+        bridge.install(&webview.webview(), move |id| {
+            let _ = proxy.send_event(UserEvent::NoticeClick(id));
+        })
+    });
 
     // The web view's WebCrypto master key comes from this program, not
     // from the user's keychain (webcrypto.rs, with what must change before
@@ -901,6 +919,16 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
             Event::UserEvent(UserEvent::Go(url)) => {
                 if live {
                     let _ = webview.load_url(&url);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::NoticeClick(id)) => {
+                if let (true, Some(bridge), Ok(current)) = (live, &notices, webview.url()) {
+                    if let Some(script) = bridge.click_script(&id, &current) {
+                        window.set_minimized(false);
+                        window.set_focus();
+                        let _ = webview.evaluate_script(&script);
+                    }
                 }
             }
             Event::UserEvent(UserEvent::WebAuthn(call)) => {

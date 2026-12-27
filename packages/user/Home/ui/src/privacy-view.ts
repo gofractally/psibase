@@ -1,3 +1,5 @@
+import { desktopNotices } from "./desktop-notices";
+import type { MentionSummary } from "./mention-groups";
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form";
 import { grant, features, maxPeople, type Decision, type Exceptions, type Feature, type Privacy } from "./peer-privacy";
 import type { PeerPermission } from "./peer-permission";
@@ -9,7 +11,7 @@ type Context = {
     appName(app: string): string;
     mark(app: string): HTMLElement;
     check(app: string, account: string): void;
-    open(app: string): void;
+    open(app: string, group?: Uint8Array): void;
     settings(): void;
 };
 
@@ -25,6 +27,7 @@ const individual = [["default", "Use default"], ["allow", "Allow"], ["deny", "Do
 export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: Context) {
     let sheet: HTMLDialogElement | undefined;
     let notice: HTMLElement | undefined;
+    let noticeGroup: Uint8Array | undefined;
     let result: ((app: string, from: string, kind: string) => void) | undefined;
     const nameOf = (app: string) => el("div", { class: "pp-title" }, deps.mark(app), el("div", {}, el("strong", {}, deps.appName(app)), acct(app)));
     const button = (label: string, press: () => void, style = "") => {
@@ -71,11 +74,12 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
             window.setTimeout(() => { if (dialog.open) allow.disabled = false; }, 500);
         });
     };
-    const showNotice = (words: Node | string, target?: string) => {
+    const showNotice = (words: Node | string, target?: string, group?: Uint8Array) => {
+        noticeGroup = group;
         notice?.remove();
         const open = button("", () => {
             hide();
-            if (target) deps.open(target);
+            if (target) deps.open(target, group);
         });
         open.append(words);
         const hide = () => {
@@ -89,6 +93,20 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
         document.body.append(node);
         window.setTimeout(hide, 6500);
     };
+    const desktop = desktopNotices((app, group) => {
+        if (!deps.control().stateOf(app).retained) return;
+        window.focus();
+        deps.open(app, group);
+    }, ({ app, authors, group, count }) => {
+        if (!count) {
+            if (noticeGroup === group) notice?.remove();
+            return;
+        }
+        const label = el("span", {}, el("strong", {}, deps.appName(app)));
+        if (count === 1) label.append(" · Mention from ", acct(authors[0]));
+        else label.append(" · " + count + " new mentions in a room");
+        showNotice(label, app, group);
+    });
     const save = (change: (p: Privacy) => void) => {
         void deps.control().edit(change).catch(() => showNotice("Couldn’t save this change. Check your browser storage and try again."));
     };
@@ -219,6 +237,17 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
             select("My status", [["online", "Online"], ["away", "Away"]] as const, p.away ? "away" : "online", value => save(rules => { rules.away = value === "away"; })),
             toggle("Do Not Disturb", p.quiet, () => save(rules => { rules.quiet = !p.quiet; }),
                 "Do Not Disturb", el("small", {}, "Silence notifications while continuing to receive messages.")),
+            ...(desktop.available ? [toggle("Desktop mention alerts", p.desktop, () => {
+                if (p.desktop) return save(rules => { rules.desktop = false; });
+                // Only an explicit Home button press may cause an OS prompt.
+                const denied = () => {
+                    if (p === deps.control().ready()) showNotice("Allow notifications for Home in your browser or system settings, then try again.");
+                };
+                void desktop.request()?.then(answer => {
+                    if (answer !== "granted") return denied();
+                    if (p === deps.control().ready()) save(rules => { rules.desktop = true; });
+                }, denied);
+            }, "Desktop mention alerts", el("small", {}, "Show one count per room while Home is open. Message text and sender names stay private."))] : []),
             group("Who can reach me"),
             ...features.map(key => select(words[key], audiences, p[key], value => save(rules => { rules[key] = value; }))),
             text("Applies to apps using Home’s peer connections on this device. Only people allowed to reach you can see your status or receive read receipts."),
@@ -271,14 +300,18 @@ export function privacyView(el: El, acct: (name: string) => HTMLElement, deps: C
             notice = undefined;
         },
         reset() {
+            desktop.reset();
             sheet?.close();
             notice?.remove();
             notice = undefined;
             result = undefined;
         },
-        announce(app: string, from: string, kind: "mention" | "message" | "read" | "online" | "away" | "hidden") {
-            if (kind === "mention" || kind === "message" || kind === "read") {
-                const line = el("span", {}, el("strong", {}, deps.appName(app)), kind === "message" ? " · New message from " : kind === "mention" ? " · Mention from " : " · Read by ", acct(from));
+        mention(item: MentionSummary) {
+            desktop.update(item, deps.control().ready()?.desktop === true);
+        },
+        announce(app: string, from: string, kind: "message" | "read" | "online" | "away" | "hidden") {
+            if (kind === "message" || kind === "read") {
+                const line = el("span", {}, el("strong", {}, deps.appName(app)), kind === "message" ? " · New message from " : " · Read by ", acct(from));
                 showNotice(line, app);
             } else result?.(app, from, kind);
         },
