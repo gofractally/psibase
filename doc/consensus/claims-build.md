@@ -3946,12 +3946,12 @@ times under the weights are of a loaded machine and are owed.
   while it asks for vector instructions, is refused before anything of it runs, and the
   test fails at its first check with the rule's words (`the type v128: a claim's code may
   hold none`); a module that holds none, built from the same sources without asking for
-  them, is admitted and measured. Nothing is pinned for a module that was named. WHAT A
-  SIGNER STATES MUST COVER IT ALL THE SAME, or the test fails; for `verify-br1`, which has
-  no number, the test prints the largest seen and what the rule of the numbers makes of
-  it. A package is a zip archive that holds its module as `service/<account>.wasm`. The
-  one command, in `rust/node`, with `B` the folder of a whole build (NOT RUN HERE: this
-  machine has no whole build):
+  them, is admitted and its checks are measured as those of the others are. Nothing
+  is pinned for a module that was named. WHAT A SIGNER STATES MUST COVER IT ALL THE
+  SAME, or the test fails; for `verify-br1`, which has no number, the test prints the
+  largest seen and what the rule of the numbers makes of it. A package is a zip archive
+  that holds its module as `service/<account>.wasm`. The one command, in `rust/node`, with
+  `B` the folder of a whole build (NOT RUN HERE: this machine has no whole build):
 
   ```
   for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do \
