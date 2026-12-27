@@ -1,9 +1,8 @@
 #!/bin/bash
-# A chain on which the landing page shows the network's apps
-# (gofractally/psibase#2438): one Rust node (psinode-rs), DevDefault, which
-# has the four apps the landing page lists (Ipfs, Favor, Contacts,
-# Profiles), sign-up by the development provider, billing ON as the boot
-# leaves it (a new account is given fuel at sign-up).
+# A chain on which the network's front page, the dock, shows the network's
+# apps (gofractally/psibase#2438): one Rust node (psinode-rs), DevDefault,
+# sign-up by the development provider, billing ON as the boot leaves it (a
+# new account is given fuel at sign-up).
 #
 #   demo-chain.sh <build-dir> <port> <chain-dir>
 #
@@ -40,6 +39,6 @@ def walk(x):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' > "$DIR/psi-token" || true
 echo "token: #$(cat "$DIR/psi-token") is the network's token; billing is on; sign-up gives a new account fuel"
-echo "www:   https://www.$PSIBASE_HOST:$PORT/"
-for app in ipfs favor contacts profiles; do echo "       https://$app.$PSIBASE_HOST:$PORT/"; done
+echo "home:  https://home.$PSIBASE_HOST:$PORT/"
+for app in ipfs profiles; do echo "       https://$app.$PSIBASE_HOST:$PORT/"; done
 echo "stop:  kill \$(cat $DIR/psinode.pid)"

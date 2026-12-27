@@ -168,8 +168,9 @@ openssl req -x509 -new -key ca.key -days 825 -subj "/CN=psibase dev CA" -out ca.
 # then tell your system to trust ca.pem (macOS: Keychain Access; Linux: update-ca-certificates)
 ```
 
-Open `https://www.mynet.localhost:8911/`. That is the network's landing
-page. You will make your own account there in step 5.
+Open `https://home.mynet.localhost:8911/`. That is the network's front
+page (the network's bare address, `https://mynet.localhost:8911/`, leads
+there too). You will make your own account there in step 5.
 
 ## 2. Choose the app's account
 
@@ -342,7 +343,7 @@ What to know:
 
 ## 5. Use it in a browser
 
-1. Open `https://www.mynet.localhost:8911/` and press **Sign in**. Choose
+1. Open `https://home.mynet.localhost:8911/` and press **Sign in**. Choose
    the development sign-in, choose a name, and make the passkey. You come back
    signed in.
 2. Open `https://todo.mynet.localhost:8911/`. The first time, the network
