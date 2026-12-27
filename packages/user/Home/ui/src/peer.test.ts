@@ -3,13 +3,12 @@
 // (B, app)), and the clock is the test's.
 import { describe, expect, it } from "vitest";
 
-import { hooksLive } from "./hooks-live";
 import type { Delivery, Link } from "./intro-link";
 import { KIND, MAX_BLOB, type Status } from "./intro-wire";
 import { CALL_MS } from "./peer-calls";
 import { type Published, type SchemaCheck, schemaCheck } from "./peer-schema";
 import { MessageEnvelope, MessageSchema, schemaCodec } from "./peer-schema-codec";
-import type { Live } from "./hooks";
+import type { Live, Watch } from "./hooks";
 import { ANSWER_MS, ASK_MS, HOLD_MAX, HOLD_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, WATCHED_ACCOUNTS, peerRouter } from "./peer";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -76,45 +75,45 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     const woke: string[] = [];
     const state = { who: account as string | null, contacts: more.contacts ?? [], reach: more.reach ?? [], apps: more.apps ?? ["chat", "mailapp", "otherapp"], changes: 0, foreign: [] as (string | undefined)[] };
     let n = 0;
-    // THE ACCOUNT'S CONTACTS, AS THE DOCK ASKS THEM: the live hooks, with the Contacts plugin's call `contact(account)`
-    // answered from the test's list as that plugin answers it (the contact, or none; it names no user);
-    // `contactsChanged()` is that plugin telling its event `contacts_changed`, as it does when the list changes.
-    const contactsHeard: (() => void)[] = [];
-    /** The accounts the Contacts plugin was asked about, in order; `plugin.wait`: its answers come only once the test lets them; `plugin.down`: it cannot be asked. */
+    // THE ACCOUNT'S CONTACTS, AS THE ROUTER IS HANDED THEM (peer.ts `isContact`): a watch of the test's own, over a
+    // list keeper of the test's own (`plugin`) that answers from the test's list (the contact, or none; it names no
+    // user). The watch is one of a value that is ASKED FOR: asked when it is opened, a failure handed in the words it
+    // came with, nothing handed once it is stopped. `contactsChanged()` is the keeper saying its list changed: every
+    // open watch is told FIRST that what it was handed holds no longer, and is asked again unless that stopped it.
+    /** The accounts the keeper was asked about, in order; `plugin.wait`: its answers come only once the test lets them; `plugin.down`: it cannot be asked. */
     const plugin = { asked: [] as string[], wait: undefined as Promise<void> | undefined, down: false };
-    const hooks = hooksLive(() => Promise.reject(new Error("no live query of the dock's is fetched here")));
-    hooks.connect({
-        // (Nothing the person does in the dock's own UI is done here.)
-        intent: () => Promise.reject(new Error("nothing is pressed here")),
-        ask: (app, method, args) => {
-            if (app !== "contacts" || method !== "contact") return Promise.reject(new Error(`nothing but a contact is asked here: ${app} ${method}`));
-            const of = (args as { account: string }).account;
-            plugin.asked.push(of);
-            const answer = () => (state.contacts.includes(of) ? { account: of, nickname: "", note: "", addedAt: 0, displayName: "", bio: "", picture: "", pictureBlock: 0 } : null);
-            return plugin.down ? Promise.reject(new Error("no answer")) : plugin.wait ? plugin.wait.then(answer) : Promise.resolve(answer());
-        },
-        on: (app, event, handler) => void (app === "contacts" && event === "contacts_changed" && contactsHeard.push(() => handler(undefined, undefined))),
-        listen: () => undefined,
-        live: () => {
-            throw new Error("no live query is opened here");
-        },
-        // (Nothing of background transactions, or of who may read the record of what was sent, is asked here: the door's part for them answers nothing.)
-        backgroundHeard: () => () => undefined,
-        backgroundAnswer: () => Promise.resolve({ ok: true }),
-        backgroundList: () => () => undefined,
-        backgroundSet: () => Promise.resolve({ ok: true }),
-        signedHeard: () => () => undefined,
-        signedAnswer: () => Promise.resolve({ ok: true }),
-        signedList: () => () => undefined,
-        signedSet: () => Promise.resolve({ ok: true }),
-        signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }),
-        signedTold: () => Promise.resolve({ ok: true }),
-        // (Nor is anything erased here.)
-        eraseTaken: () => undefined,
-        eraseKept: () => Promise.resolve({ ok: false, why: "not-taken" }),
-    });
-    hooks.began(account);
-    const contactsChanged = () => contactsHeard.forEach((tell) => tell());
+    const contactOf = (of: string): Promise<{ account: string } | null> => {
+        plugin.asked.push(of);
+        const answer = () => (state.contacts.includes(of) ? { account: of } : null);
+        return plugin.down ? Promise.reject(new Error("no answer")) : plugin.wait ? plugin.wait.then(answer) : Promise.resolve(answer());
+    };
+    /** Each open watch's way to be told that the list changed. */
+    const contactsOpen = new Set<() => void>();
+    const contactsChanged = () => [...contactsOpen].forEach((tell) => tell());
+    const isContact =
+        (other: string): Watch<boolean> =>
+        (onItem) => {
+            let stopped = false;
+            const go = () => {
+                if (stopped) return;
+                contactOf(other)
+                    .then((found) => found?.account === other)
+                    .then(
+                        (data) => void (stopped || onItem({ pending: false, followed: false, data })),
+                        (why: Error) => void (stopped || onItem({ pending: false, followed: false, error: { reason: why.message, retry: go } })),
+                    );
+            };
+            const tell = () => {
+                if (!stopped) onItem({ pending: false, followed: false });
+                go();
+            };
+            contactsOpen.add(tell);
+            go();
+            return () => {
+                stopped = true;
+                contactsOpen.delete(tell);
+            };
+        };
     /** Whether an account is a contact, as watched: which accounts' watches were opened and stopped, in order. */
     const contactsWatched = { opened: [] as string[], stopped: [] as string[] };
     /** Where each account is reached, as watched: which accounts' watches were opened and stopped, in order, and the hand that says an account's provider anew. */
@@ -127,7 +126,7 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
         reachClosed: () => state.reach.filter((app) => state.apps.includes(app)),
         isContact: (other) => (onItem) => {
             contactsWatched.opened.push(other);
-            const stop = hooks.isContact(other)(onItem);
+            const stop = isContact(other)(onItem);
             return () => {
                 contactsWatched.stopped.push(other);
                 stop();

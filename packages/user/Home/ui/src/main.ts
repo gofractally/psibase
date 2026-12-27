@@ -52,7 +52,7 @@ import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, a
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
-import { CONTACTS_APP, FUEL_APP, PROFILE_APP, WALLET_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
+import { FUEL_APP, PROFILE_APP, WALLET_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
 import type { ChangedKey } from "./hooks";
@@ -620,9 +620,11 @@ const peer = peerRouter({
     serves: (app) => apart === undefined && isListed(app),
     // (Only an app in the account's own dock: one it removed, or never added, reaches nobody while closed.)
     reachClosed: () => (peerReady() ? apps.map((a) => a.app).filter((app) => mayReachClosed(settings?.get(), app)) : []),
-    // THE ACCOUNT'S CONTACTS are on its device, kept by the Contacts app's plugin: asked as that app's view, through
-    // the one supervisor, as the bar's figures are (the dock's hooks). An account without the app has no contacts here.
-    isContact: (other) => (carry && isListed(CONTACTS_APP) ? hooks.isContact(other) : always(false)),
+    // WHO IS A CONTACT OF THE ACCOUNT, THE DOCK DOES NOT KNOW: such a list is private and on a device, kept by an app,
+    // and the dock names no app as its keeper. So nobody is one: "are you there?" is answered to nobody, and what
+    // another account sends unasked is a request (peer.ts `REQUESTS_PER_SENDER`, `REQUESTS_ALL`). The router asks
+    // what it is handed here: a real answer is handed once the account's own settings name which of its apps says it.
+    isContact: () => always(false),
     // WHERE AN ACCOUNT IS ASKED FOR: the node its public profile names (Profiles `provider`), as the profiles plugin
     // answers it live to the dock (the dock's hooks). None named, or this node: here.
     providerOf: (other) => (isAccount(other) && mayAskApps(who) ? mapped(hooks.provider(other), (named) => (named && named !== ownProvider() ? named : null)) : always(null)),
@@ -5302,7 +5304,7 @@ const start = (account_: string | null) => {
         dropped: (why) => console.warn(`dock: ${why}`),
     });
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, its
-    // balance moved, it added or removed an app, its contacts changed - comes with what is watched: hooks-live.ts.)
+    // balance moved, it added or removed an app - comes with what is watched: hooks-live.ts.)
     hooks.connect(carry);
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
     if (rolePath.length) {

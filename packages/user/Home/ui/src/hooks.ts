@@ -257,8 +257,7 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     /** The account's settings file as its bytes (sealed: nothing readable). Null: there is none. */
     settingsFile: Watch<Uint8Array | null>;
 
-    // ---- who may reach the account, and where an account is reached ----
-    isContact(account: string): Watch<boolean>;
+    // ---- where an account is reached ----
     /** The node `account`'s profile names as where it is reached; "": it names none. */
     provider(account: string): Watch<string>;
 

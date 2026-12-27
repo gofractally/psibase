@@ -10,6 +10,14 @@
 // INSTANCES (a second browser context signed in as B): a call reaches both, both replies come back labelled, a
 // follow-up reaches one, and a reply from an instance that was never asked is refused.
 //
+// THIS WALK CANNOT PASS ON ANY NETWORK SINCE THE DOCK IS HANDED NO CONTACT LIST (Home ui/src/main.ts, the router's
+// `isContact`: nobody is one), with Contacts and Chat installed too. It makes each account the other's contact
+// through the Contacts app (`addContact`, below) and leans on that throughout: the dock now answers "are you there?"
+// to nobody, so the first line that fails is the `must` on `seen.here === true` ("... is here for chat: yes");
+// and a sender's fourth message in an hour is dropped unless it answers what this account's app just sent. It is
+// left as it was, as the record of what the two docks do for contacts. WHAT WOULD LET IT PASS AGAIN: the dock
+// learning from the account's own settings which of its apps answers for its contacts (not built).
+//
 //   CHAT_LIB=<…/notes/e2e/chat-lib.mjs> node packages/user/Home/ui/e2e/peer.mjs [out-dir]
 //
 // The node must have the introducer (`psibase install --local XIntro`) and this tree's CommonApi, Supervisor, Home

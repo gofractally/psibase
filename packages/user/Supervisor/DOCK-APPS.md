@@ -560,7 +560,10 @@ const { stun, turn } = await dock.peer.iceServers();   // empty lists today
 - **Who is let through is the receiving account's dock's decision**: its contacts, and answers to what its own
   page of your app just sent that account; from anybody else three messages an hour (a "request") and no more.
   `isPresent` is `true` only from the dock of an account that has the asker in ITS contacts; otherwise `false`
-  after a few seconds, the same as for an account that is away.
+  after a few seconds, the same as for an account that is away. ON A NETWORK WHOSE DOCK IS HANDED NO CONTACT LIST
+  (the base system's own) nobody is a contact: `isPresent` is never `true`, and what your page sends an account is
+  let through only as an answer to what that account's own page of your app just sent, or as a request: three an
+  hour for each sender (twenty an hour from all senders together), the rest dropped.
 - **Seal the body yourself** for the account it is for, and declare the type `sealed`: the node passes the bytes
   on and could read them. A `clear` type is for what must be readable by somebody who has no key yet, and should
   be signed and carry no content.

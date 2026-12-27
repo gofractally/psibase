@@ -21,7 +21,6 @@ export type Who = string | null | undefined;
 export const FUEL_APP = "vserver";
 /** The app whose plugin says a balance (the Supervisor's `WALLET_APP`). */
 export const WALLET_APP = "tokens";
-export const CONTACTS_APP = "contacts";
 export const PROFILE_APP = "profiles";
 export const KEY_ROOTS_APP = "key-roots";
 export const HOSTS_APP = "hosts";
