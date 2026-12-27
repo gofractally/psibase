@@ -52,10 +52,11 @@ describe("a request to the vault's own page from a frame that keeps its storage 
         const now = 1_800_000_000_000;
         const ticket = await signedTicket(secret, asked, now);
         expect(await checked(new Uint8Array(32).fill(8), ticket, now)).toBeUndefined();
-        const [mark, , sum] = ticket.split(".");
+        const [mark, body, sum] = ticket.split(".");
         const other = toB64Url(new TextEncoder().encode(JSON.stringify({ ...asked, seed: "another", until: now + 300_000, nonce: "x" })));
         expect(await checked(secret, `${mark}.${other}.${sum}`, now)).toBeUndefined();
-        expect(await checked(secret, ticket.slice(0, -2) + "AA", now)).toBeUndefined();
+        // (One character in the middle of the sum is made another one: every bit of it is a bit of the sum.)
+        expect(await checked(secret, `${mark}.${body}.${sum.slice(0, 20)}${sum[20] === "A" ? "B" : "A"}${sum.slice(21)}`, now)).toBeUndefined();
         expect(await checked(secret, ticket, now + 299_999)).toEqual(asked);
         expect(await checked(secret, ticket, now + 300_000)).toBeUndefined();
         expect(await checked(secret, "p1.x", now)).toBeUndefined();
