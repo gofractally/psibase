@@ -23,3 +23,24 @@ what:  That what x-signup asks of an invite service is what such a service answe
 why:   The invite service's headers left with its package, Invite. Owed where the invite
        service lives: a test that fails when either side changes a member, an order or a
        number.
+
+path:  packages/local/XSignup/src/XSignup.cpp
+what:  Sign-up through a provider, from the ticket as far as the account: the invite the
+       node makes for a ticket and the account made with it; the operator's limits, in
+       words a page can show; what an invite gives; an invite nobody used giving back what
+       it held, and a used one deleted; the inviting account's key being the vault's, and a
+       locked vault closing sign-up in words; a ticket counting only in the browser it was
+       issued to; where the visitor was going, carried from the first request to the
+       arrival, and a destination's fragment cut off; what the operator is told the
+       inviting account holds, and how many invites that funds.
+why:   Nine cases of packages/local/XSignup/test/XSignup-test.cpp booted the packages
+       Genesis (a network's token) and Invite, which left. The eleven cases that stay run
+       on a chain with no invite service, where every request for an invite is answered
+       "not inviting". Owed where the invite service lives.
+
+path:  packages/local/XSignup/src/XSignup.cpp
+what:  The recovery partner's tie: the inviting account acting as recovery partner for a
+       user who signs in again.
+why:   One case of packages/local/XSignup/test/XSignup-test.cpp, which rests on an invite
+       having made the account (Genesis and Invite, as above). Owed where the invite
+       service lives.
