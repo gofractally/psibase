@@ -60,7 +60,7 @@ export type ToHost =
           lock: string;
           floor?: number;
       }
-    /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
+    /** `shell`: the frame made this channel as the dock's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. Any other mark, or `terminal`: no channel is made. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
     | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean; page?: boolean }
     /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */
@@ -674,12 +674,14 @@ export const serveHost = (
             }
             if (message.t === "attach") {
                 if (frame.channels.has(message.ch)) return;
+                // ONLY THE DOCK'S MARK IS TAKEN, AND NO CHANNEL IS MARKED A TERMINAL'S (./shell.ts): an `attach` that
+                // says another mark, or says `terminal` (whatever it says), makes NO CHANNEL. It is not made without
+                // the mark either: that would be a page's own channel of the app the frame named.
+                if ((message.shell !== undefined && !isShell(message.shell)) || "terminal" in message) return;
                 const ch = message.ch;
                 const channel: Channel = {
                     app: message.app,
-                    // (Only the one mark is taken: ./shell.ts.)
-                    ...(isShell(message.shell) ? { shell: message.shell } : {}),
-                    ...(message.terminal === true ? { terminal: true } : {}),
+                    ...(message.shell !== undefined ? { shell: message.shell } : {}),
                     ...(message.page === true ? { page: true } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };

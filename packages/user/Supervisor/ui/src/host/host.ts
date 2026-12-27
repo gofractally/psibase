@@ -48,7 +48,6 @@ import { type KeyNeeded, MAY_ONLY_READ, type NotEntered, keyNeededOf, notEntered
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
-import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
@@ -267,13 +266,10 @@ export type RequestWaiting = {
 
 /** One page (or anything that stands for one) of `app`. */
 /**
- * `shell`: set only by the frame of the network's terminal page (./shell.ts): the channel is the view of `app`
- * because that page said so, and the page's own origin is `shell`'s.
- */
-/**
- * `shell`: the page is one of the network's own that names the app (./shell.ts): the terminal page (`cli`) or the
- * dock (`home`). `terminal`: a channel of THE TERMINAL PAGE RUNNING IN THE DOCK: the dock named the app for it,
- * and it is held to the terminal page's narrower rule (`isTerminal`).
+ * `shell`: set only by the frame of the dock's page (./shell.ts): the channel is the view of `app` because that
+ * page said so, and the page's own origin is `shell`'s: the dock's (`home`), the one page of the network's own
+ * that names the app. `terminal`: NO CHANNEL IS MADE WITH IT (frame.ts `open` and remote.ts `attach` refuse one
+ * that says it): what reads it below serves nobody.
  */
 /**
  * `page`: the channel is A PAGE OF `app` THE PERSON HAS OPEN, by the word of the frame that made it (frame.ts): the
@@ -282,8 +278,8 @@ export type RequestWaiting = {
  * Only a background transaction and a wake ask it (`appPage`).
  */
 export type Channel = { app: string; shell?: string; terminal?: boolean; page?: boolean; send(payload: Payload): void };
-/** Whether `channel` is the terminal page's, at its own address or in the dock: what only the terminal page is served, it is served. */
-export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === SHELL_APP || (channel.shell === DOCK_APP && channel.terminal === true);
+/** Whether `channel` is marked a terminal's in the dock. No channel is (see `Channel`): this is true of none. */
+export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === DOCK_APP && channel.terminal === true;
 /** Whether `channel` is an APP'S PAGE in the dock (not the terminal page there): another app's view is shown for its requests. */
 const isDocked = (channel: { shell?: string; terminal?: boolean }) => channel.shell === DOCK_APP && channel.terminal !== true;
 
@@ -2835,7 +2831,7 @@ export class ClientHost {
      */
     viewModule(channel: Channel, id: number) {
         const no = (message: string) => channel.send({ kind: "view-module", id, ok: false, message });
-        if (!isTerminal(channel) || channel.app === SHELL_APP) return no("only the network's terminal page runs an app's terminal view");
+        if (!isTerminal(channel)) return no("only the network's terminal page runs an app's terminal view");
         const app = channel.app;
         void (this.waits.get(channel) ?? Promise.resolve()).then(() => Promise.all([this.plugin(app), this.viewFile(app)])).then(
             ([there, wasm]) => {

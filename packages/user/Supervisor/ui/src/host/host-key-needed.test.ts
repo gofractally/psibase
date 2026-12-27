@@ -86,10 +86,10 @@ const made = () => {
         waiting.get(id)?.(answer);
     };
     inner.pendingKeys = { suffix: async () => ({ actions: [], account: false, carrier: "" }), applied: () => undefined, failed: async () => undefined };
-    /** A page of `app` the host has attached: carried by Home, at the app's own address, or the terminal page's channel in Home. */
-    const page = (app: string, at: "home" | "own address" | "terminal in home" = "home") => {
+    /** A page of `app` the host has attached: carried by Home, or at the app's own address. */
+    const page = (app: string, at: "home" | "own address" = "home") => {
         const sent: Payload[] = [];
-        const channel: Channel = { app, ...(at === "own address" ? {} : { shell: "home" }), ...(at === "terminal in home" ? { terminal: true } : {}), page: true, send: (p) => void sent.push(p) };
+        const channel: Channel = { app, ...(at === "own address" ? {} : { shell: "home" }), page: true, send: (p) => void sent.push(p) };
         inner.channels.add(channel);
         return { channel, sent };
     };
@@ -191,15 +191,13 @@ describe("A PAGE'S CALL THAT COULD NOT BE SIGNED ON THIS DEVICE", () => {
         expect(wallet.sent.slice(2)).toEqual([{ kind: "reply", id: 8, ok: true, json: JSON.stringify({ queued: true }) }, word("no-key")]);
     });
 
-    it("AT ITS OWN ADDRESS, and on the terminal page's channel in Home: the same answer, and NOBODY is told (no dock is above the one; the other is not a page the dock leads for)", async () => {
-        for (const at of ["own address", "terminal in home"] as const) {
-            const h = made();
-            const wallet = h.page("tokens", at);
-            h.fates.push(refused(NO_KEY, "no-key", ENTER));
-            expect(await h.submitIn(wallet.channel, 7)).toEqual({ method: "error", value: NO_KEY });
-            h.ended(wallet.channel, 7, { error: NO_KEY });
-            expect(wallet.sent, at).toEqual([reply(7)]);
-        }
+    it("AT ITS OWN ADDRESS: the same answer, and NOBODY is told (no dock is above the page)", async () => {
+        const h = made();
+        const wallet = h.page("tokens", "own address");
+        h.fates.push(refused(NO_KEY, "no-key", ENTER));
+        expect(await h.submitIn(wallet.channel, 7)).toEqual({ method: "error", value: NO_KEY });
+        h.ended(wallet.channel, 7, { error: NO_KEY });
+        expect(wallet.sent).toEqual([reply(7)]);
     });
 
     it("A REFUSAL THAT CARRIES NO MARK is the plugin's failure as it was, in Home too: the text of a failure decides nothing", async () => {
@@ -356,12 +354,10 @@ describe("A TRANSACTION OF THE ACCOUNT WAS SIGNED: what the dock's `once` is let
         expect(wallet.sent).toEqual([word("")]);
     });
 
-    it("NOT ON A CHANNEL THE DOCK DOES NOT CARRY: a page at its own address, and the terminal page's channel in Home, are told nothing of what was signed in them", async () => {
-        for (const at of ["own address", "terminal in home"] as const) {
-            const h = made();
-            const page = h.page("tokens", at);
-            expect((await h.submitIn(page.channel, 2)).method, at).toBe("ok");
-            expect(page.sent, at).toEqual([]);
-        }
+    it("NOT ON A CHANNEL THE DOCK DOES NOT CARRY: a page at its own address is told nothing of what was signed in it", async () => {
+        const h = made();
+        const page = h.page("tokens", "own address");
+        expect((await h.submitIn(page.channel, 2)).method).toBe("ok");
+        expect(page.sent).toEqual([]);
     });
 });

@@ -77,11 +77,6 @@ describe("an app's page asks: the question is taken only on a channel of a page 
         says(channel, asks("exchange"));
         expect([heard, dropped]).toEqual([[], ["a question about background transactions for exchange came on a channel that is no page's of an app, and was dropped"]]);
     });
-    it("on a channel of the terminal page, which names the app its channel speaks for: dropped", () => {
-        const { heard, dropped, opens, says } = made();
-        says(opens(5, "cli", "t1", "exchange"), asks("cli"));
-        expect([heard, dropped.length]).toEqual([[], 1]);
-    });
     it.each([
         ["a reason that is markup's line break and a control character", { reason: "Cancel\u0007 your orders" }],
         ["a reason of more than 160 characters", { reason: "x".repeat(161) }],

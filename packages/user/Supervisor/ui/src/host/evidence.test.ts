@@ -238,14 +238,13 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         // And the action beside it is held to ITS rule: without the wallet's word it is not signed, evidence or not.
         expect(await why(receive, { evidence: [fromRelay()] }, stores(RELAY))).toMatch(/an action of another service is not signed for a page of bridge/);
     });
-    it("ATTACHED: the ACTIONS are judged as ever. With another app's action beside it, under a permission, to be confirmed, or from the terminal page: refused", async () => {
+    it("ATTACHED: the ACTIONS are judged as ever. With another app's action beside it, under a permission, or to be confirmed: refused", async () => {
         // The joiner also added its own action: not the page's own transaction.
         expect(await why([act("bridge"), act("relay", "deliver")], { evidence: [fromRelay()] }, stores(RELAY))).toMatch(/an action of another service is not signed for a page of bridge/);
         // Only relay's action, from bridge's page: not OWN either.
         expect(await why([act("relay", "deliver")], { evidence: [fromRelay()], opener: "relay" }, stores(RELAY))).toMatch(/an action of another service is not signed for a page of bridge/);
         expect(await why([act("bridge")], { confirm: true, evidence: [fromRelay()] }, stores(RELAY))).toMatch(/^evidence: .* it is not asked about$/);
         expect(await why([act("relay")], { under: "relay", evidence: [fromRelay()] }, stores(RELAY))).toBe("evidence: a transaction with evidence is not signed under a standing permission");
-        expect(await why([act("bridge")], { shell: "cli", evidence: [fromRelay()] }, stores(RELAY))).toMatch(/evidence: .* not from the terminal page/);
         // The bounds are the transaction's, whoever attached: a ninth piece.
         expect(await why([act("bridge")], { evidence: [...Array.from({ length: 4 }, () => piece("bridge")), ...Array.from({ length: 5 }, () => fromRelay())] }, stores(RELAY))).toMatch(/at most 8 pieces/);
     });

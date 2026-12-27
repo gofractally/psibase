@@ -1460,7 +1460,7 @@ export class Supervisor implements AppInterface {
               answers: Uint8Array[] | undefined;
               left: boolean;
               /**
-               * The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal); and,
+               * The app it is for and, where that is not the page's own, the page that shows it (Home); and,
                * for a transaction no page asked for (`HostTransaction.background`), that it is one, with the words its
                * host gave for it: for the log of what is sent.
                */
@@ -1692,8 +1692,8 @@ export class Supervisor implements AppInterface {
     // before `start-tx`. (When signing moves to the vault's origin this is
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
-    // `shell`: set for the network's terminal page only (host/shell.ts): then `app` is the app its channel is the
-    // view of, and the session that is checked, and asked of the key store, is the terminal page's own.
+    // `shell`: set for the dock's page only (host/shell.ts): then `app` is the app its channel is the
+    // view of, and the session that is checked, and asked of the key store, is the dock's own.
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
@@ -1844,13 +1844,13 @@ export class Supervisor implements AppInterface {
                 // nothing below reads `callerOrigin` again.
                 const originApp = this.parentOrigination?.app;
                 assertTruthy(originApp, "Not an app of this network");
-                // THE NETWORK'S TERMINAL PAGE (host/shell.ts): a transaction that names the app it is for
-                // (`view`) is taken only when the origin recorded just now is the terminal page's; then the
-                // check is made for that app with the terminal page as the session (consent.ts, `shell`).
-                // From any other origin a transaction that names a view is refused.
+                // THE DOCK (host/shell.ts): a transaction that names the app it is for (`view`) is taken
+                // only when the origin recorded just now is the dock's; then the check is made for that
+                // app with the dock as the session (consent.ts, `shell`). From any other origin a
+                // transaction that names a view is refused.
                 const { isShell } = await import("./host/shell");
                 if (transaction.view !== undefined && !isShell(originApp))
-                    throw new Error("host: only the network's terminal page speaks for an app it names");
+                    throw new Error("host: only the dock speaks for an app it names");
                 const shell = transaction.view !== undefined ? originApp : undefined;
                 const app = transaction.view ?? originApp;
                 // Refused before any plugin is loaded: an empty list, and

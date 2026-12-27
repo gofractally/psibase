@@ -85,14 +85,12 @@ describe("the door: whose keys the dock's request is about (`rootsWhose`)", () =
         for (const press of [undefined, 1, "true", {}, null]) expect(rootsWhose("home", dock, "alice", { as: "alice", press })).toEqual({ ok: true, account: "alice", press: false });
     });
 
-    it("REFUSED FROM ANY OTHER ORIGIN: an app's page at its own address, an app's page the dock shows, the terminal page, the sign-in pages", () => {
+    it("REFUSED FROM ANY OTHER ORIGIN: an app's page at its own address, an app's page the dock shows, the sign-in pages", () => {
         for (const press of [true, false]) {
             expect(rootsWhose("chat", { app: "chat" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
             expect(rootsWhose("key-roots", { app: "key-roots" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
             expect(rootsWhose("supervisor", { app: "supervisor" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
             expect(rootsWhose("home", { app: "chat", shell: "home" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
-            expect(rootsWhose("home", { app: "home", shell: "home", terminal: true }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
-            expect(rootsWhose("cli", { app: "home", shell: "cli" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
         }
     });
 

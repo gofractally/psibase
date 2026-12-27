@@ -9,7 +9,7 @@
   exportable to start with.
 
 - [Browser host](browser.md) — workers, frames, sessions and the signing bridge.
-- [Web pages](pages.md) — adopting `clientPlugin()`, local tables and the terminal in a page.
+- [Web pages](pages.md) — adopting `clientPlugin()`, local tables and the app a page speaks for.
 - [Preferences and settings](settings.md) — what belongs to the user and what belongs to an app.
 - [Terminal host](terminal.md) — process lifetime, shared state and navigation.
 - [Files and commands](files.md) — choosing files and invoking app commands.

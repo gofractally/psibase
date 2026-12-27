@@ -90,7 +90,7 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
 // each app having kept it.
 //
 // WHY THE DOCK IS ADMITTED: its page is not an app author's code. Like the
-// supervisor and the terminal page it is the network's own client: a
+// supervisor it is the network's own client: a
 // package of the network at an account no app can take. It is the page at
 // the top, under its own address, and it shows the app's page whole, in a
 // frame it made for that app's own origin, with the app named in its own

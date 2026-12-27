@@ -40,10 +40,10 @@ describe("whose data a seal request is for", () => {
         expect(sealWhose("home", { app: "home" }, "alice", ask())).toMatchObject({ ok: true, app: "home" });
     });
 
-    it("the terminal page is given nothing: at its own address, as a view of an app it names, or in the dock", () => {
-        expect(sealWhose("cli", { app: "cli", shell: "cli" }, "alice", ask())).toMatchObject({ ok: false, code: "refused" });
-        expect(sealWhose("cli", { app: "forum", shell: "cli" }, "alice", ask())).toMatchObject({ ok: false, code: "refused" });
-        expect(sealWhose("home", { app: "forum", shell: "home", terminal: true }, "alice", ask())).toMatchObject({ ok: false, code: "refused" });
+    it("an account named `cli` is an app like any other: its own page has its own data sealed and opened, and no other app's", () => {
+        expect(sealWhose("cli", { app: "cli" }, "alice", ask())).toEqual({ ok: true, op: "ks/seal", account: "alice", app: "cli", name: "preferences", data: hex(4) });
+        expect(sealWhose("cli", { app: "cli" }, "alice", ask({ action: "unseal" }))).toMatchObject({ ok: true, op: "ks/open", app: "cli" });
+        expect(sealWhose("cli", { app: "forum" }, "alice", ask())).toEqual({ ok: false, code: "refused", message: "this page is not that app's" });
     });
 
     it("THE WRONG ACCOUNT: another than the host runs as, nobody signed in, or none said", () => {

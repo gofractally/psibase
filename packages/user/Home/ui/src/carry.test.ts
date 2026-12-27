@@ -186,39 +186,36 @@ describe("the network's name, for the dock's header", () => {
     });
 });
 
-describe("the network's terminal page in the dock", () => {
-    it("its frame, and no other, names the app a channel speaks for, and the channel says it is the terminal page's", () => {
+describe("a frame that names another app", () => {
+    it("is carried as itself, with no mark: every app's frame, the held name `cli` too", () => {
         const { carry, posted } = made();
         carry.from(4, "cli", ask("open", { view: "tokens" }));
-        carry.from(4, "cli", ask("open", {}, "own"));
-        expect(posted).toEqual([
-            { type: REQUEST, channel: "cli:4:c1", action: "open", view: "tokens", terminal: true },
-            { type: REQUEST, channel: "cli:4:own", action: "open", view: "cli", terminal: true },
-        ]);
-        // What is not an app's name is not passed on.
-        for (const view of ["Tokens", "tokens/view", "", 7, null]) carry.from(4, "cli", ask("open", { view }, `x${String(view)}`));
-        expect(posted).toHaveLength(2);
-        // Any other app's frame that names a view is carried as itself, with no mark.
+        carry.from(4, "cli", ask("open", { view: "tokens", terminal: true }, "marked"));
         carry.from(5, "exchange", ask("open", { view: "tokens", terminal: true }));
-        expect(posted[2]).toEqual({ type: REQUEST, channel: "exchange:5:c1", action: "open", view: "exchange" });
+        expect(posted).toEqual([
+            { type: REQUEST, channel: "cli:4:c1", action: "open", view: "cli" },
+            { type: REQUEST, channel: "cli:4:marked", action: "open", view: "cli" },
+            { type: REQUEST, channel: "exchange:5:c1", action: "open", view: "exchange" },
+        ]);
     });
-    it("its three own requests are carried for it, and for no other app's page", () => {
+    it("what is not an app's name is posted as no view: a frame the dock made under such a name opens nothing", () => {
+        const { carry, posted } = made();
+        for (const app of ["Tokens", "tokens/view", ""]) carry.from(6, app, ask("open"));
+        expect(posted).toEqual([]);
+        // (The same message under an app's name is carried: the three above were held back for the name alone.)
+        carry.from(6, "tokens", ask("open"));
+        expect(posted).toEqual([{ type: REQUEST, channel: "tokens:6:c1", action: "open", view: "tokens" }]);
+    });
+    it("`view-module`, `views` and `host-answer` are carried for no frame, on a channel that is open", () => {
         const { carry, posted } = made();
         carry.from(4, "cli", ask("open", { view: "tokens" }));
-        carry.from(4, "cli", ask("view-module", { id: 7 }));
-        carry.from(4, "cli", ask("views", { id: 8, apps: ["tokens", "symbol", 3] }));
-        carry.from(4, "cli", ask("host-answer", { id: 9, ok: true, json: "[]" }));
-        expect(posted.slice(1)).toEqual([
-            { type: REQUEST, channel: "cli:4:c1", action: "view-module", id: 7 },
-            { type: REQUEST, channel: "cli:4:c1", action: "views", id: 8, apps: ["tokens", "symbol"] },
-            { type: REQUEST, channel: "cli:4:c1", action: "host-answer", id: 9, ok: true, json: "[]" },
-        ]);
         carry.from(5, "exchange", ask("open"));
         const before = posted.length;
-        for (const action of ["view-module", "views", "host-answer"]) carry.from(5, "exchange", ask(action, { id: 1, apps: [], ok: true, json: "" }));
+        for (const [page, app] of [[4, "cli"], [5, "exchange"]] as const)
+            for (const action of ["view-module", "views", "host-answer"]) carry.from(page, app, ask(action, { id: 7, apps: ["tokens"], ok: true, json: "[]" }));
         expect(posted).toHaveLength(before);
     });
-    it("is handed back a screen's file, which apps have one, the host's question and a view to bring forward; an app's page is handed none of them", () => {
+    it("nothing of `view-module`, `views`, `host-ask` or `present` is handed back to any page", () => {
         const { carry, told } = made();
         carry.from(4, "cli", ask("open", { view: "tokens" }));
         carry.from(5, "exchange", ask("open"));
@@ -226,15 +223,7 @@ describe("the network's terminal page in the dock", () => {
             carry.back(back("cli:4:c1", { kind, id: 1 }));
             carry.back(back("exchange:5:c1", { kind, id: 1 }));
         }
-        expect(told.map((t) => `${t.page} ${(t.message.payload as { kind: string }).kind}`)).toEqual(["4 view-module", "4 views", "4 host-ask", "4 present"]);
-    });
-    it("no approval page is put up for it: the supervisor sends none on its channels, and one that came is dropped", () => {
-        const { carry, presented, dismissed } = made();
-        carry.from(4, "cli", ask("open", { view: "nft" }));
-        carry.back(back("cli:4:c1", { kind: "dock-present", app: "tokens", request: "abc" }));
-        carry.back(back("cli:4:c1", { kind: "dock-dismiss", app: "tokens", request: "abc" }));
-        expect(presented).toEqual([]);
-        expect(dismissed).toEqual([]);
+        expect(told).toEqual([]);
     });
 });
 
@@ -591,15 +580,13 @@ describe("THE VAULT SEALS AND OPENS AN APP'S DATA: carried for a page, and asked
         carry.back(back("tokens:1:c1", { kind: "seal", id: 4, ok: true, data: "c1" }));
         expect(told.at(-1)).toEqual({ page: 1, message: { type: MESSAGE, channel: "c1", payload: { kind: "seal", id: 4, ok: true, data: "c1" } } });
     });
-    it("nothing that is not well made, nothing on a channel that is not open, and nothing for the terminal page", () => {
+    it("nothing that is not well made, and nothing on a channel that is not open", () => {
         const { carry, posted } = made();
         carry.from(1, "tokens", ask("seal", { id: 4, name: "settings", data: "00", as: "alice" }));
         carry.from(1, "tokens", ask("open"));
         for (const more of [{ name: "settings", data: "00", as: "alice" }, { id: 1, data: "00", as: "alice" }, { id: 1, name: "settings", as: "alice" }, { id: 1, name: "settings", data: "00" }, { id: 1, name: "n".repeat(65), data: "00", as: "alice" }])
             carry.from(1, "tokens", ask("seal", more));
-        carry.from(2, "cli", ask("open", { view: "tokens" }));
-        carry.from(2, "cli", ask("seal", { id: 4, name: "settings", data: "00", as: "alice" }));
-        expect(posted.map((m) => m.action)).toEqual(["open", "open"]);
+        expect(posted.map((m) => m.action)).toEqual(["open"]);
     });
     it("the dock's own: on its own channel, which names no app; the vault's refusal is told with its code", async () => {
         const { carry, posted } = made();
@@ -819,12 +806,10 @@ describe("the supervisor says this device could not sign for the account (`dock-
         carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "", enter: "rq.A_b~c-9" }));
         expect(keyNeeded).toEqual([{ why: "", app: "tokens" }]);
     });
-    it("on a channel no page opened, and on the terminal page's channel, it is dropped", () => {
+    it("on a channel no page opened it is dropped", () => {
         const { carry, keyNeeded, told } = made();
         carry.from(1, "tokens", ask("open"));
-        carry.from(4, "cli", ask("open", { view: "tokens" }));
         carry.back(back("tokens:9:c1", { kind: "dock-key-needed", session: 1, why: "locked" }));
-        carry.back(back("cli:4:c1", { kind: "dock-key-needed", session: 1, why: "locked" }));
         expect([keyNeeded, told]).toEqual([[], []]);
     });
     it("A PAGE CANNOT SAY IT: asked of the dock as a request it is carried to nobody, and the dock's ear is not the page's to speak into", () => {
