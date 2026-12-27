@@ -704,6 +704,19 @@ add_test(
 )
 set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
 
+# The login prompt plugin's own test (packages/user/Host/LoginPrompt/plugin/tests/invited.rs):
+# what `can-create-account`, `create-account` and `connect-account` answer where the read of the
+# invite or the log-in fails, and the order `connect-account` acts in. It includes
+# `src/invited.rs` and links nothing of the component's bindings, so the one test target is named
+# (`--test invited`), as for the invite plugin above. No entry ran it before.
+add_test(
+    NAME plugin-login-prompt-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p login-prompt --test invited
+)
+
 # host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where
 # the node no longer takes the token kept for the app (the token dropped, the log-in signed anew
 # once), where it refuses the new one too, and where the app's cookie door answers otherwise or

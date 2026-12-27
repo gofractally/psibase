@@ -10,6 +10,7 @@
             "packages/user/CommonApi/common/packages/common-lib",
             "packages/user/CommonApi/common/packages/plugin-tester/ui",
             "packages/local/XAdmin/ui/wasm",
+            "packages/user/Host/LoginPrompt/ui",
             "packages/system/Producers/ui",
             "packages/system/VirtualServer/ui",
             "packages/system/Accounts/ui",

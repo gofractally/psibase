@@ -107,6 +107,7 @@ add_page_build(CommonApiCommonLib_js ${COMMON_LIB_DIR}
 
 # Define all UI projects
 set(UI_PROJECTS
+    user/Host/LoginPrompt/ui:HostLoginPrompt_js
     user/Tokens/ui:Tokens_js
     user/Ipfs/ui:Ipfs_js
     user/AppStore/ui:AppStore_js

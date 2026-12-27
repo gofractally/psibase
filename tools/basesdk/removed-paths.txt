@@ -110,18 +110,14 @@ packages/user/Cli/
 
 ## psinet: what a launched network adds to the smallest boot
 # The smallest boot is 40 packages: what the set Minimal needs, without billing, the token
-# service and NFTs, and with all seven signature checkers. These ten package folders,
-# and the login prompt inside Host's folder, hold none of the 40, and no crate that stays
-# depends on them. Those not yet sorted (BrotliCodec, Identity, SimpleService, WebCrypto)
-# go to psinet with the rest.
+# service and NFTs, and with all seven signature checkers. These ten package folders
+# hold none of the 40, and no crate that stays depends on them. Those not yet sorted
+# (BrotliCodec, Identity, SimpleService, WebCrypto) go to psinet with the rest.
 # The last tree of next that holds them: ca1951cb05.
 packages/system/AuthRecover/
 packages/system/WsAuth/
 packages/user/BrotliCodec/
 packages/user/Genesis/
-# The login prompt is a package of its own inside Host's folder (HostLoginPrompt, not one
-# of the 40). Its plugin is built against the invite plugin's interface and goes with it.
-packages/user/Host/LoginPrompt/
 packages/user/Identity/
 packages/user/Invite/
 packages/user/SimpleService/

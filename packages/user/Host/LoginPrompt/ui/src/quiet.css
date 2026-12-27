@@ -1,0 +1,3 @@
+/* A field that is nobody's sign-in (common-lib quiet-field.ts): Safari's own two buttons are not drawn inside it. */
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
