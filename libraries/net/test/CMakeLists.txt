@@ -87,6 +87,13 @@ add_dependencies(test_consensus psibase-tester)
 target_compile_definitions(test_consensus PRIVATE
     PSIBASE_PSITEST_EXECUTABLE="${PSIBASE_TESTER_EXECUTABLE}"
     PSIBASE_SNAPSHOT_TOOLS_DIR="${ROOT_BINARY_DIR}/share/psibase/wasm")
+# (which tester that is: seven cases of test_snapshot_tools.cpp are known to
+# fail in the Rust tester and, by reading, pass in the tester written in C++,
+# so their mark, the tag [!shouldfail], is there in a build with the Rust
+# tester and in no other: KNOWN_TO_FAIL_ON_THE_RUST_TESTER in that file)
+if(PSIBASE_TESTER STREQUAL "rust")
+    target_compile_definitions(test_consensus PRIVATE PSIBASE_TESTER_IS_RUST)
+endif()
 consensus_test(test_consensus-snapshot-tools snapshot-tools)
 
 # (the proof that a node holds a block key, for the account that registers

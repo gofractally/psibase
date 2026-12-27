@@ -2299,7 +2299,12 @@ TEST_CASE("delta join: a node asked for a set before its oldest says it has none
 // (PSIBASE_TEST_JOIN_FALLBACK_VECTOR): its messages hold the services of
 // that build, so another build writes other bytes, and nothing here
 // holds the two to each other.
-TEST_CASE("delta join: the fallback vector", "[deltas][delta-join][fallback][vector]")
+//
+// KNOWN TO FAIL, gofractally/psibase#3275: the recorded file has code rows of the form before
+// code was stored compressed ("CodeByHashRow has invalid format"). It is to be written again
+// by a build of this tree (PSIBASE_TEST_JOIN_FALLBACK_VECTOR, doc/consensus/vectors/README.md).
+// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
+TEST_CASE("delta join: the fallback vector", "[deltas][delta-join][fallback][vector][!shouldfail]")
 {
    TEST_START(logger);
    const char* path = std::getenv("PSIBASE_JOIN_FALLBACK_VECTOR");

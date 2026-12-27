@@ -3128,106 +3128,11 @@ TEST_CASE("Test push_transaction")
 
       CHECK(Result<void>(awaitTrace(t, reply)).failed(codeNotHeld));
    }
-   // TWO CLAIMS THAT NAME TWO CODES, AND BOTH RULES IN ONE TRANSACTION.
-   // alice's key is stored with auth-sig and names the chain's checker
-   // code, which auth-sig therefore holds. bob's key is stored by no
-   // service; it is checked by a second code that takes the same
-   // signatures: another build of the checker (the chain's own is the
-   // build its package carries, the file is the build from the C++
-   // source), stored under an account that is no verifier and held by
-   // that account alone. One of the two accounts lets go of its code, at
-   // any point of the node's pre-check:
-   //
-   // - the checker's account, RULE (a): the code stays stored for alice's
-   //   key, and the transaction SUCCEEDS;
-   // - the second account, RULE (b): it was the last holder, and the
-   //   transaction is REFUSED in the node's words.
-   //
-   // (While a claim named an account this was two verify services, and
-   // either one removed refused the transaction: `service account has no
-   // code`.)
-   SECTION("Two claims that name two codes: the code a key service holds stays, the other goes")
-   {
-      auto         verify2   = t.addService("verify2", verifierWasm);
-      const auto   firstRow  = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
-      const auto   secondRow = t.kvGet<CodeRow>(CodeRow::db, codeKey(verify2)).value();
-      const CodeId first     = idOfCode(t, verifysig);
-      const CodeId second    = idOfCode(t, verify2);
-      // One code under two accounts would be one id (the section after
-      // the next): this section needs two.
-      REQUIRE(first != second);
+   // (The section "Two claims that name two codes: the code a key service
+   // holds stays, the other goes" stood here. It is a case of its own
+   // after this one, "Test push_transaction: two claims that name two
+   // codes": it is known to fail, and the mark for that is a case's.)
 
-      auto alice    = t.addAccount("alice", aliceKeys.first);
-      auto accounts = transactor<Accounts>{alice, Accounts::service};
-      auto act      = accounts.setAuthServ(AuthAny::service);
-      auto trx      = signNaming(t, t.makeTransaction({std::move(act)}, 5),
-                                 {{first, aliceKeys}, {second, bobKeys}});
-
-      t.startBlock();
-
-      t.setAutoRun(false);
-      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
-                               PsszBody{std::move(trx)});
-
-      // Count items in queue
-      std::size_t                       queueSize = 0;
-      TableIndex<RunRow, std::uint64_t> runIndex{RunRow::db, psio::encode(psio::key{}, runPrefix()),
-                                                 false};
-      for (auto _ : runIndex)
-      {
-         ++queueSize;
-      }
-
-      auto n = GENERATE_COPY(range(std::size_t{0}, queueSize + 1));
-      // We expect queueSize to be the same every time
-      REQUIRE(n <= queueSize);
-
-      INFO(std::format("queue processed: {}/{}", n, queueSize));
-
-      // Verify some signatures
-      for (std::size_t i = 0; i < n; ++i)
-         t.runQueueItem();
-
-      // If there were more items pushed onto the queue,
-      // we need to rethink how to test this.
-      if (n == queueSize)
-         CHECK(runIndex.empty());
-
-      auto removedService = GENERATE_COPY(verifysig, verify2);
-      INFO("removed: " << removedService.str());
-      // Its account lets go of one of the two codes
-      REQUIRE(t.from(removedService)
-                  .to<SetCode>()
-                  .setCode(removedService, 0, 0, 0, std::vector<char>())
-                  .succeeded());
-      t.startBlock();
-
-      // Which rule this pass holds: (a) where the account that let go is
-      // the checker's, whose code auth-sig holds for alice's stored key;
-      // (b) where it is the second account, the only holder of its code.
-      const bool ruleA = removedService == verifysig;
-      if (ruleA)
-      {
-         REQUIRE(storedStill(firstRow));
-      }
-      else
-      {
-         REQUIRE(!storedStill(secondRow));
-      }
-
-      // Now push the transaction
-      t.runAll();
-
-      auto trace = awaitTrace(t, reply);
-      if (ruleA)
-      {
-         CHECK(Result<void>(std::move(trace)).succeeded());
-      }
-      else
-      {
-         CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
-      }
-   }
    // TWO KEYS, ONE CODE: both claims name the checker's code by its id, as
    // both named its account before. The same transaction pushed again and
    // again while its proofs are being checked: each push is told that it
@@ -3388,6 +3293,133 @@ TEST_CASE("Test push_transaction")
          t.runAll();
 
          CHECK(Result<void>(awaitTrace(t, reply)).succeeded());
+      }
+   }
+}
+
+// A SECTION OF "Test push_transaction" MADE A CASE OF ITS OWN, with that case's set-up (a chain
+// of its own, and `storedStill`) and no line of the section changed. It is known to fail, and
+// Catch2 has the mark for a case and none for a section; a mark on the whole of "Test
+// push_transaction" would let every other section of it fail unseen. The rules (a) and (b) it
+// names are written in that case, above its `storedStill`, and "the section after the next" in
+// it is that case's "One code under two accounts is one id". With the mark gone the section
+// can go back to where the note in that case stands.
+//
+// KNOWN TO FAIL, gofractally/psibase#3410: the build of the checker from its C++ source
+// (`verify2`) holds a float type, which the code a claim names may not hold. Under rule (a) the
+// node refuses bob's claim in its own words, and the transaction does not succeed.
+// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
+TEST_CASE("Test push_transaction: two claims that name two codes", "[!shouldfail]")
+{
+   DefaultTestChain t;
+
+   // Whether the chain still has the stored code that a code row names
+   auto storedStill = [&](const CodeRow& row)
+   {
+      return t
+          .kvGet<CodeByHashRow>(CodeByHashRow::db,
+                                codeByHashKey(row.codeHash, row.vmType, row.vmVersion))
+          .has_value();
+   };
+
+   // TWO CLAIMS THAT NAME TWO CODES, AND BOTH RULES IN ONE TRANSACTION.
+   // alice's key is stored with auth-sig and names the chain's checker
+   // code, which auth-sig therefore holds. bob's key is stored by no
+   // service; it is checked by a second code that takes the same
+   // signatures: another build of the checker (the chain's own is the
+   // build its package carries, the file is the build from the C++
+   // source), stored under an account that is no verifier and held by
+   // that account alone. One of the two accounts lets go of its code, at
+   // any point of the node's pre-check:
+   //
+   // - the checker's account, RULE (a): the code stays stored for alice's
+   //   key, and the transaction SUCCEEDS;
+   // - the second account, RULE (b): it was the last holder, and the
+   //   transaction is REFUSED in the node's words.
+   //
+   // (While a claim named an account this was two verify services, and
+   // either one removed refused the transaction: `service account has no
+   // code`.)
+   SECTION("Two claims that name two codes: the code a key service holds stays, the other goes")
+   {
+      auto         verify2   = t.addService("verify2", verifierWasm);
+      const auto   firstRow  = t.kvGet<CodeRow>(CodeRow::db, codeKey(verifysig)).value();
+      const auto   secondRow = t.kvGet<CodeRow>(CodeRow::db, codeKey(verify2)).value();
+      const CodeId first     = idOfCode(t, verifysig);
+      const CodeId second    = idOfCode(t, verify2);
+      // One code under two accounts would be one id (the section after
+      // the next): this section needs two.
+      REQUIRE(first != second);
+
+      auto alice    = t.addAccount("alice", aliceKeys.first);
+      auto accounts = transactor<Accounts>{alice, Accounts::service};
+      auto act      = accounts.setAuthServ(AuthAny::service);
+      auto trx      = signNaming(t, t.makeTransaction({std::move(act)}, 5),
+                                 {{first, aliceKeys}, {second, bobKeys}});
+
+      t.startBlock();
+
+      t.setAutoRun(false);
+      auto reply = t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                               PsszBody{std::move(trx)});
+
+      // Count items in queue
+      std::size_t                       queueSize = 0;
+      TableIndex<RunRow, std::uint64_t> runIndex{RunRow::db, psio::encode(psio::key{}, runPrefix()),
+                                                 false};
+      for (auto _ : runIndex)
+      {
+         ++queueSize;
+      }
+
+      auto n = GENERATE_COPY(range(std::size_t{0}, queueSize + 1));
+      // We expect queueSize to be the same every time
+      REQUIRE(n <= queueSize);
+
+      INFO(std::format("queue processed: {}/{}", n, queueSize));
+
+      // Verify some signatures
+      for (std::size_t i = 0; i < n; ++i)
+         t.runQueueItem();
+
+      // If there were more items pushed onto the queue,
+      // we need to rethink how to test this.
+      if (n == queueSize)
+         CHECK(runIndex.empty());
+
+      auto removedService = GENERATE_COPY(verifysig, verify2);
+      INFO("removed: " << removedService.str());
+      // Its account lets go of one of the two codes
+      REQUIRE(t.from(removedService)
+                  .to<SetCode>()
+                  .setCode(removedService, 0, 0, 0, std::vector<char>())
+                  .succeeded());
+      t.startBlock();
+
+      // Which rule this pass holds: (a) where the account that let go is
+      // the checker's, whose code auth-sig holds for alice's stored key;
+      // (b) where it is the second account, the only holder of its code.
+      const bool ruleA = removedService == verifysig;
+      if (ruleA)
+      {
+         REQUIRE(storedStill(firstRow));
+      }
+      else
+      {
+         REQUIRE(!storedStill(secondRow));
+      }
+
+      // Now push the transaction
+      t.runAll();
+
+      auto trace = awaitTrace(t, reply);
+      if (ruleA)
+      {
+         CHECK(Result<void>(std::move(trace)).succeeded());
+      }
+      else
+      {
+         CHECK(Result<void>(std::move(trace)).failed(codeNotHeld));
       }
    }
 }
