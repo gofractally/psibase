@@ -89,6 +89,51 @@ def claim(named, raw):
     return u32(36) + named + u32(36) + raw
 
 
+# What a reader refuses a claim's bytes with. The texts are those of the Rust library's
+# reader of a record; a reader in another language need only refuse.
+CUTS = "pssz: header cuts a known field"
+MISSING = "pssz: required record field missing"
+PARTIAL = "pssz: partial unknown optional slot"
+NO_OFFSET = "pssz: invalid record payload offset"
+TRUNCATED = "pssz: record fixed region truncated"
+
+
+def read_claim(packed):
+    """THE FORMAT'S READER OF A RECORD, FOR A CLAIM (the 32 bytes, then the offset of rawData).
+    The rule is the format's own (PSSZ: external/psio/docs/pssz-optional-evolution.md, and
+    pssz-spec.md, 7.3 and 7.4): a record's fixed part may be LONGER than a reader knows, by
+    whole places of 4 bytes, each an offset; "The first payload begins at the writer's
+    fixed-region size; offsets are monotone, within the enclosing value"; "A header that
+    cuts through a known slot or omits a required field is invalid". What a longer fixed
+    part names beyond rawData, this reader drops.
+
+    Returns (the 32 bytes, rawData, the bytes dropped), or the text of the refusal."""
+    if len(packed) < 4:
+        return "pssz: record header truncated"
+    fixed = int.from_bytes(packed[:4], "little")
+    body = packed[4:]
+    if fixed > len(body):
+        return TRUNCATED
+    if fixed > 36 and (fixed - 36) % 4:
+        return PARTIAL
+    at = 0
+    for size in (32, 4):
+        if size > fixed - at:
+            # the fixed part ends inside this member, or before it begins
+            return CUTS if at != fixed else MISSING
+        at += size
+    places = [int.from_bytes(body[i:i + 4], "little") for i in range(32, fixed, 4)]
+    if places[0] != fixed:
+        return NO_OFFSET
+    for before, place in zip(places, places[1:]):
+        if place < before:
+            return NO_OFFSET
+    if places[-1] > len(body):
+        return NO_OFFSET
+    ends = places[1] if len(places) > 1 else len(body)
+    return body[:32], body[places[0]:ends], body[ends:]
+
+
 def packed_list(items):
     """A list of records of varying size: one 4-byte offset for each, then the records."""
     out, at = b"", 4 * len(items)
@@ -515,12 +560,23 @@ def signed_transaction_file():
     def old_claim(raw):
         return u32(12) + verifier[:8] + u32(12) + raw
 
-    def refused_case(name, claims, why):
+    def refused_case(name, claims, why, words):
+        # (`words` is this program's own reading of the claims, by `read_claim`: the first
+        # claim that is refused, and what with)
+        read = [read_claim(c) for c in claims]
+        assert [r for r in read if isinstance(r, str)][:1] == [words], (name, read)
         packed = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000 * len(claims)),
                              [credit], claims)
         proofs = [some_bytes("proof %d" % (i + 1), 64) for i in range(len(claims))]
         return {"name": name, "transaction": hx(packed), "proofs": [hx(p) for p in proofs],
-                "packed": hx(signed_transaction(packed, proofs)), "why": why}
+                "packed": hx(signed_transaction(packed, proofs)), "why": why, "words": words}
+
+    def shaped(fixed, places, after):
+        """A claim's bytes written out: the size of its fixed part, the 32 bytes, what stands
+        in the fixed part after them, what stands after the fixed part."""
+        return u32(fixed) + verifier + b"".join(u32(p) for p in places) + after
+
+    data = b"\xd1\xd2"
 
     # The third case is for a reader that does not read the size of the fixed part and takes
     # the 32 bytes and the offset where a claim of 32 bytes has them: this claim of the old
@@ -530,16 +586,89 @@ def signed_transaction_file():
     assert looks_whole[4:] == claim(looks_whole[4:36], b"\x01\x02")[4:]
     refused = [
         refused_case("one claim of the form before the whole hash", [old_claim(KEY)],
-                     "the claim's fixed part is 12: 8 bytes and one offset"),
+                     "the claim's fixed part is 12: 8 bytes and one offset", CUTS),
         refused_case("two claims, the second of the form before the whole hash",
                      [claim(verifier, KEY), old_claim(KEY)],
-                     "the second claim's fixed part is 12"),
+                     "the second claim's fixed part is 12", CUTS),
         refused_case("a claim of the form before the whole hash whose bytes after the size "
                      "are those of a claim of 32 bytes", [looks_whole],
                      "the claim's fixed part is 12. A reader that skips that number finds 32 "
                      "bytes, then 36 where the offset of rawData would be, then two bytes: it "
-                     "takes what is refused"),
+                     "takes what is refused", CUTS),
+        # EVERY OTHER SIZE UNDER 36, each with the whole body of a claim of 32 bytes behind
+        # it: a reader that refuses 12 alone takes them.
+        refused_case("a fixed part of 0", [shaped(0, [36], data)],
+                     "the fixed part ends before the 32 bytes begin", MISSING),
+        refused_case("a fixed part of 13", [shaped(13, [36], data)],
+                     "the fixed part ends inside the 32 bytes", CUTS),
+        refused_case("a fixed part of 32", [shaped(32, [36], data)],
+                     "the fixed part ends before the offset of rawData begins", MISSING),
+        refused_case("a fixed part of 35", [shaped(35, [36], data)],
+                     "the fixed part ends inside the offset of rawData", CUTS),
+        # OVER 36 a fixed part grows by whole places of 4 bytes
+        refused_case("a fixed part of 37", [shaped(37, [37], b"\x00" + data)],
+                     "one byte over 36 is no whole place of 4 bytes", PARTIAL),
+        # AT 36 the offset is 36
+        refused_case("a fixed part of 36 and an offset of 38",
+                     [shaped(36, [38], b"\xee\xee" + data)],
+                     "two bytes would stand between the fixed part and rawData: rawData "
+                     "begins at once after the fixed part", NO_OFFSET),
+        refused_case("a fixed part of 36 and an offset of 32", [shaped(36, [32], data)],
+                     "the offset points into the fixed part", NO_OFFSET),
+        refused_case("a fixed part of 36 and an offset of 0", [shaped(36, [0], data)],
+                     "the offset points at the fixed part's first byte", NO_OFFSET),
+        refused_case("a fixed part of 36 and an offset one past the end of the claim",
+                     [shaped(36, [36 + len(data) + 1], data)],
+                     "the offset is not 36, and points past the claim's last byte",
+                     NO_OFFSET),
+        # A LONGER FIXED PART whose places are not offsets in order
+        refused_case("a fixed part of 40 whose first place is 36",
+                     [shaped(40, [36, 40 + len(data)], data)],
+                     "the offset of rawData is not the size of the fixed part, 40: it points "
+                     "into the fixed part", NO_OFFSET),
+        refused_case("a fixed part of 40 whose second place is before the first",
+                     [shaped(40, [40, 39], data)],
+                     "the second place, 39, is under the first, 40: the places are offsets "
+                     "in order", NO_OFFSET),
+        refused_case("a fixed part of 40 whose second place is past the end of the claim",
+                     [shaped(40, [40, 40 + len(data) + 1], data)],
+                     "the second place points past the claim's last byte", NO_OFFSET),
     ]
+    assert {case["words"] for case in refused} == {CUTS, MISSING, PARTIAL, NO_OFFSET}
+
+    # A LONGER FIXED PART THAT IS TAKEN. The format lets a record gain members at its end,
+    # each one more place of 4 bytes in the fixed part, and a reader that does not know them
+    # reads the record without them (`read_claim`). So these bytes are read as a claim, and
+    # the claim that is read packs to OTHER bytes, the plain form: one claim, two byte
+    # strings. Nothing forms the longer one today.
+    def longer_case(name, places, after, note):
+        fixed = 36 + 4 * (len(places) - 1)
+        assert places[0] == fixed
+        packed = shaped(fixed, places, after)
+        named, raw, dropped = read_claim(packed)
+        assert named == verifier and raw + dropped == after
+        plain = claim(named, raw)
+        assert plain != packed and read_claim(plain) == (named, raw, b"")
+        trx = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000), [credit], [packed])
+        return {"name": name, "packed": hx(packed), "verifier": hx(named), "rawData": hx(raw),
+                "dropped": hx(dropped), "plain": hx(plain), "transaction": hx(trx),
+                "note": note}
+
+    taken_longer = [
+        longer_case("a fixed part of 40, places 40 and 40", [40, 40], data,
+                    "rawData ends where it begins: it is empty, and the two bytes are dropped"),
+        longer_case("a fixed part of 40, places 40 and 41", [40, 41], data,
+                    "rawData is one byte, and one byte is dropped"),
+        longer_case("a fixed part of 40, places 40 and 42 (the end)", [40, 42], data,
+                    "rawData is both bytes, and nothing is dropped: what the second place "
+                    "names is empty"),
+        longer_case("a fixed part of 44, places 44, 44 and 46", [44, 44, 46], data,
+                    "two places more: rawData is empty, and the two bytes are dropped"),
+    ]
+    # (the plain form and every refused shape, read by the same reader)
+    assert all(read_claim(bytes.fromhex(case["packed"])) ==
+               (bytes.fromhex(case["verifier"]), bytes.fromhex(case["rawData"]), b"")
+               for case in claim_cases)
     named = []
     for head in (2, 3, 128, 129, 130, 386, 387, 8191, 8192, 8193, 16384, 1048575, 1048576, 1056768):
         for index in (0, 1, 2, 3, 127, 128, 129, 130, 255):
@@ -560,14 +689,46 @@ def signed_transaction_file():
                  "its fixed part: the 32 bytes and one offset), the 32 bytes of the hash of the "
                  "code that checks the claim, 36 again (where rawData begins), then rawData to "
                  "the end of the claim",
-                 "a claim whose fixed part is 12, the form before the whole hash, is REFUSED "
-                 "where a transaction is read: it is never read as a shorter claim",
+                 "A CLAIM IS READ BY THE FORMAT'S OWN READER OF A RECORD, and by no reader "
+                 "made for it. The rule is PSSZ's (external/psio at the pin: "
+                 "docs/pssz-optional-evolution.md, lines 5 and 9; docs/pssz-spec.md, 7.3 and "
+                 "7.4), in its words: 'Every appended optional occupies one width-sized offset "
+                 "slot when present in that region'; 'An older reader can therefore read "
+                 "unknown suffix slots as offsets without knowing the appended payload types. "
+                 "These offsets also delimit its last known variable payload'; 'The first "
+                 "payload begins at the writer's fixed-region size; offsets are monotone, "
+                 "within the enclosing value, and may be equal for empty optional payloads. "
+                 "The unknown suffix length is a multiple of the offset width relative to the "
+                 "known fixed region'; 'A header that cuts through a known slot or omits a "
+                 "required field is invalid'. The width is 4",
+                 "for a claim that is: the fixed part is 36 OR MORE. UNDER 36 the claim is "
+                 "REFUSED and never read as a shorter claim: a size that ends inside a member "
+                 "(12, the form before the whole hash; 13; 35) and a size that ends before a "
+                 "member begins (0; 32). AT 36 the offset is 36: rawData begins at once after "
+                 "the fixed part, and every byte after it to the end of the claim is rawData. "
+                 "OVER 36 the fixed part grows only by whole places of 4 bytes, each an "
+                 "offset, in order: the offset of rawData is then the size of the fixed part "
+                 "itself, the place after it says where rawData ends, and the bytes from there "
+                 "on THIS VERSION DROPS. 37, 38 and 39 are refused, and so is a place that is "
+                 "no offset in order or that points past the end of the claim",
+                 "what follows from it: one claim (the 32 bytes and rawData) has more than "
+                 "one byte string. The id and the signatures are over the bytes as they are "
+                 "sent, so two byte strings are two transactions "
+                 "(doc/consensus/header-v2.md, 'What L3 does not reach'); a claim's code is "
+                 "shown the 32 bytes and rawData and never the dropped bytes. FORM THE PLAIN "
+                 "FORM ONLY (`claim`). `takenLonger` has claims with a longer fixed part, "
+                 "which a reader takes: `packed` is the claim as it is read, `verifier` and "
+                 "`rawData` what is read, `dropped` the bytes after rawData, `plain` the "
+                 "bytes the claim that was read packs to, and `transaction` the first "
+                 "transaction of this file with `packed` as its claim",
                  "`refused` has the cases. THE BYTES TO REFUSE ARE `transaction`, where it is "
                  "read as a transaction. `packed` is NOT bytes that are refused as they stand, "
                  "which `packed` of a refused case is in other files of this folder: it is the "
                  "record that is pushed around the transaction, with a proof for each claim. "
                  "Its own two offsets read well, and the transaction in it is refused the "
-                 "same way wherever it is read. `why` is for a person and is not compared",
+                 "same way wherever it is read. `why` is for a person and is not compared. "
+                 "`words` is the text the Rust library's reader refuses with, which that "
+                 "library's test compares: a reader in another language need only refuse",
                  "`claim` is a claim alone, member by member and `packed`. In JSON `verifier` "
                  "is the 32 bytes as 64 hex digits and `rawData` is hex. 32 zero bytes name "
                  "no code; no other 32 bytes are special, and no part of them is read by "
@@ -598,6 +759,7 @@ def signed_transaction_file():
                       for host, nonce in (("psibase.io", 0x01020304), ("psibase.io", 0),
                                           ("", 7), ("m\u00fcnchen.example", 0xFFFFFFFF))],
         "claim": claim_cases,
+        "takenLonger": taken_longer,
         "transactions": tx,
         "signedTransaction": pushed,
         "refused": refused,

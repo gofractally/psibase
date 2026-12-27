@@ -8179,6 +8179,38 @@ way around its 8 bytes. The first vector (H.8, 1) holds both libraries to it. A 
 with one claim is 24 bytes longer, and a consensus record 24 bytes longer for each claim it
 holds and for `aggregateFinality`.
 
+WHAT A READER TAKES. RULED on 27 December 2026, after a run of every shape
+(`rust/psibase/tests/claim_shapes.rs` pins the run). The form above is the PLAIN form, and
+whoever forms a claim forms that one. A claim is READ by the format's own reader of a
+record, which is the one reader at all three doors: of a transaction before a claim is
+checked (`read_transaction`), of the record that is pushed, and of a transaction in a
+block that comes from a peer. The rule is the format's, for a record that gains members
+(PSSZ: `external/psio/docs/pssz-optional-evolution.md`, lines 5 and 9; `pssz-spec.md`, 7.3
+and 7.4), and this text adds nothing to it and takes nothing from it:
+
+- UNDER 36 the fixed part is refused, and the claim is never read as a shorter one: a size
+  that ends inside a member (`pssz: header cuts a known field`: 12, the form before the
+  whole hash; 13; 35) and a size that ends before a member begins (`pssz: required record
+  field missing`: 0; 32);
+- AT 36 the offset is 36 (any other: `pssz: invalid record payload offset`), `rawData`
+  begins at once after the fixed part, and every byte after it is `rawData`;
+- OVER 36 the fixed part grows only by whole places of 4 bytes (37, 38, 39: `pssz: partial
+  unknown optional slot`), each an offset, in order: the offset of `rawData` is the size
+  of the fixed part itself, the next place says where `rawData` ends, and the bytes from
+  there on are DROPPED by this version.
+
+So one claim (the hash and `rawData`) has more than one byte string. That is sound for the
+reason `header-v2.md` gives for the inside of a transaction ("What L3 does not reach"): the
+id and the signatures are over the bytes as they are sent, so two byte strings are two
+transactions and nobody but the signer can put such bytes there; a claim's code is shown
+the hash and `rawData` as before, and never the dropped bytes. A RULE OF EXACTNESS FOR THE
+INSIDE OF A TRANSACTION WAS WEIGHED AND NOT TAKEN: it would be a consensus rule of its own
+on every record a transaction holds, apart from the format's design, for no gain. The old
+form can still never be read as the new: 12 is under 36. The cases are `refused` and
+`takenLonger` of `signed-transaction.json`. The library written in C++ has the same frame
+in the same words (`external/psio/cpp/include/psio/detail/pssz_record_layout.hpp:74-113`;
+read, nothing compiled), and none of its tests reads either member yet (`cpp-follows.md`).
+
 ONE FORM, FOR A TRANSACTION'S CLAIM AND FOR A BLOCK'S. The struct is one, and in both its 32
 bytes are the hash of code, or 32 zero bytes. They are never an account's number, in no
 commit (H.9 says how the build keeps to that).
@@ -8721,8 +8753,14 @@ written before what it tests and seen to fail for the reason given.
    transaction is read, in the reader's words `pssz: header cuts a known field`. The
    checked reader refuses a fixed part that ends inside a member
    (`rust/psio/src/pssz_checked.rs`, at the pin; read), and the node reads a transaction
-   with it (`read_transaction`, `block_context.rs`; read). NOT READ: the reader of the
-   library written in C++; the case is in the vector file, which holds that half to it.
+   with it (`read_transaction`, `block_context.rs`; read). With it every other shape that
+   reader does not take, each in the reader's words, and the longer fixed part that it
+   does take (H.2, "What a reader takes"):
+   `a_claim_the_reader_of_a_record_does_not_take_is_refused`,
+   `a_claim_with_a_longer_fixed_part_is_taken_as_its_known_members`, and the table of
+   `claim_shapes.rs`. The reader of the library written in C++ was read since and has the
+   same frame; the cases are in the vector file, which holds that half to it once a test
+   of it reads them.
 3. (L) `key_claim` forms a claim around a hash; a hash of 32 zero bytes forms the claim
    that names no code.
 4. (L) `listed_finds_an_entry_by_its_hash` (step 5a, read again): the entry whose hash IS

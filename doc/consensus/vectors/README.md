@@ -31,7 +31,7 @@ suites read, so neither implementation can change a format alone.
 | `join-fallback.json` | `libraries/net/test/test_delta_join.cpp`, test case `delta join: the fallback vector` (target `test_consensus`). The case before it in that file makes the file: `PSIBASE_TEST_JOIN_FALLBACK_VECTOR=FILE test_consensus "[fallback]"` | a Rust joiner run through it (the path, or `PSIBASE_JOIN_FALLBACK_VECTOR`). A join by state deltas that falls back twice (`../state-deltas.md`, section 12): a chain of 40 blocks whose producers change at blocks 30 and 34, so that the delta sets at blocks 35 and 31 are within a change of consensus and the set at block 27 is not; the trusted block is 38. `trusted`: its id. `steps`: for each request of the joiner in turn, `request` (the text it sends), `frames` (every message a node answers that text with, as hex), `taken` (the messages a join that ended took: it needs no more, and the node sends on to its head; or the messages before the one that is refused, which is message `taken` + 1) and `refused` (the joiner's words, or null). `head`: the number and id of the block the joiner ends at. `state`: how many rows `native` and `service` then have and the SHA-256 over every row of `native`, then of `service`, in key order: the database's number (2, 0), the length of the key, the key, the length of the value, the value, each number as eight bytes, low byte first. The messages hold the services of the build that made the file: another build makes other bytes |
 | `service-count.json` | `packages/psibase_tests/test/test_service_count.cpp` (in `psibase-tests.wasm`, under psitest: `t-psibase-tests`) | the same wasm under `psitest-rs` (`rust-node-service-count`); the rule is `../service-count.md`. It also pins, by name, what the default test chain calls in every transaction, and the messages |
 | `account-names.json` | not yet (the coder's own pinned rows are in `libraries/psibase/common/tests/name.cpp`) | `rust/psibase_names/src/tests.rs`, test `the_shared_vector_file_is_what_this_coder_gives`, which also writes it (`PSIBASE_WRITE_ACCOUNT_NAME_VECTORS=1 cargo test -p psibase_names`). The browser's coder reads it in `packages/user/Supervisor/ui/src/account-number.test.ts` |
-| `signed-transaction.json` | `libraries/psibase/common/tests/claims_vectors.cpp` (target `psibase-common-tests`), the test cases `claims: what a key signs is as the vectors say`, `the header packs to the 13 bytes of the vectors, each way`, `the head a signer reads packs to the 67 bytes of the vectors, each way`, `a sign-in's own data packs to the bytes of the vectors, each way`, `a signed transaction packs to the bytes of the vectors, each way`, `each transaction of the vectors unpacks and packs back to its bytes` and `the block an index names is as the vectors say` (`../claims.md`, sections 2 to 4; gofractally/psibase#3275) | `rust/psibase/tests/claims_vectors.rs` (the id, what a key signs, the block an index names; the `header` cases not yet); written by `claim_vectors.py` in this directory, which packs by itself. THE FILE HOLDS CLAIMS OF 32 BYTES, a claim alone (`claim`) and transactions of the form before the whole hash that are refused (`refused`): the Rust library's test reads both members (`a_claim_packs_its_32_bytes`, `a_claim_of_the_form_before_the_whole_hash_is_refused`), no other reader does yet; the readers named here still read a claim of 8 and are moved with the width (`../claims-build.md`, H.9; the section for a reader in another language, below) |
+| `signed-transaction.json` | `libraries/psibase/common/tests/claims_vectors.cpp` (target `psibase-common-tests`), the test cases `claims: what a key signs is as the vectors say`, `the header packs to the 13 bytes of the vectors, each way`, `the head a signer reads packs to the 67 bytes of the vectors, each way`, `a sign-in's own data packs to the bytes of the vectors, each way`, `a signed transaction packs to the bytes of the vectors, each way`, `each transaction of the vectors unpacks and packs back to its bytes` and `the block an index names is as the vectors say` (`../claims.md`, sections 2 to 4; gofractally/psibase#3275) | `rust/psibase/tests/claims_vectors.rs` (the id, what a key signs, the block an index names; the `header` cases not yet); written by `claim_vectors.py` in this directory, which packs by itself. THE FILE HOLDS CLAIMS OF 32 BYTES, a claim alone (`claim`), claims with a longer fixed part that are taken (`takenLonger`) and transactions that are refused for their claim (`refused`): the Rust library's test reads the three members (`a_claim_packs_its_32_bytes`, `a_claim_with_a_longer_fixed_part_is_taken_as_its_known_members`, `a_claim_the_reader_of_a_record_does_not_take_is_refused`), and `rust/psibase/tests/claim_shapes.rs` pins what the one reader does with each shape at each door; no other reader reads them yet, and no test of the library written in C++ does (`../cpp-follows.md`); the readers named here still read a claim of 8 and are moved with the width (`../claims-build.md`, H.9; the section for a reader in another language, below) |
 | `claim-gas.json` | the same file, the test cases `claims: the budget pattern is as the vectors say`, `the limit in force and when it may change are as the vectors say` and `the sum over a transaction's claims is as the vectors say` (`../claims.md`, section 7) | `rust/psibase/tests/claims_vectors.rs` (every member; of `table` the number, the key, the default record, the row, `puts` for the rule of the record, `changedBy` for the rule of the transaction that changes the pair, and `page`); the node: `rust/node/psinode-native/tests/native_functions.rs` (`a_put_of_the_claim_gas_row_is_as_the_vectors_say`: `table.puts`, `table.removed`, `change`; `a_transactions_proofs_are_held_to_its_budget_as_the_vectors_say`: `budget`, each case that code can make, as a transaction checked by the node; `a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say`: `table.changedBy`) and `tests/state_deltas.rs` (`a_claim_gas_row_in_a_delta_is_held_to_its_form_and_its_key`: `table.rows`, `table.row`); written by `claim_vectors.py` |
 | `claim-gas-unit.json` | not yet (`../claims.md`, section 7; `../claims-build.md`, 4.1 and 4.4) | `rust/node/psizam/src/engine/config.rs` (`what_each_cost_table_counts`, `the_count_is_the_same_however_the_engine_is_set`, `a_limit_is_exact_when_the_call_is_given_one_more`, `code_that_never_ends_stops_when_its_gas_is_used`), which also makes the file: `PSIZAM_WRITE_CLAIM_GAS_UNIT_VECTORS=1 cargo test -p psizam --features engine --lib -- engine::config::tests --test-threads=1`. The unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table. A case is run in the order a node enters a claim's code: the instance is made, then given its gas, then the function its start section names runs, then its export `start`, then `run`. `counts`: 40 small modules, each with its bytes, the argument its export `run` is called with, what all of that has used when the call ends, and the count by hand. `limits`: four modules with what a call does for each amount of gas around what it uses, one for each place the engine looks at the gas left and one whose start section's function uses part of it. `no_end`: three modules that never end (a loop in the start section's function, in the export `start`, in the call), each failing with nothing left whatever it is given |
 | `claim-gas-costs.json` | not yet (`../claims-build.md`, 4.1, "The table, whole") | `rust/node/psizam/src/engine/config.rs` (`the_cost_of_every_operator_is_written_out`), which also makes the file: `PSIZAM_WRITE_CLAIM_GAS_COST_VECTORS=1 cargo test -p psizam --features engine --lib -- the_cost_of_every_operator`. The cost table the node gives the engine for a run of verify code, whole. `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it and in the engine's order (1 for every one but `Else` and `End`, which count nothing, and the 86 that weigh more). `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. `node`: what the node draws from the same gas besides, which the engine does not count: for a call to the node, for a byte it copies, for a byte `sha256` hashes, and the share of a chain's `setup` that each 64 KiB page of an instance's memory costs (`../claims-build.md`, 4.1, "The node's calls" and "Memory"). The test compares the file with the table byte for byte, so an engine whose own table changes cannot change a count unseen |
@@ -441,21 +441,62 @@ Fourteen things a reader must know that the bytes alone do not say. Where a
 file states one, it is a line of that file's `rule`, written by
 `claim_vectors.py`.
 
-1. **The form of a claim.** `24000000`, the 32 bytes of the hash of the code
-   that checks the claim, `24000000`, then `rawData` to the end of the claim
-   (`signed-transaction.json`, `rule`). Both numbers are 36 as a u32, least
-   significant byte first: the size of the fixed part, and where `rawData`
-   begins. A claim whose fixed part is 12, the form before the whole hash, is
-   REFUSED: it is never read as a shorter claim. `claim` of that file has a
-   claim alone, member by member and packed: in JSON `verifier` is the 32
-   bytes as 64 hex digits. `refused` has three transactions a reader must
-   refuse: a claim of the old form alone, one after a claim of 32 bytes, and
-   one whose bytes after the size are those of a claim of 32 bytes, which a
-   reader that skips the size takes. THE BYTES TO REFUSE ARE `transaction`,
-   where it is read as a transaction. `packed` is not bytes that are refused
-   as they stand, which `packed` of a refused case is in other files of this
-   folder: it is the record that is pushed around the transaction, and its
-   own two offsets read well.
+1. **The form of a claim, and what a reader takes.** `24000000`, the 32 bytes
+   of the hash of the code that checks the claim, `24000000`, then `rawData`
+   to the end of the claim (`signed-transaction.json`, `rule`). Both numbers
+   are 36 as a u32, least significant byte first: the size of the fixed
+   part, and where `rawData` begins. That is the PLAIN form, and the only one
+   to FORM. `claim` of that file has a claim alone, member by member and
+   packed: in JSON `verifier` is the 32 bytes as 64 hex digits.
+
+   A claim is READ by the format's own reader of a record, and by no reader
+   made for it by hand. The rule is PSSZ's (`external/psio` at the pin:
+   `docs/pssz-optional-evolution.md`, lines 5 and 9; `docs/pssz-spec.md`, 7.3
+   and 7.4). In its words: "Every appended optional occupies one width-sized
+   offset slot when present in that region"; "An older reader can therefore
+   read unknown suffix slots as offsets without knowing the appended payload
+   types. These offsets also delimit its last known variable payload"; "The
+   first payload begins at the writer's fixed-region size; offsets are
+   monotone, within the enclosing value, and may be equal for empty optional
+   payloads. The unknown suffix length is a multiple of the offset width
+   relative to the known fixed region"; "A header that cuts through a known
+   slot or omits a required field is invalid". The width is 4. For a claim
+   that is:
+
+   - the fixed part is 36 OR MORE. UNDER 36 the claim is refused, and it is
+     never read as a shorter claim: a size that ends inside a member (12, the
+     form before the whole hash; 13; 35), and a size that ends before a
+     member begins (0; 32);
+   - AT 36 the offset is 36: `rawData` begins at once after the fixed part,
+     and every byte after it to the end of the claim is `rawData`;
+   - OVER 36 the fixed part grows only by whole places of 4 bytes, each an
+     offset, in order. The offset of `rawData` is then the size of the fixed
+     part itself, the place after it says where `rawData` ends, and the bytes
+     from there on THIS VERSION DROPS. 37, 38 and 39 are refused, and so is a
+     place that is no offset in order or that points past the end of the
+     claim.
+
+   What follows from it: one claim (the 32 bytes and `rawData`) has more
+   than one byte string. The id and the signatures are over the bytes as
+   they are sent, so two byte strings are two transactions
+   (`../header-v2.md`, "What L3 does not reach"); a claim's code is shown
+   the 32 bytes and `rawData`, and never the dropped bytes.
+
+   `takenLonger` has four claims with a longer fixed part: `packed` is the
+   claim as it is read, `verifier` and `rawData` what is read, `dropped` the
+   bytes after `rawData`, `plain` the bytes the claim that was read packs to
+   (two byte strings for one claim), and `transaction` the file's first
+   transaction with `packed` as its claim. `refused` has fifteen
+   transactions a reader must refuse: three with a claim of the form before
+   the whole hash (alone; after a claim of 32 bytes; and one whose bytes
+   after the size are those of a claim of 32 bytes, which a reader that
+   skips the size takes), and twelve for the shapes above. THE BYTES TO
+   REFUSE ARE `transaction`, where it is read as a transaction. `packed` is
+   not bytes that are refused as they stand, which `packed` of a refused
+   case is in other files of this folder: it is the record that is pushed
+   around the transaction, and its own two offsets read well. `words` is
+   the text the Rust library's reader refuses with, and that library's test
+   compares it; a reader in another language need only refuse.
 2. **Where an offset counts from, and what has no size.** An offset counts
    from the start of the fixed part it stands in, which is the byte after
    that part's 4-byte size. So the FIRST thing that follows a fixed part

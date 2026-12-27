@@ -465,30 +465,35 @@ fn a_claim_packs_its_32_bytes() {
     );
 }
 
-/// BYTES OF THE FORM BEFORE THE WHOLE HASH ARE NO CLAIM
-/// (doc/consensus/claims-build.md, H.8, test 2). A claim was 12 as a u32,
-/// 8 bytes, 12 again, rawData. The reader a node reads a transaction with
-/// refuses a transaction that holds one, at the size of the claim's fixed
-/// part, which ends inside the 32 bytes; it never reads a shorter claim.
-/// The cases are the file's (`refused`): such a claim alone, after a claim
-/// of 32 bytes, and one whose bytes after the size are those of a claim of
-/// 32 bytes.
+/// BYTES THAT THE READER OF A RECORD DOES NOT TAKE ARE NO CLAIM
+/// (doc/consensus/claims-build.md, H.2 and H.8, test 2). A claim is read by
+/// the format's own reader of a record, the reader a node reads a
+/// transaction with. A claim was 12 as a u32, 8 bytes, 12 again, rawData:
+/// a transaction that holds one is refused at the size of the claim's fixed
+/// part, which ends inside the 32 bytes, and it is never read as a shorter
+/// claim. So is every other fixed part under 36, an offset that is not the
+/// size of the fixed part, a fixed part that is longer by no whole place
+/// of 4 bytes, and a longer one whose places are not offsets in order.
+/// The cases are the file's (`refused`), each with the words the reader
+/// refuses it with (`words`), which are compared.
 #[test]
-fn a_claim_of_the_form_before_the_whole_hash_is_refused() {
+fn a_claim_the_reader_of_a_record_does_not_take_is_refused() {
     use psibase::SignedTransaction;
-    const REFUSAL: &str = "pssz: header cuts a known field";
     let file = vectors("signed-transaction.json");
     let refused = cases(&file, "refused");
-    assert!(refused.len() >= 3, "{} cases", refused.len());
+    let (mut old_form, mut words_seen) = (0, std::collections::BTreeSet::new());
     for case in refused {
         let name = case["name"].as_str().unwrap();
+        let words = case["words"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: no `words`"));
         let transaction = hex(&case["transaction"]);
         match psio::from_pssz::<Transaction>(&transaction) {
             Ok(read) => panic!(
                 "{name}: read as a transaction of {} claim(s)",
                 read.claims.len()
             ),
-            Err(e) => assert_eq!(e.to_string(), REFUSAL, "{name}"),
+            Err(e) => assert_eq!(e.to_string(), words, "{name}"),
         }
         assert!(
             psio::validate_pssz::<Transaction>(&transaction).is_err(),
@@ -510,9 +515,96 @@ fn a_claim_of_the_form_before_the_whole_hash_is_refused() {
                 "{name}: the pushed record's transaction is read, with {} claim(s)",
                 read.claims.len()
             ),
-            Err(e) => assert_eq!(e.to_string(), REFUSAL, "{name}: the pushed record"),
+            Err(e) => assert_eq!(e.to_string(), words, "{name}: the pushed record"),
         }
+        old_form += usize::from(name.contains("the form before the whole hash"));
+        words_seen.insert(words);
     }
+    // Three cases of the form before the whole hash, and each of the
+    // reader's four refusals of a claim's frame at least once.
+    assert!(old_form >= 3, "{old_form} cases of the old form");
+    assert_eq!(
+        words_seen.into_iter().collect::<Vec<_>>(),
+        [
+            "pssz: header cuts a known field",
+            "pssz: invalid record payload offset",
+            "pssz: partial unknown optional slot",
+            "pssz: required record field missing",
+        ]
+    );
+}
+
+/// A CLAIM WITH A LONGER FIXED PART IS TAKEN, AND IS THE CLAIM ITS KNOWN
+/// MEMBERS SAY (doc/consensus/claims-build.md, H.2). The format lets a
+/// record gain members at its end, each one more place of 4 bytes in the
+/// fixed part, and a reader that does not know them reads the record
+/// without them. The cases are the file's (`takenLonger`): each is read
+/// as the 32 bytes and rawData the file gives, alone and where a
+/// transaction holds it; what is read packs to the plain form, which is
+/// other bytes; and the bytes after rawData are in neither.
+#[test]
+fn a_claim_with_a_longer_fixed_part_is_taken_as_its_known_members() {
+    use psibase::Claim;
+    let file = vectors("signed-transaction.json");
+    let first = hex(&file["transactions"][0]["transaction"]);
+    let firsts_claim = hex(&file["claim"][0]["packed"]);
+    assert!(first.ends_with(&firsts_claim));
+    let (mut drops, mut keeps_all) = (0, 0);
+    for case in cases(&file, "takenLonger") {
+        let name = case["name"].as_str().unwrap();
+        let packed = hex(&case["packed"]);
+        let plain = hex(&case["plain"]);
+        let raw = hex(&case["rawData"]);
+        let dropped = hex(&case["dropped"]);
+        assert_eq!(
+            plain,
+            [
+                &36u32.to_le_bytes()[..],
+                &hash(&case["verifier"])[..],
+                &36u32.to_le_bytes()[..],
+                &raw[..]
+            ]
+            .concat(),
+            "{name}: `plain` is not the plain form of what the file says is read"
+        );
+        assert_ne!(packed, plain, "{name}: one byte string");
+        assert!(
+            packed.ends_with(&[&raw[..], &dropped[..]].concat()),
+            "{name}: the bytes after the fixed part are not rawData and `dropped`"
+        );
+        let claim = psio::from_pssz::<Claim>(&packed)
+            .unwrap_or_else(|e| panic!("{name}: the claim's bytes are refused: {e}"));
+        assert_eq!(psio::to_pssz(&claim), plain, "{name}: what is read, packed");
+        // In a transaction: the file's first, with this claim as its one
+        // claim.
+        let transaction = hex(&case["transaction"]);
+        assert!(transaction.ends_with(&packed), "{name}: `transaction`");
+        let read = psio::from_pssz::<Transaction>(&transaction)
+            .unwrap_or_else(|e| panic!("{name}: the transaction is refused: {e}"));
+        assert_eq!(read.claims.len(), 1, "{name}");
+        assert_eq!(
+            psio::to_pssz(&read.claims[0]),
+            plain,
+            "{name}: in a transaction"
+        );
+        // What is read is the first transaction but for the claim: packed
+        // again it has the plain claim, and is other bytes with another
+        // id.
+        let again = psio::to_pssz(&read);
+        assert!(again.ends_with(&plain), "{name}: packed again");
+        assert_eq!(
+            again.len(),
+            first.len() - firsts_claim.len() + plain.len(),
+            "{name}"
+        );
+        assert_ne!(sha256(&again), sha256(&transaction), "{name}: one id");
+        drops += usize::from(!dropped.is_empty());
+        keeps_all += usize::from(dropped.is_empty());
+    }
+    assert!(
+        drops >= 3 && keeps_all >= 1,
+        "the cases lack one that drops bytes or one that drops none"
+    );
 }
 
 #[test]
