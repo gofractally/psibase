@@ -11,11 +11,8 @@ const watching = <T>(watch: Watch<T>) => {
 };
 /** Everything watched, by its name. */
 const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>][] = [
-    ["fuel", (h) => h.fuel],
-    ["money", (h) => h.money(1)],
     ["changedKeys", (h) => h.changedKeys],
     ["rolesOf", (h) => h.rolesOf("alice1")],
-    ["myApps", (h) => h.myApps],
     ["apps", (h) => h.apps("", "")],
     ["featured", (h) => h.featured],
     ["app", (h) => h.app("chat")],
@@ -34,13 +31,9 @@ describe("the dummy's sample: one person's dock", () => {
     it("every value is answered inside the call that opens it, as followed and confirmed, from the sample", () => {
         const { hooks, data } = hooksDummy();
         const got = (watch: Watch<unknown>) => watching(watch).items;
-        expect(got(hooks.fuel)).toEqual([{ pending: false, followed: true, data: data.fuel }]);
-        expect(got(hooks.money(1))).toEqual([{ pending: false, followed: true, data: { amount: "40.0000", label: "psi" } }]);
-        expect(got(hooks.money(2))[0].data).toBeNull();
-        expect(got(hooks.changedKeys)[0].data).toEqual(data.changedKeys);
+        expect(got(hooks.changedKeys)).toEqual([{ pending: false, followed: true, data: data.changedKeys }]);
         expect(got(hooks.rolesOf("alice1"))[0].data).toEqual(data.roles.alice1);
         expect(got(hooks.rolesOf("bakery5"))[0].data).toEqual([]);
-        expect((got(hooks.myApps)[0].data as { account: string }[]).map((card) => card.account)).toEqual(data.mine);
         expect((got(hooks.featured)[0].data as { name: string }[]).map((card) => card.name)).toEqual(["Forum", "Exchange"]);
         expect(got(hooks.app("chat"))[0].data).toMatchObject({ account: "chat", name: "Chat" });
         expect(got(hooks.app("nosuch1"))[0].data).toBeNull();
@@ -98,11 +91,11 @@ describe("each value in each state a view must draw (put)", () => {
     });
     it("a value put in a state says nothing to who watches another, or to a watch that was stopped", () => {
         const dummy = hooksDummy();
-        const fuel = watching(dummy.hooks.fuel);
-        const apps = watching(dummy.hooks.myApps);
+        const keys = watching(dummy.hooks.changedKeys);
+        const apps = watching(dummy.hooks.featured);
         apps.stop();
-        dummy.put("myApps", "pending");
-        expect([fuel.items.length, apps.items.length]).toEqual([1, 1]);
+        dummy.put("featured", "pending");
+        expect([keys.items.length, apps.items.length]).toEqual([1, 1]);
     });
     it.each(ONCE)("%s, read once: failed with its reason; not answered yet", async (name, read) => {
         const dummy = hooksDummy();
@@ -114,23 +107,10 @@ describe("each value in each state a view must draw (put)", () => {
 });
 
 describe("what the person does changes the sample, and whoever watches is handed it", () => {
-    it("an app added is among the account's apps; a changed key settled is gone from the list; the settings written are the file's bytes", async () => {
+    it("a changed key settled is gone from the list; the settings written are the file's bytes", async () => {
         const dummy = hooksDummy();
-        const apps = watching(dummy.hooks.myApps);
         const keys = watching(dummy.hooks.changedKeys);
         const file = watching(dummy.hooks.settingsFile);
-        expect(await dummy.hooks.addApp("forum")).toEqual({ state: "applied" });
-        expect(apps.items[1].data?.map((card) => card.name)).toEqual(["Wallet", "Chat", "Files", "Contacts", "Profile", "Resources", "Forum"]);
-        // (Added twice, or an app the store does not list: the list is what it was.)
-        await dummy.hooks.addApp("forum");
-        await dummy.hooks.addApp("nosuch1");
-        expect(dummy.data.mine).toEqual(["tokens", "chat", "ipfs", "contacts", "profiles", "vserver", "forum"]);
-        expect(apps.items[apps.items.length - 1].data?.map((card) => card.account)).toEqual(dummy.data.mine);
-        // (Removed: it has left the account's apps, and whoever watches them is handed the rest. One that is not among them: as it was.)
-        expect(await dummy.hooks.removeApp("chat")).toEqual({ state: "applied" });
-        expect(apps.items[apps.items.length - 1].data?.map((card) => card.account)).toEqual(["tokens", "ipfs", "contacts", "profiles", "vserver", "forum"]);
-        await dummy.hooks.removeApp("nosuch1");
-        expect(dummy.data.mine).toEqual(["tokens", "ipfs", "contacts", "profiles", "vserver", "forum"]);
         const key = dummy.data.changedKeys.keys[0];
         expect(await dummy.hooks.dismissKey({ ...key, now: "0000 0000 0000 0000" })).toEqual({ state: "applied" });
         expect(keys.items[keys.items.length - 1].data?.keys).toEqual([key]);
@@ -139,19 +119,21 @@ describe("what the person does changes the sample, and whoever watches is handed
         const bytes = new Uint8Array([0, 0xff, 0x80]);
         expect(await dummy.hooks.writeSettings(bytes)).toEqual({ state: "applied" });
         expect(file.items[1].data).toBe(bytes);
-        expect(dummy.done.map((one) => one.did)).toEqual(["addApp", "addApp", "addApp", "removeApp", "removeApp", "dismissKey", "adoptKey", "writeSettings"]);
-        expect(dummy.done[0].with).toBe("forum");
+        expect(dummy.done.map((one) => one.did)).toEqual(["dismissKey", "adoptKey", "writeSettings"]);
+        expect(dummy.done[2].with).toBe(bytes);
     });
     it("a press that is answered otherwise changes nothing: refused with its reason, or one the person must still be asked about", async () => {
         const dummy = hooksDummy();
-        const apps = watching(dummy.hooks.myApps);
-        dummy.answer("addApp", { state: "refused", refused: "Not enough fuel." });
-        expect(await dummy.hooks.addApp("forum")).toEqual({ state: "refused", refused: "Not enough fuel." });
-        dummy.answer("addApp", { state: "needs-user" });
-        expect(await dummy.hooks.addApp("forum")).toEqual({ state: "needs-user" });
-        dummy.answer("removeApp", { state: "refused", refused: "Not enough fuel." });
-        expect(await dummy.hooks.removeApp("chat")).toEqual({ state: "refused", refused: "Not enough fuel." });
-        expect([apps.items.length, dummy.data.mine.includes("forum"), dummy.data.mine.includes("chat"), dummy.done.length]).toEqual([1, false, true, 3]);
+        const keys = watching(dummy.hooks.changedKeys);
+        const file = watching(dummy.hooks.settingsFile);
+        const key = dummy.data.changedKeys.keys[0];
+        dummy.answer("adoptKey", { state: "refused", refused: "The vault is locked." });
+        expect(await dummy.hooks.adoptKey(key)).toEqual({ state: "refused", refused: "The vault is locked." });
+        dummy.answer("adoptKey", { state: "needs-user" });
+        expect(await dummy.hooks.adoptKey(key)).toEqual({ state: "needs-user" });
+        dummy.answer("writeSettings", { state: "refused", refused: "The vault is locked." });
+        expect(await dummy.hooks.writeSettings(new Uint8Array([1]))).toEqual({ state: "refused", refused: "The vault is locked." });
+        expect([keys.items.length, file.items.length, dummy.data.changedKeys.keys.length, dummy.data.settingsFile, dummy.done.length]).toEqual([1, 1, 1, null, 3]);
     });
     it("another account, a change of members, and the start again", () => {
         const dummy = hooksDummy();
@@ -168,15 +150,16 @@ describe("what the person does changes the sample, and whoever watches is handed
         dummy.membersChanged("auth-multi", 42);
         expect(members.items.map((item) => item.data)).toEqual([{ block: 41 }, {}]);
         // As at the start: the sample, every value answered, nothing done; whoever watches is handed it.
-        dummy.data.fuel.balance = "1";
-        dummy.put("fuel", { error: "It could not be read." });
-        open[0].items[open[0].items.length - 1].error?.retry();
-        dummy.put("fuel", "pending");
-        void dummy.hooks.addApp("forum");
-        expect([dummy.done.length, dummy.retried]).toEqual([1, ["fuel"]]);
+        const provider = open[WATCHED.findIndex(([name]) => name === "provider")];
+        dummy.data.providers.dave4 = "https://moved.example";
+        dummy.put("provider", { error: "It could not be read." });
+        provider.items[provider.items.length - 1].error?.retry();
+        dummy.put("provider", "pending");
+        void dummy.hooks.adoptKey(dummy.data.changedKeys.keys[0]);
+        expect([dummy.done.length, dummy.data.changedKeys.keys.length, dummy.retried]).toEqual([1, 0, ["provider"]]);
         dummy.reset();
-        expect(open[0].items[open[0].items.length - 1]).toEqual({ pending: false, followed: true, data: { enabled: true, token: 1, balance: "7200000", capacity: "10000000" } });
-        expect([dummy.data.account, dummy.data.mine.includes("forum"), dummy.done, dummy.retried]).toEqual(["alice1", false, [], []]);
+        expect(provider.items[provider.items.length - 1]).toEqual({ pending: false, followed: true, data: "https://other.example" });
+        expect([dummy.data.account, dummy.data.changedKeys.keys.length, dummy.done, dummy.retried]).toEqual(["alice1", 1, [], []]);
     });
 });
 

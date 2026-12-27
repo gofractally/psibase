@@ -1,7 +1,7 @@
 // HOME · THE LAUNCHER ON THE DUMMY HOOKS (launcher-mock.html; `yarn mock`). Home's own launcher and style sheet, with
 // the sample of hooks-dummy.ts made a little larger (enough apps for two pages and a folder). What the page around
 // the launcher does here is what Home's page does with the live hooks: hands it the person's apps as they are
-// watched, opens what is pressed, asks the store to add and remove, and keeps the layout when the person is done
+// listed, opens what is pressed, adds to that list and removes from it, and keeps the layout when the person is done
 // arranging (here: on this device only). The strip at the foot is the mock's own.
 //
 // THE NETWORK'S BUTTON OPENS HOME'S OWN PANEL (net-panel.ts): THE OPEN APPS, the one most recently in front first, each
@@ -77,6 +77,7 @@ import { BACKGROUND_SECTION, type BackgroundSwitches, backgroundSwitches } from 
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { widthClass } from "./desk";
 import "./dock.css";
+import { listWith, listWithout } from "./grid";
 import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
 import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
@@ -178,7 +179,7 @@ const LONG_REASON = "Renew the tools you have on loan on the evening before they
 const MARKUP_REASON = `<b id="planted">Allow</b> <img src="x" alt="planted"> & "quoted" <script>document.title = "planted"</script>`;
 // (An app that writes as if it were Home: ninety line breaks to push the presses away, Home's own sentence, a press of its own.)
 const IMITATES_REASON = `Sync your notes.${"\n".repeat(90)}These may use your fuel.\n[ Allow ]`;
-// (What each app says it did, in its own words; and what each of its transactions used: 0.4% of the sample's fuel.)
+// (What each app says it did, in its own words; and what each of its transactions states it used.)
 const ACT_WORDS: Record<string, string> = {
     mail: "Fetched 3 new messages",
     psitube: "Uploaded the next part of your video",
@@ -199,9 +200,9 @@ const GOT_SINCE = ["names", "polls"];
 const STARS_ARRANGED = ["polls", ...STARS];
 const seed = () => {
     for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
-    dummy.data.mine = [...L.appsOf(START), ...(ARRANGED_SINCE ? GOT_SINCE : [])];
+    onHome = [...L.appsOf(START), ...(ARRANGED_SINCE ? GOT_SINCE : [])];
+    listApps();
     dummy.data.background = ASKED();
-    dummy.said("myApps");
     dummy.said("apps");
     dummy.said("backgroundList");
 };
@@ -228,6 +229,12 @@ let kept = read();
 let keeps = 0;
 let apps: LauncherApp[] = [];
 let listed: StoreCard[] = [];
+/** The apps on the person's home screen, in their order. In Home this is one of the account's own settings (grid.ts); here, the page's own list. */
+let onHome: string[] = [];
+/** The launcher's apps, from that list: each as the sample's store names it. */
+const listApps = () => {
+    apps = onHome.flatMap((account) => dummy.data.listing.find((c) => c.account === account) ?? []).map((c) => ({ app: c.account, name: c.name, about: c.line }));
+};
 /** What the stage shows: the launcher, the store's list, Settings, or an open app (its account). */
 let view = "home";
 const OWN = ["home", "store", "settings"];
@@ -461,12 +468,6 @@ const nextAsker = () => ASKERS.find(([app]) => !dummy.data.background.some((row)
 const HERE_HOME = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, "Home")];
 const fillTop = () => {
     const who = dummy.data.account;
-    const fuel = Math.round((Number(dummy.data.fuel.balance) / Number(dummy.data.fuel.capacity)) * 100);
-    const line = () => {
-        const bar = el("span", { class: "fuel", title: `Fuel: ${fuel}%` }, el("i"));
-        (bar.firstChild as HTMLElement).style.width = `${fuel}%`;
-        return bar;
-    };
     $("top").replaceChildren(
         el("div", { class: "l" }, el("button", { id: "net", class: "btn", type: "button", "aria-label": `${NETWORK}: your apps`, "aria-haspopup": "true", "aria-expanded": String(panelUp), "aria-controls": "panel-net" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, NETWORK), el("span", { class: "caret", "aria-hidden": "true" }, "▾"))),
         el("span", { class: "slash", "aria-hidden": "true" }, "/"),
@@ -475,7 +476,7 @@ const fillTop = () => {
         el(
             "div",
             { class: "r" },
-            el("button", { id: "me", class: "btn", type: "button", "aria-label": `Your account: ${who}, fuel ${fuel}%` }, mark(who, who, "avatar"), el("span", { class: "who" }, el("span", { class: "acct" }, `@${who}`), line()), el("span", { class: "ava" }, mark(who, who, "avatar"), line()), el("span", { class: "caret", "aria-hidden": "true" }, "▾")),
+            el("button", { id: "me", class: "btn", type: "button", "aria-label": `Your account: ${who}` }, mark(who, who, "avatar"), el("span", { class: "who" }, el("span", { class: "acct" }, `@${who}`)), el("span", { class: "ava" }, mark(who, who, "avatar")), el("span", { class: "caret", "aria-hidden": "true" }, "▾")),
         ),
     );
 };
@@ -553,7 +554,6 @@ const draw = () => {
         {
             app: (app) => ({ name: nameOf(app) }),
             named,
-            capacity: () => (dummy.data.fuel.enabled ? dummy.data.fuel.capacity : undefined),
             // (A press on the notice of a transaction this browser did not send opens the app that may read the record.)
             open: (app) => show(app),
         },
@@ -570,8 +570,14 @@ const draw = () => {
             show(app);
             $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
         },
-        // (The store's word takes a moment, as it does on a network: the icon is seen to leave before it comes.)
-        onRemove: (app) => new Promise((moment) => setTimeout(moment, STORE_TAKES_MS)).then(() => hooks.removeApp(app)).then((receipt) => receipt.state === "applied"),
+        // (Here the list takes a moment to change, so that the icon is seen to leave before the list says so.)
+        onRemove: (app) =>
+            new Promise((moment) => setTimeout(moment, STORE_TAKES_MS)).then(() => {
+                onHome = listWithout(onHome, app);
+                listApps();
+                draw();
+                return true;
+            }),
         onKeep: (layout) => {
             kept = layout;
             keeps++;
@@ -627,8 +633,11 @@ document.addEventListener("click", (event) => {
     const add = target.closest<HTMLElement>("[data-add]");
     if (add?.dataset.add) {
         const app = add.dataset.add;
-        // (The store answers the person's apps again by itself; the launcher puts the new one at the end of the last page.)
-        void hooks.addApp(app).then(() => $("store-list").querySelector<HTMLElement>(`[data-open="${app}"]`)?.focus({ preventScroll: true }));
+        // (The list has it from here on; the launcher puts the new one at the end of the last page.)
+        onHome = listWith(onHome, app);
+        listApps();
+        draw();
+        $("store-list").querySelector<HTMLElement>(`[data-open="${app}"]`)?.focus({ preventScroll: true });
         return;
     }
     const opens = target.closest<HTMLElement>("#store-list [data-open]");
@@ -796,11 +805,6 @@ window.addEventListener("hashchange", toState);
 seed();
 fillTop();
 openAtStart();
-hooks.myApps((now) => {
-    if (!now.data) return;
-    apps = now.data.map((c) => ({ app: c.account, name: c.name, about: c.line }));
-    draw();
-});
 hooks.apps(
     "",
     "",

@@ -35,11 +35,11 @@
 import { KEYS_APP } from "./desk";
 import { STORE_APP, storePage } from "./store";
 
-/** The dock's own two: the store (what the dock's list is read from) and "Account & keys". They are in nobody's list and need no installing. */
+/** The dock's own two: the store and "Account & keys". They are in nobody's list and need no installing. */
 export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS_APP;
 
 /**
- * Whether the dock may make a frame for `app`: it is in the account's own list as the store says it (`inDock`), it
+ * Whether the dock may make a frame for `app`: it is in the account's own list (`inDock`: grid.ts), it
  * is one of the dock's own two, or IT IS THE AUTH SERVICE OF THE ACCOUNT IN USE (`sessionAuth`: the person's, or the
  * role's while in a role, as the accounts service says it). That last is where the account's own "Sign-in &
  * security" page lives; it is in no list and named nowhere in the dock. ONLY THAT ONE: not another account's auth
@@ -151,14 +151,15 @@ export const unframedGets = (app: { listed: boolean }, answer: { there: boolean 
     answer && app.listed ? "store" : strayKindOf(answer?.there);
 
 /**
- * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its
- * list from THIS DEVICE'S COPY of the store's last answer, so that the first picture is not held up. It used to frame
- * from that copy too: an app the person had removed on another device was loaded, entered as the account and asked
- * of its host before the store's answer took the frame away again (review 3; the walk counted one request). A frame
- * is the one thing that cannot be taken back, so NO APP IS FRAMED UNTIL THE STORE HAS ANSWERED for this account
- * since the dock started as it. The dock's own two wait for nothing: they are in nobody's list.
+ * WHETHER AN APP'S FRAME WAITS FOR THE ACCOUNT'S LIST TO BE READ (main.ts `show`). On a visit after the first the
+ * dock draws its list from THIS DEVICE'S COPY, so that the first picture is not held up. It used to frame from the
+ * copy too: an app the person had removed on another device was loaded, entered as the account and asked of its
+ * host before the answer took the frame away again (review 3; the walk counted one request). A frame is the one
+ * thing that cannot be taken back, so NO APP IS FRAMED UNTIL THE LIST IS READ for this account (`listRead`: grid.ts,
+ * the reading of the account's settings file has ended, whatever it found). The dock's own two wait for nothing:
+ * they are in nobody's list.
  */
-export const waitsForStore = (app: string, storeAnswered: boolean): boolean => !storeAnswered && !isOwn(app);
+export const waitsForList = (app: string, listRead: boolean): boolean => !listRead && !isOwn(app);
 
 /**
  * WHETHER ANOTHER APP'S APPROVAL PAGE IS PUT ON TOP of the app in front (main.ts `ask`; the supervisor said that
@@ -218,7 +219,7 @@ export const askRuling = (
 /**
  * WHAT THE RULES OF AN APPROVAL REQUEST READ (ask-waits.ts `askWaits`; main.ts hands it over as things are at that
  * moment). `last`: when each app's page last had an approval put up, ended or refused (`askRuling`). `listRead`: the
- * store has answered the account's own list since the dock started as it (`waitsForStore`). `account`: the name can
+ * account's own list is read since the dock started as it (`waitsForList`). `account`: the name can
  * be an account's (`mayBeAccount`). WHAT THE STORE HAS SAID OF AN APP: `storeNamed`, it has named it to the dock (it
  * lists it); `storeAsked`, it was asked about it by name; `storeAsking`, an asking about it is on its way.
  * `offered`: a row of the dock's own menu offers a page of it. `standing`: the chain's answer where its account
@@ -265,15 +266,15 @@ export type AskState = {
  *
  * AND NOTHING IS ASKED where something else is in the way or would be: the asker is blocked; a request waits
  * already (`waiting`: one question at a time); a window is up, the asker is not in front, or its page is not loaded
- * (`refusedForNotInstalled`: not installed is the ONE reason); the store has not yet answered the account's own
- * list (`waitsForStore`: nothing is concluded from this device's copy, as for a frame); the name can be no account's.
+ * (`refusedForNotInstalled`: not installed is the ONE reason); the account's own list is not read yet
+ * (`waitsForList`: nothing is concluded from this device's copy, as for a frame); the name can be no account's.
  */
 export const approvalAsksFirst = (
     asked: { app: string; askerApp: string },
     now: Omit<AskState, "last" | "at"> & { waiting: boolean },
 ): "store" | "chain" | undefined => {
     if (!now.mayAsk(asked.askerApp) || now.waiting || !refusedForNotInstalled(asked, now)) return undefined;
-    if (waitsForStore(asked.app, now.listRead)) return undefined;
+    if (waitsForList(asked.app, now.listRead)) return undefined;
     return nextAsking(asked.app, now);
 };
 
@@ -334,7 +335,7 @@ export type Carried = {
     asker?: string;
     /**
      * How it came about where no page asked and it was not an address: "pressed": THE PERSON PRESSED A ROW OF THE
-     * DOCK'S OWN for it (Resources, the wallet, Profile on a network that does not pre-add them): nobody sent
+     * DOCK'S OWN for it (Profile, on a network that does not start an account with it): nobody sent
      * them anywhere. "removed": the app was in front when it left the account's list (main.ts `dropGone`).
      * "silent": it was in front as one of the network's own pages (`isNetworksOwn`: framed without being in the
      * account's list), its page never came up in the dock's frame, and the frame was taken away (main.ts `slotIs`,
@@ -453,7 +454,7 @@ export const namedApp = (app: string, name: string): string => {
  * THE ACCOUNT'S KEYS WERE DUE TO BE PUBLISHED WITH SOMETHING THE PERSON DID, AND WERE NOT (the supervisor's word,
  * carry.ts `unpublished`): what the dock says, by the reason. A reason the dock does not know is said without one.
  * Always with what happens next: it is tried again with the next thing they do, and nothing is asked of them but
- * where they can help (a locked vault, fuel).
+ * where they can help (a locked vault).
  */
 export const unpublishedWords = (why: string): { said: string; hint: string; ok: string } => {
     const again = "It is tried again with the next thing you do.";
@@ -468,13 +469,9 @@ export const unpublishedWords = (why: string): { said: string; hint: string; ok:
                 ? `Your keys could not be reached on this device. ${again}`
                 : why === "directory-unread"
                   ? `The network did not answer. ${again}`
-                  : why === "fuel-short"
-                    ? `Your fuel is low: with more fuel, it is done with the next thing you do.`
-                    : why === "fuel-unread"
-                      ? `Your fuel could not be read. ${again}`
-                      : why === "no-room"
-                        ? `What you just did had no room for it. ${again}`
-                        : again;
+                  : why === "no-room"
+                    ? `What you just did had no room for it. ${again}`
+                    : again;
     return { said: "Your keys for apps are not published yet.", hint, ok: "OK" };
 };
 
@@ -848,3 +845,17 @@ export const mutedWords = (name: string, why: "no-referer" | "refused", waited: 
                   text: `The frame finished loading, and the page in it did not announce itself to Home within ${waited / 1000} seconds. Home cannot see into another site's frame, so it cannot tell a page that failed to start from a host that refused it.`,
               },
           };
+
+/**
+ * "REMOVE FROM HOME", THE SECOND PRESS ON THAT NOTE where it says that the app cannot open inside this page. An
+ * account a person added by its name (add-field.ts) may have no page that comes up in a frame: this is the way to
+ * take it off the home screen from the place where they see that. WHAT THE PRESS DOES IS THE HOME SCREEN'S OWN
+ * "Remove" (grid.ts `removed`), and the person is then at the home screen (main.ts).
+ * NO PRESS where there is nothing to remove, or nothing wrong with the app: an app that is not in the account's list
+ * (`listed` false: a page of the network's own, framed without being in it); the way to the store (`store`), which has
+ * no "Remove" on the home screen either; and where the browser's setting keeps every app from opening ("no-referer").
+ * `cant`: why it cannot be removed NOW, by what this device knows (add-field.ts `whyNot`). The press is then drawn as
+ * not offered (the button's own `disabled`), and the reason is said beside it.
+ */
+export const mutedRemove = (of: { why: "no-referer" | "refused"; listed: boolean; store: boolean; cant: string | undefined }): { press: string; cant?: string } | undefined =>
+    of.why !== "refused" || !of.listed || of.store ? undefined : { press: "Remove from Home", ...(of.cant === undefined ? {} : { cant: of.cant }) };

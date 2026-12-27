@@ -2,7 +2,7 @@
 // host being the one behind the channel to the dock's own plugin; and what a value's place shows meanwhile.
 import { describe, expect, it } from "vitest";
 
-import { hostLink, placeShows } from "./host-link";
+import { accountReason, hostLink, networkWords, placeShows } from "./host-link";
 
 describe("the host's own word on the dock's channel to its own plugin", () => {
     it("NOT CONNECTED is a host that was live and now says `stale` or `not live`; connected again when it says `live`. Each change is said once", () => {
@@ -52,7 +52,7 @@ describe("the host's own word on the dock's channel to its own plugin", () => {
 });
 
 describe("the host behind the dock's channel to ANOTHER app's plugin", () => {
-    it("says nothing of the page's own host: one app's plugin that cannot start, or whose host is lost, never turns the bar grey", () => {
+    it("says nothing of the page's own host: one app's plugin that cannot start, or whose host is lost, is never `no network`", () => {
         const link = hostLink("home");
         link.said("home", "live");
         expect([link.said("vserver", "stale"), link.said("tokens", "live"), link.said("tokens", "not live"), link.down]).toEqual([undefined, undefined, "lost", false]);
@@ -73,6 +73,31 @@ describe("the host behind the dock's channel to ANOTHER app's plugin", () => {
         expect([link.said("vserver", "live"), link.dark("vserver")]).toEqual(["back", false]);
         // An app whose plugin could not start (never live) is not out of reach by the network: its failure shows.
         expect([link.said("appstore", "stale"), link.dark("appstore")]).toEqual([undefined, false]);
+    });
+});
+
+describe("the sign of `no network`: plain words, only while the page's own host is not connected", () => {
+    it("NOT CONNECTED: `No network`", () => {
+        expect(networkWords(true)).toBe("No network");
+    });
+    it("CONNECTED: nothing is said", () => {
+        expect(networkWords(false)).toBe("");
+    });
+});
+
+describe("the account button's short reason (accountReason)", () => {
+    const KEYS = "A published key is not this device's: chat. Open to see.";
+    it("no notice, connected: none", () => {
+        expect(accountReason("", false)).toBe("");
+    });
+    it("no notice, not connected: `No network`", () => {
+        expect(accountReason("", true)).toBe("No network");
+    });
+    it("a notice of the account's keys, connected: the notice alone", () => {
+        expect(accountReason(KEYS, false)).toBe(KEYS);
+    });
+    it("BOTH: the notice of the keys stands first, and both are said", () => {
+        expect(accountReason(KEYS, true)).toBe(`${KEYS} No network`);
     });
 });
 

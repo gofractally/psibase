@@ -76,15 +76,11 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 .caret { color: var(--dim); font-size: 14px; }
 .slash { color: var(--dim); }
 #here { padding: 0 9px; white-space: nowrap; }
-/* The account's name with its fuel as a thin underline; on a phone the same line under the picture. */
-.who, .ava { position: relative; display: inline-grid; padding-bottom: 5px; line-height: 1.2; }
-.fuel { display: block; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
-.fuel i { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
-.fuel.low i { background: var(--warn); }
-/* NO NETWORK HAS ONE SIGN, and no new shape: the fuel bar loses its green, on the bar's button and in the account's
-   panel. Nothing else changes: every value stays as last seen. Its tip: "No network". */
-.fuel.off i { background: var(--dim); }
-.who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
+/* The account's name; on a phone its picture alone. */
+.who, .ava { display: inline-grid; line-height: 1.2; }
+/* NO NETWORK IS SAID IN WORDS, under the account's name, only while the page's own host is not connected
+   (host-link.ts `networkWords`). Nothing else changes: every value stays as last seen. */
+.who .off { font-size: 11px; line-height: 1.1; color: var(--dim); }
 #me .ava { display: none; }
 
 /* (Nobody signed in: the bar is laid out as for an account, so the call to sign in stands where the account's control does. The network's button opens no list.) */
@@ -170,10 +166,6 @@ body[data-width="narrow"] .choice small { font-size: 15px; }
 .close { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 18px; line-height: 1; }
 .close:hover { background: var(--hi); color: var(--text); }
 .close:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-/* The fuel section: one link. */
-.fuel-row { display: block; }
-.fuel-row .line { display: flex; justify-content: space-between; gap: 8px; }
-.fuel-row .fuel { margin-top: 6px; }
 /* The open apps as a grid (a phone). */
 .grid { display: none; }
 
@@ -274,6 +266,27 @@ body[data-width="narrow"] .app-open { min-width: 64px; min-height: 44px; display
 #lead { flex: none; width: min(640px, calc(100% - 48px)); margin: 40px auto 18px; color: var(--soft); }
 body[data-width="narrow"] #lead { width: calc(100% - 32px); margin-top: 20px; }
 #lead:empty { display: none; }
+/* ---- "Add an app": the dock's own row at the foot of the landing page, under the home screen (add-field.ts). Top to
+   bottom: the label, the one line, then the field with "Add" beside it. THE LINE KEEPS ITS HEIGHT WHEN IT IS EMPTY, so
+   that nothing moves when a line comes or goes; it is above the field, so a list a browser draws under the field
+   covers nothing to read or press. The row keeps its own height: the home screen takes what is left of the page. ---- */
+#add-app { flex: none; width: min(640px, calc(100% - 48px)); margin: 8px auto 18px; }
+body[data-width="narrow"] #add-app { width: calc(100% - 32px); margin-bottom: 12px; }
+#add-app label { display: block; font-size: 13px; font-weight: 600; color: var(--dim); }
+#add-app-line { display: flex; align-items: center; gap: 8px; min-height: 24px; margin: 2px 0 6px; font-size: 13px; color: var(--soft); }
+#add-app-again { flex: none; border: 0; background: none; padding: 0 4px; font: inherit; font-weight: 600; color: var(--acc); cursor: pointer; }
+#add-app-row { display: flex; gap: 8px; }
+#add-app-field { flex: 1; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; outline: 0; background: var(--bar); color: var(--text); font: inherit; }
+#add-app-field:focus { border-color: var(--acc); }
+#add-app-field::placeholder { color: var(--dim); }
+#add-app-go { flex: none; }
+#add-app-go[disabled] { opacity: 0.6; cursor: default; }
+/* (A phone: the field and the button at a finger's size; "Try again" too, without making the line taller.) */
+body[data-width="narrow"] #add-app-field { height: 44px; font-size: 17px; }
+body[data-width="narrow"] #add-app-again { min-height: 44px; margin: -10px 0; }
+@media (pointer: coarse) { #add-app-field { font-size: 17px; } }
+/* (Nobody's sign-in: the two buttons Safari draws inside a field it takes for one are not drawn. common-lib quiet-field.ts.) */
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button, input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
 
 .press { display: inline-block; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--go); color: var(--on-acc); font-weight: 600; text-decoration: none; text-align: center; }
 .press.quiet { background: none; border-color: var(--line); color: inherit; font-weight: 400; }
@@ -290,6 +303,8 @@ body[data-width="narrow"] .hint { font-size: 14px; }
 #note p { margin: 0; font-weight: 600; }
 #note p.hint { font-weight: 400; }
 #note .row { margin-top: 0; }
+/* ("Remove from Home" where it cannot be removed now: drawn as not offered; the reason is the hint under the presses.) */
+#note .press[disabled] { opacity: 0.6; cursor: default; }
 /* (What the dock knows of why, behind "Details": never on the main line.) */
 #note details { color: var(--soft); font-size: 13.5px; }
 #note summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }

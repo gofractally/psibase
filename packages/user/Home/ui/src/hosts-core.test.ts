@@ -40,6 +40,20 @@ describe("a host, for an app in the dock", () => {
         expect(approved.ipfs.length).toBe(MAX_HOSTS);
     });
 
+    it("only a refusal that was kept for THAT app is read: an app under a name every object carries by itself has none, as any app with none", () => {
+        // (The refusals as the settings hand them: through the one filter.)
+        const refused = cleanApproved({ ipfs: ["nordhost.example"] }, isApp)!;
+        const apps = ["constructor", "toString", "ipfs", "chat"];
+        expect(apps.map((app) => mayContact(refused, app, "nordhost.example"))).toEqual([false, false, true, false]);
+        expect(apps.map((app) => Object.entries(withApproval(refused, app, "kumo.example")))).toEqual([
+            [["ipfs", ["nordhost.example"]], ["constructor", ["kumo.example"]]],
+            [["ipfs", ["nordhost.example"]], ["toString", ["kumo.example"]]],
+            [["ipfs", ["nordhost.example", "kumo.example"]]],
+            [["ipfs", ["nordhost.example"]], ["chat", ["kumo.example"]]],
+        ]);
+        expect(apps.map((app) => withoutApproval(refused, app, "nordhost.example"))).toEqual([refused, refused, {}, refused]);
+    });
+
     it("is put to the person only after their press, for the app in front, and never again after a refusal", () => {
         const base = { allowed: false, refused: undefined, app: "ipfs", domain: "nordh0st.example", ask: true, inFront: true, busy: false, pressed: true };
         // Everything in order: the registry is read next (and only a registered domain is asked about).
