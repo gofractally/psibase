@@ -14,7 +14,7 @@ cut now  :2396 Minimal names VirtualServer
 cut      Transact named VirtualServer (for its plugin's import, below)
 cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig is in
          Minimal's closure through Host and Producers: the closure reached billing by it too
-cut now  :1906 Supervisor names Nft. The package is site files only: no service and no
+cut      Supervisor named Nft. The package is site files only: no service and no
          install script, so nothing of it asks Nft at an install
 stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
 stays    :2404 TestDefault names Tokens and Nft, and VirtualServer itself from the cut on (it
