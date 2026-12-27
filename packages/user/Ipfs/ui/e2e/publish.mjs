@@ -150,7 +150,8 @@ const DECLINED = `You did not allow ${FILES} to publish the pages of ${A}.`;
 /** The question as the Accounts app's plugin hands it to the page that asked (its own sentence: who needs the answer, then the question). */
 const SENTENCE = `Accounts needs your OK: ${QUESTION}`;
 const NOT_ANSWERED = `Not published: the question “${SENTENCE}” was not answered. Press Publish to be asked again.`;
-const NOT_SIGNED_IN = `This browser is not signed in to ${ACCOUNTS} as ${A}, so nothing was sent. Sign in to ${ACCOUNTS} as ${A}, then try again.`;
+/** What Files says under its banner where the Accounts app is not signed in as the person in this browser (Ipfs ui src/lib/words.ts `whyNotPublished`: the app is named as a person reads it, "Accounts", not by its account). */
+const NOT_SIGNED_IN = `Not sent: this browser is not signed in to Accounts as ${A}. Sign in to Accounts as ${A} and publish again, or publish from Files inside Home.`;
 const STANDING = `Remove ${FILES} from the apps you always trust to publish the pages of ${A}`;
 /** The tabs of the Accounts app's page, as it draws them for the person's own account. */
 const TABS = ["Profile", "Services"];
