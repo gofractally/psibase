@@ -663,6 +663,15 @@ impl Reflect {
         })
     }
 
+    /// Verify packed arguments against the loaded plugin before delivering a host notification.
+    #[cfg(target_arch = "wasm32")]
+    pub fn check_request(&self, method: &str, body: &[u8]) -> Result<()> {
+        let (interface, _) = self.method(method)?;
+        decode_compatible::<Pssz>(&self.schema, self.arguments(interface, method)?, body)
+            .map_err(|e| anyhow!("the arguments of {method}: {e}"))?;
+        Ok(())
+    }
+
     /// A method's arguments, packed to JSON (an object by parameter name).
     pub fn request_json(&self, method: &str, body: &[u8]) -> Result<String> {
         let (interface, _) = self.method(method)?;

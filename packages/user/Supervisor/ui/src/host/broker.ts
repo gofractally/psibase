@@ -6,10 +6,11 @@
 //
 // One instance is one broker: one user on one network. Another account is
 // another instance (rust/psibase_broker/src/wasm.rs has the whole interface).
+import { bool, list, optional, record, u32, u64, utf8 } from "../../../../../../external/psio/js/src/index";
 import type { Beside } from "./beside";
 import type { PluginModule } from "./wasm-module";
 
-/** Something the host must do for a plugin. `json` is the arguments by name. */
+/** Something the host must do for a plugin. Table arguments are packed. */
 export type HostCall = {
     id: number;
     /** The module that asked (`tokens`). */
@@ -32,6 +33,7 @@ export type HostCall = {
     own: boolean;
     method: string;
     json: string;
+    table?: Uint8Array;
     /** Nothing is to be answered. */
     notification: boolean;
     /** `submit` only: the user is asked first. */
@@ -70,9 +72,28 @@ export type Outside = {
      */
     beside?: Beside | null;
 };
-type BesideAt = { marker: string; bytes: { ptr: number; len: number }[] };
-/** An answer of a live query as the broker's outcome names it: where its bytes are in the broker's memory, until the next call. */
-type LiveAt = { block: number; pending: boolean; followed: boolean; ptr: number; len: number };
+// Keep the field order in sync with psibase_broker/src/wasm.rs. The offsets
+// reference Wasm memory only until the next entry into the broker.
+const at = record("BytesAt", { ptr: u32, len: u32 });
+const live = record("LiveItemOut", { block: u32, pending: bool, followed: bool, ptr: u32, len: u32 });
+const beside = record("BesideOut", { marker: utf8, bytes: list(at) });
+const joined = record("JoinedOut", { service: utf8, how: utf8 });
+const hostCall = record("HostCallOut", {
+    id: u64, from: utf8, app: utf8, origin: utf8, root: u64, own: bool, method: utf8, json: utf8,
+    table: optional(at), notification: bool, confirm: bool, under: optional(utf8), joined: list(joined),
+    fuel: u32, permission: optional(utf8),
+});
+const outside = record("OutsideOut", {
+    to: utf8, from: utf8, inReplyTo: optional(u64), method: utf8, json: utf8, live: optional(live), beside: optional(beside),
+});
+const outcomeWire = record("Outcome", {
+    error: optional(utf8), request: u64, hostCalls: list(hostCall), outside: list(outside), log: list(utf8), nextDeadline: u64,
+});
+
+function safeNumber(value: bigint) {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("broker number exceeds safe integer range");
+    return Number(value);
+}
 
 export type Outcome = {
     /** The call itself could not be made (bad arguments, ...). */
@@ -114,13 +135,14 @@ type Exports = {
     /** `call`, for a request made through the dock: another app's view is shown for it (gofractally/psibase#2444). */
     call_shown?(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     presentation_undecided?(app: number, appLen: number, request: number, requestLen: number, now: bigint): bigint;
+    shared_changed(app: number, appLen: number, ptr: number, len: number, now: bigint): bigint;
+    table_reply(id: bigint, failed: number, ptr: number, len: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
 };
 
 export class Broker {
     private encoder = new TextEncoder();
-    private decoder = new TextDecoder();
     private exports: Exports;
     private members: PluginModule[];
 
@@ -161,6 +183,7 @@ export class Broker {
             },
         });
         const exports = (made.exports = instance.exports as unknown as Exports);
+        if (!exports.table_reply || !exports.shared_changed) throw new Error("Supervisor requires the matching binary table broker");
         const broker = new Broker(exports, members);
         const [u, ul] = broker.put(user);
         const [c, cl] = broker.put(chain);
@@ -179,17 +202,37 @@ export class Broker {
         const ptr = Number(out >> 32n);
         const len = Number(out & 0xffff_ffffn);
         const memory = new Uint8Array(this.exports.memory.buffer);
-        const outcome = JSON.parse(this.decoder.decode(memory.subarray(ptr, ptr + len))) as Outcome;
-        // AN ANSWER OF A LIVE QUERY IS BYTES: copied out here, once, before the broker is called again (they are
-        // its memory until then), and handed on as a `Uint8Array`. They are never text.
-        for (const message of outcome.outside) {
-            const at = message.live as unknown as LiveAt | null | undefined;
-            if (at) message.live = { block: at.block, pending: at.pending, followed: at.followed, answer: memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) };
-            // A REPLY'S BYTE VALUES ARE BYTES, the same way: copied out once, each a `Uint8Array` of its own.
-            const beside = message.beside as unknown as BesideAt | null | undefined;
-            if (beside) message.beside = { marker: beside.marker, bytes: beside.bytes.map((b) => memory.slice(b.ptr >>> 0, (b.ptr >>> 0) + (b.len >>> 0))) };
-        }
-        return outcome;
+        const decoded = outcomeWire.decode(memory.subarray(ptr, ptr + len));
+        const copy = ({ ptr, len }: { ptr: number; len: number }) => {
+            if (ptr + len > memory.length) throw new RangeError("broker payload outside memory");
+            return memory.slice(ptr, ptr + len);
+        };
+        return {
+            error: decoded.error,
+            request: safeNumber(decoded.request),
+            hostCalls: decoded.hostCalls.map(({ id, root, table, ...call }) => ({
+                ...call, id: safeNumber(id), root: safeNumber(root), table: table ? copy(table) : undefined,
+            })),
+            outside: decoded.outside.map(({ inReplyTo, live, beside, ...message }) => ({
+                ...message,
+                inReplyTo: inReplyTo === null ? null : safeNumber(inReplyTo),
+                live: live && { block: live.block, pending: live.pending, followed: live.followed, answer: copy(live) },
+                beside: beside && { marker: beside.marker, bytes: beside.bytes.map(copy) },
+            })),
+            log: decoded.log,
+            nextDeadline: safeNumber(decoded.nextDeadline),
+        };
+    }
+
+    sharedChanged(app: string, body: Uint8Array, now: number): Outcome {
+        const [a, al] = this.put(app);
+        const [p, n] = this.put(body);
+        return this.outcome(this.exports.shared_changed(a, al, p, n, BigInt(Math.floor(now))));
+    }
+
+    tableReply(id: number, failed: boolean, body: Uint8Array, now: number): Outcome {
+        const [p, n] = this.put(body);
+        return this.outcome(this.exports.table_reply(BigInt(id), Number(failed), p, n, BigInt(Math.floor(now))));
     }
 
     /** `app`'s client plugin was started as `module`: it is delivered its login. */

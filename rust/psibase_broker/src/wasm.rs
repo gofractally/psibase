@@ -15,7 +15,7 @@
 //! exports:
 //!   memory
 //!   alloc(len) -> ptr                  where the host writes what it passes in
-//!   sent(ptr, len)                     during `deliver` only: one packed envelope the module sent
+//!   sent(ptr, len)                     during `deliver` only: one packed envelope, consumes alloc
 //!   start(user, chain)                 (each a ptr, len of text) once, first
 //!   add_plugin(app, member, schema, now) -> out     the app's client plugin was instantiated as
 //!                                      `member`; `schema` is what its `schema` export gave.
@@ -81,10 +81,12 @@
 //!                                      "error" (json: a string) or "next"; json is the
 //!                                      result by the host interface's schema
 //!   tick(now, paused_ms) -> out        time passed: requests whose time is up fail
-//! out: a u64, (ptr << 32) | len, of JSON text valid until the next call:
+//!   table_reply(id, failed, ptr, len, now) -> out   PSSZ result or PSSZ error string, consumes alloc
+//!   shared_changed(app, ptr, len, now) -> out       PSSZ arguments, consumes both buffers
+//! out: a u64, (ptr << 32) | len, of PSSZ Outcome valid until the next call:
 //!   { "error": string|null,            the call itself could not be made (bad arguments, ...)
 //!     "request": number,
-//!     "hostCalls": [{ "id", "from", "app", "origin", "root", "own", "method", "json", "notification",
+//!     "hostCalls": [{ "id", "from", "app", "origin", "root", "own", "method", "json", "table", "notification",
 //!                     "confirm", "under": string|null, "fuel": number }],
 //!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json", "live": {..}|null,
 //!                     "beside": {..}|null }],
@@ -118,8 +120,8 @@
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
 //! Envelopes between modules are packed (pssz) and pass through untouched;
-//! everything the host itself reads or writes is JSON, so it needs no
-//! packing code of its own.
+//! table calls carry PSSZ arguments at `table` (ptr, len) with empty `json`.
+//! The host copies the arguments before the next call into this module.
 //!
 //! A plugin another plugin addresses must have been added before: loading
 //! is the host's and is not synchronous in a browser. One that was not is
@@ -131,7 +133,10 @@ use crate::reflect::{quoted, Reflect};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
 use psibase_client_plugin::names::AccountNumber;
-use psio::JsonText;
+use psio::PsszPack;
+
+#[path = "table_wire.rs"]
+mod table_wire;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -150,7 +155,7 @@ thread_local! {
     static STATE: RefCell<Option<State>> = RefCell::new(None);
     static OUT: RefCell<Vec<u8>> = RefCell::new(Vec::new());
     /// The bytes of the live answers of the outcome given last (`LiveItemOut`),
-    /// and of the byte values of its replies (`BesideOut`).
+    /// the byte values of its replies (`BesideOut`), and pending table arguments.
     static ANSWERS: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
     /// The byte values given for the call made next (`beside`).
     static BESIDE: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
@@ -182,8 +187,8 @@ struct State {
     plugins: HashMap<String, Reflect>,
     /// The host's own interface, for its calls' arguments and results.
     host: Reflect,
-    /// Calls from pages that are open: (app, method) by request number.
-    calls: HashMap<u64, (String, String)>,
+    /// A page needs its typed result. A host refresh (None) needs only completion.
+    calls: HashMap<u64, Option<(String, String)>>,
     /// Host calls that are open: the method by id (for the reply's type).
     host_calls: HashMap<u64, String>,
     /// The open `present` host calls: whose view, and for which request,
@@ -197,7 +202,7 @@ struct State {
     beside: HashSet<u64>,
 }
 
-#[derive(Default, JsonText)]
+#[derive(Default, PsszPack)]
 #[psio(rename_all = "camelCase")]
 struct HostCallOut {
     id: u64,
@@ -211,6 +216,7 @@ struct HostCallOut {
     own: bool,
     method: String,
     json: String,
+    table: Option<BytesAt>,
     notification: bool,
     confirm: bool,
     under: Option<String>,
@@ -221,14 +227,14 @@ struct HostCallOut {
     permission: Option<String>,
 }
 
-#[derive(Default, JsonText)]
+#[derive(Default, PsszPack)]
 #[psio(rename_all = "camelCase")]
 struct JoinedOut {
     service: String,
     how: String,
 }
 
-#[derive(Default, JsonText)]
+#[derive(Default, PsszPack)]
 #[psio(rename_all = "camelCase")]
 struct OutsideOut {
     to: String,
@@ -244,14 +250,14 @@ struct OutsideOut {
 
 /// A reply's byte values: what their markers in its JSON begin with, and
 /// where each one's bytes are in this module's memory, until the next call.
-#[derive(Default, JsonText)]
+#[derive(Default, PsszPack)]
 #[psio(rename_all = "camelCase")]
 struct BesideOut {
     marker: String,
     bytes: Vec<BytesAt>,
 }
 
-#[derive(Default, JsonText)]
+#[derive(Default, PsszPack)]
 #[psio(rename_all = "camelCase")]
 struct BytesAt {
     ptr: u32,
@@ -260,7 +266,7 @@ struct BytesAt {
 
 /// One answer of a live query: `ptr`, `len` are its bytes in this module's
 /// memory, until the next call.
-#[derive(Default, JsonText)]
+#[derive(Default, PsszPack)]
 #[psio(rename_all = "camelCase")]
 struct LiveItemOut {
     block: u32,
@@ -270,7 +276,7 @@ struct LiveItemOut {
     len: u32,
 }
 
-#[derive(Default, JsonText)]
+#[derive(Default, PsszPack)]
 #[psio(rename_all = "camelCase")]
 struct Outcome {
     error: Option<String>,
@@ -297,9 +303,9 @@ unsafe fn text(ptr: *const u8, len: usize) -> String {
 }
 
 fn give(outcome: &Outcome) -> u64 {
-    let json = psio::to_json(outcome).into_bytes();
+    let packed = psio::to_pssz(outcome);
     OUT.with(|out| {
-        *out.borrow_mut() = json;
+        *out.borrow_mut() = packed;
         let out = out.borrow();
         ((out.as_ptr() as u64) << 32) | out.len() as u64
     })
@@ -307,7 +313,18 @@ fn give(outcome: &Outcome) -> u64 {
 
 impl State {
     fn host_call(&mut self, call: HostCall) -> HostCallOut {
-        let json = if call.method == SUBMIT {
+        let mut table = None;
+        let json = if table_wire::is_table(&call.method) {
+            table = table_wire::request(&call.method, call.body).map(|bytes| {
+                let at = BytesAt {
+                    ptr: bytes.as_ptr() as u32,
+                    len: bytes.len() as u32,
+                };
+                ANSWERS.with(|kept| kept.borrow_mut().push(bytes));
+                at
+            });
+            Ok(String::new())
+        } else if call.method == SUBMIT {
             psio::from_pssz::<Submit>(&call.body)
                 .map(|s| psio::to_json(&s))
                 .map_err(|e| e.to_string())
@@ -350,6 +367,7 @@ impl State {
             method: call.method,
             // What cannot be read is the host's to refuse.
             json: json.unwrap_or_else(|e| format!("{{\"unreadable\":{}}}", quoted(&e))),
+            table,
             notification: call.notification,
             confirm: call.confirm,
             under: call.under,
@@ -414,6 +432,16 @@ impl State {
                 } else {
                     self.beside.remove(&id)
                 };
+                if matches!(asked, Some(None)) {
+                    return OutsideOut {
+                        to: message.to,
+                        from: message.from,
+                        in_reply_to: Some(id),
+                        method: message.method,
+                        ..OutsideOut::default()
+                    };
+                }
+                let asked = asked.flatten();
                 if message.method == ERROR {
                     let why = psio::from_pssz::<String>(&message.body)
                         .unwrap_or_else(|_| "failed".to_string());
@@ -528,8 +556,9 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 
 /// During the import `deliver`: one envelope the module sent.
 #[no_mangle]
-pub unsafe extern "C" fn sent(ptr: *const u8, len: usize) {
-    let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
+pub unsafe extern "C" fn sent(ptr: *mut u8, len: usize) {
+    // Each outgoing envelope is a fresh alloc in broker.ts, transferred once.
+    let bytes = Vec::from_raw_parts(ptr, len, len.max(1));
     SENT.with(|s| s.borrow_mut().push(bytes));
 }
 
@@ -896,7 +925,7 @@ fn request(
                 if shown {
                     state.broker.show_others_for(request);
                 }
-                state.calls.insert(request, (app, method));
+                state.calls.insert(request, Some((app, method)));
                 if with_bytes {
                     state.beside.insert(request);
                 }
@@ -909,6 +938,87 @@ fn request(
                 )
             }
         }
+    })
+}
+
+/// A synthetic refresh uses ordinary view authority and the receiving plugin's schema.
+/// Both buffers are transferred from alloc by Broker.sharedChanged.
+#[no_mangle]
+pub unsafe extern "C" fn shared_changed(
+    app: *mut u8,
+    app_len: usize,
+    ptr: *mut u8,
+    len: usize,
+    now: u64,
+) -> u64 {
+    let app = Vec::from_raw_parts(app, app_len, app_len.max(1));
+    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    let Ok(app) = String::from_utf8(app) else {
+        return give(&Outcome {
+            error: Some("invalid app".into()),
+            ..Outcome::default()
+        });
+    };
+    with(|state| {
+        let method = "shared_changed";
+        let Some(plugin) = state.plugins.get(&app) else {
+            return give(&Outcome {
+                error: Some(format!("{app} has no client plugin here")),
+                ..Outcome::default()
+            });
+        };
+        if let Err(e) = plugin.check_request(method, &body) {
+            return give(&Outcome {
+                error: Some(e.to_string()),
+                ..Outcome::default()
+            });
+        }
+        state.broker.set_now(now);
+        let request = state
+            .broker
+            .request_as(&view_address(&app), &app, method, body);
+        state.calls.insert(request, None);
+        state.settle(
+            now,
+            Outcome {
+                request,
+                ..Outcome::default()
+            },
+        )
+    })
+}
+
+/// The reply belongs to a pending table operation, never a presentation or transaction.
+#[no_mangle]
+pub unsafe extern "C" fn table_reply(
+    id: u64,
+    failed: u32,
+    ptr: *mut u8,
+    len: usize,
+    now: u64,
+) -> u64 {
+    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    with(|state| {
+        if let Some(method) = state
+            .host_calls
+            .get(&id)
+            .filter(|m| table_wire::is_table(m))
+            .cloned()
+        {
+            state.host_calls.remove(&id);
+            if failed != 0 {
+                let why = psio::from_pssz::<String>(&body)
+                    .unwrap_or_else(|_| "invalid table error".into());
+                state.broker.host_fail(id, &why);
+            } else if let Some(reply) = table_wire::reply(&method, body) {
+                state
+                    .broker
+                    .host_reply(id, psibase_client_plugin::envelope::OK, reply);
+            } else {
+                state.broker.host_fail(id, "invalid table result");
+            }
+        }
+        state.settle(now, Outcome::default())
     })
 }
 
@@ -926,6 +1036,9 @@ pub unsafe extern "C" fn host_reply(
         let Some(asked) = state.host_calls.get(&id).cloned() else {
             return state.settle(now, Outcome::default());
         };
+        if table_wire::is_table(&asked) {
+            return state.settle(now, Outcome::default());
+        }
         if method != psibase_client_plugin::envelope::NEXT {
             state.host_calls.remove(&id);
         }

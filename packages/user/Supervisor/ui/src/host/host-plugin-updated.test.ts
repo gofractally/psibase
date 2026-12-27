@@ -150,6 +150,11 @@ const made = (user = "alice") => {
         cancel: (_app: string, asked: number) => (waiting.delete(asked), broker.cancelled.push(asked), outcome()),
         /** What the host answered a module's host call with. */
         answered: [] as string[],
+        tableReply: (id: number, failed: boolean, body: Uint8Array) => {
+            expect(failed).toBe(true);
+            broker.answered.push(`${id} error "${psio.utf8.decode(body)}"`);
+            return outcome();
+        },
         hostReply: (id: number, method: string, json: string) => (broker.answered.push(`${id} ${method} ${json}`), outcome()),
         loaded: [] as string[],
         pluginLoaded: (app: string, added: boolean) => (broker.loaded.push(`${app} ${added}`), outcome()),

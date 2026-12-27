@@ -1167,7 +1167,7 @@ const COULD_NOT_ASK = "the network could not be asked for the user's auto-fill s
 const NOTHING_KEPT: AutoFillKept = { on: true, thresholdPercent: 20, topUp: 0n };
 /**
  * The user's auto-fill setting, read now. THE SETTING IS THE DEVICE'S: `kept` answers the resource app's row in
- * the host's own tables for this user (lowercase hex; null: no row, and the defaults stand), which is where the
+ * the host's own tables for this user (packed bytes, or null for the defaults), which is where the
  * plugin itself reads it when it adds a refill. It is not asked of the plugin: the host reads the row. THE CHAIN
  * IS ASKED TWO THINGS, each of the service whose own it is, with the user's token (`ask` posts one GraphQL query
  * and answers the body's text; rejecting, or answering undefined, when the node did not answer): the billing token

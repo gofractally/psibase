@@ -50,7 +50,8 @@ import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
-import type { Page, TableStore, Write } from "./tables";
+import type { TableStore } from "./tables";
+import { isTableMethod, tableRequest, tableWire } from "./table-wire";
 import { isSharedTable, sharedTables } from "./device-policy";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
@@ -1013,6 +1014,13 @@ export class ClientHost {
      * `reads`: THE CALL ONLY READS, by the frame's word (`Open.reads`): kept with the open call.
      */
     call(channel: Channel, id: number, method: string, args: string, beside?: Beside, reads?: true) {
+        if (typeof args !== "string") {
+            return channel.send({ kind: "reply", id, ok: false, source: "host", code: "bad-arguments", message: "expected page arguments" });
+        }
+        this.invoke(channel, id, method, args, beside, reads);
+    }
+
+    private invoke(channel: Channel, id: number, method: string, args: string | Uint8Array, beside?: Beside, reads?: true) {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
@@ -1026,11 +1034,15 @@ export class ClientHost {
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const outcome = beside
-                    ? this.broker!.callBeside(channel.app, method, args, beside, isDocked(channel), this.deps.now())
-                    : isDocked(channel)
-                      ? this.broker!.callShown(channel.app, method, args, this.deps.now())
-                      : this.broker!.call(channel.app, method, args, this.deps.now());
+                const broker = this.broker!;
+                const now = this.deps.now();
+                const outcome = typeof args !== "string"
+                    ? broker.sharedChanged(channel.app, args, now)
+                    : beside
+                      ? broker.callBeside(channel.app, method, args, beside, isDocked(channel), now)
+                      : isDocked(channel)
+                        ? broker.callShown(channel.app, method, args, now)
+                        : broker.call(channel.app, method, args, now);
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
@@ -1251,7 +1263,7 @@ export class ClientHost {
 
     // Refresh derived views only in plugins already running. Replication
     // itself never loads an app. This synthetic read has no UI or signing authority.
-    async sharedChanged(app: string, tables: string[], keys: ReadonlyMap<string, string[]>) {
+    async sharedChanged(app: string, tables: string[], keys: ReadonlyMap<string, Uint8Array[]>) {
         if (this.ended || !(await this.plugins.get(app)) || this.ended) return;
         for (const table of tables) {
             if (!isSharedTable(app, table) && !(Object.hasOwn(sharedTables, app) && sharedTables[app].includes(table))) continue;
@@ -1259,7 +1271,7 @@ export class ClientHost {
             for (let offset = 0; offset < changed.length; offset += 64) {
                 await new Promise<void>((done) => {
                     const channel: Channel = { app, send: () => done() };
-                    this.call(channel, 0, "shared_changed", JSON.stringify({ table, keys: changed.slice(offset, offset + 64) }), undefined, true);
+                    this.invoke(channel, 0, "shared_changed", tableWire.changed.encode({ table, keys: changed.slice(offset, offset + 64) }), undefined, true);
                 });
             }
         }
@@ -1714,7 +1726,7 @@ export class ClientHost {
                 } else if (message.method === "error") {
                     let text: string;
                     try {
-                        text = String(JSON.parse(message.json));
+                        text = message.json ? String(JSON.parse(message.json)) : "plugin refresh failed";
                     } catch {
                         text = message.json;
                     }
@@ -1811,12 +1823,14 @@ export class ClientHost {
     // without a turn in between, each further one waits for a turn.
     private burst = 0;
     private burstReset: unknown;
-    private answer(id: number, method: "ok" | "next" | "error", json: string) {
+    private answer(id: number, method: "ok" | "next" | "error", body: string | Uint8Array) {
         const give = () => {
             if (this.ended) return;
             // (A subscription that was held and passed on is answered now, or failed: `saysHeld`, when this turn is over.)
             this.passedOn.delete(id);
-            this.process(this.broker!.hostReply(id, method, json, this.deps.now()));
+            this.process(typeof body === "string"
+                ? this.broker!.hostReply(id, method, body, this.deps.now())
+                : this.broker!.tableReply(id, method === "error", body, this.deps.now()));
         };
         if (this.burstReset === undefined)
             this.burstReset = this.deps.setTimeout(() => {
@@ -1898,8 +1912,18 @@ export class ClientHost {
             return;
         }
         // A MODULE WHOSE APP HAS NO CLIENT PLUGIN ANY MORE (`gone`; the broker cannot end it): it is given nothing here.
-        if (call.from !== "host" && this.files.get(call.app)?.runs === false)
-            return call.notification || this.fail(id, failure("host", `${call.app} has no client plugin on the network any more`));
+        const gone = call.from !== "host" && this.files.get(call.app)?.runs === false;
+        if (isTableMethod(call.method)) {
+            const fail = (text: string) => {
+                if (!call.notification) this.answer(id, "error", tableWire.error.encode(text));
+            };
+            if (gone) return fail(failure("host", `${call.app} has no client plugin on the network any more`));
+            return void tableRequest(this.deps.tables, call.app, call.method, call.table, (write) => this.kept(write)).then(
+                (body) => { if (!call.notification) this.answer(id, "ok", body); },
+                (error) => fail(String(error?.message ?? error)),
+            );
+        }
+        if (gone) return call.notification || this.fail(id, failure("host", `${call.app} has no client plugin on the network any more`));
         // WHICH CODE CHECKS A KEY (`keyCheckers`) HAS NO ARGUMENTS, AND NOTHING OF THE CALL'S BODY IS READ: so it is
         // answered here, before the arguments are looked at. A body the broker has no shape for, or one that cannot
         // be read at all, changes neither what is asked of the node nor what is answered.
@@ -2331,12 +2355,6 @@ export class ClientHost {
             // (`key_checkers`, WHICH CODE CHECKS A KEY, is answered above, before the arguments are read: `keyCheckers`.)
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
-            case "table_get":
-                return void settle(this.deps.tables.get(call.app, args.table, args.key));
-            case "table_range":
-                return void settle(this.deps.tables.range(call.app, args.table, args.page as Page));
-            case "table_apply":
-                return void settle(this.kept(this.deps.tables.apply(call.app, args.writes as Write[])));
             case "present": {
                 // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
                 // is put on top, no page of the app is told to show its request or that one waits, and no way to

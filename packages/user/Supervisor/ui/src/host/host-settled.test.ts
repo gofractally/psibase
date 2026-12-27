@@ -5,6 +5,7 @@
 // The broker here is a stand-in (the real one: live-wasm.test.ts).
 import { describe, expect, it } from "vitest";
 
+import { tableWire } from "./table-wire";
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 
@@ -22,7 +23,7 @@ const made = () => {
         setTimeout: () => undefined,
         clearTimeout: () => undefined,
         log: () => undefined,
-        tables: { apply: () => new Promise<void>((kept) => writes.push(kept)) },
+        tables: { apply: () => new Promise<boolean>((kept) => writes.push(() => kept(true))) },
     } as unknown as HostDeps);
     let last = 40;
     const cancelled: number[] = [];
@@ -31,6 +32,7 @@ const made = () => {
         live: () => none({ request: ++last }),
         cancel: (_app: string, request: number) => (cancelled.push(request), none()),
         hostReply: () => none(),
+        tableReply: () => none(),
         listen: () => undefined,
     };
     const inner = host as unknown as { broker: unknown; plugins: Map<string, Promise<boolean>>; channels: Set<Channel>; process(outcome: Outcome): void };
@@ -45,7 +47,7 @@ const made = () => {
     /** The plugin answers the call `request`; with `keeps`: and has the host keep something in its tables with that. */
     const answers = (request: number, app: string, keeps = false) => {
         const reply: Outside = { to: `${app}/view`, from: app, inReplyTo: request, method: "ok", json: "null", live: null } as Outside;
-        const write = { id: 900 + request, from: app, app, origin: app, root: request, method: "table_apply", json: JSON.stringify({ writes: [] }), notification: false } as unknown as HostCall;
+        const write = { id: 900 + request, from: app, app, origin: app, root: request, method: "table_apply", json: "", table: tableWire.apply.encode({ writes: [] }), notification: false } as unknown as HostCall;
         inner.process(none({ outside: [reply], hostCalls: keeps ? [write] : [] }));
     };
     /** Whether `settled()` has resolved, looked at after the turns a promise needs. */

@@ -149,3 +149,25 @@ and `packages/user/Chat/ui/src/identity.ts`.
 for the owning plugin. A `vouch` or `unvouch` name in the Tokens test stub
 (`client-plugin/tests/callers.rs`) does not describe a host service.
 `Broker::presentation_undecided` is exported by `rust/psibase_broker/src/wasm.rs`.
+
+## Binary table transport
+
+Build `supervisor.wasm` and the browser host together. The Wasm broker returns a PSSZ outcome. For `table_get`, `table_apply` and `table_range` it identifies packed arguments in broker memory. Supervisor takes a snapshot before re-entering Wasm or awaiting storage. The broker supplies the authenticated app separately. A table reply can finish only its pending table call. Errors are PSSZ strings. Shared-table notifications carry lists of byte keys and run with read-only view authority.
+
+The public plugin page API has opaque string cursors. The broker translates those at the plugin boundary, including the API convention that an empty string means no bound. Inside Supervisor the cursor is a key. A zero-length byte key is distinct from a missing bound. Keys sort by unsigned byte order, with shorter prefixes first. The database key is `[chain, user, app, table, binary key]`. The value is the exact row bytes. Shared stamps are packed separately. Empty rows exist and a missing value deletes the row. Conditional batches check and write in one IndexedDB transaction.
+
+This development format leaves string-keyed rows out of binary reads and scans. Existing erasure controls still cover the database. There is no old-record reader. This transport adds no encryption. The independent Vault and page protocols keep their existing contracts.
+
+### Reproduce the measurements
+
+Build the broker and the contract 2 fixture in a checkout with the Supervisor development dependencies installed. Run these commands from the repository root.
+
+```sh
+(cd rust && cargo build --locked --release -p psibase_broker --target wasm32-unknown-unknown)
+(cd rust/psibase_broker/tests/live-plugin && cargo build --locked --release --target wasm32-unknown-unknown)
+export LIVE_WASM_SUPERVISOR="$PWD/rust/target/wasm32-unknown-unknown/release/psibase_broker.wasm"
+export LIVE_WASM_PLUGIN="$PWD/rust/psibase_broker/tests/live-plugin/target/wasm32-unknown-unknown/release/live_plugin.wasm"
+node packages/user/Supervisor/ui/test/table-benchmark.mjs
+```
+
+Set `PLAYWRIGHT_CORE` to the installed driver path if needed. To compare two builds, set `BEFORE_UI` to the previous Supervisor UI directory and `BEFORE_WASM` to its matched broker. Both hosts use the same plugin. The benchmark alternates order, warms each size three times and reports fifteen samples per engine. Each operation includes generating a changing non-UTF-8 row, writing it, reading it back through the broker and checking it inside Wasm. Body sizes exclude envelope metadata, IndexedDB overhead and network traffic. The fixture also checks conditional rollback and both directions of pagination.

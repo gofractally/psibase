@@ -93,6 +93,17 @@ describe.skipIf(!built)("binary table calls through the real supervisor.wasm and
                 h.host.end();
             }
         });
+        it(`contract ${contract}: a store failure is returned to the plugin as a packed error`, async () => {
+            const tables = createTableStore("alice", memoryBackend());
+            tables.apply = async () => { throw new Error("storage unavailable — 無"); };
+            const h = made(plugin, { user: "alice", tables });
+            try {
+                const board = await h.page();
+                await expect(board.call("table_probe", { size: 1, run: 1 })).rejects.toThrow("storage unavailable — 無");
+            } finally {
+                h.host.end();
+            }
+        });
         it(`contract ${contract}: a failed conditional batch leaves forward and reverse pages and continuations identical to Rust`, async () => {
             const h = made(plugin, { user: "alice", tables: createTableStore("alice", memoryBackend()) });
             try {
