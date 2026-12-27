@@ -36,6 +36,8 @@ What is looked at, and the rule each finding carries:
                     yarn-dep        a dependency on a removed workspace
   documents         doc-link        a link to a removed file, in a SUMMARY.md, in a
                                     README.md under doc/ or docs/, and in the top README.md
+  tests, scripts,   package-asked   a package handed by name to a chain's boot or install
+  walks                             list, which no build list declares
   everything else   script-path     a tool, a script or a test that names a removed path
                     source-path     source code that does (an include, a file read)
                     data-path       a data file a tool reads that does
@@ -66,6 +68,32 @@ declared. A removed name in a list is the package-dep finding and is not said a 
 time; a name made of a variable is not known by reading. Build lists and manifests under
 doc/, docs/ and external/ are examples and other projects: they declare nothing here and
 their lists are not read.
+
+A test, a live script or a walk ASKS a chain for packages by name, and a chain cannot boot
+with, or install, a package nothing makes. The names are read where they are written out,
+on one line or over many, in these forms (package-asked):
+
+  Rust     #[psibase::test_case(packages("A", ...))]; TestChain::boot(n, &["A", ...]);
+           Net::with(n, &[...]); .boot_with(.., &[...]); booted(...);
+           .install_local(&[...]); package_file("A")
+  C++      DefaultTestChain t{{"A", ...}} and t({"A", ...}); the list that
+           DefaultTestChain::defaultPackages() returns; packages.push_back("A") and
+           packageNames{"A"}; .boot({"A", ...}); DirectoryRegistry(dir).get("A")
+  Python   packages=[...], as an argument or a variable; install_local([...]);
+           boot(node, [...]); add_argument('--packages' or '--install', default=[...]);
+           for package in [...]; .depends('A') of a package the test makes itself
+  Python, and walks (.mjs .cjs .js .ts .mts)
+           a command line of the psibase tool: a list, or a call's arguments, that begins
+           with "install" or "boot" and has an option or a spread in it; the names are its
+           quoted words, but for the word after an option that takes a value
+
+A name is a quoted word of letters and digits that begins with a capital. Each must be a
+declared package. In a Rust test a package that a Cargo.toml of the tree states is taken as
+there too (cargo-psibase packages a test's own crates), and in a Python test so is a package
+the file makes itself (TestPackage('A')). NOT READ, because the name is not written where
+it is handed over: a list kept under another name, a name made of parts, a helper of one
+test file that hands its argument on, and a shell script's command line, whose words are
+not quoted. The files under doc/, docs/ and external/ are not read, nor this check's own.
 
 A cmake TARGET is a removed name too, when a kept cmake file declared it by a plain name
 (ExternalProject_Add, add_custom_target, add_executable, add_library) in lines that named
@@ -724,6 +752,188 @@ def show_sets(top, roots):
     return 1 if wrong else 0
 
 
+# ---------------------------------------------------------------------------- asked
+
+ASKED_NAME = re.compile(r'^[A-Z][A-Za-z0-9]*$')
+ASKED_RUST = ('.rs',)
+ASKED_CPP = ('.cpp', '.hpp', '.h', '.cc')
+ASKED_PYTHON = ('.py',)
+ASKED_WALK = ('.mjs', '.cjs', '.js', '.ts', '.mts')
+# The forms a list of packages is written in: (what the list is, in words; the text up to
+# and with the bracket that opens it). Every quoted name inside that bracket is read.
+ASKED_FORMS = {
+    ASKED_RUST: [
+        ("a test case's packages", r'\btest_case\s*\(\s*packages\s*\('),
+        ('a chain booted with a list', r'\bTestChain::boot\s*\('),
+        ('chains booted with a list', r'\bNet::with\s*\('),
+        ('a chain booted with a list', r'\.boot_with\s*\('),
+        ('a chain booted with a set', r'\bbooted\s*\('),
+        ("a node's packages installed", r'\.install_local(?:_from)?\s*\('),
+        ("a package's file read for an install", r'\bpackage_file\s*\('),
+    ],
+    ASKED_CPP: [
+        ("a test chain's packages",
+         r'\bDefaultTestChain\b\s*>?\s*(?:[A-Za-z_]\w*\s*)?[({]\s*'
+         r'(?:std::vector<std::string>\s*)?\{'),
+        ("the test chain's default packages",
+         r'::defaultPackages\s*\(\s*\)\s*\{\s*return\s*\{'),
+        ("a test chain's packages",
+         r'\b(?:packages|packageNames)\s*\.\s*(?:push_back|emplace_back)\s*\('),
+        ("a test chain's packages", r'\bpackageNames\s*\{'),
+        ('a chain booted with a list', r'\.boot\s*\(\s*\{'),
+        ("a package's file read for an install",
+         r'\bDirectoryRegistry\s*\([^()]*\)\s*\.\s*get\s*\('),
+    ],
+    ASKED_PYTHON: [
+        ('a list of packages to boot or install', r'\bpackages\s*=\s*\['),
+        ("a node's packages installed", r'\binstall_local\s*\(\s*\['),
+        ('a chain booted with a list', r'\bboot\s*\(\s*[A-Za-z_]\w*\s*,\s*\['),
+        ('the packages a script boots or installs by default',
+         r'''\badd_argument\s*\(\s*['"]--(?:packages|install)['"][^()]*?\bdefault\s*=\s*\['''),
+        ('packages installed one after another', r'\bfor\s+package\s+in\s+\['),
+        ("the packages a test's own package needs", r'\.depends\s*\('),
+    ],
+    ASKED_WALK: [],
+}
+# A command line of the psibase tool, in a Python script or a walk: a list, or a call's
+# arguments, that begins with the quoted verb (after at most one name: the tool's own).
+ASKED_VERB = re.compile(r'''[\[(]\s*(?:[A-Za-z_][\w.]*\s*,\s*)?(["'])(?:install|boot)\1\s*[,\])]''')
+ASKED_JOINED = re.compile(r'\s*\+\s*(?:[A-Za-z_][\w.]*\s*\([^()]*\)\s*\+\s*)*\[')
+ASKED_BARE = ('-y', '--yes', '--reinstall', '--local', '--sequenced')    # options with no value
+ASKED_MADE = re.compile(r'''\bTestPackage\s*\(\s*["']([A-Za-z0-9_-]+)["']''')
+ASKED_NOT_READ = NOT_DECLARING + ('tools/basesdk/',)     # and this check's own made-up inputs
+
+
+def asked_tokens(text, at, quotes, comment):
+    """What stands between the bracket at text[at] and the one that closes it, as
+    [(kind, value, line)]: 's' a quoted string, ',' a comma, 'w' anything else (a name, a
+    spread, a bracket inside). And where the closing bracket is; None when there is none."""
+    line = text.count('\n', 0, at) + 1
+    depth, i, n = 0, at, len(text)
+    tokens = []
+    while i < n:
+        c = text[i]
+        if c == '\n':
+            line += 1
+            i += 1
+        elif text.startswith(comment, i):
+            while i < n and text[i] != '\n':
+                i += 1
+        elif c in quotes:
+            j, start = i + 1, line
+            while j < n and text[j] != c:
+                if text[j] == '\\':
+                    j += 1
+                elif text[j] == '\n':
+                    line += 1
+                j += 1
+            tokens.append(('s', text[i + 1:j], start))
+            i = j + 1
+        elif c in '([{':
+            depth += 1
+            if depth > 1:
+                tokens.append(('w', c, line))
+            i += 1
+        elif c in ')]}':
+            depth -= 1
+            if depth <= 0:
+                return tokens, i
+            tokens.append(('w', c, line))
+            i += 1
+        elif c == ',':
+            tokens.append((',', c, line))
+            i += 1
+        elif c.isspace():
+            i += 1
+        else:
+            j = i + 1
+            while j < n and not text[j].isspace() and text[j] not in '()[]{},' + quotes \
+                    and not text.startswith(comment, j):
+                j += 1
+            tokens.append(('w', text[i:j], line))
+            i = j
+    return tokens, None
+
+
+def asked_in_comment(text, at, quotes, comment):
+    """Whether text[at] stands in a comment: after the comment's mark on its line."""
+    head = text[text.rfind('\n', 0, at) + 1:at]
+    for quote in quotes:
+        head = re.sub(r'%s(?:\\.|[^%s\\])*%s' % (quote, quote, quote), '', head)
+    return comment in head or (comment == '//' and head.lstrip().startswith(('*', '/*')))
+
+
+def asked_names(path, text):
+    """The package names `text` hands to a chain's boot or install list, where they are
+    written out in one of the forms: [(name, line, what the list is)]."""
+    lower = path.lower()
+    kind = [suffixes for suffixes in ASKED_FORMS if lower.endswith(suffixes)]
+    if not kind or path.startswith(ASKED_NOT_READ):
+        return []
+    kind = kind[0]
+    quotes = {ASKED_PYTHON: '"\'', ASKED_WALK: '"\'`'}.get(kind, '"')
+    comment = '#' if kind == ASKED_PYTHON else '//'
+    found = []
+    for what, pattern in ASKED_FORMS[kind]:
+        for match in re.finditer(pattern, text, re.S):
+            if asked_in_comment(text, match.start(), quotes, comment):
+                continue
+            tokens, end = asked_tokens(text, match.end() - 1, quotes, comment)
+            if end is not None:
+                found += [(value, line, what) for mark, value, line in tokens if mark == 's']
+    if kind in (ASKED_PYTHON, ASKED_WALK):
+        for match in ASKED_VERB.finditer(text):
+            if asked_in_comment(text, match.start(), quotes, comment):
+                continue
+            tokens, end = asked_tokens(text, match.start(), quotes, comment)
+            while end is not None and ASKED_JOINED.match(text, end + 1):    # [..] + x() + [..]
+                more, end = asked_tokens(text, ASKED_JOINED.match(text, end + 1).end() - 1,
+                                         quotes, comment)
+                tokens += [(',', ',', 0)] + more
+            # Known for a command line by an option or a spread in it; a list of the verb
+            # and bare words alone is not taken for one.
+            if end is None or not any(
+                    (mark == 's' and value.startswith('-'))
+                    or (mark == 'w' and value.startswith(('*', '...')))
+                    for mark, value, _ in tokens):
+                continue
+            before = ''
+            for mark, value, line in tokens:
+                if mark == ',':
+                    continue
+                # (a quoted word right after an option that takes a value is that value)
+                takes = before.startswith('-') and before not in ASKED_BARE and '=' not in before
+                if mark == 's' and not takes:
+                    found.append((value, line, 'a command line of the psibase tool'))
+                before = value if mark == 's' else ''
+    made = set(ASKED_MADE.findall(text)) if kind == ASKED_PYTHON else set()
+    names = []
+    for value, line, what in found:
+        if ASKED_NAME.match(value) and value not in made \
+                and (value, line) not in [(n[0], n[1]) for n in names]:
+            names.append((value, line, what))
+    return names
+
+
+def check_asked(path, text, graph, removed=()):
+    """package-asked: a name handed to a chain's boot or install list that is no declared
+    package. In a Rust test a package that a manifest of the tree states is there too:
+    cargo-psibase packages a test's own crates."""
+    found = []
+    rust = path.lower().endswith(ASKED_RUST)
+    for name, line, what in asked_names(path, text):
+        if name in graph.declared or (rust and name in graph.stated):
+            continue
+        why = 'no build list declares it'
+        if name in removed:
+            why = 'a removed package'
+        elif name in graph.stated:
+            why = 'only the manifest %s names a package so, and no build list packages it' \
+                % graph.stated[name]
+        found.append(Finding(path, line, 'package-asked', '%s, in %s (%s)' % (name, what, why)))
+    return found
+
+
 # ---------------------------------------------------------------------------- lists
 
 def check_apps_toml(path, text, ctx):
@@ -1122,9 +1332,15 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
         text = text_of(name)
         if text is not None:
             findings += check_cargo(name, text, ctx)
-    findings += check_packages(packages_of([(name, text_of(name)) for name in cmake],
-                                           dict((name, text_of(name)) for name in cargo)),
-                               ctx.packages)
+    graph = packages_of([(name, text_of(name)) for name in cmake],
+                        dict((name, text_of(name)) for name in cargo))
+    findings += check_packages(graph, ctx.packages)
+    asking = tuple(suffix for suffixes in ASKED_FORMS for suffix in suffixes)
+    for name in kept:
+        if name.lower().endswith(asking) and not name.startswith(ASKED_NOT_READ):
+            text = read(top, name)             # (not kept: most of the tree's sources)
+            if text is not None:
+                findings += check_asked(name, text, graph, ctx.packages)
     for name in kept:
         base = posixpath.basename(name)
         if name == 'APPS.toml':
@@ -1323,6 +1539,63 @@ SELF_CASES = [
     ('yarn-lock', 'yarn.lock',
      '"@psibase/gone-ui@workspace:packages/user/Gone/ui":\n  version: 0.0.0-use.local\n',
      '"@psibase/kept-ui@workspace:packages/user/Kept/ui":\n  version: 0.0.0-use.local\n'),
+    # package-asked. Beside each case stands SELF_DECLARED: Kept, Other and HttpServer are
+    # declared, TestOnly is a name only a manifest has, Gone left and Nowhere never was.
+    # A Rust test, on one line; the manifest's package is there for a Rust test.
+    ('package-asked', 'packages/user/Kept/service/src/tests.rs',
+     '#[psibase::test_case(packages("Kept", "Gone"))]\nfn asks(chain: psibase::Chain) {}\n',
+     '#[psibase::test_case(packages("Kept", "TestOnly"))]\nfn asks(chain: psibase::Chain) {}\n'),
+    # Over many lines; a name in a comment is not read.
+    ('package-asked', 'packages/user/Kept/service/src/tests.rs',
+     '#[psibase::test_case(packages(\n    "Kept",\n    // "Gone",\n    "Nowhere",\n))]\n'
+     'fn asks(chain: psibase::Chain) {}\n',
+     '#[psibase::test_case(packages(\n    "Kept",\n    // "Gone",\n))]\n'
+     'fn asks(chain: psibase::Chain) {}\n'),
+    # A chain booted by a helper; a list of quoted words in no form is not read.
+    ('package-asked', 'packages/user/Kept/test-service/src/tests.rs',
+     'let chain = TestChain::boot(4, &["Kept", "Gone"]);\npress(&mut picker, &["Home", "End"]);\n',
+     'let chain = TestChain::boot(4, &["Kept"]);\npress(&mut picker, &["Home", "End"]);\n'),
+    ('package-asked', 'packages/user/Kept/service/src/tests/listings.rs',
+     'let mut gone = package_file("Gone");\n', 'let mut other = package_file("Other");\n'),
+    # A C++ test; there the manifest's package is not there.
+    ('package-asked', 'packages/system/Kept/test/Kept-test.cpp',
+     'DefaultTestChain t{{"Kept", "Other", "Gone"}};\n',
+     'DefaultTestChain t{{"Kept", "Other"}};\n'),
+    ('package-asked', 'packages/system/Kept/test/Kept-test.cpp',
+     'auto packages = DefaultTestChain::defaultPackages();\npackages.push_back("TestOnly");\n',
+     'auto packages = DefaultTestChain::defaultPackages();\npackages.push_back("HttpServer");\n'),
+    ('package-asked', 'libraries/psibase/tester/src/DefaultTestChain.cpp',
+     'std::vector<std::string> DefaultTestChain::defaultPackages()\n{\n'
+     '   return {"Kept",  "Other",\n           "Gone", "HttpServer"};\n}\n',
+     'std::vector<std::string> DefaultTestChain::defaultPackages()\n{\n'
+     '   return {"Kept",  "Other",\n           "HttpServer"};\n}\n'),
+    ('package-asked', 'packages/user/Kept/test/Kept-test.cpp',
+     'auto package = DirectoryRegistry(dir).get("Gone");\n',
+     'auto package = DirectoryRegistry(dir).get("Kept");\n'),
+    # A Python script: an argument, a list over two lines, and a package the test makes.
+    ('package-asked', 'programs/psinode/tests/test_kept.py',
+     "a.boot(packages=['Kept', 'Gone'])\n", "a.boot(packages=['Kept', 'foo'])\n"),
+    ('package-asked', 'rust/node/psinode/live/kept_live.py',
+     "for package in ['Kept', 'Other',\n                'Gone', 'HttpServer']:\n"
+     "    install(package)\n",
+     "for package in ['Kept', 'Other',\n                'HttpServer']:\n    install(package)\n"),
+    ('package-asked', 'programs/psinode/tests/test_kept.py',
+     "apps = TestPackage('Apps', '1.0.0').depends('Gone')\n"
+     "a.install(sources=[made], packages=['Apps'])\n",
+     "apps = TestPackage('Apps', '1.0.0').depends('Kept')\n"
+     "a.install(sources=[made], packages=['Apps'])\n"),
+    # A command line: in lists joined by +, and in a walk. An option's value is not a
+    # name ("Prod"), and a call that is no command line is not read ("Install").
+    ('package-asked', 'rust/node/psinode/live/kept_live.py',
+     "run([tool, 'install', '-y'] + node.args() + ['--package-source=' + source, 'Gone'])\n",
+     "run([tool, 'install', '-y'] + node.args() + ['--package-source=' + source, 'Kept'])\n"),
+    ('package-asked', 'packages/local/XKept/ui/e2e/upgrade.mjs',
+     'await P(["boot", "-p", "Prod", ...source, "Kept"]);\n'
+     'const r = await P(["install", "--package-source", NEWER, "-y", "--sign", key, "Gone"]);\n'
+     'chromeTop(host, "install", "Install");\n',
+     'await P(["boot", "-p", "Prod", ...source, "Kept"]);\n'
+     'const r = await P(["install", "--package-source", NEWER, "-y", "--sign", key, "Other"]);\n'
+     'chromeTop(host, "install", "Install");\n'),
 ]
 
 # For target-gone: a kept cmake file as it stood with the removed app, and as it is now.
@@ -1418,7 +1691,8 @@ def self_check(path, text, ctx):
     if path in ('yarn.lock', '.pnp.cjs'):
         return check_lock(path, text, ctx)
     crate = 'packages/user/Kept/service' if path.endswith('.rs') else None
-    found = []
+    found = check_asked(path, text, packages_of([('declared.cmake', SELF_DECLARED)],
+                                                SELF_MANIFESTS), ctx.packages)
     for number, line in enumerate(text.split('\n'), 1):
         found += check_line(path, number, line, ctx, crate)
     return found
@@ -1526,8 +1800,8 @@ RULES = ('still-tracked', 'cmake-subdir', 'cmake-path', 'cmake-test', 'cmake-tar
          'target-gone', 'cmake-crate', 'cmake-workspace', 'package-decl', 'package-source',
          'package-dep', 'package-unknown', 'package-index', 'package-file', 'cargo-member',
          'cargo-path', 'cargo-dep',
-         'cargo-profile', 'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'script-path',
-         'source-path', 'data-path', 'yarn-lock')
+         'cargo-profile', 'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'package-asked',
+         'script-path', 'source-path', 'data-path', 'yarn-lock')
 
 
 def main(argv):
