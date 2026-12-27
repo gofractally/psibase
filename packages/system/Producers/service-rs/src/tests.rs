@@ -2341,3 +2341,150 @@ fn a_candidate_says_who_runs_its_node(chain: psibase::Chain) -> Result<(), psiba
     assert_eq!(card_of(&chain, B), Some(card("bob", b"US")));
     Ok(())
 }
+
+// ---------------------------------------------------------------------
+// A producer whose account's auth service fails every question
+// (gofractally/psibase#3450).
+
+const NO_KEY: &str = "sender does not have a public key";
+
+/// What the two tests below run, with `failing` the producer (one of
+/// the three in force) whose account's auth service fails every call.
+fn with_a_producer_whose_auth_fails(
+    chain: &Chain,
+    failing: AccountNumber,
+) -> Result<(), psibase::Error> {
+    network(chain, &[B, C], false)?;
+    chain.new_account(X)?;
+    // An account on `auth-sig` with no key record: that service ends
+    // every transaction that asks it about this account. (Made while
+    // the three producers are open accounts: the accounts service's own
+    // account, which sends this, is theirs through `root`.)
+    let keyless = account!("keyless");
+    accounts::Wrapper::push(chain)
+        .newAccount(keyless, auth_sig::SERVICE, NewAccountMode::RequireNew)
+        .get()?;
+    let good: Vec<AccountNumber> = [A, B, C].into_iter().filter(|p| *p != failing).collect();
+    // The two others sign with keys of their accounts.
+    let keys = [key(1), key(2)];
+    keyed(chain, good[0], &keys[0]);
+    keyed(chain, good[1], &keys[1]);
+    let both = [&keys[0], &keys[1]];
+    let by = |one: usize, action: Action| push_signed(chain, vec![action], &[&keys[one]]);
+    let proposed_by = |one: usize, change: &Change| {
+        Proposed(by(one, proposing(good[one], change))).get()
+    };
+
+    // While all three answer, a transaction of the joint account that
+    // carries the claims of the two is taken.
+    push_signed(chain, vec![as_the_joint_account(600)], &both).ok()?;
+    assert_eq!(snapshot_interval(chain), Some(600));
+
+    // From here on the third's auth service fails every call. No account
+    // is put on `auth-sig` without a key record by `setAuthServ` (that
+    // service is asked first and refuses), but one was MADE so above,
+    // and the producer's account is given to it: `auth-delg` asks the
+    // owner's auth service, which ends the transaction.
+    push_signed(
+        chain,
+        vec![
+            auth_delegate::Wrapper::pack_from(failing).setOwner(keyless),
+            accounts::Wrapper::pack_from(failing).setAuthServ(AUTH_DELEGATE),
+        ],
+        &[],
+    )
+    .ok()?;
+    assert_eq!(in_force(chain), vec![A, B, C]);
+
+    // (1) THE FAULT OF gofractally/psibase#3450, shown by a run: the
+    // same transaction of the joint account, with the same two claims,
+    // is refused in the failing producer's own words. THIS ASSERTION
+    // TURNS WHEN #3450 IS MENDED: the transaction is then taken, and
+    // the interval is the one it sets.
+    push_signed(chain, vec![as_the_joint_account(1_200)], &both).match_error(NO_KEY)?;
+    assert_eq!(snapshot_interval(chain), Some(600));
+
+    // (4) Its own vote is its own transaction, which its own auth
+    // service refuses: nothing of the decision changes.
+    let open = proposed_by(0, &Change::MaxProducers(21))?;
+    send(chain, voting(failing, open, YES)).match_error(NO_KEY)?;
+    send(chain, voting(failing, open, NO)).match_error(NO_KEY)?;
+    assert_eq!(
+        decision(chain, open).map(|open| (open.yes, open.no)),
+        Some((vec![good[0]], vec![]))
+    );
+
+    // (3) A decision of each road is carried by the two, with the
+    // failing producer in force: one the service makes by its own
+    // write, and those it makes through `root` (as Transact, as the
+    // accounts service).
+    let roads = [
+        Change::MaxProducers(20),
+        Change::SnapshotInterval(3_600),
+        Change::MaxBlockSize(1 << 20),
+        Change::Freeze(X),
+    ];
+    for change in &roads {
+        let id = proposed_by(0, change)?;
+        by(1, voting(good[1], id, YES)).ok()?;
+        assert_eq!(ended(chain, id), Some((APPLIED, 2, 0)), "{change:?}");
+    }
+    assert_eq!(most(chain), Some(20));
+    assert_eq!(snapshot_interval(chain), Some(3_600));
+    assert_eq!(limits(chain).maxBlockSize, 1 << 20);
+    assert!(frozen(chain, X).is_some());
+    assert_eq!(in_force(chain), vec![A, B, C]);
+
+    // (2) The two remove it: carried, and the set to come is the two.
+    let id = proposed_by(0, &Change::Remove(failing))?;
+    by(1, voting(good[1], id, YES)).ok()?;
+    assert_eq!(ended(chain, id), Some((APPLIED, 2, 0)));
+    assert_eq!(pending(chain), Some(good.clone()));
+    settle(chain);
+    assert_eq!(in_force(chain), good);
+    // (and with it gone the joint account's transaction is taken again)
+    push_signed(chain, vec![as_the_joint_account(1_200)], &both).ok()?;
+    assert_eq!(snapshot_interval(chain), Some(1_200));
+    Ok(())
+}
+
+/// S28. ONE PRODUCER WHOSE AUTH SERVICE FAILS CLOSES NO DECISION
+/// (gofractally/psibase#3450). The joint account's authority is proven
+/// by asking each producer's account, in the order of the list, by a
+/// call; a call that fails ends the transaction. So one producer whose
+/// account's auth service fails, asked before enough others have said
+/// yes, closes every transaction sent as the joint account: (1) holds
+/// that fault as it is today.
+///
+/// The decisions do not go that way, and this holds it for every road
+/// a decided change takes: `propose` and `vote` are each producer's
+/// own transaction, which only its own auth service answers for (4);
+/// the votes are counted against the producers in force; and the
+/// change is made by this service's own write or through `root`
+/// (`as_owned`), where Transact finds the joint account standing
+/// behind the account acted for and asks none of the producers (3).
+/// So the two others remove the one that fails (2).
+///
+/// Here the failing producer is the second of the three: the first is
+/// asked and says yes, the second ends the transaction. (As the last
+/// of three under CFT it would not be asked: two are enough.)
+///
+/// Fault it catches: a decided change made by a road that asks the
+/// producers' accounts again (the vote that carries it is refused
+/// whole in the failing producer's words, and nothing the producers
+/// decide can be made while it is in force, its own removal included).
+#[psibase::test_case(packages("Producers"))]
+fn a_producer_whose_auth_fails_closes_no_decision(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    with_a_producer_whose_auth_fails(&chain, B)
+}
+
+/// S28, with the failing producer FIRST in the list: the first one the
+/// joint account's check asks.
+#[psibase::test_case(packages("Producers"))]
+fn the_first_producer_whose_auth_fails_closes_no_decision(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    with_a_producer_whose_auth_fails(&chain, A)
+}
