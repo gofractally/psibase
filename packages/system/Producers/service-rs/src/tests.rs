@@ -1,9 +1,7 @@
 //! The service on a tester chain: what the producers decide, who may,
 //! and what is said of it.
 //!
-//! Run by `cargo-psibase --manifest-path <this crate's Cargo.toml> test`
-//! STARTED OUTSIDE THIS CRATE'S FOLDER: started inside it, the test
-//! module is given the service's own 16 KiB stack (.cargo/config.toml).
+//! Run by `cargo-psibase --manifest-path <this crate's Cargo.toml> test`.
 //! The service the chain runs is the one of the Producers package in the
 //! package set the tester is given, not this crate as it is being
 //! tested: the package is built from this crate first.
