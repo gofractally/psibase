@@ -63,7 +63,6 @@ function(add suffix)
         VerifyK1/include
         VerifyR1/include
         VirtualServer/service/cpp/include
-        WsAuth/service/cpp/include
     )
 endfunction(add)
 

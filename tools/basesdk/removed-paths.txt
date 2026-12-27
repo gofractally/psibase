@@ -107,3 +107,46 @@ packages/user/Cli/
 # stay as they are; each runs where the app is installed from its own repository:
 # packages/user/Home/ui/e2e/home.mjs, packages/user/Tokens/ui/e2e/dock.mjs,
 # packages/local/XAdmin/ui/e2e/production-walk.mjs (its STORE_WITHOUT setting).
+
+## psinet: what a launched network adds to the smallest boot
+# The smallest boot is 40 packages: what the set Minimal needs, without billing, the token
+# service and NFTs, and with all seven signature checkers. These eleven package folders,
+# and the login prompt inside Host's folder, hold none of the 40, and no crate that stays
+# depends on them. Those not yet sorted (BrotliCodec, Identity, SimpleService, WebCrypto)
+# go to psinet with the rest.
+# The last tree of next that holds them: ca1951cb05.
+packages/system/AuthRecover/
+packages/system/WsAuth/
+packages/user/BrotliCodec/
+packages/user/Genesis/
+packages/user/Home/
+# The login prompt is a package of its own inside Host's folder (HostLoginPrompt, not one
+# of the 40). Its plugin is built against the invite plugin's interface and goes with it.
+packages/user/Host/LoginPrompt/
+packages/user/Identity/
+packages/user/Invite/
+packages/user/SimpleService/
+packages/user/SingleProd/
+packages/user/WebCrypto/
+packages/user/Www/
+# The accounts page's status list cites two of these folders' files as text.
+#~ packages/system/Accounts/ui/src/spec-status.ts packages/user/Home/
+#~ packages/system/Accounts/ui/src/spec-status.ts packages/user/Invite/
+
+## own repository: the apps outside the smallest boot
+# Eleven apps, each with its service, plugins and pages. None is among the 40 packages of
+# the smallest boot and no crate that stays depends on them.
+# The last tree of next that holds them: ca1951cb05.
+packages/user/Activity/
+packages/user/Contacts/
+packages/user/Escrow/
+packages/user/Evaluations/
+packages/user/Favor/
+packages/user/Forum/
+packages/user/KeyNotes/
+packages/user/Mailbox/
+packages/user/Mining/
+# The miner's proxy is built against the mining app's crates by path and goes with it.
+rust/psibase_mining_proxy/
+packages/user/PowerPlay/
+packages/user/Subgroups/

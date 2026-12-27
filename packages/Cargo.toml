@@ -15,7 +15,6 @@ members = [
     "system/Producers/plugin/",
     "user/Aes/plugin",
     "user/Base64/plugin",
-    "user/BrotliCodec/plugin",
     "user/ClientData/plugin",
     "user/Config/plugin",
     "user/Explorer/plugin",
@@ -29,14 +28,11 @@ members = [
     "user/Host/plugin/db",
     "user/Host/plugin/prompt",
     "user/Host/plugin/types",
-    "user/Host/LoginPrompt/plugin",
-    "user/Invite/plugin",
     "user/Kdf/plugin",
     "user/KvTests/plugin",
     "user/Packages/plugin",
     "user/Permissions/plugin",
     "user/Sites/plugin",
-    "user/WebCrypto/plugin",
 ]
 resolver = "2"
 

@@ -74,61 +74,6 @@
   "max": 80
  },
  {
-  "service": "forum",
-  "what": "the emit site: every event an action of the rules reports",
-  "path": "packages/user/Forum/service/src/lib.rs",
-  "line": 110,
-  "symbol": "fn act<T>("
- },
- {
-  "service": "forum",
-  "what": "the events",
-  "path": "packages/user/Forum/core/src/events.rs",
-  "line": 46,
-  "symbol": "pub enum Event {"
- },
- {
-  "service": "forum",
-  "what": "the number of each event",
-  "path": "packages/user/Forum/core/src/events.rs",
-  "line": 54,
-  "symbol": "pub const CHANGED: u8 = 0;",
-  "max": 6,
-  "plain": true
- },
- {
-  "service": "forum",
-  "what": "the record given to the node, with who may read it",
-  "path": "packages/user/Forum/core/src/events.rs",
-  "line": 63,
-  "symbol": "pub fn pack(&self) -> Option<Vec<u8>>",
-  "max": 60
- },
- {
-  "service": "escrow",
-  "what": "the emit site",
-  "path": "packages/user/Escrow/service/src/chain.rs",
-  "line": 78,
-  "symbol": "fn stream(audience: &Audience, index: u8, data: &[u8])",
-  "calls": "\\bstream\\("
- },
- {
-  "service": "escrow",
-  "what": "where an event of the rules is given its audience and its bytes",
-  "path": "packages/user/Escrow/service/src/chain.rs",
-  "line": 160,
-  "symbol": "fn emit(&mut self, event: Event)",
-  "max": 60
- },
- {
-  "service": "escrow",
-  "what": "the events",
-  "path": "packages/user/Escrow/core/src/lib.rs",
-  "line": 213,
-  "symbol": "pub enum Event {",
-  "max": 60
- },
- {
   "service": "ipfs",
   "what": "an emit site: this account's files changed",
   "path": "packages/user/Ipfs/service/src/store.rs",

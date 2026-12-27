@@ -1,7 +1,0 @@
-package brotli-codec:plugin;
-
-world impl {
-    include host:client/imports;
-    include host:http/imports;
-    export api;
-}

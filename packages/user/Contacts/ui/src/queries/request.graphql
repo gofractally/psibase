@@ -1,3 +1,0 @@
-query($id: String!) {
-    request(id: $id) { id app origin what text askedAt }
-}

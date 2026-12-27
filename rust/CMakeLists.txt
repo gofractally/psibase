@@ -413,12 +413,6 @@ add_test(
 )
 set_tests_properties(rs-test-client-plugin-runtime PROPERTIES TIMEOUT 1200)
 
-# Unit tests of the browser signing plugin, run natively.
-add_test(
-    NAME plugin-web-crypto-tests
-    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p web-crypto
-)
-
 # What auth-delg's plugin decides and packs for an owned account (the roles
 # hook: level, wrap, render), run natively.
 add_test(
@@ -464,13 +458,6 @@ add_test(
     NAME Profiles-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p profiles-core -p profiles-client-plugin -p profiles-client-api -p profiles-cli-view
 )
-# contacts' client plugin with a played host (packages/user/Contacts/client-plugin: its live queries over the
-# rows it holds, what it asks of Profiles' plugin, what other apps get) and its terminal view with a played
-# plugin (packages/user/Contacts/cli-view).
-add_test(
-    NAME Contacts-client-tests
-    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p contacts-client-plugin -p contacts-client-api -p contacts-cli-view
-)
 # tokens' client plugin with a played host (packages/user/Tokens/client-plugin: its tables kept current by
 # the service's events, the wallet's words and forms, what it packs and sends, who may call each method, and
 # accounts whose names are hashed: tests/long_names.rs) and its terminal view with a played plugin
@@ -479,8 +466,8 @@ add_test(
     NAME Tokens-client-tests
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests -p tokens-client-plugin -p tokens-client-api -p tokens-cli-view
 )
-# The six build into one cargo target directory: one at a time there.
-set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Contacts-client-tests Tokens-client-tests PROPERTIES
+# The five build into one cargo target directory: one at a time there.
+set_tests_properties(auth-delg-client-plugin-tests auth-multi-client-plugin-tests Accounts-client-tests Profiles-client-tests Tokens-client-tests PROPERTIES
     RESOURCE_LOCK auth-delg-client-tests-target TIMEOUT 1800)
 
 # The account's page (packages/system/Accounts/ui): its unit tests, with the project's installed packages
@@ -522,25 +509,6 @@ add_test(
 )
 set_tests_properties(Profiles-ui-tests PROPERTIES TIMEOUT 600)
 
-# The Contacts pages (packages/user/Contacts/ui): their unit tests, in the same form.
-add_test(
-    NAME Contacts-ui-tests
-    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Contacts/ui
-)
-set_tests_properties(Contacts-ui-tests PROPERTIES TIMEOUT 600)
-
-# PowerPlay's page (packages/user/PowerPlay/ui): its unit tests. They read the page's prepared queries
-# (ui/src/generated), which the page's build writes, and the page's miner as built (client-plugin/dist/miner.wasm:
-# the tries of a run are compared with the round's program run by itself): build `PowerPlay_js` and
-# `ClientPlugins` first.
-add_test(
-    NAME PowerPlay-ui-tests
-    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/PowerPlay/ui
-)
-set_tests_properties(PowerPlay-ui-tests PROPERTIES TIMEOUT 600)
-
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.
@@ -550,15 +518,6 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
 )
 set_tests_properties(Supervisor-ui-tests PROPERTIES TIMEOUT 600)
-
-# Home's page (packages/user/Home/ui): its whole unit-test suite, in the same form. It had no entry, so no
-# gate, train or nightly ran it; it ran by hand only.
-add_test(
-    NAME Home-ui-tests
-    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Home/ui
-)
-set_tests_properties(Home-ui-tests PROPERTIES TIMEOUT 600)
 
 # Every other page's unit tests (23 folders): rust/page-unit-tests.cmake.
 set(PAGE_UNIT_TESTS_PACKAGES ${CMAKE_CURRENT_SOURCE_DIR}/../packages)
@@ -610,21 +569,10 @@ if(RUST_HOST_TRIPLE)
     set(ipfs_tests Ipfs-client-tests)
 endif()
 
-# The landing page's client plugin with a played host: which of the
-# network's apps it says are installed (gofractally/psibase#2438).
-set(www_tests)
-if(RUST_HOST_TRIPLE)
-    add_test(
-        NAME Www-client-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/www-tests --target ${RUST_HOST_TRIPLE} -p www-client-plugin
-    )
-    set(www_tests Www-client-tests)
-endif()
-
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests rs-test-terminal rs-reproducible-wasm plugin-web-crypto-tests ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests rs-test-terminal rs-reproducible-wasm ${ipfs_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # NATIVE TESTS THAT HAD NO ENTRY. A count on head 0e403fc8e2 found 195 Rust crates with tests and 86 of them with
@@ -674,18 +622,8 @@ add_client_plugin_tests(AppStore appstore-client-plugin)
 # both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)
 add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
-add_client_plugin_tests(Favor favor-client-plugin)
-add_client_plugin_tests(Forum forum-client-plugin)
 add_client_plugin_tests(Hosts hosts-client-plugin)
-add_client_plugin_tests(Home home-client-plugin)
-add_client_plugin_tests(Invite invite-client-plugin)
-add_client_plugin_tests(Mailbox mailbox-client-plugin)
-add_client_plugin_tests(Mining mining-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
-# PowerPlay's (packages/user/PowerPlay): the plugin's live query and intents with a played host, the rules the
-# service shares with it (core), the round's program against its reference (generator), and the page's miner
-# against the rules.
-add_client_plugin_tests(PowerPlay powerplay-core powerplay-generator powerplay-client-plugin powerplay-client-api powerplay-miner)
 add_client_plugin_tests(Relay relay-client-plugin)
 if(RUST_HOST_TRIPLE)
     add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
@@ -706,19 +644,18 @@ endif()
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
 # NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
 add_user_workspace_tests(TerminalViews-tests
-    auth-multi-cli-view auth-sig-cli-view favor-cli-view forum-cli-view hosts-cli-view invite-cli-view
-    key-notes-cli-view mailbox-cli-view www-cli-view)
+    auth-multi-cli-view auth-sig-cli-view hosts-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
-    bridge-core escrow-core event-wire favor-core forum-core merkle-core mining-core
+    bridge-core event-wire merkle-core
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
-add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
+add_user_workspace_tests(QueryServices-host-tests r-appstore r-nft r-tokens)
 # x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
 # rs-test-XFiles; a chain test cannot make a node's file store refuse).
 add_user_workspace_tests(XFiles-host-tests x-files)
 # The plugins of the older kind and the miner: their tests that need no host.
-add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
+add_user_workspace_tests(OlderPlugins-host-tests tokens-plugin)
 
 # The same for the workspace packages/system (in the target folder of rs-test-p384-signer-vectors): the
 # shared account's rules and the two verify services' published vectors.
@@ -737,7 +674,7 @@ if(SIGNER_HOST_TRIPLE)
     # No entry ran them before.
     add_test(
         NAME SystemPlugins-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} --no-fail-fast -p credentials-plugin -p auth-recover-plugin --test claim
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} --no-fail-fast -p credentials-plugin --test claim
     )
     set_tests_properties(SystemPlugins-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
 endif()
@@ -756,32 +693,6 @@ add_test(
     COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p transact -p transact-admin
 )
 set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
-
-# The invite plugin's own test (packages/user/Invite/plugin/tests/read.rs): what a read of an
-# invite came to, from what the post of its query came back with. It includes `src/read.rs` and
-# links nothing of the component's bindings, so the one test target is named (`--test read`), as
-# `--test logic` is for auth-multi's plugin above; nothing else of this plugin has been built for
-# the host, which is why it is not in the list of plugin-components-tests. No entry ran it before.
-add_test(
-    NAME plugin-invite-tests
-    COMMAND cargo test -r
-        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
-        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
-        -p invite --test read
-)
-
-# The login prompt plugin's own test (packages/user/Host/LoginPrompt/plugin/tests/invited.rs):
-# what `can-create-account`, `create-account` and `connect-account` answer where the read of the
-# invite or the log-in fails, and the order `connect-account` acts in. It includes
-# `src/invited.rs` and links nothing of the component's bindings, so the one test target is named
-# (`--test invited`), as for the invite plugin above. No entry ran it before.
-add_test(
-    NAME plugin-login-prompt-tests
-    COMMAND cargo test -r
-        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
-        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
-        -p login-prompt --test invited
-)
 
 # host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where
 # the node no longer takes the token kept for the app (the token dropped, the log-in signed anew
