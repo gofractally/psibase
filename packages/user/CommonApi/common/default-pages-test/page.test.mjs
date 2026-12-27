@@ -1,7 +1,7 @@
 // The "nothing here yet" page (../default-pages), run with a stand-in for
 // the browser: its links are made from the page's own address and nothing
 // else, and "publish one here" leads to the account's site folder in the
-// Files app.
+// Files app. And what the page says of publishing, word for word.
 //
 //   node --test packages/user/CommonApi/common/default-pages-test/page.test.mjs
 //
@@ -61,6 +61,30 @@ test("the link leads to the site folder, in Files, of the account in the address
         // Everything it asks, it asks of its own host.
         assert.ok(page.asked.every((target) => target.startsWith("/proxy/")), page.asked.join(" "));
     }
+});
+
+// What a person reads in the paragraph that is shown where the network has
+// the Files app: where the files are kept, then the two ways to publish
+// them, the Files app's button first and the command line second, one
+// sentence each.
+test("the page says to press Publish in Files first, and names the command line second", () => {
+    const html = fs.readFileSync(new URL("../default-pages/index.html", import.meta.url), "utf8");
+    const paragraph = /<p data-files hidden>([\s\S]*?)<\/p>/.exec(html);
+    assert.ok(paragraph, "the paragraph that the page's script shows where there is a Files app");
+    const said = paragraph[1].replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+    assert.equal(
+        said,
+        "Keep its files in your site folder in Files: the address opens the folder's index.html. " +
+            "The folder is shown at this address once you press Publish there. " +
+            "From a command line, psibase files upload --to site or psibase files deploy publishes it too.",
+    );
+    // The commands are set as code, each whole.
+    assert.deepEqual(
+        [...paragraph[1].matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1]),
+        ["psibase files upload --to site", "psibase files deploy"],
+    );
+    // A person is not told that a folder kept there is shown: only that it is once published.
+    assert.ok(!/\blive\b/.test(said));
 });
 
 test("on a network without the Files app there is no link to it", async () => {

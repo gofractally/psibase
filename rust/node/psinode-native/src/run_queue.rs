@@ -466,16 +466,26 @@ pub fn run_action(
             token: Err(Error::msg("block context has no writer")),
         };
     };
-    // `called`: the run of a claim's code called other code. Its token
-    // then stands for nothing a check of a claim accepts
-    // (`BlockContext::claim_run_context`).
-    let token_of = |failed: bool, called: bool| -> Result<Checksum256> {
+    // WHAT THE TOKEN OF A CLAIM'S RUN IS MADE OVER besides its action
+    // (doc/consensus/claims-build.md, 4.5). A run that made no call: the
+    // claim's code and the limits for proofs, the bytes it has always
+    // been. A run that made a call and ACCEPTED (`calls`): those, the
+    // limit of open calls it was held to and each code it called
+    // (`BlockContext::claim_calling_context`). A run that made a call and
+    // did not accept (`made_call` alone): a value no check of a claim
+    // expects, as before.
+    let token_of = |failed: bool, made_call: bool, calls: Option<&Calls>| -> Result<Checksum256> {
         let _session = bc.db.start_write(writer.clone())?;
         let context = if row.mode == RunMode::VERIFY {
             // (code the chain does not hold: the run failed, and no check
             // expects the token of a failure)
-            bc.claim_run_context(action.service, called)?
-                .unwrap_or([0u8; 32])
+            match calls {
+                Some(calls) => {
+                    bc.claim_calling_context(action.service, calls.depth_limit, &calls.called)?
+                }
+                None => bc.claim_run_context(action.service, made_call)?,
+            }
+            .unwrap_or([0u8; 32])
         } else {
             [0u8; 32]
         };
@@ -493,7 +503,7 @@ pub fn run_action(
     }
     let budget = bc.system_context.thread_budget.borrow().clone();
 
-    let (trace, called, run) = {
+    let (trace, made_call, run, calls) = {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let result = (|| -> Result<()> {
             let _session = bc.db.start_write(writer.clone())?;
@@ -538,6 +548,7 @@ pub fn run_action(
                 if row.mode == RunMode::VERIFY {
                     // (counted, like any run of a claim's code)
                     tc.count_pre_check()?;
+                    crate::claim_memory::count_on_worker();
                 }
                 let result = tc.exec_non_trx_action(0, action.clone());
                 // Over what it was given, whatever else it did
@@ -580,21 +591,41 @@ pub fn run_action(
                 usage.add_time(UsageField::CallbackNs, time);
             }
         }
-        // What a pre-check that accepted and called nothing used: the
-        // check of the claim's transaction holds the claim to its budget
-        // by it, where it is handed this run's token.
+        // What a pre-check that accepted used: the check of the claim's
+        // transaction holds the claim to its budget by it, where it is
+        // handed this run's token and the token stands for the run.
         let run = if row.mode == RunMode::VERIFY && result.is_ok() {
-            tc.claim_run().filter(|run| run.called == 0)
+            tc.claim_run()
         } else {
             None
         };
-        (finish_trace(&tc, &result), tc.verify_made_call.get(), run)
+        // WHETHER THE RUN MADE A CALL is asked of the run, and not of how
+        // many codes it called: code that calls its own id enters no
+        // other code and draws the `setup` of none, and its outcome hangs
+        // on the limit of open calls all the same (3.2).
+        let made_call = tc.verify_made_call.get();
+        let calls = (run.is_some() && made_call).then(|| Calls {
+            depth_limit: tc.config.borrow().call_depth_limit(),
+            called: tc.claim_called_codes.take(),
+        });
+        (finish_trace(&tc, &result), made_call, run, calls)
     };
-    let token = token_of(trace.error.is_some(), called);
-    if let (Some(run), Ok(token), false) = (run, &token, called) {
-        crate::block_context::remember_claim_run(token, run);
+    let token = token_of(trace.error.is_some(), made_call, calls.as_ref());
+    // REMEMBERED: a run that accepted, and no other, with whether it made
+    // a call and the codes it called (`claim_memory`).
+    if let (Some(run), Ok(token)) = (run, &token) {
+        let called = calls.as_ref().map(|calls| calls.called.as_slice());
+        crate::claim_memory::remember_run(token, run, called);
     }
     ActionResult { trace, token }
+}
+
+/// Of a pre-check that made a call and accepted: the chain's limit of
+/// calls open one inside another that the run was held to, and each code
+/// it called, as its id and the hash the id named.
+struct Calls {
+    depth_limit: u32,
+    called: Vec<crate::claim_memory::Called>,
 }
 
 /// C++ `BlockContext::callRun`, its second half: the row's continuation in
@@ -808,14 +839,15 @@ pub fn exec_async_action(bc: &Rc<BlockContext>, action: Action) -> (TransactionT
     (finish_trace(&tc, &result), result)
 }
 
-/// C++ `BlockContext::execAsyncExport`: an export other than the entry
-/// points, in `rpc` mode (`x-http::close`).
+/// C++ `BlockContext::execAsyncExport`: a socket's message or its end, in
+/// `rpc` mode (`x-http::recv`, `x-http::close`). The entry is an entry
+/// point of the engine (`TransactionContext::exec_export`), not a name.
 pub fn exec_async_export(
     bc: &Rc<BlockContext>,
-    name: &str,
+    entry: psizam::engine::EntryPoint,
     action: Action,
 ) -> (TransactionTrace, Result<()>) {
     let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
-    let result = tc.exec_export(name, action);
+    let result = tc.exec_export(entry, action);
     (finish_trace(&tc, &result), result)
 }

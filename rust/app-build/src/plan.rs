@@ -1,0 +1,145 @@
+//! What a description comes to, in words: every part, what it is written
+//! in, where its source is and which file of the folder it becomes; the
+//! libraries; the pages' own build; what is carried as it is; and the
+//! `psibase.json` the build writes.
+
+use crate::{manifest, App, Language, Origin, Role};
+
+/// The plan of `app`, as text for a person.
+pub fn plan(app: &App) -> String {
+    let mut out = String::new();
+    let mut say = |name: &str, text: String| {
+        out.push_str(&format!("{name:<10}{text}\n"));
+    };
+    match (&app.account, &app.name) {
+        (Some(account), Some(name)) => say(
+            "app",
+            format!("the account {account}; the project is named {name}"),
+        ),
+        (Some(account), None) => say("app", format!("the account {account}")),
+        (None, _) => say("app", "no account of its own (pages only)".to_string()),
+    }
+
+    for unit in &app.units {
+        let name = unit.role.table();
+        match &unit.language {
+            Language::Rust { package } => say(
+                &name,
+                format!("Rust: the crate {package}, in {}/", unit.source),
+            ),
+            Language::Cpp { sources } => {
+                say(&name, format!("C++: {}", sources.join(", ")));
+                let own = match &unit.own_headers {
+                    Some(folder) => format!(" and the app's own {folder}/"),
+                    None => String::new(),
+                };
+                say("", format!("given unasked: psibase's library{own}"));
+                if !unit.uses.is_empty() {
+                    say("", format!("uses: {}", unit.uses.join(", ")));
+                }
+                if let Some(bytes) = unit.stack_size {
+                    say("", format!("stack: {bytes} bytes"));
+                }
+            }
+        }
+        let file = app.file(unit.role);
+        let becomes = match unit.role.code_of() {
+            Some(sub) => format!(
+                "{file} (the code of {}{sub}), with {} beside it",
+                app.account.as_deref().unwrap_or("the account"),
+                schema_file(&file)
+            ),
+            None if unit.role == Role::NodeLocal => {
+                format!("{file} (runs on a node; a deploy never installs it)")
+            }
+            None => format!("{file} (compressed)"),
+        };
+        say("", format!("becomes {becomes}"));
+    }
+
+    if let Some(pages) = &app.pages {
+        match (&pages.build, &pages.output) {
+            (Some(build), Some(_)) => {
+                say(
+                    "pages",
+                    format!("{}/, built there by: {build}", pages.source),
+                );
+                say("", format!("its output {}/ becomes site/", pages.built()));
+            }
+            _ => say(
+                "pages",
+                format!("{}/, as it is, becomes site/", pages.source),
+            ),
+        }
+        let mode = if pages.single_page {
+            "yes (site/_spa)"
+        } else {
+            "no"
+        };
+        say("", format!("single-page: {mode}"));
+        say("", format!("policy (site/_csp): {}", pages.policy));
+    }
+
+    for library in &app.libraries {
+        let users: Vec<String> = library.used_by.iter().map(Role::table).collect();
+        match &library.origin {
+            Origin::Project { folder } => say(
+                "library",
+                format!("{}: the project's own, in {folder}/", library.name),
+            ),
+            Origin::Outside {
+                git,
+                commit,
+                sha256,
+                include,
+                include_as,
+                sources,
+                defines,
+            } => {
+                say("library", format!("{}: {git}", library.name));
+                say("", format!("commit {commit}"));
+                say("", format!("sha256 {sha256} (of that commit's archive)"));
+                let asked = match include_as {
+                    Some(name) => format!(", asked for as <{name}/...>"),
+                    None => String::new(),
+                };
+                say("", format!("headers: {include}/{asked}"));
+                match sources {
+                    Some(files) => say("", format!("sources: {}", files.join(", "))),
+                    None => say("", "sources: every .c and .cpp file under src/".to_string()),
+                }
+                if !defines.is_empty() {
+                    say("", format!("defines: {}", defines.join(", ")));
+                }
+            }
+        }
+        say("", format!("compiled into: {}", users.join(", ")));
+    }
+
+    if !app.carried.is_empty() {
+        say(
+            "carried",
+            format!("as they are: {}", app.carried.join(", ")),
+        );
+    }
+    for dependency in &app.dependencies {
+        let by = if dependency.by_build {
+            " (written by the build)"
+        } else {
+            ""
+        };
+        say(
+            "needs",
+            format!("{}: {}{by}", dependency.account, dependency.reason),
+        );
+    }
+
+    out.push_str("\npsibase.json, as the build writes it:\n");
+    out.push_str(&manifest(app));
+    out
+}
+
+/// The schema of a code file is the file beside it.
+pub(crate) fn schema_file(wasm: &str) -> String {
+    format!("{}.schema.json", wasm.trim_end_matches(".wasm"))
+}

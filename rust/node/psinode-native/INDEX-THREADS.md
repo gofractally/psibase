@@ -1623,8 +1623,11 @@ transaction service pulls it:
 2. `CpuLimit` calls the host function `clockTimeGet` with the CPU clock
    (2 or 3). The node answers with `TransactionContext::get_billable_time`
    (`native_functions.rs`, `clock_time_get`).
-3. `Transact` gives the number to `VirtualServer::useCpuSys(sender, ns)`,
-   then calls `VirtualServer::finishTx`.
+3. `Transact` gives the number to
+   `VirtualServer::useCpuSys(sender, ns, proofGas)`, then calls
+   `VirtualServer::finishTx`. (The third argument is the gas the
+   transaction states for the checks of its claims, 0 with no claim:
+   `doc/consensus/claims-build.md`, 4.7.)
 
 **What the node has for event gas** (one number a transaction, as
 psibase-ea asked). BUILT on the node side.

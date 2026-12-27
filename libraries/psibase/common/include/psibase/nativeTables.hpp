@@ -201,7 +201,9 @@ namespace psibase
       // of a block, which no setting may be able to stop.
       static constexpr uint32_t servicesPerTransactionCeiling = 64;
       static constexpr uint32_t defaultServicesPerTransaction = 32;
-      // The same transaction opens 11 services; plus 5 to spare.
+      // The same transaction calls 10 names with billing on; plus 6 to
+      // spare (doc/consensus/service-count.md, "The floor, and objective
+      // callbacks").
       static constexpr uint32_t servicesPerTransactionFloor = 16;
       std::optional<uint32_t>   maxServicesPerTransaction;
       uint32_t                  servicesLimit() const
@@ -305,6 +307,30 @@ namespace psibase
                             storeReservationBytes + enginePoolBytes <=
                         addressSpaceBytes - (uint64_t{24} << 40),
                     "the execution memories a node accepts must fit its address space");
+      // The pages of memory the limits for proofs allow where a chain has
+      // written none (doc/consensus/claims-build.md, 4.1, "Memory", "The
+      // limits for proofs"): 512 KiB for the instance of a claim's code.
+      // The twin is WasmConfigRow::DEFAULT_PROOF_PAGES.
+      static constexpr uint32_t defaultProofPages = 8;
+      // THE LIMITS OF `table` WHERE A CHAIN HOLDS NO ROW OF IT, and what
+      // Transact writes where a chain's boot ends: for the limits for
+      // transactions the member initializers; for the limits for proofs
+      // the same but for the pages of memory. The default is of the TABLE
+      // and outside the members: the struct is one for both tables, and
+      // what a block's header says of the limits has the same members, so
+      // the initializers stay. The twin is WasmConfigRow::default_for.
+      //
+      // WRITTEN, NOT COMPILED. Transact asks it. The native node program's
+      // own readers of a missing row of limits for proofs (BlockContext.cpp,
+      // TransactionContext.cpp) do not ask it yet: they take the member
+      // initializers, 512 pages.
+      static WasmConfigRow defaultFor(NativeTableNum table)
+      {
+         WasmConfigRow row;
+         if (table == proofWasmConfigTable)
+            row.vmOptions.max_pages = defaultProofPages;
+         return row;
+      }
       // A node-side constant, intentionally not serialized: the row is
       // written from the block header's wasm config (BlockHeaderWasmConfig),
       // which does not carry it. Making it configurable means adding it to

@@ -48,6 +48,20 @@ def raw_request(socketpath, request):
         return None
     return int(data[9:12])
 
+class ChallengingHandler(BaseHTTPRequestHandler):
+    """Answers with the one authentication challenge its server was told to give: with
+    the status and the further headers it was told to give, if it was told any."""
+    def do_GET(self):
+        body = expected.encode('utf-8')
+        self.send_response(getattr(self.server, 'status', 200))
+        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('WWW-Authenticate', self.server.challenge)
+        for name, value in getattr(self.server, 'more_headers', []):
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
 class RecordingHandler(BaseHTTPRequestHandler):
     """Keeps the headers of each request it is sent, and answers with cookies of its own."""
     def do_GET(self):
@@ -143,6 +157,273 @@ class TestFetch(unittest.TestCase):
                 result = reply.text
 
             self.assertEqual(result, expected)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # On an answer of this node, `WWW-Authenticate: Bearer` with an `error`
+    # means one thing: the node passed over the sign-in token the request
+    # carried (gofractally/psibase#2817). A server behind the proxy is sent
+    # no token of this network, so a challenge of that form from it says
+    # nothing true of the request's token, and the node takes that
+    # challenge off. Every other challenge of the server's is passed on as
+    # it came, also one that stands in the same header as the one taken
+    # off: a header's value is a list of challenges, and only the challenge
+    # of the sign's form goes.
+    #
+    # Before this: the challenges of the second list below reached the
+    # client too. And before the challenge alone was taken off, the whole
+    # header went with it: a server's `Basic` challenge beside a `Bearer
+    # error` one never reached the client (the value another node of this
+    # kind sends where its own sign joined a challenge).
+    #
+    # Fails if a header that holds a challenge of the sign's form is taken
+    # off whole, and if such a challenge is left in a value that holds
+    # another. Fails too if a word that does not begin a member of the
+    # list is taken for a scheme's name: the two last values of the second
+    # list are passed on then, and the last of the first is taken off.
+    @testutil.psinode_test
+    def test_proxy_upstream_bearer_error_challenge_is_taken_off(self, cluster):
+        (a,) = cluster.complete(*testutil.generate_names(1))
+
+        a.install_local(['XProxy'])
+
+        server = HTTPServer(('', 0), ChallengingHandler)
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            with a.post('/set_origin_server', service='x-proxy', json={"subdomain":"x-proxy", "host":"localhost:%d" % server.server_address[1]}) as reply:
+                reply.raise_for_status()
+
+            def through_the_proxy(challenge):
+                server.challenge = challenge
+                with a.get('/', service='x-proxy') as reply:
+                    reply.raise_for_status()
+                    self.assertEqual(reply.text, expected, challenge)
+                    return reply.headers.get('WWW-Authenticate')
+
+            # Passed on: another scheme; Bearer with no `error`; the word
+            # inside a quoted value, which is no parameter; and another
+            # scheme's `error`, after a parameter of it whose value is the
+            # bare word "bearer", or ends in it (a parameter's value names
+            # no scheme: only the first word of a member of the list does)
+            for kept in ['Basic realm="up"', 'Bearer realm="up"', 'Bearer realm="error=x"',
+                         'Basic realm=bearer, error=x', 'Basic realm=a/bearer, error=x']:
+                self.assertEqual(through_the_proxy(kept), kept)
+            # Taken off: the form of the node's own sign, however it is
+            # spelled, with every parameter of that challenge. The value
+            # of `error` may be a bare word, and so may the value of a
+            # parameter before it: `realm=up` names no scheme, and the
+            # `error` after it is still Bearer's. So it is where that bare
+            # value holds a character no word has (`a/b`), and where the
+            # scheme carries a word and no parameter before the comma
+            # (`Bearer x`): a client that reads the list member by member
+            # takes the `error` after either for Bearer's. Where the header
+            # holds nothing else, no header reaches the client
+            for taken in ['Bearer error="invalid_token"',
+                          'bearer realm="up", ERROR = "insufficient_scope"',
+                          'Bearer error=invalid_token',
+                          'Bearer realm=up, error="invalid_token"',
+                          'Bearer error="a", Bearer error="b"',
+                          'Bearer realm=a/b, error="invalid_token"',
+                          'Bearer x, error="invalid_token"']:
+                self.assertIsNone(through_the_proxy(taken), taken)
+            # ONLY THAT CHALLENGE: what else the header's value holds is
+            # passed on, wherever in the list the challenge stood: last,
+            # first, between two others, and beside a Bearer challenge
+            # that has no `error`
+            for sent, left in [
+                    ('Basic realm="up", Bearer error="invalid_token"', 'Basic realm="up"'),
+                    ('Bearer error="invalid_token", Basic realm="up"', 'Basic realm="up"'),
+                    ('Basic realm="a", Bearer error="x", error_description="y", Digest realm="b"',
+                     'Basic realm="a", Digest realm="b"'),
+                    ('Bearer realm="psibase", Bearer error="invalid_token"',
+                     'Bearer realm="psibase"')]:
+                self.assertEqual(through_the_proxy(sent), left, sent)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # THE SIGN STANDS BESIDE THE ANSWER'S OWN CHALLENGE
+    # (gofractally/psibase#2817). A client is sent ONE `WWW-Authenticate`
+    # header: a node writes a reply's headers one name at a time and keeps
+    # the last value of a name. So where an answer challenges already, in
+    # another form than the sign's (here a server behind the proxy that
+    # asks for a password: 401, `Basic`), and the request carried a sign-in
+    # token that was passed over, the sign joins that challenge in the one
+    # header, as one more challenge of its list. The same for the names a
+    # page of another origin may read (`Access-Control-Expose-Headers`):
+    # the header's name joins the LAST list the answer gave, which is the
+    # one the client is sent.
+    #
+    # Before this: the sign was a header of its own and took the
+    # challenge's place (a browser was never asked for the password), and
+    # the name joined the first of several lists, which the client is not
+    # sent.
+    #
+    # Fails if the sign is added as a second header of the name, and if
+    # the name is added to another list than the last.
+    @testutil.psinode_test
+    def test_proxy_upstream_challenge_stays_beside_the_sign(self, cluster):
+        from predicates import new_block
+        from services import Transact
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install_local(['XProxy'])
+        a.wait(new_block())
+
+        server = HTTPServer(('', 0), ChallengingHandler)
+        server.status = 401
+        server.challenge = 'Basic realm="up"'
+        server.more_headers = [('Access-Control-Expose-Headers', 'X-One'),
+                               ('Access-Control-Expose-Headers', 'X-Two')]
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            upstream = "localhost:%d" % server.server_address[1]
+            # outside: no service of the chain has this name
+            with a.post('/register_server', service='x-http',
+                        json={"service": 'outside', "server": "x-proxy"}) as reply:
+                reply.raise_for_status()
+            with a.post('/set_origin_server', service='x-proxy',
+                        json={"subdomain": 'outside', "host": upstream}) as reply:
+                reply.raise_for_status()
+
+            # Two sign-ins of alice's, one of which she gives up
+            transact = Transact(a)
+            good = transact.login('alice')
+            ended = transact.login('alice')
+            with a.post('/logout', 'transact',
+                        headers={'Authorization': 'Bearer ' + ended}) as reply:
+                reply.raise_for_status()
+
+            def answered(headers):
+                """(every WWW-Authenticate header, the names of every list of exposed names)
+                the client is sent for the server's 401, asked with these headers"""
+                with a.get('/', service='outside', headers=headers) as reply:
+                    self.assertEqual((reply.status_code, reply.text), (401, expected), headers)
+                    lists = reply.raw.headers.getlist('Access-Control-Expose-Headers')
+                    return (reply.raw.headers.getlist('WWW-Authenticate'),
+                            [name.strip() for value in lists for name in value.split(',')])
+
+            # No token, and a token that is a session: the server's
+            # challenge as it came. (Of its two lists of names the client
+            # is sent the last, with or without a token.)
+            for headers in [{}, {'Authorization': 'Bearer ' + good}]:
+                challenges, exposed = answered(headers)
+                self.assertEqual(challenges, ['Basic realm="up"'], headers)
+                self.assertIn('X-Two', exposed, headers)
+                self.assertNotIn('X-One', exposed, headers)
+                self.assertNotIn('WWW-Authenticate', exposed, headers)
+            # A token that was passed over, as the bearer and in the session
+            # cookie: both challenges, in the one header, and the header's
+            # name in the list the client is sent
+            for headers in [{'Authorization': 'Bearer ' + ended},
+                            {'Cookie': '__Host-SESSION=' + ended}]:
+                challenges, exposed = answered(headers)
+                self.assertEqual(challenges,
+                                 ['Basic realm="up", Bearer error="invalid_token"'], headers)
+                self.assertIn('X-Two', exposed, headers)
+                self.assertIn('WWW-Authenticate', exposed, headers)
+
+            # THE VALUE ANOTHER NODE OF THIS KIND SENDS where its own sign
+            # joined a challenge, come through this node's proxy. The
+            # `Bearer error` in it is that node's word about a token this
+            # node was never shown: it is taken off, and the server's
+            # challenge beside it stays. Where this request's own token was
+            # passed over, this node's sign joins the challenge: once.
+            #
+            # Before only the challenge was taken off: the whole header
+            # went, so the first answer had no challenge at all and the
+            # second the sign alone.
+            server.challenge = 'Basic realm="up", Bearer error="invalid_token"'
+            challenges, exposed = answered({})
+            self.assertEqual(challenges, ['Basic realm="up"'])
+            self.assertNotIn('WWW-Authenticate', exposed)
+            challenges, exposed = answered({'Authorization': 'Bearer ' + ended})
+            self.assertEqual(challenges, ['Basic realm="up", Bearer error="invalid_token"'])
+            self.assertIn('WWW-Authenticate', exposed)
+
+            # SEVERAL `Cache-Control` HEADERS ON ONE ANSWER. The sign is on
+            # no answer a cache may keep, and what a cache is told is what
+            # the client is sent: the last of them. So the sign goes by
+            # the last. First `no-store`, last `max-age=60`: the client is
+            # sent `max-age=60`, and no sign. The other way round: it is
+            # sent `no-store`, and the sign.
+            #
+            # Before the rule went by the last, `no-store` in any of them
+            # was enough, and the first answer carried the sign beside
+            # `max-age=60`. Fails if the rule goes by any header but the
+            # last.
+            def kept_by(headers):
+                """(every Cache-Control header, every WWW-Authenticate header) the client is
+                sent, asked with these headers"""
+                with a.get('/', service='outside', headers=headers) as reply:
+                    self.assertEqual((reply.status_code, reply.text), (401, expected), headers)
+                    return (reply.raw.headers.getlist('Cache-Control'),
+                            reply.raw.headers.getlist('WWW-Authenticate'))
+            server.challenge = 'Basic realm="up"'
+            server.more_headers = [('Cache-Control', 'no-store'), ('Cache-Control', 'max-age=60')]
+            self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                             (['max-age=60'], ['Basic realm="up"']))
+            server.more_headers = [('Cache-Control', 'max-age=60'), ('Cache-Control', 'no-store')]
+            self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                             (['no-store'], ['Basic realm="up", Bearer error="invalid_token"']))
+
+            # A WORD INSIDE A QUOTED STRING IS NO DIRECTIVE. The members of
+            # `Cache-Control` are parted by commas, and a member may carry
+            # a quoted string with commas of its own. This value has three
+            # members and none is `no-store`: a cache may keep the answer,
+            # so it gets no sign.
+            #
+            # Before the list was read with its quoted strings stepped
+            # over, it was cut at every comma and the piece ` no-store`
+            # counted: the answer carried the sign. Fails if a comma
+            # inside a quoted string parts the list.
+            quoted = 'public, max-age=60, ext="a, no-store, b"'
+            server.more_headers = [('Cache-Control', quoted)]
+            self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                             ([quoted], ['Basic realm="up"']))
+
+            # A STORE BETWEEN THE SERVER AND THE CLIENT may go by a header
+            # of its own, `CDN-Cache-Control` or `Surrogate-Control`, and
+            # keep an answer by it whatever `Cache-Control` tells the
+            # client. An answer that carries either gets no sign, also
+            # beside `Cache-Control: no-store`.
+            #
+            # Before: `no-store` was enough, and the sign went on an answer
+            # such a store may keep. Fails if either header is not looked
+            # at.
+            for name in ['CDN-Cache-Control', 'Surrogate-Control']:
+                server.more_headers = [('Cache-Control', 'no-store'), (name, 'max-age=60')]
+                self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                                 (['no-store'], ['Basic realm="up"']), name)
+
+            # TWO `WWW-Authenticate` HEADERS ON ONE ANSWER. The client is
+            # sent the last of them, with a token or without: the earlier
+            # one reached no client before there was a sign, and reaches
+            # none now. The sign joins the last, the one that is sent.
+            #
+            # Passes before and after the mends of this file's other
+            # steps: it holds what the code did already. Fails if the sign
+            # joins another header than the last (the client is sent the
+            # last without it), and if it is added as a header of its own
+            # (the client is sent the sign alone).
+            server.challenge = 'Basic realm="up"'
+            server.more_headers = [('WWW-Authenticate', 'Digest realm="two"')]
+            self.assertEqual(answered({})[0], ['Digest realm="two"'])
+            self.assertEqual(answered({'Authorization': 'Bearer ' + ended})[0],
+                             ['Digest realm="two", Bearer error="invalid_token"'])
+            # Where the last of them holds nothing but a challenge of the
+            # sign's form, that header goes and the one before it is the
+            # last: it is sent, and the sign joins it. Fails if a header
+            # left empty stays in the answer.
+            server.more_headers = [('WWW-Authenticate', 'Bearer error="upstream"')]
+            self.assertEqual(answered({})[0], ['Basic realm="up"'])
+            self.assertEqual(answered({'Authorization': 'Bearer ' + ended})[0],
+                             ['Basic realm="up", Bearer error="invalid_token"'])
         finally:
             server.shutdown()
             t.join()

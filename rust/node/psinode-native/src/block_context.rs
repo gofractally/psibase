@@ -194,35 +194,92 @@ pub struct ProofsChecked {
 }
 
 /// WHAT A NODE REMEMBERS OF ITS OWN PRE-CHECKS OF CLAIMS
-/// (doc/consensus/claims-build.md, 4.5): for the token of a run that
-/// accepted and called no other code, what the run left. A check that is
-/// handed the token takes the run from here and holds the claim to its
-/// budget by it; a token this process does not remember stands for
-/// nothing, and the claim is run. The node's own matter: nothing of it
-/// leaves the process.
-fn claim_runs(
-) -> std::sync::MutexGuard<'static, std::collections::HashMap<Checksum256, psibase::claim_gas::Run>>
-{
-    static RUNS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<Checksum256, psibase::claim_gas::Run>>,
-    > = std::sync::OnceLock::new();
-    RUNS.get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+/// (doc/consensus/claims-build.md, 4.5) is in `claim_memory`: for the
+/// token of a run that accepted, what the run left, whether it made a
+/// call and the codes it called. A check that is handed the token takes
+/// the run from there and holds the claim to its budget by it
+/// (`BlockContext::remembered_run`); a token the process does not
+/// remember stands for nothing, and the claim is run. The node's own
+/// matter: nothing of it leaves the process.
+///
+/// A TEST'S DOOR: remembers what the pre-check that left `token` used, of
+/// a run that MADE NO CALL, as if this node had made that run. Behind the
+/// crate's feature `testing`, which no build of the node has: a node
+/// remembers a run only by making it (`claim_memory::remember_run`).
+#[cfg(any(test, feature = "testing"))]
+pub fn remember_claim_run(token: &Checksum256, run: psibase::claim_gas::Run) {
+    crate::claim_memory::remember(token, run, None);
 }
 
-/// More pre-checks than a node has waiting; beyond it the memory starts
-/// over, and the claims whose runs are forgotten are run where they are
-/// checked.
-const CLAIM_RUNS_MAX: usize = 1 << 16;
+/// WHAT THE RUNS OF CLAIMS' CODE COST THIS THREAD, summed since the thread
+/// began: the runs the checks of transactions' proofs made here
+/// (`BlockContext::verify_proofs`), and the units those runs used of what
+/// they were given (all of it, for a run that was over). A statistic, and
+/// what holds the bound of doc/consensus/claims-build.md, 4.3 ("What a
+/// check costs a node") in the tests. A claim taken by its token costs no
+/// run here: its run was made by the pre-check that left the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClaimWork {
+    pub runs: u64,
+    pub units: u64,
+}
 
-/// Remembers what the pre-check that left `token` used.
-pub fn remember_claim_run(token: &Checksum256, run: psibase::claim_gas::Run) {
-    let mut runs = claim_runs();
-    if runs.len() >= CLAIM_RUNS_MAX {
-        runs.clear();
-    }
-    runs.insert(*token, run);
+thread_local! {
+    static CLAIM_WORK: std::cell::Cell<ClaimWork> =
+        const { std::cell::Cell::new(ClaimWork { runs: 0, units: 0 }) };
+}
+
+/// [`ClaimWork`] of this thread.
+pub fn claim_work() -> ClaimWork {
+    CLAIM_WORK.with(std::cell::Cell::get)
+}
+
+/// THE ONE READER OF A TRANSACTION FOR THE CHECK OF ITS PROOFS
+/// (doc/consensus/claims-build.md, 4.3): the serialization library's
+/// CHECKED reader, which holds the bytes to their structure and to
+/// everything the type declares. Every kind of node reads a transaction
+/// by this, at the door of a block and in the check, a node that runs no
+/// code of a claim too: the bytes one kind refuses every kind refuses,
+/// at the same place and in the same words. It is the reader the library
+/// makes the action for a claim's code with (`psibase::make_verify_of`),
+/// which therefore can never refuse a transaction the check came to a
+/// claim of.
+///
+/// WHAT THIS IS: the check's own reads agree with each other and with
+/// the library's. It is a second line, not what keeps two kinds of node
+/// together on a network. A peer's block is read before the check is
+/// entered (`ForkDb::insert`, by `psibase::exact_pssz`), and that reader
+/// holds each transaction in the block to everything `Transaction`
+/// declares: bytes this reader refuses, every kind of node refuses there
+/// first, as `block: ...`. This reader decides for a transaction that
+/// reaches the check another way: a block handed in as a value
+/// (`ForkDb::insert_block`), a producer's own queue, the tester.
+///
+/// (The trusted reader holds bytes to nothing their type declares. It
+/// takes the same bytes for as long as `Transaction` and what it holds
+/// declare nothing; with a bound declared there, and a transaction that
+/// did not come through the block's reader, a node that checks refused
+/// in the library, before any run, what a node that runs none took.)
+pub fn read_transaction(transaction: &[u8]) -> Result<psibase::Transaction> {
+    psio::from_pssz::<psibase::Transaction>(transaction)
+        .map_err(|e| Error::msg(format!("invalid transaction: {e}")))
+}
+
+/// What a transaction was found to be by the checks made before any code
+/// of a claim is run (`BlockContext::before_runs`).
+enum BeforeRuns {
+    /// No claim and no proof, and the budget 0: accepted, with nothing to
+    /// run.
+    NoClaim,
+    /// Claims: what their keys signed, the pair the transaction is held
+    /// to, the budget it states and what that leaves the runs after the
+    /// setups (`R`).
+    Claims {
+        signed: Checksum256,
+        pair: psibase::claim_gas::Pair,
+        budget: u16,
+        limit: u64,
+    },
 }
 
 /// B1 (doc/consensus/claims-build.md, 4.3): a transaction with no claim
@@ -232,11 +289,24 @@ fn check_no_claim_budget(budget: u16) -> std::result::Result<(), psibase::claim_
     psibase::claim_gas::run_limit(psibase::claim_gas::DEFAULT_PAIR, budget, 0).map(|_| ())
 }
 
-/// Forgets every pre-check this process remembers: what a node that is
-/// started again remembers. Every claim is then run where it is checked,
-/// whatever token comes with it.
+/// A TEST'S DOOR: forgets every pre-check this process remembers, which is
+/// what a node that is started again remembers. Every claim is then run
+/// where it is checked, whatever token comes with it. Behind the crate's
+/// feature `testing`, which no build of the node has.
+#[cfg(any(test, feature = "testing"))]
 pub fn forget_claim_runs() {
-    claim_runs().clear();
+    crate::claim_memory::forget();
+}
+
+/// What the token of a claim's run that MADE NO CALL is made over besides
+/// its action (`called` false): the hash of the claim's code, the hash of
+/// the limits for proofs, and that. These are the bytes such a token has
+/// always been, and they do not change. `called` true: the value of a run
+/// that made a call and did not accept, which no check expects. (A run
+/// that made a call and accepted: `claim_memory::calling_context`, a hash
+/// of another form.)
+fn no_call_context(code: &Checksum256, limits: &Checksum256, called: bool) -> Checksum256 {
+    psibase::sha256(&psio::to_pssz(&(*code, *limits, called)))
 }
 
 pub struct BlockContext {
@@ -1074,11 +1144,14 @@ impl BlockContext {
     /// everything of the chain's state that the outcome of the run hangs
     /// on, as a hash. That is the code the claim's id names (the hash the
     /// id is bound to, where the chain holds a row of it that it runs) and
-    /// the chain's limits for proofs, for a run that called no other code.
+    /// the chain's limits for proofs, FOR A RUN THAT MADE NO CALL
+    /// (`called` false): the bytes such a token has always been.
     ///
-    /// A run that made a call hangs on the code it called too, which this
-    /// does not name. `called` gives such a run a value that no check of a
-    /// claim ever expects, so its claim is run again where it is checked.
+    /// A run that made a call hangs on more, which this does not name:
+    /// where it accepted, its token is made over
+    /// [`claim_calling_context`](Self::claim_calling_context). `called`
+    /// true is the value of a run that made a call and did NOT accept,
+    /// which no check of a claim ever expects.
     ///
     /// `None`: the chain does not hold the code (V1 to V3).
     pub fn claim_run_context(
@@ -1086,6 +1159,42 @@ impl BlockContext {
         named: AccountNumber,
         called: bool,
     ) -> Result<Option<Checksum256>> {
+        Ok(self
+            .claim_code_and_limits(named)?
+            .map(|(code, limits)| no_call_context(&code, &limits, called)))
+    }
+
+    /// WHAT THE TOKEN OF A RUN THAT MADE A CALL AND ACCEPTED STANDS FOR
+    /// besides its action (3.2, 4.5): the code the claim's id names and
+    /// the limits for proofs, as for any run, and the two things more
+    /// that such a run's outcome hangs on. `depth_limit`: the chain's
+    /// limit of calls open one inside another. `called`: each code the
+    /// run called, as its id and the hash the id names where a copy of
+    /// the code is held (`claim_memory::calling_context` has the form).
+    ///
+    /// A pre-check makes it from what its run read; a check makes it from
+    /// what the state it checks on gives (`remembered_run`).
+    ///
+    /// `None`: the chain does not hold the claim's code (V1 to V3).
+    pub fn claim_calling_context(
+        &self,
+        named: AccountNumber,
+        depth_limit: u32,
+        called: &[crate::claim_memory::Called],
+    ) -> Result<Option<Checksum256>> {
+        Ok(self.claim_code_and_limits(named)?.map(|(code, limits)| {
+            crate::claim_memory::calling_context(&code, &limits, depth_limit, called)
+        }))
+    }
+
+    /// What every token of a claim's run is made over: the hash the
+    /// claim's id is bound to, where the chain holds a row of that code
+    /// which it runs, and the hash of the chain's limits for proofs as
+    /// they are stored. `None`: the chain does not hold the code.
+    fn claim_code_and_limits(
+        &self,
+        named: AccountNumber,
+    ) -> Result<Option<(Checksum256, Checksum256)>> {
         check(
             self.current.borrow().transactions.is_empty(),
             "Internal error: a block context used to verify signatures should not have any \
@@ -1111,9 +1220,7 @@ impl BlockContext {
                 limits
             }
         };
-        Ok(Some(psibase::sha256(&psio::to_pssz(&(
-            code_hash, limits, called,
-        )))))
+        Ok(Some((code_hash, limits)))
     }
 
     /// Asks the node-local `preverifyTransaction` callback for verify
@@ -1121,6 +1228,14 @@ impl BlockContext {
     /// not be filled is zero. (Plan R8: a subjective service gates an
     /// objective check. A node without local services has no such row and
     /// verifies everything.)
+    ///
+    /// IT IS ASKED BY THE CHECK OF A TRANSACTION'S PROOFS AND NOT BEFORE
+    /// IT: a door gives this as the question of
+    /// [`verify_proofs_asking`](Self::verify_proofs_asking), which asks
+    /// it only of a transaction that every check before any run let by.
+    /// What the callback's own run fails with is not this function's
+    /// error (it then left nothing); what fails here is the node's (it
+    /// has no writer, or its store failed).
     ///
     /// The callback is a service's: it is given a `SignedTransaction`, and
     /// this is where one is made of the two parts for it (a copy of each,
@@ -1832,11 +1947,165 @@ impl BlockContext {
         Ok(self.named_block_of(slot, id)?.1)
     }
 
+    /// WHAT 4.3 ASKS OF A TRANSACTION BEFORE ANY CODE OF A CLAIM IS RUN
+    /// (doc/consensus/claims-build.md, 4.3), in its order: that this
+    /// context is one a check is made on and the transaction decodes; B1
+    /// of a transaction with no claim and no proof; of every other B0,
+    /// B0a, B2 and B2a to B2d. They read the transaction and the chain's
+    /// state and no proof, so EVERY node asks them of every transaction of
+    /// a block it executes, a node that runs no code of a claim too
+    /// ([`check_before_runs`](Self::check_before_runs)).
+    ///
+    /// THIS IS THE ONE PLACE THAT DECIDES THEIR ORDER AND THEIR WORDS. No
+    /// door asks any of them before it enters here: not a block that is
+    /// applied (`fork_db::validate_transaction_signatures`), not a
+    /// producer's queue (`ForkDb::push_transaction`), not the replay
+    /// tool's trial of a transaction. So a transaction that fails two of
+    /// them is refused for the same one at every door.
+    ///
+    /// `proofs`: how many proofs the transaction came with. `None` where
+    /// its block came without its proofs section, which only a node that
+    /// asked for such blocks takes: it has nothing to count, so a
+    /// transaction with no claim is one with no proof, and B0a is not
+    /// asked.
+    ///
+    /// B2a to B2d are of the chain's limits for proofs: the refusals of
+    /// the path that loads and runs a claim's code that READ only those
+    /// limits. B2a to B2c are asked here by the functions that path asks
+    /// with; B2d, which that path asks in the code the engine compiles,
+    /// by the accounting that code's figure comes from. 4.3 lists every
+    /// refusal of that path up to the first instruction of a claim's
+    /// code ("What a node that checks can refuse before a claim's code
+    /// runs"): one that reads only the transaction and the chain's rows
+    /// and is not asked here or by V1 to V3 is a fault, since a node that
+    /// loads no code of a claim then takes a block that a node that
+    /// checks refuses.
+    fn before_runs(
+        &self,
+        transaction: &[u8],
+        id: &Checksum256,
+        proofs: Option<usize>,
+    ) -> Result<BeforeRuns> {
+        use psibase::claim_gas;
+        self.check_active()?;
+        let body = read_transaction(transaction)?;
+        let budget = body.tapos.claimBudget;
+        let claims = body.claims.len();
+        let refused = |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
+        // B1, and nothing more of a transaction with no claim and no
+        // proof
+        if claims == 0 && proofs.is_none_or(|proofs| proofs == 0) {
+            check_no_claim_budget(budget).map_err(refused)?;
+            return Ok(BeforeRuns::NoClaim);
+        }
+        // B0
+        let (named, signed) = self.named_block_of(body.tapos.refBlockIndex, id)?;
+        // B0a
+        check(
+            proofs.is_none_or(|proofs| proofs == claims),
+            "proofs and claims must have same size",
+        )?;
+        // The pair the transaction is held to: the one in force at the
+        // block it names, whose number is the first 4 bytes of its id.
+        let named = u32::from_be_bytes([named[0], named[1], named[2], named[3]]);
+        let record = crate::native_functions::claim_gas_record(&self.db)?;
+        let pair = claim_gas::in_force(&record, Some(named));
+        // B2
+        let limit = claim_gas::run_limit(pair, budget, claims).map_err(refused)?;
+        // B2a: the stack setting of the limits a claim's code is run
+        // under, which is what loading the first such code would ask
+        // first (`ExecutionContext::new`). One row and constants of the
+        // engine: asked here, so that a node that loads no code of a
+        // claim asks it too.
+        let limits =
+            crate::native_functions::wasm_config_of(&self.db, nt::PROOF_WASM_CONFIG_TABLE)?;
+        crate::execution_context::check_stack_setting(&limits.vmOptions)?;
+        // B2b: room for the code a claim names under those limits, which
+        // is what the run of a claim asks where it counts that code,
+        // before it loads anything (`TransactionContext::count_call`).
+        // The same row and a constant of the node: asked here for the
+        // same reason.
+        crate::transaction_context::check_room_for_claimed_code(&limits)?;
+        // B2c: what the first stage of admission says of those limits,
+        // which is the first thing admission asks where a claim's code is
+        // loaded, before it reads a byte of the module
+        // (`psizam::admission::check_configuration`). The same row and
+        // constants of the engine: asked here for the same reason.
+        crate::execution_context::check_limits_admit_code_by_id(&limits.vmOptions)?;
+        // B2d: the stack the entry of a claim's code costs at the least,
+        // which is what the run of every claim comes to where its entry
+        // is entered, whatever the code (the check is in the code the
+        // engine compiles, with the cost admission's accounting gave the
+        // function). The same row and that accounting: asked here for
+        // the same reason.
+        crate::transaction_context::check_stack_enters_claimed_code(&limits)?;
+        Ok(BeforeRuns::Claims {
+            signed,
+            pair,
+            budget,
+            limit,
+        })
+    }
+
+    /// THE CHECK OF A TRANSACTION BY A NODE THAT RUNS NO CODE OF A CLAIM
+    /// (4.3, "A node that runs no code of a claim"): a node that takes
+    /// the producers' word for the proofs of the blocks it executes
+    /// (`SystemContext::trust_producers_for_transaction_proofs`). THE
+    /// RULE IS BY WHAT SUCH A NODE READS: IT LOADS NO CODE OF A CLAIM AND
+    /// RUNS NONE, and it asks every rule of
+    /// [`verify_proofs`](Self::verify_proofs) that reads only the
+    /// transaction and the chain's rows, by the same functions, so in the
+    /// same order and the same words:
+    ///
+    /// * everything that is asked before the first run
+    ///   ([`before_runs`](Self::before_runs));
+    /// * then of each claim, in the order of the claims, V1 to V3 (3.2:
+    ///   the claim names code, and code this chain holds), which the full
+    ///   check asks where it comes to the claim, before it counts or
+    ///   loads the code.
+    ///
+    /// A node that checks asks V1 to V3 of a claim after the runs of the
+    /// claims before it, so a block one of those runs refuses is refused
+    /// there in the run's words, and here, where the claim after it fails
+    /// V1 to V3, in theirs: both refuse it.
+    ///
+    /// NOT ASKED HERE, and so the producers' word on such a node: what
+    /// loading a claim's code says with nothing of it run
+    /// (`ExecutionContext::new`: V4, which is the inflating of the stored
+    /// bytes and their admission under the limits for proofs and by the
+    /// rules of code version 0, a tail call among them; the draw of the
+    /// pages the code is made with, by which a code made with more pages
+    /// than its budget leaves is over it), and what a run of it says. A
+    /// node that checks refuses a block for each of these, and this one
+    /// executes it: the declared difference between the two. (What the
+    /// path that loads and enters a code refuses by reading the limits
+    /// for proofs alone is no such thing, though it is that path which
+    /// asks: the stack setting, the room for the code a claim names, the
+    /// first stage of admission and the stack of the entry read a row
+    /// and no code, and are B2a to B2d, asked in `before_runs`. 4.3 has
+    /// the whole list, each with what it reads.)
+    ///
+    /// It is made on a context at the state of the start of the block.
+    /// `proofs` as for [`before_runs`](Self::before_runs).
+    pub fn check_before_runs(&self, transaction: &[u8], proofs: Option<usize>) -> Result<()> {
+        let id = psibase::sha256(transaction);
+        if let BeforeRuns::NoClaim = self.before_runs(transaction, &id, proofs)? {
+            return Ok(());
+        }
+        // (read by `before_runs` a moment ago, by the same reader)
+        let body = read_transaction(transaction)?;
+        for claim in &body.claims {
+            crate::execution_context::check_claimed_code(&self.db, claim.service)?;
+        }
+        Ok(())
+    }
+
     /// THE CHECK OF ALL THE PROOFS OF ONE TRANSACTION, UNDER ITS BUDGET
     /// (doc/consensus/claims-build.md, 4.3): the one function every node
-    /// path asks, for every transaction, also one with no claim. It is
-    /// made on a context at the state of the start of the block. In this
-    /// order, the first that fails refusing the transaction:
+    /// path that runs a claim's code asks, for every transaction, also
+    /// one with no claim. It is made on a context at the state of the
+    /// start of the block. In this order, the first that fails refusing
+    /// the transaction:
     ///
     /// * B1: with no claim and no proof it states the budget 0, and is
     ///   accepted here. Nothing else is asked of it: no key signed it for
@@ -1847,11 +2116,31 @@ impl BlockContext {
     /// * B0a: it has as many proofs as claims;
     /// * B2: the gas it states, under the pair in force at the block it
     ///   names, covers one `setup` for each claim;
-    /// * B3: each claim in the order of the claims: its code is found and
-    ///   run (3.2), given what the budget leaves after the setups, `R`,
-    ///   and one more, so that `R` is held to the unit: a run that ends
-    ///   with nothing left is over, whatever else it did;
-    /// * B4: what the runs used, added up, is at most `R`.
+    /// * B2a to B2d: the chain's limits for proofs hold a stack the engine
+    ///   allows, room for the code a claim names, a configuration the
+    ///   first stage of admission takes, and the stack the entry of a
+    ///   claim's code costs at the least (a second guard: they fail only
+    ///   on a row of limits put into a state by hand, since every way a
+    ///   row comes into a state a node holds asks the same; 4.3, "Where
+    ///   limits are held");
+    /// * B3 and B4: each claim's run uses at most what the budget leaves
+    ///   after the setups, `R`, and the runs together use at most `R`.
+    ///
+    /// THE WORK DONE HERE FOR ONE TRANSACTION IS WITHIN THE BUDGET IT
+    /// STATES (4.3, "What a check costs a node"). B3 and B4 are asked claim
+    /// by claim, in the order of the claims: a claim's code is found and
+    /// run (3.2), GIVEN WHAT THE RUNS BEFORE IT LEFT OF `R`, and one more,
+    /// so that it is held to the unit (a run that ends with nothing left
+    /// is over, whatever else it did). The first run that cannot end in
+    /// what is left ends the check, and the claims after it are not run.
+    /// So the runs of one check use `R + 1` units at most, however many
+    /// claims the transaction has. The verdict is that of running every
+    /// claim under `R` and adding up afterwards: the transaction is
+    /// accepted exactly where the runs together use at most `R`. A run
+    /// that is over what is left is refused as a run over the budget
+    /// where it had the whole of `R`, and otherwise as the runs together
+    /// being over it: whether it is over `R` by itself too is not found
+    /// out.
     ///
     /// Each run is counted on the engines that count a claim's gas, and
     /// the node draws from the same gas what its calls cost, the `setup`
@@ -1859,9 +2148,14 @@ impl BlockContext {
     /// instances hold (4.1). The texts of B1, B2, B4 and of a run over are
     /// the library's (`claim_gas::Refusal`).
     ///
-    /// `tokens`: for each claim what a pre-check of this node left
-    /// (`call_preverify`), zeros for none; a token that stands for the run
-    /// (3.2, 4.5) and whose run this process remembers is held to the
+    /// `tokens`: for each claim what a pre-check of this node left, zeros
+    /// for none, WHERE THE CALLER HAS THEM AT HAND (every caller of this
+    /// has no pre-check and gives none: the tester's door, the replay
+    /// tool, the door of a chain's first block). A door that has to ASK
+    /// a pre-check of the node for them asks through
+    /// [`verify_proofs_asking`](Self::verify_proofs_asking), which is this
+    /// check with the tokens as a question. A token that stands for the
+    /// run (3.2, 4.5) and whose run this process remembers is held to the
     /// budget by what that run used, and the code is not run again.
     /// `watchdog_limit`: a producer's own time limit for one proof
     /// (`proof-timeout-ms`), which decides no block.
@@ -1876,43 +2170,83 @@ impl BlockContext {
         error_context: Option<&BlockContext>,
         tokens: &[Checksum256],
     ) -> (Vec<TransactionTrace>, Result<ProofsChecked>) {
+        let at_hand = || Ok(tokens.to_vec());
+        match self.verify_proofs_asking(transaction, proofs, watchdog_limit, error_context, at_hand)
+        {
+            Ok(answer) => answer,
+            // (cannot be: the question above has its answer)
+            Err(e) => (Vec::new(), Err(e)),
+        }
+    }
+
+    /// [`verify_proofs`](Self::verify_proofs) WITH THE TOKENS AS A
+    /// QUESTION, for a door that asks a pre-check of this node for them: a
+    /// block that is applied (`fork_db::validate_transaction_signatures`)
+    /// and a producer's queue (`ForkDb::push_transaction`), which both
+    /// give `call_preverify` of the block they build. A pre-check is a
+    /// service of the node, and it is RUN for the transaction it is asked
+    /// about.
+    ///
+    /// THE QUESTION IS ASKED ONCE, AFTER EVERYTHING THE CHECK ASKS BEFORE
+    /// ANY RUN HAS PASSED (B0, B0a, B2 and B2a to B2d), and before the
+    /// first claim is looked at. It is NOT asked of a transaction that one
+    /// of those refuses, nor of one with no claim (B1). Two reasons:
+    ///
+    /// 1. Nothing is asked or run for a transaction that a count refuses.
+    ///    No door asks anything of a transaction before the check does
+    ///    (`before_runs`); a callback run before the count would be the
+    ///    same fault one step along.
+    /// 2. A failure of the question is THIS NODE'S OWN, not the
+    ///    transaction's, and at a producer's queue a failure of the node
+    ///    ends the making of blocks. A transaction that is refused anyway
+    ///    must not be able to reach a path that can fail so: asked first,
+    ///    the callback would be reached by junk.
+    ///
+    /// A FAILURE OF THE QUESTION IS THIS FUNCTION'S ERROR (the outer
+    /// `Err`). The transaction was not refused: no trace is made of it,
+    /// nobody is told it was (`error_context`), and the caller answers as
+    /// for any failure of the node. Otherwise the answer is that of
+    /// `verify_proofs`: the traces, and the transaction's verdict.
+    pub fn verify_proofs_asking(
+        &self,
+        transaction: &[u8],
+        proofs: &[Vec<u8>],
+        watchdog_limit: Option<std::time::Duration>,
+        error_context: Option<&BlockContext>,
+        tokens: impl FnOnce() -> Result<Vec<Checksum256>>,
+    ) -> Result<(Vec<TransactionTrace>, Result<ProofsChecked>)> {
         use psibase::claim_gas;
         let id = psibase::sha256(transaction);
         let mut traces = Vec::new();
         // Whether the failure is in the last trace already (a claim's run)
         let mut traced = false;
-        let result = (|| -> Result<ProofsChecked> {
-            self.check_active()?;
-            let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
-                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
-            let budget = body.tapos.claimBudget;
+        // B1, or B0, B0a, B2 and B2a to B2d
+        let before = self.before_runs(transaction, &id, Some(proofs.len()));
+        // THE QUESTION, of a transaction with claims that all of those let
+        // by and of no other. Its failure is the node's own and leaves
+        // here: no trace, and nobody told.
+        let tokens = match &before {
+            Ok(BeforeRuns::Claims { .. }) => tokens()?,
+            _ => Vec::new(),
+        };
+        let result = before.and_then(|before| -> Result<ProofsChecked> {
             let refused =
                 |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
-            // B1, and nothing more of a transaction with no claim and no
-            // proof
-            if body.claims.is_empty() && proofs.is_empty() {
-                check_no_claim_budget(budget).map_err(refused)?;
+            let BeforeRuns::Claims {
+                signed,
+                pair,
+                budget,
+                limit,
+            } = before
+            else {
+                // No claim and no proof: the budget it states is 0 (B1)
                 return Ok(ProofsChecked {
                     id,
                     gas: 0,
-                    budget,
+                    budget: 0,
                     runs: Vec::new(),
                 });
-            }
-            // B0
-            let (named, signed) = self.named_block_of(body.tapos.refBlockIndex, &id)?;
-            // B0a
-            check(
-                proofs.len() == body.claims.len(),
-                "proofs and claims must have same size",
-            )?;
-            // The pair the transaction is held to: the one in force at the
-            // block it names, whose number is the first 4 bytes of its id.
-            let named = u32::from_be_bytes([named[0], named[1], named[2], named[3]]);
-            let record = crate::native_functions::claim_gas_record(&self.db)?;
-            let pair = claim_gas::in_force(&record, Some(named));
-            // B2
-            let limit = claim_gas::run_limit(pair, budget, proofs.len()).map_err(refused)?;
+            };
             let mut checked = ProofsChecked {
                 id,
                 gas: claim_gas::gas(pair.limit, budget),
@@ -1920,33 +2254,49 @@ impl BlockContext {
                 runs: Vec::with_capacity(proofs.len()),
             };
             let draws = crate::transaction_context::ClaimDraws::of(pair);
-            // B3
+            // B3 and B4, claim by claim: what the runs so far have left
+            // of `R`
+            let mut left = limit;
             for i in 0..proofs.len() {
                 let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
+                    // AN ERROR THAT CANNOT HAPPEN. The library answers
+                    // nothing for bytes its checked reader refuses, for a
+                    // count of proofs that is not the count of claims, and
+                    // for a claim the transaction has not: `before_runs`
+                    // read these bytes with that reader and asked the
+                    // count (B0a), and `i` is under it.
                     return Err(Error::msg("proofs and claims must have same size"));
+                };
+                // What a run that is over what is left is refused as: a
+                // run that had the whole of `R` is over by itself (B3);
+                // after runs that used some of it, the runs together are
+                // over (B4).
+                let over = if left == limit {
+                    claim_gas::Refusal::RunOver
+                } else {
+                    claim_gas::Refusal::TogetherOver
                 };
                 let token = tokens.get(i).copied().unwrap_or_default();
                 let run = match self.remembered_run(&act, &token)? {
                     Some(run) => run,
                     None => {
-                        let (trace, run) = self.run_claim(act, limit, draws, watchdog_limit);
+                        let (trace, run) = self.run_claim(act, left, over, draws, watchdog_limit);
                         traces.push(trace);
                         traced = run.is_err();
                         run?
                     }
                 };
-                if run.used(pair) > u128::from(limit) {
-                    return Err(refused(claim_gas::Refusal::RunOver));
-                }
+                // (a run made here that used more was refused where it
+                // was made: this is a remembered run's refusal)
+                let used = match u64::try_from(run.used(pair)) {
+                    Ok(used) if used <= left => used,
+                    _ => return Err(refused(over)),
+                };
+                left -= used;
                 checked.runs.push(run);
             }
-            // B4 (no run is over the limit, so the sum fits its 128 bits)
-            let together: u128 = checked.runs.iter().map(|run| run.used(pair)).sum();
-            if together > u128::from(limit) {
-                return Err(refused(claim_gas::Refusal::TogetherOver));
-            }
             Ok(checked)
-        })();
+        });
         if let Err(e) = &result {
             if !traced {
                 let mut trace = TransactionTrace {
@@ -1961,13 +2311,44 @@ impl BlockContext {
                 let _ = error_context.call_on_transaction(&id, trace);
             }
         }
-        (traces, result)
+        Ok((traces, result))
     }
 
-    /// The run a token stands for, where it stands for one and this
-    /// process remembers what the run used. V1 to V3 are made whatever the
-    /// token is: they read THIS state, and what the token must equal is
-    /// made from what they find (claims-build.md, 3.2).
+    /// THE RUN A TOKEN STANDS FOR, where it stands for one on THIS state
+    /// and this process remembers the run (claims-build.md, 3.2 and 4.5).
+    /// `None`: the claim is to be RUN. Nothing is accepted or refused here
+    /// by what the process remembers: the memory says which run the token
+    /// may stand for and which codes that run called, and every hash the
+    /// token is then held to is read from this state.
+    ///
+    /// V1 to V3 are made whatever the token is, with the claim's texts.
+    /// Then, in this order:
+    ///
+    /// 1. The process remembers no run under the token (it was started
+    ///    again, the memory started over, the pre-check did not accept,
+    ///    the token is another node's or nobody's): `None`.
+    /// 2. The remembered run made a call: each code it called is looked
+    ///    for on this state by the lookup a run makes for a code it enters
+    ///    (the id is bound AND a copy of that code is held:
+    ///    `claim_memory::held_copy`). One that is not held here, or is
+    ///    other code under the id here: `None`. (A binding is for good and
+    ///    says nothing of whether the code is still there.)
+    /// 3. What the token must equal is made from this state: the hash the
+    ///    claim's id is bound to here and this state's limits for proofs;
+    ///    and for a run that made a call this state's limit of calls open
+    ///    one inside another and the hashes step 2 read. Not the token
+    ///    that was handed: `None`.
+    /// 4. The run, which is then priced as a run made here is, under the
+    ///    pair the transaction is held to (`verify_proofs_asking`).
+    ///
+    /// THE LOOKUP OF STEP 2 IS WHAT THE VERDICT HANGS ON. It may not be
+    /// left out, nor answered by the binding of the id alone, nor by the
+    /// hash the memory holds: a called code whose last copy is gone keeps
+    /// its binding, and the token made from the binding or from the
+    /// remembered hash is the token handed, so the run would be taken and
+    /// a claim accepted that a node which runs it refuses. Only the
+    /// COMPARISON in step 2 decides nothing, since step 3 would find a
+    /// differing hash.
     fn remembered_run(
         &self,
         act: &Action,
@@ -1977,8 +2358,24 @@ impl BlockContext {
             return Ok(None);
         }
         crate::execution_context::check_claimed_code(&self.db, act.service)?;
-        let Some(context) = self.claim_run_context(act.service, false)? else {
+        let Some((code, limits)) = self.claim_code_and_limits(act.service)? else {
             return Ok(None);
+        };
+        let held = |id| crate::claim_memory::held_copy(&self.db, id);
+        let Some(remembered) = crate::claim_memory::recall(token, held)? else {
+            return Ok(None);
+        };
+        let context = match &remembered.called {
+            // A run that made no call: the bytes its token has always
+            // been made over
+            None => no_call_context(&code, &limits, false),
+            Some(called) => {
+                let depth_limit = self
+                    .db
+                    .kv_get_or_default::<ConfigRow, _>(ConfigRow::DB, &nt::config_key())?
+                    .call_depth_limit();
+                crate::claim_memory::calling_context(&code, &limits, depth_limit, called)
+            }
         };
         let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
             success: true,
@@ -1990,18 +2387,21 @@ impl BlockContext {
             return Ok(None);
         }
         // The run is not made again: this node made it, with these
-        // arguments, on this code under these limits, and it called no
-        // other code.
-        Ok(claim_runs().get(token).copied())
+        // arguments, on this code under these limits, and where it made
+        // a call under this limit of open calls and through these codes.
+        crate::claim_memory::count_taken();
+        Ok(Some(remembered.run))
     }
 
-    /// One claim's code run under the budget: given `limit` and one more,
-    /// in a context of its own in verify mode by id. Its trace, and what
-    /// the run left or the claim's refusal.
+    /// One claim's code run under the budget: given `left`, what the runs
+    /// before it left of the budget, and one more, in a context of its
+    /// own in verify mode by id. Its trace, and what the run left or the
+    /// claim's refusal: `over` where it could not end in `left`.
     fn run_claim(
         &self,
         act: Action,
-        limit: u64,
+        left: u64,
+        over: psibase::claim_gas::Refusal,
         draws: crate::transaction_context::ClaimDraws,
         watchdog_limit: Option<std::time::Duration>,
     ) -> (TransactionTrace, Result<psibase::claim_gas::Run>) {
@@ -2013,9 +2413,18 @@ impl BlockContext {
         if let Some(limit) = watchdog_limit {
             t.set_watchdog(limit);
         }
-        // (`limit` itself where one more does not fit 64 bits)
-        t.count_claim(limit.saturating_add(1), draws);
+        // (`left` itself where one more does not fit 64 bits)
+        let given = left.saturating_add(1);
+        t.count_claim(given, draws);
         let mut result = t.exec_non_trx_action(0, act);
+        CLAIM_WORK.with(|work| {
+            let so_far = work.get();
+            work.set(ClaimWork {
+                runs: so_far.runs + 1,
+                units: so_far.units + (given - t.fuel.get().unwrap_or(0)),
+            });
+        });
+        crate::claim_memory::count_at_block();
         if result.is_ok() && !t.subjective_data.borrow().is_empty() {
             result = Err(Error::msg("proof called a subjective service"));
         }
@@ -2024,7 +2433,7 @@ impl BlockContext {
         // says nothing of the budget.
         let run = t.claim_run();
         if run.is_none() && !matches!(result, Err(Error::Timeout)) {
-            result = Err(crate::transaction_context::run_over());
+            result = Err(Error::caused(Cause::Gas, over.to_string()));
         }
         if result.is_err() {
             t.set_failed();
@@ -2052,8 +2461,14 @@ impl BlockContext {
     }
 
     /// What is known of the proofs of the transaction `id`, which this
-    /// context runs next.
-    fn proofs_of(&self, id: &Checksum256) -> crate::transaction_context::ProofsOf {
+    /// context runs next and which states `budget` and has `claims`
+    /// claims.
+    fn proofs_of(
+        &self,
+        id: &Checksum256,
+        budget: u16,
+        claims: usize,
+    ) -> crate::transaction_context::ProofsOf {
         use crate::transaction_context::ProofsOf;
         let mut checked = self.checked_proofs.borrow_mut();
         // (in the order they were given, which is the order they run in)
@@ -2063,8 +2478,9 @@ impl BlockContext {
         }
         if self.received.get() && !self.system_context.verifies_transaction_proofs() {
             // A node that takes the producers' word for the proofs of the
-            // blocks it applies
-            return ProofsOf::NotJudged;
+            // blocks it executes: it made no run, and knows of the
+            // transaction what needs none
+            return ProofsOf::NotRun { budget, claims };
         }
         ProofsOf::Unchecked
     }
@@ -2275,11 +2691,13 @@ impl BlockContext {
 
             // TODO (C++): verify the PSSZ encoding, allow new fields.
             // (The C++ reads the flags through an unchecked view.)
-            let tapos_flags =
-                psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(trx.transaction.bytes())
-                    .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-                    .tapos
-                    .flags;
+            let (tapos_flags, budget, claims) = {
+                let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
+                    trx.transaction.bytes(),
+                )
+                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+                (body.tapos.flags, body.tapos.claimBudget, body.claims.len())
+            };
             check(
                 !commit || (tapos_flags & Tapos::DO_NOT_BROADCAST_FLAG) == 0,
                 "cannot commit a do_not_broadcast transaction",
@@ -2297,7 +2715,7 @@ impl BlockContext {
 
             let result = {
                 let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::transaction());
-                *t.proofs.borrow_mut() = self.proofs_of(&id);
+                *t.proofs.borrow_mut() = self.proofs_of(&id, budget, claims);
                 let outcome = (|| -> Result<Vec<Vec<u8>>> {
                     t.exec_transaction()?;
                     // It ran to the end although it was deferred:
@@ -2805,12 +3223,10 @@ fn update_auth_services(
         Some(next) => next.consensus.wasmConfig.clone(),
         None => status.consensus.current.wasmConfig.clone(),
     };
-    let proof_wasm_config = db
-        .kv_get::<WasmConfigRow, _>(
-            WasmConfigRow::DB,
-            &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
-        )?
-        .unwrap_or_default();
+    // (a chain that holds no row is held to the default of the proofs'
+    // table, and its headers say that)
+    let proof_wasm_config =
+        crate::native_functions::wasm_config_of(db, nt::PROOF_WASM_CONFIG_TABLE)?;
     let new_wasm_config = BlockHeaderWasmConfig {
         numExecutionMemories: proof_wasm_config.numExecutionMemories,
         vmOptions: proof_wasm_config.vmOptions,

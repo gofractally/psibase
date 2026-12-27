@@ -85,6 +85,7 @@ import { type LauncherApp, mountLauncher } from "./launcher-mount";
 import { accountMenuState } from "./account-menu-mock";
 import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
+import { stageUnderPanel } from "./panel-stage";
 import { pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
@@ -336,6 +337,8 @@ const drawPanel = () => {
     const section = $("panel-net");
     section.classList.toggle("open", panelUp);
     section.toggleAttribute("inert", !panelUp);
+    // (Under the open panel the stage takes no key and is not read aloud, as on Home's page: panel-stage.ts.)
+    stageUnderPanel($("stage"), panelUp);
     if (panelUp) document.body.dataset.panel = "net";
     else delete document.body.dataset.panel;
     document.getElementById("net")?.setAttribute("aria-expanded", String(panelUp));

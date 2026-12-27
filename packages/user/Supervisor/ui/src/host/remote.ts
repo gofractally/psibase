@@ -216,8 +216,12 @@ export const serveHost = (
             /** The user's token as it is now. */
             token(): string | undefined;
             submit(request: SubmitRequest): Promise<Submitted>;
-            /** The node refused the token. */
-            refused(): void;
+            /**
+             * The node refused the token. Whether the frames were asked for it NOW, with a wait of that asking's
+             * own (`ask`): false, and the host's event socket, closed for the token, connects again after its
+             * ordinary pause (events.ts).
+             */
+            refused(): boolean;
             /** A request to an outside host for the plugin of `via`, made through the frame that has the page `channel`. */
             outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
             /** Has the vault's frame of one of the user's frames use their key in an app (app-keys.ts): of the frame that has the page `channel`, where one is named. */
@@ -351,15 +355,24 @@ export const serveHost = (
         else tell();
     };
 
-    /** Asks every frame for the token, and ends the session if none states one the node may take. */
-    const ask = () => {
-        if (clock.now() - askedAt < ASK_AGAIN_MS) return;
+    /**
+     * Asks every frame for the token, and ends the session if none states one the node may take.
+     *
+     * THE ANSWER: whether the frames were asked NOW, WITH A WAIT OF THIS ASKING'S OWN. Who is answered true is owed
+     * one of two things within `TOKEN_WAIT_MS`: another token (`stated`: the host is told `renewed`), or the
+     * session's end. False: inside `ASK_AGAIN_MS` of the last asking nobody is asked; and while an earlier wait is
+     * under way (it began with the token of then, and ends nothing for this one) nothing is owed. The host's event
+     * socket, closed by the node for the token, rests on that: answered true it schedules nothing (events.ts).
+     */
+    const ask = (): boolean => {
+        if (clock.now() - askedAt < ASK_AGAIN_MS) return false;
         askedAt = clock.now();
         for (const frame of frames) frame.port.post({ t: "renew" });
-        awaitToken();
+        return awaitToken();
     };
-    const awaitToken = () => {
-        if (waitingForToken) return;
+    /** Whether a wait began (false: one is under way). */
+    const awaitToken = (): boolean => {
+        if (waitingForToken) return false;
         waitingForToken = true;
         const before = token;
         const mine = life;
@@ -369,6 +382,7 @@ export const serveHost = (
             waitingForToken = false;
             if (token === before && (needToken() || host)) signOut();
         }, TOKEN_WAIT_MS);
+        return true;
     };
 
     /** A frame joined a host that holds a token already: the node is asked whether it still takes it (see the top). */

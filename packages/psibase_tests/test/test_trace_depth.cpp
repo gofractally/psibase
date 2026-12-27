@@ -232,7 +232,15 @@ TEST_CASE("the producers set the call depth")
 
 TEST_CASE("a transaction opens no more services than the producers allow")
 {
-   constexpr std::uint32_t width = 10;
+   // 12 copies, the most this shape can use: nest(12) is the deepest the
+   // call depth allows (the case below holds that number). The first
+   // refused under the least limit and the first under one more must both
+   // be among them, and which they are follows from how many names the
+   // chain's own services take. With 10 copies there was room for both
+   // while those took 7, and none to spare; they take one fewer since
+   // billing keeps its price adjusters itself (gofractally/psibase#2599;
+   // doc/consensus/service-count.md, "The usable number").
+   constexpr std::uint32_t width = 12;
    NestChain               c{width};
    auto                    limit = ConfigRow::servicesPerTransactionFloor;
 
@@ -377,14 +385,28 @@ TEST_CASE("how deep a service's own calls go is a number")
 // (doc/consensus/service-count.md; test_service_count.cpp runs the shared
 // vectors). Before, the pool, which calls in another run mode share, was
 // reached at 30 or 31 with the producer's own message.
+//
+// THE TRANSACTION ASKS FOR 33 NAMES, ONE MORE THAN THE DEFAULT ALLOWS: the
+// 27 services of the test (`nest` and its 26 copies), the 5 the default
+// test chain counts before a transaction's actions (transact, vserver,
+// accounts, cpu-limit, auth-any) and the 1 it first calls after them
+// (events). service-count.json pins those names (`chain`: its `pre` of 6
+// has the first action's own service in it). So the actions fit to the
+// last, and the refusal is at the chain's own call after them: where it
+// was when 26 services of the test made 33, the chain counting 6 names
+// before the actions while billing called another service for its prices
+// (gofractally/psibase#2599). With 26 the transaction needs exactly 32
+// now and is applied.
 TEST_CASE("which limit on services is reached")
 {
    constexpr std::uint32_t width = 26;
    NestChain               c{width};
-   // One action for each copy: each calls one service more.
+   // One action for the service and one for each copy: each calls one
+   // service more.
    auto wide = [&]
    {
       std::vector<Action> actions;
+      actions.push_back(c.nest.nest(0, false, false, 0));
       for (std::uint32_t i = 0; i < width; ++i)
          actions.push_back(
              transactor<Nest>{Nest::service, Nest::peer(i)}.nest(0, false, false, 0));

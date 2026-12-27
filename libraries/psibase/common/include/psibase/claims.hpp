@@ -246,16 +246,27 @@ namespace psibase
          friend bool   operator==(const Pair&, const Pair&) = default;
       };
 
-      /// PROVISIONAL, until the engines are measured: the pair a chain
-      /// boots with. A signer does not use these: it reads the pair in
-      /// force from the node (SigningHead).
+      /// THE RULE'S DEFAULT PAIR: the pair of a chain that has not written
+      /// one of its own (doc/consensus/claims.md, section 7: 4,294,967,296
+      /// and 1,000,000; `table.default` of
+      /// doc/consensus/vectors/claim-gas.json, which the tests of this
+      /// library and of the Rust one both read; the Rust library's
+      /// `DEFAULT_PAIR`). A chain changes it by writing native table 32.
+      /// A signer does not use these: it reads the pair in force from the
+      /// node (SigningHead). (Until gofractally/psibase#3416 the setup
+      /// here was 100,000, a tenth of the rule's.)
       inline constexpr std::uint64_t defaultLimit = 4'294'967'296;
-      inline constexpr std::uint64_t defaultSetup = 100'000;
+      inline constexpr std::uint64_t defaultSetup = 1'000'000;
       inline constexpr Pair          defaultPair{.limit = defaultLimit, .setup = defaultSetup};
 
-      /// PROVISIONAL, until the engines are measured: what the check of
-      /// one signature may use beyond its setup, for every standard
-      /// checker.
+      /// GOING: ONE FIGURE FOR EVERY CHECK, which is what a signer states
+      /// that counts its claims, beyond each claim's setup (the Rust
+      /// library's `SIGNATURE_CHECK`). Under the default pair it covers
+      /// the check of a K1 signature by verify-k1 (a need of 18,000,000)
+      /// or of an R1 one by verify-r1 (36,500,000); IT DOES NOT COVER the
+      /// check of a P-384 signature (167,000,000) or of a BLS one
+      /// (1,127,500,000). Who still states it:
+      /// doc/consensus/claims-build.md, 3.4.
       inline constexpr std::uint64_t signatureCheck = 50'000'000;
 
       /// The pattern a signer states for a transaction whose claims' runs
@@ -285,8 +296,11 @@ namespace psibase
       };
 
       /// The pair a transaction is held to: the one in force at the block
-      /// it names, which is the one its signer read. A transaction that
-      /// names no block is held to the current pair.
+      /// it names, which is the one its signer read. With no block named
+      /// the answer is the current pair: what a node holds a service's
+      /// question to (doc/consensus/claims-build.md, 4.3). A sign-in names
+      /// no block either, and is not held through this: the door that
+      /// checks it goes by the pair of its node's signing head (3.5 there).
       constexpr Pair inForce(const Record& record, std::optional<std::uint32_t> namedBlock)
       {
          if (namedBlock && *namedBlock < record.changeBlock)

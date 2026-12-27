@@ -158,7 +158,24 @@ fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
 /// something that did not happen, and is not sent again either.
 /// (Before the node could hold a transaction this host pushed a refused
 /// one twice more, a block apart, blindly.)
+///
+/// ONE EXCEPTION: "not tried" FOR WANT OF AN ACCOUNT'S SESSION (401:
+/// [`crate::node::PushAnswer::NoSession`]). The node did not take the token
+/// the push went with, and that is the sign-in's matter, not the
+/// transaction's: the sign-in is renewed as for a read the node refused
+/// for it, and THE SAME BYTES are pushed once more ([`renewal`],
+/// [`Signed`]). NOTHING IS SIGNED AGAIN: a signature does not depend on
+/// the token. And nothing can be applied twice by it: the first answer was
+/// the node's own word that it looked at nothing (and an account's
+/// sequence is used once besides). Where the transaction's own time is
+/// over by then, the node refuses it and the plugin is told that, in the
+/// node's words: nothing is signed anew without the person.
 const NOT_TRIED: &str = "the node did not try the transaction, so nothing was applied";
+
+/// What a plugin is told of a transaction that ended in the sign-in
+/// ([`renewal`]), after the sentence a read has there: the first thing a
+/// person asks of a transaction is whether it was applied.
+const NOT_TRIED_FOR_THE_SIGN_IN: &str = "the transaction was not tried, so nothing was applied";
 
 /// What a plugin is told, after the kind `key-replaced`, where the network
 /// does not take this client's key for the account any more: a transaction
@@ -244,8 +261,14 @@ pub enum Msg {
     DoorKnown(HostCall),
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
-    /// A transaction of this session was applied: what its reply said.
-    AppliedAt(LastApplied),
+    /// A pushed transaction has the node's answer: the transaction as it
+    /// was signed, the token its request went with, and what the node
+    /// answered, as the node client said it ([`Driver::push_answered`]).
+    Pushed {
+        signed: Signed,
+        carried: Option<String>,
+        answer: Result<crate::node::PushAnswer>,
+    },
     /// Whether the node still takes this client's key for the signed-in
     /// account (asked once, when a session with an unlocked key starts).
     KeyChecked(bool),
@@ -480,7 +503,7 @@ pub struct ValidatorNow {
 
 /// `app`'s own VALIDATOR: its sub-account 255
 /// (`psibase::app_folder::VALIDATOR_SUB`), the account an app folder's
-/// `server/validate.wasm` is the code of. None for an account that is
+/// validator is the code of (`"+255"` in its `psibase.json`). None for an account that is
 /// itself a sub-account: that is no app, and "its" 255 is its primary's.
 pub fn own_validator(app: AccountNumber) -> Option<AccountNumber> {
     use psibase::app_folder::{code_account, VALIDATOR_SUB};
@@ -809,7 +832,8 @@ fn is_sequence_refusal(words: &str) -> bool {
 fn sequence_refusal_of(pushed: &Result<crate::node::PushAnswer>) -> Option<u32> {
     let words = match pushed {
         Err(error) => format!("{error:#}"),
-        Ok(crate::node::PushAnswer::NotTried(words)) => words.clone(),
+        Ok(crate::node::PushAnswer::NotTried(words))
+        | Ok(crate::node::PushAnswer::NoSession(words)) => words.clone(),
         // (Accounts' words, inside Transact's own run of the transaction:
         // they are the refusal's text only while a callee's text is passed
         // up, the open decision of doc/consensus/host-api.md 15.6.)
@@ -884,6 +908,29 @@ impl OwnActions {
     }
 }
 
+/// A TRANSACTION AS IT WAS SIGNED ([`Driver::push`]): the bytes that are
+/// pushed, where to, and what is needed to tell its plugin what became of
+/// it. It is kept whole while the push is at the node, so that where the
+/// node did not try it for want of a session THE SAME BYTES are pushed
+/// once more ([`renewal`]). Nothing is signed from it: no key is near it.
+pub struct Signed {
+    /// The broker's number of the plugin's call it answers.
+    id: u64,
+    /// The signed transaction, packed: what is pushed, byte for byte.
+    bytes: Vec<u8>,
+    /// The block it is to be tried at or after ([`Driver::push_after`]),
+    /// as it was when the transaction was signed.
+    after: Option<u32>,
+    /// Its id, in hex: for the plugin's receipt and the developer's log.
+    txid: String,
+    /// What `transact` says when the sender's auth service refuses the claim.
+    refused_key: String,
+    /// Whose answers the plugin is handed when the node has applied it.
+    whose: OwnActions,
+    /// The account its sequence is of.
+    first: Option<AccountNumber>,
+}
+
 fn outcome_of(
     pushed: Result<crate::node::PushAnswer>,
     txid: String,
@@ -940,8 +987,11 @@ fn outcome_of(
             None,
         ),
         // The node's own word that it did not look at the transaction:
-        // not a refusal by any service, and nothing to wait for.
-        Ok(PushAnswer::NotTried(words)) => (
+        // not a refusal by any service, and nothing to wait for. (For
+        // want of a session: where there was no sign-in to renew for it.
+        // Every other one that says so goes to the sign-in, and does not
+        // come here: [`Driver::push_answered`].)
+        Ok(PushAnswer::NotTried(words)) | Ok(PushAnswer::NoSession(words)) => (
             Err(anyhow!(
                 "{}",
                 failure(
@@ -1324,10 +1374,10 @@ impl Sub {
     }
 }
 
-/// A head's time as an update says it: whole seconds since 1970; none
-/// for a time that is no u32 of seconds.
+/// A head's time as an update says it: whole seconds since 1970, as the
+/// node said it with the block's events ([`Head`]).
 fn block_seconds(head: &Head) -> Option<u32> {
-    u32::try_from(head.time).ok()
+    Some(head.time)
 }
 
 /// The time of `block` for an update, where only the head's is known: the
@@ -2857,7 +2907,11 @@ impl Driver {
                     self.handle(Msg::Done { id, result });
                 }
             }
-            Msg::AppliedAt(applied) => self.last_applied = Some(applied),
+            Msg::Pushed {
+                signed,
+                carried,
+                answer,
+            } => self.push_answered(signed, carried, answer),
             Msg::Across(event) => crate::across::event(self, event),
             Msg::KeyChecked(still_this_accounts) => {
                 if !still_this_accounts {
@@ -5065,7 +5119,6 @@ impl Driver {
         if let Some(words) = background {
             self.acting.insert(id, (seat, app, words));
         }
-        let (node, tx) = (self.node.clone(), self.tx.clone());
         // What `transact` says when the sender's auth service refuses the claim.
         let refused_key = format!("Authorization for {} -> ", self.user);
         // The block this client's state is of: the node tries the
@@ -5077,28 +5130,67 @@ impl Driver {
             }
             None => format!("transaction {txid}: pushed once"),
         });
-        tokio::spawn(async move {
-            // Pushed for `block`: the node answers at once with the
-            // failure of its trial run, or when the transaction's block
-            // is published. ONE push: a refusal is a refusal, "not tried" is
-            // said as that, and neither is sent again (see `NOT_TRIED`).
-            let pushed = node.push(signed, after).await;
-            if let Ok(crate::node::PushAnswer::NotTried(words)) = &pushed {
-                crate::dev_log(&format!(
-                    "transaction {txid}: NOT TRIED by the node, and not sent again: {words}"
-                ));
-            }
-            // Refused for its sequence: this process's next one for the
-            // account is above the chain's last, which the node named.
-            if let (Some(first), Some(last)) = (first, sequence_refusal_of(&pushed)) {
-                psibase::next_sequence(first, TimePointSec::from_ticks(last as i64));
-            }
-            let (result, applied) = outcome_of(pushed, txid, &refused_key, &whose);
-            if let Some(applied) = applied {
-                let _ = tx.send(Msg::AppliedAt(applied));
-            }
-            let _ = tx.send(Msg::Done { id, result });
+        self.push_signed(Signed {
+            id,
+            bytes: signed,
+            after,
+            txid,
+            refused_key,
+            whose,
+            first,
         });
+    }
+
+    /// A SIGNED TRANSACTION GOES TO THE NODE, with the token the session
+    /// holds now and with that one alone ([`Node::fixed`]): what the
+    /// session comes to hold while the push is at the node is not the
+    /// token the node answers for. The node answers at once with the
+    /// failure of its trial run, or when the transaction's block is
+    /// published; its answer comes to the loop with the transaction as it
+    /// was signed and the token the request went with ([`Msg::Pushed`]).
+    fn push_signed(&mut self, signed: Signed) {
+        let (node, tx) = (self.node.fixed(), self.tx.clone());
+        tokio::spawn(async move {
+            let answer = node.push(signed.bytes.clone(), signed.after).await;
+            let _ = tx.send(Msg::Pushed {
+                signed,
+                carried: node.token.get(),
+                answer,
+            });
+        });
+    }
+
+    /// WHAT THE NODE MADE OF A PUSHED TRANSACTION IS ITS PLUGIN'S ANSWER:
+    /// every answer but "not tried, for want of a session" where there is
+    /// a sign-in to renew for it ([`Driver::push_answered`]). A refusal is
+    /// a refusal, "not tried" is said as that, and neither is sent again
+    /// (see `NOT_TRIED`). One sent in the background has its person told
+    /// here, as every end of one is told ([`Msg::Done`]).
+    fn push_ended(&mut self, signed: Signed, answer: Result<crate::node::PushAnswer>) {
+        use crate::node::PushAnswer;
+        let Signed {
+            id,
+            txid,
+            refused_key,
+            whose,
+            first,
+            ..
+        } = signed;
+        if let Ok(PushAnswer::NotTried(words) | PushAnswer::NoSession(words)) = &answer {
+            crate::dev_log(&format!(
+                "transaction {txid}: NOT TRIED by the node, and not sent again: {words}"
+            ));
+        }
+        // Refused for its sequence: this process's next one for the
+        // account is above the chain's last, which the node named.
+        if let (Some(first), Some(last)) = (first, sequence_refusal_of(&answer)) {
+            psibase::next_sequence(first, TimePointSec::from_ticks(last as i64));
+        }
+        let (result, applied) = outcome_of(answer, txid, &refused_key, &whose);
+        if let Some(applied) = applied {
+            self.last_applied = Some(applied);
+        }
+        self.handle(Msg::Done { id, result })
     }
 }
 
@@ -5825,7 +5917,7 @@ pub(crate) mod tests {
         }
     }
 
-    // An app folder's validator (`server/validate.wasm`, the code of the
+    // An app folder's validator (the file its manifest gives `"+255"`, the code of the
     // app's sub-account 255) is its app's own plugin's to name where the
     // chain says NOW that the account exists and that it holds code the
     // chain runs. NO FLAG IS ASKED (gofractally/psibase#3275): a validator
@@ -7114,6 +7206,78 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    /// AFTER A PUSH REFUSED FOR ITS SEQUENCE, THE NEXT TRANSACTION IS SIGNED
+    /// ABOVE THE LAST SEQUENCE THE NODE NAMED (gofractally/psibase#2512).
+    /// A sequence is the head block's time in seconds, or one above the
+    /// last this process signed for the account. Another signer of alice's
+    /// ran ahead of that clock: the node refuses her transaction in
+    /// Accounts' words, which name the last sequence her account used,
+    /// 3,000 above the head's time (a chain takes one up to 3,600 ahead).
+    /// She tries again, as she is told to. The sequence of the first push
+    /// is not above the one named (the refusal is an honest one); the
+    /// sequence of the second is. Without the line that holds it
+    /// ([`Driver::push_ended`]) each try is one above this process's last,
+    /// and is refused the same, as many times as the other signer ran
+    /// ahead.
+    ///
+    /// (The memory of sequences is the process's, one for every test that
+    /// signs as alice; each signing raises it by one, and there are far
+    /// fewer than 3,000 of them.)
+    #[tokio::test]
+    async fn after_a_push_refused_for_its_sequence_the_next_is_signed_above_the_last_the_node_named(
+    ) {
+        let (mut driver, shop, _one, _two, home) = two_terminals("sequence-named");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        let key = driver.vault.public_key("alice").unwrap();
+        let head = crate::node::tests::a_signing_head();
+        let named = head.headTime.ticks() + 3_000;
+        // (The node's words name the refused sequence too; nothing reads it.)
+        let words = format!(
+            "transaction sequence {} is not above the last of alice, {named}: this or a later transaction of the account was applied",
+            head.headTime.ticks()
+        );
+        let hex: String = words.bytes().map(|b| format!("{b:02x}")).collect();
+        let (node, requests) = a_node_that_tells(
+            &Story::default(),
+            head,
+            vec![crate::checker::tests::record_holding(&key, "verify-r1")],
+            vec![crate::checkers::tests::no_such_path()],
+            crate::refusal::answer("service", "", &hex, &words),
+        )
+        .await;
+        driver.node = node;
+        let told = [
+            alice_signs_one(&mut driver, &mall, &shop, 12, 52).await,
+            alice_signs_one(&mut driver, &mall, &shop, 13, 53).await,
+        ];
+        // The sequence of each transaction that was pushed, in their order.
+        let sequences: Vec<Option<i64>> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.starts_with(b"POST /push_transaction"))
+            .map(|request| {
+                let signed: psibase::SignedTransaction =
+                    psio::from_pssz(&crate::node::tests::body_of(request)).unwrap();
+                let header = signed.transaction.decode().unwrap().tapos;
+                match header.replay_protection() {
+                    psibase::ReplayProtection::Sequenced { sequence } => Some(sequence),
+                    psibase::ReplayProtection::Hash { .. } => None,
+                }
+            })
+            .collect();
+        let above: Vec<bool> = sequences
+            .iter()
+            .map(|sequence| sequence.is_some_and(|sequence| sequence > named))
+            .collect();
+        assert_eq!(
+            above,
+            [false, true],
+            "the sequences pushed: {sequences:?}; the last the node named: {named}; the plugin was told: {told:?}"
+        );
     }
 
     /// A KEY NO RECORD HOLDS, THROUGH THE DRIVER WHOLE
@@ -12088,13 +12252,11 @@ pub(crate) mod tests {
         let runtime = never_run();
         let _entered = runtime.enter();
         let (mut driver, plugin, _home) = a_driver("update-time", false);
-        const DAY: i64 = 1_766_102_400;
+        const DAY: u32 = 1_766_102_400;
         let head = |block: u32| {
             events::Event::Head(Head {
                 block,
-                time: DAY + i64::from(block),
-                ref_block_suffix: 0,
-                ref_block_index: 0,
+                time: DAY + block,
             })
         };
         let updates = |plugin: &Fake| -> Vec<host::Update> {
@@ -12135,7 +12297,7 @@ pub(crate) mod tests {
         // the time of the block's own event.
         driver.socket_event(head(44));
         driver.settle();
-        expected.push(update(44, None, &[], Some(DAY as u32 + 44)));
+        expected.push(update(44, None, &[], Some(DAY + 44)));
         assert_eq!(updates(&plugin), expected);
         // Events of a block the host has heard nothing else of (the node
         // sends a transaction's while the block is being built): the time
@@ -12163,7 +12325,7 @@ pub(crate) mod tests {
         // ...and of the head's block it has the head's.
         driver.socket_event(head(47));
         driver.settle();
-        expected.push(update(47, None, &[], Some(DAY as u32 + 47)));
+        expected.push(update(47, None, &[], Some(DAY + 47)));
         driver.socket_event(events::Event::Answer {
             sub,
             block: 47,
@@ -12171,7 +12333,7 @@ pub(crate) mod tests {
             body: b"{}".to_vec(),
         });
         driver.settle();
-        expected.push(update(47, Some(b"{}"), &[], Some(DAY as u32 + 47)));
+        expected.push(update(47, Some(b"{}"), &[], Some(DAY + 47)));
         assert_eq!(updates(&plugin), expected);
         // A plugin that subscribes to the head now is told it with its time.
         asks_host(
@@ -12190,7 +12352,7 @@ pub(crate) mod tests {
         assert_eq!(method, NEXT);
         assert_eq!(
             psio::from_pssz::<host::Update>(&body).unwrap(),
-            update(47, Some(b""), &[], Some(DAY as u32 + 47))
+            update(47, Some(b""), &[], Some(DAY + 47))
         );
     }
 

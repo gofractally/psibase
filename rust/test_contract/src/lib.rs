@@ -535,6 +535,254 @@ fn block_headers_by_number(chain: psibase::Chain) -> Result<(), psibase::Error> 
     Ok(())
 }
 
+// THE TESTER'S OWN CHAIN (`psibase::Chain`), on a chain that needs no
+// package: its one service is a `transact` that takes every transaction
+// and does nothing.
+
+/// A chain whose first block stores that `transact`, and a block being
+/// built after it. The module (a service must export `called`, and
+/// `psibase_alloc` to be handed its arguments):
+/// (module (memory (export "memory") 1)
+///         (func (export "psibase_alloc") (param i32) (result i32)
+///           (i32.const 1024))
+///         (func (export "called") (param i64 i64 i64 i32 i32))
+///         (func (export "processTransaction") (param i32 i32)))
+#[cfg(test)]
+fn bare_chain() -> psibase::Chain {
+    use psibase::*;
+    const TRANSACT: &[u8] = b"\0asm\x01\0\0\0\
+        \x01\x13\x03\x60\x01\x7f\x01\x7f\x60\x05\x7e\x7e\x7e\x7f\x7f\0\x60\x02\x7f\x7f\0\
+        \x03\x04\x03\0\x01\x02\
+        \x05\x03\x01\0\x01\
+        \x07\x38\x04\x06memory\x02\0\x0dpsibase_alloc\0\0\x06called\0\x01\
+        \x12processTransaction\0\x02\
+        \x0a\x0d\x03\x05\0\x41\x80\x08\x0b\x02\0\x0b\x02\0\x0b";
+    let chain = Chain::new();
+    let boot = GenesisActionData {
+        memo: String::new(),
+        services: vec![GenesisService::of_module(
+            TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            TRANSACT,
+        )],
+        debug: None,
+    };
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                rawData: psio::to_pssz(&boot).into(),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        })
+        .unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    });
+    assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    chain.start_block();
+    chain
+}
+
+/// A TEST KEEPS WHAT IT WROTE BETWEEN BLOCKS (`Chain::commit_state`). A
+/// row a test writes into a chain's state while no block is being built
+/// is there until the chain's next block starts, which starts from the
+/// head again. `commit_state` makes what was written the head's state, so
+/// the next block starts on it.
+///
+/// OF THE CHAIN IT IS CALLED ON, and of no other: with two chains that
+/// each hold a row not yet kept, the one whose `commit_state` is called
+/// keeps its row and the other loses its own, whichever of the two it is.
+///
+/// THE FAULT THIS CATCHES: a `commit_state` that does not reach the
+/// tester (the row is gone when the next block starts, as the row that
+/// was not committed is), or that reaches it for another chain than its
+/// own: the first made, the last made, the one selected (one of the two
+/// directions keeps the wrong chain's row).
+#[test]
+fn a_row_written_between_blocks_is_kept_by_commit_state() {
+    use psibase::*;
+    let mut chain = bare_chain();
+    let mut other = bare_chain();
+    let key = (account!("nobody"), 7u16);
+    let read = |chain: &Chain| chain.kv_get::<u32, _>(DbId::Service, &key).unwrap();
+
+    // Written and not committed: the next block does not have it.
+    chain.finish_block();
+    chain.kv_put(DbId::Service, &key, &1u32);
+    assert_eq!(read(&chain), Some(1));
+    chain.start_block();
+    assert_eq!(read(&chain), None, "a row that was not committed");
+
+    // Written and committed: the next block starts on it, and the blocks
+    // after that one.
+    chain.finish_block();
+    chain.kv_put(DbId::Service, &key, &2u32);
+    chain.commit_state();
+    chain.start_block();
+    assert_eq!(read(&chain), Some(2), "a row that was committed");
+    chain.start_block();
+    assert_eq!(read(&chain), Some(2));
+
+    // Two chains, each with a row written and not yet kept: the first
+    // made is committed,
+    chain.finish_block();
+    other.finish_block();
+    chain.kv_put(DbId::Service, &key, &3u32);
+    other.kv_put(DbId::Service, &key, &4u32);
+    chain.commit_state();
+    chain.start_block();
+    other.start_block();
+    assert_eq!(read(&chain), Some(3), "the chain that was committed");
+    assert_eq!(read(&other), None, "the chain that was not");
+    // then the other one.
+    chain.finish_block();
+    other.finish_block();
+    chain.kv_put(DbId::Service, &key, &5u32);
+    other.kv_put(DbId::Service, &key, &6u32);
+    other.commit_state();
+    chain.start_block();
+    other.start_block();
+    assert_eq!(read(&chain), Some(3), "the chain that was not committed");
+    assert_eq!(read(&other), Some(6), "the chain that was");
+}
+
+/// The chain's head, as its own status row has it.
+#[cfg(test)]
+fn head_of(chain: &psibase::Chain) -> psibase::BlockInfo {
+    use psibase::*;
+    chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .expect("a status row")
+        .head
+        .expect("a head")
+}
+
+/// AFTER `finish_block` A TEST SIGNS FOR THE CHAIN'S HEAD. What a test
+/// signs a transaction for (`Chain::signing_head`) is the head of its
+/// chain: the block before the one being built while one is being built,
+/// and the block just finished once the test has finished it.
+///
+/// THE FAULT THIS CATCHES: the tester answering, after `finish_block`,
+/// the head it read when the block was started, which is one block behind
+/// the chain's.
+#[test]
+fn after_finish_block_the_signing_head_is_the_chains_head() {
+    use psibase::*;
+    let chain = bare_chain();
+    let signing = |chain: &Chain| chain.signing_head().expect("a head");
+    let of = |head: &BlockInfo| {
+        SigningHead::of_block(
+            head.header.blockNum,
+            &head.blockId,
+            seconds_of(head.header.time),
+            claim_gas::DEFAULT_PAIR,
+        )
+    };
+
+    // While a block is being built the head is the block before it.
+    let before = head_of(&chain);
+    assert_eq!(signing(&chain), of(&before));
+
+    // Finished, that block is the head.
+    chain.finish_block();
+    let head = head_of(&chain);
+    assert_eq!(head.header.blockNum, before.header.blockNum + 1);
+    assert_eq!(head.header.previous, before.blockId);
+    assert_eq!(signing(&chain), of(&head), "after finish_block");
+    // (finishing where no block is being built changes nothing)
+    chain.finish_block();
+    assert_eq!(signing(&chain), of(&head));
+
+    // The next block is built on it.
+    chain.start_block();
+    assert_eq!(head_of(&chain).blockId, head.blockId);
+    assert_eq!(signing(&chain), of(&head));
+}
+
+/// A bare chain of TWO PRODUCERS, and a block being built on it. On a
+/// chain of one producer the node writes what a block names as committed
+/// itself (the block's own number); only where there are more does a
+/// header carry the number the tester passes when it starts the block.
+/// The two are written into the status row between blocks: this chain has
+/// no service that could set them.
+#[cfg(test)]
+fn bare_chain_of_two_producers() -> psibase::Chain {
+    use psibase::*;
+    let mut chain = bare_chain();
+    chain.finish_block();
+    let mut status = chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .expect("a status row");
+    assert!(status.consensus.next.is_none());
+    let producer = |name| Producer {
+        name,
+        auth: Claim::default(),
+        finality: None,
+    };
+    status.consensus.current.data = ConsensusData::CftConsensus(CftConsensus {
+        producers: vec![
+            producer(account!("firstprod")),
+            producer(account!("secondprod")),
+        ],
+    });
+    chain.kv_put(StatusRow::DB, &status_key(), &status);
+    chain.commit_state();
+    chain.start_block();
+    chain
+}
+
+/// A BLOCK THE TEST FINISHES IS THE BLOCK THE NEXT START WOULD HAVE
+/// FINISHED. `start_block` finishes a block being built; a test that
+/// calls `finish_block` first gets the same blocks, header for header.
+/// In particular each names as committed the block it named before: the
+/// one before the head it was built on. (The chains are of two producers:
+/// a header of a chain of one does not carry the number the tester
+/// passes, so there this could not see it.)
+///
+/// THE FAULT THIS CATCHES: a `finish_block` that moves what the next
+/// block's header carries (its time, its producer, what it names as
+/// committed), so that tests which finish their blocks build other
+/// blocks than tests which do not.
+#[test]
+fn a_block_the_test_finishes_has_the_header_it_would_have_had() {
+    use psibase::*;
+    let plain = bare_chain_of_two_producers();
+    let finishing = bare_chain_of_two_producers();
+    // The first block started with two producers: the one being built.
+    let first = head_of(&plain).header.blockNum + 1;
+    for _ in 0..4 {
+        plain.start_block();
+        finishing.finish_block();
+        finishing.start_block();
+    }
+    let head = head_of(&plain);
+    assert_eq!(head.header.blockNum, first + 3);
+    assert_eq!(head_of(&finishing).blockId, head.blockId);
+    for number in 2..=head.header.blockNum {
+        let header = plain
+            .block_header_bytes(number)
+            .expect("a block of the log");
+        assert_eq!(
+            finishing.block_header_bytes(number),
+            Some(header),
+            "block {number}"
+        );
+    }
+    // What each names as committed: itself while the chain had one
+    // producer (the node's number), and from then on the block before the
+    // head it was built on (the tester's).
+    for number in 2..=head.header.blockNum {
+        let header = plain.block_header(number).unwrap();
+        let named = if number < first { number } else { number - 2 };
+        assert_eq!(header.commitNum, named, "block {number}");
+    }
+}
+
 #[test]
 fn dump_schema() {
     use psibase::*;

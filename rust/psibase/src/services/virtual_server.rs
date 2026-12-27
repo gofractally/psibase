@@ -436,6 +436,14 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets the processor time one unit of a transaction's stated proof gas
+    /// is billed as, in picoseconds (`useCpuSys`). 0 bills nothing for
+    /// proofs. The service itself sends this.
+    #[action]
+    fn cpu_proof_rate(ps_per_unit: u64) {
+        unimplemented!()
+    }
+
     /// Returns the current cost (in billing tokens) of consuming the specified amount of
     /// CPU time
     #[action]
@@ -543,10 +551,18 @@ mod service {
     /// Called by the system to indicate that the specified user has consumed a
     /// given amount of CPU.
     ///
+    /// `amount_ns` is the time the transaction's own run took. `proof_gas`
+    /// is the gas the transaction STATES for the checks of its claims, in
+    /// the units a run is counted in (`claim_gas::gas` of its header's
+    /// `claimBudget` under the pair it is held to), whatever the checks
+    /// used; 0 for a transaction with no claim. It is billed as processor
+    /// time at the rate `cpu_proof_rate` sets, added to `amount_ns`
+    /// (`claim_gas::billed_time`).
+    ///
     /// If billing is enabled, the user will be billed for the consumption of
     /// this resource.
     #[action]
-    fn useCpuSys(user: AccountNumber, amount_ns: u64) {
+    fn useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64) {
         unimplemented!()
     }
 

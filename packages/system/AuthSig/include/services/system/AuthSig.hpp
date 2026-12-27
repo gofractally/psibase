@@ -273,6 +273,34 @@ namespace SystemService
       };
       PSIO_REFLECT(RecoveryRequest, account, id, owner, active, signedBy, time)
 
+      /// THE UI EVENT OF THE SERVICE (gofractally/psibase#2712): what is stored of
+      /// `account` changed, its record or the sets of new keys that wait for its
+      /// partner while it is frozen. Emitted once by an action that changed it, and by
+      /// none that is refused. Not public: sent to the account, and to its recovery
+      /// partner where the action changes something the partner's two lists show or
+      /// what the partner may act on (the table at `changed`, AuthSig.cpp).
+      ///
+      /// IT NAMES THE ACCOUNT AND CARRIES NOTHING OF THE RECORD, on purpose. An
+      /// event's data is at most 2048 bytes (`psibase::maxUiEventData`), and a record
+      /// with its 8 sets of new keys (three keys each), a pending change and the
+      /// replaced owner keys does not fit. So a reader that holds the account reads it
+      /// again, by the one prepared request, at the event's block. Do not "complete"
+      /// this event with members of the record: what fits today stops fitting with the
+      /// next key type.
+      ///
+      /// NOTHING IS SAID AS TIME PASSES. A pause that runs out, the change that takes
+      /// effect with it and a replaced owner key that expires are no action, so no
+      /// event says them: an answer carries the times, and a view shows them. The
+      /// first action that then writes the record says it.
+      struct Changed
+      {
+         /// The event bit of this event among the service's (bit 0)
+         static constexpr std::uint64_t eventBit = 1;
+
+         psibase::AccountNumber account;
+         PSIO_REFLECT(Changed, account)
+      };
+
       /// The `auth-sig` service authenticates the actions of accounts that are
       /// controlled by keys. See the top of this file.
       ///
@@ -368,6 +396,10 @@ namespace SystemService
          /// runs out, after which the replaced owner key may still freeze the account for the
          /// freeze window, or at once when the recovery partner confirms it, after which the
          /// replaced owner key has no power.
+         ///
+         /// What was given under the account's keys before the request ends with it, as at
+         /// `pause`. That holds for every request that pauses the account, also one that
+         /// replaces no key.
          void requestOwnerChange(KeySpec owner, KeySpec active);
 
          /// Request a new recovery partner for the sender, or none. Owner key only.
@@ -382,6 +414,12 @@ namespace SystemService
          ///
          /// With the owner key, or with a replaced owner key still in its freeze window,
          /// which may do this once. No key of the account ends a pause early.
+         ///
+         /// What was given under the account's keys before the pause ends with it: the
+         /// account's `authSequence` moves (`accounts::incAuthSeq`). A sign-in made before
+         /// the pause is no sign-in during it or after it (the same keys sign in again when
+         /// it is over), and an acceptance of a staged transaction given before it no longer
+         /// counts.
          void pause();
 
          /// Freeze the sender: nothing is authorized until the recovery partner installs
@@ -389,6 +427,11 @@ namespace SystemService
          ///
          /// With the owner key or a replaced owner key still in its freeze window, while the
          /// account is normal or paused. A pending change is dropped.
+         ///
+         /// What was given under the account's keys before the freeze ends with it: the
+         /// account's `authSequence` moves (`accounts::incAuthSeq`). A sign-in made before
+         /// the freeze is no sign-in during it or after it, and an acceptance of a staged
+         /// transaction given before it no longer counts.
          void freeze();
 
          /// Propose new keys for the sender, which must be frozen. With the owner key or a

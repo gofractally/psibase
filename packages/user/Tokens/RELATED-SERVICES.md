@@ -35,7 +35,7 @@ What a symbol did is done by the token's name, which costs nothing and needs no 
 
 The rule is one function everywhere (`psibase::services::token_types::label`; a service that shows a token calls `psibase::services::tokens::label_of(token, issuer)`, one `getName`). The README's "Names" has the rest.
 
-Nothing prices a name, so nothing of `tokens` uses `diff-adjust` any more (below).
+Nothing prices a name, so nothing of `tokens` used `diff-adjust` any more (below), and that service is gone.
 
 ## The network's token: genesis and psi
 
@@ -64,7 +64,7 @@ A token's icon is a file in the content store (the Files app, service `ipfs`). `
 
 An NFT is a number with an issuer (who minted it) and an owner. It carries nothing else: other services give it meaning by storing its number.
 
-**`tokens` does not use it.** A token's issuer is an account named in the token's record; there is no NFT of a token and none of a name. `nft` is listed here because services that work with tokens also hold NFTs (billing's pricing records, below), and because it was once how a token and a symbol were owned.
+**`tokens` does not use it.** A token's issuer is an account named in the token's record; there is no NFT of a token and none of a name. `nft` is listed here because it was once how a token and a symbol were owned, and how billing held its three pricing records (below; billing holds no NFT now).
 
 | Feature | Action | Notes |
 |---|---|---|
@@ -82,9 +82,9 @@ Its events have readers (`packages/user/Nft/service/src/events.rs`): a change is
 
 ## diff-adjust
 
-A price that adjusts itself: per NFT, a counter of how often something happened in a time window, a target range, and a figure that steps up when demand is above the range and down when below, with a floor. Actions: `create`, `increment`, `set_targets`, `set_window`, `set_floor`, `set_ppm`, `delete`, and reads (`get`, `get_diff`, `get_targets`). Only the owner of the NFT may change its settings.
+THE SERVICE IS GONE FROM THE TREE (gofractally/psibase#2599); this section says what it was. A price that adjusted itself: per NFT, a counter of how often something happened in a time window, a target range, and a figure that stepped up when demand was above the range and down when below, with a floor. Actions: `create`, `increment`, `set_targets`, `set_window`, `set_floor`, `set_ppm`, `delete`, and reads (`get`, `get_diff`, `get_targets`). Only the owner of the NFT could change its settings.
 
-It priced symbols by length. That use is gone with `symbol`. Its user today is the billing service (`packages/system/VirtualServer/service/src/tables/rate_limit_pricing.rs`, `disk.rs`), which prices resources with it and holds the NFT of each record. Nothing in the Tokens package calls it.
+It priced symbols by length. That use went with `symbol`. The billing service was its user after that, and its last: billing now keeps its three price adjusters as records in its own rows, moved by the same arithmetic (`packages/system/VirtualServer/service/src/adjuster.rs`), and calls no service for a price. With no caller left, the package (`DiffAdjust`), its place in the default sets of a chain and the library's view of it (`psibase::services::diff_adjust`) were removed. `packages/deprecated/NameMarket`, which is in no workspace and is not built, still names it.
 
 ## Who else works with tokens
 

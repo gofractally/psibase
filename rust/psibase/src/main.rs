@@ -465,8 +465,10 @@ enum FilesCommand {
     /// List a folder of an account's files (default: the top one, where
     /// its releases are)
     ///
-    /// A folder that holds an app.json is marked as an app folder, and the
-    /// one whose site is the account's site now as live.
+    /// A folder that holds an app.json is marked as an app folder, and
+    /// such a folder whose id is the id of the folder kept at /site as
+    /// kept at /site. The mark is of the path: what the account's
+    /// address serves is not read here.
     Ls(FilesLsArgs),
 
     /// Print the IPFS handle of each file: what the Files app names a
@@ -2469,13 +2471,13 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             Some(other) => println!("  store  {}", other.said(account)),
         }
     }
-    if code
+    if let Some(validator) = code
         .iter()
-        .any(|file| file.sub == psibase::app_folder::VALIDATOR_SUB)
+        .find(|file| file.sub == psibase::app_folder::VALIDATOR_SUB)
     {
         println!(
             "  note   {} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
-            psibase::app_folder::VALIDATOR_FILE,
+            validator.name,
             code_account(account, psibase::app_folder::VALIDATOR_SUB)
         );
     }
@@ -2578,7 +2580,8 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
     let api = &args.node_args.api;
     let account = args.sender;
     let path = format!("/{}", args.path.as_deref().unwrap_or("").trim_matches('/'));
-    let site_now = folder_at(api, &mut client, account, "/site").await?;
+    // The folder kept at /site: the path, not what is published.
+    let kept_at_site = folder_at(api, &mut client, account, "/site").await?;
     let mut after = String::new();
     let mut first = true;
     loop {
@@ -2614,11 +2617,11 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
                     stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await?
                 {
                     if kind == "file" {
-                        notes.push("app folder".to_string());
-                        // Live: it is the account's site now (the same folder under the name /site).
-                        if entry.name != "site" && Some(&entry.handle) == site_now.as_ref() {
-                            notes.push("live".to_string());
-                        }
+                        notes = psibase::app_deploy::app_folder_notes(
+                            &inside,
+                            &entry.handle,
+                            kept_at_site.as_deref(),
+                        );
                     }
                 }
             }
@@ -3933,9 +3936,10 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         claims: vec![],
     };
 
-    // A login names no block. The ids and the chain's current pair, which
-    // its budget is counted in, are read from the node it is sent to. A
-    // refused login names a key that signed as a key no account holds.
+    // A login names no block. The ids and the pair of the node's signing
+    // head, which its budget is counted in and its door holds it to, are
+    // read from the node it is sent to. A refused login names a key that
+    // signed as a key no account holds.
     let login = transact::SERVICE.url(&args.node_args.api)?.join("/login")?;
     let reply: LoginReply = psibase::login_at_head(
         &args.node_args.api,

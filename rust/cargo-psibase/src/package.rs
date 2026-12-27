@@ -47,6 +47,15 @@ pub struct PsibaseMetadata {
     /// package's code). A package that says `"files"` depends on `Ipfs`.
     #[serde(rename = "site-store")]
     site_store: Option<String>,
+    /// The size of the service's stack in its linear memory, in bytes
+    /// (`stack-size = 16384`): what the linker of the service's module is
+    /// told, and nothing else of the build. A service that says nothing
+    /// gets the linker's default ([`PsibaseMetadata::stack_size`]). It is
+    /// read from the manifest, so the module is the same from whatever
+    /// directory it is built; a cargo configuration file's `rustflags`
+    /// are found from the working directory, and are not.
+    #[serde(rename = "stack-size")]
+    stack_size: Option<u64>,
 }
 
 /// A package's accounts: its services' accounts, then the plain accounts
@@ -111,6 +120,24 @@ fn write_meta(
 impl PsibaseMetadata {
     pub fn is_package(&self) -> bool {
         self.package_name.is_some()
+    }
+    /// The stack the service's module is linked with, in bytes, where
+    /// the service names one (`stack-size`). Two values are refused: 0,
+    /// and a number that is no multiple of 16 (the stack pointer is kept
+    /// aligned to 16 bytes). Nothing else is judged: whether the stack is
+    /// large enough is the service's own matter.
+    pub fn stack_size(&self) -> Result<Option<u64>, anyhow::Error> {
+        match self.stack_size {
+            Some(0) => Err(anyhow!(
+                "stack-size is 0: a stack has a size (a service that names none \
+                 gets the linker's default)"
+            )),
+            Some(bytes) if bytes % 16 != 0 => Err(anyhow!(
+                "stack-size is {bytes}, which is no multiple of 16: the stack \
+                 pointer is kept aligned to 16 bytes"
+            )),
+            named => Ok(named),
+        }
     }
     /// Whether the service's site is kept in Files.
     fn site_in_files(&self) -> Result<bool, anyhow::Error> {
@@ -1272,6 +1299,42 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("\"sites\" or \"files\""), "{err}");
+    }
+
+    /// `stack-size` is the size of a service's stack in bytes. Two values
+    /// are refused, and nothing else is judged: 0, and a number that is no
+    /// multiple of 16 (the stack pointer is kept aligned to 16 bytes).
+    #[test]
+    fn a_service_names_the_size_of_its_stack_and_two_kinds_of_value_are_refused() {
+        let meta = |value| serde_json::from_value::<PsibaseMetadata>(value).unwrap();
+        assert_eq!(meta(json!({})).stack_size().unwrap(), None);
+        for bytes in [16u64, 16_384, 32_768, 262_144, 1 << 32] {
+            assert_eq!(
+                meta(json!({ "stack-size": bytes })).stack_size().unwrap(),
+                Some(bytes)
+            );
+        }
+        let refused = |value| meta(value).stack_size().unwrap_err().to_string();
+        assert_eq!(
+            refused(json!({"stack-size": 0})),
+            "stack-size is 0: a stack has a size (a service that names none \
+             gets the linker's default)"
+        );
+        for bytes in [1u64, 8, 16_385, 16_392, 32_767] {
+            assert_eq!(
+                refused(json!({ "stack-size": bytes })),
+                format!(
+                    "stack-size is {bytes}, which is no multiple of 16: the stack \
+                     pointer is kept aligned to 16 bytes"
+                )
+            );
+        }
+        // (a value that is no number of bytes is no metadata at all)
+        for value in [json!("16384"), json!(-16), json!(16.5)] {
+            assert!(
+                serde_json::from_value::<PsibaseMetadata>(json!({ "stack-size": value })).is_err()
+            );
+        }
     }
 
     #[test]

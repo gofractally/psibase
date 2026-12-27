@@ -39,6 +39,11 @@
 //! That is `lists.rs`; a record in a list is read by the same text that
 //! reads one account's record (`record_of!`).
 //!
+//! THE SERVICE'S EVENT is read here too ([`changed_account`], `event.rs`,
+//! gofractally/psibase#2712): it names the account whose record changed
+//! and carries nothing of it, so whoever holds the account asks again by
+//! the requests above. It is held to `../test/vectors/ui-changed.json`.
+//!
 //! NO CHAIN CRATE. The client plugin is built for wasm32-unknown-unknown
 //! with `psi` its only imports, so this crate depends on psio alone (which
 //! that plugin has anyway) and on the macro that prepares the query at
@@ -58,6 +63,7 @@
 
 use core::fmt::Display;
 
+pub use event::changed_account;
 pub use lists::{first_page, List, Listed, Listing, Page, RecoveryRequest, PAGE};
 
 psio_pql_macros::pql_query! {
@@ -486,6 +492,7 @@ macro_rules! record_of {
     }};
 }
 
+mod event;
 mod lists;
 
 /// THE ONE READER OF THE ANSWER: the record the service's answer to

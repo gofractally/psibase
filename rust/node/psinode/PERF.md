@@ -220,9 +220,11 @@ transfer.** Classes by nearest named frame (`tps_bench.py profile`):
 
 Top self-time symbols are the same three on both: `__mmap` (22.5 % C++ main,
 22.7 % Rust), `_platform_memmove` (24.2 %, 17.9 %), wasm code (16.9 %,
-20.9 %). A transfer on the dev chain is some dozens of service calls
+20.9 %). A transfer on the dev chain was some dozens of service calls
 (transact, vserver's billing five times, accounts, auth-sig, cpu-limit,
-diff-adj, tokens, events), each a new instance, in each of the three passes.
+diff-adj, tokens, events: measured before the adjuster moved into billing,
+which calls `diff-adj` no more), each a new instance, in each of the three
+passes.
 Transaction signatures are verified by the verify-k1 service in wasm (in the
 C++ follower's own account of a block: signatures 6.0 %, execution 91.3 %,
 commit 2.7 %). State checksums, HTTP parsing and the compile cache (warm: 3

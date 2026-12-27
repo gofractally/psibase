@@ -5,6 +5,13 @@
 export const failure = (kind: string, text: string) => `${kind}: ${text}`;
 
 /**
+ * WHAT IS SAID WHERE THE NODE NO LONGER TAKES THE USER'S TOKEN, in the one sentence: of a read and of a plugin's
+ * file it refused (deps.ts), and of the event socket it closed for it (events.ts, ../token-ended.ts). Of the kind
+ * `not-signed-in`, which is how the host knows such a failure (host.ts `REFUSED_SIGN_IN`).
+ */
+export const SIGN_IN_REFUSED = failure("not-signed-in", "the network no longer takes this sign-in");
+
+/**
  * WHAT A PLUGIN IS ANSWERED WHERE IT IS ONLY ASKED SOMETHING and does what only a press of the person, or a page of
  * its own, has done (../../../DOCK-APPS.md, section 14): a transaction, a use of the person's key, a request to an
  * outside host, a page or a question put before the person. The host's own failure (`host: ...`), in the one

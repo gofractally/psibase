@@ -1,8 +1,8 @@
 {
     "account": "todo",
     "code": {
-        "server/service.wasm": "",
-        "server/query.wasm": "+1"
+        "server/todo.wasm": "",
+        "server/todo-query.wasm": "+1"
     },
     "site": {
         "single-page": false,

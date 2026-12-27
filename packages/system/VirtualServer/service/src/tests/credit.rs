@@ -23,8 +23,6 @@ use psibase::{
     RunMode, ServiceWrapper, Table, TransactionTrace,
 };
 
-const REFUSED: &str = "has insufficient resource balance";
-
 /// The service sets the settings of billing events (as itself: a
 /// transaction the producers stage).
 fn set_params(chain: &Chain, history_price: u64, quiet_discount_ppm: u32) {

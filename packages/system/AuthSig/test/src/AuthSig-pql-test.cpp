@@ -19,9 +19,19 @@
 //                                to anybody but the partner
 //   ../../schema.bin             the schema a page's queries are prepared
 //                                against at build time
-// A run with PSIO_WRITE_FIXTURES=1 in its environment writes both from the
+// A run with PSIO_WRITE_FIXTURES=1 in its environment writes from the
 // service and FAILS (a run that writes compares nothing); every other run
 // compares and writes nothing. Nobody computes these bytes by hand.
+//
+// WRITE CASE BY CASE. A case that writes ends in FAIL, and a FAIL ends the
+// whole run here, not its case alone (a wasm test is built without
+// exceptions, so nothing leaves a case half way and goes on to the next).
+// One run of the whole test with the variable therefore writes the part of
+// ONE case and stops. Name each of the five cases that write alone, one
+// after another, with the variable: the schema file's, and the four that
+// each write their part of record-pql.json (its cases, a partner's lists,
+// an account's requests by id, its record with the requests' ids). Then
+// run the whole test without the variable: that run is the judge.
 //
 // Each case names the fault it fails for.
 #include <catch2/catch_all.hpp>
@@ -2147,8 +2157,10 @@ static void answersRecoveryRequestsByIdAsTheFileHasThem(bool whole)
    auto& part = *file.recovery;
    auto& byId = whole ? *part.recordWithRequests : *part.requests;
    // no record; a record and no request; two requests whose ids are not in
-   // a row
-   REQUIRE(byId.cases.size() == 3);
+   // a row. With the whole record there is a fourth: a paused account with
+   // a change that is pending (and no request), so that what is pending is
+   // in the bytes a reader of the record with the ids is held to.
+   REQUIRE(byId.cases.size() == (whole ? std::size_t{4} : std::size_t{3}));
    if (whole)
    {
       // The selection is the one of `prepared` of `cases`, member for

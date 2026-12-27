@@ -29,9 +29,28 @@
 //!   of the home's to renew. As before: `not-signed-in`.
 //!
 //! WHICH REQUESTS: a client plugin's reads of its own service (`query`,
-//! `read`, `read_at`: [`Driver::read_answered`]). The renewal itself is
-//! one sign-in at a time in a process: reads that are refused while it is
-//! made wait for it, and each is sent again once.
+//! `read`, `read_at`: [`Driver::read_answered`]), and a transaction the
+//! node did not try for want of a session ([`Driver::push_answered`]).
+//! The renewal itself is one sign-in at a time in a driver: what is
+//! refused while it is made waits for it, and each is sent again once.
+//!
+//! A TRANSACTION THE NODE DID NOT TRY FOR WANT OF A SESSION
+//! ([`crate::node::PushAnswer::NoSession`]) goes the road of a refused
+//! read, in every step and under the same bounds; what follows says "a
+//! read" and means it too. THE SAME BYTES ARE PUSHED ONCE MORE, as they
+//! were signed ([`super::Signed`]): a signature does not depend on the
+//! token, nothing is signed again, and nothing can be applied twice, for
+//! the node's word was that it looked at nothing. Two things are its own.
+//! Where it ends in the sign-in its plugin is told so in the read's kind
+//! and sentence, AND THAT NOTHING WAS APPLIED ([`untried`]). And A PUSH
+//! THE NODE TRIES SAYS NOTHING OF THE TOKEN: a node tries a transaction
+//! on its signatures, whatever token the request carries, as soon as its
+//! head is at the block the push named. So a push that is tried on its
+//! send again lifts no stop and is no verdict; only "not tried, for want
+//! of a session" once more is one (refused). Where the transaction's own
+//! time is over when the renewed sign-in is there, the node refuses it,
+//! and the plugin is told that in the node's words: nothing is signed
+//! anew without the person.
 //!
 //! ONE READ GOES OUT AT MOST THREE TIMES, AND THIS PROCESS SIGNS IN FOR IT
 //! AT MOST ONCE: with the token it had; with a token taken from the home's
@@ -85,6 +104,24 @@
 //! the other terminal's newer one, before there is a verdict, makes a
 //! second sign-in here; the next verdict stops it.
 //!
+//! A VERDICT, EITHER WAY, IS OF THE TOKEN THE SEND CARRIED. A send again
+//! may be at the node for a long time, and this process may have been
+//! given another token when its answer comes. REFUSED, it stops the
+//! renewals, and ends "no verdict yet", only where it carried the token
+//! this process was given last. ANSWERED, it ends "no verdict yet" only
+//! where it carried that token, and lifts the stop only where it carried
+//! that token or one of the home's file. A send that carried a token
+//! given before the last renewal is its read's answer and no more.
+//!
+//! "THIS PROCESS" IS ONE DRIVER. All of the above is kept by a driver
+//! ([`Renewal`]), and a process may run more than one at a network: the
+//! home's own, and the home's side of a carry, which reaches the node
+//! with the home's holder of the token and has a driver of its own
+//! (`across.rs`). Two drivers refused at the same moment each sign in
+//! once: two sign-ins in the process, and no more for each. A token
+//! either was given is the other's at once (the one holder), which the
+//! other then treats as it treats a token of the file's.
+//!
 //! A RENEWAL IS NO PERSON'S SIGN-IN. The home's session file keeps the
 //! number of the sign-in a person made ([`crate::config::Session::sign_in`]);
 //! a renewal writes the new token and leaves the number, so no terminal of
@@ -101,9 +138,9 @@
 //! alone: the node's refusal is of that token. A sign-in is made as
 //! nobody.)
 
-use super::{told_the_plugin, Driver, Msg};
+use super::{told_the_plugin, Driver, Msg, Signed};
 use crate::config::{Home, Session, WhichSignIn};
-use crate::node::{Node, QueryRefused};
+use crate::node::{Node, PushAnswer, QueryRefused};
 use crate::vaultd::VaultClient;
 use anyhow::{anyhow, Result};
 use psibase::AccountNumber;
@@ -114,12 +151,13 @@ use std::collections::HashMap;
 /// What the renewal keeps between its steps.
 #[derive(Default)]
 pub(super) struct Renewal {
-    /// A sign-in is being made, on a thread of its own: the reads that
-    /// wait for it, each to be sent again when it has its answer. None: no
+    /// A sign-in is being made, on a thread of its own: what waits for it
+    /// ([`Sent`]), each to be sent again when it has its answer. None: no
     /// sign-in is being made.
-    waiting: Option<Vec<HostCall>>,
-    /// The reads that were sent again, by the broker's number of the call,
-    /// each with whose token it went ([`Again`]).
+    waiting: Option<Vec<Sent>>,
+    /// What was sent again, by the broker's number of the plugin's call
+    /// (a read's, or the one a transaction answers), each with whose token
+    /// it went ([`Again`]).
     again: HashMap<u64, Again>,
     /// The token the last sign-in of this process's was given: what tells
     /// a token of this process's own renewal from one taken from the
@@ -127,13 +165,14 @@ pub(super) struct Renewal {
     given: Option<String>,
     /// NO VERDICT YET on that token: the node gave it at a sign-in, and
     /// has not said since whether it takes it. Set when the token is given
-    /// ([`Driver::renewed`]). Ended by the first verdict: REFUSED, a read
-    /// sent again with this process's own token that the node refuses for
-    /// the sign-in ([`Driver::did_not_help`]); ANSWERED, a refused read
-    /// the node answers on its send again ([`Driver::read_answered`],
-    /// where the stop is lifted). While it is so, a read refused with
-    /// that token makes no sign-in: it is sent once more
-    /// ([`Driver::not_taken`], step 4).
+    /// ([`Driver::renewed`]). Ended by the first verdict, AND A VERDICT,
+    /// EITHER WAY, IS OF THE TOKEN THE SEND CARRIED: a read sent again
+    /// WITH THIS TOKEN that the node REFUSES for the sign-in
+    /// ([`Driver::did_not_help`]), or ANSWERS ([`Driver::read_answered`]).
+    /// A send again that carried another token ends nothing here: one of
+    /// the home's file, or one this process was given before its last
+    /// renewal. While it is so, a read refused with that token makes no
+    /// sign-in: it is sent once more ([`Driver::not_taken`], step 4).
     ///
     /// THE REFUSAL HAS TO END IT, though it sets the stop and step 2 comes
     /// before step 4: the stop is for one sign-in of a person, and a
@@ -141,13 +180,6 @@ pub(super) struct Renewal {
     /// goes on holding the given token when a person signs in anew. Its
     /// next refused read is to be renewed for, not sent once more with a
     /// token the node refused already.
-    ///
-    /// IT IS ENDED BY THE ANSWER THAT LIFTS THE STOP. Whose token that
-    /// send went with is not asked, for the two cases cannot differ:
-    /// after a send with a token of the file's this client holds that
-    /// token, and step 4 is for the given one alone; and a session that
-    /// notes nothing of the file never sends with a token of the file's.
-    /// A comparison there could be held by no test: it is not written.
     no_verdict: bool,
     /// A RENEWAL OF THIS PROCESS'S DID NOT HELP ([`Stop`]). None: none
     /// did, or what it stopped was lifted.
@@ -164,6 +196,18 @@ struct Stop {
     /// The terminals were led to the sign-in for it: once
     /// ([`Driver::lead_once`]).
     led: bool,
+}
+
+/// WHAT THE NODE REFUSED FOR THE SIGN-IN, kept as it was sent, to be sent
+/// again as it was.
+enum Sent {
+    /// A plugin's read of its own service: the plugin's call, which is
+    /// made again.
+    Read(HostCall),
+    /// A transaction, AS IT WAS SIGNED: the same bytes are pushed again.
+    /// And the node's words for not trying it, which its plugin is told
+    /// where there is no sign-in to renew for it.
+    Push(Signed, String),
 }
 
 /// With whose token a read was sent again.
@@ -197,6 +241,17 @@ fn not_taken() -> anyhow::Error {
     anyhow!("{}", crate::node::sign_in_not_taken())
 }
 
+/// How a plugin is told that A TRANSACTION ended in the sign-in: in the
+/// `kind` and the `sentence` a read has there (a plugin acts on the kind,
+/// and is to act the same), AND THAT NOTHING WAS APPLIED: the node's own
+/// word was that it did not try the transaction. (The browser's host has
+/// no words for this: it names no block with a push, so no node answers it
+/// so. Where it comes to, it is to say this sentence.)
+fn untried(kind: &str, sentence: &str) -> anyhow::Error {
+    let said = format!("{sentence}; {}", super::NOT_TRIED_FOR_THE_SIGN_IN);
+    anyhow!("{}", failure(kind, said))
+}
+
 impl Driver {
     /// A PLUGIN'S READ OF ITS OWN SERVICE HAS ITS ANSWER (`query`, `read`,
     /// `read_at`): the word of the read's task to the loop ([`Msg::Read`]).
@@ -205,13 +260,22 @@ impl Driver {
     /// said it.
     ///
     /// Answered, or refused for a reason that is not the sign-in's: the
-    /// plugin has it, in the host's words ([`told_the_plugin`]). (A read
-    /// that was refused for the sign-in and is ANSWERED on its send again:
-    /// the node takes a token again, which lifts what a renewal that did
-    /// not help stopped ([`Stop`]), and "no verdict yet" is over with it.
-    /// An answer to a FIRST send does neither: a door open to anybody
-    /// answers a token the node does not take. A send again that fails
-    /// otherwise says nothing of the token either.)
+    /// plugin has it, in the host's words ([`told_the_plugin`]). A read
+    /// that was refused for the sign-in and is ANSWERED on its send again
+    /// is the node's word that it takes the token THAT SEND CARRIED:
+    ///
+    /// - the token this process's sign-in was given: the verdict on it,
+    ///   "no verdict yet" is over, and what a renewal that did not help
+    ///   stopped is lifted ([`Stop`]);
+    /// - a token of the home's file: the node takes a token again, which
+    ///   lifts the stop; of the token given it says nothing;
+    /// - a token this process was given BEFORE its last renewal (the send
+    ///   was at the node all that time): the read's answer and no more.
+    ///
+    /// An answer to a FIRST send is no word on any token: a door open to
+    /// anybody answers a token the node does not take. A send again that
+    /// fails otherwise says nothing of the token either.
+    ///
     /// REFUSED BECAUSE OF THE SIGN-IN (401, 403:
     /// [`QueryRefused::of_the_sign_in`]):
     ///
@@ -221,7 +285,8 @@ impl Driver {
     ///   file: the same, and this time by this process's own sign-in;
     /// - a read that was sent again with the token this process's own
     ///   sign-in was given: the plugin is told, no second sign-in is made
-    ///   for it, and THE RENEWAL DID NOT HELP ([`Driver::did_not_help`]).
+    ///   for it, and THE RENEWAL DID NOT HELP ([`Driver::did_not_help`]):
+    ///   the one that gave the token this send carried.
     pub(super) fn read_answered(
         &mut self,
         call: HostCall,
@@ -235,15 +300,31 @@ impl Driver {
             .and_then(|error| error.downcast_ref::<QueryRefused>())
             .is_some_and(QueryRefused::of_the_sign_in);
         if !of_the_sign_in {
-            if again.is_some() && result.is_ok() {
-                self.renewal.stop = None;
-                self.renewal.no_verdict = false;
+            if result.is_ok() {
+                let of_the_given = carried == self.renewal.given;
+                match again {
+                    // This process's own, with the token given: the node
+                    // takes it. The verdict, and the stop is lifted.
+                    Some(Again::OurOwn) if of_the_given => {
+                        self.renewal.stop = None;
+                        self.renewal.no_verdict = false;
+                    }
+                    // Its own, with a token given BEFORE the last renewal:
+                    // no word on the token given since.
+                    Some(Again::OurOwn) => {}
+                    // A token of the home's file: the node takes a token
+                    // again, which lifts the stop. No verdict on the given
+                    // one: the send did not carry it.
+                    Some(Again::TheFiles) => self.renewal.stop = None,
+                    // A first send: nothing of any token.
+                    None => {}
+                }
             }
             return self.done(call.id, result.map_err(told_the_plugin));
         }
         match again {
-            None => self.not_taken(call, carried, false),
-            Some(Again::TheFiles) => self.not_taken(call, carried, true),
+            None => self.not_taken(Sent::Read(call), carried, false),
+            Some(Again::TheFiles) => self.not_taken(Sent::Read(call), carried, true),
             Some(Again::OurOwn) => {
                 self.did_not_help(carried);
                 self.done(call.id, result.map_err(told_the_plugin))
@@ -251,7 +332,54 @@ impl Driver {
         }
     }
 
-    /// THE NODE DID NOT TAKE THE TOKEN a read went with (`carried`).
+    /// A PUSHED TRANSACTION HAS THE NODE'S ANSWER ([`Msg::Pushed`]).
+    /// `carried`: the token the push went with.
+    ///
+    /// THE NODE DID NOT TRY IT FOR WANT OF A SESSION
+    /// ([`PushAnswer::NoSession`]): it does not take that token. This goes
+    /// the road of a read refused for the sign-in, with the transaction
+    /// kept as it was signed ([`Sent::Push`]):
+    ///
+    /// - a push that went out once: the sign-in is renewed and the same
+    ///   bytes are pushed once more ([`Driver::not_taken`]);
+    /// - one pushed again with a token taken from the home's file: the
+    ///   same, and this time by this process's own sign-in;
+    /// - one pushed again with the token this process's own sign-in was
+    ///   given: the plugin is told, nothing more is signed for it, and THE
+    ///   RENEWAL DID NOT HELP ([`Driver::did_not_help`]).
+    ///
+    /// ANYTHING ELSE the node made of it is its plugin's answer
+    /// ([`Driver::push_ended`]), AND SAYS NOTHING OF ANY TOKEN: a node
+    /// tries a transaction on its signatures, whatever token the request
+    /// carries, as soon as its head is at the block the push named. So a
+    /// push the node tries on its send again does NOT lift what a renewal
+    /// that did not help stopped, and does not end "no verdict yet"; a
+    /// read answered on its send again does both
+    /// ([`Driver::read_answered`]).
+    pub(super) fn push_answered(
+        &mut self,
+        signed: Signed,
+        carried: Option<String>,
+        answer: Result<PushAnswer>,
+    ) {
+        let again = self.renewal.again.remove(&signed.id);
+        let said = match answer {
+            Ok(PushAnswer::NoSession(said)) => said,
+            answer => return self.push_ended(signed, answer),
+        };
+        let sent = Sent::Push(signed, said);
+        match again {
+            None => self.not_taken(sent, carried, false),
+            Some(Again::TheFiles) => self.not_taken(sent, carried, true),
+            Some(Again::OurOwn) => {
+                self.did_not_help(carried);
+                self.tell_not_taken(sent)
+            }
+        }
+    }
+
+    /// THE NODE DID NOT TAKE THE TOKEN a read went with (`carried`), or a
+    /// transaction (`sent`: which, as it was sent).
     /// `with_the_files`: the read was sent again already, with a token
     /// taken from the home's file, and that is the one refused now.
     ///
@@ -287,34 +415,35 @@ impl Driver {
     ///    with a token of the file's is not this step's: it goes on.)
     /// 5. A sign-in is being made: the read waits for it with the others.
     /// 6. Nobody is signed in (the token was a guest's, or there was none),
-    ///    or the session names no key: there is nothing to renew.
+    ///    or the session names no key: there is nothing to renew
+    ///    ([`Driver::nothing_to_renew`]).
     /// 7. The key is locked: nothing is signed and nobody is asked; the
     ///    terminals lead to the sign-in ([`Driver::sign_in_ended`]).
     /// 8. Otherwise the sign-in is made, on a thread of its own, and its
     ///    answer comes as a message ([`Driver::renewed`]).
-    fn not_taken(&mut self, call: HostCall, carried: Option<String>, with_the_files: bool) {
+    fn not_taken(&mut self, sent: Sent, carried: Option<String>, with_the_files: bool) {
         if self.look_at_session() {
-            return self.done(call.id, Err(not_taken()));
+            return self.tell_not_taken(sent);
         }
         let held = self.node.token.get();
         if self.stop_stands() {
             let untried = held.is_some() && held != carried && held != self.renewal.given;
             if untried && !with_the_files {
-                return self.send_again(call);
+                return self.send_again(sent);
             }
             self.lead_once();
-            return self.done(call.id, Err(not_taken()));
+            return self.tell_not_taken(sent);
         }
         let another = held.is_some() && held != carried;
         let own = held == self.renewal.given;
         if another && (own || !with_the_files) {
-            return self.send_again(call);
+            return self.send_again(sent);
         }
         if self.renewal.no_verdict && own {
-            return self.send_again(call);
+            return self.send_again(sent);
         }
         if let Some(waiting) = self.renewal.waiting.as_mut() {
-            return waiting.push(call);
+            return waiting.push(sent);
         }
         let (Some(key), Some(_), false, Ok(user)) = (
             self.key.clone(),
@@ -322,13 +451,13 @@ impl Driver {
             self.user.is_empty(),
             AccountNumber::from_exact(&self.user),
         ) else {
-            return self.done(call.id, Err(not_taken()));
+            return self.nothing_to_renew(sent);
         };
         if !self.vault.is_unlocked(&key) {
             self.sign_in_ended();
-            return self.done(call.id, Err(not_taken()));
+            return self.tell_not_taken(sent);
         }
-        self.renewal.waiting = Some(vec![call]);
+        self.renewal.waiting = Some(vec![sent]);
         let which = self.own_sign_in();
         // (The sign-in is made as nobody: the token the node no longer
         // takes is not sent with it, and the session's holder is as it is
@@ -371,14 +500,19 @@ impl Driver {
                 self.renewal.given = Some(token.clone());
                 self.renewal.no_verdict = true;
                 self.node.token.set(Some(token));
-                for call in waiting {
-                    self.send_again(call);
+                for sent in waiting {
+                    self.send_again(sent);
                 }
             }
             Renewed::Refused => {
-                for call in waiting {
-                    let replaced = failure(kind::KEY_REPLACED, super::KEY_WAS_REPLACED);
-                    self.done(call.id, Err(anyhow!("{replaced}")));
+                for sent in waiting {
+                    let replaced = match &sent {
+                        Sent::Read(_) => {
+                            anyhow!("{}", failure(kind::KEY_REPLACED, super::KEY_WAS_REPLACED))
+                        }
+                        Sent::Push(..) => untried(kind::KEY_REPLACED, super::KEY_WAS_REPLACED),
+                    };
+                    self.ended(sent, replaced);
                 }
             }
             Renewed::NotMade(why) => {
@@ -386,26 +520,77 @@ impl Driver {
                     "{}: the sign-in the network no longer takes was not renewed: {why}",
                     self.user
                 ));
-                for call in waiting {
-                    self.done(call.id, Err(not_taken()));
+                for sent in waiting {
+                    self.tell_not_taken(sent);
                 }
             }
         }
     }
 
     /// A read is made again, as the plugin made it, with the token this
-    /// client holds now. Whose token that is, is kept with the read's
-    /// number ([`Again`]): what becomes of a refusal of this send goes by
-    /// it ([`Driver::read_answered`]).
-    fn send_again(&mut self, call: HostCall) {
+    /// client holds now; a transaction is pushed again, the bytes that
+    /// were signed, with that token ([`Driver::push_signed`]). Whose token
+    /// that is, is kept with the number of the plugin's call ([`Again`]):
+    /// what becomes of a refusal of this send goes by it
+    /// ([`Driver::read_answered`], [`Driver::push_answered`]).
+    fn send_again(&mut self, sent: Sent) {
         let held = self.node.token.get();
         let own = held.is_some() && held == self.renewal.given;
         let how = match own {
             true => Again::OurOwn,
             false => Again::TheFiles,
         };
-        self.renewal.again.insert(call.id, how);
-        self.host_call(call);
+        match sent {
+            Sent::Read(call) => {
+                self.renewal.again.insert(call.id, how);
+                self.host_call(call)
+            }
+            Sent::Push(signed, _) => {
+                self.renewal.again.insert(signed.id, how);
+                crate::dev_log(&format!(
+                    "transaction {}: pushed once more, as it was signed: the node did not take the sign-in it went with",
+                    signed.txid
+                ));
+                self.push_signed(signed)
+            }
+        }
+    }
+
+    /// The plugin is told that the network no longer takes the sign-in
+    /// what it sent went with: a read in the browser host's words
+    /// ([`not_taken`]); a transaction in the same kind and words, and that
+    /// nothing was applied ([`untried`]).
+    fn tell_not_taken(&mut self, sent: Sent) {
+        let why = match &sent {
+            Sent::Read(_) => not_taken(),
+            Sent::Push(..) => untried(kind::NOT_SIGNED_IN, crate::node::SIGN_IN_NOT_TAKEN),
+        };
+        self.ended(sent, why)
+    }
+
+    /// THERE IS NO SIGN-IN TO RENEW for what the node refused: nobody is
+    /// signed in, the request carried no token, or the session names no
+    /// key. A read: `not-signed-in`, as before. A transaction: as every
+    /// "not tried" is told, in the node's own words
+    /// ([`Driver::push_ended`]): no sign-in of this session's ended.
+    fn nothing_to_renew(&mut self, sent: Sent) {
+        match sent {
+            Sent::Read(_) => self.tell_not_taken(sent),
+            Sent::Push(signed, said) => self.push_ended(signed, Ok(PushAnswer::NoSession(said))),
+        }
+    }
+
+    /// WHAT WAS SENT ENDS HERE, and its plugin is told `why`. A
+    /// transaction's end is told as every end of one is ([`Msg::Done`]):
+    /// where it was sent in the background, its person is told there, once.
+    fn ended(&mut self, sent: Sent, why: anyhow::Error) {
+        match sent {
+            Sent::Read(call) => self.done(call.id, Err(why)),
+            Sent::Push(signed, _) => self.handle(Msg::Done {
+                id: signed.id,
+                result: Err(why),
+            }),
+        }
     }
 
     /// A RENEWAL DID NOT HELP: the node gave this process a token at a
@@ -416,12 +601,20 @@ impl Driver {
     /// stands for it already stays as it is.) AND THAT IS THE VERDICT on
     /// this process's own token: "no verdict yet" is over.
     ///
+    /// THE REFUSAL IS OF THE TOKEN THE SEND CARRIED. Where this process
+    /// was given another since (a later renewal: the send was at the node
+    /// all that time), nothing is set: the refusal is that read's answer,
+    /// or that transaction's, and says nothing of the token given since.
+    ///
     /// The terminals are led to the sign-in where the refused token is
     /// still the one held: nothing is left to try. Where this client holds
     /// another by now (another terminal's renewal was taken meanwhile),
     /// nobody is led yet: the node may take that one. The next read that
     /// is told under the stop leads ([`Driver::not_taken`]).
     fn did_not_help(&mut self, carried: Option<String>) {
+        if carried != self.renewal.given {
+            return;
+        }
         self.renewal.no_verdict = false;
         if !self.stop_stands() {
             let which = self.own_sign_in();
@@ -583,10 +776,11 @@ mod tests {
     use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
     use crate::driver::tests::{
         a_driver, a_driver_at, alice_can_sign, asks_host, has_a_locked_key, the_users_record,
-        OwnHome,
+        the_view_asks, OwnHome,
     };
     use crate::node::tests::{
-        a_signing_head, head_answer, node_holding_back, FarEnd, HeldBack, HEAD_LINE, HELD_BACK,
+        a_root, a_signing_head, applied_with, body_of, head_answer, node_holding_back, FarEnd,
+        HeldBack, HEAD_LINE, HELD_BACK,
     };
     use crate::views::tests::Fake;
     use psibase_client_plugin::envelope::ERROR;
@@ -643,13 +837,74 @@ mod tests {
     /// happens elsewhere at each read the node gets, where the test says
     /// so ([`Takes::at_each_read`]). And what the node does with its NEXT
     /// reads whatever they carry, where the test says so
-    /// ([`Takes::the_next_reads_go`]).
+    /// ([`Takes::the_next_reads_go`]); and with its next pushes
+    /// ([`Takes::the_next_pushes_go`]).
     #[derive(Clone)]
     struct Takes(
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         Elsewhere,
         Said,
+        SaidOfPushes,
     );
+
+    /// What a test said of its node's next pushes, in the order the node
+    /// gets them.
+    type SaidOfPushes = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Push>>>;
+
+    /// What the node of a test does with a pushed transaction.
+    #[derive(Clone, Copy)]
+    enum Push {
+        /// 401, [`NO_SESSION`]: as one pushed for a block above its head
+        /// whose token it does not take.
+        NoSession,
+        /// Applied, in block 70: as one whose token it takes.
+        Applied,
+        /// 409, [`TOO_LATE`]: its head did not get to the block in its time.
+        TooLate,
+        /// 401, in words that do not say "not tried".
+        Unauthorized,
+        /// Nothing, until the test says ([`the_push_held_back`],
+        /// [`the_node_says`]).
+        Held,
+    }
+
+    /// How every push begins, as the node gets it; and the push of a
+    /// transaction for block 70, whole.
+    const PUSH_BEGINS: &str = "POST /push_transaction?";
+    const PUSH_LINE: &str = "POST /push_transaction?wait_for=block&after=70 HTTP/1.1";
+    /// The node's words where it does not try a transaction for want of a
+    /// session (status 401), and where its head did not get to the block
+    /// in its time (409).
+    const NO_SESSION: &str = "Not tried: the transaction asked to be tried at or after block 70, which is above this node's head, block 68. A node holds a transaction for a later block only for a request that carries an account's session.";
+    const TOO_LATE: &str = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
+    /// What a plugin is told where its TRANSACTION ended in the sign-in:
+    /// the read's kind and sentence ([`NOT_TAKEN`], [`REPLACED`]), and
+    /// that nothing was applied.
+    const PUSH_NOT_TAKEN: &str = "not-signed-in: the network no longer takes this sign-in; the transaction was not tried, so nothing was applied";
+    const PUSH_REPLACED: &str = "key-replaced: this account's key was replaced; sign in again; the transaction was not tried, so nothing was applied";
+
+    /// What the node of a test answers a push, as `how` says.
+    fn a_pushs_answer(how: Push) -> (&'static str, String, Vec<u8>) {
+        match how {
+            Push::NoSession => (
+                "401 Unauthorized",
+                String::new(),
+                NO_SESSION.as_bytes().to_vec(),
+            ),
+            Push::Applied => (
+                "200 OK",
+                "Content-Type: application/octet-stream\r\n".to_string(),
+                psio::to_pssz(&applied_with(a_root(&[b"paid"]))),
+            ),
+            Push::TooLate => ("409 Conflict", String::new(), TOO_LATE.as_bytes().to_vec()),
+            Push::Unauthorized => (
+                "401 Unauthorized",
+                String::new(),
+                b"sign-in required".to_vec(),
+            ),
+            Push::Held => (HELD_BACK, String::new(), Vec::new()),
+        }
+    }
 
     /// What a test has happen elsewhere at each read its node gets.
     type Elsewhere = std::sync::Arc<std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>>;
@@ -687,9 +942,31 @@ mod tests {
 
     impl Takes {
         fn of(tokens: &[&str]) -> Takes {
-            let takes = Takes(Default::default(), Default::default(), Default::default());
+            let takes = Takes(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            );
             takes.now(tokens);
             takes
+        }
+
+        /// THE NEXT PUSHES THE NODE GETS, in the order it gets them, go as
+        /// `said`, whatever token each carries; the pushes after them by
+        /// the token: applied where the node takes it, and not tried for
+        /// want of a session where it does not.
+        fn the_next_pushes_go(&self, said: &[Push]) {
+            *self.3.lock().unwrap() = said.iter().copied().collect();
+        }
+
+        /// What the node does with the push it got just now.
+        fn this_push_goes(&self, request: &[u8]) -> Push {
+            let said = self.3.lock().unwrap().pop_front();
+            said.unwrap_or(match self.the_token_of(request) {
+                true => Push::Applied,
+                false => Push::NoSession,
+            })
         }
 
         /// THE NEXT READS THE NODE GETS, in the order it gets them, go as
@@ -736,7 +1013,10 @@ mod tests {
     /// A NODE THAT NO LONGER TAKES THE TOKEN ALICE'S SESSION BEGAN WITH.
     /// A read of shop it answers 401, "sign-in required", unless the read
     /// carries a token the node takes (`takes`: the test says which, and
-    /// may say otherwise later): then [`ANSWER`]. A sign-in it answers as
+    /// may say otherwise later): then [`ANSWER`]. A pushed transaction it
+    /// applies where the push carries a token it takes, and does not try,
+    /// for want of a session, where not ([`Push`]; the test may say
+    /// otherwise for its next pushes). A sign-in it answers as
     /// `sign_in` says. A signer is given the head, alice's record
     /// (`record`) and the network's key checkers. Anything else: 404 (an
     /// app's file among it: the node has none). It has an event socket:
@@ -793,6 +1073,8 @@ mod tests {
                     Some(Then::Refused) => a_reads_answer(false),
                     None => a_reads_answer(takes.the_token_of(request)),
                 }
+            } else if line.starts_with(PUSH_BEGINS) {
+                a_pushs_answer(takes.this_push_goes(request))
             } else {
                 ("404 Not Found", String::new(), Vec::new())
             }
@@ -851,6 +1133,51 @@ mod tests {
         if let Some((held, _)) = held {
             held.answered(a_reads_answer(taken)).await
         }
+    }
+
+    /// The same for a pushed transaction the node holds back
+    /// ([`Push::Held`]).
+    async fn the_push_held_back(
+        driver: &mut Driver,
+        played: &mut Played,
+    ) -> Option<(HeldBack, Option<String>)> {
+        the_read_held_back(driver, played).await
+    }
+
+    /// THE NODE ANSWERS A PUSH IT HELD BACK, as `how` says. (Where the
+    /// node came to hold none, nothing.)
+    async fn the_node_says(held: Option<(HeldBack, Option<String>)>, how: Push) {
+        if let Some((held, _)) = held {
+            held.answered(a_pushs_answer(how)).await
+        }
+    }
+
+    /// How often a test's node got a push.
+    fn pushes(lines: &Lines) -> usize {
+        let lines = lines.lock().unwrap();
+        lines
+            .iter()
+            .filter(|got| got.starts_with(PUSH_BEGINS))
+            .count()
+    }
+
+    /// WHAT THE PUSHES CARRIED, in the order the node got them: the token
+    /// of each; and whether each pushed THE SAME BYTES as the first, and
+    /// some.
+    fn the_pushes_went_with(played: &Played) -> (Vec<Option<String>>, bool) {
+        let requests = played.requests.lock().unwrap();
+        let pushed: Vec<(Option<String>, Vec<u8>)> = requests
+            .iter()
+            .filter(|request| the_line_of(request).starts_with(PUSH_BEGINS))
+            .map(|request| (the_token_sent(request), body_of(request)))
+            .collect();
+        let the_same = pushed
+            .iter()
+            .all(|(_, bytes)| !bytes.is_empty() && *bytes == pushed[0].1);
+        (
+            pushed.into_iter().map(|(token, _)| token).collect(),
+            the_same,
+        )
     }
 
     /// The tokens the reads carried, in the order the node got them.
@@ -2398,6 +2725,778 @@ mod tests {
                 ),
                 Err("no answer".to_string())
             )
+        );
+    }
+
+    /// A VERDICT, EITHER WAY, IS OF THE TOKEN THE SEND CARRIED. This
+    /// process renews twice. The node takes the first token given for a
+    /// while (a read sent once more with it is answered), then no longer,
+    /// and the next refused read is renewed for by a second sign-in. THE
+    /// FIRST RENEWAL'S OWN SEND AGAIN is held back by the node through all
+    /// of that and LET GO LAST: it carried the first token given, and this
+    /// client holds the second by then. What the node makes of it says
+    /// nothing of the second token:
+    ///
+    /// - REFUSED, while the second token has no verdict yet (its own send
+    ///   again failed for a reason of the node's): NO STOP. The plugin of
+    ///   that read is told; the next read refused with the second token is
+    ///   sent once more with it, as before any verdict, and answered.
+    /// - ANSWERED, in the same state: "NO VERDICT YET" IS NOT OVER. The
+    ///   next read refused with the second token is sent once more with
+    ///   it, and not signed in for.
+    /// - ANSWERED, after the second renewal did not help (its own send
+    ///   again was refused: the stop, the terminal led): THE STOP STANDS.
+    ///   The next refused read is told at once, and nobody is led again.
+    ///
+    /// Two sign-ins in all, in each. THE FAULT: a late word on an earlier
+    /// token taken as one on the token given since: a stop set by it, with
+    /// a sign-in screen for a sign-in nothing is known against; "no
+    /// verdict yet" ended by it, and a third sign-in; a stop lifted by it,
+    /// and a third sign-in.
+    #[tokio::test]
+    async fn a_verdict_either_way_is_of_the_token_the_send_carried_not_of_one_given_since() {
+        use Then::{Answered, Fails, Held, Refused};
+        let mut found = Vec::new();
+        // (What the node makes of the second renewal's own send again, and
+        // of the reads after it; whether it takes the first renewal's, let
+        // go last; and how many reads the node may get in all.)
+        let cases: [(&str, &[Then], bool, usize); 3] = [
+            ("earlier-refused", &[Fails, Refused, Answered], false, 8),
+            ("earlier-answered", &[Fails, Refused, Answered], true, 8),
+            ("earlier-answered-stopped", &[Refused, Refused], true, 7),
+        ];
+        for (name, then, first_taken, most) in cases {
+            let takes = Takes::of(&[]);
+            let mut said = vec![Refused, Held, Refused, Answered, Refused];
+            said.extend_from_slice(then);
+            takes.the_next_reads_go(&said);
+            let (mut driver, plugin, _home, mut played) =
+                a_session_at_its_node(name, false, SignIn::Gives, &takes, true).await;
+            let lines = played.lines.clone();
+            // The first renewal; the node holds its own send again back.
+            reads(&mut driver, &plugin, 1, "query");
+            let held = the_read_held_back(&mut driver, &mut played).await;
+            let carried = carried_by(&held).map(str::to_string);
+            // The node takes the first token given: the verdict on it.
+            reads(&mut driver, &plugin, 2, "query");
+            let second = answered_within(&mut driver, &plugin, 2, &lines, (1, 4)).await;
+            // Its time is over: the second renewal, and its own send again.
+            reads(&mut driver, &plugin, 3, "query");
+            let third = (
+                answered_within(&mut driver, &plugin, 3, &lines, (2, 6)).await,
+                driver.node.token.get(),
+                // (As a terminal's screen takes what it is told: once.)
+                std::mem::take(&mut driver.terminal(0).sign_in_not_taken),
+            );
+            // THE FIRST RENEWAL'S SEND AGAIN IS LET GO, LAST.
+            let_go(held, first_taken).await;
+            let first = answered_within(&mut driver, &plugin, 1, &lines, (2, 6)).await;
+            // The next read, refused with the second token.
+            reads(&mut driver, &plugin, 4, "query");
+            let fourth = (
+                answered_within(&mut driver, &plugin, 4, &lines, (2, most)).await,
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE),
+                driver.term(0).sign_in_not_taken,
+            );
+            found.push((carried, second, third, first, fourth));
+        }
+        let told = Err(NOT_TAKEN.to_string());
+        let answer = Ok(psio::to_pssz(&ANSWER.to_vec()));
+        let failed =
+            Err("refused: the node refused the query (503): the node is stopping".to_string());
+        let (carried, given) = (
+            Some(FIRST_GIVEN.to_string()),
+            Some(SECOND_GIVEN.to_string()),
+        );
+        let no_verdict = (failed, given.clone(), false);
+        let sent_once_more = (answer.clone(), 2, 8, false);
+        assert_eq!(
+            found,
+            [
+                (
+                    carried.clone(),
+                    answer.clone(),
+                    no_verdict.clone(),
+                    told.clone(),
+                    sent_once_more.clone()
+                ),
+                (
+                    carried.clone(),
+                    answer.clone(),
+                    no_verdict,
+                    answer.clone(),
+                    sent_once_more
+                ),
+                (
+                    carried,
+                    answer.clone(),
+                    (told.clone(), given, true),
+                    answer,
+                    (told, 2, 7, false)
+                ),
+            ]
+        );
+    }
+
+    /// AN ANSWER TO A SEND WITH A TOKEN OF THE HOME'S FILE IS NO VERDICT ON
+    /// THE TOKEN GIVEN. Another terminal of the home renewed the sign-in:
+    /// the first refused read goes out again with its token, and the node
+    /// holds that send back. A second read is refused with that token
+    /// too, so this process signs in itself, once; its own send again
+    /// fails for a reason of the node's: no verdict on the token given.
+    /// THEN the node answers the send it held, which carried the other
+    /// terminal's token. THAT SAYS NOTHING OF THE GIVEN ONE: the next read
+    /// refused with the given token is sent once more with it, as before
+    /// any verdict, and answered. One sign-in in all. THE FAULT: "no
+    /// verdict yet" ended by any answered send again, so that the read
+    /// refused next is signed in for a second time.
+    #[tokio::test]
+    async fn an_answered_send_with_the_files_token_is_no_verdict_on_the_token_given() {
+        use Then::{Answered, Fails, Held, Refused};
+        let takes = Takes::of(&[]);
+        takes.the_next_reads_go(&[Refused, Held, Refused, Fails, Refused, Answered]);
+        let (mut driver, plugin, home, mut played) =
+            a_session_at_its_node("the-files-answered", false, SignIn::Gives, &takes, true).await;
+        let lines = played.lines.clone();
+        // Another terminal of the home renewed the sign-in (the number it had).
+        the_home_says(&home, "another-terminals", 4);
+        reads(&mut driver, &plugin, 1, "query");
+        let held = the_read_held_back(&mut driver, &mut played).await;
+        let carried = carried_by(&held).map(str::to_string);
+        // This process's own sign-in, and its own send again.
+        reads(&mut driver, &plugin, 2, "query");
+        let second = (
+            answered_within(&mut driver, &plugin, 2, &lines, (1, 4)).await,
+            driver.node.token.get(),
+        );
+        // THE SEND WITH THE OTHER TERMINAL'S TOKEN IS ANSWERED, LAST.
+        let_go(held, true).await;
+        let first = answered_within(&mut driver, &plugin, 1, &lines, (1, 4)).await;
+        // The next read, refused with the token given.
+        reads(&mut driver, &plugin, 3, "query");
+        let third = (
+            answered_within(&mut driver, &plugin, 3, &lines, (1, 6)).await,
+            count(&lines, LOGIN_LINE),
+            the_tokens_reads_went_with(&played),
+        );
+        let answer = Ok(psio::to_pssz(&ANSWER.to_vec()));
+        let failed =
+            Err("refused: the node refused the query (503): the node is stopping".to_string());
+        assert_eq!(
+            (carried.as_deref(), second, first, third, led_to(&driver)),
+            (
+                Some("another-terminals"),
+                (failed, Some(FIRST_GIVEN.to_string())),
+                answer.clone(),
+                (
+                    answer,
+                    1,
+                    went_with(&[
+                        OLD,
+                        "another-terminals",
+                        "another-terminals",
+                        FIRST_GIVEN,
+                        FIRST_GIVEN,
+                        FIRST_GIVEN
+                    ])
+                ),
+                (false, false, false)
+            )
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A transaction the node did not try for want of a session
+
+    /// SHOP'S VIEW IS OPEN at the session's terminal, and this client's
+    /// state is of block 70 (the node told it of that block): what it
+    /// sends with an account's token is pushed for that block.
+    fn shops_view_is_open(driver: &mut Driver) -> Fake {
+        // (No fuel app: the broker asks no plugin for a refill before it
+        // hands a transaction out.)
+        driver.broker.set_fuel_app("");
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        driver.told_of = 70;
+        view
+    }
+
+    /// [`shops_view_is_open`], and the view has asked shop's plugin
+    /// something: the plugin's number of that request, which it serves
+    /// while it sends ([`sends`]).
+    fn a_view_asked(driver: &mut Driver, plugin: &Fake) -> u64 {
+        let view = shops_view_is_open(driver);
+        the_view_asks(driver, plugin, &view, 0)
+    }
+
+    /// One action of shop's own.
+    fn pay() -> Vec<host::Action> {
+        vec![host::Action {
+            method: "pay".to_string(),
+            data: vec![],
+        }]
+    }
+
+    /// Shop's plugin sends a transaction of one action of its own while it
+    /// serves its view's request `serving`, as its request `number`.
+    /// (Nobody is asked: the app's own view asked its own plugin.)
+    fn sends(driver: &mut Driver, plugin: &Fake, serving: u64, number: u64) {
+        asks_host(
+            driver,
+            plugin,
+            "shop",
+            Some(serving),
+            number,
+            "submit",
+            &(pay(),),
+        );
+    }
+
+    /// As [`answered_within`], for a transaction: the driver runs until
+    /// the plugin's request `number` is answered, OR UNTIL THE NODE GOT
+    /// MORE sign-ins or more pushes than `most` allows (sign-ins, pushes),
+    /// or the terminal's person is asked a question: then it ends at once
+    /// and says which.
+    async fn pushed_within(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        lines: &Lines,
+        most: (usize, usize),
+    ) -> std::result::Result<Vec<u8>, String> {
+        let end = Instant::now() + Duration::from_secs(60);
+        while plugin.replies(number).is_empty() && Instant::now() < end {
+            if count(lines, LOGIN_LINE) > most.0 || pushes(lines) > most.1 {
+                return Err("past the bound".to_string());
+            }
+            if driver.question(0).is_some() {
+                return Err("a question is asked".to_string());
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        the_answer(plugin, number)
+    }
+
+    /// The block the receipt names that a plugin was answered its
+    /// transaction with; or what it was told instead.
+    fn the_block_of(
+        answer: std::result::Result<Vec<u8>, String>,
+    ) -> std::result::Result<Option<u32>, String> {
+        let receipt: host::Applied =
+            psio::from_pssz(&answer?).map_err(|_| "no receipt".to_string())?;
+        Ok(receipt.block.map(|block| block.number))
+    }
+
+    /// RENEWED ONCE, AND THE TRANSACTION APPLIED. Shop's plugin sends a
+    /// transaction; it is signed and pushed for block 70 with the token
+    /// the session began with, and the node does not try it: 401, for want
+    /// of a session. The host signs in again, ONCE, and pushes THE SAME
+    /// BYTES once more, for the same block, with the token the node gave;
+    /// the node applies it and the plugin has its receipt. Nothing was
+    /// signed a second time (the node was asked for a head twice: for the
+    /// transaction, and for the sign-in); this client and the home's file
+    /// hold the new token; what this client reads from now on is of the
+    /// receipt's block or later (it reads its own writes); nobody is asked
+    /// and no terminal is led anywhere. THE FAULT: the plugin told "not
+    /// tried" (no renewal); the second push with the token the node
+    /// refused; other bytes pushed, or for no block; a receipt whose block
+    /// the session does not keep.
+    #[tokio::test]
+    async fn a_transaction_not_tried_for_want_of_a_session_is_pushed_once_more_as_signed_after_one_renewal(
+    ) {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, home, played) =
+            a_session_at_its_node("push-renewed", false, SignIn::Gives, &takes, true).await;
+        let lines = played.lines.clone();
+        let serving = a_view_asked(&mut driver, &plugin);
+        sends(&mut driver, &plugin, serving, 60);
+        let receipt = pushed_within(&mut driver, &plugin, 60, &lines, (1, 2)).await;
+        let renewed = Some(FIRST_GIVEN.to_string());
+        assert_eq!(
+            (
+                the_block_of(receipt),
+                count(&lines, LOGIN_LINE),
+                the_pushes_went_with(&played),
+                count(&lines, PUSH_LINE),
+                count(&lines, HEAD_LINE),
+                driver.node.token.get(),
+                Session::load(&Home(home.0.clone())).token,
+                driver.floor(None),
+                led_to(&driver)
+            ),
+            (
+                Ok(Some(70)),
+                1,
+                (went_with(&[OLD, FIRST_GIVEN]), true),
+                2,
+                2,
+                renewed.clone(),
+                renewed,
+                70,
+                (false, false, false)
+            )
+        );
+    }
+
+    /// NOT TWICE. The node gives a token at the sign-in and does not try
+    /// the transaction pushed again with it either: for want of a session,
+    /// once more. THE RENEWAL DID NOT HELP: the plugin is told that the
+    /// network no longer takes the sign-in AND THAT NOTHING WAS APPLIED,
+    /// the terminal is led to the sign-in, two pushes of the same bytes
+    /// and no more, one sign-in. And the stop stands: the next refused
+    /// read goes out once and is told, with nothing signed. THE FAULT: a
+    /// transaction pushed, or signed in for, as often as the node does not
+    /// try it; a refusal that stops nothing, so that the next read signs
+    /// in again or goes out once more.
+    #[tokio::test]
+    async fn a_transaction_not_tried_again_after_the_renewal_is_told_and_the_renewals_stop() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("push-not-twice", false, SignIn::Gives, &takes, true).await;
+        let lines = played.lines.clone();
+        let serving = a_view_asked(&mut driver, &plugin);
+        sends(&mut driver, &plugin, serving, 60);
+        let pushed = (
+            pushed_within(&mut driver, &plugin, 60, &lines, (1, 2)).await,
+            led_to(&driver),
+            count(&lines, LOGIN_LINE),
+            the_pushes_went_with(&played),
+        );
+        reads(&mut driver, &plugin, 1, "query");
+        let read = (
+            answered_within(&mut driver, &plugin, 1, &lines, (1, 1)).await,
+            count(&lines, LOGIN_LINE),
+            count(&lines, READ_LINE),
+        );
+        assert_eq!(
+            (pushed, read),
+            (
+                (
+                    Err(PUSH_NOT_TAKEN.to_string()),
+                    (false, false, true),
+                    1,
+                    (went_with(&[OLD, FIRST_GIVEN]), true)
+                ),
+                (Err(NOT_TAKEN.to_string()), 1, 1)
+            )
+        );
+    }
+
+    /// A REFUSED SIGN-IN LEADS TO THE SIGN-IN SCREEN, for a transaction
+    /// too. The node answers the renewal's sign-in "Login failed". The
+    /// plugin is told that the key was replaced AND THAT NOTHING WAS
+    /// APPLIED, the terminal is told so, the transaction was pushed once,
+    /// and the token is as it was. THE FAULT: the plugin told
+    /// `not-signed-in`; the key's sentence without what became of the
+    /// transaction.
+    #[tokio::test]
+    async fn a_renewal_the_node_refuses_for_a_transaction_tells_that_the_key_was_replaced() {
+        let takes = Takes::of(&[]);
+        let (mut driver, plugin, _home, played) =
+            a_session_at_its_node("push-refused", false, SignIn::Refuses, &takes, true).await;
+        let lines = played.lines.clone();
+        let serving = a_view_asked(&mut driver, &plugin);
+        sends(&mut driver, &plugin, serving, 60);
+        let told = pushed_within(&mut driver, &plugin, 60, &lines, (1, 1)).await;
+        assert_eq!(
+            (
+                told,
+                led_to(&driver),
+                count(&lines, LOGIN_LINE),
+                the_pushes_went_with(&played),
+                driver.node.token.get()
+            ),
+            (
+                Err(PUSH_REPLACED.to_string()),
+                (false, true, false),
+                1,
+                (went_with(&[OLD]), true),
+                Some(OLD.to_string())
+            )
+        );
+    }
+
+    /// A KEY LOCKED SINCE SIGNS NOTHING, AND NOBODY IS ASKED FOR IT. The
+    /// transaction was signed while the key was open, and its push is at
+    /// the node when the key is locked. The node does not try it, for want
+    /// of a session. The plugin is told that the network no longer takes
+    /// the sign-in and that nothing was applied; the terminal is led to
+    /// the sign-in; its person is asked no question; the key is still
+    /// locked; no sign-in was asked of the node and the transaction was
+    /// pushed once. THE FAULT: the key's passphrase asked for; a sign-in
+    /// tried with a locked key, and no terminal led.
+    #[tokio::test]
+    async fn with_the_key_locked_since_a_transaction_not_tried_signs_nothing_and_leads_to_the_sign_in(
+    ) {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, plugin, _home, mut played) =
+            a_session_at_its_node("push-locked", false, SignIn::Gives, &takes, true).await;
+        let lines = played.lines.clone();
+        let serving = a_view_asked(&mut driver, &plugin);
+        sends(&mut driver, &plugin, serving, 60);
+        let held = the_push_held_back(&mut driver, &mut played).await;
+        let carried = carried_by(&held).map(str::to_string);
+        // The key is locked now. (Locked and opened again with its
+        // password, the vault holds no key open.)
+        driver.vault.lock_now().unwrap();
+        driver.vault.unlock_vault("a test's own password").unwrap();
+        the_node_says(held, Push::NoSession).await;
+        let told = pushed_within(&mut driver, &plugin, 60, &lines, (0, 1)).await;
+        assert_eq!(
+            (
+                carried.as_deref(),
+                told,
+                led_to(&driver),
+                driver.vault.is_unlocked("alice"),
+                count(&lines, LOGIN_LINE),
+                pushes(&lines)
+            ),
+            (
+                Some(OLD),
+                Err(PUSH_NOT_TAKEN.to_string()),
+                (false, false, true),
+                false,
+                0,
+                1
+            )
+        );
+    }
+
+    /// ONLY "NOT TRIED" WITH THE STATUS 401 IS THE SIGN-IN'S, AND ONLY
+    /// WHERE THERE IS A SIGN-IN TO RENEW. The node does not try a
+    /// transaction because its head did not get to the block (409, "Not
+    /// tried"); it refuses a push 401 in words that do not say "not
+    /// tried"; and it answers "not tried, for want of a session" to a push
+    /// that carried no token at all. Each is told as it always was (not
+    /// tried, in the node's words; sent, and not known what became of it),
+    /// pushed once, with no sign-in and nobody led. THE FAULT: a sign-in
+    /// for any "not tried"; for any 401; a session with nothing to renew
+    /// told that its sign-in ended.
+    #[tokio::test]
+    async fn a_transaction_not_tried_for_another_reason_or_refused_401_in_other_words_makes_no_sign_in(
+    ) {
+        let not_tried = |words: &str| {
+            let said = format!(
+                "the node did not try the transaction, so nothing was applied. The node's words: {words}"
+            );
+            failure(kind::HOST, said)
+        };
+        let cases = [
+            ("push-too-late", Push::TooLate, true, not_tried(TOO_LATE)),
+            (
+                "push-401-other-words",
+                Push::Unauthorized,
+                true,
+                failure(
+                    kind::UNKNOWN_OUTCOME,
+                    "the node refused the transaction (401 Unauthorized): sign-in required",
+                ),
+            ),
+            (
+                "push-no-token",
+                Push::NoSession,
+                false,
+                not_tried(NO_SESSION),
+            ),
+        ];
+        let (mut found, mut wanted) = (Vec::new(), Vec::new());
+        for (name, how, with_a_token, told) in cases {
+            let takes = Takes::of(&[GIVEN]);
+            takes.the_next_pushes_go(&[how]);
+            let (mut driver, plugin, _home, played) =
+                a_session_at_its_node(name, false, SignIn::Gives, &takes, true).await;
+            if !with_a_token {
+                driver.node.token.set(None);
+            }
+            let serving = a_view_asked(&mut driver, &plugin);
+            sends(&mut driver, &plugin, serving, 60);
+            found.push((
+                pushed_within(&mut driver, &plugin, 60, &played.lines, (0, 1)).await,
+                count(&played.lines, LOGIN_LINE),
+                the_pushes_went_with(&played).0,
+                led_to(&driver),
+            ));
+            wanted.push((
+                Err(told),
+                0,
+                vec![with_a_token.then(|| OLD.to_string())],
+                (false, false, false),
+            ));
+        }
+        assert_eq!(found, wanted);
+    }
+
+    /// ONE SIGN-IN FOR A READ AND A TRANSACTION REFUSED TOGETHER. A read
+    /// and a pushed transaction are at the node with the token it no
+    /// longer takes; the node refuses both. The host signs in ONCE between
+    /// them; the read is sent again and answered, the same bytes are
+    /// pushed again and applied. THE FAULT: a sign-in for each.
+    #[tokio::test]
+    async fn a_read_and_a_transaction_refused_together_are_renewed_for_by_one_sign_in_between_them()
+    {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_reads_go(&[Then::Held]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, plugin, _home, mut played) =
+            a_session_at_its_node("push-and-read", false, SignIn::Gives, &takes, true).await;
+        let lines = played.lines.clone();
+        let serving = a_view_asked(&mut driver, &plugin);
+        reads(&mut driver, &plugin, 1, "query");
+        let read = the_read_held_back(&mut driver, &mut played).await;
+        sends(&mut driver, &plugin, serving, 60);
+        let push = the_push_held_back(&mut driver, &mut played).await;
+        let carried = (
+            carried_by(&read).map(str::to_string),
+            carried_by(&push).map(str::to_string),
+        );
+        // The node refuses both now.
+        let_go(read, false).await;
+        the_node_says(push, Push::NoSession).await;
+        let answers = (
+            answered_within(&mut driver, &plugin, 1, &lines, (1, 2)).await,
+            the_block_of(pushed_within(&mut driver, &plugin, 60, &lines, (1, 2)).await),
+        );
+        let old = Some(OLD.to_string());
+        assert_eq!(
+            (
+                carried,
+                answers,
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE),
+                the_pushes_went_with(&played)
+            ),
+            (
+                (old.clone(), old),
+                (Ok(psio::to_pssz(&ANSWER.to_vec())), Ok(Some(70))),
+                1,
+                2,
+                (went_with(&[OLD, FIRST_GIVEN]), true)
+            )
+        );
+    }
+
+    /// A TRANSACTION THE NODE TRIES SAYS NOTHING OF THE TOKEN, SO IT LIFTS
+    /// NO STOP. (A node tries a transaction on its signatures whatever
+    /// token the push carries, once its head is at the block named.) After
+    /// a renewal that did not help, a transaction goes out with the given
+    /// token; while it is at the node another terminal of the home renews
+    /// the sign-in. The node does not try it, for want of a session: under
+    /// the stop it is pushed once more with the other terminal's token,
+    /// which a send may try, and the node applies it. THE STOP STANDS: the
+    /// node takes that token for no read, and the next refused read goes
+    /// out once and is told, with nothing signed. THE FAULT: the stop
+    /// lifted by a push's answer, as it is by a read's, so that this
+    /// process signs in again on a node that takes no token.
+    #[tokio::test]
+    async fn a_transaction_the_node_tries_on_its_send_again_does_not_lift_what_a_renewal_stopped() {
+        let takes = Takes::of(&[]);
+        takes.the_next_pushes_go(&[Push::Held, Push::Applied]);
+        let (mut driver, plugin, home, mut played) =
+            a_session_at_its_node("push-lifts-nothing", false, SignIn::Gives, &takes, true).await;
+        let lines = played.lines.clone();
+        let serving = a_view_asked(&mut driver, &plugin);
+        reads(&mut driver, &plugin, 1, "query");
+        let stopped = answered_within(&mut driver, &plugin, 1, &lines, (1, 2)).await;
+        sends(&mut driver, &plugin, serving, 60);
+        let held = the_push_held_back(&mut driver, &mut played).await;
+        let carried = carried_by(&held).map(str::to_string);
+        // Another terminal of the home renewed the sign-in (the number it had).
+        the_home_says(&home, "another-terminals", 4);
+        the_node_says(held, Push::NoSession).await;
+        let pushed = (
+            the_block_of(pushed_within(&mut driver, &plugin, 60, &lines, (1, 2)).await),
+            the_pushes_went_with(&played),
+        );
+        reads(&mut driver, &plugin, 2, "query");
+        let after = (
+            answered_within(&mut driver, &plugin, 2, &lines, (1, 3)).await,
+            count(&lines, LOGIN_LINE),
+            count(&lines, READ_LINE),
+        );
+        let told = Err(NOT_TAKEN.to_string());
+        assert_eq!(
+            (stopped, carried.as_deref(), pushed, after),
+            (
+                told.clone(),
+                Some(FIRST_GIVEN),
+                (
+                    Ok(Some(70)),
+                    (went_with(&[FIRST_GIVEN, "another-terminals"]), true)
+                ),
+                (told, 1, 3)
+            )
+        );
+    }
+
+    /// NO SECOND SIGN-IN BEFORE THE VERDICT, FOR A TRANSACTION TOO; AND
+    /// ONLY ITS REFUSAL IS A VERDICT. The read sent again with the given
+    /// token is held back by the node for the whole test: no verdict yet.
+    /// A transaction goes out with that token and is not tried, for want
+    /// of a session. NOTHING IS SIGNED FOR IT: the same bytes are pushed
+    /// once more with the same token, twice in all. Not tried again, for
+    /// want of a session: THE RENEWAL DID NOT HELP; the plugin is told,
+    /// the terminal is led, and the next refused read is told at once.
+    /// Tried and applied: the plugin has its receipt, AND THERE IS STILL
+    /// NO VERDICT: the next read refused with the token goes out once
+    /// more and is answered, with nothing signed. One sign-in in all,
+    /// either way. THE FAULT: a second sign-in for a transaction refused
+    /// before the verdict; a tried push taken for "the node takes the
+    /// token", so that the next refused read signs in again.
+    #[tokio::test]
+    async fn before_the_verdict_a_transaction_not_tried_is_pushed_once_more_and_only_its_refusal_is_a_verdict(
+    ) {
+        use Then::{Answered, Held, Refused};
+        let mut found = Vec::new();
+        for (name, once_more) in [
+            ("push-before-verdict-refused", Push::NoSession),
+            ("push-before-verdict-tried", Push::Applied),
+        ] {
+            let takes = Takes::of(&[]);
+            takes.the_next_reads_go(&[Refused, Held, Refused, Answered]);
+            takes.the_next_pushes_go(&[Push::NoSession, once_more]);
+            let (mut driver, plugin, _home, mut played) =
+                a_session_at_its_node(name, false, SignIn::Gives, &takes, true).await;
+            let lines = played.lines.clone();
+            let serving = a_view_asked(&mut driver, &plugin);
+            reads(&mut driver, &plugin, 1, "query");
+            let held = the_read_held_back(&mut driver, &mut played).await;
+            sends(&mut driver, &plugin, serving, 60);
+            let pushed = (
+                the_block_of(pushed_within(&mut driver, &plugin, 60, &lines, (1, 2)).await),
+                the_pushes_went_with(&played),
+                led_to(&driver),
+            );
+            reads(&mut driver, &plugin, 2, "query");
+            let read = (
+                answered_within(&mut driver, &plugin, 2, &lines, (1, 4)).await,
+                count(&lines, LOGIN_LINE),
+                count(&lines, READ_LINE),
+            );
+            found.push((carried_by(&held).map(str::to_string), pushed, read));
+        }
+        let given = Some(FIRST_GIVEN.to_string());
+        let twice = (went_with(&[FIRST_GIVEN, FIRST_GIVEN]), true);
+        assert_eq!(
+            found,
+            [
+                (
+                    given.clone(),
+                    (
+                        Err(PUSH_NOT_TAKEN.to_string()),
+                        twice.clone(),
+                        (false, false, true)
+                    ),
+                    (Err(NOT_TAKEN.to_string()), 1, 3)
+                ),
+                (
+                    given,
+                    (Ok(Some(70)), twice, (false, false, false)),
+                    (Ok(psio::to_pssz(&ANSWER.to_vec())), 1, 4)
+                )
+            ]
+        );
+    }
+
+    /// A TRANSACTION IS NOT TRIED FOR THE TOKEN IT WENT WITH, whatever the
+    /// session holds when the node says so. While a push is at the node
+    /// with the token the session began with, another terminal's renewal
+    /// is taken at a look (the holder has its token, which the node
+    /// takes). The node does not try the push, for want of a session: of
+    /// the token it carried, not of the one held now. So the same bytes
+    /// are pushed again with the one held now and applied, and NOTHING IS
+    /// SIGNED. THE FAULT: the refusal taken as one of the token held when
+    /// it comes, so that a token never tried is taken for refused and this
+    /// process signs in for nothing.
+    #[tokio::test]
+    async fn a_transaction_is_not_tried_for_the_token_it_went_with_not_for_the_one_held_by_then() {
+        let takes = Takes::of(&["another-terminals"]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, plugin, home, mut played) =
+            a_session_at_its_node("push-went-with", false, SignIn::Gives, &takes, true).await;
+        let lines = played.lines.clone();
+        let serving = a_view_asked(&mut driver, &plugin);
+        sends(&mut driver, &plugin, serving, 60);
+        let held = the_push_held_back(&mut driver, &mut played).await;
+        let carried = carried_by(&held).map(str::to_string);
+        the_home_says(&home, "another-terminals", 4);
+        let over = driver.look_at_session();
+        the_node_says(held, Push::NoSession).await;
+        let receipt = pushed_within(&mut driver, &plugin, 60, &lines, (0, 2)).await;
+        assert_eq!(
+            (
+                over,
+                carried.as_deref(),
+                the_block_of(receipt),
+                count(&lines, LOGIN_LINE),
+                the_pushes_went_with(&played)
+            ),
+            (
+                false,
+                Some(OLD),
+                Ok(Some(70)),
+                0,
+                (went_with(&[OLD, "another-terminals"]), true)
+            )
+        );
+    }
+
+    /// ONE SENT IN THE BACKGROUND IS TOLD TO ITS PERSON ONCE, AT ITS END,
+    /// whichever way it ends. Shop's plugin sends a transaction of its own
+    /// accord, under the switch its person turned on; the node does not
+    /// try it, for want of a session, and the host renews the sign-in:
+    /// NOBODY IS TOLD YET. Pushed again and applied: the plugin has its
+    /// receipt and the person is told that it was applied, once. Not tried
+    /// again: the plugin is told that the sign-in is no longer taken and
+    /// the person that it was not applied, once. THE FAULT: an end reached
+    /// through the renewal that its person is never told of.
+    #[tokio::test]
+    async fn one_sent_in_the_background_and_not_tried_for_the_sign_in_is_told_to_its_person_once_at_its_end(
+    ) {
+        let mut found = Vec::new();
+        for (name, taken) in [("push-bg-applied", true), ("push-bg-ended", false)] {
+            let given: &[&str] = if taken { &[GIVEN] } else { &[] };
+            let takes = Takes::of(given);
+            let (mut driver, plugin, _home, played) =
+                a_session_at_its_node(name, false, SignIn::Gives, &takes, true).await;
+            let lines = played.lines.clone();
+            let _view = shops_view_is_open(&mut driver);
+            driver.terminal(0).can_present = true;
+            crate::background::Switches::of(&driver.home, &driver.chain, &driver.user)
+                .set("shop", true, Some("Pay the rent when it is due"), 1)
+                .unwrap();
+            let unasked = (pay(), "pay the rent".to_string());
+            asks_host(
+                &mut driver,
+                &plugin,
+                "shop",
+                None,
+                60,
+                "submit_under",
+                &unasked,
+            );
+            let answer =
+                the_block_of(pushed_within(&mut driver, &plugin, 60, &lines, (1, 2)).await);
+            let told: Vec<_> = driver.terminal(0).acted.drain(..).collect();
+            found.push((answer, told, count(&lines, LOGIN_LINE), pushes(&lines)));
+        }
+        let told = |became: &str| crate::background::Told {
+            host: format!("shop sent a background transaction. {became}"),
+            app_says: "shop says: pay the rent".to_string(),
+        };
+        assert_eq!(
+            found,
+            [
+                (Ok(Some(70)), vec![told("It was applied.")], 1, 2),
+                (
+                    Err(PUSH_NOT_TAKEN.to_string()),
+                    vec![told("It was not applied.")],
+                    1,
+                    2
+                )
+            ]
         );
     }
 }

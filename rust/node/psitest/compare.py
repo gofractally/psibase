@@ -172,6 +172,11 @@ RUST_ONLY = {
     ("XKeys-test.wasm", "x-keys asks as an account only for a service that proves it holds the account's key"): CALL_VERIFY,
     ("Transact-test.wasm", "Test login"): CALL_VERIFY,
     ("Transact-test.wasm", "A guest sign-in is refused where the key's checker account holds code without the verify flag"): CALL_VERIFY,
+    # (the same, by reading: the cases of gofractally/psibase#2817 whose account or guest signs in by key)
+    ("Transact-test.wasm", "A sign-in ends when the account's active key is replaced; one under the new key is a session"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in ends when the account is frozen, and is not back when the account has new keys"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in ends when the account is paused, and is not back when the pause is over"): CALL_VERIFY,
+    ("Transact-test.wasm", "A guest's token made before an account's key is replaced is taken at the three doors that set a host's session"): CALL_VERIFY,
     ("XAdmin-test.wasm", "x-admin: where a request comes from makes it an admin's only on a test node's socket"): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one'): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: whether visitors must sign in is set by the admin page and nobody else'): PASSKEY_VAULT,

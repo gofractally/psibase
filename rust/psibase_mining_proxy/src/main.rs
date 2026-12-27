@@ -125,9 +125,7 @@ impl Node {
         let signs_for = psibase::SignsFor::of_accounts(&[self.sender], &[]);
         let claims = psibase::get_key_claims(&self.root, &self.client, &public, &signs_for).await?;
         let head = self.head().await?;
-        let tapos = head
-            .hash_tapos_for(claims.len())
-            .ok_or_else(|| anyhow!("the chain's limit does not cover one signature's check"))?;
+        let tapos = header(&head, &claims)?;
         let packed = psio::to_pssz(&Transaction {
             tapos,
             actions: vec![action],
@@ -194,6 +192,23 @@ impl Chain for Node {
         );
         self.push(action).await.map_err(|why| format!("{why:#}"))
     }
+}
+
+/// The header of a transaction whose claims are `claims`, signed against
+/// `head`: the head's own (HASH mode), with THE BUDGET STATED BY THE TYPE
+/// OF THE KEY each claim is for, under the pair the head carries
+/// (`SigningHead::hash_tapos_for_keys`: for each claim one `setup`, and
+/// what the check of a key of its type needs on that chain). The proxy's
+/// claims are its key's and no other: one, or none where it has no key,
+/// and then the budget is 0.
+///
+/// No header, and so nothing signed, where the library has no need for
+/// the key (it says why: bytes that are no key of a type it knows, a type
+/// whose check is not measured) or the chain's limit does not cover the
+/// check.
+fn header(head: &SigningHead, claims: &[psibase::Claim]) -> anyhow::Result<psibase::Tapos> {
+    head.hash_tapos_for_keys(claims.iter().map(|claim| &claim.rawData))
+        .map_err(|why| anyhow!("no budget is stated for the key's check: {why}"))
 }
 
 /// The key, from the environment only.

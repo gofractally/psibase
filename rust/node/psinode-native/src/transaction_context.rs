@@ -26,6 +26,7 @@ use psibase::{
     VerifyArgs, WasmConfigRow,
 };
 use psizam::admission::Scope;
+use psizam::engine::EntryPoint;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -99,6 +100,176 @@ pub fn run_over() -> Error {
     Error::caused(Cause::Gas, psibase::claim_gas::Refusal::RunOver.to_string())
 }
 
+/// What an execution is refused with that has no room for one more code,
+/// where the limit is not the chain's limit of services in a transaction
+/// (`TransactionContext::count_call`, and the node's pool of instances).
+pub const NO_ROOM_FOR_CODE: &str = "exceeded maximum number of running services";
+
+/// What [`TransactionContext::exec_export`] refuses an entry point with
+/// that is not the entry of a run a socket causes, after the entry
+/// point's name. The node's own mistake, and of that class
+/// (`Error::Engine`): no code decides it, and it says nothing of a block.
+pub const NOT_A_SOCKETS_ENTRY: &str = " is not the entry of a run that a socket causes";
+
+/// How many codes one execution under `limits` may enter where the limit
+/// is these limits' own (`ServiceCount::Verify`, `ServiceCount::Node`, a
+/// service's call in the run mode `verify`, the other run modes inside a
+/// transaction): the row's number, and at most what a node has room for.
+fn code_limit_of(limits: &WasmConfigRow) -> u32 {
+    limits
+        .numExecutionMemories
+        .min(WasmConfigRow::MAX_EXECUTION_MEMORIES)
+}
+
+/// Whether an execution that has counted `counted` codes and may enter
+/// `limit` has room for one it has not counted.
+fn has_room(counted: usize, limit: u32) -> bool {
+    counted < limit as usize
+}
+
+/// ROOM FOR THE CODE A CLAIM NAMES, UNDER THE LIMITS FOR PROOFS
+/// (doc/consensus/claims-build.md, 4.3, B2b). The check of a claim is an
+/// execution of its own whose count starts at nothing
+/// (`TransactionContext::start_service_count`), and the code the claim
+/// names is the first it counts (`TransactionContext::count_call`): this
+/// is that count's question, of that first code, by the same two
+/// functions. Limits with room for no code refuse it, whatever the code
+/// is. A block's write of the limits is held to a floor of 1, and so is
+/// every other way a row of limits comes into a state a node holds (a row
+/// of a state delta, the state of a snapshot file:
+/// doc/consensus/claims-build.md, 4.3, "Where limits are held"). So this
+/// refuses only a row put into a state by hand: a second guard.
+///
+/// It reads the limits and a constant of the node, and no byte of any
+/// code. It is asked once for a transaction with claims before any code
+/// of a claim is looked for (`BlockContext::before_runs`), by every kind
+/// of node; where a claim's code is then run its count cannot fail for
+/// the code the claim names, and fails only for a code that code calls.
+pub fn check_room_for_claimed_code(limits: &WasmConfigRow) -> Result<()> {
+    check_as(
+        has_room(0, code_limit_of(limits)),
+        Cause::Node,
+        NO_ROOM_FOR_CODE,
+    )
+}
+
+/// THE ENTRY POINTS A RUN UNDER THE LIMITS OF A TABLE IS ENTERED BY: the
+/// functions through which such a run begins in a code and can end well.
+///
+/// Under the limits for proofs every run is the check of a claim or a
+/// service's question in the run mode `verify`, and enters its code by
+/// `called` ([`TransactionContext::exec_verify_proof`],
+/// [`TransactionContext::exec_non_trx_action`] of a check,
+/// `enter_verify_call`). Under the limits for services a transaction is
+/// entered by `processTransaction` (`exec_process_transaction`); an
+/// action outside a transaction and every call of a service by `called`;
+/// a request by `serve`; a socket's message and its end by `recv` and
+/// `close`.
+///
+/// What the node enters BESIDES the entry of a run does not belong here:
+/// the function a module's start section names, its export `start`,
+/// `psibase_alloc` for the entry's arguments. A run that enters them
+/// still has to enter its entry.
+///
+/// THE SET IS THE SET OF RUNS BY CONSTRUCTION. A code is entered by an
+/// entry point of the engine and by nothing else: every function of the
+/// node that begins a run names its `EntryPoint`, none takes the name of
+/// an export as text. (The engine has four functions that enter an
+/// export by a name, for its own tests and scenarios. They are behind
+/// its feature `testing`, which no build of the node has: a call of
+/// one here does not compile.) And this is asked of every entry
+/// point there is ([`entries_under`] goes over `EntryPoint::ALL`), with
+/// no arm for "the rest": an entry point added to the engine does not
+/// compile here until it is said what it is to the runs of each table.
+fn enters_a_run_under(entry: EntryPoint, table: nt::NativeTable) -> bool {
+    match entry {
+        // entered besides the entry of a run
+        EntryPoint::Start | EntryPoint::Alloc => false,
+        // the check of a claim, a question in the run mode `verify`, an
+        // action outside a transaction, every call of a service
+        EntryPoint::Called => true,
+        // a transaction; a request; a socket's message and its end
+        EntryPoint::ProcessTransaction
+        | EntryPoint::Serve
+        | EntryPoint::Recv
+        | EntryPoint::Close => table != nt::PROOF_WASM_CONFIG_TABLE,
+    }
+}
+
+/// The entry points [`enters_a_run_under`] names for `table`.
+fn entries_under(table: nt::NativeTable) -> impl Iterator<Item = EntryPoint> {
+    EntryPoint::ALL
+        .into_iter()
+        .filter(move |entry| enters_a_run_under(*entry, table))
+}
+
+/// THE FLOOR OF `max_stack_bytes` IN THE LIMITS OF A TABLE
+/// (doc/consensus/claims-build.md, 4.3, B2d): the least cost, by the
+/// stack rule, of a function a run under the table is entered by and can
+/// end well through. A function costs of the stack the fixed part of
+/// every function and the bytes of its parameters, locals and operands;
+/// an entry point's parameters are the node's, so one costs no less than
+/// admission's accounting gives a function of its type with nothing in
+/// it (`psizam::admission::least_stack_of_entry`). Under limits with
+/// less stack than the least of a table's entries no run under them is
+/// entered, whatever the code is: under the limits for proofs no claim
+/// is accepted, under the limits for services no transaction runs.
+///
+/// No figure is written here. With the entry points as they are the
+/// floor of the limits for proofs is that of `called`, and the floor of
+/// the limits for services that of `processTransaction`, which `serve`,
+/// `recv` and `close` share and `called` is above.
+pub fn stack_floor(table: nt::NativeTable) -> u32 {
+    entries_under(table)
+        .map(|entry| {
+            // (`the_engines_entry_points_are_admissions`, in the engine)
+            psizam::admission::least_stack_of_entry(entry.name())
+                .expect("an entry point of the engine is one of admission's")
+        })
+        .min()
+        .expect("a run under a table has an entry")
+}
+
+/// WHETHER LIMITS OF A TABLE HOLD THE STACK AN ENTRY UNDER THEM COSTS AT
+/// THE LEAST ([`stack_floor`]). The one question, asked in two places,
+/// each in its own words: where a row of limits is written, of either
+/// table (`native_functions::verify_wasm_config_row`), and of the limits
+/// for proofs before any claim of a transaction is looked at
+/// ([`check_stack_enters_claimed_code`]).
+pub fn check_stack_floor(
+    table: nt::NativeTable,
+    options: &psibase::VMOptions,
+) -> std::result::Result<(), psizam::admission::UnderFloor> {
+    vm_options(options).check_stack_floor(stack_floor(table))
+}
+
+/// THE STACK THE ENTRY OF A CLAIM'S CODE COSTS AT THE LEAST, UNDER THE
+/// LIMITS FOR PROOFS (doc/consensus/claims-build.md, 4.3, B2d). The node
+/// enters the code a claim names by `called`, with the parameters it
+/// fixes. Where the limits for proofs hold less stack than a function of
+/// that type costs with nothing in it, the run of every claim ends where
+/// its entry is entered at the latest, as a stack overflow. That is said
+/// here in those words, from the limits and no byte of any code. Limits
+/// with exactly that much pass: what a code's own functions cost is the
+/// code's, and its run says it.
+///
+/// The check that the code makes where a function is entered is in the
+/// code the engine compiles, with the cost admission's accounting gave
+/// the function: no function of the node asks it, so this asks the same
+/// accounting. A block's write of the limits is held to the same floor
+/// by the same function ([`check_stack_floor`]), and so is every other
+/// way a row of limits comes into a state a node holds (a row of a state
+/// delta, the state of a snapshot file: 4.3, "Where limits are held"). So
+/// this refuses only a row put into a state by hand: a second guard.
+///
+/// It is asked once for a transaction with claims before any code of a
+/// claim is looked for (`BlockContext::before_runs`), by every kind of
+/// node.
+pub fn check_stack_enters_claimed_code(limits: &WasmConfigRow) -> Result<()> {
+    check_stack_floor(nt::PROOF_WASM_CONFIG_TABLE, &limits.vmOptions)
+        .map_err(|_| Error::caused(Cause::Stack, psizam::engine::STACK_OVERFLOW))
+}
+
 /// WHAT THE NODE KNOWS OF THE PROOFS OF THE TRANSACTION A CONTEXT RUNS,
 /// for the one rule that asks (doc/consensus/claims-build.md, 4.2, G6: a
 /// put that changes the claim gas pair is held to the proofs of the
@@ -114,10 +285,16 @@ pub enum ProofsOf {
     /// (`BlockContext::verify_proofs`): its budget and what each claim's
     /// run left.
     Checked(Rc<crate::block_context::ProofsChecked>),
-    /// The rule is not this run's to ask. A node that takes the producers'
-    /// word for the proofs of a block it applies takes it for this too; and
-    /// a node's trial run of a transaction decides no block, and has no
-    /// check of its proofs in hand.
+    /// A transaction of a block that a node executes without running the
+    /// code of its claims: a node that takes the producers' word for
+    /// proofs (4.3, "A node that runs no code of a claim"). What it knows
+    /// of the transaction with no run, the budget it states and how many
+    /// claims it has, is held to the two parts of the rule that need no
+    /// more; the two that need what the runs left are the producers' word.
+    NotRun { budget: u16, claims: usize },
+    /// The rule is not this run's to ask: a node's trial run of a
+    /// transaction decides no block, and has no check of its proofs in
+    /// hand.
     NotJudged,
 }
 
@@ -214,6 +391,11 @@ pub struct TransactionContext {
     pub claim_given: Cell<u64>,
     pub claim_called: Cell<u64>,
     pub claim_pages: Cell<u64>,
+    /// In that run: each code it called, where the check first entered
+    /// it, as its id and the hash the id named there. What a node's own
+    /// pre-check of a claim remembers of a run that made a call, and what
+    /// its token is made over (`claim_memory`; claims-build.md, 4.5).
+    pub claim_called_codes: RefCell<Vec<crate::claim_memory::Called>>,
     /// The proofs of the transaction this context runs ([`ProofsOf`]).
     pub proofs: RefCell<ProofsOf>,
     /// Time this context spent making instances, and running their start
@@ -329,6 +511,7 @@ impl TransactionContext {
             claim_given: Cell::new(0),
             claim_called: Cell::new(0),
             claim_pages: Cell::new(0),
+            claim_called_codes: RefCell::new(Vec::new()),
             proofs: RefCell::new(ProofsOf::Unchecked),
             instantiate_time: Cell::new(Duration::ZERO),
             start_time: Cell::new(Duration::ZERO),
@@ -374,6 +557,7 @@ impl TransactionContext {
         self.claim_given.set(gas);
         self.claim_called.set(0);
         self.claim_pages.set(0);
+        self.claim_called_codes.borrow_mut().clear();
     }
 
     /// A NODE'S OWN PRE-CHECK OF A CLAIM IS COUNTED LIKE ANY RUN OF A
@@ -555,7 +739,7 @@ impl TransactionContext {
                     format!("service limit exceeded: at most {limit} services in one transaction"),
                 )
             } else {
-                Error::caused(Cause::Node, "exceeded maximum number of running services")
+                Error::caused(Cause::Node, NO_ROOM_FOR_CODE)
             }
         };
         match &mut *open {
@@ -563,7 +747,7 @@ impl TransactionContext {
                 if called.contains(&service) {
                     return Ok(());
                 }
-                if called.len() + asked.len() >= limit as usize {
+                if !has_room(called.len() + asked.len(), limit) {
                     return Err(no_room());
                 }
                 called.insert(service);
@@ -573,14 +757,11 @@ impl TransactionContext {
                     return Ok(());
                 }
                 // The call's own count is asked first, with 3.2's words
-                if call.codes.len() >= call.limit as usize {
-                    return Err(Error::caused(
-                        Cause::Node,
-                        "exceeded maximum number of running services",
-                    ));
+                if !has_room(call.codes.len(), call.limit) {
+                    return Err(Error::caused(Cause::Node, NO_ROOM_FOR_CODE));
                 }
                 if !asked.contains(&service) {
-                    if called.len() + asked.len() >= limit as usize {
+                    if !has_room(called.len() + asked.len(), limit) {
                         return Err(no_room());
                     }
                     asked.insert(service);
@@ -619,17 +800,17 @@ impl TransactionContext {
         // that are the node's own (queries, callbacks to node-local
         // services, its run queue): the node's bound.
         //
-        // No limit is above what the row checks accept (`verify_config_row`,
-        // `verify_wasm_config_row`): the pool has
-        // `WasmConfigRow::EXECUTION_MEMORY_SLOTS` slots, which is room for
-        // the execution's own services and those of the other run modes
-        // whatever the rows say.
-        let node_bound = self
-            .imp
-            .wasm_config
-            .borrow()
-            .numExecutionMemories
-            .min(WasmConfigRow::MAX_EXECUTION_MEMORIES);
+        // No limit set here is above what the checks of the rows accept
+        // (`verify_config_row`; `native_functions::check_limits`): each
+        // is taken at its ceiling at the most, whatever a row says. A row
+        // of limits comes into a state a node runs under in three places,
+        // and each asks that one function: a service's write of the row,
+        // a header that changes the limits for proofs, when the node
+        // makes the state of the header, and the state a snapshot file
+        // gives. The pool has `WasmConfigRow::EXECUTION_MEMORY_SLOTS`
+        // slots, which is room for the execution's own services and those
+        // of the other run modes.
+        let node_bound = code_limit_of(&self.imp.wasm_config.borrow());
         self.imp.alt_service_limit.set(node_bound);
         match kind {
             ServiceCount::Transaction => {
@@ -667,8 +848,9 @@ impl TransactionContext {
 
     fn load_wasm_config(&self, table: nt::NativeTable) -> Result<()> {
         let db = &self.block_context.db;
-        let wasm_config = db
-            .kv_get_or_default::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?;
+        // (no row: the default of the table, which is not the same for
+        // the two tables)
+        let wasm_config = crate::native_functions::wasm_config_of(db, table)?;
         *self.imp.wasm_config.borrow_mut() = wasm_config;
         Ok(())
     }
@@ -1113,10 +1295,7 @@ impl TransactionContext {
         // V1 to V3, with 3.2's texts; then the limits for proofs and the
         // claim gas pair, read from the state at this call
         let limits = crate::execution_context::check_claimed_code(db, service).and_then(|()| {
-            let limits = db.kv_get_or_default::<WasmConfigRow, _>(
-                WasmConfigRow::DB,
-                &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
-            )?;
+            let limits = crate::native_functions::wasm_config_of(db, nt::PROOF_WASM_CONFIG_TABLE)?;
             // THE BUDGET OF THE CALL (claims-build.md, 4.3, "A service's
             // question"). The code is counted as a transaction's claim
             // is, by the same table and the same draws, under the pair in
@@ -1197,9 +1376,7 @@ impl TransactionContext {
         let stack = self.remaining_stack.get();
         self.remaining_stack
             .set(stack.min(limits.vmOptions.max_stack_bytes));
-        let count = limits
-            .numExecutionMemories
-            .min(WasmConfigRow::MAX_EXECUTION_MEMORIES);
+        let count = code_limit_of(&limits);
         // (with a thread budget the watchdog's list is empty and its
         // mutex is not taken)
         let interrupters = match &imp.budget {
@@ -1249,6 +1426,7 @@ impl TransactionContext {
             claim_given: self.claim_given.take(),
             claim_called: self.claim_called.take(),
             claim_pages: self.claim_pages.take(),
+            claim_called_codes: self.claim_called_codes.take(),
         }
     }
 
@@ -1271,7 +1449,27 @@ impl TransactionContext {
         self.finish_root(ac, result)
     }
 
-    pub fn exec_export(&self, name: &str, action: Action) -> Result<()> {
+    /// A RUN THAT A SOCKET CAUSES: its message (`recv`) or its end
+    /// (`close`), in the service the action names. The entry is an entry
+    /// point of the engine, not the name of an export: a code is entered
+    /// by nothing else, so the entries the floor of the stack is taken
+    /// over are the entries of every run ([`stack_floor`]). The other
+    /// entry points each have a function of their own and are refused
+    /// here ([`NOT_A_SOCKETS_ENTRY`]), before anything is prepared.
+    pub fn exec_export(&self, entry: EntryPoint, action: Action) -> Result<()> {
+        match entry {
+            EntryPoint::Recv | EntryPoint::Close => {}
+            EntryPoint::Start
+            | EntryPoint::Called
+            | EntryPoint::Serve
+            | EntryPoint::ProcessTransaction
+            | EntryPoint::Alloc => {
+                return Err(Error::Engine(format!(
+                    "{}{NOT_A_SOCKETS_ENTRY}",
+                    entry.name()
+                )));
+            }
+        }
         self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let db = &self.block_context.db;
         let service = action.service;
@@ -1281,7 +1479,7 @@ impl TransactionContext {
             .and_then(|()| self.get_execution_context(service))
         {
             Ok(ec) => {
-                let (ac, result) = ec.exec(self, ac, name);
+                let (ac, result) = ec.exec_export(self, ac, entry);
                 (ac, result.and_then(|()| self.fail_if_told()))
             }
             Err(e) => (ac, Err(e)),
@@ -1439,7 +1637,7 @@ impl TransactionContext {
         check_as(
             self.imp.execution_contexts.borrow().len() < memories,
             Cause::Node,
-            "exceeded maximum number of running services",
+            NO_ROOM_FOR_CODE,
         )?;
         if self.imp.execution_contexts.borrow().len()
             + self.imp.alt_exec_contexts.borrow().len()
@@ -1460,10 +1658,7 @@ impl TransactionContext {
             {
                 self.clear_alt_execution_contexts();
             } else {
-                return Err(Error::caused(
-                    Cause::Node,
-                    "exceeded maximum number of running services",
-                ));
+                return Err(Error::caused(Cause::Node, NO_ROOM_FOR_CODE));
             }
         }
         let options = self.imp.wasm_config.borrow().vmOptions.clone();
@@ -1646,6 +1841,7 @@ struct VerifyCallOpen<'a> {
     claim_given: u64,
     claim_called: u64,
     claim_pages: u64,
+    claim_called_codes: Vec<crate::claim_memory::Called>,
 }
 
 impl Drop for VerifyCallOpen<'_> {
@@ -1682,6 +1878,7 @@ impl Drop for VerifyCallOpen<'_> {
         tc.claim_given.set(self.claim_given);
         tc.claim_called.set(self.claim_called);
         tc.claim_pages.set(self.claim_pages);
+        *tc.claim_called_codes.borrow_mut() = std::mem::take(&mut self.claim_called_codes);
         // What the call was told of aborts is forgotten with it. (The
         // bytes of the abort that ended it, if one did, are in
         // `abort_error` for the caller, which is told of it: `call_impl`.)

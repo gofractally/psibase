@@ -247,5 +247,38 @@
   "line": 19,
   "symbol": "pub enum Event {",
   "max": 140
+ },
+ {
+  "service": "auth-sig",
+  "what": "the emit site (C++): the one UI event of the service leaves here, to readers and never to everybody: the account, then its partner now, then its partner before; the table above the function says which action tells the partners",
+  "path": "packages/system/AuthSig/src/AuthSig.cpp",
+  "line": 377,
+  "symbol": "void changed(AccountNumber                account,",
+  "before": 42,
+  "calls": "\\bchanged\\("
+ },
+ {
+  "service": "auth-sig",
+  "what": "the event's record and its bit (C++): bit 0; it names the account and carries nothing of the record",
+  "path": "packages/system/AuthSig/include/services/system/AuthSig.hpp",
+  "line": 295,
+  "symbol": "struct Changed",
+  "before": 19
+ },
+ {
+  "service": "auth-sig",
+  "what": "the same emit site in the Rust implementation",
+  "path": "packages/system/AuthSig/service-rs/src/lib.rs",
+  "line": 608,
+  "symbol": "fn changed(",
+  "before": 38,
+  "calls": "\\bchanged\\("
+ },
+ {
+  "service": "auth-sig",
+  "what": "the event's declaration and its bit in the Rust implementation",
+  "path": "packages/system/AuthSig/service-rs/src/lib.rs",
+  "line": 131,
+  "symbol": "pub enum AuthSigUi {"
  }
 ]

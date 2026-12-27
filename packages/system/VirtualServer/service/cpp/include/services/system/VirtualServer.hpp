@@ -346,6 +346,11 @@ namespace SystemService
       /// This unit is also the minimum amount billed for CPU in a single transaction.
       void cpu_min_unit(uint64_t ns);
 
+      /// Sets the processor time one unit of a transaction's stated proof gas
+      /// is billed as, in picoseconds (`useCpuSys`). 0 bills nothing for
+      /// proofs. The service itself sends this.
+      void cpu_proof_rate(uint64_t ps_per_unit);
+
       /// Returns the current cost (in billing tokens) of consuming the specified amount of
       /// CPU time
       UserService::Quantity get_cpu_cost(uint64_t ns);
@@ -477,9 +482,15 @@ namespace SystemService
       /// Called by the system to indicate that the specified user has consumed a
       /// given amount of CPU.
       ///
+      /// `amount_ns` is the time the transaction's own run took. `proof_gas`
+      /// is the gas the transaction STATES for the checks of its claims, in
+      /// the units a run is counted in, whatever the checks used; 0 for a
+      /// transaction with no claim. It is billed as processor time at the
+      /// rate `cpu_proof_rate` sets, added to `amount_ns`.
+      ///
       /// If billing is enabled, the user will be billed for the consumption of
       /// this resource.
-      void useCpuSys(psibase::AccountNumber user, uint64_t amount_ns);
+      void useCpuSys(psibase::AccountNumber user, uint64_t amount_ns, uint64_t proof_gas);
 
       /// The settlement of a transaction, called by `transact` once, at its
       /// end (gofractally/psibase#2437, gofractally/psibase#2445).
@@ -747,6 +758,7 @@ namespace SystemService
                 method(cpu_rates, doubling_time_sec, halving_time_sec),
                 method(cpu_blocks_avg, num_blocks),
                 method(cpu_min_unit, ns),
+                method(cpu_proof_rate, ps_per_unit),
                 method(get_cpu_cost, ns),
                 method(reduce_disk_budget, delta_supply),
                 method(get_disk_cost, bytes),
@@ -759,7 +771,7 @@ namespace SystemService
                 method(get_disk_params),
                 method(set_disk_params, params),
                 method(useNetSys, user, amount_bytes),
-                method(useCpuSys, user, amount_ns),
+                method(useCpuSys, user, amount_ns, proof_gas),
                 method(finishTx, storage, system),
                 method(sysStored, storage),
                 method(get_resources, user),

@@ -7,10 +7,10 @@
 //   terms-of-service.md
 //   appstore/listing.md        the store's description
 //   server/                    RUNS ON THE CHAIN
-//     service.wasm             the service: the code of the account
-//     service.schema.json      its schema: actions, events, tables
-//     query.wasm               the query service: the code of the account +1
-//     query.schema.json
+//     todo.wasm                the service: the code of the account
+//     todo.schema.json         its schema: actions, events, tables
+//     todo-query.wasm          the query service: the code of the account +1
+//     todo-query.schema.json
 //   client/
 //     client-plugin.wasm.br    the client plugin, fetched as /client/client-plugin.wasm
 //   cli/
@@ -18,6 +18,11 @@
 //   site/                      the pages
 //     index.html  style.css  todo.js
 //     _csp                     the site's content policy, on one line
+//
+// A code file is named for the project (todo), then its kind. The names are
+// written ONCE, in psibase.json's `code`, with the account each file is the
+// code of: "" is the account's own code, "+1" its query service's. This
+// script reads them there and writes no name of its own.
 //
 // The two services and their schemas are taken OUT OF THE PACKAGE, so that
 // the folder holds byte for byte the code `cargo psibase` built and the
@@ -42,14 +47,13 @@ for (const part of ["server", "client", "cli", "site", "appstore"]) mkdirSync(jo
 // the members in the order the build wrote them).
 const unpacked = mkdtempSync(join(tmpdir(), "todo-package-"));
 execFileSync("unzip", ["-q", packageFile, "-d", unpacked]);
-const service = (inPackage, name) => {
-    copyFileSync(join(unpacked, "service", `${inPackage}.wasm`), join(folder, "server", `${name}.wasm`));
+for (const [file, sub] of Object.entries(app.code)) {
+    const inPackage = sub === "" ? account : join(account, sub.slice(1));
+    copyFileSync(join(unpacked, "service", `${inPackage}.wasm`), join(folder, file));
     const info = JSON.parse(readFileSync(join(unpacked, "service", `${inPackage}.json`), "utf8"));
     if (!info.schema) throw new Error(`the package has no schema for ${inPackage}`);
-    writeFileSync(join(folder, "server", `${name}.schema.json`), JSON.stringify(info.schema, null, 2) + "\n");
-};
-service(account, "service");
-service(join(account, "1"), "query");
+    writeFileSync(join(folder, file.replace(/\.wasm$/, ".schema.json")), JSON.stringify(info.schema, null, 2) + "\n");
+}
 rmSync(unpacked, { recursive: true });
 
 // The client plugin and the terminal view, compressed. A file stored as

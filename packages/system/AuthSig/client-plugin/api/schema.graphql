@@ -1,0 +1,194 @@
+scalar Int64
+
+scalar UInt64
+
+type Query {
+  """
+  The sign-in and security of `account`, as the key service holds it;
+  of the signed-in account when `account` is empty. `account` is a
+  name, or the text of an account's number as a list says it (`#...`
+  for an account whose name does not fit its number). Null with no
+  error: the service holds no record of the account (it does not sign
+  with a key). The sets of new keys that wait are said by their ids
+  alone. The signed-in account's own, and that of an account whose
+  recovery partner it is, are answered again whenever the service
+  says they changed. Of any other account the service tells this
+  plugin nothing: its status is read when a query on it is opened,
+  and the answer says that it is not followed. Only auth-sig's own
+  view may open a query of it. It fails with `not-signed-in` if
+  nobody is signed in, with the reason if `account` is no account,
+  and with the reason, in words, if it could not be read.
+  """
+  status(account: String!): Status
+  """
+  Every account whose recovery partner the signed-in account is, in
+  the order of the accounts' numbers, each with its sign-in and
+  security and with the sets of new keys that wait, whole. Answered
+  again whenever the service says that one of them changed, came or
+  left. Only auth-sig's own view may open a query of it. It fails
+  with `not-signed-in` if nobody is signed in, or if the chain
+  refuses the list because this session is not the account's own;
+  and with the reason, in words, if it could not be read. A failure
+  is never an empty list.
+  """
+  partnerOf: [Status!]
+  """
+  Those of the signed-in account's accounts that wait for it: paused
+  (with the change that is pending) or frozen (with the sets of new
+  keys that wait, whole). In the order of the accounts' numbers.
+  Answered again, and fails, as `partnerOf`.
+  """
+  waiting: [Status!]
+}
+
+"""
+An account's sign-in and security as the key service holds it: its
+record, as of the block the answer says.
+"""
+type Status {
+  """
+  The account. In `status`: the name it was asked by. In a list: the
+  text of its number (for an account whose name does not fit its
+  number that is `#` and 13 characters, never the name).
+  """
+  account: String!
+  """
+  `normal`, `paused` or `frozen`, as the service answered it at the
+  answer's block.
+  """
+  state: String!
+  """
+  When the pause or the freeze began, in seconds since 1970; null:
+  no such time.
+  """
+  since: Int64
+  """
+  When the pause or the freeze ends by itself, in seconds since 1970;
+  null: no such time. A change that is pending takes effect when the
+  pause ends. Nothing tells a query when the time has passed: a view
+  compares it with the time it shows.
+  """
+  until: Int64
+  "The key the account signs in with."
+  signIn: Key!
+  "The account's owner key."
+  owner: Key!
+  "The account's recovery partner, by name; null: it has none."
+  partner: String
+  "How long a pause of the account lasts, in seconds."
+  pauseSeconds: Int!
+  """
+  The freeze window, in seconds: how long a replaced owner key stays
+  good.
+  """
+  freezeSeconds: Int!
+  """
+  The change that waits for the partner or for the pause to run out;
+  null: none.
+  """
+  pending: Pending
+  """
+  The owner keys that were replaced and are still good, as the
+  service answers them, in its order.
+  """
+  priorOwners: [PriorOwner!]!
+  """
+  The sets of new keys that wait for the partner, in the service's
+  order; empty: none waits (an account that is not frozen has none).
+  """
+  recoveryRequests: [RecoveryRequest!]!
+}
+
+"A key of an account, as far as a screen says it."
+type Key {
+  """
+  The id of the code that checks signatures made with the key: 8
+  bytes, as the account's record holds them. Never a name.
+  """
+  checker: [Int!]!
+  """
+  FOR SHOWING ONLY. The checker account of this chain that holds the
+  code of `checker` now, by name; null: no checker account holds that
+  code any more. It is never read back, and no id is made of it.
+  """
+  checkerAccount: String
+  "The sequence value the key was derived with."
+  sequence: UInt64!
+  """
+  The last characters of the key's text: enough to tell two keys
+  apart by eye.
+  """
+  ending: String!
+}
+
+"""
+A change an account asked for that waits for its recovery partner, or
+for the pause to run out.
+"""
+type Pending {
+  "What it changes: `ownerKeys`, `partner` or `delays`."
+  kind: String!
+  "`ownerKeys`: the owner key asked for; null with another kind."
+  owner: Key
+  "`ownerKeys`: the sign-in key asked for; null with another kind."
+  signIn: Key
+  """
+  `partner`: the account asked for as recovery partner; null: no
+  partner is asked for (or it is of another kind).
+  """
+  partner: String
+  "`delays`: the pause asked for, in seconds; null with another kind."
+  pauseSeconds: Int
+  """
+  `delays`: the freeze window asked for, in seconds; null with
+  another kind.
+  """
+  freezeSeconds: Int
+  "When it was asked for, in seconds since 1970."
+  requested: Int64!
+}
+
+"""
+An owner key that was replaced and may still pause the account once
+and freeze it.
+"""
+type PriorOwner {
+  "The replaced key."
+  key: Key!
+  """
+  When it expires, in seconds since 1970. While the account is frozen
+  it does not expire. Nothing tells a query when the time has passed:
+  a view compares it with the time it shows.
+  """
+  expires: Int64!
+  "The key has used its one pause."
+  paused: Boolean!
+}
+
+"""
+A set of new keys that a frozen account asks its recovery partner to
+let it back in with.
+"""
+type RecoveryRequest {
+  """
+  The set's id among those of its account: what `unfreeze` and
+  `reject_recovery` name. The ids of an account need not be in a row.
+  """
+  id: Int!
+  """
+  The owner key asked for. Null where only the id was read: in
+  `status`, which reads an account's record with the ids of its sets
+  alone. `partnerOf` and `waiting` say the keys.
+  """
+  owner: Key
+  """
+  The sign-in key asked for. Null where only the id was read, as
+  `owner`.
+  """
+  signIn: Key
+  """
+  When it was asked for, in seconds since 1970. Null where only the
+  id was read, as `owner`.
+  """
+  requested: Int64
+}

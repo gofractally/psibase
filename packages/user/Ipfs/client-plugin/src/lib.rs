@@ -28,7 +28,8 @@ use api::{events, state, ApiHandler, Cost, Download, Entry, Opened, TreeFile, Up
 use ipfs_core::{self as core, Cid, Digest, CHUNK, MAX_CHUNKS_PER_ACTION};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table,
+    self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result,
+    Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -263,6 +264,14 @@ async fn reload(at_least: Option<u32>) -> Result<Opened> {
         }
         after = page.end;
     }
+    // A folder of the account's website: what is kept at `/site` and what
+    // the account's address shows, read with the folder every time it is.
+    (opened.site_kept, opened.site_shown) = if opened.site && found {
+        let site = node::site(&opened.account, at_least).await?;
+        (site.kept, site.shown)
+    } else {
+        Default::default()
+    };
     // Another folder was opened while this one was being read: its answer stands.
     let still = STATE.with(|s| {
         let s = s.borrow();
@@ -724,6 +733,56 @@ impl ApiHandler for Files {
             }
         }
         Ok(id)
+    }
+
+    async fn publish_site(&self, folder: String) -> Result<String> {
+        // WHO ASKS, before anything is read or opened.
+        own_view()?;
+        signed_in()?;
+        let me = AccountNumber::new(pcp::rt::user_number().value);
+        // WHAT IS PUBLISHED is the folder kept at `/site` now, as it is
+        // read here: the id the view hands over is what the person was
+        // shown, and is only held against it.
+        let kept = node::site(&me.to_string(), None).await?.kept;
+        let Some(cid) = Cid::parse(&kept) else {
+            return Err(Error::new(
+                "There is no folder at /site of your files to publish.",
+            ));
+        };
+        if folder != kept {
+            return Err(Error::new(
+                "The folder at /site of your files changed since it was shown here. Look at it again, then publish it.",
+            ));
+        }
+        // ONE TRANSACTION, OR NONE. The account's code entry names the
+        // folder: that action is the Accounts app's to add, once the
+        // person allowed this app to publish the account's pages. Then,
+        // last, the file store follows the entry.
+        let transaction = host::open_transaction().await?;
+        // (Accounts may have to ask the person: no time of the plugin's.)
+        let named =
+            accounts_client_api::api::Proxy(Remote::new(accounts_client_api::SERVICE).timeout(0))
+                .set_entry(
+                    me.to_string(),
+                    psibase::SITE_KIND,
+                    cid.digest.to_vec(),
+                    Some(transaction.handle()),
+                )
+                .await;
+        let ready = match named {
+            Ok(_) => transaction.add("followEntry", psio::to_pssz(&(me,))).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = ready {
+            // Not allowed, or not yet: nothing is sent, and the failure
+            // is the caller's as it was said.
+            let _ = transaction.drop().await;
+            return Err(error);
+        }
+        let applied = transaction.submit().await?;
+        // What the address shows is read again with the folder.
+        let _ = reload(applied.block.as_ref().map(|stamp| stamp.number)).await;
+        Ok(applied.id)
     }
 
     async fn estimate_upload(&self, uploads: Vec<String>) -> Result<Cost> {

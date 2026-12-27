@@ -20,10 +20,8 @@ only when asked for.)
 |  Your files  /  site                                    [ New folder ]  [ Upload files ] |
 +----------------------+-------------------------------------------------------------------+
 |  FOLDERS             |  ● This folder keeps the files of your website.                   |
+|                      |    Published: alice.<network> shows these files.                  |
 |                      |    Open alice.<network>  ↗                                        |
-|                      |    It is shown at alice.<network> once it is published. To        |
-|                      |    publish it, run psibase files upload --to site or psibase      |
-|                      |    files deploy. The address opens the folder's index.html.       |
 |  ▾ Your files        +-------------------------------------------------------------------+
 |    ▾ site  website   |  Name                         Size      Type              |       |
 |        css           |  ---------------------------------------------------------------- |
@@ -51,7 +49,9 @@ Copy link · Copy link by content · Unpin**.
 | the page opening at `/@alice/site/` | `open_folder("alice", "/site")` → `Opened { found, mine, site, id }` |
 | the file list | `entries(page)`; listed again on the event `folder_changed` |
 | the folder tree, a folder opened in it | `open_folder(account, path)`; its children are that folder's `entries` of kind `folder` |
-| "● This folder keeps the files of your website" and the mark `website` | `Opened.site` (the folder is `site` or inside it); the link is `<account>.<network>` |
+| "This folder keeps the files of your website" and the mark `website` | `Opened.site` (the folder is `site` or inside it) |
+| the lines under it, ● or ○, the link | `Opened.site_kept` against `Opened.site_shown`: the three states below; the link is `<account>.<network>` |
+| Publish | `publish_site(Opened.site_kept)`: one transaction; Accounts asks the person |
 | New folder | `make_folder(path)` |
 | a name edited in place (Rename) | `move_to(from, to)` with `to` in the same folder |
 | a row dragged onto a folder, or Move to… | `move_to(from, to)` with `to` in the other folder |
@@ -65,6 +65,88 @@ Copy link · Copy link by content · Unpin**.
 | Continue (after a failure) | `upload_next(id)` again, then as in dialog 2: what was stored is not sent again |
 | Cancel | `upload_cancel(id)` |
 | the account menu, the fuel meter | the host's frame, not this app |
+
+### The banner's three states
+
+The banner is drawn in `site` and in every folder inside it. Its first line says where the
+website's files are KEPT. The lines under it say what the account's address SHOWS now, and that
+is another thing: the address shows what the account has PUBLISHED (the folder its code entry
+names, where the file store holds that folder as published), whatever was put at `site` since.
+The plugin reads the two apart, `Opened.site_kept` (the id of the folder kept at `/site`) and
+`Opened.site_shown` (the id of the folder the address shows; empty: it shows none), and the page
+compares them. No path is taken for what is published.
+
+1. NOTHING IS PUBLISHED: the address shows no pages.
+
+```
++-------------------------------------------------------------------+
+|  ○ This folder keeps the files of your website.      [ Publish ]  |
+|    Nothing is published: alice.<network> shows no pages.          |
+|    Publish shows these files there. The address opens the         |
+|    folder's index.html.                                           |
++-------------------------------------------------------------------+
+```
+
+2. PUBLISHED, AND THE SAME AS KEPT: nothing to do.
+
+```
++-------------------------------------------------------------------+
+|  ● This folder keeps the files of your website.                   |
+|    Published: alice.<network> shows these files.                  |
+|    Open alice.<network>  ↗                                        |
++-------------------------------------------------------------------+
+```
+
+3. KEPT DIFFERS FROM PUBLISHED: files changed here since, or another folder was published.
+
+```
++-------------------------------------------------------------------+
+|  ○ This folder keeps the files of your website.      [ Publish ]  |
+|    Not published as it is now: alice.<network> shows what was     |
+|    published before. Publish shows these files there instead.     |
+|    Open alice.<network>  ↗                                        |
++-------------------------------------------------------------------+
+```
+
+**Publish** is one press and one question. The page calls `publish_site` with the id the banner
+was drawn from; the plugin reads the folder at `/site` itself and publishes that one (an id that
+is no longer what is kept is refused: "The folder at /site of your files changed since it was
+shown here. Look at it again, then publish it.", and the page reads the folder again). What
+publishes is one transaction: the account's code entry, then the file store's follow of it. The
+Accounts app adds the entry, and asks the person first, in its own view and its own words:
+"Allow ipfs to publish the pages of alice?", with "Always trust ipfs to publish the pages of
+alice" for those who do not want to be asked again. Allowed: the transaction is sent and the
+banner is state 2. Until then the button reads "Publishing…" and cannot be pressed. Not
+allowed: nothing is sent, the banner stays as it was, and one line under it says so in Accounts'
+words ("You did not allow ipfs to publish the pages of alice.").
+
+Nothing but the press of that button publishes: no address, query string or message does.
+
+Where the question cannot be put on top of this page (Files at the top of its own host, not in
+the dock), the line under the banner is Accounts' sentence with one button:
+
+```
+|    Allow ipfs to publish the pages of alice?   [ Continue ]       |
+```
+
+Continue goes to the Accounts app, which brings the person back; they press Publish again. In
+the dock, a question that was closed without an answer leaves: "Not published: the question
+“Allow ipfs to publish the pages of alice?” was not answered. Press Publish to be asked again."
+
+At its own address every app is signed in by itself. Where the Accounts app is not signed in as
+the person in this browser, the transaction is not signed and nothing is sent; the line says:
+"This browser is not signed in to accounts as alice, so nothing was sent. Sign in to accounts as
+alice, then try again."
+
+Somebody else's files (section 4) show the same lines with nothing to press: state 1 is
+"Nothing is published: bob.<network> shows no pages.", state 2 as above, and state 3 is
+"bob.<network> shows what was published before, not these files as they are now."
+
+What the page hears: the two ids are read with the folder, so they are read again whenever
+the folder is (`folder_changed`: a change of the account's files, here or elsewhere), and when
+`publish_site` has ended. No timer reads them. A publish made elsewhere that changes no path
+(the same folder, published from another device) is not heard by an open page: the file store
+sends no event for it. The banner is right again the next time the folder is read.
 
 ## 2. Before an upload: what it will cost
 
@@ -133,8 +215,9 @@ already has) and before anything is sent.
 |  bob's files  /  site                                                                    |
 +----------------------+-------------------------------------------------------------------+
 |  ▾ bob's files       |  ● This folder keeps the files of bob's website.                  |
-|    ▾ site  website   |    Open bob.<network>  ↗                                          |
-|        img           +-------------------------------------------------------------------+
+|    ▾ site  website   |    Published: bob.<network> shows these files.                    |
+|        img           |    Open bob.<network>  ↗                                          |
+|                      +-------------------------------------------------------------------+
 |                      |  Name                         Size      Type              |       |
 |                      |  ▸ img                        folder                      |       |
 |                      |    index.html                 2.0 KB    web page          |  ···  |
@@ -197,3 +280,5 @@ changes files.
 4. Whether a second site folder ("site-next" above) gets a "Make this the
    live site" button here once an account can point its website at another
    folder (piece 4), or whether that stays with the app that serves it.
+5. The banner's three states above: whether their words are right, and whether somebody
+   else's files say what is published too (drawn: yes, with nothing to press).
