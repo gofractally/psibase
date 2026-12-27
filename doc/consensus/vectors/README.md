@@ -23,7 +23,7 @@ suites read, so neither implementation can change a format alone.
 | `snapshot-own-rows.json` | not yet (`rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md`, "Rows of 65: the rule of the format"; gofractally/psibase#2284) | `rust/node/psinode/tests/snapshot_own_rows_vector.rs` (which also makes the file: `PSIBASE_WRITE_SNAPSHOT_OWN_ROWS_VECTORS=1`). Which rows of the node's own database (65) the loader of a snapshot file takes. Each case: `name`, `logIds` (the ids of the blocks of the file's block log, hex), `key`, `value` (hex), `taken`. A file with a row that is not taken is refused whole; `refusal` is the text, which is followed by the key in upper-case hex |
 | `state-delta-reference.json` | `libraries/psibase/native/tests/StorageLayoutTests.cpp` (target `StorageLayoutTests`), test case `storage layout: the reference of a block's state delta, as state-delta-reference.json has it` (`../state-deltas.md`, sections 6 and 6a) | `rust/node/psinode-native/tests/state_deltas.rs` (`a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta`, which also makes the file: `PSIBASE_WRITE_STATE_DELTA_VECTORS=1`). Every key of the fork database of a store as a snapshot load leaves it, with the bytes of the head's key and of the reference of the head's delta (`01 <block id> 21`); the same entry on a node that ran the block; what such a store does not have |
 | `state-checksum.json` | `libraries/psibase/common/tests/state_checksum.cpp` (target `psibase-common-tests`), test cases `state checksum: the vectors` and `state checksum: the form that is refused` (`../state-deltas.md`, section 6a) | `rust/node/psinode-native/tests/index_vectors.rs` (`index_bytes_vectors`, which also makes the file: `PSINODE_WRITE_INDEX_VECTORS=1`, and reads it back). `StateChecksum` in its four packed forms: one checksum each of the forms of 65 and 107 bytes (no `eventsRoots`), three each of the forms of 162 and 203 bytes (eight in all): the members, `packed`, and `signed` (the 36 bytes a producer signs); `refused`: packed bytes that are not a checksum's one form |
-| `claim-without-service.json` | `libraries/net/test/test_claim_without_service.cpp` (target `test_consensus`), its four test cases `claim without service: ...`; `libraries/net/test/test_delta_attest.cpp` (the same target), test case `delta attest: a commit of a producer without a key has the empty proof`; `libraries/net/test/test_snapshot_tools.cpp` (the same target), test case `a snapshot file of a chain whose producer has no key` (the cases of a state signature of a snapshot, on a file `psibase load-snapshot` is given in a psitest process) (`../header-v2.md`, L4) | `rust/node/psinode-native/tests/state_deltas.rs` (`a_block_of_a_producer_without_a_key_has_the_empty_signature`) and `native_functions.rs` (`a_transactions_claim_that_names_no_service_is_refused`). Written by hand: where a proof is held to a claim that names no service, with the proof and whether it is taken |
+| `claim-without-service.json` | `libraries/net/test/test_claim_without_service.cpp` (target `test_consensus`), its four test cases `claim without service: ...`; `libraries/net/test/test_delta_attest.cpp` (the same target), test case `delta attest: a commit of a producer without a key has the empty proof`; `libraries/net/test/test_snapshot_tools.cpp` (the same target), test case `a snapshot file of a chain whose producer has no key` (the cases of a state signature of a snapshot, on a file `psibase load-snapshot` is given in a psitest process) (`../header-v2.md`, L4) | `rust/node/psinode-native/tests/state_deltas.rs` (`a_block_of_a_producer_without_a_key_has_the_empty_signature`) and `native_functions.rs` (`a_transactions_claim_that_names_no_service_is_refused`). Written by `claim_without_service_vectors.py` beside it, which `tools/check-vector-makers.py` holds the file to: where a proof is held to a claim that names no code, with the proof and whether it is taken |
 | `consensus-change.json` | `libraries/net/test/test_consensus_change.cpp` (target `test_consensus`), test case `consensus change: the vectors` (the 17 cases, each through `checkConsensusChange` of `psibase/headerValidation.hpp`, a refusal with its text); the seven test cases `consensus change: ...` after it hold a producer's blocks, a service's writes, the headers a node is sent and a node that joins to the same rule and to L6 (`../header-v2.md`, L5 and L6) | `rust/node/psinode-native/src/header_validation.rs` (`consensus_change_tests::a_change_of_consensus_changes_one_thing`, which also makes the file: `PSIBASE_WRITE_VECTORS=1`, and reads it back). For each case the consensus a header changes from and the one it announces, both packed, whether the header is taken or refused, and the text |
 | `storage-billing.json` | `libraries/psibase/native/tests/PsizamTests.cpp` (target `PsizamTests`), test cases `storage billing vectors: sequences` and the case that reads `cost`, `costOfLengths` and `usage` (to be written with the C++ function, gofractally/psibase#2509; until then the C++ cases read the sections of the rule before) | `rust/node/psinode-native/tests/native_functions.rs` (`storage_usage_is_as_the_vectors_say`) and `rust/node/psinode-native/src/native_functions.rs` (`the_storage_cost_is_as_the_vectors_say`); the rule is `../storage-billing.md`. The file is NOT made by a node's tests and not kept by hand: `tools/gen-storage-billing-vectors.py` is a model of the rule written from the document, and writes it (`--check` fails when the file in the tree is not what it writes). `cost`: `n` and what a row of `n` bytes is counted as (0 to 300, then up to 2^64 - 1); `costOfLengths`: the same given the two lengths; `sequences`; `usage` |
 | `candidate-key.json` | `libraries/net/test/test_candidate_key.cpp` (target `test_consensus`), test case `the proof of a candidate key is as the vector says and VerifyK1 takes it` (the preimage and the digest of `psibase/candidateKey.hpp`; `VerifyK1` on a chain whose producer has the file's key takes the file's proof and the proofs the node makes, `psibase/proveKey.hpp`, and none for another account; the answers of `POST /native/admin/keys/prove`). Not consensus: an admin call of the node. The Producers service, which takes the proof, reads a copy of the file in its test (`packages/system/Producers/test`) | `rust/node/psinode/tests/consensus_sim/candidate_key.rs` (which also makes the file: `PSIBASE_WRITE_VECTORS=1`). The proof that a node holds a block key, for the account that registers it as a candidate (`POST /native/admin/keys/prove`): the tag, the account, the claim and its packing, the bytes that are hashed, the digest, a test key and its proof |
@@ -116,7 +116,7 @@ vector, and at least one for each signed message type (`ConfirmMessage` 35,
 | `message`, `type`, `frame` | as above |
 | `preimage` | the type byte, then the PSSZ of the unsigned message |
 | `sha256` | of `preimage`: what the ECDSA signature is over |
-| `signer` | the message's `signer` claim: `service` and `rawData` (for `verify-k1`, the key's SubjectPublicKeyInfo) |
+| `signer` | the message's `signer` claim: `verifier` (the hash of the code that checks it, 64 hex digits) and `rawData` (for a secp256k1 key, the key's SubjectPublicKeyInfo) |
 | `signature` | 64 bytes, `r` then `s` |
 
 A reader builds the preimage from the frame two ways, as the sender does
@@ -162,16 +162,21 @@ An irreversibility proof: the `BlockConfirm` a later block carries in
 
 An irreversibility proof in its other form (gofractally/psibase#2399): one
 signature, the sum of the producers', and a bitmap of who signed. No node has
-sent one, so the two vectors are `constructed`: for the block of `bft-proof`,
-with the fixed test keys of `rust/node/psinode-net/tests/vectors/bls.rs` (a
-producer's test key is the IETF KeyGen of
-`"psibase finality test key: "` and its name padded with spaces to 32
-characters).
+sent one, so the three vectors are `constructed`, and nothing of them is of a
+capture: their block is a header made by the generator from fixed values
+(`aggregate_block` of `rust/node/psinode-difftest/tests/peer_vectors.rs`),
+and the signatures are of the fixed test keys of
+`rust/node/psinode-net/tests/vectors/bls.rs` (a producer's test key is the
+IETF KeyGen of `"psibase finality test key: "` and its name padded with
+spaces to 32 characters). The commits of `bft-proof-aggregate-next` are made
+there too, each with a fixed secp256k1 key. A capture taken again does not
+move these three, and the generator holds them by a test of their own
+(`the_aggregated_proofs_are_current`).
 
 | Member | |
 |---|---|
 | `auxConsensusData` | the PSSZ of the `BlockConfirm` |
-| `header`, `blockNum`, `blockId` | as in `bft-proof` |
+| `header`, `blockNum`, `blockId` | the header of the block made for these vectors, its number and its id |
 | `preimage` | what every producer signs: `00 ce a8 'F'`, then the id (36 bytes; C++ `AggregateCommitInfo`, Rust `aggregate_commit_preimage`) |
 | `sha256` | of `preimage`: the 32 bytes handed to the verify service as the message |
 | `commits` | the number of entries of the proof's `commits` (the form of one signature each; 0 where the producers prove by one signature) |
@@ -184,8 +189,10 @@ their account numbers. That is the order of the 64-bit VALUE of an
 is chosen by), not the order of the names as text. For plain names the two orders are the
 same; they differ for sub-accounts (`prod+9` is before `prod+10`), and
 `bft-proof-aggregate-ten` has ten producers with two such (and so two bytes of
-bitmap). For each: `producer`, its finality claim `finality` (`service`
-`verify-bls`, `rawData` the 48-byte key), `signed`, and `signature`, its own
+bitmap). For each: `producer`, its finality claim `finality` (`verifier`
+the hash that stands for the code that checks BLS signatures, the SHA-256 of
+the text `psibase consensus vector: code of verify-bls`; `rawData` the
+48-byte key), `signed`, and `signature`, its own
 signature of `sha256` (96 bytes; present whether or not it is in the sum).
 `signers` is the bitmap: producer i is bit (i mod 8) of byte (i div 8), the
 least significant bit first; exactly ceil(n / 8) bytes, the bits past the last
@@ -208,15 +215,25 @@ each lists the members of a consensus and pins what they give:
 | Member | |
 |---|---|
 | `algorithm` | `bft` or `cft` |
-| `producers` | `name`, `auth` and `finality` (a claim, or `null`) |
-| `services` | `codeNum`, `codeHash`, `vmType`, `vmVersion` |
-| `aggregateFinality` | an account, or `null` |
+| `producers` | `name`, `auth` and `finality` (a claim, or `null`). A claim is `verifier`, the hash of the code that checks it (64 hex digits), and `rawData` |
+| `services` | `codeNum`, `codeHash`, `vmType`, `vmVersion`, in ascending order of the accounts' numbers |
+| `aggregateFinality` | the hash of the code that checks the one signature (64 hex digits), or `null` |
 | `pending` | `null`, or the block number of a pending change to the same consensus |
 | `hasMembers` | whether any producer has `finality` or the consensus has `aggregateFinality` |
 | `consensus` | the PSSZ of the `Consensus` (the `wasmConfig` is the default one) |
 | `jointConsensus` | the PSSZ of `JointConsensus{current, next}` |
 | `consensusState` | its SHA-256: what a header's `consensusState` holds |
 | `header` | a header that starts the consensus: its `previous`, `blockNum`, `producer`, `term`, `commitNum` (every other member default, `consensusState` as above, `newConsensus` the consensus), `packed` its PSSZ, and `blockId` |
+
+EVERY CLAIM OF A CASE NAMES CODE OF THE CASE'S OWN LIST, so that no case is a
+consensus a node refuses (`../header-v2.md`, L5). The two hashes stand for
+code and nothing runs them: a block key is under the SHA-256 of the text
+`psibase consensus vector: code of verify-k1`, and a finality key and
+`aggregateFinality` under that of `psibase consensus vector: code of
+verify-bls`. A case with a finality key or with `aggregateFinality` lists
+both; the others list the first alone. The Rust reader asks the claims rule
+of each case, and of each of the three that list both again without the
+second entry, which the rule refuses.
 
 A reader builds each consensus from the members, and finds the bytes, the
 state and the id. For a case without the two members it also builds the same
@@ -545,9 +562,8 @@ file states one, it is a line of that file's `rule`, written by
    Names with their numbers are in `account-names.json` here (some accounts)
    and in `doc/method-names/names.csv` (some methods; its `id` has the most
    significant digit first). `credit` and `verifySys` are in that list;
-   `loginSys` is not. Of the checker accounts of `checkers.json` only
-   `verify-k1` has its number in another file here (`candidate-key.json`):
-   a reader that packs names can check the others.
+   `loginSys` is not. The checker accounts of `checkers.json` have their
+   numbers in that file alone: a reader that packs names can check them.
 8. **`entry` of `code-hash.json` gives one action as two values, on purpose.**
    `action` is what a trace shows: `sender` 0, `service` 0, and the hash in
    front of the data. `handed` is what the code receives: the same without
@@ -579,13 +595,19 @@ file states one, it is a line of that file's `rule`, written by
     record gives it. `why` in these three files is for a person and is never
     compared. (In `claim-gas.json` and `stored-code.json` it is a node's own
     words, and tests compare it.)
-13. **Other files of this folder still hold a claim by account** (a member
-    `service`, or packed bytes that begin `0c000000`): `candidate-key.json`,
-    `claim-without-service.json`, `consensus-finality.json`,
-    `delta-attest-rules.json`, `peer-messages.json` and `leaving.json`. Each
-    is made again with the program that writes it, in this same step
-    (`../claims-build.md`, H.10). Until then take the form of a claim from
-    these three files only.
+13. **Three files of this folder still hold a claim by account** (a member
+    `service`, or the packed bytes of that form). `peer-messages.json`, in
+    its captured frames and what is derived from them: a frame is never
+    rewritten, so they wait for the capture to be taken again
+    (`../cpp-follows.md`, "The capture taken again"). `join-fallback.json`,
+    in the status rows of its sets: a test of the node program written in
+    C++ writes it. And `delta-attest-rules.json`, in the member `claim` of
+    each of its keys, which tells a reader the type of the key and which no
+    test of the Rust node reads: its maker needs a Python package the
+    standard library does not have, and writes the file again on a machine
+    that has it. Of the files that `../claims-build.md` names in H.10, each
+    other one that held a claim was made again by the program that writes
+    it, and names the claim's code by its whole hash.
 14. **What the program's `--check` shows.** `claim_vectors.py --check` runs
     the program again and compares what it writes with the six files, byte
     for byte: it shows a file changed by hand, and a program changed without
@@ -601,7 +623,7 @@ The `frame` vectors are captures: their `message`, `enveloped`, `frame` and
 an object with `name`, `kind`, `source` and those four). Everything else is
 derived by the Rust codec, from those frames, from the stored capture
 `rust/node/psinode-difftest/fixtures/cluster` and, for `bft-proof-aggregate`,
-from fixed test keys:
+from fixed values and fixed test keys:
 
 ```sh
 cd rust/node

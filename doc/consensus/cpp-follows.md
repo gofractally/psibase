@@ -43,7 +43,7 @@ How to read it:
 | Piece | Rust side landed | What the C++ side lacks | Tests that fail there meanwhile | Issue | Twin landed |
 |---|---|---|---|---|---|
 | On a node applying a block, a callback's dropped failure leaves no abort marks | pull request 3335 (commit cede04f7ac) | nothing since its twin. In `libraries/psibase/native/src/TransactionContext.cpp` the four marks (`serviceAbort`, `abortError`, `aborting`, `firstAbort`) are set aside before the dropped run and put back on every way out by a guard, `AbortMarksAside`, declared before the `try` (`clearAltExecutionContexts` throws the timeout from inside the `catch`); `failIfAborting()` is called after `execCalledAction` inside the `try`; `atrace.error` is set for a callee that was told of an abort and returned | none. `CallbackAbortMarksTests` (`libraries/psibase/native/tests/`: the four cases of the Rust node's tests) was seen red, four cases of four, on the commit that adds it alone, and green with the change; a fifth case in `PsizamTests` tells "put back" from "cleared". Built with warnings denied and run on x86_64 Linux with the wasmtime backend only; not seen on another engine | gofractally/psibase#3326 | the pull request that adds this line (commit a715c4727b) |
-| Code is stored compressed: one Brotli stream held to its stated size, counted once | commit 3b9362b100; the rule as a crate that the C++ side links, commit f0e73e2164 | nothing known in the code: it is built in the node program written in C++ (commit 01e6cd7189) and, by `NEXT.md`, that program's tests of stored code pass. The own tests of the tester written in C++ (`programs/psitest/tests/stored_block.cpp`, `index.cpp`) are not registered in a build with the Rust tester (`CMakeLists.txt:86-87`), so by `NEXT.md` its stored-block test in the new form has never been compiled. One recorded file of a join, which a test of that program writes (`doc/consensus/vectors/join-fallback.json`), and the captures of a running chain are of older forms and are to be taken again; the mark of each test that reads one says which form | one case of the entry `test_consensus-deltas`: "delta join: the fallback vector" (`libraries/net/test/test_delta_join.cpp`), marked. Four tests of the Rust node that read those files, each marked `#[should_panic]`: `the_fallback_case_both_nodes_run` (`rust/node/psinode/tests/delta_join.rs:1119`), `native_rows_decode_as_their_tables` (`rust/node/psinode-difftest/tests/chain.rs:198`), `captured_state_reads_back_and_hashes_to_the_signed_checksum` (`rust/node/psinode-native/tests/fixture_state.rs:233`), `blocks_signed_with_every_kind_of_key` (`rust/node/psinode-prover/tests/node_signatures.rs:104`) | gofractally/psibase#3275 (the rule: #2480, #3296) | |
+| Code is stored compressed: one Brotli stream held to its stated size, counted once | commit 3b9362b100; the rule as a crate that the C++ side links, commit f0e73e2164 | nothing known in the code: it is built in the node program written in C++ (commit 01e6cd7189) and, by `NEXT.md`, that program's tests of stored code pass. The own tests of the tester written in C++ (`programs/psitest/tests/stored_block.cpp`, `index.cpp`) are not registered in a build with the Rust tester (`CMakeLists.txt:86-87`), so by `NEXT.md` its stored-block test in the new form has never been compiled. One recorded file of a join, which a test of that program writes (`doc/consensus/vectors/join-fallback.json`), and the captures of a running chain are of older forms and are to be taken again; the mark of each test that reads one says which form | one case of the entry `test_consensus-deltas`: "delta join: the fallback vector" (`libraries/net/test/test_delta_join.cpp`), marked. Four tests of the Rust node that read those files, each marked `#[should_panic]`: `the_fallback_case_both_nodes_run` (`rust/node/psinode/tests/delta_join.rs:1120`), `native_rows_decode_as_their_tables` (`rust/node/psinode-difftest/tests/chain.rs:207`), `captured_state_reads_back_and_hashes_to_the_signed_checksum` (`rust/node/psinode-native/tests/fixture_state.rs:233`), `blocks_signed_with_every_kind_of_key` (`rust/node/psinode-prover/tests/node_signatures.rs:107`) | gofractally/psibase#3275 (the rule: #2480, #3296) | |
 | A claim names its checker's code by its id: the binding of code ids (native table 31) and the proof check by id, in the node | commit edbcb8dfcd, and the merges of that line up to 3ff87e91c2 | the whole rule. That program has no native table 31: its table numbers go from 30 to 33, with 31 and 32 named in a comment as reserved (`libraries/psibase/common/include/psibase/nativeTables.hpp:53-56`; the Rust library has 31 at `rust/psibase/src/native_tables.rs:66`), and no file of `libraries/psibase/native/src` or `libraries/psibase/native/include` names a code id. It reads the 8 bytes of a claim as an account: the service of the verify action is `claim.service` (`TransactionContext.cpp:520-524`), and the claims of a consensus are found by `codeKey(service)` (`libraries/psibase/native/src/NativeFunctions.cpp:364-367`). So it looks for an account of that number where the claim names code, and cannot check a claim made by id. By `NEXT.md` its `nativeRoot` differs from the Rust node program's from the second block on | `IndexBlockVectorsTests` (`libraries/psibase/native/tests/IndexBlockVectorsTests.cpp`, eight cases, of which three pass by `NEXT.md`): the five that fail are marked. Under the tester written in C++, every case that pushes a transaction signed by a key; those cases are on no list, and no comparison has run since the rule (`rust/node/psitest/compare.py:126-138` says both) | gofractally/psibase#3275 | |
 | A service has a claim checked: `call` in the run mode `verify` | merge fa265b39c3 | the run mode. `callService` (`NativeFunctions.cpp:1713`) takes the flags none, rpc and callback; any other value fails with "Invalid call flags: " and the number (`NativeFunctions.cpp:1725-1734`). So `psibase::checkerAccepts` fails at its first question on that program | none in a build with the Rust tester, which every build runs. Under the tester written in C++, 32 cases: 3 of `psibase-tests.wasm`, 10 of `Transact-test.wasm`, 16 of `XSignup-test.wasm`, 3 of `XKeys-test.wasm`. Each is on the list `RUST_ONLY` (`compare.py:143-179`), with this issue's number in its reason (`CALL_VERIFY`, line 139). The count is of the list's lines, not of a run | gofractally/psibase#3275 | |
 | `setcode` holds and releases code by its id (`holdCode`, `releaseCode`) | commit 9a532ba321 (`packages/system/SetCode/service-rs/src/lib.rs:810`, `:842`) | both actions. The C++ declaration has `init`, `setCode`, `authCode`, `stageCode`, `unstageCode`, `setCodeStaged`, `setFlags`, `verifySeq`, `defaultVmVersion` and `setDefaultVmVersion`, and no other (`packages/system/SetCode/include/services/system/SetCode.hpp:244-254`) | two tests of `rust/psibase/tests/psio_twins.rs` (entry `rs-tests`), which hold the Rust declarations to the C++ ones: `rust_and_cpp_declare_the_same_services` (`:887`) and `rust_views_name_parameters_as_the_implementation_does` (`:968`), each marked `#[should_panic]` | gofractally/psibase#3275 | |
@@ -131,7 +131,13 @@ taken out then. Marked so:
   `captured_state_reads_back_and_hashes_to_the_signed_checksum`;
 - `rust/node/psinode-prover/tests/node_signatures.rs`: `blocks_signed_with_every_kind_of_key`;
 - `rust/psibase/tests/psio_twins.rs`: `rust_and_cpp_declare_the_same_services` and
-  `rust_views_name_parameters_as_the_implementation_does`.
+  `rust_views_name_parameters_as_the_implementation_does`;
+- `rust/node/psinode-config/tests/cpp_log_lines.rs`:
+  `every_format_gives_the_line_the_cpp_node_wrote` and
+  `every_filter_passes_the_records_the_cpp_node_passed`;
+- and, since the Rust node names a claim's code by its whole hash, the 21 tests that read
+  a claim out of bytes captured before that. The table below has a row for each file of
+  them, and the section "The capture taken again" says what takes their marks out.
 
 The tree has two more ways to say that a case is expected to fail, each for a case that
 neither mark above fits:
@@ -170,17 +176,92 @@ gofractally/psibase#2423).
 | `t-psibase-tests`, one case; `t-Transact-test`, one case | "auth-sig: a claim must name the verifier stored with the account's key", `packages/psibase_tests/test/test_verifier_keys.cpp`; "Test push_transaction: two claims that name two codes", `packages/system/Transact/test/Transact-test.cpp` | each stores a verifier built from its C++ source, which holds a float type | `[!shouldfail]` |
 | The index test of the tester written in C++ | `programs/psitest/tests/index.cpp` | no deployment root; the 8 pages | not registered in a build with the Rust tester, so it does not run there; no mark |
 | 32 cases under the tester written in C++ | `rust/node/psitest/compare.py:143-179` | no run mode `verify` of `call` | on the list `RUST_ONLY`; they pass under the Rust tester, which every build runs |
-| `the_fallback_case_both_nodes_run` | `rust/node/psinode/tests/delta_join.rs:1119` | a recorded file of the older form of a code row | `#[should_panic]` (merge 1b05a5a655, as the five below) |
-| `native_rows_decode_as_their_tables` | `rust/node/psinode-difftest/tests/chain.rs:198` | a capture of an older form | `#[should_panic]` |
-| `captured_state_reads_back_and_hashes_to_the_signed_checksum` | `rust/node/psinode-native/tests/fixture_state.rs:233` | a capture of an older form | `#[should_panic]` |
-| `blocks_signed_with_every_kind_of_key` | `rust/node/psinode-prover/tests/node_signatures.rs:104` | a recording of an older form | `#[should_panic]` |
+| `the_fallback_case_both_nodes_run` | `rust/node/psinode/tests/delta_join.rs:1120` | a recorded file of the older form of a claim (its status row is the first row refused) and of a code row | `#[should_panic]` (merge 1b05a5a655, as the five of the next four rows) |
+| `native_rows_decode_as_their_tables` | `rust/node/psinode-difftest/tests/chain.rs:207` | a capture of an older form: claims that name their code by an account (the status row is the first row refused), and code rows from before a row stated its code's size; until the capture is taken again | `#[should_panic]` |
+| `captured_state_reads_back_and_hashes_to_the_signed_checksum` | `rust/node/psinode-native/tests/fixture_state.rs:233` | a capture of an older form, until the capture is taken again | `#[should_panic]` |
+| `blocks_signed_with_every_kind_of_key` | `rust/node/psinode-prover/tests/node_signatures.rs:107` | a recording of an older form | `#[should_panic]` |
 | `rust_and_cpp_declare_the_same_services`, `rust_views_name_parameters_as_the_implementation_does` | `rust/psibase/tests/psio_twins.rs:887`, `:968` | the C++ `setcode` lacks `authEntry`, `holdCode`, `releaseCode`, `setEntry` | `#[should_panic]` |
+| `golden_frames_that_hold_a_claim_round_trip`, `signed_preimages_are_the_type_byte_and_the_unsigned_message`, `block_signature_preimage`, `state_signature_preimage`, `bft_proof_commits` | `rust/node/psinode-net/tests/golden.rs:176`, `:280`, `:341`, `:381`, `:458` | the captured frames of `doc/consensus/vectors/peer-messages.json` hold claims that name their code by an account: 13 of its 23 frames, and the signed cases made from them; until the capture is taken again. The 10 frames that hold no claim, and the three cases of an aggregated proof, are read by tests that carry no mark | `#[should_panic]`, each of the five |
+| `peer_vectors_are_current` | `rust/node/psinode-difftest/tests/peer_vectors.rs:578` | the same file: what is derived from its captured frames cannot be made from frames of that form; until the capture is taken again | `#[should_panic]` |
+| `snapshot_files_round_trip`, `blocks_decode_link_and_hash`, `status_row_matches_the_chain`, `signatures_verify_over_rust_preimages` | `rust/node/psinode-difftest/tests/chain.rs:112`, `:138`, `:398`, `:531` | the stored captures of a running Rust node (`rust/node/psinode-difftest/fixtures`) hold claims that name their code by an account, in a snapshot's footer, in each header that announces a change of consensus, and in the status row; until the capture is taken again | `#[should_panic]`, each of the four |
+| `every_frame_round_trips`, `nested_content_round_trips`, `a_tap_receives_the_chain_in_order`, `block_ids_are_the_ids_the_nodes_logged`, `signatures_verify_over_rust_bytes`, `block_confirms_verify`, `log_strings_are_the_ones_cpp_logged`, `message_type_coverage` | `rust/node/psinode-difftest/tests/p2p.rs:87`, `:120`, `:202`, `:305`, `:405`, `:549`, `:617`, `:665` | the same captures: the recorded messages between the nodes hold such claims; until the capture is taken again | `#[should_panic]`, each of the eight |
+| `difftest_fixtures_verify` | `rust/node/psinode-prover/tests/node_signatures.rs:235` | the same captures, read by the prover's test; until the capture is taken again | `#[should_panic]` |
+| `a_file_whose_rows_do_not_match_its_checksum_is_refused`, `a_failed_load_leaves_the_place_of_the_database_as_it_was_found` | `rust/node/psinode/tests/snapshot.rs:928`, `:948` | the same captures: the reduced snapshot file's block log holds such claims, so the load ends at its reader before the checksum is asked; until the capture is taken again | `#[should_panic]`, each of the two |
+| `every_format_gives_the_line_the_cpp_node_wrote`, `every_filter_passes_the_records_the_cpp_node_passed` | `rust/node/psinode-config/tests/cpp_log_lines.rs:213`, `:296` | a recording of the node program written in C++ (`rust/node/psinode-config/fixtures/log`): each record holds its block header as that program wrote it, with a claim's code named by an account. Red from the commit that turned the library's claim (27529a1275); marked since the Rust node's turn. Until that program names the code by its hash and `capture/log_capture.py` is run on it again: NOT the capture of the next section | `#[should_panic]`, each of the two |
 
 The first and the third row carry no mark and need none while nothing of theirs is known
 to fail: an entry or a case found red is marked then, and with the two starting handles
 every entry that starts a chain is marked from its first run, with
 gofractally/psibase#3406 beside the mark. The rows that say `[!shouldfail]` are written
 out case by case in the next section.
+
+### The capture taken again: what it needs, the commands, and the marks it takes out
+
+The rows above that say "until the capture is taken again" wait for ONE step. The stored
+captures of a running Rust node (`rust/node/psinode-difftest/fixtures/cluster` and
+`fixtures/single`, of 25 December 2026), the frames of
+`doc/consensus/vectors/peer-messages.json` (of 18 December, its `BlockMessage` of the
+25th) hold claims that name their code by an account. Bytes of that form are no claim to this build
+(`claims-build.md`, H.2), and a frame is never rewritten: its signature covers the claim's
+bytes. So they are taken again, by a node whose packages name code by its whole hash.
+
+WHAT IT NEEDS BUILT: a whole build on the x86-64 Linux machine of a tree in which the
+services and their packages are by hash (the Rust node `psinode-rs` and its tools, `psibase`,
+`psitest`, and `share/psibase/packages`); and, from `rust/node`,
+`cargo build --locked --offline -p psinode-difftest` and
+`cargo build --locked --offline --manifest-path psinode-difftest/state-dump/Cargo.toml --target wasm32-wasip1 --release`.
+It cannot be done before the services are by hash: the chain of a capture boots from the
+packages.
+
+THE COMMANDS, from `rust/node`, `<build>` being that build tree and `<out>` a new folder
+outside the tree (about 12 minutes and 750 MB):
+
+```sh
+perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
+      --build <build> --psinode-rs <build>/rust/release/psinode-rs --out <out> \
+      --scenario cluster --time-limit 820
+perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
+      --build <build> --psinode-rs <build>/rust/release/psinode-rs --out <out> \
+      --scenario single --time-limit 820 --follow-seconds 170
+git rm -r -q psinode-difftest/fixtures/single psinode-difftest/fixtures/cluster
+python3 psinode-difftest/capture/capture_chain.py --build <build> \
+      --out <out> --reduce psinode-difftest/fixtures --reduce-only
+```
+
+(`--psinode-rs` names the node wherever the build put it; `rust/CMakeLists.txt` has the
+path as `rust_node_tools`.) Then, by hand, as `vectors/README.md` says under
+"Regenerating `peer-messages.json`": in each `frame` object of `peer-messages.json` the
+members `frame` and `log` are replaced by the first frame of that kind in the new
+recordings and the line the node logged for it (`messages-logged.txt` beside them;
+`p2p-dump` prints the frames of a recording). Then the rest of the file is derived, and the
+readers run:
+
+```sh
+PSIBASE_WRITE_PEER_VECTORS=1 cargo test --offline --locked -p psinode-difftest --test peer_vectors
+cargo test --offline --locked -p psinode-net -p psinode-difftest -p psinode-prover
+cargo test --offline --locked -p psinode-native --test fixture_state
+cargo test --offline --locked -p psinode --test snapshot
+```
+
+WHAT IT REPLACES: every file under the two fixture folders, and the captured objects of
+`peer-messages.json` (its 23 frames and what is derived from them: the 8 signed preimages,
+`block-signature`, `state-signature`, `bft-proof`). Not the three `bft-proof-aggregate`
+objects, which are made from fixed values and do not move. Not the recording of
+`rust/node/psinode-prover/fixtures`: that crate's own capture
+(`capture/prover_check.py`) boots its chains with the node program written in C++, so its
+recording, and the mark of `blocks_signed_with_every_kind_of_key`, wait for that program.
+
+THE MARKS IT TAKES OUT, each in the commit that lands the capture (a marked test that
+passes is red): the five of `psinode-net/tests/golden.rs`, `peer_vectors_are_current`, the
+five of `psinode-difftest/tests/chain.rs`, the eight of `psinode-difftest/tests/p2p.rs`,
+`difftest_fixtures_verify` of `psinode-prover/tests/node_signatures.rs`, the two of
+`psinode/tests/snapshot.rs`,
+`captured_state_reads_back_and_hashes_to_the_signed_checksum`, and the mark of the
+relay's reader of the same file once it has one. The list `HOLD_A_CLAIM` of `golden.rs`
+goes with them: every frame is then read by the one test.
+`libraries/net/test/test_vectors.cpp`, the reader of the node program written in C++,
+carries no mark (that program is not built): until the capture it reads a file whose
+captured cases hold claims of the older form.
 
 ### Test cases marked as known to fail
 
