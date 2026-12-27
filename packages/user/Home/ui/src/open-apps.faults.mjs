@@ -8,7 +8,7 @@
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part and its tests are copied to a scratch folder of this run's own, inside this package (so that the
 // tests' imports resolve) and outside `src` (so that no other run of the suite meets them); each fault is put into a
-// copy of its own, ONE run of the tests goes over all the copies (four at a time at most), and the folder is removed
+// copy of its own, ONE run of the tests goes over all the copies (two at a time at most), and the folder is removed
 // when the run ends, however it ends. The files in `src` are never changed. A fault that leaves every test green is a
 // hole in the tests, and a test no fault turns red shows nothing: either is printed and the run fails.
 import { spawnSync } from "node:child_process";
@@ -133,7 +133,8 @@ const WIRING_FAULTS = [
     ["a closed app's page keeps what it had open through the dock", "    forget: (frame) => forget(frame),\n", "    forget: () => undefined,\n"],
     ["the dock never says which app is in front (the order is the frames')", "    // (The open apps are listed by which was in front last: open-apps.ts.)\n    opens.seen(active);\n", ""],
     ["which app is in front is said after the panels are drawn (the panel is one draw behind)", "    opens.seen(active);\n    drawTop();\n    drawPanels();\n", "    drawTop();\n    drawPanels();\n    opens.seen(active);\n"],
-    ["a close never knows that the app was in front", "    front: () => active,\n", "    front: () => undefined,\n"],
+    // (The line stands twice in main.ts, the other in what the key round is handed, `keys`: found with the line before it, which is the open apps' own.)
+    ["a close never knows that the app was in front", "    forget: (frame) => forget(frame),\n    front: () => active,\n", "    forget: (frame) => forget(frame),\n    front: () => undefined,\n"],
     ["the panel lists every app the account has, open or not", "open: opens.list().map((app) => ({", "open: apps.map((one) => one.app).map((app) => ({"],
     ["the panel is not told which app is in front", "        front: active,\n        website,", "        front: undefined,\n        website,"],
     ["the panel is a list on a phone too", `narrow: document.body.dataset.width === "narrow",\n        // (In a tab`, "narrow: false,\n        // (In a tab"],
@@ -142,7 +143,7 @@ const WIRING_FAULTS = [
     ["a press on a close is not heard (it only closes the panel's own focus)", "[data-role-enter],[data-role-return],[${NET_CLOSE}],[data-open]", "[data-role-enter],[data-role-return],[data-open]"],
     ["a close takes the app out of the list and leaves its frame", "    if (!opens.close(app) || !byKey) return;", "    if (!frames.delete(app) || !byKey) return;"],
     ["what is on top of the stage for a closed app stays", "        dropOnTop((other) => other === app);\n", ""],
-    ["what is on top of the stage for an app that left the list stays", "    dropOnTop((app) => !mayShow(app));\n", ""],
+    ["what is on top of the stage for an app that left the list stays", "    dropOnTop((app) => goes.onTop.includes(app));\n", ""],
     ["an approval the app asked for stays up when the app goes", "    if (asking && (gone(asking.app) || gone(asking.askerApp))) endAsking(true);\n", ""],
     ["an approval stays up when the app it was asked FOR goes", "if (asking && (gone(asking.app) || gone(asking.askerApp))) endAsking(true);", "if (asking && gone(asking.askerApp)) endAsking(true);"],
     ["a window opened for the app stays open when the app goes", "    if ((wanted && gone(wanted.app)) || (outside && gone(outside.app))) closeOutside();\n", ""],
@@ -152,8 +153,9 @@ const WIRING_FAULTS = [
     ["the way home leaves the app in front", GO_HOME, "    storeUp = false;\n    drawDesktop();\n"],
     ["the way home leaves the store's list up", GO_HOME, "    drawDesktop();\n    showDesktop(true);\n"],
     ["the panel's Home has a way of its own (not the one a close uses)", "            return goHome();", "            return showDesktop(true);"],
-    ["an app behind closed: nothing is drawn again", "    draw: () => draw(),\n});", "    draw: () => undefined,\n});"],
-    ["an app that left the list is taken away by a copy that forgets less", "    for (const app of gone) opens.drop(app);\n", "    for (const app of gone) {\n        frames.get(app)?.remove();\n        frames.delete(app);\n    }\n"],
+    // (Twice in main.ts too, the other in what a request for an approval is handed, `asks`: found with the open apps' line before it.)
+    ["an app behind closed: nothing is drawn again", "    home: () => goHome(),\n    draw: () => draw(),\n});", "    home: () => goHome(),\n    draw: () => undefined,\n});"],
+    ["an app that left the list is taken away by a copy that forgets less", "    for (const app of goes.frames) opens.drop(app);\n", "    for (const app of goes.frames) {\n        frames.get(app)?.remove();\n        frames.delete(app);\n    }\n"],
     ["a write of the settings still carries the stars", "settings.set(withoutStars({ ...riding, ...values }));", "settings.set({ ...riding, ...values });"],
     ["the stars a device kept are still moved into the settings", "    dropped.read();\n", "    if (desk.favs !== undefined) mine.set({ favourites: desk.favs });\n    dropped.read();\n"],
     ["a star is still written, by a write of its own", "    dropped.read();\n", "    mine.set({ appearance: mine.get().appearance });\n    dropped.read();\n"],
@@ -206,7 +208,7 @@ try {
         });
     }
     const report = path.join(scratch, "report.json");
-    const run = spawnSync("yarn", ["vitest", "run", "--root", scratch, "--maxWorkers=4", "--minWorkers=1", "--reporter=json", `--outputFile=${report}`], { cwd: pkg, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+    const run = spawnSync("yarn", ["vitest", "run", "--root", scratch, "--maxWorkers=2", "--minWorkers=1", "--reporter=json", `--outputFile=${report}`], { cwd: pkg, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
     if (run.error) throw run.error;
     let results;
     try {
