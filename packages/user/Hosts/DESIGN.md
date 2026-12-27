@@ -339,18 +339,21 @@ grows."*
 
 ### What the chain has today (`packages/system/Producers`)
 
-- The set is changed only by actions sent by the account `producers` itself:
-  `setProducers(list)`, `setConsensus(cft|bft, list)`, `addProducer(name)`,
-  `removeProducer(name)`, `setMaxProds(n)` (default 13). `producers` is owned by
-  `producers+3` (strong): `floor(n/2)+1` of the producers under CFT,
-  `floor(2n/3)+1` under BFT. In practice a staged transaction the producers
-  accept. On a development chain every account takes anything: there, anyone
-  can change the set.
-- A producer must first be a **candidate** with a **proven key**
-  (`regCandidate(endpoint, claim, proof)`: a signature by the block-signing key
-  over the account and the claim). `addProducer` takes the key as registered
-  when it runs, and adds to the set as it is then, so two open proposals do not
-  undo each other. `setProducers` replaces the whole list and is the wrong tool.
+- The set is changed only by the producers' own decisions, each sent by a
+  producer's own account (gofractally/psibase#2484): `propose(change)` opens a
+  decision with the sender's yes, `vote(id, vote)` votes on it, `withdraw(id)`
+  takes it back. The kinds of change: `Admit(name)`, `Remove(name)`,
+  `Set { bft, producers }` (the whole list and the form), `MaxProducers(n)`
+  (default 13). A change is made by the vote that reaches `floor(n/2)+1` of the
+  producers in force under CFT, `floor(2n/3)+1` under BFT, the same number
+  `producers+3` (strong) needs of them. No action sets the set from outside:
+  `setProducers` is the chain's first block's and is refused after it.
+- A producer must first be a **candidate**, and a key it has must be a
+  **proven key** (`regCandidate(endpoint, claim, proof)`: a signature by the
+  block-signing key over the account and the claim). `Admit` takes the key as
+  registered when it is made, and adds to the set as it is then, so two open
+  decisions do not undo each other. `Set` replaces the whole list and is the
+  wrong tool for one admission.
 - The change takes effect through the joint-consensus mechanism: both the old
   and the new set must commit the block that carries it.
 
@@ -361,7 +364,8 @@ seven-day window), `hosts.voteHost(host, admit)` (a current producer; replaces
 its earlier vote), `hosts.acceptNom()` (the host, once the count admits it),
 `hosts.withdraw()`. `admission::tally` is the arithmetic, with tests. **Nothing
 here calls `producers`.** After `acceptNom` the row says "accepted", and the
-producers add the host with `producers.addProducer` as they do today.
+producers admit the host with a decision of their own
+(`producers.propose(Admit(host))`) as they do today.
 
 ### How it could be done safely
 
@@ -372,10 +376,10 @@ Step by step, each a transaction:
    (not built: one read of `producers`' candidate table).
 2. `askProduce`. Producers vote in `hosts`.
 3. When the count admits and the host accepts, `hosts` calls
-   `producers.addProducer(host)`. For that, `producers` must accept `hosts` as a
-   sender for **that one action** (a change in `Producers`: today it requires
-   its own account). That is the whole of the new trust: a bug in `hosts`'
-   counting becomes a way into the consensus set.
+   `producers` to admit the host. For that, `producers` must accept `hosts` as
+   a sender for **that one change** (a change in `Producers`: today a change
+   is made only by its producers' votes). That is the whole of the new trust:
+   a bug in `hosts`' counting becomes a way into the consensus set.
 
 ### What is missing, with a proposal for each — TO DECIDE
 
@@ -394,7 +398,7 @@ Step by step, each a transaction:
 3. **Window.** Seven days (built, a constant). Asking again starts over.
 4. **Removal.** Nothing is built. Proposed: the same vote in reverse
    (`askRemove(host)` by any producer, same quorum, no acceptance needed), plus
-   the host leaving by itself. `removeProducer` exists. A host that unregisters
+   the host leaving by itself. The change `Remove` exists. A host that unregisters
    from `hosts` while a producer should be refused until it has left the set.
 5. **Key registration.** As (1) above: candidate first. Under aggregated
    finality (#2399) also `regFinality`.
@@ -403,23 +407,24 @@ Step by step, each a transaction:
    safe only among parties that trust each other not to equivocate. BFT needs
    `n ≥ 3f+1`; going from 3 to 4 raises f from 0 to 1, from 6 to 7 raises it to
    2. A chain meant to admit strangers must be BFT **before** it admits the
-   first one; the switch (`setConsensus`) is a decision of the existing set and
+   first one; the switch (a `Set` with `bft`) is a decision of the existing set and
    is not automated here. `maxProds` (13) caps the set: an admitted host beyond
    it must be refused at `askProduce`, or a seat must be freed first.
-7. **Rate.** One admission at a time: a second `addProducer` while a change of
+7. **Rate.** One admission at a time: a second `Admit` while a change of
    set is pending should wait (Producers checks `consensus.next`).
 
 ### Risks
 
 - **Capture.** A third of the producers can block any admission; two thirds can
   admit anyone, including accounts they control, until they hold any threshold.
-  That is true of `setProducers` today; a vote makes it easier to do politely.
+  That is true of the producers' own decisions today; a vote here makes it
+  easier to do politely.
 - **Liveness.** Each admitted producer that then goes offline lowers the margin.
   Under BFT with n = 4 one offline producer leaves no slack.
 - **Sybil hosts.** A host account is cheap; a listing proves nothing about an
   independent operator (the owner's own comment on #2331). The vote is the only
   gate, which is why the participation floor matters.
-- **A wrong count.** If `hosts` is given the right to call `addProducer`, its
+- **A wrong count.** If `hosts` is given the right to admit a producer, its
   code becomes consensus-critical: it should then be a system package with the
   review that implies, or the last step should stay a staged transaction.
 
