@@ -463,7 +463,6 @@ LISTED = together(
         doc/consensus/vectors/claim_code_vectors.py
         doc/consensus/vectors/code-id.json
         doc/consensus/vectors/consensus-change.json
-        doc/consensus/vectors/consensus-finality.json
         doc/consensus/vectors/delta-attest-rules.json
         doc/consensus/vectors/delta-attest-rules.py
         doc/consensus/vectors/join-fallback.json
