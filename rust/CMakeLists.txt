@@ -1123,6 +1123,7 @@ add_test(
             TestUiEvents.test_ui_events
             TestUiEvents.test_query_then_exactly_what_follows
             TestUiEvents.test_subscriber_limit
+            TestUiEvents.test_filter_made_before_the_service_has_code_carries_its_events
             TestUiEvents.test_block_in_parts
             TestUiEvents.test_query_over_socket
             TestUiEvents.test_identity_gate
