@@ -297,7 +297,361 @@ def together(*groups):
     return entries
 
 
+# Why an entry may stay: what its lines speak of, which is no name of code.
+CHAIN = "the id is a chain's, a channel's or a block's"
+FILE = "the id is a file's: a set of state changes, stored content"
+REQUEST = "the id is a request's, a relayed transaction's or a passkey's"
+STAGED = "the id is a staged upload's, a number its sender picks"
+ELEMENT = 'an element of a page: <code id=...>'
+WIDE_OF = ("the width is another thing's: an account's number, a size, a record's members, "
+           'a label, a code of letters')
+STAGED_AND_WIDE = "the id is a staged upload's, and the 8 bytes are an account's number"
+REQUEST_AND_WIDE = "the id is a request's, and the 8 bytes are a token name's"
+KEY = ('a key at rest: `service` beside `rawData` names the type of a key, and no code '
+       '(doc/consensus/claims-build.md, H.2)')
+
 LISTED = together(
+    listed(SET, 'Hc', FORMS, '''
+        doc/consensus/vectors/candidate-key.json
+        doc/consensus/vectors/checkers.json
+        doc/consensus/vectors/claim-without-service.json
+        doc/consensus/vectors/claim_code_vectors.py
+        doc/consensus/vectors/claim_vectors.py
+        doc/consensus/vectors/code-id.json
+        doc/consensus/vectors/consensus-finality.json
+        doc/consensus/vectors/delta-attest-rules.json
+        doc/consensus/vectors/delta-attest-rules.py
+        doc/consensus/vectors/leaving.json
+        doc/consensus/vectors/peer-messages.json
+        doc/verify-sig/diff/gen_cases.cpp
+        doc/verify-sig/gen/gen.cpp
+        libraries/psibase/common/include/psibase/checker.hpp
+        libraries/psibase/common/include/psibase/claims.hpp
+        libraries/psibase/common/tests/claims_vectors.cpp
+        libraries/psibase/common/tests/rust-twins.json
+        libraries/psibase/native/src/TransactionContext.cpp
+        libraries/psibase/service/src/callInto.cpp
+        libraries/psibase/tester/include/psibase/tester.hpp
+        libraries/psibase/tester/src/tester.cpp
+        packages/local/XAdmin/src/Handover.cpp
+        packages/local/XAdmin/ui/e2e/production-walk.mjs
+        packages/local/XAdmin/ui/src/lib/producer-send.ts
+        packages/local/XAdmin/ui/src/lib/vault-key.ts
+        packages/local/XAdmin/ui/test/create-flow.test.mjs
+        packages/local/XAdmin/ui/test/producer-send.test.mjs
+        packages/local/XAdmin/ui/wasm/src/lib.rs
+        packages/local/XKeys/include/services/local/VaultSign.hpp
+        packages/local/XKeys/src/XKeys.cpp
+        packages/local/XKeys/test/XKeys-test.cpp
+        packages/local/XKeys/test/XKeysCaller.hpp
+        packages/local/XRun/src/XRun.cpp
+        packages/local/XSignup/src/XSignup.cpp
+        packages/psibase_tests/include/services/test/CheckerAsker.hpp
+        packages/psibase_tests/src/CheckerAsker.cpp
+        packages/psibase_tests/src/CredResThief.cpp
+        packages/psibase_tests/test/test_checker_accepts.cpp
+        packages/psibase_tests/test/test_service_count.cpp
+        packages/psibase_tests/test/test_verifier_differential.cpp
+        packages/psibase_tests/test/test_verifier_keys.cpp
+        packages/system/AuthSig/cli-view/src/lib.rs
+        packages/system/AuthSig/cli-view/tests/screen.rs
+        packages/system/AuthSig/client-plugin/src/lib.rs
+        packages/system/AuthSig/client-plugin/tests/checkers.rs
+        packages/system/AuthSig/client-plugin/tests/common/mod.rs
+        packages/system/AuthSig/client-plugin/tests/status.rs
+        packages/system/AuthSig/plugin/src/helpers.rs
+        packages/system/AuthSig/plugin/src/lib.rs
+        packages/system/AuthSig/plugin/src/signer.rs
+        packages/system/AuthSig/plugin/src/status.rs
+        packages/system/AuthSig/plugin/src/types.rs
+        packages/system/AuthSig/record/tests/common/mod.rs
+        packages/system/AuthSig/service-rs/src/lib.rs
+        packages/system/AuthSig/src/RAuthSig.cpp
+        packages/system/AuthSig/test/src/AuthSig-pql-test.cpp
+        packages/system/AuthSig/test/vectors/record-pql.json
+        packages/system/Credentials/plugin/src/claim.rs
+        packages/system/Credentials/service/src/lib.rs
+        packages/system/MultiAuth/client-plugin/src/lib.rs
+        packages/system/MultiAuth/client-plugin/tests/checkers.rs
+        packages/system/MultiAuth/client-plugin/tests/new_keys.rs
+        packages/system/MultiAuth/client-plugin/tests/reads.rs
+        packages/system/MultiAuth/plugin/src/lib.rs
+        packages/system/MultiAuth/plugin/src/logic.rs
+        packages/system/MultiAuth/plugin/tests/logic.rs
+        packages/system/MultiAuth/query-service/src/lib.rs
+        packages/system/MultiAuth/service/src/lib.rs
+        packages/system/MultiAuth/service/src/tests.rs
+        packages/system/MultiAuth/service/src/tests/queries.rs
+        packages/system/Producers/service-rs/src/lib.rs
+        packages/system/Producers/src/Producers.cpp
+        packages/system/Producers/test/candidate-key.json
+        packages/system/SetCode/test/RSetCode-test.cpp
+        packages/system/Transact/plugin/admin/src/helpers.rs
+        packages/system/Transact/plugin/query-auth/src/sign_in.rs
+        packages/system/Transact/plugin/shared/packed_claim.rs
+        packages/system/Transact/plugin/transact/src/lib.rs
+        packages/system/Transact/src/RTransact.cpp
+        packages/system/Transact/test/Transact-test.cpp
+        packages/system/VerifyFalcon/service/src/tests.rs
+        packages/system/VerifyMlDsa/service/src/tests.rs
+        packages/system/VerifyP384/service/src/tests.rs
+        packages/system/VirtualServer/service/src/lib.rs
+        packages/user/Bridge/live/two-chains.sh
+        packages/user/CommonApi/common/packages/common-lib/src/checkers.ts
+        packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts
+        packages/user/CommonApi/common/packages/common-lib/test/checkers.test.mjs
+        packages/user/CommonApi/common/packages/common-lib/test/transaction-bytes.test.mjs
+        packages/user/CommonApi/test/CommonApi-test.cpp
+        packages/user/Ipfs/service/src/tests/deploy.rs
+        packages/user/Relay/live/two-chains.sh
+        packages/user/Relay/verify/src/lib.rs
+        programs/psinode/tests/cross_engine.py
+        programs/psinode/tests/psibase.py
+        programs/psinode/tests/psinode.py
+        programs/psinode/tests/test_block_signing.py
+        programs/psinode/tests/test_consensus_record.py
+        programs/psinode/tests/test_crash.py
+        programs/psinode/tests/test_psibase.py
+        programs/psinode/tests/test_psibase_types.py
+        programs/psinode/tests/test_signer_claims.py
+        programs/psinode/tests/test_snapshot.py
+        programs/psinode/tests/test_vault.py
+        programs/snapshot/LightValidator.hpp
+        programs/snapshot/load-snapshot.cpp
+        rust/node/psinode-config/capture/log_capture.py
+        rust/node/psinode-difftest/capture/capture_chain.py
+        rust/node/psinode-http/live/http_diff.py
+        rust/node/psinode-native/src/block_context.rs
+        rust/node/psinode-native/src/claim_memory.rs
+        rust/node/psinode-native/src/db_mode.rs
+        rust/node/psinode-native/src/execution_context.rs
+        rust/node/psinode-native/src/native_functions.rs
+        rust/node/psinode-native/src/transaction_context.rs
+        rust/node/psinode-native/tests/claim_gas_checkers.rs
+        rust/node/psinode-native/tests/index_threads.rs
+        rust/node/psinode-native/tests/native_functions.rs
+        rust/node/psinode-native/tests/nested_check_reuse.rs
+        rust/node/psinode-native/tests/nested_reuse/mod.rs
+        rust/node/psinode-native/tests/state_deltas.rs
+        rust/node/psinode-native/tests/system_services.rs
+        rust/node/psinode-native/tests/tail_calls.rs
+        rust/node/psinode-prover/capture/prover_check.py
+        rust/node/psinode-prover/fixtures/keys.json
+        rust/node/psinode-prover/fixtures/prover-check.json
+        rust/node/psinode/live/bank_bench.py
+        rust/node/psinode/live/delta_attest_live.py
+        rust/node/psinode/live/relay_line_live.py
+        rust/node/psinode/tests/consensus_sim/harness.rs
+        rust/node/psitest/compare.py
+        rust/node/psitest/src/host.rs
+        rust/node/psitest/tests/reject_callback.rs
+        rust/node/psitest/tests/run_action.rs
+        rust/psibase/src/checkers.rs
+        rust/psibase/src/claims.rs
+        rust/psibase/src/crypto.rs
+        rust/psibase/src/main.rs
+        rust/psibase/src/native_tables.rs
+        rust/psibase/src/rpc.rs
+        rust/psibase/src/services/auth_sig.rs
+        rust/psibase/src/tester.rs
+        rust/psibase/src/verifier.rs
+        rust/psibase/tests/claim_ids.rs
+        rust/psibase/tests/claims_vectors.rs
+        rust/psibase/tests/id_as_account.rs
+        rust/psibase/tests/p384.rs
+        rust/psibase/tests/sign_for_block.rs
+        rust/psibase_checker_list/src/lib.rs
+        rust/psibase_checker_list/tests/vector.rs
+        tools/roles-demo/roles-demo-check.sh
+        tools/roles-demo/roles-demo.sh
+    '''),
+    listed(SET, 'Hc', TEXT, '''
+        NEXT.md
+        doc/consensus/claims-build.md
+        doc/consensus/claims.md
+        doc/consensus/cpp-follows.md
+        doc/consensus/service-count.md
+        doc/consensus/state-deltas.md
+        doc/consensus/storage-billing.md
+        doc/consensus/tail-calls.md
+        doc/consensus/vectors/README.md
+        doc/consensus/vectors/claim-code.json
+        doc/src/development/front-ends/reference/external.md
+        doc/src/run-infrastructure/cli/psibase.md
+        doc/src/specifications/app-architecture/client-plugins/hosts.md
+        doc/verify-sig/lean/VerifySig.cpp
+        libraries/psibase/common/include/psibase/nativeTables.hpp
+        packages/local/XAdmin/ui/src/lib/open-signup.ts
+        packages/local/XAdmin/ui/wasm/wit/world.wit
+        packages/local/XSignup/test/XSignup-test.cpp
+        packages/system/AuthSig/client-plugin/api/schema.graphql
+        packages/system/AuthSig/client-plugin/api/src/lib.rs
+        packages/system/AuthSig/client-plugin/api/src/live.rs
+        packages/system/AuthSig/client-plugin/tests/callers.rs
+        packages/system/AuthSig/client-plugin/tests/live.rs
+        packages/system/AuthSig/client-plugin/tests/record.rs
+        packages/system/AuthSig/plugin/wit/world.wit
+        packages/system/AuthSig/record/src/lib.rs
+        packages/system/AuthSig/record/src/lists.rs
+        packages/system/AuthSig/record/tests/lists.rs
+        packages/system/AuthSig/test/src/AuthSig-control-test.cpp
+        packages/system/Credentials/plugin/src/lib.rs
+        packages/system/MultiAuth/client-plugin/api/src/lib.rs
+        packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
+        packages/system/MultiAuth/plugin/wit/world.wit
+        packages/system/Producers/plugin/wit/world.wit
+        packages/system/Transact/plugin/query-auth/src/lib.rs
+        packages/system/Transact/plugin/query-auth/wit/impl.wit
+        packages/system/Transact/plugin/transact/wit/world.wit
+        packages/system/Transact/test/VerifyFlagsService.cpp
+        packages/system/VirtualServer/service/src/tests/chain.rs
+        packages/user/CommonApi/common/packages/common-lib/src/index.ts
+        packages/user/CommonApi/common/packages/common-lib/src/verifier.ts
+        packages/user/Relay/carrier/src/main.rs
+        packages/user/Relay/core/src/lib.rs
+        packages/user/Relay/testing/src/lib.rs
+        rust/cargo-psibase/src/main.rs
+        rust/node/conformance/asker/src/lib.rs
+        rust/node/psinode-native/src/vm_engine.rs
+        rust/node/psinode-native/tests/common/index_services.rs
+        rust/node/psinode-prover/src/prover.rs
+        rust/node/psinode/tests/consensus_sim/named_block.rs
+        rust/node/psizam/src/admission/mod.rs
+        rust/node/psizam/tests/claim_code.rs
+        rust/psibase-load/src/bin/psibase-bank.rs
+        rust/psibase/tests/wif.rs
+        rust/psibase_client_plugin/src/host.rs
+        tools/schema-docs/page/tokens.client.schema.graphql
+    '''),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-options/capture/config_check.py  service, then rawData=1
+        rust/node/psinode-options/capture/config_corpus.py  "service": "verify-=6  service, then rawData=2
+        rust/node/psinode-options/fixtures/config-check.json  "service": "verify-=18  service, then rawData=17
+        rust/node/psinode-options/fixtures/config-corpus.json  "service": "verify-=30  service, then rawData=29
+    ''', why=KEY),
+    listed(SET, 'none', STAYS, '''
+        tools/schema-docs/page/docs.js  code id=1
+    ''', why=ELEMENT),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/header-v2.md  whose id=1
+        libraries/net/include/psibase/ConsensusRecord.hpp  named by its id=1
+        packages/user/Bridge/cli-view/tests/screen.rs  named by its id=2
+        packages/user/Bridge/client-plugin/api/src/lib.rs  named by its id=1
+        packages/user/Bridge/client-plugin/src/lib.rs  named by its id=1
+        packages/user/Bridge/client-plugin/tests/bridge.rs  named by its id=1
+        packages/user/Bridge/ui/src/app.test.tsx  named by its id=2
+        packages/user/Bridge/ui/src/lib/words.test.ts  named by its id=1
+        packages/user/Relay/client-plugin/src/lib.rs  named by its id=3
+        packages/user/Relay/service/src/lib.rs  whose id=1
+        rust/node/psinode/src/consensus_record.rs  named by its id=1
+    ''', why=CHAIN),
+    listed(SET, 'none', STAYS, '''
+        libraries/psibase/native/src/stateDelta.cpp  named by its id=1
+        packages/user/Ipfs/client-plugin/tests/apps.rs  not_an_id=3
+        packages/user/Ipfs/core/src/lib.rs  by its id=1
+        rust/node/psinode-native/src/state_delta_set.rs  named by its id=1
+    ''', why=FILE),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/block-stream.md  whose id=1
+    ''', why=REQUEST),
+    listed(SET, 'none', STAYS, '''
+        tools/schema-docs/page/tokens.docs.js  8 bytes or 16 hex beside code=1  by its id=1
+        tools/schema-docs/page/tokens.docs.json  8 bytes or 16 hex beside code=1  by its id=1
+    ''', why=REQUEST_AND_WIDE),
+    listed(SET, 'none', STAYS, '''
+        packages/system/SetCode/src/SetCode.cpp  code id=1
+    ''', why=STAGED),
+    listed(SET, 'none', STAYS, '''
+        packages/system/SetCode/service-rs/src/lib.rs  8 bytes or 16 hex beside code=1  code id=1
+    ''', why=STAGED_AND_WIDE),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/claim-gas.json  8 bytes or 16 hex beside code=1
+        doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md  8 bytes or 16 hex beside code=1
+        doc/rust-node-port-plan.md  8 bytes or 16 hex beside code=2
+        doc/src/specifications/app-architecture/client-plugins/handoff.md  8 bytes or 16 hex beside code=1
+        packages/system/SetCode/include/services/system/SetCode.hpp  8 bytes or 16 hex beside code=1
+        packages/user/Ipfs/APP.md  8 bytes or 16 hex beside code=1
+        packages/user/Tokens/docs/tokens.md  8 bytes or 16 hex beside code=1
+        rust/node/psizam/tests/engine.rs  8 bytes or 16 hex beside code=2
+        rust/psibase/src/app_deploy.rs  8 bytes or 16 hex beside code=1
+        tools/check-stored-modules.py  8 bytes or 16 hex beside code=2
+    ''', why=WIDE_OF),
+    listed(BROWSER, 'Hc', FORMS, '''
+        packages/user/Supervisor/ui/e2e/client-host.mjs
+        packages/user/Supervisor/ui/src/auth-record.test.ts
+        packages/user/Supervisor/ui/src/auth-record.ts
+        packages/user/Supervisor/ui/src/host-submit.test.ts
+        packages/user/Supervisor/ui/src/host/consent.ts
+        packages/user/Supervisor/ui/src/host/evidence.test.ts
+        packages/user/Supervisor/ui/src/host/inclusion-proof.ts
+        packages/user/Supervisor/ui/src/host/key-ids.test.ts
+        packages/user/Supervisor/ui/src/host/key-ids.ts
+        packages/user/Supervisor/ui/src/host/publish-roots-doors.test.ts
+        packages/user/Supervisor/ui/src/host/publish-roots-doors.ts
+        packages/user/Supervisor/ui/src/host/publish-roots.test.ts
+        packages/user/Supervisor/ui/src/host/publish-roots.ts
+        packages/user/Supervisor/ui/src/host/signed-rows.ts
+        packages/user/Supervisor/ui/src/host/transaction.ts
+        packages/user/Supervisor/ui/src/plugin/checkers-request.test.ts
+        packages/user/Supervisor/ui/src/plugin/empty-bytes.test.ts
+        packages/user/Supervisor/ui/src/plugin/plugin-host.ts
+        packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
+        packages/user/Supervisor/ui/src/sign-in/device.ts
+        packages/user/Supervisor/ui/src/sign-in/owner-tx.test.ts
+        packages/user/Supervisor/ui/src/stored-checker.ts
+        packages/user/Supervisor/ui/src/supervisor.ts
+        packages/user/Vault/ui/src/passkey/checker-label.test.ts
+        packages/user/Vault/ui/src/passkey/invite.test.ts
+        packages/user/Vault/ui/src/passkey/invite.ts
+        packages/user/Vault/ui/src/passkey/new-form.testkit.ts
+        packages/user/Vault/ui/src/passkey/signing.test.ts
+        packages/user/Vault/ui/src/passkey/signing.ts
+        packages/user/Vault/ui/src/passkey/signup.test.ts
+        packages/user/Vault/ui/src/passkey/signup.ts
+        rust/clpsi/src/checker.rs
+        rust/clpsi/src/checkers.rs
+        rust/clpsi/src/driver.rs
+        rust/clpsi/src/main.rs
+        rust/clpsi/tests/checkers_command.rs
+        rust/clpsi/tests/checkers_on_node.mjs
+        rust/clpsi/tests/new_form_walk.py
+    '''),
+    listed(BROWSER, '5m', SHOWS, '''
+        packages/system/AuthSig/ui/site/security-data.js
+        packages/system/MultiAuth/ui/new/account-page/key-member.test.ts
+        packages/system/MultiAuth/ui/new/account-page/security.test.ts
+        packages/user/Home/ui/e2e/roles.mjs
+        packages/user/Home/ui/src/roles-core.test.ts
+        packages/user/Home/ui/src/roles-hooks.test.ts
+        packages/user/Supervisor/ui/src/host/roles-wire.test.ts
+        packages/user/Supervisor/ui/src/host/roles-wire.ts
+    '''),
+    listed(BROWSER, '5m', TEXT, '''
+        packages/shared-ui/lib/fingerprint.ts
+        packages/system/AuthSig/ui/e2e/account-page.mjs
+        packages/system/AuthSig/ui/e2e/security-mock.mjs
+        packages/system/AuthSig/ui/site/hooks.js
+        packages/system/MultiAuth/ui/e2e/shared-account.mjs
+        packages/system/MultiAuth/ui/new/src/account-hooks.js
+        packages/user/Home/ui/src/roles-core.ts
+        packages/user/Home/ui/src/roles-hooks.ts
+    '''),
+    listed(BROWSER, 'Hc', TEXT, '''
+        packages/user/Host/plugin/types/wit/world.wit
+        packages/user/Supervisor/ui/src/queries/record.graphql
+        packages/user/Vault/ui/src/passkey/account-keys.ts
+        rust/clpsi/README.md
+    '''),
+    listed(BROWSER, 'none', STAYS, '''
+        packages/user/Vault/ui/src/passkey/secret-key.test.ts  whose id=1
+    ''', why=CHAIN),
+    listed(BROWSER, 'none', STAYS, '''
+        packages/user/Supervisor/ui/e2e/manage-keys.mjs  named by its id=1
+        packages/user/Supervisor/ui/e2e/request-record.plants.mjs  an id is=1
+    ''', why=REQUEST),
+    listed(BROWSER, 'none', STAYS, '''
+        packages/user/Home/ui/src/intro-wire.ts  16 hex digits=1
+    ''', why=WIDE_OF),
 )
 
 
