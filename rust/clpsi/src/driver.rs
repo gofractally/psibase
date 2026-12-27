@@ -1324,10 +1324,10 @@ impl Sub {
     }
 }
 
-/// A head's time as an update says it: whole seconds since 1970; none
-/// for a time that is no u32 of seconds.
+/// A head's time as an update says it: whole seconds since 1970, as the
+/// node said it with the block's events ([`Head`]).
 fn block_seconds(head: &Head) -> Option<u32> {
-    u32::try_from(head.time).ok()
+    Some(head.time)
 }
 
 /// The time of `block` for an update, where only the head's is known: the
@@ -12088,13 +12088,11 @@ pub(crate) mod tests {
         let runtime = never_run();
         let _entered = runtime.enter();
         let (mut driver, plugin, _home) = a_driver("update-time", false);
-        const DAY: i64 = 1_766_102_400;
+        const DAY: u32 = 1_766_102_400;
         let head = |block: u32| {
             events::Event::Head(Head {
                 block,
-                time: DAY + i64::from(block),
-                ref_block_suffix: 0,
-                ref_block_index: 0,
+                time: DAY + block,
             })
         };
         let updates = |plugin: &Fake| -> Vec<host::Update> {
@@ -12135,7 +12133,7 @@ pub(crate) mod tests {
         // the time of the block's own event.
         driver.socket_event(head(44));
         driver.settle();
-        expected.push(update(44, None, &[], Some(DAY as u32 + 44)));
+        expected.push(update(44, None, &[], Some(DAY + 44)));
         assert_eq!(updates(&plugin), expected);
         // Events of a block the host has heard nothing else of (the node
         // sends a transaction's while the block is being built): the time
@@ -12163,7 +12161,7 @@ pub(crate) mod tests {
         // ...and of the head's block it has the head's.
         driver.socket_event(head(47));
         driver.settle();
-        expected.push(update(47, None, &[], Some(DAY as u32 + 47)));
+        expected.push(update(47, None, &[], Some(DAY + 47)));
         driver.socket_event(events::Event::Answer {
             sub,
             block: 47,
@@ -12171,7 +12169,7 @@ pub(crate) mod tests {
             body: b"{}".to_vec(),
         });
         driver.settle();
-        expected.push(update(47, Some(b"{}"), &[], Some(DAY as u32 + 47)));
+        expected.push(update(47, Some(b"{}"), &[], Some(DAY + 47)));
         assert_eq!(updates(&plugin), expected);
         // A plugin that subscribes to the head now is told it with its time.
         asks_host(
@@ -12190,7 +12188,7 @@ pub(crate) mod tests {
         assert_eq!(method, NEXT);
         assert_eq!(
             psio::from_pssz::<host::Update>(&body).unwrap(),
-            update(47, Some(b""), &[], Some(DAY as u32 + 47))
+            update(47, Some(b""), &[], Some(DAY + 47))
         );
     }
 

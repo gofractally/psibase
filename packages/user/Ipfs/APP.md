@@ -428,9 +428,9 @@ psibase files upload ./todo-1 -S todo -a <node> [-s <key>]
 psibase files deploy ./todo-1 -S todo -a <node> [-s <key>]
 
 
-# The releases in the account's files. The one whose site is the folder
-# kept at /site is marked "live": the note reads the path, not what is
-# published.
+# The releases in the account's files. The one whose id is the id of the
+# folder kept at /site is marked "kept at /site": the note reads the path,
+# not what is published.
 psibase files ls -S todo -a <node>
 
 # Roll back: deploy a folder that is ALREADY in the account's files, by its
@@ -730,7 +730,7 @@ psibase files deploy --stored /todo-1 -S <app> -s app.key $NODE
 mytodoapp/: 3 entries, folder id bafybeieoh2…
   folder      1432097  bafybeih7qz…  site/  (app folder)
   folder      1432093  bafybeib2f3…  todo-1/  (app folder)
-  folder      1432097  bafybeih7qz…  todo-2/  (app folder; live)
+  folder      1432097  bafybeih7qz…  todo-2/  (app folder; kept at /site)
 
 mytodoapp deployed from mytodoapp/todo-1 (folder bafybeib2f3…), in one transaction
   …

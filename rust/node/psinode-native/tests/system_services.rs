@@ -14183,3 +14183,508 @@ fn auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_
     ];
     assert_eq!(seen, meant);
 }
+
+// ---------------------------------------------------------------------
+// WHAT BOUNDS THE RUN OF A PUSHED TRANSACTION ON A NODE THAT PRODUCES.
+// The chain is the one above, with the built `transact` and `cpu-limit`,
+// and the node has a watchdog as a running node has.
+//
+// THE RULE AS THE CODE HAS IT. A producer gives the run of a pushed
+// transaction no limit of its own (`BlockContext::push_transaction`,
+// `ForkDb::push_transaction`: the time limit there is for the proofs).
+// The one limit is the one a service arms with the host call
+// `setMaxCpuTime`. `transact`, where its resource monitoring is on, names
+// the payer to the billing service (`vserver`, `setBillableAcc`); that
+// calls `cpu-limit::setCpuLimit` with a limit where billing is enabled
+// and with none where it is not; and `cpu-limit` makes the host call only
+// for a limit. The run of a transaction counts no gas, and the end of the
+// block's time ends no run.
+//
+// WHAT THE RUNS SHOW. Where a limit is armed, a transaction whose action
+// never ends is cut at it, and the block goes on (the control, the first
+// test). Where none is armed, nothing ends it: on a chain with no billing
+// service, and with the billing service there and billing not enabled
+// (the two tests after it, which fail, and are put aside until the node
+// is mended: gofractally/psibase#3401).
+//
+// THE BILLING SERVICE is not among the built services of these tests.
+// What stands for it does the one thing of it that reaches a run's limit,
+// as its `setBillableAcc` does it: it calls the built `cpu-limit`, in the
+// run mode `rpc`, with a limit or with none. Everything else `transact`
+// tells it, it takes and does nothing with. (The billing service gives
+// none until its `enable_billing` has run: before its `init_billing`
+// there is no billing configuration, and that writes one that is not
+// enabled.)
+//
+// A RUN THAT NEVER ENDS CANNOT BE STOPPED FROM INSIDE ITS PROCESS by
+// anything but the node. So each run here is made in a process of its
+// own, which a test starts and which is ended from outside the run: by a
+// thread of its own that is not the run's, `HARD_LIMIT` after the
+// transaction was pushed; by the test, which kills it; and by itself at
+// `PROCESS_LIFE`, whoever is still there. A run that nothing cuts is so a
+// failed assertion with words, a few seconds on, and never a test that
+// hangs.
+
+/// The limit that is armed, where one is.
+const ARMED: std::time::Duration = std::time::Duration::from_millis(500);
+/// THE HARD LIMIT, from outside the run: a run that nothing of the node
+/// has ended this long after its transaction was pushed is ended with its
+/// process.
+const HARD_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long the process of a run lives at the most, the boot of its
+/// chain included.
+const PROCESS_LIFE: std::time::Duration = std::time::Duration::from_secs(60);
+/// What tells the process which run to make: the billing, and the loop.
+const WHICH_RUN: &str = "PSINODE_TEST_RUN_THAT_NEVER_ENDS";
+/// The line in which the process says what became of the run begins so.
+const REPORT: &str = "RUN-THAT-NEVER-ENDS";
+const THE_PROCESS: &str = "the_process_of_one_run_under_the_hard_limit";
+
+/// The loops: wasm and nothing else, and one that calls a cheap host
+/// function each time round.
+const LOOPS: [(&str, &str); 2] = [
+    ("a loop of wasm alone", ""),
+    (
+        "a loop that calls a host function",
+        "(call $setRetval (i32.const 0) (i32.const 0))",
+    ),
+];
+
+/// A service whose action never ends: a loop, with `body` in it.
+fn loops_for_ever(body: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (loop $again {body} (br $again))))"#
+    ))
+    .unwrap()
+}
+
+/// What stands for the billing service. Told the payer of a transaction
+/// (`setBillableAcc`), it calls the built `cpu-limit` in the run mode
+/// `rpc` (the value 1 of `call`'s flags): `setCpuLimit` with `limit`, as
+/// the billing service does where billing is enabled, or with none, as it
+/// does where it is not. Its own action `monitor` turns the resource
+/// monitoring of `transact` on, as the billing service's `init` does. A
+/// call of the two that is refused ends it in a trap. Any other action
+/// returns nothing.
+fn stands_for_billing(limit: Option<std::time::Duration>) -> Vec<u8> {
+    let data =
+        |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("\\{byte:02x}")).collect() };
+    let number = |method: &str| MethodNumber::from(method).value as i64;
+    let limit = psio::to_pssz(&(limit.map(|limit| limit.as_nanos() as u64),));
+    let on = psio::to_pssz(&(true,));
+    assert!(limit.len() <= 64 && on.len() <= 64);
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{limit_bytes}")
+  (data (i32.const 64) "{on_bytes}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64) (param $method i64) (param i32 i32)
+    (if (i64.eq (local.get $method) (i64.const {set_billable_acc}))
+      (then
+        (if (i64.lt_s
+              (call $call (i64.const {me}) (i64.const {cpu_limit}) (i64.const {set_cpu_limit})
+                (i32.const 0) (i32.const {limit_size}) (i64.const 1)
+                (i32.const 512) (i32.const 256))
+              (i64.const 0))
+          (then (unreachable)))))
+    (if (i64.eq (local.get $method) (i64.const {monitor}))
+      (then
+        (if (i64.lt_s
+              (call $call (i64.const {me}) (i64.const {transact}) (i64.const {res_monitoring})
+                (i32.const 64) (i32.const {on_size}) (i64.const 0)
+                (i32.const 512) (i32.const 256))
+              (i64.const 0))
+          (then (unreachable)))))))"#,
+        limit_bytes = data(&limit),
+        limit_size = limit.len(),
+        on_bytes = data(&on),
+        on_size = on.len(),
+        me = account("vserver").value as i64,
+        set_billable_acc = number("setBillableAcc"),
+        cpu_limit = account("cpu-limit").value as i64,
+        set_cpu_limit = number("setCpuLimit"),
+        monitor = number("monitor"),
+        transact = psibase::TRANSACTION_SERVICE.value as i64,
+        res_monitoring = number("resMonitoring"),
+    ))
+    .unwrap()
+}
+
+/// How often a transaction's run called `cpu-limit::setCpuLimit`, by its
+/// trace.
+fn asked_for_a_limit(trace: &psibase::TransactionTrace) -> usize {
+    fn within(trace: &psibase::ActionTrace) -> usize {
+        let here = trace.action.service == account("cpu-limit")
+            && trace.action.method == MethodNumber::from("setCpuLimit");
+        let below: usize = trace
+            .inner_traces
+            .iter()
+            .map(|inner| match &inner.inner {
+                psibase::InnerTraceEnum::ActionTrace(trace) => within(trace),
+                _ => 0,
+            })
+            .sum();
+        usize::from(here) + below
+    }
+    trace.action_traces.iter().map(within).sum()
+}
+
+/// THE PROCESS OF ONE RUN. Started by [`pushed_on_a_producing_node`], which
+/// says which run in [`WHICH_RUN`]; started by anything else it does
+/// nothing. It boots the chain, and in one block pushes an ordinary
+/// transaction, then the transaction whose action never ends, then an
+/// ordinary one again, and says in one line what became of the second.
+#[test]
+#[ignore = "no test by itself: the process that the tests of a run that never ends start"]
+fn the_process_of_one_run_under_the_hard_limit() {
+    use std::io::Write;
+    let Ok(which) = std::env::var(WHICH_RUN) else {
+        return;
+    };
+    // This process ends, whatever becomes of the run in it and of the
+    // test that started it.
+    std::thread::spawn(|| {
+        std::thread::sleep(PROCESS_LIFE);
+        std::process::abort();
+    });
+    let (billing, body) = which.split_once('/').expect("the billing, and the loop");
+    let (_, body) = LOOPS[body.parse::<usize>().unwrap()];
+    let mut more = vec![("loops", 0, loops_for_ever(body))];
+    match billing {
+        "none" => {}
+        "not-enabled" => more.push(("vserver", 0, stands_for_billing(None))),
+        "enabled" => more.push(("vserver", 0, stands_for_billing(Some(ARMED)))),
+        other => panic!("no such billing: {other}"),
+    }
+    let mut chain = entries_chain("never-ends", more);
+    // As a running node has it: a run of this node can be cut.
+    *chain.system_context.watchdog_manager.borrow_mut() = Some(std::sync::Arc::new(
+        psinode_native::watchdog::WatchdogManager::new(),
+    ));
+    let alice_asks = || {
+        action(
+            "alice",
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account("alice"),)),
+        )
+    };
+    if billing != "none" {
+        // The resource monitoring of `transact` is turned on, in a
+        // transaction of a block before
+        let bc = chain.block();
+        bc.call_start_block().unwrap();
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![action("alice", "vserver", "monitor", Vec::new())],
+        )
+        .unwrap();
+        chain.finish(bc);
+    }
+    assert_eq!(
+        chain.call_started("alice", "transact", "isResMonitoring", Vec::new()),
+        Ok(psio::to_pssz(&(billing != "none")))
+    );
+
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    // An ordinary transaction first: whether its run asked for a limit
+    let (trace, result) =
+        bc.push_transaction(signed(tapos_of(&chain, 5), vec![alice_asks()]), true, true);
+    result.map_err(|e| e.what()).unwrap();
+    let asked = asked_for_a_limit(&trace);
+    // (two: the node's own transaction at the start of the block,
+    // `startBlock`, and that one)
+    let before = bc.current.borrow().transactions.len();
+
+    // THE TRANSACTION WHOSE ACTION NEVER ENDS, and the hard limit from
+    // outside its run
+    let never = signed(
+        tapos_of(&chain, 5),
+        vec![action("alice", "loops", "run", Vec::new())],
+    );
+    let (ended, wait) = std::sync::mpsc::channel::<()>();
+    let begun = std::time::Instant::now();
+    let outside = std::thread::spawn(move || {
+        if wait.recv_timeout(HARD_LIMIT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            println!(
+                "\n{REPORT}\tstill-running\t{}\t{asked}",
+                begun.elapsed().as_millis()
+            );
+            let _ = std::io::stdout().flush();
+            std::process::exit(0);
+        }
+    });
+    let (trace, result) = bc.push_transaction(never, true, true);
+    let after = begun.elapsed();
+    ended.send(()).unwrap();
+    outside.join().unwrap();
+
+    // The node ended it (or it ended, which a loop does not)
+    let one_line = |text: String| text.replace(['\n', '\t'], " ");
+    let error = one_line(result.err().map_or("-".to_string(), |e| e.what()));
+    let cause = trace
+        .cause
+        .map_or("-".to_string(), |cause| cause.to_string());
+    let in_block = bc.current.borrow().transactions.len();
+    // What the block is after it: an ordinary transaction more
+    let next = one_line(
+        push(&bc, tapos_of(&chain, 6), vec![alice_asks()])
+            .err()
+            .unwrap_or("ok".to_string()),
+    );
+    let at_the_end = bc.current.borrow().transactions.len();
+    chain.finish(bc);
+    println!(
+        "\n{REPORT}\tended\t{}\t{asked}\t{cause}\t{before}\t{in_block}\t{at_the_end}\t{next}\t{error}",
+        after.as_millis()
+    );
+    let _ = std::io::stdout().flush();
+}
+
+/// What became of a transaction whose action never ends.
+#[derive(Debug)]
+enum Became {
+    /// The node ended its run.
+    Cut {
+        /// How long after the transaction was pushed
+        after: std::time::Duration,
+        error: String,
+        cause: Option<u8>,
+        /// How many transactions the block held before it was pushed
+        before: usize,
+        /// How many when its run was ended
+        in_block: usize,
+        /// How many when the block was finished (one more was pushed
+        /// after it)
+        at_the_end: usize,
+        /// What the one pushed after it came to
+        next: String,
+    },
+    /// Nothing of the node had ended its run when the hard limit passed,
+    /// this long after the transaction was pushed: it was ended with its
+    /// process, from outside.
+    StillRunning { after: std::time::Duration },
+}
+
+/// A transaction whose action never ends, pushed on a node that
+/// produces, in a process of its own
+/// ([`the_process_of_one_run_under_the_hard_limit`]). `billing`: "none"
+/// (the chain has no billing service), "not-enabled" or "enabled".
+/// `body`: which of [`LOOPS`]. What became of it, and how often the run of
+/// an ordinary transaction of the same block asked for a limit.
+fn pushed_on_a_producing_node(billing: &str, body: usize) -> (Became, usize) {
+    let answer = in_a_process_of_its_own(billing, body);
+    println!(
+        "billing {billing}, {}: a limit asked for {} times, {:?}",
+        LOOPS[body].0, answer.1, answer.0
+    );
+    answer
+}
+
+/// Each of [`LOOPS`] in turn, all of them run and said before anything is
+/// asserted of one.
+fn each_loop_pushed(billing: &str) -> Vec<(&'static str, Became, usize)> {
+    let runs: Vec<_> = (0..LOOPS.len())
+        .map(|body| pushed_on_a_producing_node(billing, body))
+        .collect();
+    LOOPS
+        .iter()
+        .zip(runs)
+        .map(|((named, _), (became, asked))| (*named, became, asked))
+        .collect()
+}
+
+/// [`pushed_on_a_producing_node`]: the process started, ended where it
+/// does not end by itself, and what it said read.
+fn in_a_process_of_its_own(billing: &str, body: usize) -> (Became, usize) {
+    use std::io::Read;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", THE_PROCESS, "--ignored", "--nocapture"])
+        .env(WHICH_RUN, format!("{billing}/{body}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let id = process.id();
+    // What it says, as it says it
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let filled = said.clone();
+        std::thread::spawn(move || {
+            let mut bytes = [0u8; 4096];
+            while let Ok(count @ 1..) = pipe.read(&mut bytes) {
+                filled.lock().unwrap().extend_from_slice(&bytes[..count]);
+            }
+        });
+        move || String::from_utf8_lossy(&said.lock().unwrap()).into_owned()
+    };
+    let said = read(Box::new(process.stdout.take().unwrap()));
+    let errors = read(Box::new(process.stderr.take().unwrap()));
+    let report = || -> Option<String> {
+        let said = said();
+        let line = said.lines().find(|line| line.starts_with(REPORT))?;
+        Some(line.to_string())
+    };
+    // It ends by itself: when the run was cut, at the hard limit, or at
+    // the end of its life. Where it does not, it is killed: at the end of
+    // its life, or two seconds after it has said what it has to say.
+    let begun = Instant::now();
+    let mut reported = None;
+    while process.try_wait().unwrap().is_none() {
+        if reported.is_none() && report().is_some() {
+            reported = Some(Instant::now());
+        }
+        let late = begun.elapsed() > PROCESS_LIFE + Duration::from_secs(5)
+            || reported.is_some_and(|at: Instant| at.elapsed() > Duration::from_secs(2));
+        if late {
+            let _ = process.kill();
+            let _ = process.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // (the last of what it said)
+    std::thread::sleep(Duration::from_millis(100));
+    // What a process that was ended with its run still going left
+    // behind: the folder of its chain
+    let left = format!("psinode-native-test-{id}-");
+    let left_behind = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&left))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    for folder in left_behind() {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    assert_eq!(left_behind(), Vec::<std::path::PathBuf>::new());
+    let Some(report) = report() else {
+        panic!(
+            "the process of the run did not say what became of it:\n{}\n{}",
+            said(),
+            errors()
+        );
+    };
+    let fields: Vec<&str> = report.split('\t').collect();
+    let after = Duration::from_millis(fields[2].parse().unwrap());
+    let asked = fields[3].parse().unwrap();
+    let became = match fields[1] {
+        "still-running" => Became::StillRunning { after },
+        "ended" => Became::Cut {
+            after,
+            cause: fields[4].parse().ok(),
+            before: fields[5].parse().unwrap(),
+            in_block: fields[6].parse().unwrap(),
+            at_the_end: fields[7].parse().unwrap(),
+            next: fields[8].to_string(),
+            error: fields[9..].join("\t"),
+        },
+        other => panic!("{other}: {report}"),
+    };
+    (became, asked)
+}
+
+/// What a run that was cut is: ended by the node's watchdog, with the
+/// node's words and cause, under the hard limit. The transaction is not
+/// in the block, and the block goes on: what it held before is there, and
+/// one transaction pushed after it is applied.
+fn cut_and_the_block_goes_on(became: &Became, named: &str) -> std::time::Duration {
+    let (after, error, cause, before, in_block, at_the_end, next) = match became {
+        Became::Cut {
+            after,
+            error,
+            cause,
+            before,
+            in_block,
+            at_the_end,
+            next,
+        } => (after, error, cause, before, in_block, at_the_end, next),
+        Became::StillRunning { after } => panic!(
+            "{named}: THE NODE DID NOT END THE RUN of a transaction whose action never ends. \
+             It was still running {} ms after the transaction was pushed, when its process \
+             was ended from outside. Nothing of the node bounds it.",
+            after.as_millis()
+        ),
+    };
+    assert!(*after < HARD_LIMIT, "{named}: {became:?}");
+    assert_eq!(
+        (error.as_str(), *cause),
+        ("transaction timed out", Some(1)),
+        "{named}"
+    );
+    assert_eq!(
+        (*before, *in_block, *at_the_end, next.as_str()),
+        (2, 2, 3, "ok"),
+        "{named}"
+    );
+    *after
+}
+
+/// THE CONTROL: WHERE BILLING ARMS A LIMIT, A RUN THAT NEVER ENDS IS CUT
+/// AT IT. The billing is there, the resource monitoring of `transact` is
+/// on, and the run of every transaction asks for a limit once and is
+/// given one. The transaction whose action never ends is ended by the
+/// watchdog when the limit has passed and not before, with the node's
+/// words and cause; it is not in the block, and the block goes on. With
+/// either loop. This is what the two tests after it would see.
+#[test]
+fn a_pushed_transaction_that_never_ends_is_cut_at_the_limit_billing_armed() {
+    for (named, became, asked) in each_loop_pushed("enabled") {
+        assert_eq!(asked, 1, "{named}");
+        let after = cut_and_the_block_goes_on(&became, named);
+        assert!(after >= ARMED, "{named}: cut before the limit, {became:?}");
+    }
+}
+
+/// A CHAIN WITH NO BILLING SERVICE: `transact` has no row of resource
+/// monitoring, names no payer to anybody, and no run asks for a limit.
+/// The run of a transaction whose action never ends must be ended by the
+/// node all the same.
+///
+/// IT IS NOT. As run: with either loop the transaction was still running
+/// when the hard limit passed, three seconds after it was pushed, and its
+/// process was ended from outside.
+#[test]
+#[ignore = "gofractally/psibase#3401: on a chain with no billing service nothing bounds the \
+            run of a pushed transaction on a node that produces, and one that never ends is \
+            never cut"]
+fn a_pushed_transaction_that_never_ends_is_cut_on_a_chain_with_no_billing_service() {
+    for (named, became, asked) in each_loop_pushed("none") {
+        assert_eq!(asked, 0, "{named}");
+        cut_and_the_block_goes_on(&became, named);
+    }
+}
+
+/// THE BILLING SERVICE IS THERE AND BILLING IS NOT ENABLED: the resource
+/// monitoring of `transact` is on, the run of every transaction asks for
+/// a limit once, and is given none. The run of a transaction whose action
+/// never ends must be ended by the node all the same.
+///
+/// IT IS NOT. As run: with either loop the transaction was still running
+/// when the hard limit passed, three seconds after it was pushed, and its
+/// process was ended from outside.
+#[test]
+#[ignore = "gofractally/psibase#3401: where billing is not enabled nothing bounds the run \
+            of a pushed transaction on a node that produces, and one that never ends is never \
+            cut"]
+fn a_pushed_transaction_that_never_ends_is_cut_where_billing_is_not_enabled() {
+    for (named, became, asked) in each_loop_pushed("not-enabled") {
+        assert_eq!(asked, 1, "{named}");
+        cut_and_the_block_goes_on(&became, named);
+    }
+}
