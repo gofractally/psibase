@@ -3175,6 +3175,548 @@ fn producers_its_rows_checks_and_texts() {
     );
 }
 
+// THE PRODUCERS' OWN DECISIONS (gofractally/psibase#2484), on the node. A
+// change of the producers is opened by one of them (`propose`), voted on
+// by their ACCOUNTS (`vote`) and made by the yes that reaches the number
+// needed; however a decision ends, its record is erased and how it ended
+// is kept and said. Held here: the stored module's records as the chain
+// holds them, its UI events as the node keeps them, and its texts. (The
+// rules, one by one, are held by the service's own tests,
+// packages/system/Producers/service-rs/src/tests.rs.)
+
+use psibase::services::producers::Change;
+
+const VOTE_YES: u8 = psibase::services::producers::YES;
+const VOTE_NO: u8 = psibase::services::producers::NO;
+const DECISION_LIFETIME: u32 = 604_800;
+const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
+const NO_SUCH_DECISION: &str = "no such decision";
+
+/// The service's record of an open decision (its table 3)
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct DecisionRow {
+    id: u32,
+    change: Change,
+    proposer: AccountNumber,
+    proposed: u32,
+    expires: u32,
+    yes: Vec<AccountNumber>,
+    no: Vec<AccountNumber>,
+    kind: u8,
+    subject: u64,
+}
+
+/// How a decision ended: the service's record of it (its table 5), and
+/// the data of the event that says it (`Decided`). `outcome`: 1 applied,
+/// 2 refused, 3 expired, 4 withdrawn, 5 void.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct DecisionEnd {
+    id: u32,
+    change: Change,
+    outcome: u8,
+    yes: u8,
+    no: u8,
+    block: u32,
+    at: u32,
+}
+
+/// The data of the service's UI events, by their bits
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProducersSaid {
+    /// bit 0: the account, its node's address, its key's service, the
+    /// hash of its packed key, whether the key is proven, whether it has
+    /// a finality key
+    CandidateSet(
+        AccountNumber,
+        psio::pssz::BoundedString<256>,
+        AccountNumber,
+        [u8; 32],
+        bool,
+        bool,
+    ),
+    /// bit 1
+    CandidateGone(AccountNumber),
+    /// bit 2: the number, the change, the proposer, when, open until
+    Proposed(u32, Change, AccountNumber, u32, u32),
+    /// bit 3: the number, the voter, the vote
+    Voted(u32, AccountNumber, u8),
+    /// bit 4
+    Decided(DecisionEnd),
+}
+
+/// What one action of `producers` did by itself in a block: its answer,
+/// and the UI events the service left in the block, in order, each with
+/// who is sent it (`None`: anybody).
+struct ProducersDid {
+    answer: Result<Vec<u8>, String>,
+    said: Vec<(Option<Vec<AccountNumber>>, ProducersSaid)>,
+    /// The block's number and its time
+    block: u32,
+    at: u32,
+}
+
+/// An action of `producers`, by itself in a block one second after the
+/// head, or `later` seconds more. The block's header says the head is
+/// final (read only where the chain has more than one producer), so a set
+/// the producers decided is in force two blocks after the block that
+/// decided it.
+fn producers_act(
+    chain: &mut Chain,
+    later: u32,
+    sender: AccountNumber,
+    method: &str,
+    args: Vec<u8>,
+) -> ProducersDid {
+    let head = status(chain).head.unwrap().header;
+    let at = seconds(head.time) + 1 + i64::from(later);
+    let bc = BlockContext::new(
+        &chain.system_context,
+        chain.revision.clone(),
+        chain.writer.clone(),
+        true,
+    )
+    .unwrap();
+    bc.start(
+        Some(psibase::block_time_from_seconds(at).unwrap()),
+        AccountNumber::default(),
+        0,
+        head.blockNum,
+    )
+    .unwrap();
+    let tc = TransactionContext::new(
+        &bc,
+        Rc::new(SignedTransaction::default()),
+        DbMode::transaction(),
+    );
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let result = tc.exec_non_trx_action(
+        0,
+        packed_empty(Action {
+            sender,
+            service: account("producers"),
+            method: MethodNumber::from(method),
+            rawData: args.into(),
+        }),
+    );
+    let trace = tc.take_trace();
+    let (answer, said) = match result {
+        Ok(()) => {
+            session.commit().unwrap();
+            (
+                Ok(trace.action_traces[0].raw_retval.clone().into()),
+                producers_said(&bc),
+            )
+        }
+        Err(e) => {
+            tc.set_failed();
+            drop(session);
+            (Err(e.what()), Vec::new())
+        }
+    };
+    drop(tc);
+    chain.finish(bc);
+    ProducersDid {
+        answer,
+        said,
+        block: head.blockNum + 1,
+        at: at as u32,
+    }
+}
+
+/// The UI events of `producers` in the block so far
+fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, ProducersSaid)> {
+    bc.events
+        .borrow()
+        .iter()
+        // (a UI event: kind 0)
+        .filter(|e| e.service == account("producers") && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("an event the node takes");
+            let data = &event.data;
+            let said = match event.r#type & ((1 << 56) - 1) {
+                1 => {
+                    let (account, endpoint, service, id, proven, finality) =
+                        psio::from_pssz(data).unwrap();
+                    ProducersSaid::CandidateSet(account, endpoint, service, id, proven, finality)
+                }
+                2 => {
+                    let (account,) = psio::from_pssz(data).unwrap();
+                    ProducersSaid::CandidateGone(account)
+                }
+                4 => {
+                    let (id, change, proposer, proposed, expires) = psio::from_pssz(data).unwrap();
+                    ProducersSaid::Proposed(id, change, proposer, proposed, expires)
+                }
+                8 => {
+                    let (id, voter, vote) = psio::from_pssz(data).unwrap();
+                    ProducersSaid::Voted(id, voter, vote)
+                }
+                16 => ProducersSaid::Decided(psio::from_pssz(data).unwrap()),
+                other => panic!("producers has no event of bit {other:#x}"),
+            };
+            (event.readers, said)
+        })
+        .collect()
+}
+
+/// producers' record of table `table` under `key` (its first index)
+fn producers_row<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(
+    chain: &Chain,
+    table: u16,
+    key: &[u8],
+) -> Option<T> {
+    let bc = chain.block();
+    let mut at = psio::to_key(&(account("producers"), table, 0u8));
+    at.extend_from_slice(key);
+    bc.db
+        .kv_get_raw(DbId::Service, &at)
+        .unwrap()
+        .map(|row| psio::from_pssz(&row.to_vec()).unwrap())
+}
+
+fn open_decision(chain: &Chain, id: u32) -> Option<DecisionRow> {
+    producers_row(chain, 3, &psio::to_key(&id))
+}
+
+fn decision_end(chain: &Chain, id: u32) -> Option<DecisionEnd> {
+    producers_row(chain, 5, &psio::to_key(&id))
+}
+
+fn names_in_force(chain: &Chain) -> Vec<AccountNumber> {
+    match &status(chain).consensus.current.data {
+        ConsensusData::CftConsensus(cft) => cft.producers.iter().map(|p| p.name).collect(),
+        other => panic!("the chain of the test is CFT: {other:?}"),
+    }
+}
+
+#[test]
+fn producers_decide_a_change_by_the_votes_of_their_accounts() {
+    let mut chain = Chain::new("producers-decisions");
+    let no = |did: ProducersDid, text: &str| refused_by("producers", did.answer, text);
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    // The chain of the test has one producer, the name 0 that makes its
+    // blocks. The test sends its actions as that name (no transaction
+    // could: it is no account).
+    let zero = AccountNumber::new(0);
+    let alice = account("alice");
+    let bob = account("bob");
+    let asks = |change: &Change| psio::to_pssz(&(change.clone(),));
+    let vote = |id: u32, vote: u8| psio::to_pssz(&(id, vote));
+    let numbered = |id: u32| psio::to_pssz(&(id,));
+    let candidate =
+        |endpoint: &str| psio::to_pssz(&(endpoint.to_string(), Claim::default(), Vec::<u8>::new()));
+    let most = Change::MaxProducers(5);
+    assert_eq!(names_in_force(&chain), vec![zero]);
+
+    // ONLY A PRODUCER IN FORCE opens a decision or votes.
+    no(
+        producers_act(&mut chain, 0, alice, "propose", asks(&most)),
+        NOT_A_PRODUCER,
+    );
+    no(
+        producers_act(&mut chain, 0, alice, "vote", vote(1, VOTE_YES)),
+        NOT_A_PRODUCER,
+    );
+    no(
+        producers_act(&mut chain, 0, zero, "vote", vote(1, 3)),
+        "a vote is 0 (none), 1 (yes) or 2 (no)",
+    );
+    no(
+        producers_act(&mut chain, 0, zero, "vote", vote(1, VOTE_YES)),
+        NO_SUCH_DECISION,
+    );
+    no(
+        producers_act(&mut chain, 0, zero, "withdraw", numbered(1)),
+        NO_SUCH_DECISION,
+    );
+    // What cannot be decided as things stand is refused when it is
+    // proposed, with the reason.
+    no(
+        producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice))),
+        "alice is not a registered candidate",
+    );
+    no(
+        producers_act(&mut chain, 0, zero, "propose", asks(&Change::Remove(zero))),
+        "The last producer cannot be removed",
+    );
+    no(
+        producers_act(
+            &mut chain,
+            0,
+            zero,
+            "propose",
+            asks(&Change::SnapshotInterval(3_600)),
+        ),
+        "the snapshot interval is not decided here yet",
+    );
+    assert_eq!(open_decision(&chain, 1), None);
+
+    // A CANDIDATE is said to anybody, whole, when it registers.
+    let did = producers_act(&mut chain, 0, alice, "regCandidate", candidate("a:1"));
+    assert_eq!(did.answer, nothing);
+    let no_key: [u8; 32] = psibase::sha256(&psio::to_pssz(&Claim::default())).into();
+    assert_eq!(
+        did.said,
+        vec![(
+            None,
+            ProducersSaid::CandidateSet(
+                alice,
+                psio::pssz::BoundedString("a:1".into()),
+                zero,
+                no_key,
+                false,
+                false
+            )
+        )]
+    );
+
+    // ONE PRODUCER IS ENOUGH ALONE: its proposal is its yes, the change is
+    // made by the action that proposes it, and nothing stays open. The
+    // open decision is said to the producers and to the candidate it
+    // would admit; how it ended, to anybody.
+    let admit = Change::Admit(alice);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&admit));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&1u32)));
+    let ended = DecisionEnd {
+        id: 1,
+        change: admit.clone(),
+        outcome: 1,
+        yes: 1,
+        no: 0,
+        block: did.block,
+        at: did.at,
+    };
+    assert_eq!(
+        did.said,
+        vec![
+            (
+                Some(vec![zero, alice]),
+                ProducersSaid::Proposed(1, admit.clone(), zero, did.at, did.at + DECISION_LIFETIME)
+            ),
+            (None, ProducersSaid::Decided(ended.clone())),
+        ]
+    );
+    assert_eq!(open_decision(&chain, 1), None);
+    assert_eq!(decision_end(&chain, 1), Some(ended));
+    // The set it made is pending from that block, and changes nothing
+    // until it is in force: alice is no producer yet.
+    let next = status(&chain).consensus.next.unwrap();
+    assert_eq!(next.blockNum, did.block);
+    assert_eq!(
+        next.consensus.data,
+        ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![
+                Producer {
+                    name: zero,
+                    auth: Claim::default(),
+                    finality: None
+                },
+                producer("alice")
+            ],
+        })
+    );
+    no(
+        producers_act(&mut chain, 0, alice, "propose", asks(&most)),
+        NOT_A_PRODUCER,
+    );
+    // In force (the block before said the deciding block is final).
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    assert!(status(&chain).consensus.next.is_none());
+
+    // TWO PRODUCERS: a change needs both. The proposal stays open with its
+    // proposer's yes, as the service's record of it.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&most));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
+    assert_eq!(
+        did.said,
+        vec![(
+            Some(vec![zero, alice]),
+            ProducersSaid::Proposed(2, most.clone(), zero, did.at, did.at + DECISION_LIFETIME)
+        )]
+    );
+    let open = DecisionRow {
+        id: 2,
+        change: most.clone(),
+        proposer: zero,
+        proposed: did.at,
+        expires: did.at + DECISION_LIFETIME,
+        yes: vec![zero],
+        no: vec![],
+        kind: 3,
+        subject: 5,
+    };
+    assert_eq!(open_decision(&chain, 2), Some(open.clone()));
+    assert_eq!(decision_end(&chain, 2), None);
+    // The same change proposed again is the same decision, and a vote
+    // the account already has there changes nothing and says nothing.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&most));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
+    assert_eq!(did.said, vec![]);
+    assert_eq!(open_decision(&chain, 2), Some(open));
+    // A no that leaves too few to carry it closes it: refused.
+    let did = producers_act(&mut chain, 0, alice, "vote", vote(2, VOTE_NO));
+    assert_eq!(did.answer, nothing);
+    let ended = DecisionEnd {
+        id: 2,
+        change: most.clone(),
+        outcome: 2,
+        yes: 1,
+        no: 1,
+        block: did.block,
+        at: did.at,
+    };
+    assert_eq!(
+        did.said,
+        vec![
+            (
+                Some(vec![zero, alice]),
+                ProducersSaid::Voted(2, alice, VOTE_NO)
+            ),
+            (None, ProducersSaid::Decided(ended.clone())),
+        ]
+    );
+    assert_eq!(open_decision(&chain, 2), None);
+    assert_eq!(decision_end(&chain, 2), Some(ended));
+    let most_now = |chain: &mut Chain| {
+        producers_act(chain, 0, bob, "getMaxProds", Vec::new())
+            .answer
+            .unwrap()
+    };
+    assert_eq!(most_now(&mut chain), psio::to_pssz(&13u8));
+
+    // The yes that reaches the number needed makes the change.
+    let did = producers_act(&mut chain, 0, alice, "propose", asks(&most));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&3u32)));
+    assert_eq!(most_now(&mut chain), psio::to_pssz(&13u8));
+    let did = producers_act(&mut chain, 0, zero, "vote", vote(3, VOTE_YES));
+    assert_eq!(did.answer, nothing);
+    assert_eq!(
+        did.said,
+        vec![
+            (
+                Some(vec![zero, alice]),
+                ProducersSaid::Voted(3, zero, VOTE_YES)
+            ),
+            (
+                None,
+                ProducersSaid::Decided(DecisionEnd {
+                    id: 3,
+                    change: most.clone(),
+                    outcome: 1,
+                    yes: 2,
+                    no: 0,
+                    block: did.block,
+                    at: did.at,
+                })
+            ),
+        ]
+    );
+    assert_eq!(open_decision(&chain, 3), None);
+    assert_eq!(most_now(&mut chain), psio::to_pssz(&5u8));
+
+    // A DECISION IS OPEN FOR A WEEK. A vote on one that is past its time
+    // retires it as expired and counts for nothing.
+    let leave = Change::Remove(alice);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&leave));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&4u32)));
+    let expires = did.at + DECISION_LIFETIME;
+    assert_eq!(open_decision(&chain, 4).unwrap().expires, expires);
+    let did = producers_act(
+        &mut chain,
+        DECISION_LIFETIME,
+        alice,
+        "vote",
+        vote(4, VOTE_YES),
+    );
+    assert_eq!(did.answer, nothing);
+    assert!(did.at >= expires);
+    assert_eq!(
+        did.said,
+        vec![(
+            None,
+            ProducersSaid::Decided(DecisionEnd {
+                id: 4,
+                change: leave.clone(),
+                outcome: 3,
+                yes: 1,
+                no: 0,
+                block: did.block,
+                at: did.at,
+            })
+        )]
+    );
+    assert_eq!(open_decision(&chain, 4), None);
+    assert!(status(&chain).consensus.next.is_none());
+
+    // ITS PROPOSER TAKES A DECISION BACK, and nobody else.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&leave));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&5u32)));
+    no(
+        producers_act(&mut chain, 0, alice, "withdraw", numbered(5)),
+        "only its proposer takes a decision back",
+    );
+    let did = producers_act(&mut chain, 0, zero, "withdraw", numbered(5));
+    assert_eq!(did.answer, nothing);
+    assert_eq!(
+        did.said,
+        vec![(
+            None,
+            ProducersSaid::Decided(DecisionEnd {
+                id: 5,
+                change: leave,
+                outcome: 4,
+                yes: 1,
+                no: 0,
+                block: did.block,
+                at: did.at,
+            })
+        )]
+    );
+    assert_eq!(open_decision(&chain, 5), None);
+
+    // A CANDIDATE THAT LEAVES ends the decision to admit it: void.
+    let did = producers_act(&mut chain, 0, bob, "regCandidate", candidate("b:1"));
+    assert_eq!(did.answer, nothing);
+    let admit = Change::Admit(bob);
+    let did = producers_act(&mut chain, 0, alice, "propose", asks(&admit));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&6u32)));
+    assert_eq!(
+        did.said,
+        vec![(
+            Some(vec![zero, alice, bob]),
+            ProducersSaid::Proposed(6, admit.clone(), alice, did.at, did.at + DECISION_LIFETIME)
+        )]
+    );
+    let did = producers_act(&mut chain, 0, bob, "unregCand", Vec::new());
+    assert_eq!(did.answer, nothing);
+    assert_eq!(
+        did.said,
+        vec![
+            (None, ProducersSaid::CandidateGone(bob)),
+            (
+                None,
+                ProducersSaid::Decided(DecisionEnd {
+                    id: 6,
+                    change: admit,
+                    outcome: 5,
+                    yes: 1,
+                    no: 0,
+                    block: did.block,
+                    at: did.at,
+                })
+            ),
+        ]
+    );
+    assert_eq!(open_decision(&chain, 6), None);
+    // The results are kept, each under its number.
+    assert_eq!(
+        (1..=7)
+            .map(|id| decision_end(&chain, id).map(|end| end.outcome))
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(2), Some(1), Some(3), Some(4), Some(5), None]
+    );
+}
+
 /// Whether `holder` holds this code at setcode (`holdCode`)
 fn held(chain: &Chain, holder: &str, hash: &psibase::Checksum256) -> bool {
     setcode_row(chain, 4, &psio::to_key(&(account(holder), *hash, 0u8, 1u8))).is_some()
