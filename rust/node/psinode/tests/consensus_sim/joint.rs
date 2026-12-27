@@ -516,12 +516,21 @@ fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
     assert_eq!(pruned.light_record_errors, 0);
 }
 
-/// The code of a verify service: a module that does nothing, different for
-/// each `tag`. (The C++ case installs VerifyK1.wasm and VerifyR1.wasm;
-/// what the code does is not what is tested.)
+/// The code of a verify service: a module that accepts whatever it is
+/// asked, by answering `true` (the one byte 01: a claim's code accepts in
+/// no other way), different for each `tag`. (The C++ case installs
+/// VerifyK1.wasm and VerifyR1.wasm; what the code checks is not what is
+/// tested.)
 fn verify_code(tag: u8) -> Vec<u8> {
     wat::parse_str(format!(
-        r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const {tag})))"#
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1)))
+  (func (export "tag") (result i32) (i32.const {tag})))"#
     ))
     .unwrap()
 }

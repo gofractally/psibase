@@ -682,10 +682,13 @@ fn a_node_told_of_its_own_set_with_another_id_stays_committed_to_the_first() {
 /// A verify service that tells keys apart. A claim holds four bytes
 /// 0xB1 (the first key) or four bytes 0xB2 (the second); the proof of
 /// the first key is bytes 0xA1 and of the second 0xA2. The service traps
-/// unless the proof is the one of the claim's key.
+/// unless the proof is the one of the claim's key, and then accepts by
+/// answering `true`, the one byte 01.
 const VERIFY_KEYS: &str = r#"
 (module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
   (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
   ;; (the arguments are placed at 1024)
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "called") (param i64 i64 i64) (param $at i32) (param $n i32)
@@ -702,7 +705,8 @@ const VERIFY_KEYS: &str = r#"
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $next)))
     (if (i32.eqz (local.get $proof)) (then unreachable))
-    (if (i32.ne (local.get $proof) (local.get $claim)) (then unreachable))))
+    (if (i32.ne (local.get $proof) (local.get $claim)) (then unreachable))
+    (call $setRetval (i32.const 0) (i32.const 1))))
 "#;
 
 /// A prover that holds both keys of every producer.

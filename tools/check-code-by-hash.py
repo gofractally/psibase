@@ -523,7 +523,6 @@ LISTED = together(
         rust/cargo-psibase/src/main.rs
         rust/node/conformance/asker/src/lib.rs
         rust/node/psinode-native/src/vm_engine.rs
-        rust/node/psinode-native/tests/common/index_services.rs
         rust/node/psinode-prover/src/prover.rs
         rust/node/psinode/tests/consensus_sim/named_block.rs
         rust/node/psizam/src/admission/mod.rs
