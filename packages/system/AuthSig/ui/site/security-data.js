@@ -26,18 +26,25 @@ const time = (t) => (t ? new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t}Z`) 
 /** The last letters of a key, for telling two keys apart by eye. */
 const ending = (pem) => String(pem).replace(/-----[^-]+-----/g, "").replace(/\s+/g, "").replace(/=+$/, "").slice(-8);
 
+/** How much of a hash a person reads before asking for all of it: its first four groups of four digits. */
+const DIGITS_SHOWN = 16;
+
 /**
- * WHAT CHECKS A KEY, as a card's Details says it ("Checked by"). A KEY'S CHECKER IS 8 BYTES, NEVER A NAME: the id of
- * the code that checks the key's signatures, as the account's record holds it (`checker`). Beside it the plugin hands
- * the account that holds that code now (`checker-account`), FOR SHOWING ONLY: it is shown as it came, and no id is
- * made of it. Where no checker account holds the code any more, that is said, with the id in fours. A key that comes
- * without an id of 8 bytes is not shown at all.
+ * WHAT CHECKS A KEY, as a card's Details says it ("Checked by"). A KEY'S CHECKER IS A HASH, NEVER A NAME: the 32
+ * bytes of the hash of the code that checks the key's signatures, as the account's record holds it (`checker`).
+ * Beside it the plugin hands the account that holds that code now (`checker-account`), FOR SHOWING ONLY: it is shown
+ * as it came (`said`), and no hash is made of it. Where no checker account holds the code any more, that is said,
+ * with the hash in fours: `short`, its first four groups and "…", is what a person reads, and `whole`, all of it, is
+ * what the page shows in that place when asked (main.js `details`). The beginning stands for the hash nowhere but
+ * before a person's eyes. A key that comes without a hash of 32 bytes is not shown at all.
  */
 const checkedBy = (k) => {
-    const id = f(k, "checker");
-    if (id?.length !== 8) throw new Error("a key's checker is 8 bytes, and this key came without them");
+    const hash = f(k, "checker");
+    if (hash?.length !== 32) throw new Error("a key's checker is the 32 bytes of a hash, and this key came without them");
     const holder = f(k, "checker-account");
-    return holder ? String(holder) : `code that no checker account holds any more · ${fingerprintWords(Array.from(id, (byte) => byte.toString(16).padStart(2, "0")).join(""))}`;
+    if (holder) return { said: String(holder) };
+    const digits = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return { said: "code that no checker account holds any more", short: `${fingerprintWords(digits.slice(0, DIGITS_SHOWN))} …`, whole: fingerprintWords(digits) };
 };
 
 const key = (use, k) => ({ use, sequence: Number(f(k, "seq")), checkedBy: checkedBy(k), ending: ending(f(k, "key")) });

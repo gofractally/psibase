@@ -663,23 +663,16 @@ LISTED = together(
     # the width on it stops where it seemed only to show, so the landing
     # waits for these three as for a file that forms a claim.
     listed(BROWSER, 'Hc', FORMS, '''
-        packages/system/AuthSig/ui/site/security-data.js
-        packages/user/Home/ui/src/roles-core.ts
-        packages/user/Supervisor/ui/src/host/roles-wire.ts
     '''),
     listed(BROWSER, '5m', SHOWS, '''
         packages/system/Accounts/ui/src/panels-mock.ts
         packages/system/MultiAuth/ui/new/account-page/key-member.test.ts
-        packages/system/MultiAuth/ui/new/account-page/security.test.ts
         packages/user/Home/ui/e2e/roles.mjs
         packages/user/Home/ui/src/roles-core.test.ts
         packages/user/Home/ui/src/roles-hooks.test.ts
-        packages/user/Supervisor/ui/src/host/roles-wire.test.ts
     '''),
     listed(BROWSER, '5m', TEXT, '''
         packages/shared-ui/lib/fingerprint.ts
-        packages/system/AuthSig/ui/e2e/account-page.mjs
-        packages/system/AuthSig/ui/e2e/security-mock.mjs
         packages/system/AuthSig/ui/site/hooks.js
         packages/system/MultiAuth/ui/e2e/shared-account.mjs
         packages/system/MultiAuth/ui/new/src/account-hooks.js

@@ -21,9 +21,10 @@ export interface WireAction {
     data: string;
 }
 /**
- * A KEY OF A LAYER'S SET, as the dock is told it: THE ID OF THE CODE THAT CHECKS ITS SIGNATURES (`checker`: the 8
- * bytes a claim for the key carries) beside the key as that code reads it (`data`). Both lowercase hex, as every
- * byte on this wire. An id names no account: no verify service's name crosses here, and nothing joins the two.
+ * A KEY OF A LAYER'S SET, as the dock is told it: THE HASH OF THE CODE THAT CHECKS ITS SIGNATURES (`checker`: the 32
+ * bytes a claim for the key names that code by, whole: 64 digits) beside the key as that code reads it (`data`). Both
+ * lowercase hex, as every byte on this wire. A hash names no account: no verify service's name crosses here, and
+ * nothing joins the two.
  */
 export interface WireKey {
     checker: string;
@@ -78,8 +79,8 @@ export const workingOf = (service: string, said: unknown, headline: (said: unkno
 };
 export const MAX_DATA = 256 * 1024;
 export const MAX_SAID = 64 * 1024;
-/** How long the id of a checker's code is: the 8 bytes a claim carries (the beginning of the hash of the code). */
-const CHECKER_BYTES = 8;
+/** How long the hash of a checker's code is: the 32 bytes a claim carries, all of them. Nothing shorter stands for one. */
+const CHECKER_BYTES = 32;
 /** The members of a key as an auth plugin answers one (host:types `claim`): these two and no other. */
 const KEY_MEMBERS: readonly string[] = ["checker", "rawData"];
 
@@ -157,9 +158,9 @@ export const answerOf = (said: unknown): WireAnswer => {
         if (!set || !Array.isArray(set.keys) || set.keys.length > 32 || typeof set.needed !== "number" || !Number.isInteger(set.needed)) return not;
         const keys: WireKey[] = [];
         for (const key of set.keys as { checker?: unknown; rawData?: unknown }[]) {
-            // A KEY'S CHECKER IS THE ID OF ITS CODE: exactly 8 bytes, as bytes. A NAME IS NOT READ AS ONE, in the
-            // record as it was (`verifyService`), where the id belongs, or beside it: an id names no account, and a
-            // key told with a name could show one account and be checked by another's code.
+            // A KEY'S CHECKER IS THE HASH OF ITS CODE: exactly 32 bytes, as bytes. A NAME IS NOT READ AS ONE, in the
+            // record as it was (`verifyService`), where the hash belongs, or beside it: a hash names no account, and
+            // a key told with a name could show one account and be checked by another's code.
             if (!key || typeof key !== "object" || !Object.keys(key).every((member) => KEY_MEMBERS.includes(member))) return not;
             if (!(key.checker instanceof Uint8Array) || key.checker.length !== CHECKER_BYTES || !(key.rawData instanceof Uint8Array) || key.rawData.length > 1024) return not;
             keys.push({ checker: toHex(key.checker), data: toHex(key.rawData) });

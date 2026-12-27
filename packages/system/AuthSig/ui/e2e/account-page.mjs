@@ -58,8 +58,8 @@ const B = named("b");
 const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${root}` && (await p.page.evaluate(() => window.__home?.account)) === who;
 /**
  * The chain's own record of an account, asked by a signed-in page through its own host. (Of a key only its number
- * is asked here. A KEY'S CHECKER is the id of its code, 8 bytes, and never a name: holding what Details says of it
- * against the record's id and the node's list of checkers comes with the record's new form.)
+ * is asked here. A KEY'S CHECKER is the hash of its code, 32 bytes, and never a name: holding what Details says of
+ * it against the record's hash and the node's list of checkers comes with the record's new form.)
  */
 const record = async (p, name) => {
     const said = await p.page.evaluate(async (name) => {
