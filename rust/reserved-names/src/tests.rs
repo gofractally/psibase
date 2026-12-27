@@ -190,6 +190,36 @@ fn the_names_a_boot_gives_the_producer_are_never_reserved() {
     assert!(generated.reserved.iter().any(|r| r == "pr0d"));
 }
 
+/// Names that code of this tree answers to while no package of the tree
+/// makes the account. A page or a caller is given standing by the name
+/// alone, and the tool's other seeds are the accounts that packages
+/// declare: for these names the names file is the only seed.
+///   cli         the terminal page: the dock and the supervisor let a page
+///               at this account say which app it is the view of
+///   invite      named by the pages of the vault, the dock, the supervisor
+///   contacts    named by the pages of the dock and the supervisor
+///   namemarket  the accounts service takes `preapproveAcc` from it
+/// The fault this catches: one of the lines leaving generic-names.txt, or
+/// never entering it, while the code that answers to the name stays.
+#[test]
+fn names_answered_to_without_a_package_are_reserved() {
+    // The names file of this tree, as the build gives it to the tool
+    let seeds: BTreeSet<String> = include_str!("../generic-names.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let generated = generate(&seeds).unwrap();
+    // `c1i`, `cl1`: the look-alike spellings are taken with the name
+    let answered_to = ["cli", "c1i", "cl1", "invite", "contacts", "namemarket"];
+    let missing: Vec<&str> = answered_to
+        .into_iter()
+        .filter(|name| !generated.reserved.iter().any(|r| r == name))
+        .collect();
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
 #[test]
 fn unique_spellings_must_also_have_unique_numbers() {
     let name = "abcdefghijklmnopqrstuvwx";
