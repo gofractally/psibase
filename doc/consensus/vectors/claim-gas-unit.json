@@ -1,11 +1,11 @@
 {
   "about": "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run IN THE ORDER A NODE ENTERS A CLAIM'S CODE: an instance of `module` is made (the bytes, as hex; `text` is the same module as text), which places its active segments and its globals and runs nothing of the module; THEN it is given its gas; then the function its start section names is run, if it has one; then its export `start` is called with the i64 1, if it has one; then `run` is called with `argument`. In `counts`, `gas` is what all of that has used when the call ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left. In `no_end` the module never ends: with each amount of `given` it fails, wherever in that order it loops, and nothing is left.",
   "rule": [
-    "1 for each operator executed, but else and end, which are nothing",
+    "1 for each operator executed, but else and end, which are nothing, and but the operators that weigh more: 16 a load of any width, 16 a store of any width, 64 a call, 64 a call_indirect, 8 an if, 4 a br_if, 8 a br_table, 4 an integer div or rem, 4 an integer popcnt, 32 a memory.copy, 8 a memory.init, 128 a memory.fill, 32 a memory.grow, 4 a table.copy, 4 a table.init, 16 a table.grow, 8 an elem.drop (the whole table, entry by entry: claim-gas-costs.json)",
     "1 more for each function of the module that begins to run, called by the module or entered from outside",
     "1 more for each byte of a memory.fill, memory.copy or memory.init",
     "1 more for each element of a table.fill, table.copy or table.init",
-    "nothing more for a memory.grow or a table.grow: each is the operator's 1, whatever is asked and whatever is granted",
+    "nothing more for a memory.grow or a table.grow: each is the operator's own weight, whatever is asked and whatever is granted",
     "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator (a fill, a copy or an init, of memory or of a table; not a grow) whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
     "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left",
     "everything the module itself runs is counted, in this order: the function its start section names, its export start, the call. The gas is given after the instance is made and before any of them",
@@ -41,32 +41,32 @@
       "text": "(module (memory (export \"memory\") 1) (func $leaf (result i32) (i32.const 7)) (func (export \"run\") (param i32) (result i32) (i32.add (call $leaf) (call $leaf))))",
       "module": "0061736d01000000010a026000017f60017f017f03030200010503010001071002066d656d6f727902000372756e00010a0e02040041070b0700100010006a0b000e046e616d6501070100046c656166",
       "argument": 0,
-      "gas": 8,
-      "count": "1 the function; twice 3: call, the function called, its i32.const; 1 i32.add"
+      "gas": 134,
+      "count": "1 the function; twice 66: call 64, the function called 1, its i32.const 1; 1 i32.add"
     },
     {
       "name": "a function entered through a table",
       "text": "(module (memory (export \"memory\") 1) (type $t (func (result i32))) (table 1 funcref) (elem (i32.const 0) $leaf) (func $leaf (result i32) (i32.const 7)) (func (export \"run\") (param i32) (result i32) (call_indirect (type $t) (i32.const 0))))",
       "module": "0061736d01000000010a026000017f60017f017f03030200010404017000010503010001071002066d656d6f727902000372756e00010907010041000b01000a0e02040041070b070041001100000b0014046e616d6501070100046c656166040401000174",
       "argument": 0,
-      "gas": 5,
-      "count": "1 the function; 2: i32.const call_indirect; 2: the function called, its i32.const"
+      "gas": 68,
+      "count": "1 the function; 65: i32.const 1, call_indirect 64; 2: the function called, its i32.const"
     },
     {
       "name": "if, the first arm",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (if (result i32) (local.get $n) (then (i32.const 1)) (else (i32.const 2)))))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0e010c002000047f41010541020b0b000d046e616d65020601000100016e",
       "argument": 1,
-      "gas": 4,
-      "count": "1 the function; 3: local.get if i32.const. else and end are nothing"
+      "gas": 11,
+      "count": "1 the function; 10: local.get 1, if 8, i32.const 1. else and end are nothing"
     },
     {
       "name": "if, the other arm",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (if (result i32) (local.get $n) (then (i32.const 1)) (else (i32.const 2)))))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0e010c002000047f41010541020b0b000d046e616d65020601000100016e",
       "argument": 0,
-      "gas": 4,
-      "count": "1 the function; 3: local.get if i32.const. else and end are nothing"
+      "gas": 11,
+      "count": "1 the function; 10: local.get 1, if 8, i32.const 1. else and end are nothing"
     },
     {
       "name": "operators that are not reached",
@@ -81,96 +81,96 @@
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (local $i i32) (block $done (loop $next (br_if $done (i32.ge_u (local.get $i) (local.get $n))) (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $next))) (local.get $i)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a1e011c01017f02400340200120004f0d01200141016a21010c000b0b20010b0021046e616d65020901000200016e010169030f0100020004646f6e6501046e657874",
       "argument": 100,
-      "gas": 908,
-      "count": "1 the function; 2: block loop, once each; 100 turns of 9; 4 of the turn that leaves: local.get local.get i32.ge_u br_if; 1 local.get"
+      "gas": 1211,
+      "count": "1 the function; 2: block loop, once each; 100 turns of 12: eight operators 1 each and br_if 4, which does not leave; 7 of the turn that leaves: local.get local.get i32.ge_u 1 each, br_if 4; 1 local.get"
     },
     {
       "name": "a loop of no turn",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (local $i i32) (block $done (loop $next (br_if $done (i32.ge_u (local.get $i) (local.get $n))) (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $next))) (local.get $i)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a1e011c01017f02400340200120004f0d01200141016a21010c000b0b20010b0021046e616d65020901000200016e010169030f0100020004646f6e6501046e657874",
       "argument": 0,
-      "gas": 8,
-      "count": "1 the function; 2: block loop; 4 of the turn that leaves; 1 local.get"
+      "gas": 11,
+      "count": "1 the function; 2: block loop; 7 of the turn that leaves: local.get local.get i32.ge_u 1 each, br_if 4; 1 local.get"
     },
     {
       "name": "memory.fill of 4096 bytes",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (memory.fill (i32.const 0) (i32.const 7) (local.get $n)) (i32.const 0)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0f010d00410041072000fc0b0041000b000d046e616d65020601000100016e",
       "argument": 4096,
-      "gas": 4102,
-      "count": "1 the function; 5: i32.const i32.const local.get memory.fill i32.const; 4096 bytes"
+      "gas": 4229,
+      "count": "1 the function; 132: i32.const i32.const local.get i32.const 1 each, memory.fill 128; 4096 bytes"
     },
     {
       "name": "memory.fill of 64 bytes, the size a constant",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param i32) (result i32) (memory.fill (i32.const 0) (i32.const 7) (i32.const 64)) (i32.const 0)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a10010e004100410741c000fc0b0041000b",
       "argument": 0,
-      "gas": 70,
-      "count": "1 the function; 5: i32.const i32.const i32.const memory.fill i32.const; 64 bytes"
+      "gas": 197,
+      "count": "1 the function; 132: four i32.const 1 each, memory.fill 128; 64 bytes"
     },
     {
       "name": "memory.copy of 4096 bytes",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (memory.copy (i32.const 0) (i32.const 8192) (local.get $n)) (i32.const 0)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a1201100041004180c0002000fc0a000041000b000d046e616d65020601000100016e",
       "argument": 4096,
-      "gas": 4102,
-      "count": "1 the function; 5: i32.const i32.const local.get memory.copy i32.const; 4096 bytes"
+      "gas": 4133,
+      "count": "1 the function; 36: i32.const i32.const local.get i32.const 1 each, memory.copy 32; 4096 bytes"
     },
     {
       "name": "memory.init of 16 bytes",
       "text": "(module (memory (export \"memory\") 1) (data $d \"0123456789abcdef\") (func (export \"run\") (param $n i32) (result i32) (memory.init $d (i32.const 0) (i32.const 0) (local.get $n)) (i32.const 0)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000c01010a10010e00410041002000fc08000041000b0b13010110303132333435363738396162636465660013046e616d65020601000100016e090401000164",
       "argument": 16,
-      "gas": 22,
-      "count": "1 the function; 5: i32.const i32.const local.get memory.init i32.const; 16 bytes"
+      "gas": 29,
+      "count": "1 the function; 12: i32.const i32.const local.get i32.const 1 each, memory.init 8; 16 bytes"
     },
     {
       "name": "memory.grow of 3 pages, granted",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (memory.grow (local.get $n))))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a08010600200040000b000d046e616d65020601000100016e",
       "argument": 3,
-      "gas": 3,
-      "count": "1 the function; 2: local.get memory.grow; nothing for the 3 pages"
+      "gas": 34,
+      "count": "1 the function; 33: local.get 1, memory.grow 32; nothing for the 3 pages"
     },
     {
       "name": "memory.grow of 3 pages, granted, the pages a constant",
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param i32) (result i32) (memory.grow (i32.const 3))))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a08010600410340000b",
       "argument": 0,
-      "gas": 3,
-      "count": "1 the function; 2: i32.const memory.grow; nothing for the 3 pages"
+      "gas": 34,
+      "count": "1 the function; 33: i32.const 1, memory.grow 32; nothing for the 3 pages"
     },
     {
       "name": "memory.grow of 1 page, refused",
       "text": "(module (memory (export \"memory\") 1 1) (func (export \"run\") (param $n i32) (result i32) (memory.grow (local.get $n))))",
       "module": "0061736d0100000001060160017f017f03020100050401010101071002066d656d6f727902000372756e00000a08010600200040000b000d046e616d65020601000100016e",
       "argument": 1,
-      "gas": 3,
-      "count": "1 the function; 2: local.get memory.grow; nothing for the page"
+      "gas": 34,
+      "count": "1 the function; 33: local.get 1, memory.grow 32; nothing for the page"
     },
     {
       "name": "memory.grow of 1 page, refused, the pages a constant",
       "text": "(module (memory (export \"memory\") 1 1) (func (export \"run\") (param i32) (result i32) (memory.grow (i32.const 1))))",
       "module": "0061736d0100000001060160017f017f03020100050401010101071002066d656d6f727902000372756e00000a08010600410140000b",
       "argument": 0,
-      "gas": 3,
-      "count": "1 the function; 2: i32.const memory.grow; nothing for the page"
+      "gas": 34,
+      "count": "1 the function; 33: i32.const 1, memory.grow 32; nothing for the page"
     },
     {
       "name": "memory.grow of 1 page, refused, the constant read from a local",
       "text": "(module (memory (export \"memory\") 1 1) (func (export \"run\") (param i32) (result i32) (local $p i32) (local.set $p (i32.const 1)) (memory.grow (local.get $p))))",
       "module": "0061736d0100000001060160017f017f03020100050401010101071002066d656d6f727902000372756e00000a0e010c01017f41012101200140000b000d046e616d650206010001010170",
       "argument": 0,
-      "gas": 5,
-      "count": "1 the function; 4: i32.const local.set local.get memory.grow; nothing for the page"
+      "gas": 36,
+      "count": "1 the function; 35: i32.const local.set local.get 1 each, memory.grow 32; nothing for the page"
     },
     {
       "name": "memory.grow of 1 page, refused, the constant read from a local in a loop",
       "text": "(module (memory (export \"memory\") 1 1) (func (export \"run\") (param i32) (result i32) (local $p i32) (local $r i32) (local.set $p (i32.const 1)) (loop $next (local.set $r (memory.grow (local.get $p))) (br_if $next (i32.const 0))) (local.get $r)))",
       "module": "0061736d0100000001060160017f017f03020100050401010101071002066d656d6f727902000372756e00000a19011701027f41012101034020014000210241000d000b20020b001b046e616d650209010002010170020172030901000100046e657874",
       "argument": 0,
-      "gas": 10,
-      "count": "1 the function; 9: i32.const local.set loop local.get memory.grow local.set i32.const br_if local.get; nothing for the page"
+      "gas": 44,
+      "count": "1 the function; 43: i32.const local.set loop local.get 1 each, memory.grow 32, local.set i32.const 1 each, br_if 4, local.get 1; nothing for the page"
     },
     {
       "name": "table.fill of 10 elements",
@@ -185,40 +185,112 @@
       "text": "(module (memory (export \"memory\") 1) (table 16 funcref) (func (export \"run\") (param $n i32) (result i32) (table.copy (i32.const 0) (i32.const 8) (local.get $n)) (i32.const 0)))",
       "module": "0061736d0100000001060160017f017f030201000404017000100503010001071002066d656d6f727902000372756e00000a10010e00410041082000fc0e000041000b000d046e616d65020601000100016e",
       "argument": 8,
-      "gas": 14,
-      "count": "1 the function; 5: i32.const i32.const local.get table.copy i32.const; 8 elements"
+      "gas": 17,
+      "count": "1 the function; 8: i32.const i32.const local.get i32.const 1 each, table.copy 4; 8 elements"
     },
     {
       "name": "table.init of 4 elements",
       "text": "(module (memory (export \"memory\") 1) (table 16 funcref) (elem $e func $leaf $leaf $leaf $leaf) (func $leaf (result i32) (i32.const 7)) (func (export \"run\") (param $n i32) (result i32) (table.init $e (i32.const 0) (i32.const 0) (local.get $n)) (i32.const 0)))",
       "module": "0061736d01000000010a026000017f60017f017f03030200010404017000100503010001071002066d656d6f727902000372756e0001090801010004000000000a1502040041070b0e00410041002000fc0c000041000b001c046e616d6501070100046c656166020601010100016e080401000165",
       "argument": 4,
-      "gas": 10,
-      "count": "1 the function; 5: i32.const i32.const local.get table.init i32.const; 4 elements"
+      "gas": 13,
+      "count": "1 the function; 8: i32.const i32.const local.get i32.const 1 each, table.init 4; 4 elements"
     },
     {
       "name": "table.grow of 5 elements, granted",
       "text": "(module (memory (export \"memory\") 1) (table 1 funcref) (func (export \"run\") (param $n i32) (result i32) (table.grow (ref.null func) (local.get $n))))",
       "module": "0061736d0100000001060160017f017f030201000404017000010503010001071002066d656d6f727902000372756e00000a0b010900d0702000fc0f000b000d046e616d65020601000100016e",
       "argument": 5,
-      "gas": 4,
-      "count": "1 the function; 3: ref.null local.get table.grow; nothing for the 5 elements"
+      "gas": 19,
+      "count": "1 the function; 18: ref.null local.get 1 each, table.grow 16; nothing for the 5 elements"
     },
     {
       "name": "table.grow of 1 element, refused",
       "text": "(module (memory (export \"memory\") 1) (table 1 1 funcref) (func (export \"run\") (param $n i32) (result i32) (table.grow (ref.null func) (local.get $n))))",
       "module": "0061736d0100000001060160017f017f03020100040501700101010503010001071002066d656d6f727902000372756e00000a0b010900d0702000fc0f000b000d046e616d65020601000100016e",
       "argument": 1,
-      "gas": 4,
-      "count": "1 the function; 3: ref.null local.get table.grow; nothing for the element"
+      "gas": 19,
+      "count": "1 the function; 18: ref.null local.get 1 each, table.grow 16; nothing for the element"
     },
     {
       "name": "table.grow of 1 element, refused, the elements a constant",
       "text": "(module (memory (export \"memory\") 1) (table 1 1 funcref) (func (export \"run\") (param i32) (result i32) (table.grow (ref.null func) (i32.const 1))))",
       "module": "0061736d0100000001060160017f017f03020100040501700101010503010001071002066d656d6f727902000372756e00000a0b010900d0704101fc0f000b",
       "argument": 0,
-      "gas": 4,
-      "count": "1 the function; 3: ref.null i32.const table.grow; nothing for the element"
+      "gas": 19,
+      "count": "1 the function; 18: ref.null i32.const 1 each, table.grow 16; nothing for the element"
+    },
+    {
+      "name": "loads of every width",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param i32) (result i32) (i32.add (i32.add (i32.load (i32.const 0)) (i32.load8_s (i32.const 4))) (i32.add (i32.load16_u (i32.const 8)) (i32.wrap_i64 (i64.add (i64.load (i32.const 16)) (i64.load32_u (i32.const 24))))))))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a22012000410028020041042c00006a41082f0100411029030041183502007ca76a6a0b",
+      "argument": 0,
+      "gas": 91,
+      "count": "1 the function; five times 17: i32.const 1 and a load 16 (i32.load i32.load8_s i32.load16_u i64.load i64.load32_u); 5: i32.add i32.add i32.add i64.add i32.wrap_i64"
+    },
+    {
+      "name": "the other integer loads",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param i32) (result i32) (i32.add (i32.load16_s (i32.const 0)) (i32.wrap_i64 (i64.add (i64.add (i64.load8_s (i32.const 8)) (i64.load8_u (i32.const 9))) (i64.add (i64.add (i64.load16_s (i32.const 10)) (i64.load16_u (i32.const 12))) (i64.load32_s (i32.const 16))))))))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a2801260041002e0100410830000041093100007c410a320100410c3301007c41103402007c7ca76a0b",
+      "argument": 0,
+      "gas": 109,
+      "count": "1 the function; six times 17: i32.const 1 and a load 16 (i32.load16_s i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s); 6: i64.add i64.add i64.add i64.add i32.wrap_i64 i32.add"
+    },
+    {
+      "name": "stores of every width",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (i32.store (i32.const 0) (local.get $n)) (i32.store8 (i32.const 4) (local.get $n)) (i32.store16 (i32.const 6) (local.get $n)) (i64.store (i32.const 8) (i64.const 1)) (i64.store8 (i32.const 16) (i64.const 2)) (i64.store16 (i32.const 18) (i64.const 3)) (i64.store32 (i32.const 20) (i64.const 4)) (i32.const 0)))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a3701350041002000360200410420003a0000410620003b010041084201370300411042023c0000411242033d0100411442043e020041000b000d046e616d65020601000100016e",
+      "argument": 7,
+      "gas": 128,
+      "count": "1 the function; seven times 18: the address and the value 1 each and a store 16 (i32.store i32.store8 i32.store16 i64.store i64.store8 i64.store16 i64.store32: the seven integer stores); 1 i32.const"
+    },
+    {
+      "name": "br_table, to an entry",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (block $all (block $middle (block $inmost (br_table $inmost $middle $all (local.get $n))) (return (i32.const 10))) (return (i32.const 11))) (i32.const 12)))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a1c011a0002400240024020000e020001020b410a0f0b410b0f0b410c0b0027046e616d65020601000100016e03180100030003616c6c01066d6964646c650206696e6d6f7374",
+      "argument": 1,
+      "gas": 15,
+      "count": "1 the function; 3: block block block; 9: local.get 1, br_table 8; 2 where the entry leaves to: i32.const return"
+    },
+    {
+      "name": "br_table, past its entries",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (block $all (block $middle (block $inmost (br_table $inmost $middle $all (local.get $n))) (return (i32.const 10))) (return (i32.const 11))) (i32.const 12)))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a1c011a0002400240024020000e020001020b410a0f0b410b0f0b410c0b0027046e616d65020601000100016e03180100030003616c6c01066d6964646c650206696e6d6f7374",
+      "argument": 7,
+      "gas": 14,
+      "count": "1 the function; 3: block block block; 9: local.get 1, br_table 8, the same whichever way it leaves; 1 i32.const"
+    },
+    {
+      "name": "i32 division and remainder",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (i32.rem_u (i32.div_s (local.get $n) (i32.const 3)) (i32.rem_s (i32.div_u (local.get $n) (i32.const 2)) (i32.const 7)))))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a12011000200041036d200041026e41076f700b000d046e616d65020601000100016e",
+      "argument": 100,
+      "gas": 22,
+      "count": "1 the function; 5: local.get i32.const local.get i32.const i32.const; four times 4: i32.div_s i32.div_u i32.rem_s i32.rem_u"
+    },
+    {
+      "name": "i64 division and remainder",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (local $w i64) (local.set $w (i64.extend_i32_u (local.get $n))) (i32.wrap_i64 (i64.rem_u (i64.div_s (local.get $w) (i64.const 3)) (i64.rem_s (i64.div_u (local.get $w) (i64.const 2)) (i64.const 7))))))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a1a011801017e2000ad2101200142037f200142028042078182a70b0010046e616d65020901000200016e010177",
+      "argument": 100,
+      "gas": 26,
+      "count": "1 the function; 9: local.get i64.extend_i32_u local.set local.get i64.const local.get i64.const i64.const i32.wrap_i64; four times 4: i64.div_s i64.div_u i64.rem_s i64.rem_u"
+    },
+    {
+      "name": "popcnt",
+      "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (i32.add (i32.popcnt (local.get $n)) (i32.wrap_i64 (i64.popcnt (i64.const 255))))))",
+      "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0d010b0020006942ff017ba76a0b000d046e616d65020601000100016e",
+      "argument": 7,
+      "gas": 13,
+      "count": "1 the function; 4: local.get i64.const i32.wrap_i64 i32.add; twice 4: i32.popcnt i64.popcnt"
+    },
+    {
+      "name": "elem.drop",
+      "text": "(module (memory (export \"memory\") 1) (table 4 funcref) (elem $e func $leaf $leaf) (func $leaf (result i32) (i32.const 7)) (func (export \"run\") (param i32) (result i32) (elem.drop $e) (elem.drop $e) (i32.const 0)))",
+      "module": "0061736d01000000010a026000017f60017f017f03030200010404017000040503010001071002066d656d6f727902000372756e000109060101000200000a1102040041070b0a00fc0d00fc0d0041000b0014046e616d6501070100046c656166080401000165",
+      "argument": 0,
+      "gas": 18,
+      "count": "1 the function; twice 8: elem.drop, the second of a segment already dropped; 1 i32.const"
     },
     {
       "name": "a start section: its function runs first, on the call's gas",
@@ -241,24 +313,24 @@
       "text": "(module (memory (export \"memory\") 1) (global $g (mut i32) (i32.const 0)) (func $begin (global.set $g (i32.const 1))) (start $begin) (func (export \"start\") (param i64) (if (global.get $g) (then nop nop nop))) (func (export \"run\") (param i32) (result i32) (i32.const 0)))",
       "module": "0061736d01000000010d0360000060017e0060017f017f03040300010205030100010606017f0141000b071803066d656d6f7279020005737461727400010372756e00020801000a18030600410124000b0a00230004400101010b0b040041000b0015046e616d650108010005626567696e070401000167",
       "argument": 0,
-      "gas": 11,
-      "count": "3: the start section's function, i32.const, global.set; 6: the function start, global.get, if, and the three nop, which run only because the start section's function ran before it; then 1 the function, 1 i32.const"
+      "gas": 18,
+      "count": "3: the start section's function, i32.const, global.set; 13: the function start 1, global.get 1, if 8, and the three nop, which run only because the start section's function ran before it; then 1 the function, 1 i32.const"
     },
     {
       "name": "an active data segment",
       "text": "(module (memory (export \"memory\") 1) (data (i32.const 16) \"0123456789abcdef\") (func (export \"run\") (param i32) (result i32) (i32.load8_u (i32.const 16))))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0901070041102d00000b0b16010041100b1030313233343536373839616263646566",
       "argument": 0,
-      "gas": 3,
-      "count": "1 the function; 2: i32.const i32.load8_u. Nothing for the 16 bytes the segment places when the instance is made"
+      "gas": 18,
+      "count": "1 the function; 17: i32.const 1, i32.load8_u 16. Nothing for the 16 bytes the segment places when the instance is made"
     },
     {
       "name": "an active table segment",
       "text": "(module (memory (export \"memory\") 1) (type $t (func (result i32))) (table 4 funcref) (elem (i32.const 0) $leaf $leaf $leaf $leaf) (func $leaf (result i32) (i32.const 7)) (func (export \"run\") (param i32) (result i32) (call_indirect (type $t) (i32.const 3))))",
       "module": "0061736d01000000010a026000017f60017f017f03030200010404017000040503010001071002066d656d6f727902000372756e0001090a010041000b04000000000a0e02040041070b070041031100000b0014046e616d6501070100046c656166040401000174",
       "argument": 0,
-      "gas": 5,
-      "count": "1 the function; 2: i32.const call_indirect; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made"
+      "gas": 68,
+      "count": "1 the function; 65: i32.const 1, call_indirect 64; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made"
     }
   ],
   "limits": [
@@ -267,23 +339,23 @@
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (local $i i32) (block $done (loop $next (br_if $done (i32.ge_u (local.get $i) (local.get $n))) (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $next))) (local.get $i)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a1e011c01017f02400340200120004f0d01200141016a21010c000b0b20010b0021046e616d65020901000200016e010169030f0100020004646f6e6501046e657874",
       "argument": 100,
-      "gas": 908,
-      "looks": "the last look is at the head of the turn that leaves, with 903 used; 5 more follow it",
+      "gas": 1211,
+      "looks": "the last look is at the head of the turn that leaves, with 1203 used; 8 more follow it",
       "given": [
-        {"gas": 898, "ends": false},
-        {"gas": 899, "ends": false},
-        {"gas": 900, "ends": false},
-        {"gas": 901, "ends": false},
-        {"gas": 902, "ends": false},
-        {"gas": 903, "ends": false},
-        {"gas": 904, "ends": true, "left": 0},
-        {"gas": 905, "ends": true, "left": 0},
-        {"gas": 906, "ends": true, "left": 0},
-        {"gas": 907, "ends": true, "left": 0},
-        {"gas": 908, "ends": true, "left": 0},
-        {"gas": 909, "ends": true, "left": 1},
-        {"gas": 910, "ends": true, "left": 2},
-        {"gas": 911, "ends": true, "left": 3}
+        {"gas": 1201, "ends": false},
+        {"gas": 1202, "ends": false},
+        {"gas": 1203, "ends": false},
+        {"gas": 1204, "ends": true, "left": 0},
+        {"gas": 1205, "ends": true, "left": 0},
+        {"gas": 1206, "ends": true, "left": 0},
+        {"gas": 1207, "ends": true, "left": 0},
+        {"gas": 1208, "ends": true, "left": 0},
+        {"gas": 1209, "ends": true, "left": 0},
+        {"gas": 1210, "ends": true, "left": 0},
+        {"gas": 1211, "ends": true, "left": 0},
+        {"gas": 1212, "ends": true, "left": 1},
+        {"gas": 1213, "ends": true, "left": 2},
+        {"gas": 1214, "ends": true, "left": 3}
       ]
     },
     {
@@ -291,21 +363,23 @@
       "text": "(module (memory (export \"memory\") 1) (func $leaf (result i32) (i32.const 7)) (func (export \"run\") (param i32) (result i32) (i32.add (call $leaf) (call $leaf))))",
       "module": "0061736d01000000010a026000017f60017f017f03030200010503010001071002066d656d6f727902000372756e00010a0e02040041070b0700100010006a0b000e046e616d6501070100046c656166",
       "argument": 0,
-      "gas": 8,
-      "looks": "the last look is where the second call's function begins, with 6 used; 2 more follow it",
+      "gas": 134,
+      "looks": "the last look is where the second call's function begins, with 132 used (two calls at 64 among them); 2 more follow it",
       "given": [
-        {"gas": 0, "ends": false},
-        {"gas": 1, "ends": false},
-        {"gas": 2, "ends": false},
-        {"gas": 3, "ends": false},
-        {"gas": 4, "ends": false},
-        {"gas": 5, "ends": false},
-        {"gas": 6, "ends": false},
-        {"gas": 7, "ends": true, "left": 0},
-        {"gas": 8, "ends": true, "left": 0},
-        {"gas": 9, "ends": true, "left": 1},
-        {"gas": 10, "ends": true, "left": 2},
-        {"gas": 11, "ends": true, "left": 3}
+        {"gas": 124, "ends": false},
+        {"gas": 125, "ends": false},
+        {"gas": 126, "ends": false},
+        {"gas": 127, "ends": false},
+        {"gas": 128, "ends": false},
+        {"gas": 129, "ends": false},
+        {"gas": 130, "ends": false},
+        {"gas": 131, "ends": false},
+        {"gas": 132, "ends": false},
+        {"gas": 133, "ends": true, "left": 0},
+        {"gas": 134, "ends": true, "left": 0},
+        {"gas": 135, "ends": true, "left": 1},
+        {"gas": 136, "ends": true, "left": 2},
+        {"gas": 137, "ends": true, "left": 3}
       ]
     },
     {
@@ -313,23 +387,23 @@
       "text": "(module (memory (export \"memory\") 1) (func (export \"run\") (param $n i32) (result i32) (memory.fill (i32.const 0) (i32.const 7) (local.get $n)) (i32.const 0)))",
       "module": "0061736d0100000001060160017f017f030201000503010001071002066d656d6f727902000372756e00000a0f010d00410041072000fc0b0041000b000d046e616d65020601000100016e",
       "argument": 4096,
-      "gas": 4102,
-      "looks": "the last look is after the fill, with 4101 used; 1 more follows it",
+      "gas": 4229,
+      "looks": "the last look is after the fill, with 4228 used (the fill's 128 among them); 1 more follows it",
       "given": [
-        {"gas": 4092, "ends": false},
-        {"gas": 4093, "ends": false},
-        {"gas": 4094, "ends": false},
-        {"gas": 4095, "ends": false},
-        {"gas": 4096, "ends": false},
-        {"gas": 4097, "ends": false},
-        {"gas": 4098, "ends": false},
-        {"gas": 4099, "ends": false},
-        {"gas": 4100, "ends": false},
-        {"gas": 4101, "ends": false},
-        {"gas": 4102, "ends": true, "left": 0},
-        {"gas": 4103, "ends": true, "left": 1},
-        {"gas": 4104, "ends": true, "left": 2},
-        {"gas": 4105, "ends": true, "left": 3}
+        {"gas": 4219, "ends": false},
+        {"gas": 4220, "ends": false},
+        {"gas": 4221, "ends": false},
+        {"gas": 4222, "ends": false},
+        {"gas": 4223, "ends": false},
+        {"gas": 4224, "ends": false},
+        {"gas": 4225, "ends": false},
+        {"gas": 4226, "ends": false},
+        {"gas": 4227, "ends": false},
+        {"gas": 4228, "ends": false},
+        {"gas": 4229, "ends": true, "left": 0},
+        {"gas": 4230, "ends": true, "left": 1},
+        {"gas": 4231, "ends": true, "left": 2},
+        {"gas": 4232, "ends": true, "left": 3}
       ]
     },
     {

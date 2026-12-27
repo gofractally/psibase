@@ -1506,30 +1506,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "diff-adjust"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "diff-adjust-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "diff-adjust-pkg"
-version = "0.29.0"
-dependencies = [
- "diff-adjust",
- "psibase-user-workspace-hack",
- "r-diff-adjust",
-]
-
-[[package]]
 name = "digest"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2970,6 +2946,7 @@ dependencies = [
 name = "ipfs-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "accounts-client-api",
  "event-wire",
  "hosts-client-api",
  "ipfs",
@@ -4892,20 +4869,6 @@ version = "0.29.0"
 dependencies = [
  "chat",
  "chat-wire",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-diff-adjust"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "diff-adjust",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

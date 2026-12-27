@@ -168,19 +168,27 @@ pub mod claim_gas {
     /// No block a transaction may name is this far behind the head.
     pub const REACH: u32 = 1 << 20;
 
-    /// PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE
-    /// (doc/consensus/claims-build.md, 4.1, "Measured"): the pair of a
+    /// PROVISIONAL DEFAULTS FROM MEASUREMENT ON TWO HOSTS
+    /// (doc/consensus/claims-build.md, 4.1, "The numbers"): the pair of a
     /// chain that has not written one of its own. A chain changes it by
     /// writing native table 32 ([`crate::ClaimGasRow`]). A signer does not
     /// use these: it reads the pair in force from the node
     /// ([`crate::SigningHead`]).
     ///
-    /// The limit holds 10 checks of a BLS signature, 32 by verify-384, 306
-    /// by verify-r1 or 536 by verify-k1 as a signer states them
-    /// ([`crate::check_need`]), each with its setup. The setup is what making an instance of the
-    /// costliest of those three verifiers, starting it and ending it took,
-    /// in the units a run counts; a quarter of it is what a run pays for
-    /// each 64 KiB page of memory its instances hold ([`page`]).
+    /// The limit holds 3 checks of a BLS signature, 25 by verify-384, 114
+    /// by verify-r1 or 226 by verify-k1 as a signer states them
+    /// ([`crate::check_need`]), each with its setup. SINCE THE OPERATORS OF
+    /// A CLAIM'S CODE ARE WEIGHED IT IS A BOUND IN TIME: no code that was
+    /// thought of takes more than a nanosecond of one core for a unit, so
+    /// one transaction's proofs take about 4.3 s at the worst. To hold ten
+    /// checks of a BLS signature, as it did while every operator counted
+    /// 1, it would have to be 2.63 times larger, with a worst case of 11 s
+    /// or more: a chain that wants that writes its own pair. The setup was
+    /// set, before the weights, to what making an instance of the
+    /// costliest of three verifiers, starting it and ending it took, in
+    /// the units a run counted then; it stays, because at a nanosecond a
+    /// unit nothing is under-charged by it. A quarter of it is what a run
+    /// pays for each 64 KiB page of memory its instances hold ([`page`]).
     pub const DEFAULT_LIMIT: u64 = 4_294_967_296;
     pub const DEFAULT_SETUP: u64 = 1_000_000;
     pub const DEFAULT_PAIR: Pair = Pair {
@@ -188,14 +196,54 @@ pub mod claim_gas {
         setup: DEFAULT_SETUP,
     };
 
-    /// GOING: ONE FIGURE FOR EVERY CHECK, which is what the signers state
-    /// that have not moved to the verifiers' own needs
-    /// ([`crate::check_need`]): the terminal's, the browser plugins' and
-    /// the node's admin page (doc/consensus/claims-build.md, 4.1, names
-    /// each and why it has not moved). No signer of this library uses it.
-    /// It covers a check by verify-k1 or verify-r1 several times over and
-    /// DOES NOT COVER one by verify-bls.
+    /// GOING: ONE FIGURE FOR EVERY CHECK, which is what a signer states
+    /// that counts its claims ([`crate::SigningHead::signature_budget`])
+    /// and has not moved to what the checks of its keys need
+    /// ([`crate::SigningHead::key_signature_budget`]). Under the default
+    /// pair it covers the check of a K1 signature by verify-k1 (a need of
+    /// 18,000,000) or of an R1 one by verify-r1 (36,500,000). IT DOES NOT
+    /// COVER the check of a P-384 signature (167,000,000) or of a BLS one
+    /// (1,127,500,000): a transaction whose
+    /// one claim is such a check uses more than the budget it states, and
+    /// a node that holds transactions to their budgets refuses it; among
+    /// more claims it is taken only where the others leave it room.
+    /// Whether it covers a check that is not measured (one by verify-br1,
+    /// one of a claim that is for no key) is not known. Who still states
+    /// it, and the types of key each of them can sign with:
+    /// doc/consensus/claims-build.md, 3.4, "Signers that state their
+    /// budget by a count of claims". The signers of this library
+    /// (`sign_transaction`, `sign_login`) do not use it. (The library's
+    /// test `the_one_figure_by_count_holds_a_k1_and_an_r1_check_and_no_
+    /// p384_or_bls_one` holds these words to the runs measured.)
     pub const SIGNATURE_CHECK: u64 = 50_000_000;
+
+    /// PROVISIONAL, AND SET AGAIN AFTER THE WEIGHTS OF A RUN'S COUNT CHANGE:
+    /// the processor time one unit of a transaction's STATED proof gas is
+    /// billed as, in picoseconds, on a chain that has not set a rate of
+    /// its own (the billing service's action `cpu_proof_rate`). It is the
+    /// price recommended, not one that is settled, and it may change. 80
+    /// picoseconds is what a unit took in the costliest standard checker
+    /// on the slower of the two measured hosts BEFORE THE WEIGHTS
+    /// (doc/consensus/claims-build.md, 4.1, "The numbers": 0.080 ns).
+    /// Under the weights the same unit measured 0.058 ns there: the figure
+    /// is not moved, and is the owner's to set again.
+    pub const DEFAULT_PICOSECONDS_A_UNIT: u64 = 80;
+
+    /// THE PROCESSOR TIME A TRANSACTION IS BILLED, in nanoseconds: what its
+    /// own run took and what its stated proof gas stands for at
+    /// `picoseconds_a_unit` (doc/consensus/claims-build.md, 4.7). The
+    /// product is taken in 128 bits and rounded UP to a nanosecond, so
+    /// stated gas above 0 is never billed as nothing at a rate above 0; a
+    /// sum that does not fit 64 bits is the largest number that does. A
+    /// rate of 0 bills nothing for proofs.
+    ///
+    /// The billing service (`vserver`, which has one build) calls this and
+    /// nothing else does: it is no rule between two node programs, and it
+    /// has no twin in C++.
+    pub fn billed_time(nanoseconds: u64, proof_gas: u64, picoseconds_a_unit: u64) -> u64 {
+        let proofs = (proof_gas as u128 * picoseconds_a_unit as u128).div_ceil(1000);
+        u64::try_from(nanoseconds as u128 + proofs).unwrap_or(u64::MAX)
+    }
 
     /// The pattern a signer states for a transaction whose claims' runs
     /// need `needs` beyond their setups: the smallest that covers every
@@ -265,8 +313,11 @@ pub mod claim_gas {
     }
 
     /// The pair a transaction is held to: the one in force at the block it
-    /// names, which is the one its signer read. A transaction that names no
-    /// block is held to the current pair.
+    /// names, which is the one its signer read. With no block named the
+    /// answer is the current pair: what a node holds a service's question
+    /// to (doc/consensus/claims-build.md, 4.3). A sign-in names no block
+    /// either, and is not held through this: the door that checks it goes
+    /// by the pair of its node's signing head (3.5 there).
     pub fn in_force(record: &Record, named_block: Option<u32>) -> Pair {
         match named_block {
             Some(n) if n < record.change_block => record.previous,
@@ -427,7 +478,7 @@ pub mod claim_gas {
         /// What the run used under `pair`, beyond the claim's own setup.
         /// (Each product fits 128 bits; their sum is held at the largest
         /// number where it does not, which is over every limit.)
-        pub fn used(&self, pair: Pair) -> u128 {
+        pub const fn used(&self, pair: Pair) -> u128 {
             (self.counted as u128)
                 .saturating_add(self.called as u128 * pair.setup as u128)
                 .saturating_add(self.pages as u128 * page(pair.setup) as u128)
@@ -458,10 +509,18 @@ pub mod claim_gas {
         }
     }
 
-    /// What one claim's run may use at most beyond its setup, in a
-    /// transaction of `claims` claims that states `pattern`: the budget less
-    /// every claim's setup. The runs together may use no more than this
-    /// either, so a node may give each run this much and add up afterwards.
+    /// What the budget leaves for the runs, in a transaction of `claims`
+    /// claims that states `pattern`: the gas the pattern states under the
+    /// pair's limit, less one `setup` for each claim. It is the most one
+    /// claim's run may have used beyond its setup, and the most the runs
+    /// may have used together ([`settle`] holds what they used to both).
+    /// Refused: a budget other than 0 with no claim; a budget under the
+    /// setups of its claims.
+    ///
+    /// This is the number and no more. How a node hands it to the runs as
+    /// it makes them is the node's, and is written where the node's rules
+    /// are: doc/consensus/claims-build.md, "The budget of a transaction:
+    /// the checks, in their order".
     pub fn run_limit(pair: Pair, pattern: u16, claims: usize) -> Result<u64, Refusal> {
         let stated = gas(pair.limit, pattern);
         if claims == 0 {
@@ -667,10 +726,41 @@ impl SigningHead {
 
     /// GOING, with [`claim_gas::SIGNATURE_CHECK`]: the pattern for a
     /// transaction with `signatures` claims, one figure for each whatever
-    /// checks it. A signer that knows the verifier of each of its claims
-    /// states [`crate::signature_budget`] under [`pair`](Self::pair).
+    /// checks it. THE FIGURE IS UNDER WHAT THE CHECK OF A P-384 OR OF A
+    /// BLS SIGNATURE NEEDS: a transaction whose one claim is such a check
+    /// and that states this is over its budget, and a node that holds
+    /// transactions to their budgets refuses it (`a run is over the
+    /// budget`); among more claims it is taken only where the others leave
+    /// it room. Under the default pair the figure holds a check of a K1 or
+    /// an R1 signature by the default verifier of its type. It
+    /// stays for the signers that still count their claims
+    /// (doc/consensus/claims-build.md, 3.4, "Signers that state their
+    /// budget by a count of claims"). A signer that holds its keys states
+    /// [`key_signature_budget`](Self::key_signature_budget); one that
+    /// knows the verifier of each of its claims,
+    /// [`crate::signature_budget`] under [`pair`](Self::pair).
     pub fn signature_budget(&self, signatures: usize) -> Option<u16> {
         claim_gas::budget(self.pair(), &vec![claim_gas::SIGNATURE_CHECK; signatures])
+    }
+
+    /// THE BUDGET BY THE TYPES OF THE KEYS, UNDER THIS HEAD'S PAIR: the
+    /// pattern for a transaction whose claims are for `keys` (each the DER
+    /// SubjectPublicKeyInfo of a key, as its claim holds it), one for each
+    /// claim in the claims' order. It covers, for each key, one `setup`
+    /// and what the check of a key of its type needs under this pair: its
+    /// counted units, and the pages of its checker's instance at this
+    /// head's price for a page ([`claim_gas::page`] of its `setup`), which
+    /// is what a node of this chain charges them. One claim for each key
+    /// and no other: a transaction with a claim that is for no key states
+    /// its budget itself ([`crate::key_check_needs_under`] and a need for
+    /// each other claim). What is refused, [`crate::key_signature_budget`]
+    /// says: bytes that are no key of a known type, a type whose check is
+    /// not measured, more than the chain's whole limit.
+    pub fn key_signature_budget<K: AsRef<[u8]>>(
+        &self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Result<u16, crate::NoSignatureBudget> {
+        crate::key_signature_budget(self.pair(), keys)
     }
 
     /// What a key signs for the transaction of `transaction_id` that names
@@ -708,11 +798,31 @@ impl SigningHead {
 
     /// GOING, with [`signature_budget`](Self::signature_budget):
     /// [`hash_tapos`](Self::hash_tapos) with the budget stated for
-    /// `claims` claims, each the check of one signature or of a proof that
-    /// needs no more. `None` where the chain's limit does not cover them.
+    /// `claims` claims, each given the one figure: the check of a K1 or
+    /// an R1 signature, or of a proof that needs no more. NOT the check of
+    /// a P-384 or of a BLS signature, which needs more than the figure. A
+    /// signer that holds its keys makes its header with
+    /// [`hash_tapos_for_keys`](Self::hash_tapos_for_keys). `None` where
+    /// the chain's limit does not cover the figure for each claim.
     pub fn hash_tapos_for(&self, claims: usize) -> Option<Tapos> {
         Some(Tapos {
             claimBudget: self.signature_budget(claims)?,
+            ..self.hash_tapos()
+        })
+    }
+
+    /// [`hash_tapos`](Self::hash_tapos) with the budget stated BY THE
+    /// TYPES OF THE KEYS the transaction's claims are for
+    /// ([`key_signature_budget`](Self::key_signature_budget)). Where a key
+    /// is refused or the chain's limit does not cover the checks there is
+    /// no header, so nothing is signed, and the refusal says why in words
+    /// for whoever holds the key.
+    pub fn hash_tapos_for_keys<K: AsRef<[u8]>>(
+        &self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Result<Tapos, crate::NoSignatureBudget> {
+        Ok(Tapos {
+            claimBudget: self.key_signature_budget(keys)?,
             ..self.hash_tapos()
         })
     }

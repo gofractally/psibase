@@ -9,9 +9,11 @@
 //! ported: the switch's refusal is.
 
 use crate::admission::body;
+use crate::admission::claim::Notes;
 use crate::admission::options::{policy, VmOptions};
 use crate::admission::reader::{check, Fail, Ptr, R};
 use crate::admission::writer::Writer;
+use crate::admission::EXTERNREF_NOT_ENABLED;
 
 pub(crate) const I32: u8 = 0x7f;
 pub(crate) const I64: u8 = 0x7e;
@@ -54,8 +56,52 @@ pub(crate) fn size_for_type(ty: u8) -> u32 {
     }
 }
 
+/// `max_func_local_bytes_checker` over a function's parameters
+/// (parser.hpp:112): the bytes they take of the stack, held to `limit` as
+/// each is added. What the count of a body's locals and operands starts
+/// from.
+pub(crate) fn param_bytes(params: &[u8], limit: u32) -> R<u32> {
+    let mut local_bytes: u32 = 0;
+    if policy::COUNT_PARAMS {
+        for &param in params {
+            let bytes = size_for_type(param);
+            local_bytes = local_bytes.wrapping_add(bytes);
+            check(
+                local_bytes <= limit && local_bytes >= bytes,
+                "local variable limit exceeded",
+            )?;
+        }
+    }
+    Ok(local_bytes)
+}
+
+/// NO CODE WRITES THE REFERENCE TYPE `externref`
+/// (gofractally/psibase#3420). THE NODE'S OWN RULE, asked of every code, a
+/// service's and a claim's, and no part of psizam's parser, which takes the
+/// type wherever it takes funcref.
+///
+/// It is asked WHEREVER A MODULE WRITES A TYPE, of the type that is
+/// written: a parameter and a result of a function type, a global, a group
+/// of locals (whatever its count), the type of a block, of a loop and of
+/// an `if`, the type a `select` states, the type of a table's elements,
+/// the type an element segment states, and the type `ref.null` is the null
+/// of, in a function and in a constant expression. With none of those a
+/// module has no value of the type: no host function takes or gives one,
+/// and a module imports nothing but functions.
+///
+/// Why: such a value could be the null alone, so the type buys an author
+/// nothing; and the engine keeps what an external reference refers to in a
+/// collected heap, which a node's engines are made without. A module with
+/// a global of the type asks a pool of the node for such a heap, and the
+/// pool has none.
+pub(crate) fn no_externref(ty: u8) -> R<()> {
+    check(ty != EXTERNREF, EXTERNREF_NOT_ENABLED)
+}
+
 /// The value types the parser accepts in a function type's parameters, a
 /// global and a local: exnref only with exception handling, which is off.
+/// (`externref` is among them, as in psizam: [`no_externref`] is asked
+/// beside this.)
 fn is_value_type(ty: u8) -> bool {
     ty == I32
         || ty == I64
@@ -293,6 +339,9 @@ pub(crate) struct Parser<'a, 'o> {
     measure_only: bool,
     /// `enable_tail_calls`: the code version has the tail-call instructions.
     tail_calls: bool,
+    /// No part of the port: what was read that the code a claim names may
+    /// not hold (`claim.rs`). Nothing here reads it.
+    pub notes: Notes,
 }
 
 impl<'a, 'o> Parser<'a, 'o> {
@@ -305,6 +354,7 @@ impl<'a, 'o> Parser<'a, 'o> {
             normalized: false,
             measure_only,
             tail_calls,
+            notes: Notes::default(),
         }
     }
 
@@ -515,6 +565,8 @@ impl<'a, 'o> Parser<'a, 'o> {
         self.module.types = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let ty = Self::parse_func_type(code)?;
+            self.notes.value_types(&ty.params);
+            self.notes.value_types(&ty.results);
             self.module.types.push(ty);
         }
         Ok(())
@@ -533,6 +585,7 @@ impl<'a, 'o> Parser<'a, 'o> {
         for _ in 0..param_count {
             let pt = code.next()?;
             check(is_value_type(pt), "invalid function param type")?;
+            no_externref(pt)?;
             params.push(pt);
         }
         let return_count = code.varuint32()?;
@@ -549,6 +602,7 @@ impl<'a, 'o> Parser<'a, 'o> {
         for _ in 0..return_count {
             let rt = code.next()?;
             check(is_value_type(rt), "invalid function return type")?;
+            no_externref(rt)?;
             results.push(rt);
             return_bytes += if rt == V128 { 16 } else { 8 };
         }
@@ -601,6 +655,7 @@ impl<'a, 'o> Parser<'a, 'o> {
             3 => {
                 let ct = code.next()?;
                 check(is_value_type(ct), "invalid global content type")?;
+                no_externref(ct)?;
                 let mutable = code.varuint1()?;
                 self.module.globals.push(Global {
                     content_type: ct,
@@ -658,6 +713,7 @@ impl<'a, 'o> Parser<'a, 'o> {
     /// `parse_reftype` (parser.hpp:694)
     fn parse_reftype(code: &mut Ptr<'a>) -> R<u8> {
         let b = code.next()?;
+        no_externref(b)?;
         if b == FUNCREF || b == EXTERNREF {
             return Ok(b);
         }
@@ -774,6 +830,8 @@ impl<'a, 'o> Parser<'a, 'o> {
     fn parse_global_variable(&mut self, code: &mut Ptr<'a>, idx: u32) -> R<Global> {
         let ct = code.next()?;
         check(is_value_type(ct), "invalid global content type")?;
+        no_externref(ct)?;
+        self.notes.value_type(ct);
         let mutable = code.varuint1()?;
         if mutable {
             // `max_mutable_globals_checker::on_mutable_global` (parser.hpp:57)
@@ -927,6 +985,7 @@ impl<'a, 'o> Parser<'a, 'o> {
         match opcode {
             OP_REF_NULL => {
                 let ty = code.peek()?;
+                no_externref(ty)?;
                 check(ty == FUNCREF || ty == EXTERNREF, "Unknown type for elem")?;
                 check(ty == expected_reftype, "type mismatch")?;
                 code.bump()?;
@@ -1001,6 +1060,7 @@ impl<'a, 'o> Parser<'a, 'o> {
                     "expected reference type for ref.null",
                 )?;
                 let heap = code.peek()?;
+                no_externref(heap)?;
                 // A null of the other reference type is not a value of this one.
                 check(
                     (heap != FUNCREF && heap != EXTERNREF) || heap == ty,
@@ -1142,22 +1202,14 @@ impl<'a, 'o> Parser<'a, 'o> {
             .ok_or_else(|| Fail::Other("vector".into()))?;
         // `max_func_local_bytes_checker` (parser.hpp:112)
         let limit = self.options.max_func_local_bytes;
-        let mut local_bytes: u32 = 0;
-        if policy::COUNT_PARAMS {
-            for &param in &ft.params {
-                let bytes = size_for_type(param);
-                local_bytes = local_bytes.wrapping_add(bytes);
-                check(
-                    local_bytes <= limit && local_bytes >= bytes,
-                    "local variable limit exceeded",
-                )?;
-            }
-        }
+        let mut local_bytes = param_bytes(&ft.params, limit)?;
         let mut locals = Vec::new();
         for _ in 0..local_cnt {
             let count = code.varuint32()?;
             let ty = code.next()?;
             check(is_value_type(ty), "invalid local type")?;
+            no_externref(ty)?;
+            self.notes.value_type(ty);
             if policy::COUNT_LOCALS {
                 // `on_local`: the product is 64-bit, the counter 32-bit.
                 let bytes = u64::from(size_for_type(ty)) * u64::from(count);
@@ -1219,6 +1271,7 @@ impl<'a, 'o> Parser<'a, 'o> {
                 body,
                 ft,
                 &mut writer,
+                &mut self.notes,
             )?;
             pairs.push(writer.emit_epilogue(i as u32)?);
             costs.push(cost);

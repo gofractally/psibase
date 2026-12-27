@@ -3,7 +3,26 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { endLeft, endOwn, forgetLeft, forgetSignedOut, namesIn, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
+import {
+    askerLeft,
+    endLeft,
+    endOwn,
+    forgetAskerLeft,
+    forgetKeyStands,
+    forgetLeft,
+    forgetSignedOut,
+    namesIn,
+    noteAskerLeft,
+    noteKeyStands,
+    noteLeft,
+    noteLeftByPress,
+    noteSignedOut,
+    notedSignedOut,
+    takeKeyStands,
+    takeLeft,
+    takeSignedOut,
+    takeUpLeft,
+} from "./left-list";
 
 /** A name that is stored hashed (its code does not fit the number), and the other way it is written: the text of its number. */
 const HASHED = "zzyzx-quartz-vortex-9917";
@@ -95,6 +114,23 @@ describe("the note of accounts that signed out of the dock", () => {
         expect(new Set(takeSignedOut())).toEqual(new Set([HASHED, "alice"]));
     });
 
+    // THE NOTE IS ALSO READ WHERE IT IS NOT TAKEN UP (`notedSignedOut`; gofractally/psibase#3409): by every door that
+    // admits an account by the sign-in pages' record alone (sign-in/device.ts `inHere`). The frame that signed the
+    // account out may keep its record apart from that one, and until a sign-in page starts the note is all there is.
+    it("IS READ WITHOUT BEING TAKEN (`notedSignedOut`): true for each account it names, false for any other, AND THE NOTE STANDS AS IT STOOD for the sign-in page that takes it up; taken up, it names nobody", () => {
+        for (const account of ["alice", "bob"]) noteSignedOut(account);
+        expect(["alice", "bob", "carol", "alic", "alicea"].map(notedSignedOut)).toEqual([true, true, false, false, false]);
+        expect(takeSignedOut()).toEqual(["alice", "bob"]);
+        expect(["alice", "bob"].map(notedSignedOut)).toEqual([false, false]);
+    });
+
+    it("`notedSignedOut` BY THE ACCOUNT'S NUMBER: a name that is stored hashed is found by either way it is written; what names no account is noted as nobody; and an app that was left is no account that signed out", () => {
+        noteSignedOut(HASHED);
+        noteLeft("alice");
+        expect([HASHED, HASHED_TEXT, "alice", "", "#", "Not A Name", "#aaaaaaaaaaaaa"].map(notedSignedOut)).toEqual([true, true, false, false, false, false, false]);
+        expect(takeSignedOut()).toEqual([HASHED]);
+    });
+
     // AN ACCOUNT'S NAME, BY THE ONE SHARED RULE FOR ONE (shared-ui account-form.ts): it may begin with a digit, which an
     // app's may not. The note's filter was the app's rule for both: such an account's sign-out was not noted at all.
     it("AN ACCOUNT WHOSE NAME BEGINS WITH A DIGIT IS NOTED AND TAKEN AS ANY OTHER, readable or stored hashed; and dropped by its log-in, by either way a hashed one is written", () => {
@@ -141,6 +177,171 @@ describe("the note of accounts that signed out of the dock", () => {
     });
 });
 
+// gofractally/psibase#3400: the dock's sign-out does all the rest whatever the vault's frame answered, and names the
+// account whose key the vault did not say it forgot (host/sign-out.ts `keyNotes`). A third note, by the same rule.
+describe("the note of accounts whose key the vault did not say it forgot", () => {
+    beforeEach(() => {
+        takeLeft();
+        takeSignedOut();
+        takeKeyStands();
+    });
+
+    it("is taken once, each account once, the last noted last; and is neither of the other two notes", () => {
+        noteKeyStands("alice");
+        noteKeyStands("bob");
+        noteKeyStands("alice");
+        noteSignedOut("carol");
+        noteLeft("home");
+        expect(takeKeyStands()).toEqual(["bob", "alice"]);
+        expect(takeKeyStands()).toEqual([]);
+    });
+
+    it("AN ACCOUNT WHOSE KEY THE VAULT DID FORGET, AT A LATER SIGN-OUT, IS DROPPED FROM IT (`forgetKeyStands`), and no other is; the last to leave takes the note with it", () => {
+        for (const account of ["alice", "bob", "carol"]) noteKeyStands(account);
+        forgetKeyStands("bob");
+        // (One that was never noted, and what names no account: nothing changes.)
+        for (const nobody of ["dave", "", "#", "Not A Name", "#aaaaaaaaaaaaa", "alicea", "alic"]) forgetKeyStands(nobody);
+        expect(takeKeyStands()).toEqual(["alice", "carol"]);
+        noteKeyStands("alice");
+        forgetKeyStands("alice");
+        expect(takeKeyStands()).toEqual([]);
+    });
+
+    it("THAT ITS KEY WAS FORGOTTEN DOES NOT TAKE BACK THAT THE ACCOUNT SIGNED OUT: the note of its sign-out stands", () => {
+        noteKeyStands("alice");
+        noteSignedOut("alice");
+        forgetKeyStands("alice");
+        expect(takeSignedOut()).toEqual(["alice"]);
+    });
+
+    it("BY THE ACCOUNT'S NUMBER, as the note of a sign-out: a name that is stored hashed is dropped by either way it is written", () => {
+        for (const said of [HASHED, HASHED_TEXT]) {
+            noteKeyStands(HASHED);
+            noteKeyStands("alice");
+            forgetKeyStands(said);
+            expect(takeKeyStands(), said).toEqual(["alice"]);
+        }
+    });
+
+    it("AN ACCOUNT WHOSE NAME BEGINS WITH A DIGIT IS NOTED AND TAKEN AS ANY OTHER, readable or stored hashed, and dropped by either way a hashed one is written", () => {
+        for (const account of [DIGIT, DIGIT_HASHED, "alice"]) noteKeyStands(account);
+        expect(takeKeyStands()).toEqual([DIGIT, DIGIT_HASHED, "alice"]);
+        for (const said of [DIGIT_HASHED, DIGIT_HASHED_TEXT]) {
+            noteKeyStands(DIGIT);
+            noteKeyStands(DIGIT_HASHED);
+            forgetKeyStands(said);
+            expect(takeKeyStands(), said).toEqual([DIGIT]);
+        }
+    });
+
+    // (By the one reader of all three notes, `namesIn`: what it does with a long value is held above, for the accounts' note.)
+    it("WHATEVER THE COOKIE HOLDS, WHAT IS TAKEN FROM IT IS ACCOUNTS' NAMES: each once, and nothing that is not a name's form", () => {
+        document.cookie = `KEYSTANDS=alice.Bob.evil/example.a b.alice..a--b.-x.${DIGIT}.${"y".repeat(25)}.carol; Path=/`;
+        expect(takeKeyStands()).toEqual(["alice", DIGIT, "carol"]);
+    });
+});
+
+// gofractally/psibase#3405: THE STANDING NOTE that an asker of the sign-in probe (the dock) was left. A fourth note of
+// this host, by the family's rule, with one difference: NOTHING TAKES IT ONCE. It stands until it is dropped by name.
+describe("the standing note of an asker of the sign-in probe that was left", () => {
+    beforeEach(() => {
+        takeLeft();
+        takeSignedOut();
+        takeKeyStands();
+        // (Nothing takes this note: it is removed here as a browser removes a cookie.)
+        document.cookie = "ASKERLEFT=; Path=/; Max-Age=0";
+    });
+
+    it("says nothing of a name that was not noted", () => {
+        expect(askerLeft("home")).toBe(false);
+    });
+
+    it("SAYS IT OF THE NAME THAT WAS NOTED, however often it is asked", () => {
+        noteAskerLeft("home");
+        expect([askerLeft("home"), askerLeft("home")]).toEqual([true, true]);
+    });
+
+    it("BY THE ASKER'S NAME: one that is noted says nothing of another", () => {
+        noteAskerLeft("home");
+        expect(askerLeft("second")).toBe(false);
+    });
+
+    it("IT STANDS WHERE THE APPS' NOTE IS TAKEN", () => {
+        noteAskerLeft("home");
+        noteLeft("home");
+        takeLeft();
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IT STANDS WHERE THE NOTE OF THE ACCOUNTS THAT SIGNED OUT IS TAKEN", () => {
+        noteAskerLeft("home");
+        noteSignedOut("alice");
+        takeSignedOut();
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IT STANDS WHERE THE NOTE OF THE ACCOUNTS WHOSE KEY STANDS IS TAKEN", () => {
+        noteAskerLeft("home");
+        noteKeyStands("alice");
+        takeKeyStands();
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IT STANDS THROUGH A SIGN-IN PAGE'S TAKING UP of what was noted for it", () => {
+        noteAskerLeft("home");
+        takeUpLeft({ entered: () => [], leave: () => undefined, mark: () => undefined });
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("IS DROPPED BY NAME", () => {
+        noteAskerLeft("home");
+        forgetAskerLeft("home");
+        expect(askerLeft("home")).toBe(false);
+    });
+
+    it("a drop by another name leaves it, and a drop that names nobody leaves it", () => {
+        noteAskerLeft("home");
+        noteAskerLeft("second");
+        forgetAskerLeft("second");
+        expect(askerLeft("home")).toBe(true);
+        forgetAskerLeft(undefined);
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("HOLDS ONLY NAMES OF AN APP'S FORM: an account's name that is no app's is not noted", () => {
+        noteAskerLeft(DIGIT);
+        expect(askerLeft(DIGIT)).toBe(false);
+    });
+
+    it("WHATEVER THE COOKIE HOLDS, it is read as the other notes are: of forty names the last sixteen", () => {
+        document.cookie = `ASKERLEFT=${Array.from({ length: 40 }, (_, i) => `app${i}`).join(".")}; Path=/`;
+        expect([askerLeft("app0"), askerLeft("app39")]).toEqual([false, true]);
+    });
+
+    it("IT IS NONE OF THE OTHER NOTES: noting it adds nothing to them", () => {
+        noteAskerLeft("home");
+        expect([takeLeft(), takeSignedOut(), takeKeyStands()]).toEqual([[], [], []]);
+    });
+
+    it("and dropping it drops nothing of them", () => {
+        noteLeft("home");
+        noteAskerLeft("home");
+        forgetAskerLeft("home");
+        expect(takeLeft()).toEqual(["home"]);
+    });
+
+    // THE SIGN-IN PAGE'S OWN "Log out" OF AN APP (sign-in/main.ts, the `intent=guest` road: the person pressed there).
+    it("AT THE PERSON'S PRESS ON THE SIGN-IN PAGE: the dock is noted as left", () => {
+        noteLeftByPress("home");
+        expect(askerLeft("home")).toBe(true);
+    });
+
+    it("and another app is not: it is no asker", () => {
+        noteLeftByPress("chat");
+        expect(askerLeft("chat")).toBe(false);
+    });
+});
+
 describe("what a sign-in page takes up of it into its own record", () => {
     beforeEach(() => {
         takeLeft();
@@ -167,8 +368,9 @@ describe("what a sign-in page takes up of it into its own record", () => {
         expect(takeUpLeft(r.doors)).toEqual(["home", "chat", "files"]);
         expect(r.apps).toEqual({ home: "", chat: "", tokens: "bob", files: "", www: "" });
         expect(r.done.marked).toEqual(["alice"]);
-        // Once: the notes are gone, and a second page takes nothing up.
-        expect(takeUpLeft(r.doors)).toEqual([]);
+        // The account's note is taken once: a second page marks nobody again. (The apps stay noted until their
+        // sessions were ended, and a second page takes them up again: left-list-until-ended.test.ts.)
+        expect(takeUpLeft(r.doors)).toEqual(["home", "chat", "files"]);
         expect(r.done.marked).toEqual(["alice"]);
     });
 
@@ -185,10 +387,12 @@ describe("what a sign-in page takes up of it into its own record", () => {
         noteSignedOut("alice");
         const r = record({ chat: "alice", files: "alice" });
         expect(takeUpLeft(r.doors)).toEqual(["chat", "files"]);
-        // (Also where the record's answer still names an app that was noted.)
+        // (Also where the record's answer still names an app that was noted. Another scene: nothing stands noted.)
+        takeLeft();
         noteLeft("chat");
         noteSignedOut("alice");
         expect(takeUpLeft({ entered: () => ["chat", "files"], leave: () => undefined, mark: () => undefined })).toEqual(["chat", "files"]);
+        takeLeft();
         const idle = record({ chat: "alice" });
         expect(takeUpLeft(idle.doors)).toEqual([]);
         expect(idle.apps).toEqual({ chat: "alice" });
@@ -208,6 +412,8 @@ describe("what a sign-in page takes up of it into its own record", () => {
         expect(new Set(takeUpLeft(r.doors))).toEqual(new Set(["home", "chat"]));
         expect(r.apps).toEqual({ home: "", chat: "", tokens: "bob" });
         // (Carol came to the dock since, by no sign-in page: the record names her there once her arrival was settled.)
+        // (Another scene: only the account is noted, and no app stands noted from the one above.)
+        takeLeft();
         noteSignedOut("alice");
         const later = record({ home: "carol", chat: "alice", tokens: "bob" });
         expect(takeUpLeft(later.doors)).toEqual(["chat"]);
@@ -333,7 +539,7 @@ describe("this host's own session, where it is a signed-out account's (`endOwn`)
     });
 });
 
-// WHO CAN WRITE THE NOTES. Both are cookies of the supervisor's host ALONE: the `__Host-` name, which a browser takes
+// WHO CAN WRITE THE NOTES. All four are cookies of the supervisor's host ALONE: the `__Host-` name, which a browser takes
 // only with `Secure`, `Path=/` and NO `Domain` (so no other host of the network, an app's among them, can set one
 // that this host is sent), and `SameSite=Strict`. What a browser does with those is the browser's; what is held
 // here is that this is exactly what is written, on an origin that is served securely. (The cookies are kept by a jar
@@ -390,5 +596,31 @@ describe("the notes as they are written on a secure origin", () => {
         expect(written).toEqual(["__Host-LEFT=chat; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
         expect(list.takeLeft()).toEqual(["chat"]);
         expect(written.at(-1)).toBe("__Host-LEFT=; Path=/; SameSite=Strict; Secure; Max-Age=0");
+    });
+
+    // gofractally/psibase#3400.
+    it("THE NOTE OF AN ACCOUNT WHOSE KEY STANDS: `__Host-KEYSTANDS`, the same; what is no account's name is not written into it; dropped or taken up, it is written with the accounts that stay, or removed", () => {
+        list.noteKeyStands("alice");
+        expect(written).toEqual(["__Host-KEYSTANDS=alice; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
+        list.noteKeyStands("Not A Name");
+        expect(written.at(-1)).toBe("__Host-KEYSTANDS=alice; Path=/; SameSite=Strict; Secure; Max-Age=2592000");
+        list.noteKeyStands("bob");
+        written.length = 0;
+        list.forgetKeyStands("alice");
+        expect(written).toEqual(["__Host-KEYSTANDS=bob; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
+        list.takeKeyStands();
+        expect(written.at(-1)).toBe("__Host-KEYSTANDS=; Path=/; SameSite=Strict; Secure; Max-Age=0");
+    });
+
+    // gofractally/psibase#3405.
+    it("THE STANDING NOTE OF AN ASKER THAT WAS LEFT: `__Host-ASKERLEFT`, the same", () => {
+        list.noteAskerLeft("home");
+        expect(written).toEqual(["__Host-ASKERLEFT=home; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
+    });
+
+    it("dropped by name, it is removed as the others are", () => {
+        list.noteAskerLeft("home");
+        list.forgetAskerLeft("home");
+        expect(written.at(-1)).toBe("__Host-ASKERLEFT=; Path=/; SameSite=Strict; Secure; Max-Age=0");
     });
 });

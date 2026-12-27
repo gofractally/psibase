@@ -2873,7 +2873,20 @@ impl DatabaseImpl {
                     &newest.services,
                     &newest.wasmConfig,
                 )
-                .map_err(|e| Error::Message(e.to_string()))?;
+                .map_err(|e| match e {
+                    // THE NODE'S OWN FAILURE STAYS THE NODE'S: a state
+                    // that holds limits no block could have written
+                    // (`copy_services`), or the store failing under the
+                    // copy. Told as a refusal of what was asked, it
+                    // would be taken for the failure of the block whose
+                    // state this is, and the block called invalid. (A
+                    // store that is FULL under the copy is still told
+                    // so: gofractally/psibase#3380.)
+                    crate::error::Error::Storage(text) => {
+                        Error::Storage(storage::Error::Runtime(text))
+                    }
+                    other => Error::Message(other.to_string()),
+                })?;
                 copy.get_modified_revision()?
             };
             self.set_light_auth(LightPart::AuthCurrent, Some(&rows))?;

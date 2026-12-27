@@ -54,10 +54,11 @@ interface util {
 }
 
 // Transactions the admin page sends as the producer's account. After a touch
-// of the passkey the page reads the chain's head, builds them here for it,
-// has the node's vault sign what a key signs for them (x-admin's
-// /vault/sign-as-accounts), and pushes them. No key is here: the claim is a
-// public key.
+// of the passkey the page reads the chain's head and which code checks the
+// key now, builds them here for those, has the node's vault sign what a key
+// signs for them (x-admin's /vault/sign-as-accounts), and pushes them. No
+// key is here: the claim is a public key, and the id of the code that
+// checks it.
 interface transactions {
     // What the page read from the chain's signing head (`/common/tapos/head`;
     // doc/consensus/claims.md, section 8): the block the transaction names,
@@ -74,13 +75,24 @@ interface transactions {
         claim-gas-setup: u64,
     }
 
+    // WHICH CODE CHECKS THE PRODUCER'S KEY (`key-checker`, in both builders
+    // below): the 8 bytes of the id of the code that the default checker
+    // account of the key's type holds NOW, as the page read them from the
+    // node's list for this one signing (`GET /common/checkers`;
+    // src/lib/producer-send.ts). The claim names its checker by this id
+    // (doc/consensus/claims-build.md, 3.4): a claim that names the checker's
+    // ACCOUNT counts for no key, and the chain refuses the transaction
+    // (gofractally/psibase#3412). The id is used for the one transaction
+    // and not kept. Nothing is built from bytes that are not 8, from 8 zero
+    // bytes, or from the number of the key's checker account.
+
     // The sign-up account made on the key the node signs as it with, with
     // the producer's account as its recovery partner, and given fuel. Sent
     // as `producer`, whose key (PEM) is the transaction's one claim.
-    make-signup-account: func(producer: string, producer-key: string, account: string, account-key: string, token: u32, fuel: u64, at: head) -> result<list<u8>, string>;
+    make-signup-account: func(producer: string, producer-key: string, key-checker: list<u8>, account: string, account-key: string, token: u32, fuel: u64, at: head) -> result<list<u8>, string>;
 
     // `amount` of the token paid from the producer's account to `account`.
-    pay: func(producer: string, producer-key: string, account: string, token: u32, amount: u64, memo: string, at: head) -> result<list<u8>, string>;
+    pay: func(producer: string, producer-key: string, key-checker: list<u8>, account: string, token: u32, amount: u64, memo: string, at: head) -> result<list<u8>, string>;
 
     // The transaction with its signatures, as the chain takes a pushed one.
     signed: func(transaction: list<u8>, proofs: list<list<u8>>) -> result<list<u8>, string>;

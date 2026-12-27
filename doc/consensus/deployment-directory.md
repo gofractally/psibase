@@ -760,8 +760,13 @@ transition as ever (`node:993-999`).
 
 The node program written in C++ has the header's codec, with the member
 (`libraries/psibase/common/include/psibase/block.hpp:537-547`), and the number of table 33
-(`libraries/psibase/common/include/psibase/nativeTables.hpp:55-57`). It has no table 34, no
-tree and no rule at the end of a block. It follows the Rust one.
+(`libraries/psibase/common/include/psibase/nativeTables.hpp:58-60`). It has table 34 as the
+Rust one has it (3.2 to 3.4): the row, its key and the one check of its canonical form, in
+the Rust one's order and words (`CodeEntriesRow` and `codeEntriesRowRefusal` in the same
+header), made at a service's put and of a row in a state delta, and a service's removal of a
+row is taken (`verifyCodeEntriesRow` in `libraries/psibase/native/src/NativeFunctions.cpp`).
+That is written and not built or run yet. It has no tree and no rule at the end of a block,
+and its `setcode` has no `setEntry`. It follows the Rust one.
 
 Of 3.4 it has the code row's half: a code row of a number whose primary is 0 is refused at
 a service's put and in a state delta

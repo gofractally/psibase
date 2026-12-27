@@ -127,6 +127,19 @@ shared by all chains of a process, as in the C++.
   test library's (`TestChain::startBlock` in the wasm), not the host's.
   **`finishBlock`** writes the revision with an empty proof (`NullProver`),
   makes it the head and irreversible, and logs "Produced block".
+  THE TWO TEST LIBRARIES PASS ANOTHER `commitNum` (not mended; for the tester's owner):
+  - the C++ library the head the block is built on (block n names n - 1), the Rust library
+    the block before that head (n - 2). A test sees it only in the headers of a chain of
+    more than one producer: on a chain of one the node writes the block's own number;
+  - `push_stored_block` leaves the Rust library's kept status as it was (the C++ library
+    reads it again): `signing_head` and `fill_tapos` name the head from before the pushed
+    block until `finish_block` or `start_block`, and the next `commitNum` is counted from it.
+  WHAT `finish_block` CHANGED IN THE RUST LIBRARY, which reads the head again there: nothing
+  that a block's start is passed (its time, producer, term and `commitNum` are what they
+  were); but a transaction a test fills after `finish_block` names the block just finished
+  as its reference block (N, where it named N - 1), so that transaction's bytes and id, and
+  with them the hash of the transactions (`trxHash`) in the header of the block that holds
+  it, are not what they were before.
 * **`pushTransaction`** needs a block being built ("Not building a block").
   It verifies every proof in a read-only context on the state at the start
   of the block, at the block's time, then runs the transaction with undo
@@ -136,7 +149,14 @@ shared by all chains of a process, as in the C++.
   the C++ (one `TransactionTrace` is handed through all of them there).
 * **`runAction(mode, head, action)`** runs one action outside a transaction
   in the given run mode, on a new block context on the head or on the
-  chain's read context.
+  chain's read context. In the run mode `verify` the action names code by
+  its id, and the run is counted as a node counts its own pre-check of a
+  claim (`TransactionContext::count_pre_check`): it has a claim's action
+  and no transaction, so it is given one more than the larger limit of the
+  two pairs of the chain's claim gas record, and nothing is drawn for a
+  code or a page. A run that ends over that fails with "a run is over the
+  budget", whatever else it did. No other mode is counted
+  (`tests/run_action.rs`).
 * **`httpRequest`** runs `x-http::serve` in `rpc` mode on the head with a
   socket of its own; the reply the service sends (then or later) is kept for
   `socketRecv`. A request whose context ends without a reply is answered 500
@@ -158,7 +178,7 @@ Each of these was a judgment call; none changes a test's verdict in the
 acceptance run.
 
 1. **`--version`** prints `psitest-rs 0.29.0` and the Rust build identity
-   ("psinode-rs vm 0.29.0 artifact 1; wasmtime 51.0.0 source ..."). The line
+   ("psinode-rs vm 0.29.0 artifact 4; wasmtime 51.0.0 source ..."). The line
    CTest matches ("test module engine: wasmtime (") is there.
 2. **`-s` / `--subst`** is described by the help and refused by the parser
    ("unknown option: -s"), exactly as in the C++ (its parsing is commented

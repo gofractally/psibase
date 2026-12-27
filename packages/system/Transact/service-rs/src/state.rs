@@ -135,10 +135,17 @@ pub fn block_summary() -> &'static BlockSummary {
 }
 
 /// What a signer reads before it signs (`psibase::SigningHead`), from the
-/// status row and the node's record of recent blocks. Before there is a
-/// head: the record of no block, usable for the transactions of the
-/// genesis block (index 0, nothing named). Until the chain keeps a pair of
-/// its own the pair is the default one.
+/// status row, the node's record of recent blocks and the chain's claim
+/// gas record (native table 32; no row is the default record). Before
+/// there is a head: the record of no block, usable for the transactions of
+/// the genesis block (index 0, nothing named).
+///
+/// THE PAIR IS THE ONE IN FORCE FOR THE BLOCK THE ANSWER NAMES
+/// (`claim_gas::in_force`), which is what a transaction that names that
+/// block is held to (doc/consensus/claims-build.md, 4.2): the pair before
+/// the last change where the block named is before the block that changed
+/// it. That block is not always the head: the newest final block is named
+/// while the record of recent blocks holds it.
 pub fn signing_head() -> SigningHead {
     let Some(head) = optional_status()
         .as_ref()
@@ -146,18 +153,29 @@ pub fn signing_head() -> SigningHead {
     else {
         return SigningHead::default();
     };
-    SigningHead::of_chain(
+    let native = native(KvMode::Read);
+    let record = kv_get::<ClaimGasRow, _>(&native, &claim_gas_key())
+        .unwrap()
+        .unwrap_or_default()
+        .record();
+    let named = SigningHead::of_chain(
         head.header.blockNum,
         &head.blockId,
         seconds_of(head.header.time),
         head.header.commitNum,
-        claim_gas::DEFAULT_PAIR,
+        record.current,
         |slot| {
-            kv_get::<RecentBlockRow, _>(&native(KvMode::Read), &recent_block_key(slot))
+            kv_get::<RecentBlockRow, _>(&native, &recent_block_key(slot))
                 .unwrap()
                 .map(|row| row.blockId)
         },
-    )
+    );
+    let pair = claim_gas::in_force(&record, Some(named.refBlockNum));
+    SigningHead {
+        claimGasLimit: pair.limit,
+        claimGasSetup: pair.setup,
+        ..named
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -678,6 +696,41 @@ fn save_event_merkle_root(indexer: AccountNumber) {
     kv_put(&native, &status_key(), &status);
 }
 
+/// THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS, in the units
+/// a run is counted in: what its sender is billed for them, whatever the
+/// checks used (doc/consensus/claims-build.md, 4.7). It is the library's
+/// reading of the header's 16 bits (`claim_gas::gas`) under the pair the
+/// node held the transaction to, the one in force at the block it names
+/// (`claim_gas::in_force`, by that block's number: `psibase::named_block`,
+/// which reads no row). The record is read here, at the end of the
+/// transaction, and the node read it before the transaction ran: the two
+/// agree, because a transaction of the block that changes the pair names
+/// an earlier block and is held to the pair before by both (4.2).
+///
+/// A transaction with no claim states nothing: 0, and no row is read for
+/// it. (A node refuses one that states a budget: `claims.md`, section 7.)
+fn stated_proof_gas(trx: &Transaction) -> u64 {
+    if trx.claims.is_empty() {
+        return 0;
+    }
+    // (`check_tapos` has refused a transaction that names no block)
+    let named = status()
+        .head
+        .as_ref()
+        .and_then(|head| psibase::named_block(head.header.blockNum, trx.tapos.refBlockIndex));
+    let Some(named) = named else {
+        abort_message(NO_BLOCK)
+    };
+    let record = kv_get::<ClaimGasRow, _>(&native(KvMode::Read), &claim_gas_key())
+        .unwrap()
+        .unwrap_or_default()
+        .record();
+    claim_gas::gas(
+        claim_gas::in_force(&record, Some(named)).limit,
+        trx.tapos.claimBudget,
+    )
+}
+
 /// Runs a transaction: `bytes` is the packed transaction. What its actions
 /// returned, one entry per action in order; empty if none of them returned
 /// anything.
@@ -793,8 +846,10 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
         window_end = kv_get_storage_usage();
         add(&mut system_stored, since(window_end, closed_at));
         if enforce_auth {
+            // (worked out first: reading it is part of the time billed)
+            let proof_gas = stated_proof_gas(&trx);
             let cpu = cpu_limit::Wrapper::rpc().getCpuTime();
-            vserver().useCpuSys(trx.actions[0].sender, cpu.ticks() as u64);
+            vserver().useCpuSys(trx.actions[0].sender, cpu.ticks() as u64, proof_gas);
         }
         // ONE settlement of the transaction, storage included.
         let by_action = unsafe { STORED_BY_ACTION.clone() };

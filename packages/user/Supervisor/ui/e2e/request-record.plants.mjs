@@ -44,11 +44,12 @@ const ASKER_SAID = "said.push(ASKER[asker] ?? ";
 const OWN_SCRIPT = 'entry.kind === "script" && entry.statusAt !== undefined && w.workers.has(entry.url);';
 const WORKER_SAID = "w.workers.add(whole(url));";
 const SCRIPT_LINES = "for (const one of scripts.slice(-WORKERS_LISTED)) out.push(";
+const ASKED_AGAIN = "try {\n                        said = againSaid(entry, await again(entry.key, entry.url));\n                    } catch (e) {\n                        said = `could not ask: ${String(e?.message ?? e).slice(0, 120)}`;\n                    }";
 
 /** The changes: `what` each is, the text it takes out and what stands there instead (one pair, or several), and the lines of the selftest it turns red. */
 const plants = [
     // ---- A: no status, a status, ended, failed
-    { what: "a status line Playwright tells of is not taken", change: [STATUS_SAID, "if (entry) void status;"], red: ["A2", "A3", "D8", "I11", "K1", "K2", "K3", "K4", "K5", "K6", "K7", "K9", "K10", "K11", "K12", "K13"] },
+    { what: "a status line Playwright tells of is not taken", change: [STATUS_SAID, "if (entry) void status;"], red: ["A2", "A3", "D8", "I11", "K1", "K2", "K3", "K4", "K5", "K6", "K7", "K9", "K10", "K11", "K12", "K13", "L1", "L2", "L3", "L4"] },
     { what: "a request that has a status is said to have none", change: [NO_STATUS, "if (true) {"], red: ["A2", "A3", "D1", "D2", "D3", "D4", "D5", "D7", "D8", "D10", "E9", "K7", "K9"] },
     { what: "a request that has no status is said to have one", change: [NO_STATUS, "if (false) {"], red: ["A1", "A4", "C1", "C2", "C3", "C4", "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10", "E11", "E12", "F2", "I3", "J1", "J4", "K8"] },
     { what: "a status said a second time takes the place of the first", change: ["if (entry.statusAt !== undefined) return;\n            entry.status = status;", "entry.status = status;"], red: ["A2", "A5"] },
@@ -90,7 +91,7 @@ const plants = [
     // ---- E: how the two accounts are matched
     { what: "the NEWEST unmatched is matched first", change: ["const one = lists.get(key)?.[0];", "const one = lists.get(key)?.at(-1);"], red: ["E1", "E2"] },
     { what: "matched without the method", changes: [[ASKED_PAIR, "pair: `${whole(url)}`, asker"], [SENT_PAIR, "pair: `${whole(url)}`, stamp"]], red: ["E3"] },
-    { what: "matched with the fragment", change: ['const whole = (address) => String(address).split("#")[0];', "const whole = (address) => String(address);"], red: ["E4", "K3", "K4", "K6", "K10"] },
+    { what: "matched with the fragment", change: ['const whole = (address) => String(address).split("#")[0];', "const whole = (address) => String(address);"], red: ["E4", "K3", "K4", "K6", "K10", "L1", "L4"] },
     { what: "an account of the browser's that is over is still matched to", change: ["if (!net.entry) drop(unmatched.sent, net.pair, net);", "void net.entry;"], red: ["E5"] },
     { what: "a request that is over is still matched to", change: ["if (!entry.net) drop(unmatched.asked, entry.pair, entry);", "void entry.net;"], red: ["E6"] },
     { what: "the word for the request after a redirect, come before the id is said again, is not kept", change: [LEFT_SAID, "if (net) return void (net.left ??= now());"], red: ["E8"] },
@@ -134,7 +135,7 @@ const plants = [
     { what: "at a walk's end the lines speak of a step", change: ['const where = !stood ? "" : w === stood ?', "const where = w === stood ?"], red: ["J1"] },
     { what: "every line is said to be of the window the step stood in", change: ['w === stood ? ", where the step stood" : ", NOT where the step stood"', '", where the step stood"'], red: ["J3", "K13"] },
     // ---- K: a worker's own script
-    { what: "a worker's own script is listed among the unanswered", change: ["!ownScript(w, entry) && at - entry.at > LISTED_OLDER_MS", "at - entry.at > LISTED_OLDER_MS"], red: ["K2", "K4", "K10"] },
+    { what: "a worker's own script is listed among the unanswered", change: ["!ownScript(w, entry) && at - entry.at > LISTED_OLDER_MS", "at - entry.at > LISTED_OLDER_MS"], red: ["K2", "K4", "K10", "L1", "L2", "L3", "L4"] },
     { what: "a worker's own script is not counted apart", change: ["const apart = scripts.length ? `, ${scripts.length} of a worker's own script, whose end is not told` : \"\";", 'const apart = "";'], red: ["K3"] },
     { what: "a worker's own script is counted among the unanswered", change: ["${w.open.size - scripts.length} unanswered", "${w.open.size} unanswered"], red: ["K4"] },
     { what: 'a worker\'s own script is said with "body not ended"', change: ["${one.status}; a worker's own script: its end is not told to the walk", "${one.status}, body not ended"], red: ["K1", "K2", "K5", "K6"] },
@@ -149,6 +150,22 @@ const plants = [
     { what: "the FIRST three of a window's workers' own scripts are listed", change: [SCRIPT_LINES, "for (const one of scripts.slice(0, WORKERS_LISTED)) out.push("], red: ["K11", "K13"] },
     { what: "how many more workers' own scripts there are is not said", change: ["if (scripts.length > WORKERS_LISTED) out.push(", "if (scripts.length > WORKERS_LISTED + 2) out.push("], red: ["K12"] },
     { what: "the line of a worker's own script does not say whether it is of the window the step stood in", change: ["asked ${one.ms} ms ago in ${w.name}${where}: ", "asked ${one.ms} ms ago in ${w.name}: "], red: ["K13"] },
+    // ---- L: the frame's own fetch
+    { what: "a frame's own fetch that was answered is not read as answered", change: ['if (typeof got?.status === "number") fetched =', 'if (typeof got?.status === "string") fetched ='], red: ["L1"] },
+    { what: "one that was not answered within its limit is said to have failed", change: ["else if (got?.none) fetched = `was NOT ANSWERED in ${got.ms} ms`;", "else if (got?.none) fetched = `FAILED after ${got.ms} ms: no answer`;"], red: ["L2"] },
+    { what: "what asking the frame threw gets out of the list", change: [ASKED_AGAIN, "said = againSaid(entry, await again(entry.key, entry.url));"], red: ["L1", "L2", "L3", "L5", "L6", "L7"] },
+    { what: "requests of every kind are asked for again", change: ['listed(at).filter((entry) => entry.kind === "script")', "listed(at)"], red: ["L2", "L3", "L4", "L8"] },
+    { what: "more than three are asked for again", change: ["for (const entry of scripts.slice(0, AGAIN_AT_MOST)) {", "for (const entry of scripts) {"], red: ["L3", "L4"] },
+    { what: "how many more were not asked for again is not said", change: ["if (scripts.length > AGAIN_AT_MOST) out.push(", "if (scripts.length > AGAIN_AT_MOST + 1) out.push("], red: ["L3"] },
+    { what: "the frame is given the address without its query", change: ["await again(entry.key, entry.url)", "await again(entry.key, bare(entry.url))"], red: ["L4"] },
+    { what: "the line of a frame's own fetch shows the address's query", change: ["out.push(`GET script ${bare(entry.url)}, unanswered for", "out.push(`GET script ${entry.url}, unanswered for"], red: ["L1"] },
+    { what: "how long it has been unanswered is not counted from when it was asked", change: ["unanswered for ${at - entry.at} ms: ${said}", "unanswered for ${at} ms: ${said}"], red: ["L1", "L2", "L3", "L5", "L6", "L7"] },
+    { what: "a worker's address is compared with its fragment", change: ["got.workers.map(whole)", "got.workers.map(String)"], red: ["L1"] },
+    { what: "every worker of the page is counted as at the script's address", change: ["workers.filter((url) => url === entry.url).length", "workers.length"], red: ["L1"] },
+    { what: "a page with no worker is said to have none at the script's address", change: ["${workers.length ? `, ${", "${true ? `, ${"], red: ["L2"] },
+    { what: "workers that were not given are said as none", change: ["Array.isArray(got.workers) ? got.workers.map(whole) : undefined;", "Array.isArray(got.workers) ? got.workers.map(whole) : [];"], red: ["L5"] },
+    { what: "a frame that is gone is not said as gone", change: ["if (got?.gone) return", "if (got?.gone && false) return"], red: ["L6"] },
+    { what: "what cannot be read is said as something fetched", change: ['else throw new Error("it gave nothing that can be read");', 'else fetched = "gave nothing";'], red: ["L7"] },
 ];
 
 /** The selftest run in a folder of its own against `text` as the module: its lines by id, the red ones, and how it ended. */

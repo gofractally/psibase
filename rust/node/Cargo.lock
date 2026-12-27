@@ -2876,6 +2876,7 @@ dependencies = [
  "p256",
  "psibase",
  "psinode-difftest",
+ "psinode-native",
  "psinode-storage",
  "psinode-vault",
  "psio",
@@ -3033,6 +3034,7 @@ name = "psizam"
 version = "0.29.0"
 dependencies = [
  "libc",
+ "psizam",
  "psm",
  "sha2 0.10.9",
  "wasmparser",

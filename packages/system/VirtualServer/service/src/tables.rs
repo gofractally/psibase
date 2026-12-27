@@ -289,8 +289,9 @@ pub mod tables {
         pub current_usage: u64,
 
         #[graphql(skip)]
-        /// The ID of the diff adjust object used to calculate price
-        pub diff_adjust_id: u32,
+        /// The adjuster the price is the value of (`adjuster.rs`): kept in
+        /// this row, read with it and written with it
+        pub adjuster: crate::adjuster::Adjuster,
 
         /// The approximate amount of time it takes to double the price when congested
         pub doubling_time_sec: u32,
@@ -301,6 +302,11 @@ pub mod tables {
         /// The smallest unit of billable resource consumption. Consumed amount
         /// is rounded up to the nearest billable unit.
         pub billable_unit: u64,
+
+        /// The processor time one unit of a transaction's stated proof gas
+        /// is billed as, in picoseconds (`cpu_proof_rate`, `useCpuSys`).
+        /// Read on the CPU row only; 0 on the network row.
+        pub proof_ps_per_unit: u64,
     }
 
     /// Capacity-limited pricing state: the curve disk is bought from and
@@ -580,8 +586,9 @@ pub mod tables {
         /// The surge multiplier as the controller had it at the start of
         /// this block; `SURGE_FLOOR`: no fee
         pub multiplier: u64,
-        /// The controller's id in `diff-adj`
-        pub diff_adjust_id: u32,
+        /// The controller: the adjuster the multiplier is the value of
+        /// (`adjuster.rs`), kept in this row
+        pub adjuster: crate::adjuster::Adjuster,
         /// The sum, over the blocks so far, of the spot price per MB at
         /// each block's start, modulo 2^64
         pub cumulative: u64,
@@ -668,6 +675,46 @@ pub mod tables {
         pub candles: Vec<psibase::services::virtual_server::Candle>,
     }
     impl CurrentCandles {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A REDEMPTION THAT WAS HELD BACK: the first there was. At the start
+    /// of a billed transaction what the pool of freed bytes has accrued
+    /// to its payer becomes the payer's reserved disk, and a claim beyond
+    /// an account's bytes paid for returns to the curve. No transaction
+    /// asks for either, so neither may fail one: where the books of disk
+    /// cannot carry the movement exactly it is not made, the claim stays,
+    /// and the transaction goes on (`tables/disk.rs`: `redeem_at_start`,
+    /// `Disk::deposit_again`).
+    ///
+    /// THAT IT HAPPENED IS KEPT HERE, so that it is not silent: the
+    /// account and the block where it was first seen. Written when a
+    /// movement is held back and there is no such row; never written
+    /// again, and no action removes it. On books that agree there is
+    /// none: nothing reads or writes this table in a transaction whose
+    /// redemption is made.
+    #[table(name = "HeldRedemptionTable", index = 14)]
+    #[derive(
+        Debug,
+        psio::GraphqlObject,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct HeldRedemption {
+        /// The account whose redemption was held back
+        pub account: AccountNumber,
+        /// The block it was held back in
+        pub block: u32,
+    }
+    impl HeldRedemption {
         #[primary_key]
         fn pk(&self) {}
     }

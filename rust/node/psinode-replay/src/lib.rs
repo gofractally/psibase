@@ -676,20 +676,14 @@ fn speculate(
 ) -> Result<TransactionTrace, String> {
     let revision = state.revision.clone().ok_or("no state")?;
     let shared = Rc::new(trx.clone());
-    let claims = psio::from_pssz::<psibase::Transaction>(trx.transaction.bytes())
-        .map_err(|e| format!("the transaction does not decode: {e}"))?
-        .claims
-        .len();
-    if trx.proofs.len() != claims {
-        return Ok(TransactionTrace {
-            action_traces: Vec::new(),
-            error: Some("proofs and claims must have same size".into()),
-            cause: Some(12),
-        });
-    }
+    // (the tool's own: bytes that are no transaction are not compared)
+    psio::from_pssz::<psibase::Transaction>(trx.transaction.bytes())
+        .map_err(|e| format!("the transaction does not decode: {e}"))?;
     let time = next.map(|header| header.time);
     // All its proofs, under its budget, as a node checks them (also where
-    // it has no claim)
+    // it has no claim). Nothing of the check is asked here first: the
+    // count of its proofs against its claims is the check's own, in its
+    // order.
     let checked = {
         let verify_bc = BlockContext::new_read_only(&node.system_context, revision.clone())
             .map_err(|e| e.to_string())?;

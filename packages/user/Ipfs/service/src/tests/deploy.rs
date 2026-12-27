@@ -7,7 +7,7 @@
 //! `setCode` with them, and points the account's `/site` at the folder's
 //! site. Code the account already runs is left alone (no consent is
 //! needed for it, which is how these tests see that `setCode` was not
-//! called). Deploying an earlier folder again is the roll-back.
+//! called). An earlier folder deployed and published again is the roll-back.
 //!
 //! WHAT IS SERVED IS WHAT THE ACCOUNT'S CODE ENTRY NAMES
 //! (gofractally/psibase#3374; `published.rs`): the store's `deploy` sets
@@ -17,7 +17,9 @@
 //!
 //! EVERY CHANGE OF AN ACCOUNT'S CODE AND OF ITS SITE IS A MERKLE EVENT
 //! (`setcode`'s `CodeSet`, this service's `SiteSet`), keyed by the
-//! account, and a UI event; what did not change emits nothing.
+//! account, and a UI event; what did not change emits nothing. A site
+//! changes where a folder is published, not where a path is changed
+//! (`site_changed.rs`).
 
 use super::*;
 use crate::CodeFile;
@@ -317,7 +319,7 @@ fn code_events(chain: &Chain, account: AccountNumber) -> Vec<[u8; 32]> {
 
 /// The site folders proven for an account, oldest first: each value is 40
 /// bytes, the account and the folder.
-fn site_events(chain: &Chain, account: AccountNumber) -> Vec<[u8; 32]> {
+pub(super) fn site_events(chain: &Chain, account: AccountNumber) -> Vec<[u8; 32]> {
     proven(chain, "ipfs", account)
         .into_iter()
         .map(|rest| {
@@ -1188,7 +1190,7 @@ fn a_code_file_of_more_than_one_chunk_is_read_whole_and_is_skipped_when_it_is_wh
 }
 
 #[psibase::test_case(packages("Ipfs", "SetCode"))]
-fn a_direct_set_code_and_every_way_a_site_changes_are_proven_and_told_too(
+fn a_direct_set_code_is_proven_and_told_and_no_path_changes_a_site(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let (alice, _, bob) = app_accounts(&chain);
@@ -1228,51 +1230,49 @@ fn a_direct_set_code_and_every_way_a_site_changes_are_proven_and_told_too(
     );
     ui_events(&chain);
 
-    // A SITE SET WITH setPath, as an account with no app does.
+    // NO CHANGE OF A PATH IS A CHANGE OF A SITE (gofractally/psibase#3435):
+    // what is served is the folder the account's entry names, where the
+    // store holds it as published. So every way the folder `/site` of an
+    // account's files becomes another folder proves nothing of a site and
+    // tells nothing of one. With setPath, as an account with no app does:
+    let none = Vec::<[u8; 32]>::new();
     let first = put_tree(&chain, alice, &[("index.html", b"<p>one</p>")]);
     Wrapper::push_from(&chain, alice)
         .setPath("/site".into(), first.to_string())
         .get()?;
     chain.finish_block();
-    assert_eq!(site_events(&chain, alice), vec![first.digest]);
-    assert_eq!(ui_events(&chain).1, vec![(alice, first.digest)]);
-    // A file put INTO the site makes it another folder.
+    assert_eq!(site_events(&chain, alice), none, "setPath of /site");
+    assert_eq!(ui_events(&chain).1, vec![], "setPath of /site");
+    // A file put INTO it makes it another folder.
     put(&chain, alice, "/site/about.html", b"<p>about</p>");
     chain.finish_block();
     let second = site_now(&chain, alice);
     assert_ne!(second, first.digest);
-    assert_eq!(site_events(&chain, alice), vec![first.digest, second]);
-    // A file put beside it does not.
+    assert_eq!(site_events(&chain, alice), none, "a file put into /site");
+    // A file put beside it, and a folder made.
     put(&chain, alice, "/notes.txt", b"not the site");
     Wrapper::push_from(&chain, alice)
         .mkdir("/drafts".into())
         .get()?;
-    chain.finish_block();
-    assert_eq!(site_events(&chain, alice), vec![first.digest, second]);
-    assert_eq!(ui_events(&chain).1, vec![(alice, second)]);
-    // Moved away: there is no site. Moved back: there is.
+    // Moved away, and copied back.
     Wrapper::push_from(&chain, alice)
         .mv("/".into(), "site".into(), "/".into(), "old".into())
         .get()?;
     chain.finish_block();
-    assert_eq!(
-        site_events(&chain, alice),
-        vec![first.digest, second, [0u8; 32]]
-    );
+    assert!(entry_at(&chain, alice, "/site").is_none());
+    assert_eq!(site_events(&chain, alice), none, "/site moved away");
     Wrapper::push_from(&chain, alice)
         .cp("/old".into(), "/site".into())
         .get()?;
     chain.finish_block();
-    assert_eq!(
-        site_events(&chain, alice),
-        vec![first.digest, second, [0u8; 32], second]
-    );
+    assert_eq!(site_now(&chain, alice), second);
+    assert_eq!(site_events(&chain, alice), none, "copied back to /site");
     // Unpinned.
     Wrapper::push_from(&chain, alice)
         .unpin("/site".into())
         .get()?;
     chain.finish_block();
-    // The whole files set at once, to a folder that has a site.
+    // The whole files set at once, to a folder that has a `site`.
     let whole = put_tree(
         &chain,
         alice,
@@ -1286,20 +1286,15 @@ fn a_direct_set_code_and_every_way_a_site_changes_are_proven_and_told_too(
         .get()?;
     chain.finish_block();
     let third = site_now(&chain, alice);
-    assert_eq!(
-        site_events(&chain, alice),
-        vec![first.digest, second, [0u8; 32], second, [0u8; 32], third]
-    );
-    assert_eq!(
-        ui_events(&chain).1,
-        vec![
-            (alice, [0u8; 32]),
-            (alice, second),
-            (alice, [0u8; 32]),
-            (alice, third)
-        ]
-    );
-    assert_eq!(site_events(&chain, bob), Vec::<[u8; 32]>::new());
+    assert_eq!(site_events(&chain, alice), none, "the whole files set");
+    assert_eq!(ui_events(&chain).1, vec![], "of all of these together");
+
+    // PUBLISHED: proven and told, once, with the folder that is published.
+    publish_site(&chain, alice);
+    chain.finish_block();
+    assert_eq!(site_events(&chain, alice), vec![third]);
+    assert_eq!(ui_events(&chain).1, vec![(alice, third)]);
+    assert_eq!(site_events(&chain, bob), none);
     Ok(())
 }
 
@@ -1469,6 +1464,98 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
             "{service}"
         );
     }
+    Ok(())
+}
+
+/// Which of `setcode`'s UI events tells of a change of an account's code
+/// entries (`EntryChanged`): the second, index 1. The service names it by
+/// the bit 2 (`ENTRY_CHANGED_EVENT_BIT`); a change of code is index 0.
+const UI_ENTRY_CHANGED: u8 = 1;
+
+/// `setcode`'s UI events of a change of an account's code entries since
+/// the events were last taken, oldest first, as they were emitted: who may
+/// read each, and its data.
+fn entry_changed_events(chain: &Chain) -> Vec<(event_wire::Audience, Vec<u8>)> {
+    chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == setcode::SERVICE && e.kind == event_wire::Kind::Ui as u32)
+        .filter_map(|emitted| {
+            let (audience, body) = event_wire::unpack(&emitted.event).unwrap();
+            let (_, index, data) = event_wire::unpack_body(body).unwrap();
+            (index == UI_ENTRY_CHANGED).then(|| (audience, data.to_vec()))
+        })
+        .collect()
+}
+
+/// THE BYTES THAT TELL OF A CHANGED CODE ENTRY (gofractally/psibase#3446,
+/// #3374): the data of `setcode`'s UI event `EntryChanged`, as the service
+/// makes it. A page's reader, which is not written in Rust, stands on
+/// these bytes. So what is expected is built here by hand from the three
+/// values, and not by packing the record.
+///
+/// The event is `setcode`'s UI event of index 1, and it goes to everybody.
+/// Its data is 42 bytes:
+///
+/// - 1 byte, the number 41: the record's header. The record may gain
+///   members, and in front of such a record PSSZ writes how many bytes its
+///   fixed part has: the 41 that follow. (The header is one byte while the
+///   record can be no longer than 255 bytes, which is PSSZ's rule for it.)
+/// - 8 bytes: the account, least significant byte first;
+/// - 1 byte: the kind (`psibase::SITE_KIND` for an account's pages);
+/// - 32 bytes: the hash (of an account's pages: the digest of the id of
+///   the folder that is published).
+///
+/// One for a write that changes the account's entries; none for a write
+/// that leaves them as they are.
+#[psibase::test_case(packages("Ipfs", "SetCode"))]
+fn a_changed_code_entry_is_told_in_these_bytes_and_a_write_that_changes_nothing_is_not_told(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, query, _) = app_accounts(&chain);
+    let wasm = app_wasm();
+    let (service1, query1) = (build(&wasm, b"service 1", 0), build(&wasm, b"query 1", 0));
+    release(&chain, alice, "/v1", &service1, &query1, "<p>pages 1</p>");
+    assert_eq!(site_entry(&chain, alice), None);
+    chain.take_events();
+
+    // A DEPLOY, as a tool sends one: her consent for each code file, the
+    // store's deploy, her entry naming the folder, the store's follow.
+    released(
+        &chain,
+        alice,
+        "/v1",
+        vec![
+            auth(alice, alice, &service1),
+            auth(alice, query, &query1),
+            deploy(alice, "/v1", true),
+        ],
+    );
+    // What it published: the folder, which her entry of the pages' kind names.
+    let folder = published(&chain, alice).expect("the deploy published the folder");
+    assert_eq!(folder, entry_at(&chain, alice, "/v1").unwrap().cid);
+    assert_eq!(site_entry(&chain, alice), Some(folder));
+
+    // THE BYTES, each written out: the header, the account, the kind, the hash.
+    let mut bytes = vec![41u8];
+    bytes.extend_from_slice(&alice.value.to_le_bytes());
+    bytes.push(psibase::SITE_KIND);
+    bytes.extend_from_slice(&folder.digest);
+    assert_eq!(bytes.len(), 42);
+    let told = entry_changed_events(&chain);
+    // (What was emitted, printed for whoever writes a reader of it.)
+    for (_, data) in &told {
+        println!("EntryChanged: {} = {} bytes", core::hex(data), data.len());
+    }
+    // Told once, to everybody, in exactly these bytes. (The same transaction
+    // set the code of two accounts: those events are `setcode`'s too, of
+    // index 0, and none of them is taken for this one.)
+    assert_eq!(told, vec![(event_wire::Audience::Public, bytes)]);
+
+    // THE SAME DEPLOY AGAIN leaves her entries as they are: nothing is told.
+    released(&chain, alice, "/v1", vec![deploy(alice, "/v1", true)]);
+    assert_eq!(site_entry(&chain, alice), Some(folder));
+    assert_eq!(entry_changed_events(&chain), vec![]);
     Ok(())
 }
 
@@ -1760,7 +1847,7 @@ fn a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing(
 
 /// The UI events of this service since they were last taken, as they were
 /// emitted: (index, audience, data).
-fn own_ui_events(chain: &Chain) -> Vec<(u8, event_wire::Audience, Vec<u8>)> {
+pub(super) fn own_ui_events(chain: &Chain) -> Vec<(u8, event_wire::Audience, Vec<u8>)> {
     chain
         .take_events()
         .into_iter()
@@ -1776,7 +1863,9 @@ fn own_ui_events(chain: &Chain) -> Vec<(u8, event_wire::Audience, Vec<u8>)> {
 /// WHO HEARS THAT A SITE CHANGED (gofractally/psibase#2705): everybody,
 /// whoever's site it is and whether or not the account made its host
 /// public (`http.setPublic`). The event is the one it was: index 1, the
-/// account and then the folder, 40 bytes.
+/// account and then the folder, 40 bytes. It is made where the folder is
+/// published, and a write under `/site` makes none
+/// (gofractally/psibase#3435; `site_changed.rs`).
 ///
 /// WHO HEARS THAT AN ACCOUNT'S FILES CHANGED (index 0): that account and
 /// nobody else, also where the account is public and the file is one of
@@ -1831,15 +1920,22 @@ fn every_change_of_a_site_is_told_to_everybody_and_a_change_of_files_to_the_acco
     chain.finish_block();
     chain.take_events();
 
-    // The same site made by each, and the same file put into it.
+    // The same site made and published by each, and the same file put
+    // into it and that folder published.
     for who in [alice, bob] {
         let first = put_tree(&chain, who, &[("index.html", b"<p>one</p>")]);
         Wrapper::push_from(&chain, who)
             .setPath("/site".into(), first.to_string())
             .get()?;
-        put(&chain, who, "/site/about.html", b"<p>about</p>");
         chain.finish_block();
         let events = own_ui_events(&chain);
+        assert_eq!(sites(&events), vec![], "a write under /site is no site's");
+        publish_site(&chain, who);
+        put(&chain, who, "/site/about.html", b"<p>about</p>");
+        publish_site(&chain, who);
+        chain.finish_block();
+        let mut events = events;
+        events.extend(own_ui_events(&chain));
         assert_eq!(
             sites(&events),
             vec![
@@ -1849,7 +1945,7 @@ fn every_change_of_a_site_is_told_to_everybody_and_a_change_of_files_to_the_acco
             "every change of a site is told to everybody, with the data it had"
         );
         assert_eq!(hex(&site_now(&chain, who)), TWO);
-        // Both writes were of files too, files of the site: that event is the account's alone.
+        // Both writes were of files, files under `/site`: that event is the account's alone.
         assert_eq!(files_are_private(&events, who), 2);
     }
 
@@ -1862,10 +1958,13 @@ fn every_change_of_a_site_is_told_to_everybody_and_a_change_of_files_to_the_acco
     assert_eq!(files_are_private(&events, alice), 1);
     assert_eq!(events.len(), 1);
 
-    // A site that is gone is told as any other change of it: the folder is zeros.
-    Wrapper::push_from(&chain, bob)
-        .unpin("/site".into())
-        .get()?;
+    // A site that is taken down is told as any other change of it: the
+    // folder is zeros. (The entry removed, the folder out of his files,
+    // the follow: `psibase::remove_site_actions`.)
+    assert_eq!(
+        in_one_transaction(&chain, psibase::remove_site_actions(bob)),
+        None
+    );
     chain.finish_block();
     let events = own_ui_events(&chain);
     assert_eq!(

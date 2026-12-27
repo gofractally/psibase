@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { accountFor } from "../sign-in/device";
-import { behind, enteredAs, takeUpFor } from "./entered-as";
+import { askerEntered, askerEnteredByPerson, behind, enteredAs, takeUpFor } from "./entered-as";
 import { stores, text, writer } from "./reader-test-stores";
 import { type SessionRead, readSession } from "./session-reader";
 
@@ -336,5 +336,61 @@ describe("kept apart: whether anything is left to take up (the short path)", () 
 
     it.each(PEOPLE)("AN ORIGIN THAT IS NO APP'S (a page of another network; $kind name): nothing is looked at, neither the note nor the vault's frame, though everything would agree for the wallet; the legacy path is told as before", async (who) => {
         expect(await taken({ mark: note(who.name), read: sealed(who.name), held: vault([who.name]), noApp: true })).toEqual({ legacy: LEGACY, vaultAsked: [], marksRead: 0 });
+    });
+});
+
+// gofractally/psibase#3405. THE STANDING NOTE THAT THE DOCK WAS LEFT (../left-list.ts) IS DROPPED WHERE THE FRAME FINDS
+// THE DOCK ENTERED AS AN ACCOUNT AGAIN, and this is the rule of where that is: the session app of the page (the app of
+// the origin that opened the channel), the shell its channel names (./shell.ts `viewOf`: none for a page's own channel)
+// and who the page's app is entered as. Answers the name whose note is dropped, or none. (The one line that asks it,
+// frame.ts `enter`: frame-asker-left.test.ts.)
+describe("whose standing note is dropped where a page is entered (`askerEntered`)", () => {
+    it("THE DOCK'S OWN PAGE, ENTERED AS AN ACCOUNT: the dock's", () => {
+        expect(askerEntered("home", undefined, "alice")).toBe("home");
+    });
+
+    it("the dock's own page entered as NOBODY: none", () => {
+        expect(askerEntered("home", undefined, "")).toBeUndefined();
+    });
+
+    it("a channel of the dock's that names a shell (an app's plugin for the dock, a page the dock carries): none, though the dock is entered as an account", () => {
+        expect(askerEntered("home", "home", "alice")).toBeUndefined();
+    });
+
+    it("AN APP'S OWN PAGE, entered as an account at its own address: none. It says nothing of the dock", () => {
+        expect(askerEntered("chat", undefined, "alice")).toBeUndefined();
+    });
+});
+
+// gofractally/psibase#3452. THE SAME NOTE IS DROPPED A SECOND WAY, WHERE THE PERSON CAME BACK BY THEIR OWN DOING, before
+// any frame has entered: the dock's page names the account from the node's word, and a tab that left then never reached
+// the frame's drop above. This is the rule of that second place: the app the person is on the way into, who as, whether
+// the entry is their own doing, and whether the round is a quiet one. Answers the name whose note is dropped, or none.
+// (The sign-in pages' door that asks it: ../sign-in/person-chose.test.ts. The round it is there for, at the signed-in
+// page's answer: frame-asker-left.test.ts. The arriving frame: ../arrive.test.ts.)
+describe("whose standing note is dropped where a person came back by their own doing (`askerEnteredByPerson`)", () => {
+    it("THE DOCK, AN ACCOUNT, THE PERSON'S OWN DOING, NOT A QUIET ROUND: the dock's", () => {
+        // FAULT (the rule answers none): red here.
+        expect(askerEnteredByPerson("home", "alice", true, false)).toBe("home");
+    });
+
+    it("ANOTHER APP, the rest the same: none. A choice for an app says nothing of the dock", () => {
+        // FAULT (the app is not asked): red here.
+        expect(askerEnteredByPerson("chat", "alice", true, false)).toBeUndefined();
+    });
+
+    it("the dock and NOBODY (no account; an empty name): none", () => {
+        // FAULT (the account is not asked): red here.
+        expect([askerEnteredByPerson("home", undefined, true, false), askerEnteredByPerson("home", "", true, false)]).toEqual([undefined, undefined]);
+    });
+
+    it("the dock, an account, NOT THE PERSON'S OWN DOING: none. That road's drop is the frame's", () => {
+        // FAULT (`own` is not asked): red here.
+        expect(askerEnteredByPerson("home", "alice", false, false)).toBeUndefined();
+    });
+
+    it("the dock, an account, the person's own doing, IN A QUIET ROUND: none", () => {
+        // FAULT (`quiet` is not asked): red here.
+        expect(askerEnteredByPerson("home", "alice", true, true)).toBeUndefined();
     });
 });

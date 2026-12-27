@@ -261,16 +261,39 @@ impl ToUiEventsSchema for NoUiEvents {
     }
 }
 
-/// A packed event as the node holds it (the tester's
-/// `EmittedEvent::event`), taken apart.
+/// A packed event, taken apart ([`unpack_event`]).
+///
+/// WHAT `service` AND `type` HOLD DEPENDS ON WHERE THE RECORD WAS TAKEN
+/// FROM. There are two places, and the record has the same shape in both:
+///
+/// 1. AS THE SERVICE PACKED IT, which is also how the Rust node's block
+///    buffer keeps it (`psinode_native::block_context::EmittedEvent`): the
+///    node has written nothing in it yet, so `service` is 0 and `type` is
+///    the event's bit alone, with no kind's bit (and with the notify mark,
+///    where the service emitted it marked).
+/// 2. AFTER THE NODE'S CHECK, where it delivers
+///    (`psinode_native::ui_events::check_event`): the service that emitted
+///    it and the kind's bit are written in it, and the mark is kept only
+///    where the node's rule allows one. This is what a tester's
+///    `takeEvents` hands a test: the C++ tester's, and
+///    `tester::EmittedEvent::event` of this crate.
+///
+/// So a test that reads the node's block buffer puts each record through
+/// `check_event` and holds the service and the type to what that returns;
+/// an assertion on `service` or on the kind's bit of a buffered record
+/// fails with every build of the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpackedEvent {
     /// The accounts whose connections are sent it. `None`: anybody who
     /// can reach the node's API.
     pub readers: Option<Vec<AccountNumber>>,
-    /// The service that emitted it (the node writes it)
+    /// As the service packed it and in the node's block buffer: 0. After
+    /// the node's check: the service that emitted it.
     pub service: AccountNumber,
-    /// Its kind bits (the node writes them) and its one event bit
+    /// As the service packed it and in the node's block buffer: its one
+    /// event bit, and the notify mark if it was emitted marked. After the
+    /// node's check: the event bit, the kind's bit, and the mark where
+    /// the node keeps it.
     pub r#type: u64,
     /// Its data
     pub data: Vec<u8>,
@@ -278,6 +301,13 @@ pub struct UnpackedEvent {
 
 /// Takes a packed event apart: the record `emit_ui_event` and the history
 /// emitters write. `None`: not that record.
+///
+/// It reads what is there and writes nothing: of a record as the service
+/// packed it (so also of one from the Rust node's block buffer) the service
+/// is 0 and the type has no kind's bit; of a record after the node's check
+/// (`psinode_native::ui_events::check_event`; what a tester's `takeEvents`
+/// hands a test) they are the emitting service and the event's bit with
+/// the kind's bit. See [`UnpackedEvent`].
 pub fn unpack_event(event: &[u8]) -> Option<UnpackedEvent> {
     let u16_at = |at: usize| -> Option<usize> {
         Some(u16::from_le_bytes(event.get(at..at + 2)?.try_into().ok()?) as usize)

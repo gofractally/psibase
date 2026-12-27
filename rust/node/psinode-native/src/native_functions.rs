@@ -131,7 +131,7 @@ fn deliver(
     cx.host_mut().in_alloc = false;
     let ptr = match made.map_err(Error::from)? {
         Some(ptr) => ptr,
-        None => return Err(Error::caused(Cause::Stack, "stack overflow")),
+        None => return Err(Error::caused(Cause::Stack, psizam::engine::STACK_OVERFLOW)),
     };
     // The memory is looked up again: the export may have grown it
     let mut memory = cx.memory();
@@ -189,6 +189,20 @@ fn charge_copied(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Res
     charge_bytes(cx, bytes)
 }
 
+/// Draws, from the run of verify code that is counted, the pages the
+/// calling instance grew by since it last paid
+/// (`ExecutionContext::pay_grown_at_call`).
+fn claim_grown(cx: &mut HostContext<'_, NativeFunctions>) -> Result<()> {
+    let host = cx.host();
+    let (Some(tc), Some(ec)) = (
+        host.transaction_context.upgrade(),
+        host.execution_context.upgrade(),
+    ) else {
+        return Ok(());
+    };
+    ec.pay_grown_at_call(&tc, cx)
+}
+
 /// Takes `gas` from the run of verify code that is counted. A run that
 /// has less has none from here on and is over its budget.
 #[inline]
@@ -228,7 +242,9 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
         Cause::Argument,
         "StatusRow has invalid format",
     )?;
-    // TODO (C++): Verify that only nextConsensus has changed
+    // (What a service's put may change of the row before it is asked by
+    // `verify_status_change`: the change it asks for and the root of
+    // events, and nothing else.)
     check_as(
         key == psio::to_key(&nt::status_key()).as_slice(),
         Cause::Argument,
@@ -243,7 +259,74 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// still has. In a block that announces the verify services, no change of
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
-/// one. The genesis block sets both.
+/// one.
+///
+/// A CHAIN'S FIRST BLOCK IS ASKED THE SAME, in the same order and the
+/// same words, with one difference and no other: nothing is asked of the
+/// claims of the change, which name verify services that the state has
+/// and the consensus in office does not have yet. (The first change of a
+/// chain sets both sides; its services side is the node's to write too,
+/// where the block ends, so the change a put of that block asks for has
+/// the verify services and their limits as in office: none. The row's
+/// debug status is asked there as in any block: the row before has the
+/// node's copy of the genesis record's, written when the genesis record
+/// was read, before any service of the block ran.)
+///
+/// OF THE ROW A SERVICE WRITES TWO THINGS AND NO OTHER
+/// (gofractally/psibase#3430): the change it asks for (`consensus.next`)
+/// and the root of events of the header being built
+/// (`current.eventMerkleRoot`, which the `transact` service writes after
+/// a transaction). Every other member is the node's: the chain's id, the
+/// head, the debug status, the consensus in office, and the rest of the
+/// header being built, from which the block's end forms the block's own
+/// header. The row as it may be is THE ROW BEFORE WITH THOSE TWO TAKEN
+/// FROM THE PUT, and the put is compared with it whole: a member the row
+/// gains later is the node's until it is named here. Without this a put
+/// wrote the number of the block being built, and with it what the
+/// block's end took for the block a change is of.
+///
+/// THE BLOCK'S NUMBER IS THE NODE'S OWN, that of the header the block
+/// context is building: not the row's and not the put's. With it a put is
+/// asked whether a change is pending, and whether the change it asks for
+/// is numbered for this block. A change of another number was not
+/// announced by the block that took it, and a block's start made it
+/// current by its number: a consensus in office that no header had
+/// announced.
+///
+/// THE ROW BEFORE IS ALWAYS THERE. The node writes the status row before
+/// any service of a block runs, a first block's too, and no service
+/// removes it ([`verify_remove_constrained`]). A put that finds no row
+/// before it, or one that is not a status row, is a put on a state the
+/// node never makes: it is refused, not passed. What is in office is
+/// held to the row before, and with none it would be held to nothing.
+///
+/// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). A put
+/// whose `consensus.current` is not the row's as it was is refused,
+/// whatever it has as the change, IN A CHAIN'S FIRST BLOCK AS IN EVERY
+/// OTHER. The node writes what is in office, by its own hand, where a
+/// change ends: the change it then makes current is one a service asked
+/// for (the producers) or one the node announced from the state (the
+/// verify services, with the limits for proofs). Without this a service
+/// put limits into the consensus in office that nothing had asked
+/// anything of, alone or with a change that has them too (which the
+/// checks below take for no change of the services' side): the block's
+/// own header then announced them.
+///
+/// A first block needs no such put (gofractally/psibase#3430). The node
+/// begins it with no consensus in office and a change of the block
+/// itself pending; what its services ask goes into that change, the node
+/// writes the verify services and the limits of the state into it where
+/// the block ends, and the block, final by itself, is followed by one
+/// that begins with the change in office. While the first block was
+/// exempt, limits put in office by one of its services were asked by
+/// nothing as long as they were in office, and a node that loaded the
+/// block's state held them where a node that followed the chain's
+/// headers held none. And a verify service listed in the change of such
+/// a put, for an account the block did not touch, was announced without
+/// its code being looked up: with no code row and the hash of stored
+/// code, the block's end passed and the header carried no code, so that
+/// no state could be made of it.
 fn verify_status_change(
     tc: &TransactionContext,
     value: &[u8],
@@ -251,46 +334,78 @@ fn verify_status_change(
 ) -> Result<()> {
     use crate::header_validation::{
         check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
-        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE,
+        CHANGE_OF_ANOTHER_BLOCK, CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
+        NO_STATUS_ROW, REST_NOT_WRITTEN, SERVICES_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
-    if bc.is_genesis_block.get() {
-        return Ok(());
-    }
-    let status: StatusRow = psio::from_pssz_trusted(value);
-    let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    let mut status: StatusRow = psio::from_pssz_trusted(value);
+    // The row before, which the node wrote
+    let Some(mut old) =
+        old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok())
+    else {
+        return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
+    };
     // The chain's debug status is the genesis record's for good
     check_as(
-        old.as_ref()
-            .is_none_or(|old| old.is_debug() == status.is_debug()),
+        old.is_debug() == status.is_debug(),
         Cause::Argument,
         "the chain's debug status does not change",
     )?;
-    let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
-    if old_next == status.consensus.next.as_ref() {
+    // What is in office stays as the row before has it
+    check_as(
+        old.consensus.current == status.consensus.current,
+        Cause::Argument,
+        CURRENT_NOT_WRITTEN,
+    )?;
+    // The rest of the row is the node's. The row as it may be is the row
+    // before with the two members a service writes taken from the put:
+    // here the change is taken out of both and the put's root of events
+    // is given to the row before, and the two are compared whole.
+    let old_next = old.consensus.next.take();
+    let next = status.consensus.next.take();
+    old.current.eventMerkleRoot = status.current.eventMerkleRoot;
+    check_as(old == status, Cause::Argument, REST_NOT_WRITTEN)?;
+    if old_next == next {
         return Ok(());
     }
+    // The number of this block: the node's own, of the header it builds
+    let block = bc.current.borrow().header.blockNum;
     // (One asked for in this block is not announced yet: it may be asked
     // for again, or not at all.)
     check_as(
-        !old_next.is_some_and(|pending| pending.blockNum != status.current.blockNum),
+        !old_next.is_some_and(|pending| pending.blockNum != block),
         Cause::Argument,
         CHANGE_PENDING,
     )?;
-    let Some(next) = &status.consensus.next else {
+    let Some(next) = &next else {
         return Ok(());
     };
+    // The block's end announces a change that has the block's number
+    check_as(
+        next.blockNum == block,
+        Cause::Argument,
+        CHANGE_OF_ANOTHER_BLOCK,
+    )?;
     let current = &status.consensus.current;
+    // The services side of a change is the node's to announce, from the
+    // state: asked once, of every block, in one text.
     check_as(
         !services_differ(current, &next.consensus),
         Cause::Argument,
-        CHANGES_BOTH,
+        SERVICES_NOT_WRITTEN,
     )?;
+    // (The block that announces the verify services takes no change of
+    // the producers: that would be a change of both sides.)
     check_as(
         !(bc.services_change_due.get() && producers_differ(current, &next.consensus)),
         Cause::Argument,
         CHANGES_BOTH,
     )?;
+    // A first block's claims name verify services that the consensus in
+    // office does not have yet: nothing is asked of them.
+    if bc.is_genesis_block.get() {
+        return Ok(());
+    }
     check_claims(&next.consensus)?;
     for service in claimed_services(&next.consensus) {
         let row = bc
@@ -306,9 +421,12 @@ fn verify_status_change(
 }
 
 /// A verify service that a producer's claim names, of the consensus or of
-/// the change that is pending, stays one (header-v2.md, L5).
+/// the change that is pending, stays one (header-v2.md, L5). The claims
+/// are read from the status row, which the node wrote before any service
+/// ran and no service removes: a state without the row is one the node
+/// never makes, and the write is refused there, not passed.
 fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Result<()> {
-    use crate::header_validation::{claimed_services, SERVICE_OF_A_CLAIM};
+    use crate::header_validation::{claimed_services, NO_STATUS_ROW, SERVICE_OF_A_CLAIM};
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
         return Ok(());
@@ -317,7 +435,7 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
         .db
         .kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?
     else {
-        return Ok(());
+        return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
     };
     let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
     check_as(
@@ -685,7 +803,104 @@ pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions 
     result
 }
 
-fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> Result<()> {
+/// THE MOST PAGES OF MEMORY A CHAIN'S LIMITS FOR PROOFS MAY ALLOW
+/// (doc/consensus/claims-build.md, 4.1, "Memory"): 32 MiB for the
+/// instance of a claim's code. Limits for proofs with more are refused
+/// wherever a node takes limits from ([`check_limits`]). The limits for
+/// transactions keep the ceiling of the engine, 65,536.
+pub const PROOF_PAGES_CEILING: u32 = 512;
+
+/// THE MOST ELEMENTS A CHAIN'S LIMITS FOR PROOFS MAY ALLOW A TABLE
+/// (doc/consensus/claims-build.md, 4.1, "Tables"): the default of the
+/// member. A table's elements are not charged to a claim's budget, so
+/// what a run can be granted of them has to be bounded on every chain,
+/// and by a figure the `setup` of a check pays for: code has one table
+/// at the most, the table holds no more than the limits allow, and the
+/// limits allow no more than this. Limits for proofs with more are
+/// refused wherever a node takes limits from ([`check_limits`]). The
+/// limits for transactions keep the ceiling of every table, what a slot
+/// of the engine's instance pool holds, 65,536.
+pub const PROOF_TABLE_ELEMENTS_CEILING: u32 = 8192;
+
+/// THE LIMITS OF `table` ON THIS STATE: its row, and where the chain
+/// holds none `WasmConfigRow::default_for(table)`. The one reader of a
+/// missing row: what code is admitted and run under, and what a block's
+/// header says of the limits for proofs.
+pub fn wasm_config_of(db: &Database, table: nt::NativeTable) -> Result<WasmConfigRow> {
+    Ok(db
+        .kv_get::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?
+        .unwrap_or_else(|| WasmConfigRow::default_for(table)))
+}
+
+/// WHAT LIMITS A TABLE MAY HOLD, WHOEVER WOULD PUT THEM THERE
+/// (doc/consensus/claims-build.md, 4.3): at least one execution memory
+/// and no more than every node has room for, no member above its
+/// ceiling, for proofs no more pages and no more elements of a table
+/// than their own ceilings, the stack that an entry of a run under the
+/// table costs at the least, and no more than the engine's own types
+/// hold.
+///
+/// ONE FUNCTION FOR THE THREE PLACES A NODE TAKES LIMITS FROM: a
+/// service's write of a row ([`verify_wasm_config_row`]); a header that
+/// changes the limits for proofs, when the node makes the state of that
+/// header (`header_validation::check_announced_limits`); and the two rows
+/// of a state that a snapshot file gives (the loader of the file, which
+/// asks [`verify_wasm_config_row`] of each). The answer is the words of
+/// the first rule that fails, in the order below, the same in the three
+/// places; each place gives them the kind of its own failure.
+pub fn check_limits(
+    table: nt::NativeTable,
+    row: &WasmConfigRow,
+) -> std::result::Result<(), String> {
+    // How many services an execution other than a transaction may call,
+    // and calls in another run mode inside a transaction: at least one,
+    // and no more than every node can give memory to, whoever writes the
+    // row.
+    if let Some(error) = row.execution_memories_error() {
+        return Err(error.to_string());
+    }
+    // checkVMOptionCeilings, then the constructor of NativeVMOptions.
+    vm_options(&row.vmOptions)
+        .check_ceilings()
+        .map_err(|e| e.to_string())?;
+    // The limits for proofs have a ceiling of their own for the pages,
+    // asked after the ceilings every table has.
+    if table == nt::PROOF_WASM_CONFIG_TABLE && row.vmOptions.max_pages > PROOF_PAGES_CEILING {
+        return Err(format!(
+            "wasm configuration for proofs: max_pages is {}, above its ceiling of {}",
+            row.vmOptions.max_pages, PROOF_PAGES_CEILING
+        ));
+    }
+    // And one for the elements of a table, asked after that of the
+    // pages: what a claim's run is granted of them is paid by no count.
+    if table == nt::PROOF_WASM_CONFIG_TABLE
+        && row.vmOptions.max_table_elements > PROOF_TABLE_ELEMENTS_CEILING
+    {
+        return Err(format!(
+            "wasm configuration for proofs: max_table_elements is {}, above its ceiling of {}",
+            row.vmOptions.max_table_elements, PROOF_TABLE_ELEMENTS_CEILING
+        ));
+    }
+    // The floor of the stack: what an entry of a run under this table
+    // costs at the least. Under limits with less no such run is entered,
+    // whatever the code is: no claim is accepted under such limits for
+    // proofs, and under such limits for services no transaction runs,
+    // not the one that would mend them
+    // (doc/consensus/claims-build.md, 4.3, B2d).
+    crate::transaction_context::check_stack_floor(table, &row.vmOptions)
+        .map_err(|e| e.to_string())?;
+    if row.vmOptions.max_pages > 65536 {
+        return Err("native WASM policy exceeds memory32 page limit".to_string());
+    }
+    if row.vmOptions.max_stack_bytes > i32::MAX as u32 {
+        return Err("native WASM stack policy exceeds signed code-offset limit".to_string());
+    }
+    Ok(())
+}
+
+/// A row of limits as bytes, where a service writes it and where a
+/// snapshot file gives it: its form, its key, then [`check_limits`].
+pub fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> Result<()> {
     check_as(
         strict::<WasmConfigRow>(value),
         Cause::Argument,
@@ -697,27 +912,7 @@ fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> R
         Cause::Argument,
         "WasmConfigRow has incorrect key",
     )?;
-    // How many services an execution other than a transaction may call,
-    // and calls in another run mode inside a transaction: at least one,
-    // and no more than every node can give memory to, whoever writes the
-    // row.
-    if let Some(error) = row.execution_memories_error() {
-        return Err(Error::caused(Cause::Argument, error));
-    }
-    // checkVMOptionCeilings, then the constructor of NativeVMOptions.
-    vm_options(&row.vmOptions)
-        .check_ceilings()
-        .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
-    check_as(
-        row.vmOptions.max_pages <= 65536,
-        Cause::Argument,
-        "native WASM policy exceeds memory32 page limit",
-    )?;
-    check_as(
-        row.vmOptions.max_stack_bytes <= i32::MAX as u32,
-        Cause::Argument,
-        "native WASM stack policy exceeds signed code-offset limit",
-    )
+    check_limits(table, &row).map_err(|words| Error::caused(Cause::Argument, words))
 }
 
 fn verify_scheduled_snapshot_row(key: &[u8], value: &[u8]) -> Result<()> {
@@ -882,16 +1077,25 @@ pub fn verify_claim_gas_put(
 /// proofs left: the runs are not made again (the library's
 /// `claim_gas::changed_by`). A run that is no transaction whose proofs
 /// were checked changes no pair.
+///
+/// The rule refuses for four things, in this order: the transaction has
+/// no claim; its budget does not cover its setups under the pair written;
+/// one of its runs is over what that leaves; its runs together are. The
+/// first two need no run: A NODE THAT RAN NO CODE OF THE TRANSACTION'S
+/// CLAIMS ASKS THOSE TWO (`ProofsOf::NotRun`), by the same function, with
+/// runs that used nothing; the last two it takes on the producers' word.
 pub fn claim_gas_changed_by(
     put: psibase::claim_gas::Pair,
     proofs: &crate::transaction_context::ProofsOf,
 ) -> Result<()> {
     use crate::transaction_context::ProofsOf;
+    use psibase::claim_gas::{changed_by, NotWritten, Run};
     let answer = match proofs {
         ProofsOf::NotJudged => return Ok(()),
-        ProofsOf::Unchecked => Err(psibase::claim_gas::NotWritten::NoClaim),
-        ProofsOf::Checked(checked) => {
-            psibase::claim_gas::changed_by(put, checked.budget, &checked.runs)
+        ProofsOf::Unchecked => Err(NotWritten::NoClaim),
+        ProofsOf::Checked(checked) => changed_by(put, checked.budget, &checked.runs),
+        ProofsOf::NotRun { budget, claims } => {
+            changed_by(put, *budget, &vec![Run::default(); *claims])
         }
     };
     answer.map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
@@ -926,7 +1130,10 @@ pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Recor
 /// The row of the claim gas record (32), which a service writes, is held
 /// to its form and its key and is never removed; that the record changed
 /// by its rule needs the row before and the block, and is held by the
-/// nodes that ran the blocks.
+/// nodes that ran the blocks. The status row (1) is held to its form and
+/// its key and is never removed either; what a service's put of it may
+/// change needs the row before and the block ([`verify_status_change`]),
+/// and is held by the nodes that ran the blocks.
 ///
 /// A code row is held to its account too, as a put of it in a block is:
 /// no row is of a number that is no account ([`CODE_ROW_OF_NO_ACCOUNT`]).
@@ -947,8 +1154,13 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
             return crate::deployments::validate(key, value);
         }
         let Some(value) = value else {
+            // (The status row is never removed either: the node writes
+            // it where every block ends, so the delta of no block has
+            // its removal, and no service removes it in a block.)
             return check_as(
-                (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
+                (service_written_native_table(table)
+                    && table != nt::CLAIM_GAS_TABLE
+                    && key != psio::to_key(&nt::status_key()).as_slice())
                     || table == nt::DELTA_COMMIT_TABLE
                     || table == nt::DELTA_ATTEST_TABLE,
                 Cause::Argument,
@@ -1345,7 +1557,8 @@ fn verify_write_session(
 /// deployment tree, 33) or is not a table of this database: a service
 /// neither puts nor removes there.
 /// The one row of the claim gas record (32) is put by a service and
-/// removed by nobody ([`verify_remove_constrained`]). An account's row of
+/// removed by nobody ([`verify_remove_constrained`]); so is the status
+/// row, which the node writes too. An account's row of
 /// code entries (34) is put and removed by a service: an account with no
 /// entry has no row.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
@@ -1379,6 +1592,18 @@ fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) 
         service_written_native_table(table),
         Cause::Argument,
         "Unrecognized key in nativeConstrained",
+    )?;
+    // The status row is the node's: it writes the row before any service
+    // of a block runs and where the block ends, so a removal has no
+    // meaning; and a put is held to the row before it
+    // (`verify_status_change`), which a removal would take away. (The
+    // row is the one at the status key. No put makes a row at another key
+    // of its table, `verify_status_row`; of such a key nothing more is
+    // asked here than before.)
+    check_as(
+        key != psio::to_key(&nt::status_key()).as_slice(),
+        Cause::Argument,
+        crate::header_validation::STATUS_ROW_NOT_REMOVED,
     )?;
     // A chain that has set its pair does not fall back to the default
     // record (doc/consensus/claims-build.md, 4.2).
@@ -1626,15 +1851,22 @@ fn call_impl(
         return standard_open(cx, tc, act, flags_raw, thread).map(|_size| false);
     }
     if db_mode_of(tc).verify_by_id() {
-        // Said before anything can refuse the call: a token of this run
-        // stands for no claim (`BlockContext::claim_run_context`).
+        // Said before the node looks at the call (what ends the run
+        // before this line leaves no run to remember). The token of a
+        // run that made a call is of another form than that of a run
+        // that made none: where the run accepted it commits to the codes
+        // the run called and to the limit of open calls
+        // (`claim_memory::calling_context`) and stands for the run on a
+        // state that makes the same token again
+        // (`BlockContext::remembered_run`); where it did not accept, the
+        // token stands for no claim (`BlockContext::claim_run_context`).
         tc.verify_made_call.set(true);
     }
     let remaining_stack = cx.stack_remaining();
     check_as(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
         Cause::Stack,
-        "stack overflow",
+        psizam::engine::STACK_OVERFLOW,
     )?;
     tc.remaining_stack
         .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);
@@ -2231,8 +2463,10 @@ impl Host for NativeFunctions {
     fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
         // A CALL TO THE NODE BY VERIFY CODE THAT IS COUNTED is paid before
         // the call is looked at: also one the node then refuses. Not an
-        // abort, which ends the run.
+        // abort, which ends the run. Before it, the pages the instance
+        // grew by since it last paid (4.1, "Memory").
         if cx.host().claim_gas && name != "abortMessage" {
+            claim_grown(cx)?;
             claim_charge(cx, psizam::engine::claim_draws::CALL)?;
         }
         // Before any gas rule: while the instance makes room for a host

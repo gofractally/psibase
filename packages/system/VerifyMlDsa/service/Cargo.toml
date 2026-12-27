@@ -9,6 +9,12 @@ homepage.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
+# The stack, in bytes: what the linker of the module is told (cargo-psibase
+# reads this key), so the module is the same from whatever directory it is
+# built. The smallest power of two that holds twice the deepest a check was
+# measured to go (117,392 bytes; doc/consensus/claims-build.md, 4.1). The
+# stack lies first in memory, below the data: running out of it traps.
+stack-size = 262144
 flags = ["isVerify"]
 
 [dependencies]

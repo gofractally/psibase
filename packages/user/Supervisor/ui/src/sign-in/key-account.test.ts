@@ -19,6 +19,11 @@
 // that failed as "could not ask" and leaves the entry, so every test also holds that no request went astray. The
 // vault's frame says the account's keys under what was used are the two that record names, made with the record's two
 // numbers.
+//
+// A SECOND DOOR, FOR THE PASSKEY'S LIST (`syncAccounts`; gofractally/psibase#3409): the service that keeps a passkey's
+// list of accounts answers at the one place the vault's stand-in names for what was used (`LOCATOR`) with a sealed
+// list, which the vault's stand-in opens as the accounts a test put on it (`onList`). Any other place at that service
+// is no door. What the vault's frame was asked (its ops, in order) and what the plugins were told are recorded.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -36,12 +41,21 @@ const RECORD = file.cases.find((each) => each.account === SIGNED)!.record!;
 
 /** The vault's frame: an account's keys under what was used are the keys the chain has; a visit to its page is begun. */
 const KEYS = { owner: { key: RECORD.owner.key, seq: String(RECORD.owner.seq) }, active: { key: RECORD.active.key, seq: String(RECORD.active.seq) } };
+/** Where the passkey's list is kept, as the vault says it for what was used; and the accounts the list opens as. */
+const LOCATOR = "10ca7e";
+let onList: { name: string; ownerSeq: string; activeSeq: string }[] = [];
+/** What the vault's frame was asked, by its ops in order; and what the plugins were told, each as `<method> <what it was given>`. */
+let vaultOps: string[] = [];
+let pluginCalls: string[] = [];
 vi.mock("../vault-client", () => ({
     shareVaultFrame: () => undefined,
     warmVault: () => undefined,
     vaultRequest: async (_service: string, _account: string, request: { op: string }) => {
+        vaultOps.push(request.op);
         if (request.op === "pk/account-keys") return { ok: true, value: KEYS };
         if (request.op === "pk/open-vault") return { ok: true, value: { outcome: "unlocked" } };
+        if (request.op === "pk/list-locator") return { ok: true, value: { locator: LOCATOR } };
+        if (request.op === "pk/list-open") return { ok: true, value: { accounts: onList } };
         return { ok: true, value: {} };
     },
 }));
@@ -51,15 +65,41 @@ vi.mock("./in-dock", () => ({
     leave: (href: string) => gone(href),
     topAddress: () => new URL("https://supervisor.net.test/sign-in.html?app=tokens"),
 }));
-/** The plugins take whatever they are told. */
+/** The plugins take whatever they are told; but for the one method a test has them refuse (`refused`), with these words. */
+let refused: { method: string; words: string } | undefined;
 vi.mock("@psibase/common-lib", async (original) => ({
     ...(await original<typeof import("@psibase/common-lib")>()),
-    getSupervisor: () => ({ functionCall: async () => undefined }),
+    getSupervisor: () => ({
+        functionCall: async (call: { method: string; params: unknown[] }) => {
+            pluginCalls.push([call.method, ...call.params].join(" "));
+            if (call.method === refused?.method) throw new Error(refused.words);
+        },
+    }),
 }));
 
 import { recordRequest, requestsRequest } from "../auth-record";
+import { noteLeft, noteSignedOut, takeLeft, takeSignedOut } from "../left-list";
 import { chooserRow } from "./chooser-row";
-import { type Network, chooseWayFor, claimByName, credentialFor, fetchRecord, keptKeyReplaced, loadDevice, openedHereBy, recheckDevice, rememberOnDevice, settleWayFor, signsInHere, withWayFor } from "./device";
+import {
+    type Network,
+    chooseWayFor,
+    claimByName,
+    credentialFor,
+    fetchRecord,
+    inHere,
+    keptKeyReplaced,
+    loadDevice,
+    loginFor,
+    openedHereBy,
+    recheckDevice,
+    rememberOnDevice,
+    settleWayFor,
+    signedInAs,
+    signsInHere,
+    syncAccounts,
+    wayBackHere,
+    withWayFor,
+} from "./device";
 import { vaultPageAddress } from "./enter";
 import { replacedWords } from "./once-more";
 import { type Unlocked, chooseOtherWay, leaveWayToVault, readPasskey, toExportKeyPage } from "./passkey";
@@ -75,6 +115,8 @@ const listed = (name: string, more: object = {}) => ({ name, ownerSeq: "0", acti
 const signedIn = (more: object) => listed(SIGNED, { ownerSeq: KEYS.owner.seq, activeSeq: KEYS.active.seq, ...more });
 
 const AUTH = "https://auth-sig.net.test";
+/** The service that keeps a passkey's list of accounts. */
+const LIST = "https://x-signup.net.test";
 const net: Network = { siblingOrigin: (service) => `https://${service}.net.test`, token: "t" };
 /** What the vault says of what was just used: `byKey`, a secret key typed in a passkey's place. */
 const used = (credentialId: string, byKey: boolean): Unlocked => ({
@@ -119,7 +161,13 @@ beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     leaveWayToVault();
+    takeSignedOut();
+    takeLeft();
+    refused = undefined;
     strays = [];
+    onList = [];
+    vaultOps = [];
+    pluginCalls = [];
     // (The chain, at its one door: the account's record as the auth service packed it, and no recovery request that
     // waits, each to its own question; any other question is not answered.)
     vi.stubGlobal("fetch", async (url: string, init: { body: Uint8Array | string }) => {
@@ -128,6 +176,8 @@ beforeEach(() => {
             const answer = file.cases.find((each) => hex(recordRequest(each.account)) === asked)?.answer ?? requestsAnswer(asked);
             return { ok: answer !== undefined, status: answer === undefined ? 404 : 200, arrayBuffer: async () => bytesOf(answer ?? "").slice().buffer };
         }
+        // (The passkey's list, at the one place the vault names for what was used: sealed, and the vault opens it.)
+        if (url === `${LIST}/list/${LOCATOR}`) return { ok: true, status: 200, json: async () => ({ blob: "5ea1ed", version: 1 }) };
         strays.push(url);
         throw new Error(`The stand-in for the node has no door at ${url}.`);
     });
@@ -309,9 +359,127 @@ describe("A KEY ACCOUNT WHOSE KEYS WERE REPLACED is told so as any other account
     });
 });
 
+// AN ACCOUNT THE DOCK SIGNED OUT (gofractally/psibase#3409) IS IN AGAIN ONLY BY ITS OWN LOG-IN ON THE SIGN-IN PAGE. The
+// roads that write its entry in this browser's record, each at its own seam: the log-in the chain bears out, and the
+// passkey's list. (The mechanism itself, `rememberOnDevice`, and who is in, `inHere`: signed-out.test.ts.)
+describe("AN ACCOUNT THE DOCK SIGNED OUT, logged in to again with what opens it (`claimByName`)", () => {
+    it("its entry is written anew without the mark, it is in, and the note of its sign-out is dropped", async () => {
+        keep([signedIn({ credentialId: PASSKEY, signedOut: true })]);
+        noteSignedOut(SIGNED);
+        expect({ answer: await claimByName(net, used(PASSKEY, false), SIGNED), entry: entryOf(SIGNED), in: inHere(SIGNED), noted: takeSignedOut() }).toEqual({
+            answer: "held",
+            entry: signedIn({ credentialId: PASSKEY }),
+            in: true,
+            noted: [],
+        });
+    });
+});
+
+describe("THE PASSKEY'S LIST (`syncAccounts`) and an account the dock signed out, which the list names", () => {
+    const named = { name: SIGNED, ownerSeq: KEYS.owner.seq, activeSeq: KEYS.active.seq };
+
+    it("HELD HERE WITH THE KEYS THE NETWORK NAMES NOW: THE ENTRY IS LEFT AS IT IS. The list is no way in: the mark stays, it is not in, the note of its sign-out stays, the vault is handed no key and the plugins are told nothing", async () => {
+        keep([signedIn({ credentialId: PASSKEY, signedOut: true })]);
+        noteSignedOut(SIGNED);
+        onList = [named];
+        expect({ names: await syncAccounts(net, used(PASSKEY, false)), entry: entryOf(SIGNED), in: inHere(SIGNED), vault: vaultOps, plugins: pluginCalls, noted: takeSignedOut() }).toEqual({
+            names: [SIGNED],
+            entry: signedIn({ credentialId: PASSKEY, signedOut: true }),
+            in: false,
+            // (Where the list is, the list opened, and the account's keys under what was used: once for the list's name, once for the entry kept here.)
+            vault: ["pk/list-locator", "pk/list-open", "pk/account-keys", "pk/account-keys"],
+            plugins: [],
+            noted: [SIGNED],
+        });
+    });
+
+    it("ITS KEYS WERE REPLACED SINCE (this browser's numbers are not the network's): the vault is handed the present key, the plugins are told, and the entry is written anew with the network's numbers: no mark, it is in, and the note of its sign-out is dropped", async () => {
+        keep([signedIn({ activeSeq: String(RECORD.active.seq - 1), credentialId: PASSKEY, signedOut: true })]);
+        noteSignedOut(SIGNED);
+        onList = [named];
+        expect({ names: await syncAccounts(net, used(PASSKEY, false)), entry: entryOf(SIGNED), in: inHere(SIGNED), vault: vaultOps, plugins: pluginCalls, noted: takeSignedOut() }).toEqual({
+            names: [SIGNED],
+            entry: signedIn({ credentialId: PASSKEY }),
+            in: true,
+            vault: ["pk/list-locator", "pk/list-open", "pk/account-keys", "pk/adopt", "pk/account-keys"],
+            plugins: [`adoptVaultAccountFor supervisor ${SIGNED}`],
+            noted: [],
+        });
+    });
+
+    it("NOBODY IN FRONT STAYS NOBODY THROUGH IT: what the passkey notes for other networks is written to the record, and no account is put in front by that write", async () => {
+        // (An account listed with its key, and nobody stored as the one in front.)
+        keep([signedIn({ credentialId: PASSKEY })]);
+        await syncAccounts(net, { ...used(PASSKEY, false), notes: { accounts: ["zed@00ff"] } });
+        const stored = JSON.parse(window.localStorage.getItem(DEVICE)!) as { current?: string; notedElsewhere?: string[] };
+        expect({ front: signedInAs(), stored: stored.current, elsewhere: stored.notedElsewhere }).toEqual({ front: undefined, stored: undefined, elsewhere: ["zed@00ff"] });
+    });
+});
+
+// A STALE NOTE DOES NOT END A FRESH SESSION (gofractally/psibase#3409). The note that an app was left stands until the
+// app's session was ended (../left-list.ts), which may be a later page's doing. A log-in made for the app meanwhile is
+// newer than the note: the next sign-in page would take the app up, leave it in the record and end the session just
+// made, a log-out nobody asked for. So the one function that logs an account in to an app drops the app's note.
+describe("A LOG-IN MADE FOR AN APP (`loginFor`) and the note that the app was left", () => {
+    it("THE APP'S NOTE IS DROPPED BY THE LOG-IN, and no other app's: the next sign-in page takes the other up, not this one", async () => {
+        noteLeft("chat");
+        noteLeft("files");
+        await loginFor("chat", SIGNED);
+        expect({ plugins: pluginCalls, noted: takeLeft() }).toEqual({ plugins: [`loginFor chat ${SIGNED}`], noted: ["files"] });
+    });
+
+    it("A LOG-IN THAT WAS NOT MADE DROPS NOTHING: the app stays noted, and its session is still to be ended", async () => {
+        noteLeft("chat");
+        refused = { method: "loginFor", words: "the network refused" };
+        const answer = await loginFor("chat", SIGNED).then(
+            () => "made",
+            (e: Error) => e.message,
+        );
+        expect({ answer, noted: takeLeft() }).toEqual({ answer: "the network refused", noted: ["chat"] });
+    });
+});
+
+// THE WAY BACK IN (gofractally/psibase#3409). An account whose key was BROUGHT IN from a key file has no passkey and no
+// secret key that makes its keys: its way back in is the key file, on the accounts' own form with its name filled in.
+// The two log-ins that name no way of their own ask this (main.ts: "Log in" with the name typed, and every round that
+// comes to the first screen for one account) and open that form in place of a visit to the vault's page.
+describe("THE WAY BACK IN TO AN ACCOUNT, by this browser's record of it (`wayBackHere`, which is what `chooseWayFor` answers)", () => {
+    beforeEach(() => keep([listed("kay", { credentialId: STAND_IN, byKey: true }), listed("pat", { credentialId: PASSKEY }), listed("kit", { source: "imported" }), listed("ned")]));
+    const ways = (name: string) => [wayBackHere(name), chooseWayFor(name)];
+
+    it("an account with a passkey this browser knows: the passkey", () => {
+        expect(ways("pat")).toEqual(["passkey", "passkey"]);
+    });
+    it("an account opened here with its secret key typed: the key", () => {
+        expect(ways("kay")).toEqual(["key", "key"]);
+    });
+    it("AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE: the key file", () => {
+        expect(ways("kit")).toEqual(["key-file", "key-file"]);
+    });
+    it("and the key file still where an id is noted beside the brought-in key, of either kind: the key this browser keeps for it is the one from the file", () => {
+        keep([listed("kit", { source: "imported", credentialId: PASSKEY }), listed("kim", { source: "imported", credentialId: STAND_IN, byKey: true })]);
+        expect([ways("kit"), ways("kim")]).toEqual([["key-file", "key-file"], ["key-file", "key-file"]]);
+    });
+    it("an account with nothing noted of what opened it, and a name that is not listed: unknown", () => {
+        expect([ways("ned"), ways("nobody")]).toEqual([["unknown", "unknown"], ["unknown", "unknown"]]);
+    });
+    it("WHAT THE VAULT'S PAGE IS TOLD OF THE WAY IS AS IT WAS: for a key-file account nothing (an owner action and the page that shows a signing key still go there for it), also right after a key account's log-in", async () => {
+        const first = await logIn("kit");
+        await logIn("kay");
+        const after = await logIn("kit");
+        expect([first.get("do"), first.get("other"), after.get("other")]).toEqual(["get", null, null]);
+    });
+});
+
 // THE STAND-IN ITSELF. The tests above are worth what the node's stand-in refuses: were any question answered at its
 // door, a page that asked another question than the two it has would be answered too, and pass.
-describe("the stand-in for the node, at its one door", () => {
+describe("the stand-in for the node, at its doors", () => {
+    it("THE LIST'S DOOR IS THE ONE PLACE THE VAULT NAMES: any other place at that service is no door, and is noted as asked astray", async () => {
+        const at = await fetch(`${LIST}/list/${LOCATOR}`);
+        await expect(fetch(`${LIST}/list/0ther`)).rejects.toThrow(/no door/);
+        expect([at.status, strays]).toEqual([200, [`${LIST}/list/0ther`]]);
+        strays = [];
+    });
     it("A QUESTION THAT IS NEITHER OF THE TWO FOR AN ACCOUNT OF THE FILE IS NOT ANSWERED: the record's and the requests' for an account the file does not have, and a question asked as text", async () => {
         const questions = [recordRequest("unlisted"), requestsRequest("unlisted"), "query { account }"];
         const answers = await Promise.all(questions.map((body) => fetch(`${AUTH}/pql`, { method: "POST", body: body as BodyInit })));

@@ -454,9 +454,11 @@ abandoned section). Which head that is: the run is posted, and a thread of
 the run queue executes it on the head the node has when it takes the run
 (`RunQueue.cpp`, `WasmThreadPool::Impl::run`; here
 `run_queue::RunQueue::run_one`), which can be a block after the head the
-capture read before it pushed. Every such trace holds the block it ran in
+capture read before it pushed. Every such trace held the block it ran in
 (`virtual-server::useNetSys` → `diff-adj::getQDiff` →
-`transact::currentBlock`), so one block's difference is a trace difference.
+`transact::currentBlock`: the road of a price before the adjuster moved into
+billing, which now reads the block's time from the status row and calls no
+service for it), so one block's difference was a trace difference.
 The capture records the head before the push and after the answer; the
 replay compares on the first and, if that differs, on each later one up to
 the second, and reports how many were equal on a later head (first seen on
@@ -1144,8 +1146,9 @@ listed in `../psinode-http/NOTES.md`, "Where a query runs".
 found for ..." unless the claim names no service), `start_block`
 (`BlockContext::new` on the head's revision, `start`, `call_start_block`),
 `abort_block`, `finish_block` (`write_revision` with the node's prover and
-the claim the head names for this producer, `set_head`, the new header
-state and the block with its proof; "Produced block"), `fits_in_block`,
+the claim the head names for this producer, the new header state and the
+read of the block's proof, then `set_head`, then the block with its proof
+into the fork database; "Produced block"), `fits_in_block`,
 `push_transaction` (the proofs against the state at the start of the
 block, with `call_preverify`'s tokens and `set_proof_watchdog_limit`; then
 `BlockContext::push_transaction` with undo), `next_transaction`
@@ -1155,9 +1158,14 @@ other head (the three conditions of `ForkDb.hpp:1068-1088`).
 `on_state_checksum` signs as `me` and returns the signature; `commit`
 leaves it in `state_signatures_made` for the node to broadcast.
 
-Different from the C++: `finish_block` has no `makeData` argument (the
-caller sets the `auxConsensusData` of the stored block with
-`set_produced_block_data`); `push_transaction` defers a transaction for
+Different from the C++: `finish_block` makes the state of the block's
+header and reads the block's proof BEFORE the store's head moves
+(gofractally/psibase#3434); the C++ moves the head first (`ForkDb.hpp`:
+`setHead` `:3939`, the state `:3953-3954`, the proof `:3959`), so a throw
+from either (caught at `:3980`) leaves a block that was not produced as
+the store's head, and its mend follows. `finish_block` has no `makeData`
+argument (the caller sets the `auxConsensusData` of the stored block
+with `set_produced_block_data`); `push_transaction` defers a transaction for
 one of the C++'s two reasons only, a block with no room left for its
 events (`BlockContext::emit_event`, gofractally/psibase#2423), never for
 code that is not compiled. The events of a produced block are handed to the

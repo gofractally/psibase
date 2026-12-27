@@ -7,6 +7,7 @@
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/local/XTimer.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 using namespace psibase;
@@ -487,7 +488,11 @@ namespace
       std::optional<AccountNumber> user;
       if (chainIsBooted())
       {
-         user = to<RTransact>().getUser(req);
+         // A peer is a node and sends a token. A cookie that a browser adds
+         // to a socket another host's page opens is nobody's
+         // (nodeSessionUser: the rule of every host of the node's own).
+         auto session = to<RTransact>().getSession(req);
+         user         = http_detail::nodeSessionUser(session.user, session.bearer, req);
       }
       bool okay;
       PSIBASE_SUBJECTIVE_TX
@@ -582,46 +587,11 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
    auto target = request.path();
    if (target == "/p2p")
    {
-      if (auto reply = checkP2PAuth(request))
-         return reply;
-
-      if (auto reply = webSocketHandshake(request))
-      {
-         if (auto origin = request.getHeader("origin"))
-         {
-            if (allowCorsSubdomains(request).empty())
-            {
-               std::string_view msg{"Cross-origin request refused"};
-               return HttpReply{.status      = HttpStatus::badRequest,
-                                .contentType = "text/html",
-                                .body{msg.begin(), msg.end()}};
-            }
-         }
-         to<XHttp>().accept(*socket, *reply);
-         auto table = Native::session().open<SocketTable>();
-         auto peers = open<PeerConnectionTable>();
-         PSIBASE_SUBJECTIVE_TX
-         {
-            auto  row     = table.get(*socket).value();
-            auto& oldInfo = std::get<WebSocketInfo>(row.info);
-            row.info      = P2PSocketInfo{std::move(oldInfo.endpoint), std::move(oldInfo.tls)};
-            table.put(row);
-            peers.put({.socket     = *socket,
-                       .peerSocket = -1,
-                       .nodeId     = 0,
-                       .secure     = false,
-                       .local      = false,
-                       .outgoing   = false});
-            to<XHttp>().setCallback(*socket, MethodNumber{"recvP2P"}, MethodNumber{"closeP2P"});
-         }
-         auto options = to<XAdmin>().options();
-         to<XHttp>().send(*socket, serializeMessage(IdMessage{myNodeId(), *socket}),
-                          WebSocketFlags::binary);
-         to<XHttp>().send(*socket, serializeMessage(HostnamesMessage{std::move(options.hosts)}),
-                          WebSocketFlags::binary);
-         return {};
-      }
-      else
+      // A request that is no socket's handshake opens nothing. It is told
+      // so before anything is asked about who sent it: checkP2PAuth reads
+      // the request's session, and none is read for a request like that.
+      auto reply = webSocketHandshake(request);
+      if (!reply)
       {
          std::string_view msg{"/p2p is a websocket endpoint"};
          return HttpReply{.status      = HttpStatus::upgradeRequired,
@@ -629,6 +599,43 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
                           .body{msg.begin(), msg.end()},
                           .headers = {{"Upgrade", "websocket"}}};
       }
+
+      if (auto refused = checkP2PAuth(request))
+         return refused;
+
+      if (auto origin = request.getHeader("origin"))
+      {
+         if (allowCorsSubdomains(request).empty())
+         {
+            std::string_view msg{"Cross-origin request refused"};
+            return HttpReply{.status      = HttpStatus::badRequest,
+                             .contentType = "text/html",
+                             .body{msg.begin(), msg.end()}};
+         }
+      }
+      to<XHttp>().accept(*socket, *reply);
+      auto table = Native::session().open<SocketTable>();
+      auto peers = open<PeerConnectionTable>();
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto  row     = table.get(*socket).value();
+         auto& oldInfo = std::get<WebSocketInfo>(row.info);
+         row.info      = P2PSocketInfo{std::move(oldInfo.endpoint), std::move(oldInfo.tls)};
+         table.put(row);
+         peers.put({.socket     = *socket,
+                    .peerSocket = -1,
+                    .nodeId     = 0,
+                    .secure     = false,
+                    .local      = false,
+                    .outgoing   = false});
+         to<XHttp>().setCallback(*socket, MethodNumber{"recvP2P"}, MethodNumber{"closeP2P"});
+      }
+      auto options = to<XAdmin>().options();
+      to<XHttp>().send(*socket, serializeMessage(IdMessage{myNodeId(), *socket}),
+                       WebSocketFlags::binary);
+      to<XHttp>().send(*socket, serializeMessage(HostnamesMessage{std::move(options.hosts)}),
+                       WebSocketFlags::binary);
+      return {};
    }
 
    if (request.method == "OPTIONS")

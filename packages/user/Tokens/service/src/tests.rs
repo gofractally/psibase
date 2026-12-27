@@ -2819,7 +2819,8 @@ fn installed_wasm(chain: &Chain) -> Vec<u8> {
     wasm_of(chain, Wrapper::SERVICE)
 }
 
-/// The wasm installed on `service`'s account.
+/// The wasm installed on `service`'s account: the MODULE, which the row
+/// holds compressed (one stream, with the size it inflates to).
 pub(crate) fn wasm_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
     let row: CodeRow = chain
         .kv_get(
@@ -2841,7 +2842,8 @@ pub(crate) fn wasm_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
         )
         .unwrap()
         .expect("the code is stored");
-    code.code
+    code.module()
+        .expect("the stored code inflates to its module")
 }
 
 #[psibase::test_case(packages("Tokens"))]

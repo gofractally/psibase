@@ -22,6 +22,15 @@ default = []
 # not wasmparser in the decision". tests/no_dependencies.rs holds the crate
 # to it.
 engine = ["dep:wasmtime", "dep:wasmparser", "dep:psm", "dep:libc", "dep:sha2"]
+# The engine's test double and scenario runner (`engine::testing`), and its
+# four functions that enter an export by a name the caller gives
+# (`Instance::call_void`, `Instance::call_dynamic`, and the two of
+# `HostContext`). For this crate's own tests and its example, which turn it
+# on through the dev-dependency below. NO OTHER CRATE TURNS IT ON: the node
+# enters a module by an entry point that admission has checked and by
+# nothing else (tests/no_dependencies.rs holds the node's builds to that).
+# It has nothing without `engine`.
+testing = []
 
 [dependencies]
 # The engine. A consensus dependency: the fork's compiler enforces the stack
@@ -52,6 +61,12 @@ libc = { version = "0.2", optional = true }
 sha2 = { version = "0.10", optional = true }
 
 [dev-dependencies]
+# This crate itself, for one thing: its feature `testing` is on wherever its
+# own tests and examples are built, and in no build without them. So
+# `cargo test -p psizam --features engine` builds the tests that use the test
+# double with nothing more to name, and a run over the whole workspace does
+# not leave them out.
+psizam = { path = ".", features = ["testing"] }
 # The validator wasmtime uses, at the version PsizamPolicy.hpp names for the
 # node's engine (its "WP" ceilings). The admission tests use it to report
 # where psizam's parser and the WebAssembly validator differ. Pinned exactly:
@@ -79,6 +94,11 @@ required-features = ["engine"]
 # Tail calls under code version 2: doc/consensus/vectors/tail-calls.json.
 [[test]]
 name = "tail_calls"
+required-features = ["engine"]
+
+# An inquiry: the custom sections the engine reads when it compiles.
+[[test]]
+name = "sections_the_engine_reads"
 required-features = ["engine"]
 
 # A process of its own: which thread gets a signal sent to the process

@@ -279,13 +279,17 @@ fn set_flags_in_section(mask: u32, value: u32, commit: bool) -> String {
     )
 }
 
+/// The time it returns is counted from before the context is made: a
+/// limit counts from there (`Watchdog::new`), not from where it is set,
+/// so a clock read after either can show less than the limit for a run
+/// the node interrupted on time.
 fn run_action(node: &Node, service: &str, limit: Option<Duration>) -> (Result<()>, Duration) {
     let bc = node.block();
+    let started = Instant::now();
     let tc = node.rpc(&bc);
     if let Some(limit) = limit {
         tc.set_watchdog(limit);
     }
-    let started = Instant::now();
     let result = tc.exec_non_trx_action(0, action(service));
     if result.is_err() {
         tc.set_failed();
@@ -815,6 +819,346 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     // A row that was taken and is not going to be run is given up.
     queue.release(3);
     assert_eq!(queue.running(), 0);
+}
+
+// ---------------------------------------------------------------------
+// THE LIMIT A SERVICE SETS IN A TRIAL (gofractally/psibase#3445). The
+// trial of a pushed transaction is a `speculative` row, and its action
+// runs on a worker of the run queue: a thread that has a time budget
+// (`budget.rs`) and whose contexts therefore have no watchdog. The host
+// call `setMaxCpuTime` has to move that budget, as it moves the watchdog
+// on the thread that produces blocks: lower, where a billing service sets
+// what the payer's credit buys, and higher, where a privileged service
+// asks for more than the queue gave.
+//
+// THE WORKER HERE is equipped as `psinode-http` equips one
+// (`LocalExec::new`, `run_pool.rs`): a thread of its own, attached to the
+// store, with a system context, a module cache and a time budget of its
+// own and no watchdog manager. It runs a row as a worker does
+// (`run_here`): a block context on the head it reads, then `run_row`, the
+// row's action and its continuation. (A run posted to the queue of
+// these tests, `RunQueue::run_one`, takes the path with no worker, where
+// no thread has a budget and the context has a watchdog; the other
+// thread of the test just above has a budget, and no row of it sets a
+// limit.)
+//
+// THE SERVICES of a trial are the chain's: a `speculative` run finds no
+// node-local service. They are rows of the state that is published as
+// the head (`Node::deploy`); there is no chain besides.
+//
+// THE TIMES. Every assertion is of an order, with a wide margin, and no
+// run is held to a figure:
+// * lowered: given 2 s, the service sets 80 ms; the row has to have ended
+//   before 1 s (twelve times what was set; without the call's effect it
+//   ends at 2 s and no sooner).
+// * raised: given 250 ms, the service raises that to 10 s first thing and
+//   then works until the run's own clock reads 1 s; the run has to end by
+//   itself (four times the first limit has passed by then, and a tenth of
+//   the second). The first limit is 250 ms and not less so that the raise
+//   itself, the service's first instruction, is not late on a machine
+//   that is busy.
+// * a raise after the cut: 30 ms, and the test waits for the cut itself.
+// * a limit the context was not given: 1.5 s by the thread, then 1 s and
+//   100 ms by the service; the run is not cut off before 1.5 s (a run is
+//   never cut off before its limit, so this holds on any machine), and it
+//   is cut off before 6.5 s.
+
+/// Raises the limit of its run to `limit` nanoseconds first thing, then
+/// has `works` work (a call in the run mode `rpc`, the value 1 of
+/// `call`'s flags, which a trial may make and where a clock may be read),
+/// and returns. A call that is refused ends it in a trap.
+fn raises_then_has_work_done(me: &str, works: &str, limit: Duration) -> String {
+    format!(
+        r#"
+(module
+  (import "env" "setMaxCpuTime" (func $setMaxCpuTime (param i64)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setMaxCpuTime (i64.const {limit}))
+    (if (i64.lt_s
+          (call $call (i64.const {me}) (i64.const {works}) (i64.const 0)
+            (i32.const 0) (i32.const 0) (i64.const 1)
+            (i32.const 512) (i32.const 256))
+          (i64.const 0))
+      (then (unreachable)))))
+"#,
+        limit = limit.as_nanos(),
+        me = account(me).value as i64,
+        works = account(works).value as i64,
+    )
+}
+
+/// Works until the clock of the run it is in (clock 2 of `clockTimeGet`:
+/// the time the run is charged, which is what its limit is counted in)
+/// reads `until`, then returns.
+fn works_until(until: Duration) -> String {
+    format!(
+        r#"
+(module
+  (import "env" "clockTimeGet" (func $clockTimeGet (param i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (loop $again
+      (if (call $clockTimeGet (i32.const 2) (i32.const 64)) (then (unreachable)))
+      (br_if $again (i64.lt_u (i64.load (i32.const 64)) (i64.const {until}))))))
+"#,
+        until = until.as_nanos(),
+    )
+}
+
+impl Node {
+    /// Services of the chain: their rows in a state that is published as
+    /// the head. `(name, flags of the code row, text)`.
+    fn deploy(&self, services: &[(&str, u64, &str)]) {
+        let shared = &self.system.shared_database;
+        let db = psinode_native::db::Database::new(shared.clone(), shared.get_head());
+        let session = db.start_write(self.writer.clone()).unwrap();
+        for (name, flags, wat) in services {
+            let code = wat::parse_str(wat).unwrap();
+            let by_hash = CodeByHashRow::of_module(&code, 0, 0);
+            let row = CodeRow {
+                codeNum: account(name),
+                flags: *flags,
+                codeHash: by_hash.codeHash,
+                vmType: 0,
+                vmVersion: 0,
+            };
+            db.kv_put(DbId::Native, &row.key(), &row).unwrap();
+            db.kv_put(DbId::Native, &by_hash.key(), &by_hash).unwrap();
+        }
+        let mut id = psibase::Checksum256::default();
+        id[3] = 1;
+        let revision = session.write_revision(&id).unwrap();
+        shared.set_head(&self.writer, revision).unwrap();
+    }
+}
+
+/// A worker of the run queue (see above).
+struct Worker {
+    system: Rc<SystemContext>,
+    budget: Arc<psinode_native::budget::ThreadBudget>,
+    writer: WriterPtr,
+}
+
+/// What became of a row on a worker.
+struct Ran {
+    /// The failure of the row's action, and of its continuation.
+    action: Option<String>,
+    continuation: Option<String>,
+    /// From before the row's context was made until both had ended.
+    took: Duration,
+    /// How many runs the budget clock cut off on the worker, in all.
+    cut: u64,
+}
+
+impl Worker {
+    /// `work` on a thread that is a worker, for as long as it runs.
+    fn with<R: Send + 'static>(node: &Node, work: impl FnOnce(&Worker) -> R + Send + 'static) -> R {
+        let database = node.system.shared_database.share();
+        std::thread::spawn(move || {
+            let clock = psinode_native::budget::BudgetClock::new(Duration::from_millis(1));
+            let system = Rc::new(SystemContext::new(
+                database.attach().unwrap(),
+                WasmCache::new(16, None).unwrap(),
+            ));
+            let budget = clock.register();
+            *system.thread_budget.borrow_mut() = Some(budget.clone());
+            *system.sockets.borrow_mut() = Some(Sockets::new_thread(
+                system.shared_database.clone(),
+                psinode_native::socket::thread_socket_base(1),
+            ));
+            let writer = system.shared_database.create_writer();
+            work(&Worker {
+                system,
+                budget,
+                writer,
+            })
+        })
+        .join()
+        .unwrap()
+    }
+
+    /// The head as this thread reads it now, as a worker begins a row.
+    fn block(&self) -> Rc<BlockContext> {
+        let bc = BlockContext::new(
+            &self.system,
+            self.system.shared_database.get_head(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        bc
+    }
+
+    /// The trial of a transaction whose action is `service`'s, given
+    /// `limit` by the queue: the row, on this worker.
+    fn trial(&self, service: &str, limit: Duration) -> Ran {
+        let row = RunRow {
+            id: 1,
+            mode: RunMode::SPECULATIVE,
+            maxTime: psibase::MicroSeconds::from_ticks(limit.as_micros() as i64),
+            action: action(service),
+            continuation: ServiceMethod::new(account("x-cont"), MethodNumber::from("done")),
+        };
+        let bc = self.block();
+        let started = Instant::now();
+        let (action, continuation) = psinode_native::run_queue::run_row(&bc, &row, None, None);
+        let took = started.elapsed();
+        // The flag is down for whatever the worker runs next.
+        assert!(!self.budget.fired());
+        Ran {
+            action: action.error.map(|e| e.to_string()),
+            continuation: continuation.error.map(|e| e.to_string()),
+            took,
+            cut: self.budget.cut(),
+        }
+    }
+}
+
+/// A limit a service LOWERS in a trial cuts the run: the trial was given
+/// two seconds by the queue, its service sets 80 ms and never returns,
+/// and the row has ended before one second.
+#[test]
+fn a_limit_a_service_lowers_in_a_trial_on_a_worker_cuts_the_run() {
+    let node = Node::new("trial-lowers");
+    node.install("x-cont", true, NOTHING);
+    node.deploy(&[("lowers", CodeRow::IS_PRIVILEGED, LIMIT_THEN_LOOP)]);
+    let ran = Worker::with(&node, |worker| {
+        worker.trial("lowers", Duration::from_secs(2))
+    });
+    assert_eq!(ran.action.as_deref(), Some("transaction timed out"));
+    assert_eq!(ran.cut, 1);
+    assert!(
+        ran.took < Duration::from_secs(1),
+        "the trial was given 2 s and its service set 80 ms: it ended after {:?}",
+        ran.took
+    );
+    // Its continuation is told, like any run's.
+    assert_eq!(ran.continuation, None);
+}
+
+/// A limit a service RAISES in a trial lets the run go on: the trial was
+/// given 250 ms by the queue, its service raises that to ten seconds
+/// first thing and then works until the run's clock reads one second,
+/// and the run ends by itself.
+#[test]
+fn a_limit_a_service_raises_in_a_trial_on_a_worker_lets_the_run_end() {
+    const GIVEN: Duration = Duration::from_millis(250);
+    const RAISED: Duration = Duration::from_secs(10);
+    const WORK: Duration = Duration::from_secs(1);
+    let node = Node::new("trial-raises");
+    node.install("x-cont", true, NOTHING);
+    node.deploy(&[
+        (
+            "raises",
+            CodeRow::IS_PRIVILEGED,
+            &raises_then_has_work_done("raises", "works", RAISED),
+        ),
+        ("works", CodeRow::ALLOW_SUBJECTIVE_MODE, &works_until(WORK)),
+    ]);
+    let ran = Worker::with(&node, |worker| worker.trial("raises", GIVEN));
+    assert_eq!(
+        ran.action, None,
+        "the trial was given {GIVEN:?} and its service raised that to {RAISED:?}: it ended after {:?}",
+        ran.took
+    );
+    assert_eq!(ran.cut, 0);
+    // (it did work past the limit it was given)
+    assert!(ran.took >= WORK, "{:?}", ran.took);
+    assert_eq!(ran.continuation, None);
+}
+
+/// A run that was cut off stays cut off, whatever limit it is given
+/// after that (as under the watchdog: "A raise after the cancel changes
+/// nothing"). No service can be made to ask at that moment, so the
+/// context is given the limits here, in the order `run_action` and then
+/// a service's `setMaxCpuTime` give them.
+#[test]
+fn a_raise_after_a_worker_s_run_was_cut_leaves_it_cut() {
+    const GIVEN: Duration = Duration::from_millis(30);
+    let node = Node::new("trial-raise-after-cut");
+    node.install("x-nothing", false, NOTHING);
+    Worker::with(&node, |worker| {
+        let bc = worker.block();
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+        // The limit, then the budget begins with it (`run_action`)
+        tc.set_watchdog(GIVEN);
+        worker.budget.begin(Some(GIVEN));
+        let began = Instant::now();
+        while !worker.budget.fired() {
+            assert!(
+                began.elapsed() < Duration::from_secs(20),
+                "a run given {GIVEN:?} was not cut off in {:?}",
+                began.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The raise (`setMaxCpuTime`)
+        tc.set_watchdog(Duration::from_secs(10));
+        assert!(tc.timed_out());
+        assert_eq!(
+            tc.exec_non_trx_action(0, action("x-nothing")),
+            Err(Error::Timeout)
+        );
+        tc.set_failed();
+        // It was cut off, and the flag is down for the next run.
+        assert!(worker.budget.end());
+        assert!(!worker.budget.fired());
+    });
+}
+
+/// Sets its limit to one second, then to 100 ms, then never returns.
+const LIMIT_TWICE_THEN_LOOP: &str = r#"
+(module
+  (import "env" "setMaxCpuTime" (func $setMaxCpuTime (param i64)))
+  (memory 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setMaxCpuTime (i64.const 1000000000))
+    (call $setMaxCpuTime (i64.const 100000000))
+    (loop (br 0))))
+"#;
+
+/// A LIMIT THE CONTEXT WAS NOT GIVEN IS NOT MOVED BY A GUESS. Not every
+/// thread with a budget has its limit from a row: a thread that serves
+/// queries begins its budget itself, with limits of its own
+/// (`LocalExec::run` in `psinode-http`), and the context of the query is
+/// told none of them. A service that sets its limit there and then sets
+/// another must not move the thread's limit by the difference of the
+/// two, as if the first had been the thread's. The thread's limit
+/// stands, as it did before a trial's limit could be moved.
+///
+/// The thread gives the run 1.5 s; the service sets 1 s, then 100 ms.
+/// The run is not cut off before 1.5 s (moved by the difference of the
+/// two, it is cut off at 600 ms), and it is cut off (before 6.5 s).
+#[test]
+fn a_limit_the_context_was_not_given_is_not_moved_by_a_guess() {
+    const THREADS: Duration = Duration::from_millis(1500);
+    let node = Node::new("limit-not-given");
+    node.install("x-twice", true, LIMIT_TWICE_THEN_LOOP);
+    let took = Worker::with(&node, |worker| {
+        let bc = worker.block();
+        // The thread begins its budget, and the context is not told.
+        let started = Instant::now();
+        worker.budget.begin(Some(THREADS));
+        let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+        let result = tc.exec_non_trx_action(0, action("x-twice"));
+        let took = started.elapsed();
+        assert_eq!(result, Err(Error::Timeout));
+        tc.set_failed();
+        assert!(worker.budget.end());
+        took
+    });
+    assert!(
+        took >= THREADS,
+        "cut off after {took:?}, before the {THREADS:?} its thread gave it"
+    );
+    assert!(took < THREADS + Duration::from_secs(5), "{took:?}");
 }
 
 #[test]

@@ -427,7 +427,7 @@ proof is held to a claim:
 | A commit to a delta set (`DeltaCommit.proof`) | the block that holds it is refused; a commit that came as message 48 is dropped | yes |
 | A signed peer message (prepare, commit, view change, ...) and each signature inside a `BlockConfirm` | the check of that signature fails, and the node does with the message or the `BlockConfirm` what it does with any signature that does not verify | yes for a `BlockConfirm` that a block or a proof carries |
 | A block signature in a snapshot's headers | the header is refused | (a snapshot load) |
-| A transaction's claim | refused WHATEVER the proof, the empty one too: a transaction's claim is checked by calling the service it names, and there is none. Not new | yes, for a node that verifies transaction proofs; when a producer takes the transaction (speculative), in a block, and on replay it is the same call. A node set to take the producers' word for transaction proofs (`verify_transaction_proofs` off) checks only that there are as many proofs as claims |
+| A transaction's claim | refused WHATEVER the proof, the empty one too: a transaction's claim is checked by calling the service it names, and there is none. Not new | yes, for a node that verifies transaction proofs; when a producer takes the transaction (speculative), in a block, and on replay it is the same call. A node set to take the producers' word for transaction proofs (`verify_transaction_proofs` off) runs no code of a claim and refuses this one all the same, in a block it executes: that a claim names code is asked without a run (`claims-build.md`, 4.3, "A node that runs no code of a claim") |
 | A state signature of a snapshot (`StateSignature.rawData`): in a file's footer, in a snapshot transfer, and as message 42 | the signature is not counted, as one that does not verify: a file or a transfer without enough others is refused, a message is dropped. The file loader refused such a claim whatever the proof until 2026-12-10, so a snapshot file of a chain whose producers have no key did not load; the node's own checks (transfer, message 42) already went through `VerifyProver::prove` | (a snapshot load; a message) |
 
 What existed before, and why it mattered. `VerifyProver::prove`
@@ -492,9 +492,14 @@ What a producer does so that it never makes such a block:
 
 | What is asked of a block | What the block does |
 |---|---|
-| A service writes the status row with a pending consensus whose services side is not the current one | the write fails with the text of 1 (the services side is the node's to announce, from the state) |
+| A service writes the status row with a pending consensus whose services side is not the current one, in any block | the write fails: "a service does not write the verify services of a change: the node announces them from the state". One text in every block, whatever the put has on the producers' side: a put never writes the services side of a change |
 | ... whose claims name an account that is not one of the current verify services, or that the state no longer has as a verify service | the write fails with the text of 2 |
+| In the chain's first block, a service writes the status row with a pending consensus | it is asked what the put of any block is, in the same order and the same words (its current consensus has no verify services and no limits, and the node writes the services side of the first change where the block ends, from the state), with one difference: the claims of that put are not asked about: they name verify services the current consensus does not have yet (3) |
 | A service takes the verify flag from an account, or removes its code row, while a claim of the current consensus or of the pending one names it | the write fails: "a producer's claim names this verify service" |
+| A service writes the status row, and the put differs from the row before in anything but the pending consensus and the root of events of the header being built (the block's number, time, producer or any other member of that header; the head; the chain's id; the debug status), in any block | the write fails: "a service writes only the pending change and the root of events of the status row: the rest is the node's". The block's end forms the block's own header from the row. A service built before the row gained a member packs the row without it, and so is refused at every put until it is built again (`claims-build.md`, 4.3) |
+| A service writes the status row with a pending consensus that is not the row's as it was and whose block number is not the block's, in any block | the write fails: "a change of consensus is numbered for the block it is asked in". The block's number is the node's own, here and where it is asked whether a change is pending (L6): not the row's and not the put's. A change of another number was announced by no header, and a later block's start made it current |
+| A service removes the status row, in any block | the removal fails: "a service does not remove the status row". Each write of this table is held to the row as it was before the write, which the node wrote before any service of the block ran |
+| A service writes the status row, or outside the chain's first block takes the verify flag from an account or removes its code row, and the state has no status row (a state the node never makes, and with the row above no service does) | the write fails: "the state has no status row: the node writes one before any service runs" |
 | The verify services of the state change (code set, flag set or cleared, the proof wasm configuration) in a block where a change is pending, or that is asked for a change of the producers | the block announces nothing of it. The first block after the pending change has ended compares the verify services of the whole state with the consensus and announces the difference, as a change of the services alone |
 | A change of the producers is asked of that first block, when it has a difference to announce | the write fails with the text of 1; asked again in a later block it is taken when the change of the services has ended |
 
@@ -537,11 +542,15 @@ a service's write of the status row that changes the pending consensus
 while a change announced by an earlier block is pending fails with the
 same text, whether it sets another, the same again from this block, or
 none. (A change asked for in the block being built is not announced
-yet; the same block may ask again.)
+yet; the same block may ask again, or for none, and the block then ends
+as one that was asked for no change.)
 
 Tests: `tests/replaced_change.rs`
 (`a_block_asked_for_producers_and_a_verify_service_announces_the_producers`:
-the writes that fail and the header that is refused),
+the writes that fail and the header that is refused;
+`a_change_taken_back_in_the_block_that_asked_for_it_was_never_asked_for`:
+a change taken back, or asked for again, in the block that asked for
+it, and what that block announces),
 `tests/light_records.rs`
 (`a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending`,
 `a_node_that_joins_refuses_a_second_announcement_while_a_change_is_pending`,

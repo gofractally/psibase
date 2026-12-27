@@ -684,7 +684,11 @@ namespace SystemService
    // SigningHead), from the status row and the node's record of recent
    // blocks. Before there is a head: the record of no block, usable for
    // the transactions of the genesis block (index 0, nothing named).
-   // Until the chain keeps a pair of its own the pair is the default one.
+   // THE PAIR IS THE DEFAULT ONE WHATEVER THE CHAIN'S ROW HOLDS: this
+   // build does not read the claim gas record (native table 32) yet. The
+   // Rust build answers the pair in force for the block the answer names
+   // (doc/consensus/claims-build.md, 4.2, "The head a signer reads", and
+   // 4.9 for what this build is to do).
    inline psibase::SigningHead signingHead()
    {
       auto& stat = getOptionalStatus();

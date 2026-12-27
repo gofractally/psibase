@@ -10,6 +10,9 @@
 
 #include <cstring>
 #include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace psibase
 {
@@ -55,6 +58,9 @@ namespace psibase
    // Node-owned deployment directory committed by the block header.
    static constexpr NativeTableNum deploymentTable = 33;  // objective
    static_assert(deploymentTable != recentBlockTable);
+   // The further code entries of accounts (CodeEntriesRow): a service
+   // writes the rows, and the node holds each to its canonical form
+   static constexpr NativeTableNum codeEntryTable = 34;  // objective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -201,7 +207,9 @@ namespace psibase
       // of a block, which no setting may be able to stop.
       static constexpr uint32_t servicesPerTransactionCeiling = 64;
       static constexpr uint32_t defaultServicesPerTransaction = 32;
-      // The same transaction opens 11 services; plus 5 to spare.
+      // The same transaction calls 10 names with billing on; plus 6 to
+      // spare (doc/consensus/service-count.md, "The floor, and objective
+      // callbacks").
       static constexpr uint32_t servicesPerTransactionFloor = 16;
       std::optional<uint32_t>   maxServicesPerTransaction;
       uint32_t                  servicesLimit() const
@@ -305,6 +313,30 @@ namespace psibase
                             storeReservationBytes + enginePoolBytes <=
                         addressSpaceBytes - (uint64_t{24} << 40),
                     "the execution memories a node accepts must fit its address space");
+      // The pages of memory the limits for proofs allow where a chain has
+      // written none (doc/consensus/claims-build.md, 4.1, "Memory", "The
+      // limits for proofs"): 512 KiB for the instance of a claim's code.
+      // The twin is WasmConfigRow::DEFAULT_PROOF_PAGES.
+      static constexpr uint32_t defaultProofPages = 8;
+      // THE LIMITS OF `table` WHERE A CHAIN HOLDS NO ROW OF IT, and what
+      // Transact writes where a chain's boot ends: for the limits for
+      // transactions the member initializers; for the limits for proofs
+      // the same but for the pages of memory. The default is of the TABLE
+      // and outside the members: the struct is one for both tables, and
+      // what a block's header says of the limits has the same members, so
+      // the initializers stay. The twin is WasmConfigRow::default_for.
+      //
+      // WRITTEN, NOT COMPILED. Transact asks it. The native node program's
+      // own readers of a missing row of limits for proofs (BlockContext.cpp,
+      // TransactionContext.cpp) do not ask it yet: they take the member
+      // initializers, 512 pages.
+      static WasmConfigRow defaultFor(NativeTableNum table)
+      {
+         WasmConfigRow row;
+         if (table == proofWasmConfigTable)
+            row.vmOptions.max_pages = defaultProofPages;
+         return row;
+      }
       // A node-side constant, intentionally not serialized: the row is
       // written from the block header's wasm config (BlockHeaderWasmConfig),
       // which does not carry it. Making it configurable means adding it to
@@ -379,6 +411,141 @@ namespace psibase
       PSIO_REFLECT(CodeRow, codeNum, flags, codeHash, vmType, vmVersion)
    };
    using CodeTable = Table<CodeRow, &CodeRow::codeNum>;
+
+   /// One further code entry of an account: something of the kind `kind`
+   /// whose hash is `hash`. Kind 0 is no entry's kind: it stands for the
+   /// account's own program, which is in its code row (CodeRow). The node
+   /// gives no kind any meaning: it stores the hashes and never opens,
+   /// runs or judges what they name. (The kind of the folder of an
+   /// account's pages is site_files::siteKind, siteFiles.hpp.)
+   ///
+   /// AN ENTRY PACKS TO AT MOST 255 BYTES, now and with whatever members
+   /// follow these: that is stated here (the cap), not left to follow from
+   /// the members, because it is what makes the size before each entry's
+   /// fixed part ONE byte. An entry is 34 bytes today (that byte, the
+   /// kind, the hash). Only a change of the stated cap itself to more
+   /// than 255 widens that size, and that changes every stored row: a
+   /// hard fork. The twin of CodeEntry in
+   /// rust/psibase/src/native_tables.rs, which states the same cap.
+   struct CodeEntry
+   {
+      std::uint8_t kind = 0;
+      Checksum256  hash = {};
+
+      PSIO_REFLECT(CodeEntry, kind, hash, maxDynamicData(255))
+      friend bool operator==(const CodeEntry&, const CodeEntry&) = default;
+   };
+
+   /// Why bytes under a key are not a row of codeEntryTable
+   /// (codeEntriesRowRefusal): one rule each, in THE ORDER THEY ARE LOOKED
+   /// AT, which decides the answer for bytes that break more than one:
+   /// the format; the key; the account; that there is an entry; and then
+   /// ENTRY BY ENTRY, in the row's order, of each entry its kind 0, its
+   /// hash of zeros, and its kind against the entry's before it. The twin
+   /// of NotCodeEntries in rust/psibase/src/native_tables.rs.
+   enum class NotCodeEntries
+   {
+      /// The bytes are not exactly the packing of a row: they do not read
+      /// as one, or they hold a byte that packing the row would not write.
+      format,
+      /// The key is not the key of the row's account.
+      key,
+      /// The row is of an account whose primary is 0, which is no account:
+      /// account 0, or one of the numbers 1 to 255.
+      noAccount,
+      /// The row has no entry: an account with no entry has no row.
+      noEntry,
+      /// An entry has kind 0.
+      kindZero,
+      /// An entry's hash is 32 zero bytes.
+      zeroHash,
+      /// An entry's kind is not above the kind of the entry before it.
+      kindsNotRising,
+   };
+
+   /// The text a node refuses with: the words of the Rust node, which
+   /// doc/consensus/vectors/code-entries.json states (`refusals`)
+   constexpr std::string_view to_string(NotCodeEntries refusal)
+   {
+      switch (refusal)
+      {
+         case NotCodeEntries::format:
+            return "CodeEntriesRow has invalid format";
+         case NotCodeEntries::key:
+            return "CodeEntriesRow has incorrect key";
+         case NotCodeEntries::noAccount:
+            return "CodeEntriesRow is of an account whose primary is 0, which is no account";
+         case NotCodeEntries::noEntry:
+            return "CodeEntriesRow has no entry: an account with no entry has no row";
+         case NotCodeEntries::kindZero:
+            return "CodeEntriesRow has an entry of kind 0: an account's own program is in its "
+                   "code row";
+         case NotCodeEntries::zeroHash:
+            return "CodeEntriesRow has an entry whose hash is all zeros";
+         case NotCodeEntries::kindsNotRising:
+            return "CodeEntriesRow's kinds do not strictly rise";
+      }
+      return {};
+   }
+
+   using CodeEntriesKeyType = std::tuple<std::uint16_t, std::uint8_t, AccountNumber>;
+   auto codeEntriesKey(AccountNumber account) -> CodeEntriesKeyType;
+
+   /// The further code entries of one account (gofractally/psibase#3374):
+   /// one row of the `native` database, table codeEntryTable (34), key
+   /// codeEntriesKey, beside the account's code row. Written by a service
+   /// with a write handle to `native` (`setcode`); the node holds every
+   /// put to the canonical form, whoever makes it (codeEntriesRowRefusal).
+   /// An account with no entry has no row. A row of one entry packs to 54
+   /// bytes and each entry more is 38 bytes more, so a row is at most
+   /// maxPacked bytes.
+   ///
+   /// THE FORM IS OPEN AND THE CHECK IS CLOSED: the row and its entries
+   /// are packed so that a later member can follow the ones here, and the
+   /// check refuses a row that carries a member this node does not know,
+   /// so a later member is a change of the rule made on purpose, never
+   /// bytes that pass. The twin of CodeEntriesRow in
+   /// rust/psibase/src/native_tables.rs.
+   struct CodeEntriesRow
+   {
+      AccountNumber          account;
+      std::vector<CodeEntry> entries;
+
+      /// The most bytes a row in canonical form packs to: 16 bytes and 38
+      /// for each of 255 entries, one of every kind there is.
+      static constexpr std::size_t maxPacked = 16 + 38 * 255;
+
+      static constexpr auto db = psibase::DbId::native;
+      auto                  key() const -> CodeEntriesKeyType;
+      PSIO_REFLECT(CodeEntriesRow, account, entries)
+      friend bool operator==(const CodeEntriesRow&, const CodeEntriesRow&) = default;
+   };
+
+   /// THE CANONICAL FORM of a row of codeEntryTable: nothing where `value`
+   /// under `key` is a row in that form, else the first rule it breaks.
+   /// The one check: the node makes it at every put of a row of the table
+   /// (a service's put in a block, a row in a state delta), and the tests
+   /// call it. The twin of CodeEntriesRow::canonical in
+   /// rust/psibase/src/native_tables.rs, rule for rule and in its order:
+   ///
+   /// 1. `value` is exactly the packing of a row (isExactPssz): nothing
+   ///    the type does not have, and no byte too many. Bytes longer than
+   ///    the longest row (CodeEntriesRow::maxPacked) are not looked into:
+   ///    they are refused for their format before anything is read.
+   /// 2. `key` is the key of the row's account (codeEntriesKey).
+   /// 3. The account's primary is not 0 (AccountNumber::base: the number
+   ///    with its last byte made zero). An account whose primary is 0 is
+   ///    no account, and it has no row: account 0 and the numbers 1 to
+   ///    255, which would be its numbered accounts.
+   /// 4. The row has at least one entry. An account with no entry has no
+   ///    row: whoever removes the last entry removes the row.
+   /// 5. No entry has kind 0, and none a hash of 32 zero bytes.
+   /// 6. The kinds strictly rise: one entry a kind, in one order.
+   ///
+   /// So a row has at most 255 entries, and an account's entries have
+   /// exactly one row of bytes.
+   std::optional<NotCodeEntries> codeEntriesRowRefusal(std::span<const char> key,
+                                                       std::span<const char> value);
 
    using CodeByHashKeyType =
        std::tuple<std::uint16_t, std::uint8_t, Checksum256, std::uint8_t, std::uint8_t>;

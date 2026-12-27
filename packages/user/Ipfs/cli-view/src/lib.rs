@@ -123,6 +123,8 @@ fn device() -> local::api::Proxy<Remote> {
 }
 
 const HINT_MINE: &str = "↑↓ Enter open  ← up  n new folder  u upload  p publish a folder  d download  r rename  m move  c copy  x unpin  l link  g account  a apps  Tab uploads";
+/// In a folder of the user's own website whose address does not show what is kept.
+const HINT_SITE: &str = "w publish the website  ↑↓ Enter open  ← up  n new folder  u upload  p publish a folder  d download  r rename  m move  c copy  x unpin  l link  g account  a apps  Tab uploads";
 const HINT_THEIRS: &str =
     "↑↓ Enter open  ← up  d download  l link  g another account's files  Esc back";
 const HINT_LANDING: &str = "s sign in   g look at an account's files   Esc leave";
@@ -228,8 +230,51 @@ fn hint_now(b: &Book) -> &'static str {
         (None, Some(_)) => HINT_STRIP,
         (None, None) if b.landing => HINT_LANDING,
         (None, None) if b.opened.account.is_empty() => HINT_UNREAD,
+        (None, None) if can_publish(&b.opened) => HINT_SITE,
         (None, None) if b.opened.mine => HINT_MINE,
         (None, None) => HINT_THEIRS,
+    }
+}
+
+/// What an account's address shows, against what is kept at `site`: the
+/// web page's three states (`../ui/MOCK.md`, "The banner's three states"),
+/// from the two ids the plugin reads apart with every folder of the site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SiteState {
+    /// Nothing is published: the address shows no pages.
+    None,
+    /// The address shows the folder that is kept.
+    Same,
+    /// The address shows what was published before, not what is kept now.
+    Differs,
+}
+
+fn site_state(o: &api::Opened) -> SiteState {
+    if o.site_shown.is_empty() {
+        SiteState::None
+    } else if o.site_shown == o.site_kept {
+        SiteState::Same
+    } else {
+        SiteState::Differs
+    }
+}
+
+/// Publishing is offered: a folder of the user's own website is open, and
+/// its address does not show what is kept there.
+fn can_publish(o: &api::Opened) -> bool {
+    o.mine && o.found && o.site && !o.site_kept.is_empty() && site_state(o) != SiteState::Same
+}
+
+/// What is said of a publish that did not happen. Another app's question
+/// that was not answered: its sentence alone (neither the app nor the
+/// request's id, which travel in front of it), and how to be asked again.
+/// Anything else: the failure's own words.
+fn not_published(error: &pcp::Error) -> String {
+    match (error.needed(), error.text().split_once(": ")) {
+        (Some(_), Some((_, sentence))) => {
+            format!("Not published: the question “{sentence}” was not answered. w asks again.")
+        }
+        _ => error.text().to_string(),
     }
 }
 
@@ -340,14 +385,35 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
     } else {
         format!("{}'s", o.account)
     };
+    // Where the website's files are KEPT, then what its address SHOWS, which
+    // is what was published and is read apart from the path.
     lines.push(match (o.found, o.site) {
-        (true, true) => Line::styled(
-            format!(
-                "  ● Files of {site_of} website, shown at {}.{} once published",
-                o.account, b.network
-            ),
-            green,
-        ),
+        (true, true) => {
+            let address = format!("{}.{}", o.account, b.network);
+            let (mark, shown, style) = match site_state(o) {
+                SiteState::Same => (
+                    '●',
+                    format!("Published: {address} shows these files."),
+                    green,
+                ),
+                SiteState::None => (
+                    '○',
+                    format!("Nothing is published: {address} shows no pages."),
+                    Style::new().fg(Color::Yellow),
+                ),
+                SiteState::Differs => (
+                    '○',
+                    format!(
+                        "Not published as it is now: {address} shows what was published before."
+                    ),
+                    Style::new().fg(Color::Yellow),
+                ),
+            };
+            Line::styled(
+                format!("  {mark} Files of {site_of} website. {shown}"),
+                style,
+            )
+        }
         _ => Line::from(""),
     });
     let width = area.width as usize;
@@ -938,6 +1004,30 @@ async fn change(
     reload().await;
 }
 
+/// PUBLISH (the key `w`, offered in the hint where [`can_publish`]): the
+/// one call of the plugin's `publish_site`, with the id the banner was
+/// drawn from, which the plugin only compares with what it reads itself.
+/// Nothing else in this view publishes. Where the person has to be asked,
+/// the Accounts app asks, in the client. Then the folder is read again,
+/// and with it what the address shows.
+async fn publish_site() {
+    let (kept, address) = with(|b| {
+        (
+            b.opened.site_kept.clone(),
+            format!("{}.{}", b.opened.account, b.network),
+        )
+    });
+    say(Ok("Publishing…".to_string()));
+    match plugin().publish_site(kept).await {
+        Ok(_) => say(Ok(format!("Published: {address} shows these files."))),
+        Err(error) => with(|b| {
+            b.message = not_published(&error);
+            b.failed = true;
+        }),
+    }
+    reload().await;
+}
+
 /// The files of this computer are chosen (in the client's chooser), and
 /// the dialog before an upload is shown for them.
 async fn choose(to: String, as_folder: bool) {
@@ -1374,6 +1464,8 @@ impl ViewHandler for View {
                     });
                 }
             }
+            // The website: what is kept at `site` becomes what its address shows.
+            "w" if with(|b| can_publish(&b.opened)) => publish_site().await,
             // ---- what changes the user's own files ----
             "n" | "u" | "p" | "r" | "m" | "c" | "x" if !mine => say(Ok(format!("These are {account}'s files: they can be looked at and downloaded."))),
             "n" => with(|b| b.dialog = Some(Dialog::Input(Ask::NewFolder, String::new()))),

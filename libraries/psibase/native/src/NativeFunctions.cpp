@@ -12,6 +12,7 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/WebSocket.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
@@ -573,6 +574,14 @@ namespace psibase
          // engine (vmOptionCeilings): above it, nodes on different engines
          // would not accept the same code.
          checkVMOptionCeilings(row.vmOptions);
+         // The floor of the stack: what an entry of a run under this table
+         // costs at the least. Under limits with less no such run is
+         // entered, whatever the code is: no claim is accepted under such
+         // limits for proofs, and under such limits for services no
+         // transaction runs, not the one that would mend them
+         // (doc/consensus/claims-build.md, 4.3, B2d).
+         checkStackFloor(row.vmOptions,
+                         table == proofWasmConfigTable ? proofStackFloor : serviceStackFloor);
          // What the constructor of NativeVMOptions refuses, here as the
          // refusal of a row a service writes: the argument's
          check(row.vmOptions.max_pages <= 65536, Cause::argument,
@@ -672,6 +681,19 @@ namespace psibase
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
                Cause::argument, "ScheduledSnapshotRow has incorrect key");
+      }
+
+      // A row of an account's further code entries (native table 34,
+      // gofractally/psibase#3374): `value` under `key` is held to the
+      // table's canonical form, whoever writes it, in a block and in a
+      // delta a joiner applies. The rule and the text of each refusal are
+      // the common library's (codeEntriesRowRefusal in nativeTables.hpp),
+      // the one check. The node gives no kind and no hash any meaning.
+      // The Rust node: verify_code_entries_row.
+      void verifyCodeEntriesRow(std::span<const char> key, std::span<const char> value)
+      {
+         if (auto refusal = codeEntriesRowRefusal(key, value))
+            fail(Cause::argument, to_string(*refusal));
       }
 
       void verifySocketRow(TransactionContext& tc, std::span<const char> key, std::span<const char> value)
@@ -784,6 +806,8 @@ namespace psibase
             if (auto refusal = indexConfigRowRefusal(key, value))
                fail(Cause::argument, *refusal);
          }
+         else if (table == codeEntryTable)
+            verifyCodeEntriesRow(key, value);
          else
             fail(Cause::argument, "Unrecognized key in nativeConstrained");
       }
@@ -965,12 +989,15 @@ namespace psibase
       // node's alone (the rows of the commits to delta sets, 25 and 26:
       // doc/consensus/delta-set-attestation.md, section 9) or is not a
       // table of this database: a service neither puts nor removes there.
+      // An account's row of code entries (34) is put and removed by a
+      // service: an account with no entry has no row.
       bool serviceWrittenNativeTable(NativeTableNum table)
       {
          return table == statusTable || table == codeTable || table == codeByHashTable ||
                 table == configTable || table == transactionWasmConfigTable ||
                 table == proofWasmConfigTable || table == notifyTable ||
-                table == scheduledSnapshotTable || table == indexConfigTable;
+                table == scheduledSnapshotTable || table == indexConfigTable ||
+                table == codeEntryTable;
       }
 
       // The removal of a row of `native` (of a key with no row nothing is
@@ -1116,6 +1143,8 @@ namespace psibase
          verifyDeltaAttestRow(key, value);
       else if (table == recentBlockTable)
          verifyRecentBlockRow(key, value);
+      else if (table == codeEntryTable)
+         verifyCodeEntriesRow(key, value);
       else
          fail(Cause::argument, "Unrecognized key in nativeConstrained");
    }
@@ -2604,6 +2633,15 @@ namespace psibase
       check(code.flags & ExecutionContext::isLocal, Cause::refused,
             "Service is not allowed to write to socket");
       check(dbMode.sockets, Cause::refused, "Sockets disabled during speculative execution");
+      // The payload of a WebSocket's close frame (psibase/WebSocket.hpp,
+      // WebSocketFlags::close): its form is checked here, at the call,
+      // before the socket is looked at, before a send is held for its
+      // block (Sockets::holdForBlock) and before anything is queued. The
+      // caller is told whatever the socket is: a refusal that came only
+      // when a held send is let go reaches no service.
+      if (flags == WebSocketFlags::close)
+         if (const auto words = closePayloadRefusal(msg); !words.empty())
+            fail(Cause::argument, words);
       // The reply to an HTTP request says which block it was read at: the
       // head of this run, which is not the run that accepted the request
       // if the reply was deferred (gofractally/psibase#2357).

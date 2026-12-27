@@ -49,7 +49,7 @@ describe("a close, in the page", () => {
     });
     it("what is on top of the stage for the app goes first, as for an app that left the list: one function for both", () => {
         expect(handed).toContain("dropOnTop((other) => other === app);");
-        expect(body("dropGone")).toContain("dropOnTop((app) => !mayShow(app));");
+        expect(body("dropGone")).toContain("dropOnTop((app) => goes.onTop.includes(app));");
         const onTop = body("dropOnTop");
         expect(onTop).toContain("if (asking && (gone(asking.app) || gone(asking.askerApp))) endAsking(true);");
         expect(onTop).toContain("if ((wanted && gone(wanted.app)) || (outside && gone(outside.app))) closeOutside();");
@@ -71,7 +71,7 @@ describe("a close, in the page", () => {
 describe("an app that left the account's list", () => {
     it("its frame is taken away by the function a close uses, and the page holds no copy of it", () => {
         const gone = body("dropGone");
-        expect(gone).toContain("for (const app of gone) opens.drop(app);");
+        expect(gone).toContain("for (const app of goes.frames) opens.drop(app);");
         expect(gone).not.toMatch(/frames\.delete|titles\.delete|heights\.delete|greeted\.delete|\.remove\(\)/);
     });
 });

@@ -274,11 +274,10 @@ fn push_transaction(
             !proof_bc.is_genesis_block.get() || signed.proofs.is_empty(),
             "Genesis block may not have proofs",
         )?;
-        let claims =
-            psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(signed.transaction.bytes())
-                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-                .claims
-                .len();
+        // (read as the check reads it)
+        let claims = psinode_native::block_context::read_transaction(signed.transaction.bytes())?
+            .claims
+            .len();
         psinode_native::error::check(
             signed.proofs.len() == claims,
             "proofs and claims must have same size",

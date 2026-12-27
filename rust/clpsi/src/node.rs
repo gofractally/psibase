@@ -704,6 +704,28 @@ async fn site_file(service: &str, path: &str, reply: reqwest::Response) -> Resul
     psibase::files_format::compress::decompress(&body, SITE_FILE_MOST).ok_or_else(|| anyhow::anyhow!("{service}{path}: sent as Brotli, and what arrived is not a Brotli stream of a file of at most {SITE_FILE_MOST} bytes"))
 }
 
+/// A REQUEST OF THE NODE CLIENT FOLLOWS NO REDIRECT
+/// (gofractally/psibase#3457). Its requests carry the session's token, and
+/// who answers one first is the asked account's own server, which may
+/// answer a `Location`: a request sent on to where that says would reach a
+/// host the person never named, and what was answered there would be taken
+/// for the node's answer, an app's file among them. So the request ENDS at
+/// the redirect, with an error whose own words name the host that answered
+/// it, as a request to an outside host says it ([`crate::outside`]). It is
+/// the policy of the ONE client every request of a [`Node`] is made with
+/// ([`Node::new`]): no request can leave it out.
+fn no_redirect() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let host = attempt
+            .previous()
+            .last()
+            .and_then(|asked| asked.host_str())
+            .unwrap_or_default()
+            .to_string();
+        attempt.error(format!("{host} redirected: a redirect is not followed"))
+    })
+}
+
 impl Node {
     /// The certificate authority trusted besides the system's, if one was given (a development network's).
     pub fn authority(&self) -> Option<&[u8]> {
@@ -725,6 +747,7 @@ impl Node {
             .map(|ca| psibase::authority_pem(std::path::Path::new(ca)))
             .transpose()?;
         let mut builder = psibase::apply_proxy(reqwest::Client::builder(), &proxy)?
+            .redirect(no_redirect())
             .gzip(true)
             // A connection the node has closed while it lay idle fails the
             // next request on it, and a transaction is not something to
@@ -3886,6 +3909,130 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             "{error}"
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// Where a test's redirect leads: to a listener that is not the node
+    /// the client was made for (another port), or to another path of the
+    /// very host that was asked.
+    enum Leads {
+        Elsewhere,
+        ToTheSameHost,
+    }
+
+    /// The requests a test's listener kept (each whole, as it got it), as
+    /// what LEFT for `place`: the request's line, and whether a header
+    /// called `Authorization` was among its header NAMES. No value is read.
+    fn left_for(place: &'static str, requests: &[Vec<u8>]) -> Vec<(&'static str, String, bool)> {
+        requests
+            .iter()
+            .map(|request| {
+                let head = String::from_utf8_lossy(request).to_string();
+                let mut lines = head.split("\r\n");
+                let line = lines.next().unwrap_or_default().to_string();
+                let carried = lines
+                    .take_while(|line| !line.is_empty())
+                    .filter_map(|line| line.split_once(':'))
+                    .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+                (place, line, carried)
+            })
+            .collect()
+    }
+
+    /// A NODE THAT ANSWERS A REDIRECT, for a client that holds a session's
+    /// token: whatever it is asked, it answers `status` with a `Location`
+    /// that leads where `leads` says, to `/taken` at a listener that is not
+    /// the node, or to `/moved` at the host that was asked. Whatever is
+    /// asked where the redirect leads is answered 200 with a wasm module's
+    /// first bytes, as a site answers an app's file.
+    ///
+    /// With the client: EVERY REQUEST THAT LEFT, when asked ([`left_for`]):
+    /// those the node got, then those the other listener got.
+    async fn node_redirecting(
+        status: &'static str,
+        leads: Leads,
+    ) -> (Node, impl Fn() -> Vec<(&'static str, String, bool)>) {
+        let (elsewhere, _, taken) =
+            node_playing(|_, _| ("200 OK", String::new(), b"\0asm elsewhere".to_vec())).await;
+        let location = match leads {
+            Leads::Elsewhere => format!(
+                "http://127.0.0.1:{}/taken",
+                elsewhere.api.port().expect("a test's listener has a port")
+            ),
+            Leads::ToTheSameHost => "/moved".to_string(),
+        };
+        let (mut node, _, asked) = node_playing(move |line, _| match line.contains(" /moved ") {
+            true => ("200 OK", String::new(), b"\0asm moved".to_vec()),
+            false => (status, format!("Location: {location}\r\n"), Vec::new()),
+        })
+        .await;
+        node.token = Held::of(Some("the-session".into()));
+        let left = move || {
+            let mut left = left_for("the node", &asked.lock().unwrap());
+            left.extend(left_for("elsewhere", &taken.lock().unwrap()));
+            left
+        };
+        (node, left)
+    }
+
+    /// A REDIRECT ANSWERED FOR AN APP'S FILE IS NOT FOLLOWED
+    /// (gofractally/psibase#3457). The request carries the session's
+    /// token, and who answers it first is the asked account's own server,
+    /// which may answer a `Location`. The request ends there: its error's
+    /// own words (what the whole of it, `{:#}`, ends with) name the host
+    /// that answered the redirect, and NOTHING LEFT BUT THE ONE REQUEST
+    /// THAT WAS ASKED, to the node: none for a listener that is not the
+    /// node, and none for another path of the same host.
+    ///
+    /// THE FAULT: the client made with no word on redirects. Then a second
+    /// request leaves for where the `Location` says, to the same host WITH
+    /// the request's `Authorization` header, and what is answered THERE is
+    /// handed on as the app's file.
+    #[tokio::test]
+    async fn a_redirect_answered_for_an_apps_file_is_refused_and_no_request_follows_it() {
+        let mut met = Vec::new();
+        for leads in [Leads::Elsewhere, Leads::ToTheSameHost] {
+            let (node, left) = node_redirecting("302 Found", leads).await;
+            let said = match node.fetch_if_changed("shop", "/cli/cli.wasm", None).await {
+                Ok(file) => format!(
+                    "handed on as the file: {:?}",
+                    file.map(|(bytes, _)| String::from_utf8_lossy(&bytes).to_string())
+                ),
+                Err(error) => error.root_cause().to_string(),
+            };
+            met.push((said, left()));
+        }
+        let refused = "shop.psibase.localhost redirected: a redirect is not followed".to_string();
+        let asked = vec![("the node", "GET /cli/cli.wasm HTTP/1.1".to_string(), true)];
+        assert_eq!(met, [(refused.clone(), asked.clone()), (refused, asked)]);
+    }
+
+    /// THE SAME FOR A QUERY (a plugin's compiled query, posted to the
+    /// service's `/pql` with the session's token), answered as the node
+    /// itself redirects a host (307, which keeps the method and the body):
+    /// refused in the same words, and nothing left but the one request to
+    /// the node.
+    ///
+    /// THE FAULT: the client made with no word on redirects. Then the
+    /// query is posted again where the `Location` says, and what is
+    /// answered THERE is handed to the plugin as the service's answer.
+    #[tokio::test]
+    async fn a_redirect_answered_for_a_query_is_refused_and_no_request_follows_it() {
+        use psibase_client_plugin::host;
+        let mut met = Vec::new();
+        for leads in [Leads::Elsewhere, Leads::ToTheSameHost] {
+            let (node, left) = node_redirecting("307 Temporary Redirect", leads).await;
+            let said = match node.read("shop", host::PQL, vec![0xff, 0x00]).await {
+                Ok(answer) => format!(
+                    "handed on as the answer: {:?}",
+                    String::from_utf8_lossy(&answer.body)
+                ),
+                Err(error) => error.root_cause().to_string(),
+            };
+            met.push((said, left()));
+        }
+        let refused = "shop.psibase.localhost redirected: a redirect is not followed".to_string();
+        let asked = vec![("the node", "POST /pql HTTP/1.1".to_string(), true)];
+        assert_eq!(met, [(refused.clone(), asked.clone()), (refused, asked)]);
     }
 }
 

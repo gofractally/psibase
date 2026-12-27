@@ -7,8 +7,10 @@
 //! `wt::interrupter`. `HostContext` is what a host function is handed: the
 //! caller's store, through which it reads memory and may re-enter.
 
-use crate::engine::config::{Costs, EngineHandle, EngineOptions};
-use crate::engine::error::{call_error, message, CallError, HostFailure, HostMemoryError};
+use crate::engine::config::{claim_draws, Costs, EngineHandle, EngineOptions};
+use crate::engine::error::{
+    call_error, message, pool_is_full, CallError, HostFailure, HostMemoryError,
+};
 use crate::engine::host::Import;
 use crate::engine::native_stack::on_native_stack;
 use crate::engine::stack_meter;
@@ -67,15 +69,15 @@ impl EntryPoint {
     ];
 
     pub fn name(self) -> &'static str {
-        [
-            "start",
-            "called",
-            "serve",
-            "processTransaction",
-            "recv",
-            "close",
-            "psibase_alloc",
-        ][self as usize]
+        match self {
+            EntryPoint::Start => "start",
+            EntryPoint::Called => "called",
+            EntryPoint::Serve => "serve",
+            EntryPoint::ProcessTransaction => "processTransaction",
+            EntryPoint::Recv => "recv",
+            EntryPoint::Close => "close",
+            EntryPoint::Alloc => "psibase_alloc",
+        }
     }
 
     /// The parameters: `true` an `i64`, `false` an `i32`.
@@ -363,13 +365,225 @@ fn frames_of(backtrace: Option<&WasmBacktrace>) -> Vec<Frame> {
         .collect()
 }
 
+/// What a gate of grows has been asked since it was set
+/// ([`Instance::gate_grows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Grows {
+    /// The grows it was asked to pay for: those the instance's limits and
+    /// the memory's own maximum allow.
+    pub asked: u64,
+    /// The 64 KiB pages of the grows it granted. Those of a grant the
+    /// engine then did not map are taken out again when the gate is next
+    /// asked; where the host draws before that
+    /// ([`Instance::grown_paid`]) the grant is forgotten and they STAY
+    /// COUNTED for good. Nothing a run ends with hangs on this number:
+    /// tests read it.
+    pub granted: u64,
+    /// It ended a run at a grow the run's gas did not cover.
+    pub refused: bool,
+}
+
+/// THE GATE OF AN INSTANCE'S GROWS (doc/consensus/claims-build.md, 4.1,
+/// "Memory"): where the run that holds the instance pays for memory by
+/// the page, a grow is held to the gas of the run AT THE GROW, before
+/// anything is mapped.
+///
+/// The engine asks its limiter at every grow and hands it no store, so
+/// the gas the run has left cannot be read there. The gate asks with a
+/// BOUND instead ([`GrowGate::left`]): what the run had left when the
+/// host last set or charged the instance's gas (`gas`), less the price of
+/// the pages granted that the host has not drawn yet (`unpaid`). While
+/// wasm runs the gas only falls, so the bound is never under what the run
+/// has left ONCE THE PAGES GRANTED AND MAPPED ARE PAID. (The gas itself
+/// holds their price until the host draws it: set at 25, with two pages at
+/// 10 granted and mapped and one unit used since, the gas reads 24, 20 of
+/// it are owed, and the bound is 5 over the 4 the run has.) A GROW THE
+/// BOUND DOES NOT COVER IS ONE THE RUN CANNOT PAY, and ends the run there.
+/// A grow the bound covers is granted and its price is unpaid; the host
+/// draws it from the real gas at its next chance
+/// ([`Instance::grown_paid`]).
+///
+/// THE PRICE OF A GRANT IS TAKEN BEFORE THE ENGINE MAPS ANYTHING, and the
+/// engine may then fail to map (a host with no memory to give): the
+/// `memory.grow` answers -1 and the memory is as it was. Such a grant is
+/// not owed, or the bound would be under what the run has. The gate goes
+/// by the one thing it is told for certain, the size of the memory at
+/// each grow: a memory does not shrink, so one that is smaller than the
+/// last grant made it was not grown by that grant, whose price is taken
+/// out of what is unpaid before the new grow is priced
+/// ([`GrowGate::not_mapped`]). (The engine also says when a grow failed,
+/// `memory_grow_failed`. The gate does not go by that: the engine says
+/// nothing when a grow is mapped, and it reports a failure also where it
+/// has not asked its limiter about the grow (`Memory::grow`, for a size
+/// the memory's type cannot hold, which only a memory of 1-byte pages
+/// has: not admitted by this engine's configuration). The last grant is
+/// then one the report says nothing of, and may be one that was mapped.)
+///
+/// THE TWO NUMBERS ARE KEPT APART, AND THE BOUND IS WORKED OUT AT EACH
+/// GROW. A host may set the gas under what is unpaid (after a grant that
+/// was not mapped, whose price is still counted until the next grow). A
+/// bound kept as one number is 0 then and has lost by how much; the price
+/// given back at the next grow would lift it over the gas the host set,
+/// and a run would be granted pages it never had the gas for. Kept apart,
+/// a price given back only lowers what is unpaid: THE BOUND IS NEVER OVER
+/// THE GAS THE HOST LAST SET, less what is granted, mapped and not drawn,
+/// in whatever order a host fails a grow, draws and sets the gas.
+#[derive(Default)]
+struct GrowGate {
+    /// The price of a 64 KiB page, in gas.
+    page_gas: u64,
+    /// What the run had left when the host last set or charged the
+    /// instance's gas.
+    gas: u64,
+    /// The price of the pages granted and not drawn by the host yet; that
+    /// of the last grant also where the engine did not map it, until the
+    /// next grow finds that out.
+    unpaid: u64,
+    grows: Grows,
+    /// The last grant, while its price is in `unpaid`.
+    last: Option<Granted>,
+}
+
+/// A grant of a gate.
+struct Granted {
+    /// The size of the memory once it is mapped, in bytes.
+    to: usize,
+    price: u64,
+    pages: u64,
+}
+
+impl GrowGate {
+    /// THE BOUND a grow is held to: what the run had when the host last
+    /// set its gas, less what is granted and not drawn. Nothing where the
+    /// host set the gas under what is unpaid.
+    fn left(&self) -> u64 {
+        self.gas.saturating_sub(self.unpaid)
+    }
+
+    /// The memory has `current` bytes: a last grant that would have made
+    /// it larger was not mapped, and is not owed.
+    fn not_mapped(&mut self, current: usize) {
+        if let Some(granted) = self.last.take() {
+            if current < granted.to {
+                self.unpaid = self.unpaid.saturating_sub(granted.price);
+                self.grows.granted -= granted.pages;
+            }
+        }
+    }
+
+    /// The host has drawn for every page the memory has: nothing of a
+    /// grant is owed, whether or not it was mapped.
+    fn paid(&mut self) {
+        self.unpaid = 0;
+        self.last = None;
+    }
+}
+
+/// What a gate ends a run with: a failure of the engine's limiter, which
+/// ends the `memory.grow` as a trap does.
+#[derive(Debug)]
+struct GrowOverGas;
+
+impl std::fmt::Display for GrowOverGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the gas of the run does not cover the pages of a memory.grow")
+    }
+}
+
+impl std::error::Error for GrowOverGas {}
+
+/// A store's limiter: the limits of its instance and, where one is set,
+/// the gate of its grows.
+struct Limits {
+    store: StoreLimits,
+    gate: Option<GrowGate>,
+}
+
+impl Limits {
+    /// The host set or charged the instance's gas: `fuel` is what the run
+    /// has left.
+    fn gas_is(&mut self, fuel: u64) {
+        if let Some(gate) = &mut self.gate {
+            gate.gas = fuel;
+        }
+    }
+}
+
+impl wasmtime::ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        // The limits first, and the memory's own maximum: a grow they
+        // refuse answers -1 as it always did, and is asked no price.
+        if !self.store.memory_growing(current, desired, maximum)?
+            || maximum.is_some_and(|maximum| desired > maximum)
+        {
+            return Ok(false);
+        }
+        let Some(gate) = &mut self.gate else {
+            return Ok(true);
+        };
+        gate.not_mapped(current);
+        let pages = (desired.saturating_sub(current) as u64).div_ceil(claim_draws::PAGE_BYTES);
+        gate.grows.asked += 1;
+        let price = u128::from(pages) * u128::from(gate.page_gas);
+        if price > u128::from(gate.left()) {
+            // NOT -1: code could see that and go another way. The run
+            // ends here, and its host says what for (`Grows::refused`).
+            gate.grows.refused = true;
+            return Err(wasmtime::Error::new(GrowOverGas));
+        }
+        // (within the bound, so within the gas: the sum fits)
+        gate.unpaid += price as u64;
+        gate.grows.granted += pages;
+        gate.last = Some(Granted {
+            to: desired,
+            price: price as u64,
+            pages,
+        });
+        Ok(true)
+    }
+
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.store.memory_grow_failed(error)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.store.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.store.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.store.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.store.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.store.memories()
+    }
+}
+
 /// What a store holds (the shim's `Data`, with the host object in place of
 /// a pointer to it).
 pub struct StoreData<T> {
     host: T,
     memory: Option<Memory>,
     native_stack: usize,
-    limits: StoreLimits,
+    limits: Limits,
     interrupt: Arc<AtomicBool>,
     instance: Option<wasmtime::Instance>,
     entries: Entries,
@@ -445,9 +659,11 @@ impl<T: 'static> Runtime<T> {
     /// segments are applied. The module's start function has not run:
     /// [`Instance::init`] runs it once a stack budget is set.
     ///
-    /// [`CallError::Instantiation`] means that nothing ran and that an
-    /// engine without a pool may still create the instance. A trap (a
-    /// segment out of bounds) is the module's own failure.
+    /// [`CallError::PoolFull`] means that nothing ran and that this
+    /// engine's pool has no free slot: an engine without a pool creates the
+    /// same instance. [`CallError::Instantiation`] means that nothing ran,
+    /// for any other reason. A trap (a segment out of bounds) is the
+    /// module's own failure.
     pub fn instantiate(
         &self,
         module: &Module,
@@ -460,14 +676,17 @@ impl<T: 'static> Runtime<T> {
             host,
             memory: None,
             native_stack,
-            limits: StoreLimitsBuilder::new()
-                .memory_size(limits.max_memory_bytes as usize)
-                .table_elements(limits.max_table_elements as usize)
-                .instances(1)
-                .memories(1)
-                .tables(1)
-                .trap_on_grow_failure(false)
-                .build(),
+            limits: Limits {
+                store: StoreLimitsBuilder::new()
+                    .memory_size(limits.max_memory_bytes as usize)
+                    .table_elements(limits.max_table_elements as usize)
+                    .instances(1)
+                    .memories(1)
+                    .tables(1)
+                    .trap_on_grow_failure(false)
+                    .build(),
+                gate: None,
+            },
             interrupt: Arc::new(AtomicBool::new(false)),
             instance: None,
             entries: module.0.entries,
@@ -537,11 +756,15 @@ impl<T: 'static> Runtime<T> {
                     initialized: false,
                 })
             }
-            Err(e) => Err(match call_error(e) {
-                // Not a trap and not a host failure: no instance, no wasm ran.
-                CallError::Engine(message) => CallError::Instantiation(message),
-                other => other,
-            }),
+            Err(e) => {
+                let full = pool_is_full(&e);
+                Err(match call_error(e) {
+                    // Not a trap and not a host failure: no instance, no wasm ran.
+                    CallError::Engine(message) if full => CallError::PoolFull(message),
+                    CallError::Engine(message) => CallError::Instantiation(message),
+                    other => other,
+                })
+            }
         }
     }
 }
@@ -680,6 +903,10 @@ unsafe fn call_raw_in<T: 'static>(
     finish(cx, outcome)
 }
 
+/// An export by a name the caller gives: with the three functions below,
+/// for this crate's own tests and its scenario runner alone (the feature
+/// `testing`). The node enters a module by an entry point ([`enter_in`]).
+#[cfg(any(test, feature = "testing"))]
 fn func_named<T: 'static>(
     cx: &mut StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -691,6 +918,7 @@ fn func_named<T: 'static>(
 
 /// `instance::call<void>(name)`: an export that takes nothing and returns
 /// nothing, looked up by name.
+#[cfg(any(test, feature = "testing"))]
 fn call_void_in<T: 'static>(
     mut cx: StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -706,6 +934,7 @@ fn call_void_in<T: 'static>(
     unsafe { call_raw_in(cx, func, &mut [ValRaw::i64(0)]) }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn call_dynamic_in<T: 'static>(
     mut cx: StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -815,6 +1044,57 @@ impl<T: 'static> Instance<T> {
     /// counts no fuel.
     pub fn set_fuel(&mut self, fuel: u64) {
         let _ = self.store.set_fuel(fuel);
+        self.store.data_mut().limits.gas_is(fuel);
+    }
+
+    /// FROM HERE ON A GROW OF THIS INSTANCE'S MEMORY IS HELD TO THE GAS OF
+    /// ITS RUN ([`GrowGate`]): each 64 KiB page costs `page_gas`, and a
+    /// grow that what the run has left does not cover ends the run at the
+    /// grow, with nothing mapped ([`grows`](Self::grows) then says
+    /// `refused`). Set after the instance is made: the pages a memory is
+    /// made with are the host's to draw before.
+    pub fn gate_grows(&mut self, page_gas: u64) {
+        let gas = self.store.get_fuel().unwrap_or(0);
+        self.store.data_mut().limits.gate = Some(GrowGate {
+            page_gas,
+            gas,
+            ..GrowGate::default()
+        });
+    }
+
+    /// What the gate of this instance's grows has been asked; nothing
+    /// where none is set.
+    pub fn grows(&self) -> Grows {
+        self.store
+            .data()
+            .limits
+            .gate
+            .as_ref()
+            .map(|gate| gate.grows)
+            .unwrap_or_default()
+    }
+
+    /// The host has drawn, from the gas of the run, the price of every
+    /// page the gate granted so far.
+    ///
+    /// THE GATE DEPENDS ON THE HOST SETTING THE INSTANCE'S GAS
+    /// ([`set_fuel`](Self::set_fuel)) AFTER A DRAW, BEFORE THE INSTANCE
+    /// RUNS ON. From this call the gate's bound is the whole gas of the
+    /// last set, which is over what the run has by what was just drawn,
+    /// until the gas is set again: a grow asked in between would be held
+    /// to a bound that is too high by that much. Every caller sets it
+    /// today (`psinode-native`, `execution_context.rs`: the draw at a call
+    /// to the node, `pay_grown_at_call`, charges the instance or leaves it
+    /// nothing, and both set its gas; the draws when an entry ends,
+    /// `pay_grown`, are from the transaction's count, and the instance is
+    /// given its gas when it is next entered or, where a call of its own
+    /// was waiting for that entry, when that call returns to it). A host
+    /// that draws and lets the instance run on without setting its gas
+    /// breaks the bound.
+    pub fn grown_paid(&mut self) {
+        if let Some(gate) = &mut self.store.data_mut().limits.gate {
+            gate.paid();
+        }
     }
 
     /// Runs the module's start function, if it has one. It was held back
@@ -883,14 +1163,19 @@ impl<T: 'static> Instance<T> {
         )
     }
 
-    /// Calls an export that takes nothing and returns nothing, by name
-    /// (`ExecutionContextImpl::exec`: a callback named by the caller).
+    /// Calls an export that takes nothing and returns nothing, by a name
+    /// the caller gives. For this crate's tests and its scenario runner
+    /// (the feature `testing`): the node enters a module through
+    /// [`enter`](Instance::enter) and has no function that takes a name.
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
         call_void_in(self.store.as_context_mut(), name)
     }
 
-    /// Calls any export with numeric parameters and results. For tests and
-    /// tools; the node enters services through [`enter`](Instance::enter).
+    /// Calls any export with numeric parameters and results, by a name the
+    /// caller gives. As [`call_void`](Instance::call_void): the feature
+    /// `testing`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
         call_dynamic_in(self.store.as_context_mut(), name, args)
     }
@@ -1080,11 +1365,11 @@ impl<'a, T: 'static> HostContext<'a, T> {
     pub fn charge_gas(&mut self, gas: u64) -> bool {
         match self.caller.get_fuel() {
             Ok(left) if left >= gas => {
-                let _ = self.caller.set_fuel(left - gas);
+                self.set_fuel(left - gas);
                 true
             }
             Ok(_) => {
-                let _ = self.caller.set_fuel(0);
+                self.set_fuel(0);
                 false
             }
             Err(_) => true,
@@ -1102,6 +1387,28 @@ impl<'a, T: 'static> HostContext<'a, T> {
     /// left. Nothing in an engine that counts none.
     pub fn set_fuel(&mut self, fuel: u64) {
         let _ = self.caller.set_fuel(fuel);
+        self.caller.data_mut().limits.gas_is(fuel);
+    }
+
+    /// [`Instance::grows`] of the instance that called.
+    pub fn grows(&self) -> Grows {
+        self.caller
+            .data()
+            .limits
+            .gate
+            .as_ref()
+            .map(|gate| gate.grows)
+            .unwrap_or_default()
+    }
+
+    /// [`Instance::grown_paid`] of the instance that called, with what it
+    /// depends on: the host sets the gas ([`set_fuel`](Self::set_fuel) or
+    /// [`charge_gas`](Self::charge_gas)) after the draw, before the
+    /// instance runs on.
+    pub fn grown_paid(&mut self) {
+        if let Some(gate) = &mut self.caller.data_mut().limits.gate {
+            gate.paid();
+        }
     }
 
     pub fn host_mut(&mut self) -> &mut T {
@@ -1234,12 +1541,16 @@ impl<'a, T: 'static> HostContext<'a, T> {
         outcome.map(Some)
     }
 
-    /// Re-enters the calling instance through a `() -> ()` export.
+    /// Re-enters the calling instance through a `() -> ()` export, by a
+    /// name the caller gives (the feature `testing`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
         call_void_in(self.caller.as_context_mut(), name)
     }
 
-    /// Re-enters the calling instance through any export (tests and tools).
+    /// Re-enters the calling instance through any export, by a name the
+    /// caller gives (the feature `testing`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
         call_dynamic_in(self.caller.as_context_mut(), name, args)
     }
@@ -1248,5 +1559,277 @@ impl<'a, T: 'static> HostContext<'a, T> {
     /// empty without service debugging.
     pub fn backtrace(&self) -> Vec<Frame> {
         frames_of(Some(&WasmBacktrace::capture(&self.caller)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmtime::ResourceLimiter;
+
+    const PAGE: usize = 65536;
+
+    /// THE ENGINE'S ENTRY POINTS ARE ADMISSION'S, WITH THE SAME TYPES. An
+    /// entry point's type is written twice: here ([`EntryPoint::params`],
+    /// what the engine enters a module with) and in admission's table
+    /// (what a module's export of that name is held to, and what the
+    /// least stack of an entry is derived from:
+    /// `admission::least_stack_of_entry`). Admission's is the definition;
+    /// this holds the engine's to it, name by name, so that the stack an
+    /// entry is said to cost is that of the function the engine enters.
+    #[test]
+    fn the_engines_entry_points_are_admissions() {
+        const I32: u8 = 0x7f;
+        const I64: u8 = 0x7e;
+        for entry in EntryPoint::ALL {
+            let name = entry.name();
+            let (params, results) =
+                crate::admission::entry_type(name).unwrap_or_else(|| panic!("{name}"));
+            let own: Vec<u8> = entry
+                .params()
+                .iter()
+                .map(|wide| if *wide { I64 } else { I32 })
+                .collect();
+            assert_eq!(params, own, "{name}");
+            let returns: &[u8] = if entry.returns() { &[I32] } else { &[] };
+            assert_eq!(results, returns, "{name}");
+            assert!(
+                crate::admission::least_stack_of_entry(name).is_some(),
+                "{name}"
+            );
+        }
+    }
+
+    /// EVERY ENTRY POINT IS IN THE LIST AT ITS OWN NUMBER.
+    /// [`EntryPoint::ALL`] is a list written by hand. What the engine
+    /// keeps of a module for each entry point is filled by going over
+    /// that list and read by the entry's number (`Entries`), and the
+    /// type an export is held to is the one of the list's entry: with
+    /// the list out of step with the numbers, the engine would enter one
+    /// export where another was meant, with the other's type. The node
+    /// goes over the same list for the least stack of each entry.
+    #[test]
+    fn every_entry_point_is_in_the_list_at_its_own_number() {
+        assert_eq!(EntryPoint::ALL.len(), ENTRY_COUNT);
+        for (index, entry) in EntryPoint::ALL.into_iter().enumerate() {
+            assert_eq!(entry as usize, index, "{}", entry.name());
+        }
+    }
+
+    /// A GRANT THE HOST THEN DOES NOT MAP IS NOT OWED
+    /// (doc/consensus/claims-build.md, 4.1, "Memory", "At the grow
+    /// itself"). The gate takes the price of a grow when it grants it,
+    /// before the engine maps anything; a host that cannot map the pages
+    /// leaves the memory as it was, and the run has not grown. The gate is
+    /// asked here as the engine asks it (no test can make a host fail to
+    /// map memory that the limits allow): a page costs 10, and the run has
+    /// 25.
+    #[test]
+    fn a_grant_the_host_did_not_map_is_not_owed() {
+        let mut limits = Limits {
+            store: StoreLimitsBuilder::new().build(),
+            gate: Some(GrowGate {
+                page_gas: 10,
+                gas: 25,
+                ..GrowGate::default()
+            }),
+        };
+        let gate = |limits: &Limits| {
+            let gate = limits.gate.as_ref().unwrap();
+            (gate.left(), gate.unpaid, gate.grows)
+        };
+        let asked = |asked: u64, granted: u64, refused: bool| Grows {
+            asked,
+            granted,
+            refused,
+        };
+        // From one page to three: granted, and 20 of the 25 are taken
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(gate(&limits), (5, 20, asked(1, 2, false)));
+        // The host cannot map them. The engine says so and answers -1;
+        // the memory is the one page it was.
+        limits
+            .memory_grow_failed(wasmtime::Error::new(GrowOverGas))
+            .unwrap();
+        // THE SAME GROW AGAIN, WITHIN THE SAME GAS: granted. The gate is
+        // told the memory still has one page, so the pages it granted
+        // before are not there and their price is the run's again.
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(gate(&limits), (5, 20, asked(2, 2, false)));
+        // A GRANT THAT WAS MAPPED STAYS OWED, whatever the engine reports
+        // afterwards: the memory has the three pages, and a fourth is more
+        // than the 5 that are left.
+        limits
+            .memory_grow_failed(wasmtime::Error::new(GrowOverGas))
+            .unwrap();
+        assert!(limits.memory_growing(3 * PAGE, 4 * PAGE, None).is_err());
+        assert_eq!(gate(&limits), (5, 20, asked(3, 2, true)));
+    }
+
+    /// A gate where a page costs 10, of a run that has 25, after a grow by
+    /// two pages that was granted and that the host then did not map.
+    fn granted_and_not_mapped() -> Limits {
+        let mut limits = Limits {
+            store: StoreLimitsBuilder::new().build(),
+            gate: Some(GrowGate {
+                page_gas: 10,
+                gas: 25,
+                ..GrowGate::default()
+            }),
+        };
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        limits
+            .memory_grow_failed(wasmtime::Error::new(GrowOverGas))
+            .unwrap();
+        limits
+    }
+
+    /// What a gate has left, what is unpaid, and what it was asked.
+    fn state(limits: &Limits) -> (u64, u64, Grows) {
+        let gate = limits.gate.as_ref().unwrap();
+        (gate.left(), gate.unpaid, gate.grows)
+    }
+
+    /// THE BOUND OF A GATE IS NEVER OVER WHAT THE RUN HAD WHEN ITS HOST LAST
+    /// SET ITS GAS, less what is granted and not drawn
+    /// (doc/consensus/claims-build.md, 4.1, "At the grow itself"), also
+    /// where the host sets the gas between a grant it did not map and the
+    /// next grow. The run burned operators and called the node, whose draw
+    /// for grown pages found none and cleared nothing, and which left the
+    /// run 8. One page costs 10: the run cannot pay it, and ends there.
+    /// What the grant took is not owed, and it is not handed to the run on
+    /// top of the 8 either. And where the node left the run 12, the page
+    /// is granted and leaves 2: the price that is not owed is not held
+    /// against the run, which would end a run that can pay.
+    #[test]
+    fn a_price_given_back_does_not_lift_the_bound_over_the_gas_last_set() {
+        let mut limits = granted_and_not_mapped();
+        limits.gas_is(8);
+        assert!(limits.memory_growing(PAGE, 2 * PAGE, None).is_err());
+        assert_eq!(
+            state(&limits),
+            (
+                8,
+                0,
+                Grows {
+                    asked: 2,
+                    granted: 0,
+                    refused: true
+                }
+            )
+        );
+        let mut limits = granted_and_not_mapped();
+        limits.gas_is(12);
+        assert!(limits.memory_growing(PAGE, 2 * PAGE, None).unwrap());
+        assert_eq!(
+            state(&limits),
+            (
+                2,
+                10,
+                Grows {
+                    asked: 2,
+                    granted: 1,
+                    refused: false
+                }
+            )
+        );
+    }
+
+    /// AFTER THE HOST'S DRAW, A PRICE THAT WAS NOT MAPPED IS NOT HELD
+    /// AGAINST THE RUN. The host draws between a grant it did not map and
+    /// the next grow: it drew for the pages the memory has, which are no
+    /// more than before, and sets the gas to the 25 the run has. The same
+    /// grow is granted and leaves 5: this is what the bound pins, and a
+    /// draw that left the price counted as unpaid would end the run here.
+    ///
+    /// That nothing goes back TWICE is not this test's: after a draw
+    /// nothing is unpaid, and what goes back is taken from what is unpaid
+    /// and no further (`GrowGate::paid` with the subtraction of
+    /// `GrowGate::not_mapped`), so the bound is the same whether or not the
+    /// draw forgets the grant. That it forgets it shows only in `granted`,
+    /// which this test also pins: 4, the two pages that were not mapped
+    /// stay counted for good (2 if the draw kept the grant).
+    #[test]
+    fn after_the_hosts_draw_a_price_not_mapped_is_not_held_against_the_run() {
+        let mut limits = granted_and_not_mapped();
+        limits.gate.as_mut().unwrap().paid();
+        limits.gas_is(25);
+        assert!(limits.memory_growing(PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(
+            state(&limits),
+            (
+                5,
+                20,
+                Grows {
+                    asked: 2,
+                    granted: 4,
+                    refused: false
+                }
+            )
+        );
+    }
+
+    /// ONLY THE PRICE OF THE GRANT THAT WAS NOT MAPPED GOES BACK: what is
+    /// unpaid of the grants before it, which were mapped, stays owed. A
+    /// page costs 10 and the run has 35. A grow by one page is granted and
+    /// mapped; a grow by two more is granted, and the host does not map
+    /// it: the memory stays at two pages. Of the 30 that were taken, 20 go
+    /// back and 10 stay: a grow by one page is granted and leaves 15, and a
+    /// grow by three, which costs 30 of the 25, ends the run.
+    #[test]
+    fn only_the_price_of_the_grant_not_mapped_goes_back() {
+        let one_mapped_and_two_not = || {
+            let mut limits = Limits {
+                store: StoreLimitsBuilder::new().build(),
+                gate: Some(GrowGate {
+                    page_gas: 10,
+                    gas: 35,
+                    ..GrowGate::default()
+                }),
+            };
+            assert!(limits.memory_growing(PAGE, 2 * PAGE, None).unwrap());
+            assert!(limits.memory_growing(2 * PAGE, 4 * PAGE, None).unwrap());
+            assert_eq!(
+                state(&limits),
+                (
+                    5,
+                    30,
+                    Grows {
+                        asked: 2,
+                        granted: 3,
+                        refused: false
+                    }
+                )
+            );
+            limits
+        };
+        let mut limits = one_mapped_and_two_not();
+        assert!(limits.memory_growing(2 * PAGE, 3 * PAGE, None).unwrap());
+        assert_eq!(
+            state(&limits),
+            (
+                15,
+                20,
+                Grows {
+                    asked: 3,
+                    granted: 2,
+                    refused: false
+                }
+            )
+        );
+        let mut limits = one_mapped_and_two_not();
+        assert!(limits.memory_growing(2 * PAGE, 5 * PAGE, None).is_err());
+        assert_eq!(
+            state(&limits),
+            (
+                25,
+                10,
+                Grows {
+                    asked: 3,
+                    granted: 1,
+                    refused: true
+                }
+            )
+        );
     }
 }

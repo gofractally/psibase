@@ -3202,6 +3202,10 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
                                      .commit   = sha256(code.data(), 2)};
    DeltaAttestRow attest;
    attest.changes = {ProducerChangeBlocks{3, 4}};
+   // (the further code entries of an account: one entry, of the kind 1)
+   const CodeEntriesRow codeEntries{
+       .account = AccountNumber{"alice"},
+       .entries = {CodeEntry{.kind = 1, .hash = codeByHash.codeHash}}};
    struct Row
    {
       unsigned    table;
@@ -3236,6 +3240,9 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
        {25, "DeltaCommitRow", keyOf(commit.key()), packed(commit), {},
         "DeltaCommitRow has incorrect key"},
        {26, "DeltaAttestRow", keyOf(deltaAttestKey()), packed(attest)},
+       // (a row of 54 bytes: cut short, with a byte after it and filled
+       // with ones it is no packed row)
+       {34, "CodeEntriesRow", keyOf(codeEntries.key()), packed(codeEntries)},
    };
    for (const auto& row : rows)
    {
@@ -3540,6 +3547,166 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
          const auto got = after(part(strayKey, stray, changed), strayKey);
          CHECK(got.refusal == text(9, "Unrecognized key in nativeConstrained"));
          CHECK(got.row == std::optional{stray});
+      }
+   }
+
+   // An account's row of code entries (native table 34,
+   // gofractally/psibase#3374) in a delta a joiner applies is held to the
+   // canonical form a put in a block is held to, by the same one check
+   // (codeEntriesRowRefusal): no block could have left another row. That
+   // is so of a put record and of what a part record makes of the row
+   // that is there. A removal is taken: an account whose last entry was
+   // removed has no row. The rows and the words are those of
+   // doc/consensus/vectors/code-entries.json. (The Rust node:
+   // a_code_entries_row_in_a_delta_is_held_to_its_canonical_form in
+   // rust/node/psinode-native/tests/state_deltas.rs.)
+   {
+      std::ifstream vectors{PSIBASE_CODE_ENTRIES_VECTORS, std::ios::binary};
+      REQUIRE(vectors.good());
+      const std::string   json{std::istreambuf_iterator<char>{vectors}, {}};
+      rapidjson::Document file;
+      file.Parse(json.data(), json.size());
+      REQUIRE(!file.HasParseError());
+      REQUIRE(file.HasMember("rows"));
+      const std::string prefix = file["put"]["deltaPrefix"].GetString();
+      CHECK(prefix == "state delta: native table 34: ");
+      const auto refused = [&](const char* rule)
+      { return prefix + file["refusals"][rule].GetString(); };
+      // (lower-case hex)
+      const auto unhex = [](const rapidjson::Value& v)
+      {
+         REQUIRE(v.IsString());
+         const auto digit = [](char c) -> unsigned { return c <= '9' ? c - '0' : c - 'a' + 10; };
+         const std::string_view hex{v.GetString(), v.GetStringLength()};
+         sd::Bytes              out;
+         for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+            out.push_back(static_cast<unsigned char>(digit(hex[i]) << 4 | digit(hex[i + 1])));
+         return out;
+      };
+
+      // THE VECTOR FILE, row by row, each as a put record where its key
+      // has no row. The table is the key's first two bytes: every key of
+      // table 34 is held to this check, whatever follows them. (A key
+      // that is not of table 34 is another table's row, or none: not
+      // this check's.)
+      std::size_t           taken = 0, notTaken = 0;
+      std::set<std::string> words;
+      for (const auto& c : file["rows"].GetArray())
+      {
+         INFO(c["name"].GetString());
+         const auto key   = unhex(c["key"]);
+         const auto value = unhex(c["value"]);
+         if (key.size() < 2 || key[0] != 0 || key[1] != 34)
+            continue;
+         const auto        got     = after(putOf(sd::dbNative, key, value), key);
+         const std::string outcome = c["outcome"].GetString();
+         if (outcome == "accepted")
+         {
+            CHECK(got.refusal == "");
+            CHECK(got.row == std::optional{value});
+            ++taken;
+         }
+         else
+         {
+            REQUIRE(outcome == "refused");
+            const std::string why = c["why"].GetString();
+            CHECK(got.refusal == prefix + why);
+            CHECK(!got.row);
+            words.insert(why);
+            ++notTaken;
+         }
+      }
+      // (a case for each rule; 9 rows taken and 43 refused when this was
+      // written)
+      CHECK(words.size() == 7);
+      CHECK(taken >= 9);
+      CHECK(notTaken >= 43);
+
+      // The part record that makes `value` of `before`: their
+      // exclusive-or
+      const auto partOf = [](const sd::Bytes& key, const sd::Bytes& before, const sd::Bytes& value)
+      {
+         REQUIRE(before.size() == value.size());
+         sd::Bytes x(value.size());
+         for (std::size_t i = 0; i < x.size(); ++i)
+            x[i] = before[i] ^ value[i];
+         sd::Writer out{7, 7};
+         out.part(sd::dbNative, key, x);
+         return out.finish();
+      };
+      // The row of alice with these entries, packed: each a kind and the
+      // byte its hash is 32 of
+      const auto entriesOf =
+          [&](std::initializer_list<std::pair<std::uint8_t, std::uint8_t>> entries)
+      {
+         CodeEntriesRow row{.account = AccountNumber{"alice"}};
+         for (const auto& [kind, byte] : entries)
+         {
+            CodeEntry entry{.kind = kind};
+            entry.hash.fill(byte);
+            row.entries.push_back(entry);
+         }
+         return packed(row);
+      };
+      const auto key    = keyOf(codeEntriesKey(AccountNumber{"alice"}));
+      const auto first  = entriesOf({{1, 0xab}, {7, 0xcd}});
+      const auto second = entriesOf({{1, 0xab}, {7, 0xef}});
+      const auto third  = entriesOf({{1, 0xab}, {9, 0xef}});
+      CHECK(key == sd::Bytes{0, 34, 0, 0x09, 0x17, 0x8f, 0, 0, 0, 0, 0});
+      // A part record changes the row that is there: another hash under
+      // a kind, and another kind (still rising)
+      {
+         const auto got =
+             afterBoth(putOf(sd::dbNative, key, first), partOf(key, first, second), key);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{second});
+      }
+      {
+         const auto got =
+             afterBoth(putOf(sd::dbNative, key, second), partOf(key, second, third), key);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{third});
+      }
+      // What a part record would make of it is held to the same form:
+      // one that leaves a row no block could have left is refused in the
+      // rule's words, and the row stays as it was. (The last two: the
+      // account's bytes changed, so the row is another account's under
+      // this key; the size of an entry's fixed part changed, so the
+      // bytes are no row at all.)
+      auto others = third;
+      others[4] ^= 1;
+      auto wrongSize = third;
+      wrongSize[24] ^= 1;
+      const std::pair<sd::Bytes, std::string> left[] = {
+          {entriesOf({{0, 0xab}, {9, 0xef}}), refused("kindZero")},
+          {entriesOf({{1, 0xab}, {9, 0}}), refused("zeroHash")},
+          {entriesOf({{1, 0xab}, {1, 0xef}}), refused("kindsNotRising")},
+          {entriesOf({{9, 0xab}, {1, 0xef}}), refused("kindsNotRising")},
+          {others, refused("key")},
+          {wrongSize, refused("format")},
+      };
+      for (const auto& [value, why] : left)
+      {
+         INFO(why);
+         const auto got =
+             afterBoth(putOf(sd::dbNative, key, third), partOf(key, third, value), key);
+         CHECK(got.refusal == why);
+         CHECK(got.row == std::optional{third});
+      }
+      // A put record over the row that breaks a rule is refused, and the
+      // row stays as it was
+      {
+         const auto got = afterBoth(putOf(sd::dbNative, key, third),
+                                    putOf(sd::dbNative, key, entriesOf({})), key);
+         CHECK(got.refusal == refused("noEntry"));
+         CHECK(got.row == std::optional{third});
+      }
+      // The removal of the row that is there: it is gone
+      {
+         const auto got =
+             afterBoth(putOf(sd::dbNative, key, third), removeOf(sd::dbNative, key), key);
+         CHECK(got.refusal == "");
+         CHECK(!got.row);
       }
    }
 

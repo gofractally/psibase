@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 # A panic's place is kept in the module as a path: written from the top of
 # the repository, not as the folder of whoever built it.
 top="$(cd ../../../../../.. && pwd)"
-RUSTFLAGS="--remap-path-prefix=$top=. --remap-path-prefix=$HOME=~"
+RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$top=."
 export RUSTFLAGS
 if [ "$1" != marked ]; then
     cargo build --release --target wasm32-wasip1

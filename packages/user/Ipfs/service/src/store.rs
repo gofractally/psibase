@@ -143,31 +143,31 @@ fn changed(account: AccountNumber, op: u8, path: &str, to: &str, handle: &str) {
     let _ = packed;
 }
 
-/// The folder `site` among a top folder's entries: its hash.
-fn site_in(entries: &[Entry]) -> Option<Checksum256> {
-    entries
-        .iter()
-        .find(|entry| entry.name == "site" && entry.kind == FOLDER)
-        .map(|entry| entry.cid.digest)
-}
-
-/// The account's `/site` is another folder than it was (`now`; none: it
-/// has none): the merkle event (`crate::SiteSet`), and the UI event.
-/// Called from the two places an account's top folder is written
-/// (`close`, and `set_path` of the whole files), so no action changes a
-/// site without it.
+/// What the store holds as the account's published pages is another
+/// folder than it was (`now`; none: it holds none any more): the merkle
+/// event (`crate::SiteSet`), and the UI event. Called from the one place
+/// the row `Published` is written or erased (`follow_entry`), once for a
+/// change: so no folder is served that was not told. What is served can
+/// still change with no site event: a change of the account's entry
+/// with no follow takes its address to "nothing is published", until the
+/// store follows or the entry names the held folder again
+/// (gofractally/psibase#3446).
+/// A change of a path of an account's files is no change of its site,
+/// `/site` or any other (gofractally/psibase#3435): a path is where a
+/// folder is kept.
 ///
 /// THE UI EVENT GOES TO EVERYBODY, whoever's site it is
 /// (gofractally/psibase#2705), so that the host in anybody's browser hears
 /// that the client plugin it runs may be stale:
 ///
 /// - It says nothing that is not answered to whoever asks already. Its
-///   data is the account and the id of its new site folder, and the query
-///   service answers exactly that for any account, with no look at the
-///   account's `http.setPublic`: `/@<account>/site/...` (a file, with its
-///   id as ETag, or the folder's listing), `/ipfs/<id>` (what an id names)
-///   and `POST /plugin-ids` (the id of a named `.wasm` of an account's
-///   site): `serve_files` and `plugin_ids` in `query-service/src/lib.rs`.
+///   data is the account and the id of the folder now published, and the
+///   query service answers exactly that for any account, with no look at
+///   the account's `http.setPublic`: its query `siteShown` (the folder an
+///   account's address is served from: `query-service/src/apps.rs`),
+///   `/ipfs/<id>` (what an id names) and `POST /plugin-ids` (the id of a
+///   named `.wasm` of what an account has published: `plugin_ids` in
+///   `query-service/src/lib.rs`).
 /// - The two events made for the same purpose are public for every
 ///   account: `sites`' `SiteFileChanged` and `setcode`'s `CodeChanged`.
 /// - There is no audience "everyone who runs this app", and an app's new
@@ -178,8 +178,10 @@ fn site_in(entries: &[Entry]) -> Option<Checksum256> {
 fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
     let folder = now.unwrap_or_default();
     // The `events` service holds the tree of the block's merkle events
-    // from its init or its first block on. Before that (the transactions
-    // of a boot that puts sites in Files) an emit fails, and none is made.
+    // from its init or its first block on. Before that an emit fails, and
+    // none is made. (A boot publishes its sites after every package's
+    // postinstall, the `init` of `events` among them: they are proven as
+    // any other, `tests/site_changed.rs`.)
     if psibase::services::events::Wrapper::call().merkleOpen() {
         emit_site(account, folder);
     }
@@ -934,10 +936,6 @@ fn close(owner: AccountNumber, mut levels: Vec<Level>, names: &[&str]) {
     }
     let (top, removed) = below.unwrap();
     set_root(owner, &top.cid, if removed { None } else { levels[0].old });
-    let (before, after) = (site_in(&levels[0].before), site_in(&levels[0].entries));
-    if before != after {
-        site_changed(owner, after);
-    }
 }
 
 /// The account's top row names `new`; `old`, if any, has one name fewer.
@@ -1091,12 +1089,7 @@ pub fn set_path_expecting(sender: AccountNumber, path: &str, id: &str, expect: E
             let old = root_of(Wrapper::SERVICE, sender);
             expect.hold(old.map(Cid::node));
             if old != Some(cid.digest) {
-                let before = old.as_ref().and_then(|old| site_in(&load_folder(old)));
                 set_root(sender, &cid, old);
-                let after = site_in(&load_folder(&cid.digest));
-                if before != after {
-                    site_changed(sender, after);
-                }
             }
         }
         Some((name, above)) => {
@@ -1182,7 +1175,9 @@ pub fn site_of(service: AccountNumber, account: AccountNumber) -> Site {
 }
 
 /// `followEntry`: the store agrees with the account's entry, or refuses
-/// and changes nothing.
+/// and changes nothing. Where what it holds as published becomes another
+/// folder, or none, that is proven and told, once (`site_changed`); where
+/// it agreed already, nothing is.
 pub fn follow_entry(account: AccountNumber) {
     let named = site_entry(account);
     let table = PublishedTable::new();
@@ -1217,6 +1212,7 @@ pub fn follow_entry(account: AccountNumber) {
         drop_ref(&Cid::node(old));
         collect(INLINE_STEPS);
     }
+    site_changed(account, named);
 }
 
 // ---- an app: a folder's code files and its site, in one action ----

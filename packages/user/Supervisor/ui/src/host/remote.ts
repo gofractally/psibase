@@ -32,7 +32,7 @@
 // welcomed. So the lock alone only makes the host forget the frame; the host's runner ENDS ITSELF ONLY AT A FRAME'S
 // OWN WORD (`bye`), and never while a frame went from it without one (`lastGone`).
 import { type Beside, transferOfBeside } from "./beside";
-import { type KeyNeeded, asKeyNeeded, failure, keyNeededOf, markKeyNeeded, markSent, wasSent } from "./failure";
+import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
@@ -100,8 +100,13 @@ export type ToHost =
     /**
      * `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known.
      * `keyNeeded`: the vault would not sign for the account on this device (./failure.ts `keyNeededOf`); absent: that is not why.
+     * `notEntered`: the check the frame that signs made again (or the key store's side after it) refused because an
+     * app is not entered as the account in this browser (./failure.ts `notEnteredOf`); absent: that is not why. IN A
+     * BROWSER THIS IS THE ONLY WAY THE HOST LEARNS IT: no host a browser makes is handed a reader of the key store
+     * (host.ts `stores`), so its own check never refuses so there. It changes nothing of what is signed or sent: the
+     * same two names were already in `error`, as a sentence.
      */
-    | { t: "submitted"; n: number; ok: false; error: string; sent?: true; keyNeeded?: KeyNeeded }
+    | { t: "submitted"; n: number; ok: false; error: string; sent?: true; keyNeeded?: KeyNeeded; notEntered?: NotEntered }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
@@ -216,8 +221,12 @@ export const serveHost = (
             /** The user's token as it is now. */
             token(): string | undefined;
             submit(request: SubmitRequest): Promise<Submitted>;
-            /** The node refused the token. */
-            refused(): void;
+            /**
+             * The node refused the token. Whether the frames were asked for it NOW, with a wait of that asking's
+             * own (`ask`): false, and the host's event socket, closed for the token, connects again after its
+             * ordinary pause (events.ts).
+             */
+            refused(): boolean;
             /** A request to an outside host for the plugin of `via`, made through the frame that has the page `channel`. */
             outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
             /** Has the vault's frame of one of the user's frames use their key in an app (app-keys.ts): of the frame that has the page `channel`, where one is named. */
@@ -351,15 +360,24 @@ export const serveHost = (
         else tell();
     };
 
-    /** Asks every frame for the token, and ends the session if none states one the node may take. */
-    const ask = () => {
-        if (clock.now() - askedAt < ASK_AGAIN_MS) return;
+    /**
+     * Asks every frame for the token, and ends the session if none states one the node may take.
+     *
+     * THE ANSWER: whether the frames were asked NOW, WITH A WAIT OF THIS ASKING'S OWN. Who is answered true is owed
+     * one of two things within `TOKEN_WAIT_MS`: another token (`stated`: the host is told `renewed`), or the
+     * session's end. False: inside `ASK_AGAIN_MS` of the last asking nobody is asked; and while an earlier wait is
+     * under way (it began with the token of then, and ends nothing for this one) nothing is owed. The host's event
+     * socket, closed by the node for the token, rests on that: answered true it schedules nothing (events.ts).
+     */
+    const ask = (): boolean => {
+        if (clock.now() - askedAt < ASK_AGAIN_MS) return false;
         askedAt = clock.now();
         for (const frame of frames) frame.port.post({ t: "renew" });
-        awaitToken();
+        return awaitToken();
     };
-    const awaitToken = () => {
-        if (waitingForToken) return;
+    /** Whether a wait began (false: one is under way). */
+    const awaitToken = (): boolean => {
+        if (waitingForToken) return false;
         waitingForToken = true;
         const before = token;
         const mine = life;
@@ -369,6 +387,7 @@ export const serveHost = (
             waitingForToken = false;
             if (token === before && (needToken() || host)) signOut();
         }, TOKEN_WAIT_MS);
+        return true;
     };
 
     /** A frame joined a host that holds a token already: the node is asked whether it still takes it (see the top). */
@@ -629,6 +648,9 @@ export const serveHost = (
                     // (The failure's marks, as they came over the port: its text says neither. A mark that is not one is none.)
                     const failed = message.sent === true ? markSent(new Error(message.error)) : new Error(message.error);
                     const key = asKeyNeeded(message.keyNeeded);
+                    // (Made again only in the form of one: two account names and one of the three words. Anything else is no mark.)
+                    const notEntered = asNotEntered(message.notEntered);
+                    if (notEntered) markNotEntered(failed, notEntered);
                     asked.reject(key ? markKeyNeeded(failed, key.why, key.enter) : failed);
                 }
                 return;
@@ -836,7 +858,17 @@ export const remoteHost = (
                     ({ id, block, floor, answers }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor, answers }),
                     (e) => {
                         const key = keyNeededOf(e);
-                        port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}), ...(key ? { keyNeeded: key } : {}) });
+                        // (The check's mark, where the failure carries one in form: its text is posted as it always was.)
+                        const notEntered = notEnteredOf(e);
+                        port.post({
+                            t: "submitted",
+                            n: message.n,
+                            ok: false,
+                            error: String((e as Error)?.message ?? e),
+                            ...(wasSent(e) ? { sent: true as const } : {}),
+                            ...(key ? { keyNeeded: key } : {}),
+                            ...(notEntered ? { notEntered } : {}),
+                        });
                     },
                 );
             // Signed only for a page this frame still has.

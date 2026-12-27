@@ -103,20 +103,29 @@ const failed = (to: Asked) => (e: unknown) => {
     post(to, { kind: "error", message: e instanceof Error ? e.message : String(e) });
 };
 
-/**
- * Starts the feed for the page: who is signed in, their apps, the socket.
- * `asGranted` refuses every turn of it, from the first, unless the page's
- * app is on the user's list.
- */
-const begin = async (to: Asked, asGranted: AsPage) => {
-    end();
-    const mine: Feed = { ...to, connection: "idle" };
-    feed = mine;
-    const { user, userKeys, admission } = await asGranted(to.origin, undefined, (turn) => ({
+/** ONE turn: who is signed in, and what the node admits the socket with. */
+const readTurn = (to: Asked, asGranted: AsPage) =>
+    asGranted(to.origin, undefined, (turn) => ({
         user: turn.user,
         userKeys: turn.userKeys,
         admission: turn.admission(),
     }));
+
+/**
+ * Starts the feed for the page: who is signed in, their apps, the socket.
+ * `asGranted` refuses every turn of it, from the first, unless the page's
+ * app is on the user's list. `read`: what a turn already read for it (it
+ * makes none of its own for that).
+ */
+const begin = async (
+    to: Asked,
+    asGranted: AsPage,
+    read?: Awaited<ReturnType<typeof readTurn>>,
+) => {
+    end();
+    const mine: Feed = { ...to, connection: "idle" };
+    feed = mine;
+    const { user, userKeys, admission } = read ?? (await readTurn(to, asGranted));
     // Nobody is signed in: there is nothing to show and nothing to connect.
     if (!user) return tell(mine);
     // Loaded only when a feed is asked for: psio, and the code that
@@ -148,6 +157,24 @@ const begin = async (to: Asked, asGranted: AsPage) => {
             }
             apps.receive(message);
         },
+        // The node closed the socket because it no longer takes a token it
+        // said (socket.ts): the page was told `lost`, and the socket does
+        // not connect again. ONE new turn reads what a socket would be
+        // admitted with NOW. Another token (the person signed in again
+        // meanwhile): the feed begins again with it, from that turn. The
+        // same, or none: nothing is begun, and the feed stays `lost` with
+        // no socket: NO CONNECTION IS MADE WITH THE TOKEN THE NODE REFUSED.
+        // That turn failing changes nothing either. The page is told
+        // nothing new by any of it.
+        refused: () =>
+            void readTurn(to, asGranted).then(
+                (now) => {
+                    if (feed !== mine) return;
+                    if (now.admission === undefined || now.admission === admission) return;
+                    void begin(to, asGranted, now).catch(failed(to));
+                },
+                () => undefined,
+            ),
     }, () => admission);
     const apps = createLiveApps({
         asPage: asGranted,

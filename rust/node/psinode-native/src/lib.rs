@@ -39,6 +39,7 @@ pub mod block_store_stats;
 pub mod boot_watch;
 pub mod bucket_set;
 pub mod budget;
+pub mod claim_memory;
 pub mod clock;
 pub mod db;
 pub mod db_mode;

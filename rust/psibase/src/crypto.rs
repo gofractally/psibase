@@ -1237,8 +1237,9 @@ impl FromStr for AnyPublicKey {
 /// (its expiration or sequence, its flags) are the caller's.
 ///
 /// THE BUDGET is the smallest that covers, for each key, a setup and what
-/// the check of a key of its type needs: the need of the type's default
-/// verifier ([`crate::key_check_need`]). A key of a type whose verifier
+/// the check of a key of its type needs UNDER THE HEAD'S PAIR: the need of
+/// the type's default verifier ([`crate::key_check_need_parts`]), with its
+/// pages at that pair's price. A key of a type whose verifier
 /// has no need there signs nothing: the error says that the need is not
 /// measured yet, and no figure is guessed ([`sign_transaction_stating`] is
 /// for a caller that knows one). The need goes by the key's TYPE and not
@@ -1291,8 +1292,10 @@ pub fn sign_transaction_stating(
 /// Signs a SIGN-IN with `keys`: a transaction that is never put in a
 /// block and names none. Its header's index is 0 and the keys sign
 /// [`crate::signed_hash`] with [`crate::NO_BLOCK_ID`] in the block's
-/// place, so it can never be used as a transaction. `pair` is the chain's
-/// current pair ([`crate::SigningHead::pair`] of a head just read).
+/// place, so it can never be used as a transaction. `pair` is the pair of
+/// a head just read from the node the sign-in is sent to
+/// ([`crate::SigningHead::pair`]): the pair that node's door holds it to
+/// (doc/consensus/claims-build.md, 3.5).
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_login(
     trx: crate::Transaction,
@@ -1314,7 +1317,8 @@ fn sign_naming(
     trx.claims = keys.iter().map(CheckedKey::claim).collect();
     trx.tapos.refBlockIndex = ref_block_index;
     // What the check of each key's signature needs: what the caller
-    // states, or else the need of the default verifier of the key's type.
+    // states, or else the need of the default verifier of the key's type
+    // under `pair`: its pages at that pair's price, not the default one.
     // (The claim names an id, and no number goes by an id.)
     let needs = match stated {
         Some(needs) if needs.len() == keys.len() => needs.to_vec(),
@@ -1326,7 +1330,7 @@ fn sign_naming(
         None => trx
             .claims
             .iter()
-            .map(|claim| crate::key_check_need(&claim.rawData))
+            .map(|claim| crate::key_check_need_parts(&claim.rawData).map(|need| need.under(pair)))
             .collect::<Result<Vec<u64>, _>>()
             .map_err(|why| K1Error::Msg { s: why.to_string() })?,
     };

@@ -24,10 +24,29 @@
 //! WHO IS ANSWERED: auth-sig's own view, and nobody else ([`own_view_only`],
 //! gofractally/psibase#3383). Every read here is made as the signed-in
 //! person, signed in to auth-sig; none of it leaves by another app's plugin.
+//!
+//! WHAT THE PLUGIN HOLDS of the signed-in account, and how the service's
+//! one event keeps it as the chain has it, is [`picture`]
+//! (gofractally/psibase#2712). THE LIVE QUERY (`live`, the schema of
+//! `api::live`, answered by [`query`]) is made of what is held and of
+//! nothing else: see [`evaluate`] for what has it read. The three calls
+//! `status`, `partner_of` and `waiting` do not answer from it: each of
+//! them reads the chain when it is called, and each goes when the terminal
+//! view reads the live query.
+//!
+//! WHAT A RECOVERY PARTNER ANSWERS (`confirm`, `reject`, `end_pause`,
+//! `unfreeze`, `reject_recovery`) is sent from here, one action a call
+//! ([`partner_action`]). Nothing of it is put into what is held: the
+//! parts of the picture the action changed are marked, and are read again
+//! as of the action's block.
 
 pub use auth_sig_client_api as api;
 
-use api::{ApiHandler, KeyInfo, Pending, Status};
+pub mod picture;
+pub mod query;
+
+use api::{ApiHandler, Applied, KeyInfo, Pending, Status};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::{envelope, host, kind, AccountNumber, Error, Result};
 
 struct AuthSig;
@@ -429,8 +448,93 @@ fn own_view_only() -> Result<()> {
     ))
 }
 
+// ------------------------------------------------ what a partner answers
+
+/// The packed arguments of one of the five actions of a recovery partner:
+/// the account's number, and the id of the set of new keys in the two
+/// actions that name one (`unfreeze`, `rejectRecovery`).
+///
+/// The service's declaration is not linked here (no chain crate is in this
+/// module). These bytes are held to the service's own file,
+/// packages/system/AuthSig/test/vectors/partner-actions.json, which the
+/// service's test writes from actions the running service applied.
+pub fn partner_arguments(account: u64, set: Option<u32>) -> Vec<u8> {
+    match set {
+        None => psio::to_pssz(&(account,)),
+        Some(id) => psio::to_pssz(&(account, id)),
+    }
+}
+
+/// ONE ACTION OF THE RECOVERY PARTNER'S: `action` of auth-sig about
+/// `account`, and about the set of new keys `set` where the action names
+/// one, in a transaction of its own.
+///
+/// WHO IS SERVED: auth-sig's own view ([`own_view_only`]), with somebody
+/// signed in. The older plugin took these from another app too, under the
+/// highest trust a person gives an app. No other app is served here: a
+/// host signs an action of an `auth-` service for that service's own page
+/// and for no other, so an action handed over on another app's behalf
+/// would be refused there, after the person was shown it. The plugin
+/// refuses first, in words, and hands nothing over.
+///
+/// WHO SENDS IT is not this function's to say. The transaction is handed
+/// to the host by `submit`, the call for an action of the plugin's own
+/// service as the signed-in account: an action as a plugin hands it over
+/// has a name and arguments, and the host names the sender. The chain
+/// refuses a sender that is not the account's recovery partner; no list
+/// is read here to guess whether it will (an account cannot be its own
+/// recovery partner, so the signed-in account's own is always refused
+/// there).
+///
+/// WHICH ACCOUNT, WHICH SET: those the call names, and nothing else. The
+/// page shows the person an account and a set of new keys and asks with
+/// them. Nothing is taken from what the plugin holds, and an empty
+/// `account` is not the signed-in one: it is refused. `account` is a name,
+/// or the text of an account's number as a list says it (`#...` for an
+/// account whose name does not fit its number).
+///
+/// AFTERWARDS. An applied action changed what is stored of the account,
+/// and so what both of the partner's lists show of it. The service says so
+/// in an event, which arrives when it arrives and, while the events are
+/// not followed, never. So those parts are marked here, as of the block
+/// the action was applied in: each open query that selects one of them
+/// has it read at that block or later and is answered again. The event of
+/// that block then finds them read. Nothing is put into what is held (no
+/// answer says `pending`), and a failure marks nothing: it is handed on as
+/// the host said it, with its kind (`chain`: the service's own sentence).
+async fn partner_action(action: &str, account: &str, set: Option<u32>) -> Result<Applied> {
+    own_view_only()?;
+    signed_in()?;
+    let number = AccountNumber::from_text(account)
+        .ok_or_else(|| Error::new(format!("{account:?} is not an account")))?
+        .value;
+    let mut transaction = host::transaction();
+    transaction.add(action, partner_arguments(number, set));
+    let applied = transaction.submit().await?;
+    // (0: the node did not say which block. What is marked is then read
+    // at whatever block the node is at.)
+    let block = applied.block.as_ref().map_or(0, |at| at.number);
+    picture::stale(
+        &[
+            picture::Part::Accounts,
+            picture::Part::Waiting,
+            picture::Part::Other(number),
+        ],
+        block,
+    );
+    Ok(Applied {
+        transaction: applied.id,
+        block,
+    })
+}
+
 impl ApiHandler for AuthSig {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // The service's events are followed from the sign-in on. Whose
+        // they are is the host's word for who is signed in (`host::user`),
+        // never what this call says: whoever sends it, nothing is followed
+        // as another account, and following that has begun begins once.
+        picture::start();
         Ok(())
     }
 
@@ -478,9 +582,87 @@ impl ApiHandler for AuthSig {
             .map(|record| status_of(record, &checkers))
             .collect()
     }
+
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
+        own_view_only()?;
+        // (Withdrawn: this task is dropped where it waits, and the reader
+        // with it.)
+        let reader = picture::Reader::open();
+        let changed = picture::changed();
+        psibase_client_plugin::live::serve(&changed, || evaluate(&query, &reader)).await
+    }
+
+    async fn confirm(&self, account: String) -> Result<Applied> {
+        partner_action("confirm", &account, None).await
+    }
+
+    async fn reject(&self, account: String) -> Result<Applied> {
+        partner_action("reject", &account, None).await
+    }
+
+    async fn end_pause(&self, account: String) -> Result<Applied> {
+        partner_action("endPause", &account, None).await
+    }
+
+    async fn unfreeze(&self, account: String, request_id: u32) -> Result<Applied> {
+        partner_action("unfreeze", &account, Some(request_id)).await
+    }
+
+    async fn reject_recovery(&self, account: String, request_id: u32) -> Result<Applied> {
+        partner_action("rejectRecovery", &account, Some(request_id)).await
+    }
+}
+
+/// ONE ANSWER OF A LIVE QUERY: what `query` selects, made of what the
+/// picture holds and of nothing else.
+///
+/// The query is run; its resolvers note which parts of the picture they
+/// need. What of them was never read, or is to be read again (an event of
+/// the service named it), is read, and the query is run once more. A query
+/// selects a fixed set of parts, so the second run has all of it; the
+/// bound is for a part that an event names while another is read.
+///
+/// A QUERY THAT IS OPENED ("navigation") also has read again what no event
+/// keeps of the parts it selects ([`picture::unkept`]): everything while
+/// the service's events are not followed; the record of another account
+/// whose recovery partner the signed-in account is not; a part whose last
+/// read failed. Nothing else has anything read, and nothing is read
+/// because time passed.
+///
+/// The item says the earliest block its parts are as of, and whether
+/// changes made elsewhere arrive by themselves ([`picture::kept`]).
+async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
+    let opened = reader.just_opened();
+    for round in 0..4 {
+        let root = query::Root::now();
+        let answer =
+            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+        let needs: Vec<picture::Part> = root.needs.take().into_iter().collect();
+        // (Before anything is read: the record of another account is held
+        // for the queries that are known to select it.)
+        reader.selected(&needs);
+        if opened && round == 0 {
+            picture::stale(&picture::unkept(&needs), 0);
+        }
+        if !picture::to_read(&needs).is_empty() {
+            // (What was read is also another open query's to say.)
+            if picture::ensure(&needs).await {
+                picture::announce();
+            }
+            continue;
+        }
+        return Ok(Live {
+            block: picture::as_of(&needs),
+            pending: false,
+            followed: picture::kept(&needs),
+            answer,
+        });
+    }
+    Err(Error::new("what the query selects could not be read"))
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

@@ -35,12 +35,12 @@ export class FakePlugin implements FilesPlugin {
     /** `<account>:<path>` of every file and folder. */
     nodes = new Map<string, Node>();
     uploadsById = new Map<string, Upload & { bytes: Uint8Array[]; data?: Uint8Array }>();
-    /** A method that fails once with this text. */
-    failing = new Map<string, string>();
+    /** A method that fails once: with this text, as a plugin's failure; or with this error as it is (a reply the library made, with its fields). */
+    failing = new Map<string, string | Error>();
     billed = false;
     /** The bytes one `upload_next` asks for. */
     step = 2 << 20;
-    private opened: Opened = { account: "", path: "/", found: false, mine: false, site: false, id: "", block: 0 };
+    private opened: Opened = { account: "", path: "/", found: false, mine: false, site: false, id: "", block: 0, site_kept: "", site_shown: "" };
     private handlers: { [K in keyof Events]?: ((args: Events[K]) => void)[] } = {};
     private stateHandlers: ((state: ClientPluginState) => void)[] = [];
     private ids = 0;
@@ -62,6 +62,17 @@ export class FakePlugin implements FilesPlugin {
     asked = new Map<string, GrantRequest>();
     /** The apps the user said no to. */
     declined = new Set<string>();
+    /** What each account's address shows: the id of the folder it published. None: it shows no pages. */
+    published = new Map<string, string>();
+    /**
+     * The page is at the top of its own host: there a call that ended because another app has to ask the person
+     * names a hop (`needs`). False: in the dock, where it names none.
+     */
+    ownHost = true;
+    /** The hops the page handed back on the person's press (`proceed`), in order. */
+    proceeded: string[] = [];
+    /** `publish_site` waits for this, as the plugin waits while the person is asked. */
+    waits: Promise<void> | null = null;
 
     constructor(public user = "alice") {}
 
@@ -91,6 +102,19 @@ export class FakePlugin implements FilesPlugin {
         this.asked.set(request.id, { origin: request.app, bytes: 65536, tier: 0, used: 0, ...request });
         return this;
     }
+    /** The account's website is published as it is kept now: its address shows that folder from here on. */
+    publishes(account: string) {
+        this.published.set(numberText(account), this.kept(account));
+        return this;
+    }
+    /** The id of the folder kept at `/site` of an account's files; empty: there is none. */
+    kept(account: string) {
+        return this.idOf(numberText(account), "/site");
+    }
+    /** As the plugin: the open folder was read again (the account's files changed, here or elsewhere). */
+    filesChanged() {
+        this.changed();
+    }
     /** As the plugin: a grant or an app's folder changed. */
     appsChanged() {
         this.emit("apps_changed", {});
@@ -114,6 +138,9 @@ export class FakePlugin implements FilesPlugin {
     }
     onSession() {
         return () => {};
+    }
+    proceed(need: { hop: string }) {
+        this.proceeded.push(need.hop);
     }
     on<K extends keyof Events>(event: K, handler: (args: Events[K]) => void) {
         const list = (this.handlers[event] ??= []) as ((args: Events[K]) => void)[];
@@ -151,6 +178,29 @@ export class FakePlugin implements FilesPlugin {
         }
         return out.sort((a, b) => (a.name < b.name ? -1 : 1));
     }
+    /** A folder's id: other names or other bytes anywhere in it, another id (as a content id is). */
+    private idOf(account: string, path: string): string {
+        if (this.nodes.get(`${account}:${path}`)?.kind !== "folder") return "";
+        const prefix = `${account}:${path === "/" ? "" : path}/`;
+        const inside = [...this.nodes]
+            .filter(([key]) => key.startsWith(prefix))
+            .map(([key, node]) => `${key.slice(prefix.length)}=${node.kind === "file" ? sumOf(node.bytes) : "/"}`)
+            .sort();
+        return `site-${sumOf(new TextEncoder().encode(inside.join("\n")))}`;
+    }
+    /**
+     * As the plugin reads them with every folder of the site that is there: what is kept at `/site`, and what
+     * the account's address shows, which is what was published and is read from no path.
+     */
+    private siteOf(account: string, path: string, found: boolean) {
+        const site = path === "/site" || path.startsWith("/site/");
+        const read = site && found;
+        return {
+            site,
+            site_kept: read ? this.idOf(account, "/site") : "",
+            site_shown: read ? (this.published.get(account) ?? "") : "",
+        };
+    }
     private changed() {
         this.emit("folder_changed", { account: this.opened.account, path: this.opened.path });
     }
@@ -180,12 +230,22 @@ export class FakePlugin implements FilesPlugin {
         const failure = this.failing.get(method);
         if (failure) {
             this.failing.delete(method);
+            if (typeof failure !== "string") throw failure;
             const upload = this.uploadsById.get((args as { id?: string }).id ?? "");
             if (upload && (method === "upload_send" || method === "upload_next")) {
                 upload.error = failure;
                 this.emit("upload_changed", { id: upload.id });
             }
-            throw Object.assign(new Error(failure), { source: "plugin" });
+            // ANOTHER APP HAS TO ASK THE PERSON, as the library reports it: on a page at the top of its own host
+            // the error names a hop (the supervisor's, opaque to the page); in the dock it names none.
+            const needs = /^needs-user: ([a-z][a-z0-9-]*) ([A-Za-z0-9_-]+): /.exec(failure);
+            throw Object.assign(
+                new Error(failure),
+                { source: "plugin" },
+                needs && this.ownHost
+                    ? { name: "ClientPluginError", needs: { app: needs[1], hop: `hop:${needs[1]}:${needs[2]}` } }
+                    : {},
+            );
         }
         const a = args as Record<string, never>;
         const answer = (value: unknown) => value as Methods[K]["result"];
@@ -196,22 +256,26 @@ export class FakePlugin implements FilesPlugin {
                 // name; and whose the files are is said by number.
                 const account = numberText((a.account as string) || this.user);
                 const path = `/${namesOf(a.path).join("/")}`;
+                const found = this.nodes.get(`${account}:${path}`)?.kind === "folder";
                 this.opened = {
                     account,
                     path,
-                    found: this.nodes.get(`${account}:${path}`)?.kind === "folder",
+                    found,
                     mine: account === numberText(this.user),
-                    site: path === "/site" || path.startsWith("/site/"),
                     id: `folder-${path}`,
                     block: 1,
+                    ...this.siteOf(account, path, found),
                 };
                 return answer({ ...this.opened });
             }
-            case "folder":
+            case "folder": {
+                const found = this.nodes.get(`${this.opened.account}:${this.opened.path}`)?.kind === "folder";
                 return answer({
                     ...this.opened,
-                    found: this.nodes.get(`${this.opened.account}:${this.opened.path}`)?.kind === "folder",
+                    found,
+                    ...this.siteOf(this.opened.account, this.opened.path, found),
                 });
+            }
             case "entries": {
                 const entries = this.opened.found ? this.list(this.opened.account, this.opened.path) : [];
                 return answer({
@@ -351,6 +415,24 @@ export class FakePlugin implements FilesPlugin {
                     this.file(this.user, join(a.path, file.path), upload.data!);
                     if (file.encoding === "br") this.compressed.add(`${this.user}:${join(a.path, file.path)}`);
                 }
+                this.changed();
+                return answer("tx");
+            }
+            case "publish_site": {
+                if (this.waits) await this.waits;
+                // As the plugin: what is published is the folder it reads at `/site` now. The id it is handed is
+                // what the page showed, and is only compared.
+                const me = numberText(this.user);
+                const kept = this.idOf(me, "/site");
+                if (!kept)
+                    throw Object.assign(new Error("There is no folder at /site of your files to publish."), { source: "plugin" });
+                if ((a.folder as string) !== kept)
+                    throw Object.assign(
+                        new Error("The folder at /site of your files changed since it was shown here. Look at it again, then publish it."),
+                        { source: "plugin" },
+                    );
+                this.published.set(me, kept);
+                // (The plugin reads the open folder again when its transaction has ended.)
                 this.changed();
                 return answer("tx");
             }

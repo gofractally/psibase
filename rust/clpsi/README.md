@@ -28,6 +28,11 @@ clpsi -a https://psibase.example checkers verify-r1                  # one check
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
 alone); a node whose certificate the system's trust store accepts needs no `--ca`.
 
+No request to the node follows a redirect. A node address that only redirects, or an app's name
+whose host only redirects to another app's (the network's own name does), is refused with
+`<host> redirected: a redirect is not followed`. Where it leads is not shown: that is text the
+answering server chose.
+
 `clpsi checkers` touches nothing under the home: it names its node with `-a` every time (the
 remembered network is not looked for), needs no sign-in and no vault, and sends no token. It prints the node's list of key checkers (`GET /common/checkers`) as the node
 gave it, a line `<account> <16 hex digits>` for each entry, the id's 8 bytes in their order; with

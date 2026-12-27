@@ -350,14 +350,28 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 /* ---- the dock's own question before a page of another network is opened: under the bar ---- */
 #bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
+/* WHILE A REQUEST WINDOW IS UP THE BAR STANDS IN THE WINDOW'S OWN COLUMN, OVER ITS HEAD (approvals.ts `barPlace`;
+   issue 3421): bar, head, body, each under the other. Fixed over the stage it lay over the window's head: who asks,
+   why, and the "×". In the column it is not fixed and is as wide as the window; it takes the room its own lines need
+   (it wraps on a phone) and the head begins where it ends. No figure for its height is written anywhere. (Its
+   z-index holds there too, as a flex item's does: the head comes down from under it, as it does from under the
+   dock's top bar.) */
+#ask > #bar { position: static; flex: none; width: min(var(--ask-w), 100%); margin-left: 0; border-radius: 0; }
+body[data-width="narrow"] #ask > #bar { width: 100%; border-left: 0; border-right: 0; }
 
-/* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up, so over its dimmed part.) */
+/* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up.) */
 #bar #block-offer b { font-weight: 600; }
 /* What allowing means, in the dock's question about a host for an app's files: a line of its own under the question, in sight. */
 #bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
 /* (A phone has no room for the question beside its answers: the question on rows of its own, the two answers under it, side by side.) */
 body[data-width="narrow"] #bar #host-ask { flex: 1 0 100%; }
 body[data-width="narrow"] #bar #host-ask ~ .press { flex: 1; }
+/* (The same for the line of a refused approval WITH ITS PRESS TO THE STORE: beside two answers its sentence had a
+   column a few words wide, and the bar was taller than a short phone. The window's head stands under the bar
+   (issue 3421), and was pushed out of sight by it. The line with one answer, "Home could not check", is as it was.
+   `:has`: a browser that does not know it draws the line as before.) */
+body[data-width="narrow"] #bar #refused:has(~ [data-open]) { flex: 1 0 100%; }
+body[data-width="narrow"] #bar #refused:has(~ [data-open]) ~ .press { flex: 1; }
 #bar .bar-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--soft); font-size: 22px; line-height: 42px; }
 #bar .bar-x:hover, #bar .bar-x:focus-visible { background: var(--line); color: var(--text); }
 /* (Settings: an app the account blocked, and the press that lets it ask again.) */

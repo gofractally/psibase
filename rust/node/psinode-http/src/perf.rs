@@ -2213,10 +2213,43 @@ mod linux_tests {
         procfs::parse_kb(line.trim_start()).unwrap()
     }
 
+    /// Set in the process that measures ([`memory_is_classified`]).
+    const MEASURED_ALONE: &str = "PSINODE_HTTP_MEMORY_IS_CLASSIFIED_ALONE";
+
     /// The groups against what the process is known to hold, and their sum
     /// against `VmRSS`.
+    ///
+    /// The figures are of the whole process, so they are taken in a process
+    /// that runs this test and no other: the other tests of this binary
+    /// run on other threads and map and unmap stores of 128 MiB meanwhile,
+    /// which no allowance covers. This test starts that process (this
+    /// binary again, asked for this one test) and holds that it ran the
+    /// test and that the test passed.
     #[test]
     fn memory_is_classified() {
+        if std::env::var_os(MEASURED_ALONE).is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "perf::linux_tests::memory_is_classified",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(MEASURED_ALONE, "1")
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(run.status.success(), "the process that measures: {said}");
+            assert!(
+                said.contains("test result: ok. 1 passed"),
+                "the process that measures ran no test: {said}"
+            );
+            return;
+        }
         let temp = tempfile::Builder::new()
             .prefix("psinode-rs-perf")
             .tempdir_in("/tmp")
@@ -2273,9 +2306,10 @@ mod linux_tests {
         assert!(stats.unclassified >= 64 * MB, "{stats:?}");
         assert_eq!((stats.wasm_memory, stats.wasm_code), (0, 0));
         // The groups are the Rss of every mapping; VmRSS is the kernel's
-        // own total, read a moment later. 32 MiB: the other tests of this
-        // binary run on other threads and allocate and free in between,
-        // and the kernel keeps VmRSS in per-thread batches.
+        // own total, read a moment later, and the kernel keeps VmRSS in
+        // per-thread batches. 32 MiB: more than this process needs now
+        // that it runs this test alone; the figure is from when the other
+        // tests of the binary ran beside it.
         assert!(
             stats.sum().abs_diff(rss) <= 32 * MB,
             "sum {} VmRSS {rss}",

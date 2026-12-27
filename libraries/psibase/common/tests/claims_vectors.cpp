@@ -442,25 +442,37 @@ TEST_CASE("claims: a node names the newest final block while its record holds it
    id.fill(7);
    CHECK(head.signedHash(id) == signedHash(idOf(387), id));
 
-   // The provisional numbers, and the pattern for one and two signatures
+   // THE DEFAULT PAIR IS THE RULE'S (doc/consensus/claims.md, section 7),
+   // held to the file the Rust library's tests read too: `table.default`
+   // of claim-gas.json, the record of a chain that has not written a pair
+   // of its own. (The fault, gofractally/psibase#3416: a setup of 100,000
+   // here, a tenth of the rule's, which no file was asked about.) Then the
+   // one figure by count, and the pattern for one, two and 84 signatures
    // under them: the smallest whose gas covers the setups and the checks
-   CHECK(claim_gas::defaultPair == claim_gas::Pair{.limit = 4'294'967'296, .setup = 100'000});
+   {
+      const auto gasFile = load("claim-gas.json");
+      const auto first   = record(member(member(gasFile, "table"), "default"));
+      CHECK(first.current == claim_gas::defaultPair);
+      CHECK(first.previous == claim_gas::defaultPair);
+      CHECK(first.changeBlock == 0);
+   }
+   CHECK(claim_gas::defaultPair == claim_gas::Pair{.limit = 4'294'967'296, .setup = 1'000'000});
    CHECK(claim_gas::signatureCheck == 50'000'000);
-   for (std::uint64_t signatures : {1u, 2u, 85u})
+   for (std::uint64_t signatures : {1u, 2u, 84u})
    {
       const std::vector<std::uint64_t> needs(signatures, claim_gas::signatureCheck);
       const auto pattern = claim_gas::budget(claim_gas::defaultPair, needs);
       REQUIRE(pattern.has_value());
-      const std::uint64_t needed = signatures * (100'000 + 50'000'000);
+      const std::uint64_t needed = signatures * (1'000'000 + 50'000'000);
       CHECK(claim_gas::gas(4'294'967'296, *pattern) >= needed);
       CHECK(claim_gas::gas(4'294'967'296, static_cast<std::uint16_t>(*pattern - 1)) < needed);
       // (and the transaction is then within its budget when each check
       // uses all it may)
       CHECK(claim_gas::settle(claim_gas::defaultPair, *pattern, needs));
    }
-   // (86 signatures need more than the whole limit)
+   // (85 signatures need more than the whole limit)
    CHECK(claim_gas::budget(claim_gas::defaultPair,
-                           std::vector<std::uint64_t>(86, claim_gas::signatureCheck)) ==
+                           std::vector<std::uint64_t>(85, claim_gas::signatureCheck)) ==
          std::nullopt);
    CHECK(claim_gas::budget(claim_gas::defaultPair, {}) == std::optional{std::uint16_t{0}});
 }

@@ -15,7 +15,9 @@
 // signature, good for two minutes, for a session that names no account (the
 // same guest a sign-in page's passkey step logs in). A sign-in page that is
 // opened in that time exchanges it (`settleArrivals`); after that it is
-// worth nothing. NO SESSION TOKEN IS EVER PUT IN THIS COOKIE: where the
+// worth nothing. (So the arriving frame sends the person round by one at
+// once where its storage is kept apart: arrive.ts, gofractally/psibase#3413.)
+// NO SESSION TOKEN IS EVER PUT IN THIS COOKIE: where the
 // arriving frame's storage is the sign-in pages' own, the session it
 // exchanged is kept where they keep theirs (`recordArrival`), and no cookie
 // is written. The cookie is this host's only (`__Host-`, SameSite=Strict),
@@ -30,6 +32,7 @@
 // network was an invite's link had their new account forgotten by the first
 // sign-in page they came to, the one that was to give the app its keys.
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { forgetLeft } from "./left-list";
 import { openedBy } from "./opened-by";
 import { nodeOwn } from "./sign-in/node-own";
 import { markSigned } from "./signed-mark";
@@ -197,8 +200,18 @@ export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
  *     ("Account & keys") reads its list there, and the dock is where the person is known. THE NOTE IS LEFT for a
  *     sign-in page that is a page of its own to settle as before; where that page's storage turns out to be this
  *     same one, it writes the same entry again.
+ *
+ * AND THE NOTE THAT THE APP WAS LEFT IS DROPPED (left-list.ts `forgetLeft`; gofractally/psibase#3409), wherever the
+ * frame's storage is. That note stands until the app's session was ended, which may be a later sign-in page's doing,
+ * and the arrival's session is newer than it: the page that settles the arrival would then take the app up, leave it
+ * in its record and end the session the arrival was given. (The other way round is `forgetArrival`: a "Log out"
+ * after the arrival drops the arrival's note, and its own note of the app stands.) HERE, AND NOT WHERE A SIGN-IN PAGE
+ * SETTLES THE ARRIVAL, because nothing but what the vault's own page left reaches this function: the frame is handed
+ * the account and its sign-in by the vault's frame alone, the node took that sign-in, and the app's host has the
+ * session (arrive.ts `finish`). The page above the frame can ask for that and can supply none of it.
  */
 export const keepArrival = (arrival: Arrival, apart: boolean, dock: boolean, guest?: OwnSession): void => {
+    if (atApp(arrival.app)) forgetLeft(arrival.app);
     const { app, account, credentialId } = arrival;
     // (The kind of the id goes wherever the id goes.)
     const kind = arrival.byKey === undefined ? {} : { byKey: arrival.byKey };
@@ -269,6 +282,9 @@ export const settleArrivals = async (address: string, first?: () => Promise<void
  * Whether `account` arrived at `app` among `settled` (what `settleArrivals` answered on this load): the arriving frame
  * set that host's session as the account a moment ago, so a sign-in page that is asked to enter the app as that very
  * account has no sign-in to make for it, and asks for no key and no passkey: it only has the app's pages given their
- * keys (the vault's own page, which made the account and holds them).
+ * keys (the vault's own page, which made the account and holds them). AND THAT LOAD'S ROUND, where it came with the
+ * vault's request, leaves the vault the sign-in page's note (sign-in/quiet-entry.ts rule 6; gofractally/psibase#3413):
+ * the vault's own page then gives again, unasked, the grant it made at the sign-up. Only that load's: what was noted is
+ * emptied as it is taken up, so the next load is answered nothing here.
  */
 export const arrivedAt = (settled: Arrival[], app: string, account: string): boolean => settled.some((a) => a.app === app && a.account === account);

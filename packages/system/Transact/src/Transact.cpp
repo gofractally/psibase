@@ -214,12 +214,19 @@ namespace SystemService
       // TODO: Reduce numExecutionMemories on proofWasmConfigTable. Waiting for
       //       a fix to SystemContext caching, to prevent frequent allocating
       //       and freeing of ExecutionMemory instances.
+      //       (Still open: the default of the proofs' table differs from
+      //       the transactions' in the pages of memory only; its
+      //       numExecutionMemories is the 32 of the member initializer.)
       auto      native = Native::tables(KvMode::write);
       ConfigRow config;
       native.open<ConfigTable>().put(config);
-      WasmConfigRow wasmConfig;
-      native.open<transactionWasmConfigTable>().put(wasmConfig);
-      native.open<proofWasmConfigTable>().put(wasmConfig);
+      // Each table's own default: the limits for proofs allow fewer pages
+      // of memory than the limits for transactions
+      // (WasmConfigRow::defaultFor; doc/consensus/claims-build.md, 4.1,
+      // "Memory", "The limits for proofs"). WRITTEN, NOT COMPILED.
+      native.open<transactionWasmConfigTable>().put(
+          WasmConfigRow::defaultFor(transactionWasmConfigTable));
+      native.open<proofWasmConfigTable>().put(WasmConfigRow::defaultFor(proofWasmConfigTable));
    }
 
    // CAUTION: startBlock() is critical to chain operations. If it fails, the chain stops.
@@ -1471,7 +1478,8 @@ namespace SystemService
          if (enforceAuth)
          {
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
-            to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count());
+            // The C++ build of Transact bills no proof gas yet.
+            to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count(), uint64_t{0});
          }
          // ONE settlement of the transaction, storage included: each root
          // action's net is a use of disk or a free, in order, and the

@@ -184,10 +184,14 @@ the rules of version 0: judged by its admission and compiled for its float profi
 one. The version of a row says where the bytes are and nothing about how they are run by
 their id. For whoever writes a checker: the limits its code is judged and run under are the
 chain's limits FOR PROOFS (native table 6; `claims-build.md`, 3.2), not those for
-transactions, and the same bytes can answer differently as an ordinary service of version 1
-or 2 and when they are named by their id, because the float profiles differ, in the relaxed
-multiply-add alone (one step there, two here: `psizam_unfused_madd`,
-`rust/node/psizam/src/engine/config.rs`).
+transactions. THE FLOAT PROFILE IS NOTHING SUCH CODE CAN SHOW. The profiles differ in the
+relaxed multiply-add alone (one step under versions 1 and 2, two under version 0:
+`psizam_unfused_madd`, `rust/node/psizam/src/engine/config.rs`), which is a vector operator,
+and code named by its id holds no vector and no float (`claims.md`, section 7): bytes that
+would answer differently as a service of version 1 or 2 and by their id are refused by
+their id, under whichever version they are stored. (Before that rule such bytes were run
+by their id, in two steps, and this paragraph said that the same bytes can answer
+differently the two ways.)
 
 (c) A NODE THAT HOLDS THE BYTES COMPILED FOR VERSION 2, because a service of that version ran
 them, AND A NODE THAT DOES NOT, GIVE THE SAME ANSWER in (a) and in (b). A node keeps a compiled
@@ -208,7 +212,13 @@ loaded without being judged again, and it holds the costs admission measured for
 was compiled; a token stands for a run that is not made again), so a change of what any
 version admits or measures must raise `ARTIFACT_REVISION` (`config.rs`, part of the build's
 identity), and where it is of version 0, by whose rules a claim's code is run, it must see
-too that no token made before the change is taken.
+too that no token made before the change is taken. (Followed where code named by its id
+came to hold no float and no vector: the revision is 2. And where no code came to hold the
+type externref, `claims.md`, section 7: the revision is 3. And where the compiler came to
+be handed a module without its author's custom sections, the same section: the revision is
+4. The token needed nothing any of these times: a node takes one only where the process
+that takes it made the run and remembers it,
+`claims-build.md`, 4.5, so no token outlives the program that made it.)
 
 - Held by the node's tests `verify_mode_makes_no_tail_call_by_account_or_by_id` and
   `code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled`
@@ -221,12 +231,15 @@ too that no token made before the change is taken.
   - (a) is shown for each of the three ways in, and with bytes whose start function would end
     the run.
   - (b) is shown with bytes stored under version 2 alone, for each of the three ways in, and
-    with code that accepts only where a multiply-add is computed in two steps: it accepts by
-    its id, and returns nothing as the service of version 2 it also is. Such code stored
-    under version 1 alone accepts when a claim names it too.
+    with bytes stored under version 1 alone. Code that tells the float profiles apart (it
+    would accept only where a multiply-add is computed in two steps) returns nothing as the
+    service of version 2 it is, and is refused by its id for its vector operators, stored
+    under version 2 or under version 1.
   - (c) is shown in one process, in both orders, each with bytes of its own, with the count
     of what the node compiled: a service of version 2 first and then a claim, and a claim
-    first and then the service.
+    first and then the service. And with the code of the vector operators: refused by its
+    id before the node compiled it as a service and after, with nothing compiled for the
+    refusal.
 - NOT SHOWN by a test: two processes; a module kept on disk, which the nodes of the tests do
   not have (that its key carries the version is read from the code); what is said of the
   token, which is read from the code too (`run_action` of `run_queue.rs` makes it,

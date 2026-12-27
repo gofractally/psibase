@@ -11,7 +11,7 @@
 use crate::block_context::BlockContext;
 use crate::db::{ConstRevisionPtr, Database, WriterPtr};
 use crate::error::{check, Error, Result};
-use crate::header_validation::{copy_services, update_services};
+use crate::header_validation::{check_announced_limits, copy_services, update_services};
 use crate::prover::{CheckedProver, FixedProver, Prover};
 use crate::system_context::SystemContext;
 use crate::verify_prover::VerifyProver;
@@ -33,9 +33,10 @@ use std::rc::Rc;
 #[path = "fork_db_snapshot.rs"]
 mod snapshot;
 pub use snapshot::{
-    consensus_state_hash, is_block_data_of, KeyRange, KeyRanges, LightHeaderState, LightVerify,
-    SnapshotLoader, SnapshotPart, SnapshotSender, HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY,
-    HEADER_DOES_NOT_LINK, MAX_UNVERIFIED_HEADER_BYTES, NOT_BLOCK_DATA,
+    consensus_state_hash, is_block_data_of, verify_state_limits, KeyRange, KeyRanges,
+    LightHeaderState, LightVerify, SnapshotLoader, SnapshotPart, SnapshotSender,
+    HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, HEADER_DOES_NOT_LINK, LIMITS_NO_BLOCK_WROTE,
+    MAX_UNVERIFIED_HEADER_BYTES, NOT_BLOCK_DATA,
 };
 
 // The node's records for a light client (`LIGHT-RECORDS.md`). A child
@@ -289,6 +290,9 @@ impl BlockAuthState {
     }
 
     /// Loads the current state: `revision` is what `prevAuthServices` holds.
+    /// The verify services and the limits for proofs are the current
+    /// consensus's, so that a header which announces them again is no
+    /// change of them (`get_updated_auth_services`).
     pub fn load_current(
         system_context: &SystemContext,
         db: &Database,
@@ -300,7 +304,9 @@ impl BlockAuthState {
             wasm_config: BlockHeaderWasmConfig::default(),
         };
         if let Some(status) = read_status(db)? {
-            result.services = status.consensus.current.services;
+            let current = status.consensus.current;
+            result.services = current.services;
+            result.wasm_config = current.wasmConfig;
         }
         Ok(result)
     }
@@ -326,6 +332,12 @@ impl BlockAuthState {
         header: &BlockHeader,
     ) -> Result<Rc<BlockAuthState>> {
         if let Some(new_consensus) = prev.get_updated_auth_services(header) {
+            // The limits first, before the header is asked for its code:
+            // a header that fails on both is refused in the words of its
+            // limits, whether it carries too little code or none
+            // (`update_services` asks them again, before it reads any).
+            check_announced_limits(&prev.wasm_config, &new_consensus.wasmConfig)
+                .map_err(Error::msg)?;
             let Some(auth_code) = &header.authCode else {
                 return Err(Error::msg(
                     "code must be provided when changing auth services",
@@ -830,7 +842,22 @@ pub fn validate_delta_commit_signature(
 /// C++ `ForkDb::validateTransactionSignatures`: every proof of every
 /// transaction of the block, against the state at the start of the block.
 /// Returns the traces of the verifications that ran: none in a node that
-/// does not verify them (`SystemContext::verify_transaction_proofs`).
+/// runs no code of a claim (`SystemContext::verify_transaction_proofs`).
+/// Such a node loads no code of a claim and runs none. Every rule that
+/// reads only the transaction and the chain's rows
+/// (doc/consensus/claims-build.md, 4.3: B1, or B0, B0a, B2 and B2a to
+/// B2d, then V1 to V3 of each claim) is asked of each transaction there
+/// too, by `check_before_runs`; what loading a claim's code says (V4, the
+/// pages it is made with) and what a run of it says are not.
+///
+/// THIS DOOR ASKS NOTHING OF A TRANSACTION ITSELF. Every check of 4.3,
+/// the count of its proofs against its claims (B0a) among them, is asked
+/// by the one function that has their order and their words
+/// (`BlockContext::before_runs`, under `verify_proofs` and
+/// `check_before_runs`), which is given how many proofs the transaction
+/// came with. A door that asked the count first refused a transaction
+/// that fails both B0 and B0a for its count, where the order has the
+/// block it names first.
 // TODO (C++): this can run concurrently.
 pub fn validate_transaction_signatures(
     system_context: &Rc<SystemContext>,
@@ -854,21 +881,34 @@ pub fn validate_transaction_signatures(
             !system_context.verifies_transaction_proofs(),
             "block has no proofs section",
         )?;
+        // What needs no proof is asked of each of its transactions all
+        // the same. Two things cannot be, for want of the section: the
+        // count of a transaction's proofs against its claims (B0a), and
+        // the size of the block with its proofs (`maxBlockSize` counts
+        // the bytes of the packed transactions and of the proofs: such a
+        // node holds the block to the transactions' bytes only,
+        // doc/consensus/block-sections.md, section 5).
+        for transaction in &block.transactions {
+            verify_bc.check_before_runs(transaction.bytes(), None)?;
+        }
         return Ok(traces);
     };
     for (transaction, proofs) in block.transactions.iter().zip(proofs) {
-        let claims = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction.bytes())
-            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-            .claims
-            .len();
-        check(
-            proofs.len() == claims,
-            "proofs and claims must have same size",
-        )?;
         // Rust only: a node that takes the producers' word for the proofs
-        // (`SystemContext::verify_transaction_proofs`). The count above is
-        // still checked.
+        // (`SystemContext::verify_transaction_proofs`). IT LOADS NO CODE
+        // OF A CLAIM AND RUNS NONE. What reads only the transaction and
+        // the chain's rows is asked as on every node, of every transaction
+        // of the block (the next is not let off by this one passing): the
+        // budget the transaction states, the block it names, that it has
+        // as many proofs as claims, the
+        // refusals that read only the chain's limits for proofs (the
+        // stack setting, the room for a code, the first stage of
+        // admission, the stack of the entry) and that each claim names
+        // code the chain holds. What loading the code says (V4, the pages
+        // it is made with) and what a run of it says are the producers'
+        // word here.
         if !system_context.verifies_transaction_proofs() {
+            verify_bc.check_before_runs(transaction.bytes(), Some(proofs.len()))?;
             continue;
         }
         // ALL THE PROOFS OF THE TRANSACTION, UNDER ITS BUDGET
@@ -876,13 +916,17 @@ pub fn validate_transaction_signatures(
         // claim (it then states the budget 0). No time limit: gas ends
         // every run, the same on every node. Both parts are borrowed from
         // the block's sections.
-        let verify_tokens = if proofs.is_empty() {
-            Vec::new()
-        } else {
-            bc.call_preverify(transaction, proofs)?
-        };
+        //
+        // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, for what it left
+        // of these proofs, and only once everything the check asks before
+        // any run has passed (`verify_proofs_asking`): a service of the
+        // node is not run for a transaction that a count refuses. A
+        // failure of that question is the node's own, and is this
+        // function's error as it was.
         let (ran, checked) =
-            verify_bc.verify_proofs(transaction.bytes(), proofs, None, None, &verify_tokens);
+            verify_bc.verify_proofs_asking(transaction.bytes(), proofs, None, None, || {
+                bc.call_preverify(transaction, proofs)
+            })?;
         traces.extend(ran);
         // What the check left is the transaction's when the block's
         // transactions are executed (G6).
@@ -1282,7 +1326,9 @@ fn execute_checked_block_state(
 /// once, not for lack of room, at a named place of the fork database.
 /// `PSINODE_RS_STORE_FAULT=<where>:<n>`: the `n`th time the place `where`
 /// is reached. The places: `start` (a leader starts a block), `produce`
-/// (a leader finishes one), `execute` (a received block is executed),
+/// (a leader finishes one), `produce-state` (the state of the header of
+/// the block a leader finishes is made), `produce-proof` (the proof of
+/// that block is read back), `execute` (a received block is executed),
 /// `signature-arrival` (the signature of a block that arrives),
 /// `signature-path` and `signature-settle` (those of blocks taken on
 /// their hash links: before a path is executed, and when catch-up ends).
@@ -1449,6 +1495,12 @@ impl From<crate::db::Error> for ForkError {
     }
 }
 pub type ForkResult<T> = std::result::Result<T, ForkError>;
+
+/// What [`ForkDb::async_switch_fork`] ends with where the block it could
+/// not make the head is the best block it holds once more: an error of
+/// this program, not of a block.
+pub const REFUSED_BLOCK_OFFERED_AGAIN: &str =
+    "a refused block was offered again: it was not marked invalid";
 
 /// C++ `ExtendedBlockId`: an id with its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2534,12 +2586,17 @@ impl ForkDb {
     /// C++ `async_switch_fork`: makes the best viable block the head,
     /// executing what has not been executed. Returns the new head if the
     /// head changed (the C++ `callback`).
+    ///
+    /// A block that cannot be made the head is not offered twice: the
+    /// second offer ends the call with [`REFUSED_BLOCK_OFFERED_AGAIN`].
     pub fn async_switch_fork(
         &mut self,
         on_accept_block: OnAcceptBlock<'_>,
     ) -> ForkResult<Option<BlockInfo>> {
         let original_head = self.head;
         let original_order = self.head_state().order();
+        // The block the turn before this one could not make the head
+        let mut refused: Option<Checksum256> = None;
         loop {
             let limit: BlockOrder = (self.current_term.wrapping_add(1), 0, Checksum256::default());
             let Some((_, new_head)) = self.by_order_index.range(..limit).next_back() else {
@@ -2547,6 +2604,16 @@ impl ForkDb {
                 return Err(ForkError::ConsensusFailure);
             };
             let new_head = *new_head;
+            // A block that could not be made the head has a block on its
+            // path that was refused, and that block was marked invalid
+            // with everything on it (`blacklist_subtree`), so the index
+            // does not offer it again. If it does, the marking was left
+            // out somewhere, and this loop would execute the same blocks
+            // without end: an error of this program, said once. (A
+            // node's own guard: it decides nothing between nodes.)
+            if refused == Some(new_head) {
+                return Err(Error::msg(REFUSED_BLOCK_OFFERED_AGAIN).into());
+            }
             // T23: Also consider the block currently being built, if it exists
             if let Some(bc) = &self.block_context {
                 let pending: BlockOrder = {
@@ -2580,6 +2647,7 @@ impl ForkDb {
             if self.try_set_head(new_head, on_accept_block)? {
                 break;
             }
+            refused = Some(new_head);
         }
         if self.head != original_head {
             // Says nothing if the head is the last block published
@@ -5294,6 +5362,54 @@ impl ForkDb {
             bc.store_revision.set(false);
             let (revision, id) =
                 bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
+            // WHAT CAN FAIL FOR THE BLOCK ITSELF COMES BEFORE THE STORE'S
+            // HEAD MOVES (gofractally/psibase#3434): the state of its
+            // header, which writes rows of its own and which every node
+            // that is sent the block makes of it too, and the read of its
+            // proof. A block that fails here is this node's head
+            // nowhere: not the fork database's, and not the store's, which
+            // is what a node that is started again reads. (The store's
+            // head used to move first: a block whose header's state could
+            // not be made was then the head of the store and not of the
+            // fork database.)
+            let info = BlockInfo {
+                header: bc.current.borrow().header.clone(),
+                blockId: id,
+            };
+            store_fault_at("produce-state")?;
+            let state = BlockHeaderState::next(
+                &self.system_context,
+                &self.writer,
+                &head,
+                info,
+                Some(revision.clone()),
+            )?;
+            store_fault_at("produce-proof")?;
+            let proof = {
+                let db = Database::new(
+                    self.system_context.shared_database.clone(),
+                    revision.clone(),
+                );
+                let _session = db.start_read()?;
+                db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &state.block_num())?
+                    .unwrap_or_default()
+            };
+            // THE MOVE. ONE STEP THAT CAN FAIL IS INSIDE IT
+            // (`SharedDatabase::set_head`): the store commits the head's
+            // row with the block's entry, and then writes its copy of the
+            // head's state on a root of its own (the head cache), which
+            // can fail with the row moved. Then this call gives no block,
+            // the fork database stays on the block before, and the
+            // store's head row is the block. It is left so: the block is
+            // whole and valid by then (its header's state is made, its
+            // proof read); the failure is the store's own and has its
+            // type, so the node stops (`store_failed` below; a full store
+            // tells the node's full-store watch itself, at the write that
+            // found no room); and a node that is started again has a
+            // valid block as its head that nobody was sent, as after a
+            // stop between the head's move and the block's sending. The
+            // two are two publications of the store, and no order makes
+            // them one.
             // State deltas: the delta thread may still be at this block,
             // and closing a block waits for nothing. The state the block
             // was produced on stays beside the head until the head moves
@@ -5305,15 +5421,20 @@ impl ForkDb {
             ) {
                 (Some(before), true) => self.system_context.shared_database.set_head_produced(
                     &self.writer,
-                    revision.clone(),
+                    revision,
                     before,
                     bc.previous_delta.get(),
                 )?,
                 _ => self
                     .system_context
                     .shared_database
-                    .set_head(&self.writer, revision.clone())?,
+                    .set_head(&self.writer, revision)?,
             }
+            // NOTHING BELOW LEAVES THIS CALL BY AN ERROR: the store's head
+            // is the block, and the fork database's follows it. (Two
+            // things below can go wrong and are dropped on purpose: the
+            // hub's thread having no room for the block's events, and
+            // the boot watch's own read, which is logged.)
             // The block is the head: its events go to the node's hub
             // (C++ `takeUiEvents`, `addBlockEvent`, `hub->publish`). The
             // hand-off is one move of the buffer; nothing is waited for.
@@ -5328,36 +5449,20 @@ impl ForkDb {
             // `block_context` above and goes with this call): the block's
             // body is moved out of it, not copied. Its header stays, for
             // whoever still holds the context and asks what it built
-            // (`tests/replaced_change.rs` reads it after a block the fork
-            // database then refuses).
+            // (`tests/replaced_change.rs` reads it after a block that was
+            // taken; a block that is refused does not come this far, and
+            // its context keeps the whole block).
             let block = {
                 let mut current = bc.current.borrow_mut();
                 let header_only = psibase::Block::header_only(current.header.clone());
                 std::mem::replace(&mut *current, header_only)
             };
-            let info = BlockInfo {
-                header: block.header.clone(),
-                blockId: id,
-            };
-            let state = BlockHeaderState::next(
-                &self.system_context,
-                &self.writer,
-                &head,
-                info,
-                Some(revision.clone()),
-            )?;
             self.by_order_index.insert(state.order(), id);
             self.by_blocknum_index.insert(state.block_num(), id);
             self.states.insert(id, state.clone());
             self.head = id;
             self.forget_untaken_the_head_passed();
             self.release_block_hold(&id);
-            let proof = {
-                let db = Database::new(self.system_context.shared_database.clone(), revision);
-                let _session = db.start_read()?;
-                db.kv_get::<Vec<u8>, _>(DbId::BlockProof, &block.header.blockNum)?
-                    .unwrap_or_default()
-            };
             let text = block_text(&block.header, &id);
             let (number, transactions) = (block.header.blockNum, block.transactions.len());
             let stored = StoredBlock::from_block(SignedBlock {
@@ -5559,15 +5664,11 @@ impl ForkDb {
             // trace.error = "Node is not connected to any psibase network."
             return Ok(None);
         }
-        let claims =
-            psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(trx.transaction.bytes())
-                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-                .claims
-                .len();
-        check(
-            trx.proofs.len() == claims,
-            "proofs and claims must have same size",
-        )?;
+        // (Nothing is asked of the transaction's proofs or claims here:
+        // the check below asks all of it, in 4.3's order, and answers a
+        // refusal as a transaction that was not taken, with its trace
+        // for whoever waits. An error of this function is a failure of
+        // the producer, which a refused transaction is not.)
         if !bc.fits_alone(&trx) {
             // No block can take it. It is failed here, with a trace
             // for whoever waits on it, instead of being held for a
@@ -5599,18 +5700,20 @@ impl ForkDb {
         // transaction has no claim. This producer's own time limit for a
         // proof, where it has set one, declines a transaction it could
         // have taken and is no rule of the chain.
-        let verify_tokens = if trx.proofs.is_empty() {
-            Vec::new()
-        } else {
-            bc.call_preverify(&trx.transaction, &trx.proofs)?
-        };
-        let (_traces, checked) = proof_bc.verify_proofs(
+        //
+        // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, and only once
+        // everything the check asks before any run has passed
+        // (`verify_proofs_asking`). A failure of that question is this
+        // producer's own, the one error of the check that is this
+        // function's error: a transaction the check refuses before any
+        // run cannot reach it.
+        let (_traces, checked) = proof_bc.verify_proofs_asking(
             trx.transaction.bytes(),
             &trx.proofs,
             self.proof_watchdog_limit,
             Some(&bc),
-            &verify_tokens,
-        );
+            || bc.call_preverify(&trx.transaction, &trx.proofs),
+        )?;
         match checked {
             Ok(checked) => bc.proofs_checked(checked),
             // The trace has the error and the rejection was notified

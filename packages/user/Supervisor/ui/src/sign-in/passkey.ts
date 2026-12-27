@@ -37,10 +37,12 @@ import {
     type PasskeyOp,
     type TerminalNote,
 } from "../../../../Vault/ui/src/passkey/wire";
+import { forgetAskerLeft } from "../left-list";
 import type { SignsInBy } from "../opened-by";
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { leave, topAddress } from "./in-dock";
+import { personChoseBy } from "./person-chose";
 import { noteMark } from "./quiet-entry";
 
 export {
@@ -96,10 +98,13 @@ export const terminalNote = (account: string): Promise<TerminalNote> =>
     ask<TerminalNote>({ op: "pk/terminal", account }).catch(() => ({}));
 
 /**
- * Whether the vault keeps a signing key for the account at all. (When a
- * transaction found no key the network takes and the vault does keep one,
- * the one it keeps is from before the account's key was replaced.)
- * Undefined if the vault could not be asked.
+ * Whether the vault's frame in this page keeps a signing key for the account
+ * THAT STILL STANDS: one kept since the account last left this browser, by
+ * the account's epoch as the frame reads it now (Vault ui keystore.ts
+ * `keepsAccountKey`). A key from before that signs nothing, and is not said
+ * to be kept. (When a transaction found no key the network takes and the
+ * vault does keep one, the one it keeps is from before the account's key was
+ * replaced.) Undefined if the vault could not be asked.
  */
 export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
     ask<{ kept?: boolean }>({ op: "pk/keeps-account-key", account }).then(
@@ -118,9 +123,32 @@ export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
 export const forgetVaultKey = (account: string): Promise<void> => ask<unknown>({ op: "pk/forget-account", account }).then(() => undefined);
 
 /**
- * Whether the vault's frame in this page sees the vault's own storage. Where
- * it does not (or does not answer), the visitor goes through the vault's
- * own page on the way into an app (main.ts `handOver`).
+ * A KEY THE PERSON BROUGHT AS A KEY FILE IS HANDED TO THE VAULT WITH THE NAME OF THE ACCOUNT IT IS FOR
+ * (gofractally/psibase#3409; Vault ui passkey/ops.ts `pk/keep-brought`): the vault keeps it under that name, so that
+ * it goes when the account is signed out of this browser. The plugins hand the vault the same key afterwards and name
+ * nobody; kept by them alone, no sign-out reached it. The name the vault keeps the key under, as it answers it.
+ * REJECTS, IN THE VAULT'S OWN WORDS, where the vault did not keep it (the browser does not keep what the vault has to
+ * remember about the account; the frame gave no answer): the plugins are then not told (adopt-tries.ts `bringing`).
+ */
+export const keepBroughtInVault = (account: string, privateKey: string): Promise<string> =>
+    ask<{ publicKey?: unknown }>({ op: "pk/keep-brought", account, privateKey }).then((answer) => {
+        if (typeof answer.publicKey !== "string") throw new Error("The vault did not say which key it kept.");
+        return answer.publicKey;
+    });
+
+/** The plugins refused the account that key was brought in for: the vault takes the account's name off it again, and deletes a key that then names nobody (`pk/drop-brought`). */
+export const dropBroughtInVault = (account: string, publicKey: string): Promise<void> => ask<unknown>({ op: "pk/drop-brought", account, publicKey }).then(() => undefined);
+
+/**
+ * Whether the vault's frame in this page sees the vault's own storage, BY THE FRAME'S OWN WORD (`pk/place`, Vault ui
+ * passkey/ops.ts). `false`, kept apart, ONLY WHERE THE FRAME ANSWERS AND DOES NOT SAY "shared": the visitor then goes
+ * through the vault's own page on the way into an app (main.ts `submitSession`).
+ * WHERE THE FRAME CANNOT BE ASKED IT IS TAKEN FOR SHARED, the ordinary road: it did not load or answer within its bound
+ * (../vault-client.ts answers "unavailable" then), or it refused (this page is itself in a frame, where the vault
+ * answers no `pk/` request: Vault ui frame.ts). So a frame that was only slow sends nobody to the vault's own page for
+ * nothing, and "this browser keeps apps from seeing it" is said only on the frame's word (key-again.ts `refreshed`).
+ * What that costs where storage IS kept apart and the frame gave no answer: that round places no keys for the app's
+ * pages. (vault-shares-storage.test.ts.)
  */
 export const vaultSharesStorage = (): Promise<boolean> =>
     ask<{ shared?: boolean }>({ op: "pk/place" }).then(
@@ -128,11 +156,6 @@ export const vaultSharesStorage = (): Promise<boolean> =>
         () => true,
     );
 
-/**
- * The visitor PRESSED `account` for `app` on this page, just now. Only ever
- * called from such a press: the vault's own page takes it as the visitor's
- * choice and does not ask again (gofractally/psibase#2334, section 2a).
- */
 /**
  * Whether the vault's frame in `app`'s entering page has left its one-time key with the node (gofractally/
  * psibase#2390): asked of the vault's frame here, which reads the vault's own slot. False where it cannot be asked.
@@ -143,18 +166,33 @@ export const vaultHoldsRequestFor = (app: string): Promise<boolean> =>
         () => false,
     );
 
-export const tellVaultChosen = (app: string, account: string): Promise<void> =>
+/**
+ * The visitor CHOSE `account` for `app` on this page, just now: the vault's own page takes it as the visitor's choice
+ * and does not ask again (gofractally/psibase#2334, section 2a). NOT EXPORTED: the page says a choice by `personChose`
+ * below and by nothing else, so that no place of a choice can tell the vault and leave the rest of the door out.
+ */
+const tellVaultChosen = (app: string, account: string): Promise<void> =>
     ask<unknown>({ op: "pk/chosen", app, account }).then(
         () => undefined,
         (e) => console.warn("The vault was not told of the choice:", e),
     );
 
 /**
+ * THE PERSON CHOSE `account` FOR `app` ON THIS PAGE, just now, by their own doing: a log-in they pressed for, an
+ * account they made, recovered or brought in, a row they pressed. Only ever called from such a doing. THE PAGE'S ONE
+ * DOOR FOR IT (./person-chose.ts, which says why; gofractally/psibase#3452): the standing note that the dock was left
+ * is dropped where the rule says so (../left-list.ts `forgetAskerLeft`; ../host/entered-as.ts `askerEnteredByPerson`),
+ * at once, and then the vault's own page is told. `quiet`: whether the round is a quiet one, as the page reads it
+ * (main.ts `isQuiet`): asked when the door is passed.
+ */
+export const personChose = (app: string, account: string, quiet: () => boolean): Promise<void> => personChoseBy({ drop: forgetAskerLeft, tell: tellVaultChosen, quiet })(app, account);
+
+/**
  * This page GOES ON BY ITSELF into `app` as `account`, and ITS OWN RECORD
  * has the app entered as that account (quiet-entry.ts `leavesNote`: a round
  * nobody pressed for, or the dock's own round that came with the vault's
  * request). Never called for a choice made on this page: that is
- * `tellVaultChosen`. The vault's own page gives
+ * `personChose`. The vault's own page gives
  * the app's pages again what they were given before, where its own records
  * say the same (gofractally/psibase#3208, Vault enter/again.ts). Where the
  * vault could not be told, its page asks as ever. Answers the mark of the
@@ -191,9 +229,13 @@ export const vaultEnterAs = (app: string, account: string, request: string): Pro
  * unread, in the address of the vault's page (enter.ts `signer`). Nothing
  * where the frame shares the vault's storage, keeps a key, or could not be
  * asked: the visit is then as it always was.
+ * `refused`: THE ACCOUNT'S LOGIN WAS JUST REFUSED FOR WANT OF THE KEY (main.ts
+ * `enterApp`, and nowhere else). The frame is told so with this request: a
+ * key it keeps is then not the one the network takes, and does not hold its
+ * request back.
  */
-export const vaultKeyRequest = (account: string): Promise<string | undefined> =>
-    ask<{ request?: unknown }>({ op: "pk/key-begin", account }).then(
+export const vaultKeyRequest = (account: string, refused = false): Promise<string | undefined> =>
+    ask<{ request?: unknown }>({ op: "pk/key-begin", account, ...(refused ? { refused: true } : {}) }).then(
         (answer) => (typeof answer.request === "string" ? answer.request : undefined),
         () => undefined,
     );
@@ -382,8 +424,11 @@ export type Resume =
     /**
      * `renewed`: the log-in was pressed on the screen that says the account's keys were replaced (once-more.ts). It
      * is the tab's own word, kept with the rest for the way to the vault's page and back.
+     * `pressed`: the log-in was A PERSON'S PRESS ON THIS PAGE (once-more.ts `pressedLogIn`): only after such a log-in
+     * is the vault's own page told that the account is their choice for the app. The tab's own word, kept as
+     * `renewed` is; a log-in the page asks for by itself leaves it out.
      */
-    | { kind: "signin"; name: string; renewed?: true }
+    | { kind: "signin"; name: string; renewed?: true; pressed?: true }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }

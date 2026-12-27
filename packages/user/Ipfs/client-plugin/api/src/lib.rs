@@ -5,8 +5,10 @@
 //! - THE OPEN FOLDER: `open_folder` reads one folder of one account's
 //!   files; `entries` lists it (a connection over the plugin's table
 //!   `Entry`). The plugin keeps it current: after each change it makes,
-//!   and when the service says the account's files changed elsewhere.
-//!   `folder_changed` tells the views to list again.
+//!   when the service says the account's files changed elsewhere, and,
+//!   for a folder of the account's website, when it says that what is
+//!   published for the account did. `folder_changed` tells the views to
+//!   list again.
 //! - A FILE IS STORED COMPRESSED WHERE THAT SAVES 5% (gofractally/psibase#2430):
 //!   the plugin compresses it with Brotli while it is hashed, and what is
 //!   stored, named by the content id and paid for is the compressed bytes.
@@ -31,6 +33,15 @@
 //!   the store lacks once, from the bottom up, and puts the tree's top at
 //!   a path in ONE final action. Until that action a reader sees what was
 //!   there; after it, the new tree; never a mix.
+//! - AN ACCOUNT'S WEBSITE IS KEPT AT `/site` AND SHOWN ONCE IT IS
+//!   PUBLISHED, and the two are read apart: `Opened.site_kept` is the id
+//!   of the folder at `/site` of the account's files, `Opened.site_shown`
+//!   the id of the folder the account's own address is served from (the
+//!   folder its code entry names, where the file store holds it as
+//!   published). `publish_site` publishes the folder that is kept: one
+//!   transaction, in which the Accounts app adds the account's entry once
+//!   the person allowed it. (`publish` above is older than that word: it
+//!   puts a tree at a path, and publishes no pages.)
 //! - A DOWNLOAD is read chunk by chunk (`download_chunk`); the plugin
 //!   checks the list of chunks against the file's handle when it is
 //!   opened, and each chunk against its hash, so what a view is given is
@@ -86,13 +97,24 @@ pub struct Opened {
     /// The signed-in user's own files: they can be changed here.
     pub mine: bool,
     /// The folder is (or is inside) `site`: where the files of the account's
-    /// website are kept. Not whether they are shown: that is what the
-    /// account has published, which this does not read.
+    /// website are kept. Not whether they are shown: that is `site_shown`
+    /// against `site_kept`.
     pub site: bool,
     /// The folder's content id: the hash of everything in it.
     pub id: String,
     /// The block this was read at; 0: not said.
     pub block: u32,
+    /// Where `site` is true: the content id of the folder KEPT at `/site`
+    /// of the account's files (of `/site` itself, whichever folder inside
+    /// it is open). Empty otherwise.
+    pub site_kept: String,
+    /// Where `site` is true: the content id of the folder the account's
+    /// own address SHOWS now, in the same form as `site_kept`: the folder
+    /// its code entry names, where the file store holds that folder as
+    /// published. Empty: the address shows no pages (nothing is
+    /// published). It is read from no path, so it is `site_kept` only
+    /// while what is kept is what was published.
+    pub site_shown: String,
 }
 
 /// An upload.
@@ -235,7 +257,36 @@ interface! {
         /// each one the store lacks is sent once; the last action of the
         /// last transaction puts the tree at `path`. The id of that
         /// transaction. A file that is not stored: nothing is changed.
+        /// It keeps the tree at the path and publishes no pages: at `/site`
+        /// too the account's address shows it only after `publish_site`.
         fn publish(files: Vec<TreeFile>, path: String) -> String;
+        /// PUBLISHES THE SIGNED-IN ACCOUNT'S WEBSITE: the folder kept at
+        /// `/site` of its files becomes what its own address shows. One
+        /// transaction that this plugin opens, or none: the account's
+        /// code entry names the folder (the Accounts app's plugin adds
+        /// that action, `accounts`' `set_entry`, once the person allowed
+        /// this app to publish the account's pages), then the file store
+        /// follows the entry (`followEntry`), last. The id of the
+        /// transaction.
+        ///
+        /// WHO MAY ASK: the Files app's own view, and nobody else. Another
+        /// app's view or plugin is refused before anything is read and
+        /// before any transaction is opened.
+        ///
+        /// WHAT IS PUBLISHED is the folder the plugin reads at `/site` when
+        /// it is asked, never an id it is handed. `folder` is what the view
+        /// showed the person (`Opened.site_kept`), and it is only compared:
+        /// if `/site` is another folder by now, or none, the call is
+        /// refused and nothing is sent, so nobody publishes files other
+        /// than the ones they were shown.
+        ///
+        /// WHERE THE PERSON HAS TO BE ASKED, the Accounts app asks in its
+        /// own view and words, and this call fails as that app's call did,
+        /// word for word (`needs-user` while the question waits,
+        /// `declined` where the answer was no): the transaction is
+        /// dropped and nothing is sent. Where the client holds the call
+        /// for the answer, it ends when the person has decided.
+        fn publish_site(folder: String) -> String;
 
         // ---- what it costs ----
         /// For uploads that were hashed (`ready`): what storing what the

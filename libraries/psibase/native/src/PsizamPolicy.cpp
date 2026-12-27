@@ -181,6 +181,15 @@ namespace psibase
                                       ", above its ceiling of " + std::to_string(entry.ceiling));
    }
 
+   void checkStackFloor(const VMOptions& options, std::uint32_t floor)
+   {
+      if (options.max_stack_bytes < floor)
+         // (of a row a service writes: the argument's)
+         fail(Cause::argument, "wasm configuration: max_stack_bytes is " +
+                                   std::to_string(options.max_stack_bytes) +
+                                   ", under its floor of " + std::to_string(floor));
+   }
+
    VMOptions vmOptionsAtCeiling()
    {
       VMOptions result;

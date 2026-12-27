@@ -153,7 +153,8 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
                     {(here > 1 || again) && <button className="mini" id="cancelall" onClick={() => void cancelAll()}>Cancel all <Pair m={props.market} /></button>}
                 </div>
             )}
-            <table>
+            {/* (`ords`: what gives way to a market's names in these rows, and in which order: ex.css) */}
+            <table className="ords">
                 <thead>
                     <tr><th>Market</th><th className="hide-n">Side</th><th>Price</th><th>Amount left</th><th className="hide-n">To collect</th><th className="hide-n">Expires</th><th /></tr>
                 </thead>
@@ -183,6 +184,9 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
                         // neither the press that sends it nor the one that puts it away, and a sent one says where it was sent from.
                         const reached = s.state === "ASK" && s.here && stopReached(m.pool, s.side, s.trigger);
                         const state = stopStateWord(s);
+                        // THE STATE OF A STOP ON ANOTHER DEVICE IS THREE WORDS, AND GIVES WAY TO THE MARKET'S NAME: where the row is short of
+                        // room it is two lines, breaking before its last word and nowhere else ("On another" over "device"; ex.css `.nb`).
+                        const last = s.here ? -1 : state.lastIndexOf(" ");
                         // (an order that was sent for it and is not known to be done is said on the row, in a receipt's words)
                         const sent = stopSentWords(s, reached);
                         const does = sent !== null ? { says: sent, whileOpen: null } : stopWords(sell, s.state, s.here, px.text(px.ratio(s.trigger)));
@@ -192,7 +196,8 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
                         // The page cancels nothing and keeps no book of it: "applied" alone ends no stop.
                         const fire = () => page.act(hooks.send_stop(s.id), sell ? "Sold" : "Bought", undefined, "ORDER");
                         return (
-                            <tr key={s.id} data-stop={s.id}>
+                            <Fragment key={s.id}>
+                            <tr data-stop={s.id}>
                                 <td className="tk">
                                     <Pair m={m} />{s.mode === "MARGIN" && <span className="l2"><span className="tag">Margin</span></span>}<span className="show-n l2">{sideTag(sell, true, named)}</span>
                                     {does && <span className="show-n l2 does" data-does-n={s.id}>{does.says}{does.whileOpen && <span className="l2">{does.whileOpen}</span>}</span>}
@@ -200,17 +205,20 @@ function Orders(props: { market: Market; orders: Order[]; stops: Stop[]; positio
                                 <td className="hide-n">{sideTag(sell, true, named)}</td>
                                 <td>{px.text(px.ratio(s.trigger))}</td>
                                 <td>{px.base(s.amount)} <Tok t={m.base} m={m} /></td>
-                                <td className="hide-n"><span className={"tag" + (waits && !s.watching ? " wait" : "")}>{state}</span></td>
+                                <td className="hide-n"><span className={"tag" + (waits && !s.watching ? " wait" : "") + (last < 0 ? "" : " long")}>{last < 0 ? state : <><span className="nb">{state.slice(0, last)}</span>{state.slice(last)}</>}</span></td>
                                 <td className="hide-n wrap does" data-does={s.id}>{does ? <>{does.says}{does.whileOpen && <span className="l2">{does.whileOpen}</span>}</> : <span className="dim">—</span>}</td>
                                 <td className="act">
                                     {reached && <button className="mini" data-fire={s.id} onClick={() => void fire()}>{stopReachedWords(sell)}</button>}
-                                    {/* ONE THAT WAITS ON ANOTHER DEVICE IS CANCELLED THERE (`CANCEL_ON_ITS_DEVICE`): the press is drawn off, with where under it. */}
+                                    {/* ONE THAT WAITS ON ANOTHER DEVICE IS CANCELLED THERE (`CANCEL_ON_ITS_DEVICE`): the press is drawn off, with where under it (the line under the row). */}
                                     {waits && <button className="mini" data-cstop={s.id} disabled={!s.here} onClick={() => void page.act(hooks.cancel_stop(s.id), "Stop cancelled")}>Cancel</button>}
-                                    {waits && !s.here && <span className="l2" data-cstop-where={s.id}>{CANCEL_ON_ITS_DEVICE}</span>}
                                     {/* SENT, and what became of its order is not known (the plugin says so, and never while the order is out): nothing sends it again, and the person puts the row away. */}
                                     {s.unknown && s.here && <button className="mini" data-dstop={s.id} onClick={() => void page.act(hooks.dismiss_stop(s.id), "Dismissed")}>Dismiss</button>}
                                 </td>
                             </tr>
+                            {/* WHERE IT IS CANCELLED IS A LINE OF ITS OWN UNDER THE ROW, ending where the row's Cancel ends (ex.css `tr.under`): as
+                                a sentence in the row's last cell it made that column, and so the list, wider than the pane, or broke at every word. */}
+                            {waits && !s.here && <tr className="under"><td colSpan={7}><span data-cstop-where={s.id}>{CANCEL_ON_ITS_DEVICE}</span></td></tr>}
+                            </Fragment>
                         ); // prettier-ignore
                     })}
                     {props.orders.slice().reverse().map((o) => {

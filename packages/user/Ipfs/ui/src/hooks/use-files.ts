@@ -3,7 +3,7 @@
 // host in a web page").
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { ClientPluginState } from "@psibase/common-lib";
+import { type ClientPluginState, notEntered } from "@psibase/common-lib";
 
 import {
     type Begun,
@@ -17,12 +17,16 @@ import {
 } from "@/lib/files";
 import type { Entry, FilesPlugin, Opened, Upload } from "@/lib/plugin";
 import {
+    type Asked,
     type Place,
+    type SiteNote,
+    askedOf,
     folderAddress,
     namesOf,
     placeOf,
     sameAccount,
     why,
+    whyNotPublished,
 } from "@/lib/words";
 
 /** The folders known under each folder of the account shown: what the tree draws. */
@@ -58,6 +62,8 @@ export const useFiles = (plugin: FilesPlugin) => {
     const [waiting, setWaiting] = useState<Waiting[]>([]);
     const [faults, setFaults] = useState<Record<string, string>>({});
     const [busy, setBusy] = useState<Record<string, boolean>>({});
+    const [publishing, setPublishing] = useState(false);
+    const [siteNote, setSiteNote] = useState<SiteNote | null>(null);
 
     /** The uploads this page began or was given the file of again. */
     const mine = useRef(new Map<string, Begun>());
@@ -204,6 +210,8 @@ export const useFiles = (plugin: FilesPlugin) => {
     useEffect(() => {
         if (user === undefined || !place) return;
         setOpened(null);
+        // (What was said under the banner was said of the folder that was open.)
+        setSiteNote(null);
         void load(place);
     }, [place, user, session, load]);
 
@@ -211,6 +219,50 @@ export const useFiles = (plugin: FilesPlugin) => {
         if (user) void relistUploads();
         else setUploads([]);
     }, [user, session, relistUploads]);
+
+    // ---- the account's website ----
+
+    const openedNow = useRef<Opened | null>(null);
+    openedNow.current = opened;
+    const publishingNow = useRef(false);
+
+    /**
+     * PUBLISH, pressed in the banner: the one call of `publish_site`, made
+     * here and nowhere else. NOTHING BUT THAT PRESS LEADS HERE: no address,
+     * query string or message publishes (the address selects what is
+     * shown, never an act). What is handed over is the id the banner was
+     * drawn from; the plugin compares it and publishes what it reads at
+     * `/site` itself. The plugin reads the folder again when its
+     * transaction has ended (`folder_changed`), and with it what the
+     * address shows: nothing is read on a timer.
+     *
+     * Where it did not publish: another app's question is shown as that
+     * app's sentence; anything else in plain words, and the folder is read
+     * again, so that the banner shows what the next press would publish.
+     */
+    const publishSite = useCallback(async () => {
+        const now = openedNow.current;
+        if (publishingNow.current || !now || !now.mine || now.site_kept === "") return;
+        publishingNow.current = true;
+        setPublishing(true);
+        setSiteNote(null);
+        try {
+            await plugin.call("publish_site", { folder: now.site_kept });
+        } catch (error) {
+            const asked = askedOf(error);
+            // (Which app is not signed in as which account, where that is why: the host's fields, by the library's reader.)
+            setSiteNote(asked ? { text: asked.sentence, asked } : { text: whyNotPublished(error, notEntered(error)) });
+            // (Only while that folder is still the one shown: another one opened meanwhile stands.)
+            const at = shown.current;
+            if (!asked && at && at.account === now.account && at.path === now.path) await load(at);
+        } finally {
+            publishingNow.current = false;
+            setPublishing(false);
+        }
+    }, [plugin, load]);
+
+    /** The one button beside another app's question: the library goes to that app's page. */
+    const proceed = useCallback((asked: Asked) => plugin.proceed({ hop: asked.hop }), [plugin]);
 
     // ---- sending ----
 
@@ -371,6 +423,10 @@ export const useFiles = (plugin: FilesPlugin) => {
         failure,
         strip,
         waiting,
+        publishing,
+        siteNote,
+        publishSite,
+        proceed,
         go,
         reload: () => (place ? load(place) : Promise.resolve()),
         start,

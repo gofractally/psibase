@@ -68,8 +68,8 @@
 //   #signed-missed-many    three were; and two are told of now, one of them one of the three
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
-//   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
-//                          to approve, as pictures (approvals-mock.ts)
+//   #host-ask, #role-approve, #role-added, #role-layer, #role-refused (each also with -long): what the dock itself
+//                          asks a person to approve, as pictures (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -85,6 +85,7 @@ import { type LauncherApp, mountLauncher } from "./launcher-mount";
 import { accountMenuState } from "./account-menu-mock";
 import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
+import { stageUnderPanel } from "./panel-stage";
 import { pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
@@ -336,6 +337,8 @@ const drawPanel = () => {
     const section = $("panel-net");
     section.classList.toggle("open", panelUp);
     section.toggleAttribute("inert", !panelUp);
+    // (Under the open panel the stage takes no key and is not read aloud, as on Home's page: panel-stage.ts.)
+    stageUnderPanel($("stage"), panelUp);
     if (panelUp) document.body.dataset.panel = "net";
     else delete document.body.dataset.panel;
     document.getElementById("net")?.setAttribute("aria-expanded", String(panelUp));

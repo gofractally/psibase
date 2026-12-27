@@ -14,7 +14,7 @@
 //! and what the differential test against the C++ covers.
 //!
 //! ```
-//! use psizam::admission::{admit, VmOptions};
+//! use psizam::admission::{admit, least_stack_of_entry, VmOptions};
 //!
 //! // (module (func (export "called") (param i64 i64 i64 i32 i32)))
 //! let wasm = [
@@ -27,8 +27,10 @@
 //! let admitted = admit(&wasm, &VmOptions::default()).unwrap();
 //! assert_eq!(admitted.entry_points.start, None);
 //! assert_eq!(admitted.entry_points.called, Some(0));
-//! // The stack cost of each function: its parameters' bytes plus 16.
+//! // The stack cost of each function: its parameters' bytes plus 16. This
+//! // one has nothing else, so it is the least `called` can cost.
 //! assert_eq!(admitted.costs, [48]);
+//! assert_eq!(least_stack_of_entry("called"), Some(48));
 //!
 //! let refusal = admit(&wasm[..wasm.len() - 1], &VmOptions::default()).unwrap_err();
 //! assert_eq!(refusal.reason, "truncated native WASM declaration");
@@ -39,6 +41,7 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod claim;
 mod host;
 mod module;
 mod options;
@@ -50,9 +53,10 @@ mod writer;
 use std::fmt;
 
 pub use self::host::{
-    EntryPoints, HostFunction, DEBUG_HOST_FUNCTION, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS,
+    entry_type, least_stack_of_entry, EntryPoints, HostFunction, DEBUG_HOST_FUNCTION,
+    HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS,
 };
-pub use self::options::{AboveCeiling, Member, VmOptions};
+pub use self::options::{AboveCeiling, Member, UnderFloor, VmOptions};
 
 use self::reader::Fail;
 
@@ -138,6 +142,10 @@ pub enum Stage {
     Parser,
     /// The rules for a service: imports and entry points.
     Service,
+    /// The rule for the code a claim names, asked of what the stages
+    /// above admitted ([`admit_for_a_claim`]): the module holds a float,
+    /// a vector or an atomic operator.
+    Claim,
 }
 
 /// A module that is not admitted. `reason` is the message of the C++
@@ -161,6 +169,12 @@ impl std::error::Error for Refusal {}
 /// has none. The reason of that refusal is these words twice, as every
 /// refusal of the parser is.
 pub(crate) const TAIL_CALLS_NOT_ENABLED: &str = "tail calls not enabled";
+
+/// The words for the reference type `externref` in a module
+/// ([`module::no_externref`]). The reason of that refusal is these words
+/// twice, as every refusal of the parser is. They are this node program's
+/// and no words of psizam: the rule is the node's own.
+pub(crate) const EXTERNREF_NOT_ENABLED: &str = "externref not enabled";
 
 impl Refusal {
     /// Whether the module was refused for a tail-call instruction
@@ -199,7 +213,32 @@ pub fn admit_with(
     vm_version: u8,
     scope: Scope,
 ) -> Result<Admitted, Refusal> {
-    run(wasm, options, vm_version, scope, false)
+    run(wasm, options, vm_version, scope, false).map(|(admitted, _)| admitted)
+}
+
+/// [`admit_with`] FOR THE CODE A CLAIM NAMES, which is held to one rule
+/// more (`doc/consensus/claims.md`, section 7): it holds no float and no
+/// vector, in a type or in an operator, and no atomic operator. A claim's
+/// run is counted, and the count weighs none of them.
+///
+/// The rule is asked of what admission admitted: a module admission
+/// refuses is refused in admission's words, whatever else it holds. Its
+/// own refusal is of the stage [`Stage::Claim`], and says the first thing
+/// found, by its bytes, and that a claim's code may hold none.
+pub fn admit_for_a_claim(
+    wasm: &[u8],
+    options: &VmOptions,
+    vm_version: u8,
+    scope: Scope,
+) -> Result<Admitted, Refusal> {
+    let (admitted, found) = run(wasm, options, vm_version, scope, false)?;
+    match found {
+        None => Ok(admitted),
+        Some(found) => Err(Refusal {
+            stage: Stage::Claim,
+            reason: format!("{found}: a claim's code may hold none"),
+        }),
+    }
 }
 
 /// `nativeBranchLocalPairs`: [`Scope::Module`] admission, except that
@@ -210,7 +249,7 @@ pub fn branch_local_pairs(
     options: &VmOptions,
     vm_version: u8,
 ) -> Result<Admitted, Refusal> {
-    run(wasm, options, vm_version, Scope::Module, true)
+    run(wasm, options, vm_version, Scope::Module, true).map(|(admitted, _)| admitted)
 }
 
 /// The parser's refusals for the limits the first pass leaves to it, by the
@@ -225,34 +264,41 @@ fn limit_of(detail: &str) -> &'static str {
     }
 }
 
+/// THE FIRST STAGE OF ADMISSION, WHICH READS NO BYTE OF ANY MODULE
+/// (`NativeVMOptions`' constructor): whether code can be admitted under
+/// this configuration and code version at all. What it refuses it refuses
+/// for every module. [`admit_with`] begins with it; a caller that must
+/// know before it has a module asks it by itself (a node, of the limits a
+/// claim's code is loaded under: doc/consensus/claims-build.md, 4.3, B2c).
+pub fn check_configuration(options: &VmOptions, vm_version: u8) -> Result<FloatProfile, Refusal> {
+    let refuse = |reason: &str| Refusal {
+        stage: Stage::Configuration,
+        reason: reason.into(),
+    };
+    let Some(float_profile) = FloatProfile::of_vm_version(vm_version) else {
+        return Err(refuse("vmVersion is not supported"));
+    };
+    if options.max_pages > 65536 {
+        return Err(refuse("native WASM policy exceeds memory32 page limit"));
+    }
+    if options.max_stack_bytes > i32::MAX as u32 {
+        return Err(refuse(
+            "native WASM stack policy exceeds signed code-offset limit",
+        ));
+    }
+    Ok(float_profile)
+}
+
 fn run(
     wasm: &[u8],
     options: &VmOptions,
     vm_version: u8,
     scope: Scope,
     measure_only: bool,
-) -> Result<Admitted, Refusal> {
+) -> Result<(Admitted, Option<claim::Found>), Refusal> {
     let refuse = |stage, reason: String| Refusal { stage, reason };
 
-    // `NativeVMOptions`' constructor.
-    let Some(float_profile) = FloatProfile::of_vm_version(vm_version) else {
-        return Err(refuse(
-            Stage::Configuration,
-            "vmVersion is not supported".into(),
-        ));
-    };
-    if options.max_pages > 65536 {
-        return Err(refuse(
-            Stage::Configuration,
-            "native WASM policy exceeds memory32 page limit".into(),
-        ));
-    }
-    if options.max_stack_bytes > i32::MAX as u32 {
-        return Err(refuse(
-            Stage::Configuration,
-            "native WASM stack policy exceeds signed code-offset limit".into(),
-        ));
-    }
+    let float_profile = check_configuration(options, vm_version)?;
 
     prepass::validate(wasm, options).map_err(|reason| refuse(Stage::Declarations, reason))?;
 
@@ -266,6 +312,7 @@ fn run(
         ),
         Fail::Other(reason) => refuse(Stage::Parser, reason),
     })?;
+    let found = parser.notes.first();
     let module = parser.module;
 
     let mut entry_points = EntryPoints::default();
@@ -275,13 +322,14 @@ fn run(
         entry_points =
             host::entry_points(&module).map_err(|reason| refuse(Stage::Service, reason))?;
     }
-    Ok(Admitted {
+    let admitted = Admitted {
         costs: module.costs,
         entry_points,
         branch_local_pairs: module.pairs,
         imported_functions: module.imported_functions,
         float_profile,
-    })
+    };
+    Ok((admitted, found))
 }
 
 #[cfg(test)]
@@ -348,6 +396,45 @@ mod tests {
         );
         // ref.null func, drop: a reference is 8 bytes
         assert_eq!(cost(0, &[0xd0, 0x70, 0x1a]), 16 + 8);
+    }
+
+    /// THE LEAST AN ENTRY POINT COSTS OF THE STACK IS WHAT THE ACCOUNTING
+    /// GIVES A FUNCTION OF ITS TYPE WITH NOTHING IN IT: the fixed part of
+    /// every function and the bytes of its parameters. Seen against a
+    /// module that is admitted: its `called`, with no local and an empty
+    /// body, costs what [`least_stack_of_entry`] says, and one local or
+    /// one operand more costs more. The figures are pinned: a chain's
+    /// limits are held to them (doc/consensus/claims-build.md, 4.3, B2d).
+    #[test]
+    fn the_least_an_entry_point_costs_of_the_stack() {
+        // (module (func (export "called") (param i64 i64 i64 i32 i32) BODY))
+        let called = |locals: &[u8], code: &[u8]| {
+            let body = [locals, code, &[0x0b]].concat();
+            let wasm = [
+                &[0, 97, 115, 109, 1, 0, 0, 0][..],
+                &[1, 9, 1, 0x60, 5, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0],
+                &[3, 2, 1, 0],
+                &[7, 10, 1, 6, 99, 97, 108, 108, 101, 100, 0, 0],
+                &[10, body.len() as u8 + 2, 1, body.len() as u8],
+                &body,
+            ]
+            .concat();
+            admit(&wasm, &VmOptions::default()).expect("admitted").costs[0]
+        };
+        let least = least_stack_of_entry("called").expect("an entry point");
+        assert_eq!(called(&[0], &[]), least);
+        // one local of 32 bits; i32.const 0, drop
+        assert_eq!(called(&[1, 1, 0x7f], &[]), least + 4);
+        assert_eq!(called(&[0], &[0x41, 0, 0x1a]), least + 4);
+        assert_eq!(least, 48);
+        for name in ["processTransaction", "serve", "recv", "close"] {
+            assert_eq!(least_stack_of_entry(name), Some(24), "{name}");
+        }
+        assert_eq!(least_stack_of_entry("start"), Some(24));
+        assert_eq!(least_stack_of_entry("psibase_alloc"), Some(20));
+        assert_eq!(least_stack_of_entry("run"), None);
+        // (a function with no parameter: the fixed part alone)
+        assert_eq!(body::least_stack_cost(&[]).ok(), Some(cost(0, &[])));
     }
 
     /// Three properties of psizam's accounting around unreachable code that

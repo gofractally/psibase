@@ -4,8 +4,9 @@
 //! * A node is a `psinode::node::Node` over a real `ForkDb` on a database of
 //!   its own (a temporary directory, kept across a restart of the node),
 //!   executing blocks with the chain's services. The chain's `transact` is
-//!   the C++ test service `MockTransact` (`packages/psibase_tests`), as in
-//!   the C++ suites: it does `setConsensus` and `setVerify` and nothing else.
+//!   the test service `MockTransact`, the Rust form (`mock-transact/`) of
+//!   the one the C++ suites boot with (`packages/psibase_tests`): it does
+//!   `setConsensus` and `setVerify` and nothing else.
 //! * The clock is `psinode::clock::mock`: every timer of every node reads
 //!   it. [`Sim::run_for`] moves it from one due time to the next (a queued
 //!   delivery, a node's deadline) and never sleeps.
@@ -298,6 +299,15 @@ fn sign_trx(transaction: &Transaction) -> SignedTransaction {
         proofs: Vec::new(),
         subjectiveData: None,
     }
+}
+
+/// The same transaction stating the budget `budget` for its claims
+/// (`claimBudget`), with no proof.
+pub fn stating(trx: &SignedTransaction, budget: u16) -> SignedTransaction {
+    let mut transaction =
+        psio::pssz::try_from_pssz_trusted::<Transaction>(trx.transaction.bytes()).unwrap();
+    transaction.tapos.claimBudget = budget;
+    sign_trx(&transaction)
 }
 
 fn set_consensus_action(producers: &ConsensusData) -> Action {
@@ -1777,10 +1787,15 @@ impl Sim {
 
     /// [`Sim::boot`] that may be refused: the reason, if it was.
     pub fn try_boot(&mut self, index: usize, producers: &ConsensusData) -> Option<String> {
+        self.try_boot_of(index, make_boot(producers))
+    }
+
+    /// [`Sim::try_boot`] with these boot transactions.
+    pub fn try_boot_of(&mut self, index: usize, boot: Vec<SignedTransaction>) -> Option<String> {
         set_host(&self.nodes[index].name.to_string());
         let trace = self.nodes[index]
             .node_mut()
-            .push_boot(make_boot(producers))
+            .push_boot(boot)
             .unwrap_or_else(|e| panic!("boot: {e}"));
         trace.error.map(|e| e.to_string())
     }

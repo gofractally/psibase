@@ -113,7 +113,12 @@ install(FILES ${ROOT_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/ps
 
 # Wide arithmetic (i64.add128, i64.mul_wide_u, ...) is part of the instruction
 # set every psibase engine executes; 128-bit math compiles to it directly.
-set(WASM_FEATURES -msign-ext -mnontrapping-fptoint -msimd128 -mbulk-memory -mwide-arithmetic)
+#
+# No -msimd128: the code a claim names (a signature checker) may hold no
+# vector operator, and with the flag the compiler writes them for plain
+# copies. No source here uses one, so no service is built with them
+# (gofractally/psibase#3410).
+set(WASM_FEATURES -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic)
 
 add_library(wasm-base INTERFACE)
 target_compile_options(wasm-base INTERFACE ${WASM_FEATURES} -fno-exceptions -DCOMPILING_WASM -mthread-model single -O3)

@@ -890,6 +890,25 @@ impl Node {
             trace.cause = Some(12);
             return Ok(trace);
         }
+        // The state the block starts from, on which every node that
+        // executes the block checks the proofs of its transactions
+        let proof_bc = psinode_native::block_context::BlockContext::new_read_only(
+            self.chain.system_context(),
+            self.chain.get_head_revision(),
+        )
+        .and_then(|proof_bc| {
+            proof_bc.start(
+                Some(block_time_at(block_start)),
+                AccountNumber::default(),
+                0,
+                0,
+            )?;
+            Ok(proof_bc)
+        })
+        .map_err(|e| {
+            self.chain.abort_block();
+            e.to_string()
+        })?;
         for trx in transactions {
             if !trx.proofs.is_empty() {
                 // Proofs execute as of the state at the beginning of a block.
@@ -902,6 +921,23 @@ impl Node {
                 );
                 trace.cause = Some(12);
                 return Ok(trace);
+            }
+            // THE CHECK EVERY NODE THAT EXECUTES THE BLOCK MAKES OF EACH OF
+            // ITS TRANSACTIONS (doc/consensus/claims-build.md, 4.3), made at
+            // this door as at every other, so that the first block is one
+            // the nodes take. With no proof it runs no code: a transaction
+            // with no claim states the budget 0 (B1), and one with a claim
+            // is refused, for it has no proof and names no block that is
+            // held. What the check left is the transaction's when it runs.
+            let (mut checks, checked) =
+                proof_bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+            match checked {
+                Ok(checked) => bc.proofs_checked(checked),
+                Err(e) => {
+                    self.chain.abort_block();
+                    // (the refusal is the last trace of the check)
+                    return checks.pop().ok_or_else(|| e.to_string());
+                }
             }
             let (t, result) = bc.push_transaction(trx, true, true);
             trace = t;
@@ -1220,7 +1256,11 @@ impl Node {
                 true,
             )?;
             *bc.usage.borrow_mut() = usage.clone();
-            let (made, result) = psinode_native::run_queue::exec_async_export(&bc, "recv", action);
+            let (made, result) = psinode_native::run_queue::exec_async_export(
+                &bc,
+                psizam::engine::EntryPoint::Recv,
+                action,
+            );
             trace = Some(made);
             result
         })();

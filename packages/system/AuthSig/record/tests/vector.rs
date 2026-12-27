@@ -222,6 +222,35 @@ fn stored_record(account: &str) -> Option<auth_sig_record::Record> {
         .map(|held| record_of(held).expect("an account of `records` has a record"))
 }
 
+/// The case of that pair that a test of its own holds
+/// ([`a_pending_change_is_read_with_the_record_and_its_ids_as_the_vector_has_it`]):
+/// a paused account with a change that is pending.
+const PENDING: &str = "grace";
+
+/// One case of that pair, held to the file: the maker's request is the
+/// case's, byte for byte, and the reader reads the case's answer as the
+/// record `recovery.records` has for the account, with the case's ids.
+/// What was read.
+fn held_to_its_case(case: &Value) -> Option<WithIds> {
+    let said = text(case, "name");
+    let account = text(case, "account");
+    assert_eq!(
+        hex(&with_ids_request(number(account))),
+        text(case, "request"),
+        "the request of: {said}"
+    );
+    let ids: Option<Vec<u32>> = member(case, "ids")
+        .as_array()
+        .map(|ids| ids.iter().map(u32_of).collect());
+    // The file says "no record" in both places or in neither.
+    let record = stored_record(account);
+    assert_eq!(record.is_some(), ids.is_some(), "{said}");
+    let expected = record.zip(ids).map(|(record, ids)| WithIds { record, ids });
+    let answered = read_with_ids(number(account), &unhex(text(case, "answer")));
+    assert_eq!(answered, Ok(expected), "the answer of: {said}");
+    answered.unwrap()
+}
+
 /// THE FAULTS THIS CATCHES: a request for an account's record with the ids
 /// of its sets of new keys that is not, byte for byte, the one the
 /// service's own test sent (another selection or order of it; the sets
@@ -233,27 +262,19 @@ fn stored_record(account: &str) -> Option<auth_sig_record::Record> {
 #[test]
 fn an_accounts_record_is_asked_and_read_with_the_ids_of_its_sets_as_the_vector_has_them() {
     let cases = with_ids_cases();
-    assert_eq!(cases.len(), 3, "the cases of the file");
-    let mut read = Vec::new();
-    for case in &cases {
-        let said = text(case, "name");
-        let account = text(case, "account");
-        assert_eq!(
-            hex(&with_ids_request(number(account))),
-            text(case, "request"),
-            "the request of: {said}"
-        );
-        let ids: Option<Vec<u32>> = member(case, "ids")
-            .as_array()
-            .map(|ids| ids.iter().map(u32_of).collect());
-        // The file says "no record" in both places or in neither.
-        let record = stored_record(account);
-        assert_eq!(record.is_some(), ids.is_some(), "{said}");
-        let expected = record.zip(ids).map(|(record, ids)| WithIds { record, ids });
-        let answered = read_with_ids(number(account), &unhex(text(case, "answer")));
-        assert_eq!(answered, Ok(expected), "the answer of: {said}");
-        read.push(answered.unwrap());
-    }
+    // Every case of the file is held: three here, the fourth by its own
+    // test.
+    let accounts: Vec<&str> = cases.iter().map(|case| text(case, "account")).collect();
+    assert_eq!(
+        accounts,
+        ["nobody", "heidi", "frank", PENDING],
+        "the cases of the file"
+    );
+    let read: Vec<Option<WithIds>> = cases
+        .iter()
+        .filter(|case| case["account"] != PENDING)
+        .map(held_to_its_case)
+        .collect();
     // What the cases are there for: no record; a record in use, and no
     // set; a frozen account with an owner key that was replaced and two
     // sets whose ids are not in a row.
@@ -276,6 +297,36 @@ fn an_accounts_record_is_asked_and_read_with_the_ids_of_its_sets_as_the_vector_h
             Some((State::Normal, 0, &[][..])),
             Some((State::Frozen, 1, &[1, 3][..]))
         ]
+    );
+}
+
+/// THE FAULT THIS CATCHES: a change that is pending lost, or read
+/// otherwise than the file's plain members have it, where the record is
+/// read with the ids of its sets (the three cases above have none
+/// pending); and a request for a paused account that is not the file's.
+#[test]
+fn a_pending_change_is_read_with_the_record_and_its_ids_as_the_vector_has_it() {
+    let case = with_ids_cases()
+        .into_iter()
+        .find(|case| case["account"] == PENDING)
+        .expect("the case");
+    let read = held_to_its_case(&case).expect("the account has a record");
+    // What the case is there for.
+    assert_eq!((read.record.state, &read.ids[..]), (State::Paused, &[][..]));
+    let pending = read.record.pending.expect("what is pending");
+    assert_eq!(
+        (
+            pending.kind,
+            pending.pause_seconds,
+            pending.freeze_seconds,
+            pending.requested.text().as_str()
+        ),
+        (
+            ChangeKind::Delays,
+            Some(172_800),
+            Some(1_209_600),
+            "2099-12-31T00:00:00Z"
+        )
     );
 }
 

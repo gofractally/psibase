@@ -60,7 +60,7 @@
 //! is `SocketBase::usage`.
 
 use crate::db::{Database, SharedDatabase, Writer};
-use crate::error::{check, Error, Result};
+use crate::error::{check, Cause, Error, Result};
 use psibase::{socket_key, socket_prefix, SocketInfo, SocketRow};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -82,6 +82,57 @@ pub mod socket_flags {
     /// Context-local: the socket is not closed while the context that set
     /// it runs.
     pub const LOCK_CLOSE: u32 = 8;
+}
+
+/// C++ `WebSocketFlags::close` (`psibase/WebSocket.hpp`), a flag of
+/// `socketSend`: the bytes are the payload of the socket's close frame, 2
+/// bytes of code, the high byte first, then the reason. A WebSocket keeps
+/// the two for its close frame and sends nothing. The flag is here, and
+/// not with the other flags of a WebSocket, because the payload's form is
+/// checked where every send enters ([`Sockets::send`]), whatever the
+/// socket is.
+pub const WEB_SOCKET_CLOSE: u32 = 8;
+
+/// C++ `closePayloadRefusal` (`psibase/WebSocket.hpp`): the words the node
+/// refuses `payload` in, as the payload a service gives its socket's close
+/// frame ([`WEB_SOCKET_CLOSE`]); `None` when the node takes it. The three
+/// checks in their order, length, code, reason: the first that fails is
+/// the one said. The sentences are word for word those of the node
+/// program written in C++.
+///
+/// A service's codes are 4000 to 4999, the ones the protocol leaves to
+/// those who use it: the codes below them are the protocol's own and the
+/// registered ones, which the node uses for its own closes. The reason is
+/// UTF-8, as the protocol asks, and at most 123 bytes: with the code that
+/// is the 125 bytes a close frame can hold.
+///
+/// It reads nothing but the payload.
+pub fn close_payload_refusal(payload: &[u8]) -> Option<&'static str> {
+    let Some((code, reason)) = payload.split_first_chunk::<2>() else {
+        return Some("a close frame's payload starts with its 2-byte code");
+    };
+    if !(4000..=4999).contains(&u16::from_be_bytes(*code)) {
+        return Some("a service's close code is 4000 to 4999");
+    }
+    if reason.len() > 123 || std::str::from_utf8(reason).is_err() {
+        return Some("a close frame's reason is at most 123 bytes of UTF-8");
+    }
+    None
+}
+
+/// The code and the reason in the payload of a close frame that the node
+/// takes. One it refuses ([`close_payload_refusal`]) fails in the
+/// refusal's words, with the cause `argument`: what the caller gave is
+/// wrong, nothing of the node's. Where a send enters and where a socket
+/// keeps a payload both go through here.
+pub fn close_payload(payload: &[u8]) -> Result<(u16, &str)> {
+    if let Some(words) = close_payload_refusal(payload) {
+        return Err(Error::caused(Cause::Argument, words));
+    }
+    // (Taken: two bytes of code, and the rest is UTF-8.)
+    let (code, reason) = payload.split_first_chunk::<2>().expect("checked");
+    let reason = std::str::from_utf8(reason).expect("checked");
+    Ok((u16::from_be_bytes(*code), reason))
 }
 
 /// C++ `net::connection_base::close_code`.
@@ -1314,6 +1365,19 @@ impl Sockets {
         flags: u32,
         head: Option<HeadBlock<'_>>,
     ) -> Result<i32> {
+        // The payload of a close frame is checked here, where every send
+        // enters, so that the service is told at its call whatever
+        // becomes of the send: before the socket is looked up (a bad
+        // payload for a number that is no socket fails as a bad payload),
+        // before the send is held for a block ([`Sockets::hold_for_block`])
+        // and before it becomes plain data for another thread. What a
+        // socket refuses when a held send is let go, or when the send
+        // arrives from another thread, no service is told. Whether the
+        // socket is one that takes the flag is still the socket's to say,
+        // where the send reaches it.
+        if flags == WEB_SOCKET_CLOSE {
+            close_payload(buf)?;
+        }
         let Some(socket) = self.get(fd) else {
             // Another thread's socket, if there is one with this number:
             // the owner sends. (What the socket makes of the bytes, which
@@ -1781,5 +1845,100 @@ impl Sockets {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod close_payload_tests {
+    //! The payload a service gives the frame that closes its WebSocket:
+    //! 2 bytes of code, the high byte first, then the reason. The cases
+    //! are those of the node program written in C++
+    //! (`libraries/psibase/common/tests/close_payload.cpp`), so that the
+    //! two programs take and refuse the same payloads in the same words.
+    use super::*;
+
+    const NO_CODE: &str = "a close frame's payload starts with its 2-byte code";
+    const NOT_A_SERVICES: &str = "a service's close code is 4000 to 4999";
+    const NOT_TEXT: &str = "a close frame's reason is at most 123 bytes of UTF-8";
+
+    fn payload(code: u16, reason: &[u8]) -> Vec<u8> {
+        [&code.to_be_bytes()[..], reason].concat()
+    }
+
+    fn refusal_of(code: u16, reason: &[u8]) -> Option<&'static str> {
+        close_payload_refusal(&payload(code, reason))
+    }
+
+    #[test]
+    fn the_codes_high_byte_first_then_the_reason() {
+        // 4401 is 0x1131
+        assert_eq!(close_payload(b"\x11\x31no").unwrap(), (4401, "no"));
+        assert_eq!(close_payload(&[0x0f, 0xa0]).unwrap(), (4000, ""));
+        assert_eq!(close_payload(&[0x13, 0x87]).unwrap(), (4999, ""));
+    }
+
+    #[test]
+    fn what_the_node_takes() {
+        // Both ends of the codes, no reason, the longest reason, a reason
+        // that is not ASCII
+        assert_eq!(refusal_of(4000, b""), None);
+        assert_eq!(refusal_of(4999, b""), None);
+        assert_eq!(refusal_of(4401, b"invalid_token"), None);
+        assert_eq!(refusal_of(4401, &[b'x'; 123]), None);
+        assert_eq!(refusal_of(4321, "gr\u{fc}\u{df}e".as_bytes()), None);
+        assert_eq!(
+            close_payload(&payload(4321, "gr\u{fc}\u{df}e".as_bytes())).unwrap(),
+            (4321, "gr\u{fc}\u{df}e")
+        );
+    }
+
+    #[test]
+    fn each_refusal_in_its_own_words() {
+        assert_eq!(close_payload_refusal(b""), Some(NO_CODE));
+        assert_eq!(close_payload_refusal(b"\x11"), Some(NO_CODE));
+
+        // The codes on either side of a service's, and the ones a
+        // protocol keeps for itself, the node's own among them
+        assert_eq!(refusal_of(3999, b""), Some(NOT_A_SERVICES));
+        assert_eq!(refusal_of(5000, b""), Some(NOT_A_SERVICES));
+        assert_eq!(refusal_of(0, b""), Some(NOT_A_SERVICES));
+        assert_eq!(refusal_of(1000, b""), Some(NOT_A_SERVICES));
+        assert_eq!(refusal_of(1008, b"too slow"), Some(NOT_A_SERVICES));
+        assert_eq!(refusal_of(65535, b""), Some(NOT_A_SERVICES));
+
+        // One byte too long, and what is not UTF-8: a byte that starts
+        // nothing, a sequence cut short, a longer form of a short
+        // character, half of a pair
+        assert_eq!(refusal_of(4401, &[b'x'; 124]), Some(NOT_TEXT));
+        assert_eq!(refusal_of(4401, b"\xff\xfe"), Some(NOT_TEXT));
+        assert_eq!(refusal_of(4401, b"\xe2\x82"), Some(NOT_TEXT));
+        assert_eq!(refusal_of(4401, b"\xc0\x80"), Some(NOT_TEXT));
+        assert_eq!(refusal_of(4401, b"\xed\xa0\x80"), Some(NOT_TEXT));
+    }
+
+    #[test]
+    fn the_checks_are_made_in_the_order_length_code_reason() {
+        // A payload that breaks two rules is refused in the words of the
+        // earlier one. A code that is not a service's with a reason that
+        // is too long, and with one that is not UTF-8:
+        assert_eq!(refusal_of(999, &[b'x'; 124]), Some(NOT_A_SERVICES));
+        assert_eq!(refusal_of(999, b"\xff\xfe"), Some(NOT_A_SERVICES));
+        // One byte is too short whatever code it would begin: 0x03 begins
+        // none of a service's, 0x11 begins 4401
+        assert_eq!(close_payload_refusal(b"\x03"), Some(NO_CODE));
+        assert_eq!(close_payload_refusal(b"\x11"), Some(NO_CODE));
+    }
+
+    #[test]
+    fn a_refused_payload_fails_in_the_refusals_words_with_the_cause_argument() {
+        for (bytes, words) in [
+            (&b"\x11"[..], NO_CODE),
+            (&b"\x03\xe8"[..], NOT_A_SERVICES),
+            (&b"\x11\x31\xff"[..], NOT_TEXT),
+        ] {
+            let error = close_payload(bytes).unwrap_err();
+            assert_eq!(error.to_string(), words);
+            assert_eq!(error.cause(), Some(Cause::Argument));
+        }
     }
 }

@@ -217,14 +217,8 @@ fn replace_code(chain: &mut Chain, account: AccountNumber, code: &[u8]) {
 /// unless the tester is told to keep them as the chain's state.
 fn keep_what_was_written(chain: &Chain) {
     chain.select_chain();
-    unsafe { commitState(psibase::tester_raw::get_selected_chain()) };
+    chain.commit_state();
     chain.start_block();
-}
-
-#[link(wasm_import_module = "psibase")]
-extern "C" {
-    /// psitest: makes what was written between blocks the chain's state.
-    fn commitState(chain_handle: u32);
 }
 
 /// Every row of a database of `chain`.
@@ -579,7 +573,7 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     );
     did(
         "no fuel: CPU",
-        as_transact().useCpuSys(carol, 1).trace,
+        as_transact().useCpuSys(carol, 1, 0).trace,
         Some(REFUSED),
     );
     // (Storage is charged at settlement from what the transaction really
@@ -598,12 +592,12 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     );
     did(
         "too little fuel: CPU",
-        as_transact().useCpuSys(carol, 1).trace,
+        as_transact().useCpuSys(carol, 1, 0).trace,
         None,
     );
     did(
         "too little fuel: CPU again",
-        as_transact().useCpuSys(carol, 1).trace,
+        as_transact().useCpuSys(carol, 1, 0).trace,
         Some(REFUSED),
     );
 

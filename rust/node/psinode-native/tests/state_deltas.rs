@@ -1989,7 +1989,8 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         );
     }
     // The wasm configuration: the row's form, its key, the memories of an
-    // execution, the ceilings, then the two policies, in that order.
+    // execution, the ceilings, the floor of the stack, then the two
+    // policies, in that order.
     let mut wasm = nt::WasmConfigRow::default();
     let wasm_key = psio::to_key(&nt::WasmConfigRow::key(nt::TRANSACTION_WASM_CONFIG_TABLE));
     assert!(
@@ -2002,6 +2003,78 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         refusal.starts_with("state delta: native table 5: wasm configuration: ")
             && refusal.contains(", above its ceiling of "),
         "{refusal}"
+    );
+    // No table larger than a slot of the engine's instance pool holds,
+    // 65,536 elements (gofractally/psibase#3399).
+    let mut wasm = nt::WasmConfigRow::default();
+    wasm.vmOptions.max_table_elements = 65_536;
+    assert!(
+        put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "a table of as many elements as a slot holds"
+    );
+    wasm.vmOptions.max_table_elements = 65_537;
+    assert_eq!(
+        refused(wasm_key.clone(), psio::to_pssz(&wasm)),
+        "state delta: native table 5: wasm configuration: max_table_elements is 65537, \
+         above its ceiling of 65536"
+    );
+    // The stack is no less than an entry under the limits costs at the
+    // least (claims-build.md, 4.3, B2d): 24 bytes in the limits for
+    // services, 48 in the limits for proofs. Under less, no entry is
+    // entered there, whatever the code.
+    for (table, floor) in [
+        (nt::TRANSACTION_WASM_CONFIG_TABLE, 24),
+        (nt::PROOF_WASM_CONFIG_TABLE, 48),
+    ] {
+        let key = psio::to_key(&nt::WasmConfigRow::key(table));
+        let mut wasm = nt::WasmConfigRow::default();
+        for stack in [0, floor - 1] {
+            wasm.vmOptions.max_stack_bytes = stack;
+            assert_eq!(
+                refused(key.clone(), psio::to_pssz(&wasm)),
+                format!(
+                    "state delta: native table {table}: wasm configuration: \
+                     max_stack_bytes is {stack}, under its floor of {floor}"
+                )
+            );
+        }
+        wasm.vmOptions.max_stack_bytes = floor;
+        assert!(
+            put(key.clone(), psio::to_pssz(&wasm)).is_ok(),
+            "table {table}: the least its entry costs"
+        );
+    }
+    // The limits for proofs are held to 512 pages (claims-build.md, 4.1,
+    // "Memory"); the limits for transactions with as many are taken.
+    let mut wasm = nt::WasmConfigRow::default();
+    let proofs_key = psio::to_key(&nt::WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE));
+    assert!(
+        put(proofs_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "512 pages for proofs"
+    );
+    wasm.vmOptions.max_pages = 513;
+    assert_eq!(
+        refused(proofs_key, psio::to_pssz(&wasm)),
+        "state delta: native table 6: wasm configuration for proofs: max_pages is 513, \
+         above its ceiling of 512"
+    );
+    assert!(
+        put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "513 pages for transactions"
+    );
+    // And to a table of 8,192 elements (4.1, "Tables"); the limits for
+    // transactions with more are taken.
+    let mut wasm = nt::WasmConfigRow::default();
+    let proofs_key = psio::to_key(&nt::WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE));
+    wasm.vmOptions.max_table_elements = 8_193;
+    assert_eq!(
+        refused(proofs_key, psio::to_pssz(&wasm)),
+        "state delta: native table 6: wasm configuration for proofs: max_table_elements is \
+         8193, above its ceiling of 8192"
+    );
+    assert!(
+        put(wasm_key.clone(), psio::to_pssz(&wasm)).is_ok(),
+        "a table of 8,193 elements for transactions"
     );
     // A status row whose head's header has four more places, each
     // holding nothing: a reader that skips reads it as a status row whose
@@ -2621,4 +2694,65 @@ fn deployment_commitments_are_checked_before_publishing_deltas_and_sets() {
     assert!(state_of(&shared, &shared.get_head()).is_empty());
     next.deploymentRoot = Some([1; 32]);
     state_deltas::apply_block_delta(&system, &writer, &bytes, &next, None).unwrap();
+}
+
+/// The status row (native table 1) in a delta a joiner applies is never
+/// removed (gofractally/psibase#3430). The node writes the row where
+/// every block ends, so the delta of no block has its removal; and a
+/// service does not remove the row in a block
+/// (`tests/replaced_change.rs`, `a_service_does_not_remove_the_status_row`).
+/// A delta that removes it is one no block could have left, and it is
+/// refused as the removal of a row the node alone writes is. A put of the
+/// row is held to its form and its key, as before; a row at another key
+/// of the table is no row of the table, and a removal there is taken as
+/// a block takes it.
+#[test]
+fn a_delta_does_not_remove_the_status_row() {
+    let mut node = Node::new("status-row-in-a-delta");
+    node.produce(Vec::new());
+    let apply = |records: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
+        let mut delta = state_delta::Writer::new(3, 3);
+        records(&mut delta);
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|applied| applied.records)
+            .map_err(|e| e.to_string())
+    };
+    let key = psio::to_key(&psibase::status_key());
+    let row = {
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_read().unwrap();
+        database
+            .kv_get_raw(psibase::DbId::Native, &key)
+            .unwrap()
+            .expect("the status row of a chain that has made blocks")
+    };
+    // The row as the state has it: a put of it is taken.
+    assert_eq!(
+        apply(&|delta| delta.put(state_delta::NATIVE, &key, &row)),
+        Ok([1, 0, 0])
+    );
+    // Its removal is not.
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &key)).unwrap_err(),
+        "state delta: native table 1: Unrecognized key in nativeConstrained"
+    );
+    // A put at another key of the table is refused as before, by the key.
+    let mut longer = key.clone();
+    longer.push(0);
+    assert_eq!(
+        apply(&|delta| delta.put(state_delta::NATIVE, &longer, &row)).unwrap_err(),
+        "state delta: native table 1: StatusRow has incorrect key"
+    );
+    // A removal there is taken, as a block takes it: it is the row's own
+    // key that is never removed, not the table (a block's removal of a
+    // row that never was leaves a remove record, and a joiner takes the
+    // delta of every block its chain took).
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &longer)),
+        Ok([0, 1, 0])
+    );
 }

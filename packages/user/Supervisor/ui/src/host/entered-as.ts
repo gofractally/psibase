@@ -13,6 +13,7 @@
 // records are read and neither is written; putting them right is the
 // sign-in pages'. The answer stays the sealed record's.
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { DOCK_APP } from "./origin";
 import type { SessionRead } from "./session-reader";
 
 /**
@@ -38,6 +39,42 @@ export const enteredAs = (device: (app: string) => string | undefined, log: (lin
         return sealed;
     };
 };
+
+/**
+ * WHOSE STANDING NOTE "THIS ASKER OF THE SIGN-IN PROBE WAS LEFT" IS DROPPED WHERE A PAGE IS ENTERED (../left-list.ts
+ * `forgetAskerLeft`; gofractally/psibase#3405): THE DOCK'S, WHERE THE DOCK'S OWN PAGE IS ENTERED AS AN ACCOUNT, and
+ * nobody's anywhere else. The note says the dock was left; a frame that finds the dock entered as an account again
+ * knows that it no longer was, by whichever road the person came back (a round of the sign-in page, an arrival, a
+ * sign-in taken up from the vault's frame).
+ * NOT EVERY ROAD PASSES HERE BEFORE A PERSON SEES THE DOCK SIGNED IN (gofractally/psibase#3452): the dock's page names
+ * the account from the node's word, and this frame enters after that. A tab that leaves the dock in between, or a
+ * browser that ends, never comes here, and the note stood over somebody who had logged in again. So where the person
+ * came back BY THEIR OWN DOING the note is dropped at that doing (`askerEnteredByPerson`, below). This drop is for every
+ * other road, and for those roads too once the frame is entered.
+ *
+ * `sessionApp`: the app of the origin of the window that opened the channel, as the browser gave it (frame.ts
+ * `handle`), whose session the page is entered by. `shell`: what the channel names as its shell (./shell.ts `viewOf`):
+ * none for a page's own channel; the dock's name on every other channel the dock opens (an app's plugin, a page it
+ * carries). `as`: who the page's app is entered as, "" nobody. THE DOCK'S OWN PAGE is the dock's origin with no shell.
+ * An app's own page says nothing of the dock, whoever it is entered as.
+ */
+export const askerEntered = (sessionApp: string, shell: string | undefined, as: string): string | undefined =>
+    sessionApp === DOCK_APP && shell === undefined && as !== "" ? DOCK_APP : undefined;
+
+/**
+ * WHOSE STANDING NOTE IS DROPPED WHERE A PERSON CAME BACK BY THEIR OWN DOING, before any frame has entered
+ * (gofractally/psibase#3452): THE DOCK'S, where the app is the dock, an account is named, the entry is the person's own
+ * doing and the round is not a quiet one; nobody's anywhere else. It is asked in two kinds of place: the sign-in pages'
+ * one door for a choice the person made (../sign-in/person-chose.ts, wired in ../sign-in/passkey.ts `personChose`), and
+ * the arriving frame once the dock's host has its session (../arrive.ts `finish`).
+ *
+ * `app`: the app the person is on the way into. `account`: who as; none, nobody. `own`: the entry is the person's own
+ * doing (the three places the vault is told so: a log-in they pressed for; an account made, recovered or brought in; a
+ * row pressed. And the arrival at the end of a sign-up). `quiet`: the round is one no person began (../sign-in/quiet.ts).
+ * That word and the app's name are an address's to write, and each of them only ever REFUSES the drop.
+ */
+export const askerEnteredByPerson = (app: string, account: string | undefined, own: boolean, quiet: boolean): string | undefined =>
+    app === DOCK_APP && !!account && own && !quiet ? DOCK_APP : undefined;
 
 /**
  * WHETHER THE KEY STORE'S RECORD IS BEHIND THE SIGN-IN PAGES': the device's record names an account for the app, and

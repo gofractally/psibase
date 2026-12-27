@@ -2100,8 +2100,14 @@ snapshot" (both key ranges whole); for every signature "Not a producer X"
 verify service; "Not enough signatures on snapshot" (weak threshold: 1
 under CFT, `ceil(n/3)` under BFT); "State checksum does not match" (the
 `KvMerkle` roots of the rows received against the signed checksum);
-"Invalid status row in snapshot"; "Wrong id in snapshot" (the head of the
-loaded state must be the block the parts named).
+"Snapshot holds limits no block could have written: " and the words of
+the check (not of the native node program written in C++: the two rows
+of limits of the state, those for services and those for proofs, by the
+check of a service's write of such a row, and the limits for proofs the
+consensus of its status row announces, in office and pending, by the
+rule of a header; `fork_db::verify_state_limits`); "Invalid status row in
+snapshot"; "Wrong id in snapshot" (the head of the loaded state must be
+the block the parts named).
 
 **A file** (`load_snapshot`, in the order of `load-snapshot.cpp`): the
 header ("Not a snapshot file", "Unexpected snapshot version"); the row
@@ -2114,7 +2120,9 @@ must start at the chain id's block: "Snapshot cannot be loaded in a new
 database", "Snapshot chainId is inconsistent with block log"); the state
 against its own head (`verifyState`: "Head block id does not match
 header", "Consensus state does not match block header", "Auth services in
-chain state do not match block header"); the producer chain
+chain state do not match block header"); "Snapshot holds limits no block
+could have written: " and the words of the check (the same function as
+for a peer's snapshot, above); the producer chain
 (`verifyHeaders`, `LightValidator::push`: every block of the block log
 below the head, in order: "Blocks must be added in order", "Already in
 joint consensus", "consensus state does not match", and at the end of a
@@ -3361,8 +3369,10 @@ could not start a block, or that waits for the time after its head's
   passed, the times and the timers are what they were.
 * **The block timer** (`Node::on_block_timer`): `finish_block`
   (`writeRevision` with the node's prover and the claim the head names for
-  this producer, `setHead`, the new `BlockHeaderState`, the block with its
-  proof into the fork database, "Produced block"); then, in the C++ order,
+  this producer, the new `BlockHeaderState` and the read of the block's
+  proof, then `setHead`, the block with its proof into the fork database,
+  "Produced block"; the C++ moves the head before the state and the proof,
+  "Different from the C++" below); then, in the C++ order,
   `start_leader` for the next block first, `set_producers` if the block
   carries a new consensus, `on_produce_block` (CFT: the leader's own match
   index, which commits at once for a sole producer; BFT: prepare),
@@ -3506,6 +3516,14 @@ Nothing beyond what a follower persists. In particular:
    (`ForkDb.hpp`, `get_block_id`); a release build takes less, the cost
    is there. Found because the delay made the window of "In the C++", 2,
    wide enough to be hit by 2 of 16 SIGKILLs.
+10. **`finish_block` makes the state of the block's header and reads the
+    block's proof before the store's head moves**
+    (gofractally/psibase#3434; `../psinode-native/INDEX-THREADS.md`, "A
+    node's own failure"). The C++ moves the head first (`ForkDb.hpp`:
+    `setHead` `:3939`, the state `:3953-3954`, the proof `:3959`), so a
+    throw from either (caught at `:3980`) leaves a block that was not
+    produced as the store's head. No block differs: it is what the node
+    starts again on after such a failure.
 
 ### Judgment calls (2026-12-02, nobody to ask)
 

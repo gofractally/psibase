@@ -1,6 +1,8 @@
 // How the page says things: addresses, sizes, kinds of file, and why
 // something did not happen. Words a person sees: files, folder, site,
 // upload, download, unpin, storage, refund (../../MOCK.md).
+import type { NotEntered } from "@psibase/common-lib";
+
 import { accountNumberFromString } from "@shared/lib/account-codec";
 
 import type { Cost, Entry } from "./plugin";
@@ -109,6 +111,37 @@ export const siteOf = (
         url: `${location.protocol}//${account}.${network}/`,
     };
 };
+
+/**
+ * WHAT AN ACCOUNT'S ADDRESS SHOWS, against what is kept at `site`: the
+ * banner's three states (../../MOCK.md, "The banner's three states"), from
+ * the two ids the plugin read apart (`Opened.site_kept`,
+ * `Opened.site_shown`). "none": nothing is published, the address shows no
+ * pages. "same": it shows the folder that is kept. "differs": it shows
+ * what was published before, which is not what is kept now.
+ */
+export type SiteState = "none" | "same" | "differs";
+export const siteState = (kept: string, shown: string): SiteState =>
+    shown === "" ? "none" : shown === kept ? "same" : "differs";
+
+/** The banner's line under where the files are kept: what `name` (`<account>.<network>`) shows now. */
+export const siteLine = (state: SiteState, name: string, mine: boolean): string => {
+    if (state === "same") return `Published: ${name} shows these files.`;
+    if (state === "none")
+        return mine
+            ? `Nothing is published: ${name} shows no pages. Publish shows these files there. The address opens the folder's index.html.`
+            : `Nothing is published: ${name} shows no pages.`;
+    return mine
+        ? `Not published as it is now: ${name} shows what was published before. Publish shows these files there instead.`
+        : `${name} shows what was published before, not these files as they are now.`;
+};
+export const PUBLISH = "Publish";
+export const PUBLISHING = "Publishing…";
+/** The one button beside another app's question, on a page at the top of its own host. */
+export const CONTINUE = "Continue";
+/** In the dock the person was asked on the spot, and closed the question without an answer. */
+export const notAnswered = (sentence: string) =>
+    `Not published: the question “${sentence}” was not answered. Press Publish to be asked again.`;
 
 // ---- sizes and kinds ----
 
@@ -249,11 +282,43 @@ const HOST: Record<string, string> = {
     "no-method": "This version of Files cannot do that yet.",
 };
 
+/**
+ * ANOTHER APP HAS TO ASK THE PERSON before what was pressed can be done
+ * (a publish: the Accounts app asks whether Files may). The plugin's call
+ * ended with `needs-user: <app> <id>: <that app's sentence>`. `sentence`:
+ * the app's own words, the only part shown. `hop`: what the one button
+ * hands to `plugin.proceed` on a page at the top of its own host (the
+ * library says where to go; the page builds no address); empty in the
+ * dock, where the person was asked on the spot and did not answer. Null:
+ * any other failure.
+ *
+ * (The library's `needsUser` reads the same error. It is read here by its
+ * shape because an answer without a hop is read too.)
+ */
+export type Asked = { sentence: string; hop: string };
+const NEEDS_USER = "needs-user: ";
+export const askedOf = (error: unknown): Asked | null => {
+    const e = error as { message?: unknown; needs?: { hop?: unknown } } | null;
+    if (!e || typeof e.message !== "string" || !e.message.startsWith(NEEDS_USER)) return null;
+    const at = e.message.indexOf(": ", NEEDS_USER.length);
+    return {
+        sentence: at < 0 ? e.message.slice(NEEDS_USER.length) : e.message.slice(at + 2),
+        hop: e.needs && typeof e.needs.hop === "string" ? e.needs.hop : "",
+    };
+};
+
+/**
+ * What the last press of Publish ended with, where it did not publish: a
+ * refusal in plain words, or another app's question (`asked`).
+ */
+export type SiteNote = { text: string; asked?: Asked };
+
 /** A failure in plain words. */
 export const why = (error: unknown): string => {
     const e = error as { message?: string; source?: string; code?: string };
     if (e?.source === "host" && e.code && HOST[e.code]) return HOST[e.code];
-    let text = (e?.message ?? String(error)).trim();
+    // (`declined: `: the person said no where an app asked. What follows is that app's own sentence.)
+    let text = (e?.message ?? String(error)).trim().replace(/^declined: /, "");
     // (The resource service's words, inside Transact's run of the transaction: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
     if (/insufficient resource balance|not enough fuel/i.test(text))
         return "Your account does not have enough fuel to pay for this.";
@@ -265,3 +330,26 @@ export const why = (error: unknown): string => {
     text = text.charAt(0).toUpperCase() + text.slice(1);
     return /[.!?]$/.test(text) ? text : `${text}.`;
 };
+
+/** The Accounts app, as the host names an app: by its account. */
+const ACCOUNTS = "accounts";
+
+/**
+ * WHY A PRESS OF PUBLISH DID NOT PUBLISH, in plain words.
+ *
+ * ONE FAILURE HAS A LINE OF ITS OWN: the Accounts app is not signed in as the account in this browser. The publish
+ * is one transaction the Accounts app's plugin adds the account's entry to, and the host signs it only where
+ * Accounts too is signed in as the person here. At the page's own address every app is signed in by itself; inside
+ * Home one sign-in is every app's. The host says WHICH app and WHICH account in fields of its reply, and those are
+ * what is read: `not` is what the library's `notEntered(error)` gives (the hook asks it where the failure is
+ * caught; null: the failure is not this one). No name is read out of the reply's sentence, and a failure without
+ * the fields is not this one.
+ *
+ * The line names Accounts and what to do there, so it is said only where Accounts is the app. Which of the host's
+ * three checks refused is not read: the line is the same for each. Every other failure, "not entered" of another
+ * app among them, is said as `why` says it.
+ */
+export const whyNotPublished = (error: unknown, not: NotEntered | null): string =>
+    not && not.app === ACCOUNTS
+        ? `Not sent: this browser is not signed in to Accounts as ${not.account}. Sign in to Accounts as ${not.account} and publish again, or publish from Files inside Home.`
+        : why(error);

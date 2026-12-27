@@ -26,8 +26,24 @@ consensus-mutations = []
 # Test only: the store fails at a named place of the fork database
 # (`fork_db::store_fault`, PSINODE_RS_STORE_FAULT). psinode's `crash-points`
 # turns it on, for the live test of a node whose store fails; a node built
-# without that has no trace of it.
+# without that has no trace of it. Also behind it: a cache of modules whose
+# engines for claims cannot be made
+# (`vm_engine::WasmCache::new_without_claim_engines_for_test`), for the part
+# of this crate's tests that is compiled with it only
+# (tests/native_functions.rs,
+# `a_node_that_cannot_make_its_engines_for_claims_leaves_a_block_untaken`).
 test-faults = []
+# Test only: the doors by which a test PLANTS a run in what the process
+# remembers of claims' pre-checks, or empties it (`claim_memory::remember`
+# and `forget`, `block_context::remember_claim_run` and `forget_claim_runs`;
+# doc/consensus/claims-build.md, 4.5). A node remembers a run only by making
+# it (`run_queue::run_action`) and drops what it remembers only where the
+# memory starts over at one of its bounds: a remembered run is priced in
+# place of a run at a block, so nothing else may put one there. No crate of
+# the node workspace turns this on (tests/node_build_features.rs holds the
+# workspace to it): a node built from it has no such door. This crate's own
+# tests get it by the crate being a dev-dependency of itself, below.
+testing = []
 
 [dependencies]
 # The node's JSON answer to a failed run of serve (error.rs)
@@ -60,6 +76,13 @@ libc = "0.2"
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 sha2 = { version = "0.10", features = ["asm"] }
 [dev-dependencies]
+# This crate with its test doors (the feature `testing`), for its own tests
+# and for no build of the node: the tests of this crate are built against
+# the crate with the feature, with nothing more to name on the command.
+# The lock file of the node's workspace lists the crate among its own
+# dependencies for it (one line, written by hand and taken by cargo under
+# --locked; no version of any crate changes).
+psinode-native = { path = ".", features = ["testing"] }
 # Reads the snapshot files and state dumps captured from C++ nodes.
 psinode-difftest = { path = "../psinode-difftest" }
 # Assembles the small services the tests write as text. The version the

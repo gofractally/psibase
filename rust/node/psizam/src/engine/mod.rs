@@ -33,6 +33,9 @@ mod native_stack;
 pub mod ranges;
 mod runtime;
 pub mod stack_meter;
+/// For this crate's own tests and its example (the feature `testing`); no
+/// build of the node has it.
+#[cfg(feature = "testing")]
 pub mod testing;
 
 pub use cache::{
@@ -47,11 +50,11 @@ pub use config::{
     SERVICE_NATIVE_STACK_BYTES, STACK_USAGE_FOR_CALL, TAIL_CALL_NATIVE_BYTES_PER_BUDGET,
     WASMTIME_REVISION,
 };
-pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind};
+pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind, STACK_OVERFLOW};
 pub use host::{host_imports, Host, HostArg, HostResult, HostRet, Import};
 pub use native_stack::{in_wasm_call, run_on_native_stack};
 pub use runtime::{
-    CompileCancel, CompileError, EntryPoint, Frame, GuestMemory, HostContext, Instance,
+    CompileCancel, CompileError, EntryPoint, Frame, Grows, GuestMemory, HostContext, Instance,
     InstanceLimits, Interrupter, Module, Ptr, Runtime, Span, StoreData, Value,
 };
 

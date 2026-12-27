@@ -54,10 +54,11 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
+import { forgetAskerLeft } from "../left-list";
 import { accountFor, signedOutHere } from "../sign-in/device";
 import { takenUp } from "../signed-mark";
-import type { ConsentStores, HostTransaction } from "./consent";
-import { enteredAs, takeUpFor } from "./entered-as";
+import type { Checked, ConsentStores, HostTransaction } from "./consent";
+import { askerEntered, enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
@@ -110,7 +111,8 @@ export type Legacy = {
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
     /** `answers`: what each action of THAT transaction answered in the block, in its order, where the node's reply said (./answers.ts); absent: not said, or what went out was not this transaction. */
     /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
+    /** `checked`: THE DOOR'S ANSWER for this transaction, as this frame's own check just gave it. What a role's send hands the dock is held to it (./roles-handed.ts). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
@@ -297,12 +299,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
-        await checkSubmit(transaction, page, user, await stores(origin, user), shell);
+        // (THE ANSWER IS KEPT: in a role nothing is signed here, and what the dock is handed is held to it.)
+        const checked = await checkSubmit(transaction, page, user, await stores(origin, user), shell);
         // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
         const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
-        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told);
+        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told, checked);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
@@ -541,6 +544,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     // The token is read only if the host asks for it.
     const enter = async (page: Page, user?: string) => {
         const as = user ?? (await who(page));
+        // THE DOCK'S OWN PAGE, ENTERED AS AN ACCOUNT: the standing note that the dock was left is dropped (./entered-as.ts
+        // `askerEntered`; gofractally/psibase#3405). DIRECTLY AFTER THE READ, with nothing awaited between: a sign-out
+        // that runs whole while this page's host starts, below, says the note AFTER this, and it stands.
+        forgetAskerLeft(askerEntered(page.sessionApp, page.channel.shell, as));
         // WHILE A ROLE IS IN USE the plugin of an app the dock shows is told the role account (./acting.ts).
         const told = toldAs(acting, as, page.channel);
         if (page.closed) return;

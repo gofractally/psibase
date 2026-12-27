@@ -40,9 +40,8 @@ import { isDockOutsideRequest } from "./host/outside-dock";
 import { isDockBackgroundRequest } from "./host/background-dock";
 import { isDockSignedRequest } from "./host/signed-dock";
 import { ownRows } from "./host/signed-reader";
-import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
-import { forgetArrival } from "./arrived-list";
-import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
+import { endSession, endSessionAs, signOutOf } from "./host/sign-out";
+import { frameDoors } from "./host/sign-out-frame";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
@@ -149,7 +148,7 @@ const host = createClientPluginHost(
             }
             return (await legacySupervisor()).hostIdentity(origin);
         },
-        submit: async (origin, user, transaction, told) => {
+        submit: async (origin, user, transaction, told, checked) => {
             // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts).
             // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,
             // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
@@ -164,9 +163,12 @@ const host = createClientPluginHost(
             let callAnswer: typeof import("./host/roles-submit").callAnswer | undefined;
             if (app) {
                 const dock = carried ? origin : window.location.ancestorOrigins[1];
-                const { submitInRole, whyNotHanded } = await import("./host/roles-submit");
+                const { submitInRole } = await import("./host/roles-submit");
                 callAnswer = (await import("./host/roles-submit")).callAnswer;
-                const no = whyNotHanded(transaction);
+                // WHAT THE DOCK IS HANDED IS HELD TO THE DOOR'S ANSWER (host/roles-handed.ts): the checked actions and no
+                // other, each with the app whose plugin added it. (What may not be handed over is not: the dock is asked
+                // with nothing, and refuses it in words.)
+                const hand = (await import("./host/roles-handed")).forDock(transaction, app, user, told, checked);
                 const answer = await submitInRole(
                     {
                         post: (message) => window.top?.postMessage(message, dock),
@@ -184,13 +186,13 @@ const host = createClientPluginHost(
                     },
                     app,
                     user,
-                    // (What may not be handed over is not: the dock is asked with nothing, and refuses it in words.)
-                    no || !told ? [] : transaction.actions.slice(transaction.fuel),
+                    hand.actions,
                     told || undefined,
+                    hand.joined,
                 );
                 dockSays = answer.answered ? answer.role : undefined;
                 said = answer;
-                if (answer.role && no) throw new Error(`Nothing was sent: ${no}`);
+                if (answer.role && hand.no) throw new Error(`Nothing was sent: ${hand.no}`);
             }
             // WHAT A PLUGIN MADE AS A ROLE NEVER REACHES THE VAULT WITH THE PERSON'S KEY (host/acting.ts).
             const goes = whereItGoes(!!told, dockSays);
@@ -225,7 +227,8 @@ const host = createClientPluginHost(
         keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
-        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), async (app, account) => endSessionAs(app, account, await legacySupervisor()), forgetLeft, (app, account) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival)),
+        // (What is noted, dropped and told the vault is the same for both frames: host/sign-out-frame.ts.)
+        signOut: (origin) => signOutOf(origin, frameDoors(async (of) => endSession(of, await legacySupervisor()), async (app, account) => endSessionAs(app, account, await legacySupervisor()), async (request) => (await import("./vault-client")).vaultRequest("host", "host", request))),
     },
     chainId,
 );

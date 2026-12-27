@@ -186,6 +186,34 @@ ids, reads a repeated section again; the parser refuses those).
 
 ### 3.3 Second pass: psizam's parser (`module.rs`, `body.rs`, `reader.rs`)
 
+**One rule of this pass is not psizam's parser's: no code writes the reference type
+`externref`** (the byte 0x6F; gofractally/psibase#3420; `doc/consensus/claims.md`,
+section 7). The parser takes the type wherever it takes `funcref`, and the rows of
+the two tables below are the parser's. Admission refuses a module that writes the
+type, as `externref not enabled`, at once where the type's byte is read and before
+anything the type is checked against, so a module is refused for it whatever it
+holds after that byte. One function asks it (`no_externref`, `module.rs`), at each
+place a type is read:
+
+| Where a module writes the type | Asked in |
+|---|---|
+| a parameter and a result of a function type | `parse_func_type` |
+| a global (and an imported one, which the first pass has refused already) | `parse_global_variable`, `parse_import_entry` |
+| a reference type: the type of a table's elements, the type an element segment states (flags 5, 6 and 7) | `parse_reftype` |
+| `ref.null` in a constant expression: the value of a global, an item of an element segment | `parse_init_expr`, `parse_elem_expr` |
+| a group of locals, whatever its count | `parse_function_body` |
+| the type of a block, a loop or an `if` | `block_type` (`body.rs`) |
+| the type a `select` states | the operator 0x1C (`body.rs`) |
+| `ref.null` in a function | the operator 0xD0 (`body.rs`) |
+
+A table of the type does not reach this pass: the first pass refuses a table that is
+not of `funcref` (3.2), in its own words. The null of the type in a constant
+expression is read after the type of its global or of its segment, so it is the
+first of the type to be read only where that other type is `funcref`; such a module
+is refused with or without this rule (a null of one reference type is no value of
+the other), and there the rule decides the words alone. THE C++ ADMISSION DOES NOT
+HAVE THIS RULE YET: section 6.
+
 Module level:
 
 | Rule | Source |
@@ -196,7 +224,7 @@ Module level:
 | a section is consumed exactly | guarded_ptr.hpp:74 |
 | LEB128: u32 at most 5 bytes, u64 and s64 at most 10, s32 at most 5, unused bits zero (signed: equal to the sign); padding accepted; varuint1 is the byte 0 or 1 | leb128.hpp:75, :166 |
 | names (custom section, import module and field, export) are UTF-8: shortest form, no surrogates, at most U+10FFFF | parser:318 |
-| `metadata.code.branch_hint` is read and must read exactly; other custom sections (the name section too) are skipped | parser:544, :603 |
+| `metadata.code.branch_hint` is read and must read exactly; other custom sections (the name section too) are skipped. (What admission skips, the compiler is not handed: every custom section but `psizam.execution` is left out of the module a compiler gets, the engine notes, section 5, "What the compiler is handed") | parser:544, :603 |
 | section counts: `<=` the limit and `<=` the bytes left in the section | parser:3390 |
 | a function type: form 0x60; parameter and result types among i32 i64 f32 f64 funcref externref v128; results `<= 16` and `<= 128` bytes at 8 each, 16 for v128 | parser:839-875 |
 | import: names `<= max_symbol_bytes`; a function's type index exists | parser:625 |
@@ -234,9 +262,9 @@ Function bodies (`body.rs`):
 | loads and stores: a memory exists; alignment `<=` the natural one (so the multi-memory bit is refused); with a memory16 profile, offset `<= 65535` | parser:2358-2421 |
 | memory.size, memory.grow: a memory exists; the reserved byte is the single byte 0x00 | parser:2423 |
 | numeric instructions by table (generated) | parser:2450-2619 |
-| 0xFD: by table (generated); lane indexes in range; shuffle lanes `< 32`; relaxed SIMD 0x100-0x113 | parser:2621-3143 |
+| 0xFD: by table (generated); lane indexes in range; shuffle lanes `< 32`; relaxed SIMD 0x100-0x113. Its loads and stores (`v128.load`, the loads that extend, splat or zero, `v128.store`, and the loads and stores of one lane) as the loads and stores above: a memory exists; alignment `<=` the natural one; with a memory16 profile, offset `<= 65535` | parser:2621-3143 |
 | 0xFC: 0-7 saturating truncation; 8-17 bulk memory and tables (memory.init and data.drop need the data count section and an index below it; the reserved bytes are single 0x00 bytes; table.init and table.copy need equal element types); 19-22 wide arithmetic | parser:3144-3292 |
-| 0xFE: 0-3 and 0x10-0x4E; a memory exists (not for fence); alignment exactly the access size; the address is i32 | parser:3293 |
+| 0xFE: 0-3 and 0x10-0x4E; a memory exists (not for fence); alignment exactly the access size; the address is i32; with a memory16 profile, offset `<= 65535` (every one of them but fence, which is written with no offset) | parser:3293 |
 | every other opcode is refused: all exception handling (0x06-0x0A, 0x18, 0x19, 0x1F), typed references, GC | parser:1772, :3328 |
 | bytes of parameters + locals + operands `<= max_func_local_bytes` at every push | parser:120, :145 |
 | the function's cost is the counter's maximum + 16 | parser:3331 |
@@ -265,6 +293,31 @@ the member functions of `NativeFunctions`; the two are compared
 C++ signature changes, `host.rs` must change with it**; `live_tables` then
 fails until it does.
 
+### 3.5 The code a claim names (`claim.rs`; no part of the port)
+
+One rule here is not the C++ policy's: `admit_for_a_claim` is `admit_with`, and then
+refuses what was admitted if the module holds a float or a vector (the type f32, f64 or
+v128 wherever a value type is written; an operator of floats; any operator of the prefix
+0xFD) or an atomic operator (the prefix 0xFE). The rule and its numbers are
+`doc/consensus/claims.md`, section 7; the engine asks it where a cache of the engines
+that count a claim's gas admits a module (`engine/cache.rs`, `ModuleCache::obtain`).
+
+The parser is not changed by it. As it reads a module it notes the first of these it
+meets (`Notes`, a field of the parser and of the validator of a body), and nothing in
+the port reads a note. So `admit_with` answers every module as before, and the
+differential test against the C++ is of `admit_with`.
+
+What the notes do not cover, because no admitted module has it: a shared memory, and a
+global the module imports. The first pass refuses both for every code (3.2), and
+`tests/claim_code.rs` holds it to that.
+
+The rule has a vector file, `doc/consensus/vectors/claim-code.json`, which that test
+file reads (`admission_for_a_claim_follows_the_vectors`). It is not written by this
+crate: `claim_code_vectors.py`, beside it, puts each module together byte by byte and
+takes each verdict from the numbers of the document. The file is one JSON value with
+every case on a line of its own, so the test reads it with a line scanner and the crate
+needs no JSON library for it.
+
 ## 4. psizam against the WebAssembly validator
 
 Measured by `tests/wasmparser_differences.rs` over 224,850 inputs (both
@@ -276,6 +329,13 @@ proposals the node enables in wasmtime (my mapping of `WasmtimeHost.hpp`
 invalid**; 2,773 refused and valid. Both lists are recorded
 (`tests/data/recorded/wasmparser-{refuses,accepts}.txt`) and the test fails if
 either changes.
+
+(Those four numbers, and the counts by reason in 4.1 and 4.2, are of the first
+measurement. The corpus and the rules have moved since, and the two recorded lists
+are what the test holds. As the tree is, with `externref` in no code (3.3), the
+test counts 11,852 admitted and valid, 210,046 refused and invalid, 5 admitted and
+invalid and 2,947 refused and valid. Just before that rule the lists had 5 and
+2,816.)
 
 ### 4.1 Admitted by psizam, invalid WebAssembly (matched)
 
@@ -321,8 +381,29 @@ By admission's reason; counts are over the inputs above
   - a `metadata.code.branch_hint` custom section must parse; the validator does
     not look into custom sections (`parser.hpp:603`);
   - a `psizam.execution` custom section is psizam's own: a malformed one, or a
-    memory16 module with the wrong memory or an offset above 65,535, is refused
-    (`execution_profile.hpp`).
+    memory16 module with the wrong memory or an offset above 65,535 in any
+    operator that is written with an offset into memory (every load and every
+    store, those of the prefix 0xFD among them, and every operator of the
+    prefix 0xFE but the fence), is refused
+    (`execution_profile.hpp`). WHAT "MATCHED" IS SHOWN FOR HERE: the probes of
+    the profile (`tests/support/mod.rs`, 17 of them) hold an `i32.load` and an
+    `i32.atomic.load` with an offset, and no operator of the prefix 0xFD. So
+    the match with the C++ admission is shown for a load of integers and for
+    an atomic load, and for the vector operators it is not shown by a probe:
+    for those the rule is held on this side alone, by
+    `an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator`
+    of `tests/sections_the_engine_reads.rs` (fifteen operators: a load and a
+    store of integers, seven vector operators, six atomic ones). The check here
+    is the port of psizam's, one place for every load and every store, the
+    vector operators' among them, and one more for the atomic operators; no
+    probe compares the two programs for a vector operator.
+
+- **The node's own rule, which psizam's parser does not have** (3.3; the C++
+  admission does not have it yet, so this one is NOT matched: section 6): a module
+  that writes the reference type `externref`, 138 inputs as the tree is
+  (`externref not enabled`). Just before the rule 131 of them were admitted, and 7
+  were refused for a `select` that states the type ("invalid value type for
+  select").
 
 Things I expected to differ and that do not, on these inputs: padded LEB128
 elsewhere (both accept), the data count rules, `ref.func` declaration, UTF-8.
@@ -424,9 +505,37 @@ over every corpus and the 209,860 mutations.
 - `nativeEntryPoints` takes the last export of a name; export names are
   unique, so there is one.
 - Atomic instructions are admitted on an unshared memory, as the policy says.
+- The ceilings are held where a configuration row is written
+  (`VmOptions::check_ceilings`), and the node asks the same check wherever
+  limits come into a state it holds (`doc/consensus/claims-build.md`, 4.3,
+  "Where limits are held"). Where code is loaded only two members are asked
+  again, `max_pages` and `max_stack_bytes` (section 3.1, and the engine's
+  native stack). A configuration with any other member above its ceiling,
+  were one in a state all the same, is refused by no node where code is
+  loaded. The kinds of node are alike there only in that none asks.
+  Of the ceilings not asked again there, nine are limits of the engine's
+  own, a name of 100,000 bytes (`max_symbol_bytes`; the validator's
+  `MAX_WASM_STRING_SIZE`), a function body of 7,654,321 bytes
+  (`max_code_bytes`; the validator's `MAX_WASM_FUNCTION_SIZE`), a branch
+  table of 65,520 labels beside its default (`max_br_table_elements`; the
+  compiler's `MAX_BR_TABLE_TARGETS`) and six more by the validator's numbers
+  (`max_function_locals`, `MAX_WASM_FUNCTION_LOCALS`; `max_function_params`,
+  `MAX_WASM_FUNCTION_PARAMS`; `max_element_section_elements`,
+  `MAX_WASM_ELEMENT_SEGMENTS`; `max_data_section_elements`,
+  `MAX_WASM_DATA_SEGMENTS`; `max_element_segment_elements`,
+  `MAX_WASM_TABLE_ENTRIES`; `max_type_size`, one under `MAX_WASM_TYPE_SIZE`,
+  which is asked with less-than), and the rest are under the validator's
+  number where it has one, so under limits above one of the nine admission
+  would admit code that the compiler then refuses (by reading, with what
+  each side measures compared for the first three alone: nothing was run
+  under such limits), and what keeps such limits from a state is the rule
+  of the write, asked on each way that passage lists, with no second rule
+  where code is loaded, which would be the first rule written twice.
 - A module with a `psizam.execution` section (memory16) is admitted by the
   chain rule if its memory is 1 page fixed. Whether the node's wasmtime
-  configuration is meant to run such modules I did not check.
+  configuration is meant to run such modules I did not check. (Since
+  answered: it runs them, `NOTES-engine.md`, 8.2, and how is a rule,
+  `doc/consensus/claims.md`, section 7.)
 
 ## 6. What was compared, and the result
 
@@ -446,6 +555,38 @@ the reason. "Scopes" are `module` (`admitNativeModule`), `service`
 | (d) limit probes (section 7) | 205 | module, service | 410 | 230 | 0 | 0 |
 | (d) mutations: 14 of each of 14,990 seeds ((a), (b), repo modules, small probes) | 209,860 | module, service | 419,720 | 11,610 | 0 | 0 |
 | (d) mutations: 48 of each of the 1,000 modules of (c) | 48,000 | module, local | 96,000 | 6,744 | 0 | 0 |
+
+SINCE THAT COMPARISON the ceiling of `max_table_elements` came down from 1,048,576
+to 65,536, what a slot of the engine's instance pool holds (gofractally/psibase#3399;
+doc/consensus/claims-build.md, 4.3, "Where limits are held"). At the ceilings two
+modules of (a) whose table is made with more are now refused, so 4,272 are admitted
+there, and three are refused in words that state the new number. THE C++ TOOL WAS
+NOT RUN FOR IT: the member's line of `recorded/members.txt` and those five modules'
+lines of `recorded/ceilings.txt` were changed by hand to what this crate says, and
+the row "every member at its ceiling" above is of the comparison before. It is to be
+made again (`live_at_ceilings`, `live_tables`) when the C++ number is compiled. The
+six lines are named in `recorded/NOT-YET-PRINTED-BY-CPP.txt`, which a test holds to
+the recorded files and which is deleted when the comparison is made.
+
+AND SINCE THEN no code writes the reference type `externref` (3.3;
+gofractally/psibase#3420), in this crate alone: the C++ admission takes the type as
+psizam's parser does. 559 recorded lines are this crate's word for it, each one
+unit of the comparison (a module, or a module and its 14 mutations): 161 of
+`recorded/ceilings.txt`, 237 of `mutations.txt`, 1 of `probes.txt`, 13 of
+`spec.txt` and 147 of `structured.txt`. The tests wrote them from this crate's rule
+(`PSINODE_ADMISSION_RECORD_RUST=1`); the C++ tool printed none of them, and the rows
+above are of the comparison before. EACH MOVED FOR THE TYPE AND FOR NOTHING ELSE. The
+322 lines of one module each now hold the one refusal, under both scopes: 60 of
+those modules were admitted, and 262 were refused for something admission comes to
+after it has read the type. Of the mutations, every judgment was listed under
+admission as it was and as it is: 1,728 judgments of 864 inputs differ, in the 237
+units whose lines moved and in no other, 174 of them admissions before and 1,554
+refusals in other words, and every one of the 1,728 is now `externref not enabled`.
+The 559 lines are named in `recorded/NOT-YET-PRINTED-BY-CPP.txt` after the six, and
+are to be confirmed by every live test of `tests/admission_differential.rs` when the
+C++ admission has the rule. UNTIL THEN "Disagreements left: none", below, is of the
+two admissions without this rule: with it, this crate refuses what the C++ admits
+wherever a module writes the type.
 
 In addition:
 

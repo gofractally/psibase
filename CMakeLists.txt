@@ -1120,12 +1120,6 @@ cargo_psibase_package(
 )
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/DiffAdjust.psi
-    PATH packages/user/DiffAdjust
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Profiles.psi
     PATH packages/user/Profiles
     TARGET_DIR ${USER_WORKSPACE_TARGET}
@@ -1606,15 +1600,16 @@ cargo_psibase_package(
 # <target> in DEPENDS.
 #
 # - THE COMMAND RUNS IN THE CRATE'S DIRECTORY. That directory is taken from
-#   MANIFEST here and cannot be given apart from it. Such a crate is a
-#   workspace of its own with a .cargo/config.toml (the size of its stack,
-#   which decides how much memory the service starts with), and cargo looks
-#   for that file from the working directory, not from --manifest-path: run
-#   anywhere else, the service is linked with the default stack and nothing
-#   says so. For the same reason RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS are
-#   taken out of the command's environment: cargo takes rustflags from one
-#   place only, and with either variable set that place is not the crate's
-#   file (the stack is the default one again, as silently).
+#   MANIFEST here and cannot be given apart from it. The size of the
+#   service's stack, which decides how much memory the service starts with,
+#   does not hang on it: it is the crate's `[package.metadata.psibase]
+#   stack-size`, which cargo-psibase reads from the manifest and gives to
+#   the linker of the module. (It was a `rustflags` of a .cargo/config.toml
+#   in the crate, which cargo looks for from the working directory and not
+#   from --manifest-path: run anywhere else, the service was linked with
+#   the default stack and nothing said so.) RUSTFLAGS and
+#   CARGO_ENCODED_RUSTFLAGS are taken out of the command's environment all
+#   the same: what the module is built with is what the tree says.
 # - rustup starts from the working directory too: these crates are built by
 #   the toolchain packages/rust-toolchain.toml names (the toolchain of record
 #   for services), unless RUSTUP_TOOLCHAIN names one. The packages that
@@ -1636,7 +1631,7 @@ cargo_psibase_package(
 #   (blst is C). A crate with no C in it never starts it.
 # - What the module is built from is listed as cargo_psibase_package lists a
 #   package's (cargo-package-inputs.mjs, _psibase_crate_files): every file
-#   of the crate, its .cargo/config.toml among them, and of every crate it
+#   of the crate, its manifest among them, and of every crate it
 #   depends on by path (rust/psibase, psio, ...), with their workspaces'
 #   manifests and lock files; cargo-psibase; and the tester, which writes
 #   the schema. So a change in the SDK builds the service again.
@@ -2770,7 +2765,7 @@ psibase_package(
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
-                    Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
                     Chat Teams Mail Forum VerifyP384 VerifyP384Listing
 )
@@ -2807,7 +2802,7 @@ psibase_package(
     # set already.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
                     Chat Teams Mail Forum VerifyP384 VerifyP384Listing
 )
@@ -2820,7 +2815,7 @@ psibase_package(
     # KeyRoots, and Ipfs for its site, as in ProdDefault; Home, AppStore,
     # Favor and Contacts as in ProdDefault, and no AuthAny.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
-                    Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
 )
 
@@ -2893,7 +2888,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Docs DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2920,7 +2915,6 @@ install(
           ${SERVICE_DIR}/CommonApi.psi
           ${SERVICE_DIR}/Credentials.psi
           ${SERVICE_DIR}/DevDefault.psi
-          ${SERVICE_DIR}/DiffAdjust.psi
           ${SERVICE_DIR}/ProdDefault.psi
           ${SERVICE_DIR}/PrivDefault.psi
           ${SERVICE_DIR}/CpuLimit.psi
@@ -3139,10 +3133,11 @@ psibase_package(
     DEPENDS wasm
 )
 
-# One service under eleven names: calls nested within one service and
-# spread over several (gofractally/psibase#2409, test_call_limits.py).
+# One service under thirteen names: calls nested within one service and
+# spread over several (gofractally/psibase#2409, test_call_limits.py, which
+# says why twelve copies and no more).
 set(NEST_SERVICES)
-foreach(name nest nesta nestb nestc nestd neste nestf nestg nesth nesti nestj)
+foreach(name nest nesta nestb nestc nestd neste nestf nestg nesth nesti nestj nestk nestl)
     list(APPEND NEST_SERVICES
         SERVICE ${name}
             WASM ${CMAKE_CURRENT_BINARY_DIR}/Nest.wasm
