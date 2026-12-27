@@ -164,6 +164,12 @@ extern "C" {
     );
     pub fn kvRemove(chain_handle: u32, db: crate::DbId, key: *const u8, key_len: u32);
 
+    /// Whether a limit that a service arms for a run of the chain (the
+    /// host function `setMaxCpuTime`: the default run limit of `transact`,
+    /// a billing service's) ends the run, as on a node that produces: 0
+    /// no, which a chain starts with, anything else yes. psitest-rs only.
+    pub fn testerCutRuns(chain_handle: u32, on: u32);
+
     /// The chain's vault (the node vault of a node-local service's
     /// `vault` call). A new chain has none. Mode 1 makes it and unlocks it
     /// with the tester's fixed secret; mode 2 locks it. psitest-rs only.

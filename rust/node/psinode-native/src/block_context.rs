@@ -446,6 +446,14 @@ pub struct BlockContext {
     /// The sum of the gas stated in the index requests of the transaction
     /// being executed (`indexGasStated`): what it is billed for them.
     pub index_gas_stated: Cell<u64>,
+    /// Rust only: the limit that a run under this block context armed for
+    /// itself, where a block is being produced: what the last call of the
+    /// host function `setMaxCpuTime` gave, until it is taken. Kept whether
+    /// or not this node ends a run at it (`SystemContext::cut_runs`) and
+    /// read by nothing of the node: the value is not visible to wasm and
+    /// is no rule of blocks. A test takes it after a run, to see what that
+    /// run was given.
+    pub armed_run_limit: Cell<Option<std::time::Duration>>,
     /// `getSequence`: how many numbers this block has given out under
     /// this context's database root. Only in memory: a node that applies
     /// the block makes the same calls in the same order. Put back when a
@@ -621,6 +629,7 @@ impl BlockContext {
             index_event_count: Cell::new(0),
             index_tx_start: Cell::new(0),
             index_gas_stated: Cell::new(0),
+            armed_run_limit: Cell::new(None),
             sequence_count: Cell::new(0),
             sequence_root: Cell::new(None),
             cannot_fail_count: Cell::new(0),
