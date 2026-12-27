@@ -149,6 +149,74 @@ else()
 endif()
 message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})")
 
+# The node program as it is installed (component ServerBin).
+#
+# The psinode-rs that the command above leaves in the build directory is the
+# TEST build: `psinode/crash-points` compiles in three switches that the
+# environment of the process arms (PSINODE_RS_CRASH_AFTER,
+# PSINODE_RS_RUN_FAULT, PSINODE_RS_STORE_FAULT), by which the tests of the
+# node kill it or make it fail at a chosen place. That program is never
+# installed.
+#
+# The target rust-node-for-install builds the node and the tools an operator
+# runs beside it WITHOUT that feature: the installed programs have no trace
+# of the three switches. It has a target directory of its own: in the tests'
+# directory the programs would be those of whichever of the two commands ran
+# last, and what is made with them would be made again each time (see
+# above). It is not part of the default build: the install of ServerBin
+# builds it first and stops with the build's error when it fails, or when
+# one of the programs is not there afterwards, before any is installed. No
+# program is installed from the tests' directory in its place.
+#
+# Installed: psinode-rs; psinode-rs-create-snapshot and
+# psinode-rs-load-snapshot (snapshot files); psinode-rs-truncate-block-log
+# and psinode-rs-verify-store (the block log and the store of a stopped
+# node); psinode-rs-delta-sync (a database brought to a node's head by its
+# state deltas); psinode-replay (the blocks of a snapshot file or of a
+# recording executed from an empty store and compared).
+# Left in the build directory: psinode-rs-delta-bench and
+# psinode-rs-delta-merge (a measurement and a comparison of two nodes' files,
+# which the same command builds), psitest-rs (component Tester, above) and
+# the tools of psinode-difftest.
+#
+# With PSIBASE_BUILD_CPP_NODE the node program written in C++ is installed
+# beside them, as before (programs/psinode/CMakeLists.txt).
+set(PSIBASE_RUST_NODE_INSTALL_TARGET ${CMAKE_CURRENT_BINARY_DIR}/rust/rust-node-install-target)
+set(PSIBASE_RUST_NODE_INSTALL_PROGRAMS)
+foreach(program IN ITEMS
+        psinode-rs
+        psinode-rs-create-snapshot
+        psinode-rs-load-snapshot
+        psinode-rs-truncate-block-log
+        psinode-rs-verify-store
+        psinode-rs-delta-sync
+        psinode-replay)
+    list(APPEND PSIBASE_RUST_NODE_INSTALL_PROGRAMS ${PSIBASE_RUST_NODE_INSTALL_TARGET}/release/${program})
+endforeach()
+add_custom_target(rust-node-for-install
+    COMMAND cargo build -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/node/Cargo.toml
+        --target-dir ${PSIBASE_RUST_NODE_INSTALL_TARGET}
+        -p psinode -p psinode-replay
+    BYPRODUCTS ${PSIBASE_RUST_NODE_INSTALL_PROGRAMS}
+    COMMENT "Building the Rust node for installation (without the test switches)"
+    VERBATIM
+)
+install(CODE "
+    execute_process(
+        COMMAND \"${CMAKE_COMMAND}\" --build \"${CMAKE_BINARY_DIR}\" --target rust-node-for-install
+        RESULT_VARIABLE rust_node_for_install_result)
+    if(NOT rust_node_for_install_result EQUAL 0)
+        message(FATAL_ERROR \"The target rust-node-for-install was not built (\${rust_node_for_install_result}): the node program is not installed. The build's error is above.\")
+    endif()
+    set(rust_node_for_install_programs \"${PSIBASE_RUST_NODE_INSTALL_PROGRAMS}\")
+    foreach(program IN LISTS rust_node_for_install_programs)
+        if(NOT EXISTS \"\${program}\")
+            message(FATAL_ERROR \"The target rust-node-for-install left no \${program}: none of the node's programs is installed.\")
+        endif()
+    endforeach()
+" COMPONENT ServerBin)
+install(PROGRAMS ${PSIBASE_RUST_NODE_INSTALL_PROGRAMS} TYPE BIN COMPONENT ServerBin)
+
 # The Rust tests also need the selected packager's path.
 set(PSIBASE_CARGO_PSIBASE "" CACHE FILEPATH "Prebuilt cargo-psibase (otherwise built from source)")
 if(PSIBASE_CARGO_PSIBASE)
@@ -2883,10 +2951,10 @@ endif()
 
 include(CPackComponent)
 cpack_add_component_group(Server DESCRIPTION "The psinode server")
-# (ServerBin holds the node program written in C++ and nothing else.)
-if(PSIBASE_BUILD_CPP_NODE)
-    cpack_add_component(ServerBin GROUP Server HIDDEN)
-endif()
+# (ServerBin: the Rust node program and its tools, built for the install by
+# the target rust-node-for-install above; with PSIBASE_BUILD_CPP_NODE the
+# node program written in C++ beside them.)
+cpack_add_component(ServerBin GROUP Server HIDDEN)
 cpack_add_component(ServerData GROUP Server HIDDEN)
 cpack_add_component(Client DESCRIPTION "The psibase client")
 cpack_add_component_group(SDK DESCRIPTION "SDK for developing psibase services")
