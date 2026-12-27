@@ -4286,3 +4286,48 @@ fn one_producer_does_not_take_away_the_way_back(
     assert_eq!(front_page(&chain, wren), (200, format!("<p>{wren} 1</p>")));
     Ok(())
 }
+
+/// S39. THE ACCOUNT A DECISION WOULD FREEZE IS NOT TOLD BEFORE THE VOTE
+/// CARRIES (the second reading, B2). An open decision and its votes are
+/// sent to the producers in force and to the candidate of an admission
+/// (S15), and to nobody else: of a `Freeze` or an `Unfreeze` the account
+/// it names is sent neither the proposal nor a vote. The end is said to
+/// anybody, as every decision's is.
+///
+/// Fault it catches: the account a decision names taken for one of its
+/// readers whatever the kind (an account learns that its freezing is
+/// being voted on, and by whom, while it can still act).
+#[psibase::test_case(packages("Producers"))]
+fn the_account_to_freeze_is_not_told_before_the_vote_carries(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    chain.new_account(X)?;
+    said(&chain);
+    let producers = [A, B, C];
+
+    for change in [Change::Freeze(X), Change::Unfreeze(X)] {
+        let (block, at) = here(&chain);
+        let id = propose(&chain, A, change.clone()).get()?;
+        assert_eq!(
+            said(&chain),
+            vec![to(block, &producers, proposed(id, &change, A, at))]
+        );
+        let voted = |voter, vote| ProducersUi::Voted { id, voter, vote };
+        let (block, _) = here(&chain);
+        vote(&chain, B, id, NO).get()?;
+        assert_eq!(said(&chain), vec![to(block, &producers, voted(B, NO))]);
+        // The vote that carries it: the vote, then the end.
+        let (block, at) = here(&chain);
+        vote(&chain, C, id, YES).get()?;
+        assert_eq!(
+            said(&chain),
+            vec![
+                to(block, &producers, voted(C, YES)),
+                to_anybody(block, decided(id, &change, (APPLIED, 2, 1), block, at)),
+            ]
+        );
+    }
+    assert_ne!(auth_service_of(&chain, X), AUTH_NONE);
+    Ok(())
+}
