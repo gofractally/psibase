@@ -62,9 +62,18 @@ const OWN = [
     },
     { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
     { name: `"Remove" takes the icon away and the account's list is not changed`, file: MAIN, find: "            putSettings({ apps: listWithout(list.names(), app) });\n            return true;", put: "            void listWithout(list.names(), app);\n            return true;" },
-    // (ONE THING says "Remove" cannot be asked for with no network: the network is gone, `link.dark`.)
-    { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "        offer: mayAddRemove() && !link.dark(STORE_APP),", put: "        offer: mayAddRemove()," },
-    { name: `the store's list offers "Add" with no network`, own: true, file: MAIN, find: "              link.dark(STORE_APP) || !mayAddRemove()\n              ? []", put: "              (link.dark(STORE_APP) && mine) || !mayAddRemove()\n              ? []" },
+    // (ONE THING says "Remove" cannot be asked for with no network: the page's own host is not connected, `link.down`,
+    // handed to the one rule of what is offered, src/grid.ts `mayChange`.)
+    { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "mayChange({ down: link.down,", put: "mayChange({ down: false," },
+    // (The store's row goes by that rule too, and by the store's own host: both are planted.)
+    {
+        name: `the store's list offers "Add" with no network`,
+        own: true,
+        file: MAIN,
+        find: "              link.dark(STORE_APP) || !mayAddRemove()\n              ? []",
+        put: "              (link.dark(STORE_APP) && mine) || !mayAddRemove()\n              ? []",
+        more: [{ find: "mayChange({ down: link.down,", put: "mayChange({ down: false," }],
+    },
     // ---- what is kept, and when ----
     { name: "the layout handed back is not put in the account's settings", own: true, file: MAIN, find: "            putSettings(arranged(layout));", put: '            console.warn("home: not kept", layout.pages.length);' },
     { name: "every drop is handed to be kept", own: true, file: TSX, find: "        land(f, air.key, made.into ?? null);", put: "        land(f, air.key, made.into ?? null);\n        dirty = false;\n        props.onKeep(layout());" },

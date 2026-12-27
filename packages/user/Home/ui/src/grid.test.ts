@@ -421,8 +421,8 @@ describe("what is in front once a role is entered or left (frontAfter)", () => {
 });
 
 describe('whether "Add" and "Remove" are offered (mayChange)', () => {
-    /** The list is known; this device has no list of the account's own; the settings have a file; and this device has not seen what it holds. */
-    const FIRST = { state: "known" as const, own: false, remote: true, fileRead: false };
+    /** The page's own host is connected; the list is known; this device has no list of the account's own; the settings have a file; and this device has not seen what it holds. */
+    const FIRST = { down: false, state: "known" as const, own: false, remote: true, fileRead: false };
     it("A FIRST LIST WHILE THE ACCOUNT'S FILE COULD NOT BE READ: not offered (the file may hold a list made on another device)", () => {
         expect(mayChange(FIRST)).toBe(false);
     });
@@ -440,6 +440,12 @@ describe('whether "Add" and "Remove" are offered (mayChange)', () => {
     });
     it("nor where the chain could not be asked for the starting grid", () => {
         expect(mayChange({ ...FIRST, state: "unasked", fileRead: true })).toBe(false);
+    });
+    it("WITH NO NETWORK (the page's own host is not connected): not offered, a list of the account's own here and its file read", () => {
+        expect(mayChange({ ...FIRST, down: true, own: true, fileRead: true })).toBe(false);
+    });
+    it("nor for settings that have no file (a role's): as it was with no network", () => {
+        expect(mayChange({ ...FIRST, down: true, remote: false })).toBe(false);
     });
 });
 

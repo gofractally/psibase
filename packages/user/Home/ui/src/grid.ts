@@ -80,16 +80,18 @@ export const startCopy = (storage: Pick<Storage, "getItem" | "setItem">): { read
 export type ListState = "copy" | "known" | "unasked";
 
 /**
- * WHETHER "Add" AND "Remove" ARE OFFERED. The list is known; AND, WHERE THE PRESS WOULD WRITE THE ACCOUNT'S FIRST
- * LIST (`own` false: this device has no list of the account's own), ONLY WHERE THIS DEVICE HAS SEEN WHAT THE
- * ACCOUNT'S FILE HOLDS (`fileRead`: it was read, which "there is no file yet" is too), or the settings have no file
- * at all (`remote` false: a role's, on this device only).
+ * WHETHER "Add" AND "Remove" ARE OFFERED. The page's own host is connected (`down` false: the press writes one of
+ * the account's settings, through the dock's own plugin, and no other app's host has a say in it); the list is
+ * known; AND, WHERE THE PRESS WOULD WRITE THE ACCOUNT'S FIRST LIST (`own` false: this device has no list of the
+ * account's own), ONLY WHERE THIS DEVICE HAS SEEN WHAT THE ACCOUNT'S FILE HOLDS (`fileRead`: it was read, which
+ * "there is no file yet" is too), or the settings have no file at all (`remote` false: a role's, on this device
+ * only).
  * WHY: a first list is written whole (the starting grid as it is, with the one change), and a change made on this
  * device is kept over what the file holds when the file is next read. A file that could not be read now (the vault
  * is locked, the node is away) may hold a list the person made on another device, which this device never saw:
  * one press here would take that whole list's place, in the file too, and no word would be said.
  */
-export const mayChange = (of: { state: ListState; own: boolean; remote: boolean; fileRead: boolean }): boolean => of.state === "known" && (of.own || !of.remote || of.fileRead);
+export const mayChange = (of: { down: boolean; state: ListState; own: boolean; remote: boolean; fileRead: boolean }): boolean => !of.down && of.state === "known" && (of.own || !of.remote || of.fileRead);
 
 /**
  * WHAT ONE READING OF THE SETTINGS' FILE CAME TO (common-lib settings.ts `load`), as the dock can tell from outside

@@ -1789,9 +1789,10 @@ const storeRow = (card: StoreCard) => {
         ),
         ...(mine
             ? [el("a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "Open")]
-            : // (With no network nothing can be added: the press is not offered. The row stays, as last seen. Nor while
-              // the account's list is only this device's copy: a press is never added to a copy. Nor a first list
-              // while the account's file could not be read: `mayAddRemove`.)
+            : // (With no network nothing can be added: the press is not offered. The row stays, as last seen. The row
+              // is the store's: nor while the store's own host is not connected. Nor while the account's list is
+              // only this device's copy: a press is never added to a copy. Nor a first list while the account's
+              // file could not be read: `mayAddRemove`.)
               link.dark(STORE_APP) || !mayAddRemove()
               ? []
               : // (A list that is full takes no more, and the press says so.)
@@ -1849,7 +1850,7 @@ const drawStore = () => {
  * "REMOVE" takes the app out of the account's own list, a setting like the order; offered once the list is known
  * (never on this device's copy of it; and where it would write the account's FIRST list, only where this device has
  * seen what the account's file holds: `mayAddRemove`). WITH NO NETWORK it is not offered, as "Add" is not, and as it
- * was not before.
+ * was not before: no network is the page's own host not connected, and no other app's.
  */
 const launcher = mountLauncher($("launcher-root"));
 /** How many times the launcher handed a layout to be kept since this page was loaded (for a walk: `window.__home`). */
@@ -1881,7 +1882,7 @@ const drawLauncher = () => {
         apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),
         kept: settings?.get().launcher,
         store: STORE_APP,
-        offer: mayAddRemove() && !link.dark(STORE_APP),
+        offer: mayAddRemove(),
         shown: launcherUp() && !$("desktop").hidden,
         // (A key pressed while one of the bar's panels or another app's question is up is theirs.)
         hasKeys: () => !panel && !asking && !underBackground,
@@ -2754,11 +2755,12 @@ let settingsWatch: ReturnType<typeof watchedFile> | undefined;
 /** Where the settings in use are kept on this device (`settingsStoreFor`): which account in use this is ("": nobody). */
 let settingsKey = "";
 /**
- * WHETHER "Add" AND "Remove" ARE OFFERED NOW (grid.ts `mayChange`): the list is known, and where the press would
- * write the account's first list, only where this device has seen what the account's file holds. Where they are not,
- * nothing is shown in their place, as with no network.
+ * WHETHER "Add" AND "Remove" ARE OFFERED NOW (grid.ts `mayChange`): the page's own host is connected (the press is
+ * a write of the account's settings through the dock's own plugin: `link.down`, and no other app's host), the list
+ * is known, and where the press would write the account's first list, only where this device has seen what the
+ * account's file holds. Where they are not, nothing is shown in their place.
  */
-const mayAddRemove = (): boolean => !!settings && mayChange({ state: list.state(), own: settings.get().apps !== undefined, remote: settings.remote, fileRead: settingsRead.get(settingsKey) === true });
+const mayAddRemove = (): boolean => !!settings && mayChange({ down: link.down, state: list.state(), own: settings.get().apps !== undefined, remote: settings.remote, fileRead: settingsRead.get(settingsKey) === true });
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (text: string) => {
     // (A plugin's answer writes bytes as hex in capitals; the vault's in small letters.)
