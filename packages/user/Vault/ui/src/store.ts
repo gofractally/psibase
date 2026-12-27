@@ -17,7 +17,7 @@
 //   within some hours of the passkey's last use. What hands a secret OUT of
 //   the vault (a recovery phrase, the backup file, the signing key, a
 //   terminal's sign-in, destroying keys) asks for the passkey anew each
-//   time (`markProved` / `takeProved`).
+//   time (`remember` with `fresh` / `takeProved`).
 //
 // Both are in this origin's IndexedDB. Script on any other origin,
 // Supervisor's included, cannot read either.
@@ -100,6 +100,14 @@ export interface VaultRecord {
      */
     lockedAt?: number;
     /**
+     * HOW OFTEN THIS VAULT WAS LOCKED, by whatever locked it: its holder, a sign-out of its account, a page that
+     * found the account left. EVERY lock raises it, also the lock of a vault that is locked already (`lock`). Not a
+     * time and nothing secret: an unlock reads it where it begins and writes only where it has not moved since
+     * (`Begun`, `remember`, `addWrapper`, `create`), so that an unlock begun before a lock never lands after it
+     * (gofractally/psibase#3462). Absent: never locked, 0 (`locksOf`).
+     */
+    locks?: number;
+    /**
      * WHAT LAST OPENED THIS VAULT WAS NO PASSKEY: the account's secret key was typed in a passkey's place, and the id
      * its wrapper is kept under only stands in for a passkey's (passkey/secret-key.ts). Kept in the clear, as the id
      * is; it opens nothing, and says only which question the vault's pages ask first while the vault is locked: the
@@ -111,6 +119,39 @@ export interface VaultRecord {
 
 /** The mark of a vault that is opened with its account's secret key: read here and nowhere else. */
 export const opensByKey = (record: Pick<VaultRecord, "byKey"> | undefined): boolean => record?.byKey === true;
+
+/** How often a vault was locked (`VaultRecord.locks`); 0 for one that never was, and where there is no vault. */
+export const locksOf = (record: Pick<VaultRecord, "locks"> | undefined): number => record?.locks ?? 0;
+
+/** What an unlock that began before a lock ends with: the passkey used again begins a new one. */
+export const LOCKED_MEANWHILE = "The vault was locked while it was being opened. Use the passkey again.";
+export class LockedMeanwhile extends Error {
+    constructor() {
+        super(LOCKED_MEANWHILE);
+    }
+}
+
+/**
+ * WHAT AN UNLOCK READS WHERE IT BEGINS, which is where the person is asked for the passkey, and holds its writes to:
+ * the write that opens the vault, the one that makes it, and the one that gives a passkey a wrapper of its secret are
+ * each made only where this still stands, inside the transaction that makes it. Where it does not, that write is not
+ * made and the unlock gives up (`LockedMeanwhile`).
+ */
+export interface Begun {
+    /** The vault's count of locks as it was then (`locksOf`). */
+    locks: number;
+    /**
+     * WHERE THE ACCOUNT HAD NO VAULT HERE THEN, and so no count: what else of the account is kept here that a
+     * sign-out removes (its kept keys: keystore.ts `keptKeysThen`). The making of the vault reads them again in its
+     * own transaction (`create`).
+     */
+    beside?: Beside;
+}
+/** Other things kept in this store, by id, and whether they still stand as they were first read: `now` is each of them as it is read again, in the order of `ids`. */
+export interface Beside {
+    ids: readonly string[];
+    stand: (now: readonly unknown[]) => boolean;
+}
 
 /** What the encrypted state holds. */
 export interface Contents {
@@ -167,7 +208,60 @@ const run = async <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRe
 
 export const load = (id: string) =>
     run<VaultRecord | undefined>("readonly", (s) => s.get(id));
-const save = (record: VaultRecord) => run("readwrite", (s) => s.put(record));
+
+/**
+ * THE ONE WAY A VAULT'S RECORD IS WRITTEN (gofractally/psibase#3462): READ AND WRITTEN IN ONE TRANSACTION. Each writer
+ * read the record in one transaction and wrote the whole of it back in another, and whatever another tab had written
+ * between the two was lost: a lock (the vault was open again), a passkey's wrapper, a sub-seed.
+ *
+ * `change` is handed the record AS IT IS NOW (none: there is no such vault) and answers the record to keep in its
+ * place, or nothing where nothing is to be written. What was written is answered.
+ *
+ * `change` RUNS INSIDE THE TRANSACTION AND WAITS FOR NOTHING: a transaction ends once its requests are answered and
+ * nothing more was asked of it. A writer that needs WebCrypto (a wrapper, a sealing) does that work BEFORE it calls
+ * this, and its `change` looks whether the record is still the one the work was done for (the count of locks, the
+ * state's nonce). NO WRITER KEEPS A RECORD ACROSS AN `await` TO WRITE IT BACK.
+ *
+ * `beside`: the ids of other things kept in this store that are read IN THE SAME TRANSACTION and handed to `change`
+ * as they are now, in that order (`create`).
+ *
+ * A `change` that throws writes nothing, and its error is this call's. (It is caught inside the answer it runs in: a
+ * browser aborts a transaction whose request's answer lets an error out.)
+ */
+const update = async (
+    id: string,
+    change: (record: VaultRecord | undefined, beside: readonly unknown[]) => VaultRecord | undefined,
+    beside: readonly string[] = [],
+): Promise<VaultRecord | undefined> => {
+    const db = await open();
+    try {
+        return await new Promise<VaultRecord | undefined>((resolve, reject) => {
+            const tx = db.transaction(STORE, "readwrite");
+            const s = tx.objectStore(STORE);
+            // (Answered in the order they are asked: the others are there when the record's own read answers.)
+            const others = beside.map((other) => s.get(other) as IDBRequest<unknown>);
+            const read = s.get(id) as IDBRequest<VaultRecord | undefined>;
+            let ended: { written: VaultRecord | undefined } | { failed: unknown } | undefined;
+            read.onsuccess = () => {
+                try {
+                    const written = change(
+                        read.result,
+                        others.map((other) => other.result),
+                    );
+                    if (written) s.put(written);
+                    ended = { written };
+                } catch (failed) {
+                    ended = { failed };
+                }
+            };
+            tx.oncomplete = () => (ended && "failed" in ended ? reject(ended.failed) : resolve(ended?.written));
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
+    } finally {
+        db.close();
+    }
+};
 
 // Other things this origin keeps beside the vaults, each under an id of
 // its own kind (the key store's records: keystore.ts).
@@ -258,9 +352,7 @@ export const wrapperUnit = async (id: string, credentialId: Uint8Array): Promise
 export const takeWrapperUnit = async (unit: WrapperUnit): Promise<boolean> => {
     if (unit?.version !== 1) return false;
     const id = vaultId(unit.chain, unit.account);
-    if (await load(id)) return false;
-    await save({ id, revision: unit.revision, wrappers: [unit.wrapper], state: unit.state });
-    return true;
+    return (await update(id, (there) => (there ? undefined : { id, revision: unit.revision, wrappers: [unit.wrapper], state: unit.state }))) !== undefined;
 };
 
 /** Where the node's copy of a wrapper will be written. It stores nothing: the copy is not built. */
@@ -275,12 +367,26 @@ const copied = async (id: string) => {
     }
 };
 
-/** A new vault: its first wrapper, and its state if it is being restored. Never over one that exists. */
-export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"], provisional = false, rooted = false) => {
-    const there = await load(id);
-    // Only over one that was made for an account that never came to be.
-    if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
-    await save({ id, revision: 1, wrappers: [wrapper], state, ...(provisional ? { provisional } : {}), ...(rooted ? { rooted } : {}) });
+/**
+ * A new vault: its first wrapper, and its state if it is being restored. Never over one that exists: of two makings
+ * in the same moment one makes it and the other is told there is one.
+ *
+ * `begun`: what the unlock that makes it read where it began. THE MAKING HOLDS ITSELF TO IT, in its own transaction:
+ * the count of what it replaces (a sign-up's vault that is started again) is the one read then, and what else of the
+ * account was kept here then (`Begun.beside`: its kept keys, which a sign-out removes) is read again and still
+ * stands. Where not, nothing is made (`LockedMeanwhile`). The count of a vault that is replaced is carried over.
+ */
+export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"], provisional = false, rooted = false, begun?: Begun) => {
+    await update(
+        id,
+        (there, beside) => {
+            // Only over one that was made for an account that never came to be.
+            if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
+            if (begun && (locksOf(there) !== begun.locks || begun.beside?.stand(beside) === false)) throw new LockedMeanwhile();
+            return { id, revision: 1, wrappers: [wrapper], state, ...(provisional ? { provisional } : {}), ...(rooted ? { rooted } : {}), ...(there?.locks ? { locks: there.locks } : {}) };
+        },
+        begun?.beside?.ids,
+    );
     await copied(id);
 };
 
@@ -288,11 +394,16 @@ export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["
  * One more passkey opens this vault: its wrapper of V is added beside the
  * ones that are there (section 10: both stand until the old one is taken
  * away, which is harmless).
+ *
+ * `since`: the vault's count of locks where the unlock that adds it began. The wrapper holds a V that was read from
+ * the open vault: where the vault was locked since, it is not added (`LockedMeanwhile`).
  */
-export const addWrapper = async (id: string, wrapper: Wrapper) => {
-    const record = await load(id);
-    if (!record) throw new Error("No vault to add a passkey to.");
-    await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
+export const addWrapper = async (id: string, wrapper: Wrapper, since: number) => {
+    await update(id, (record) => {
+        if (!record) throw new Error("No vault to add a passkey to.");
+        if (locksOf(record) !== since) throw new LockedMeanwhile();
+        return { ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] };
+    });
     await copied(id);
 };
 
@@ -302,26 +413,32 @@ export const addWrapper = async (id: string, wrapper: Wrapper) => {
  * later takes the mark away, and a vault from before gets its mark the next time its key opens it.
  */
 export const noteOpenedBy = async (id: string, byKey: boolean) => {
-    const record = await load(id);
-    if (!record || opensByKey(record) === byKey) return;
-    const { byKey: _was, ...rest } = record;
-    await save({ ...rest, ...(byKey ? { byKey: true as const } : {}) });
+    await update(id, (record) => {
+        if (!record || opensByKey(record) === byKey) return undefined;
+        const { byKey: _was, ...rest } = record;
+        return { ...rest, ...(byKey ? { byKey: true as const } : {}) };
+    });
 };
+
+/** Whether something is still to be said of P in this record: there is a vault, its V is not known to be P, and no P is kept beside it. */
+const lacksPortable = (record: VaultRecord | undefined): record is VaultRecord => !!record && !record.rooted && !record.portable;
 
 /** This vault's V was found to be P itself (a vault restored from a backup file of a vault made by the same passkey). */
 export const markRooted = async (id: string) => {
-    const record = await load(id);
-    if (!record || record.rooted || record.portable) return;
-    await save({ ...record, rooted: true });
+    await update(id, (record) => (lacksPortable(record) ? { ...record, rooted: true } : undefined));
 };
 
-/** Keeps P beside a V that is not P, under `key` (derive.ts `portableWrapKey` of V). Once: what is kept is never replaced. */
+/**
+ * Keeps P beside a V that is not P, under `key` (derive.ts `portableWrapKey` of V). Once: what is kept is never
+ * replaced. SEALED BEFORE THE WRITE (`update` waits for nothing), and written only where none is kept by then. It
+ * looks at no count of locks: what it keeps is sealed and opens nothing by itself.
+ */
 export const keepPortable = async (id: string, key: Uint8Array, p: Uint8Array) => {
-    const record = await load(id);
-    if (!record || record.rooted || record.portable) return;
+    // (Looked at first only to spare the sealing where there is nothing to keep: the write looks again.)
+    if (!lacksPortable(await load(id))) return;
     const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad(id) }, await aes(key, ["encrypt"]), p as BufferSource);
-    await save({ ...record, portable: { nonce, data: new Uint8Array(data) } });
+    const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad(id) }, await aes(key, ["encrypt"]), p as BufferSource));
+    await update(id, (record) => (lacksPortable(record) ? { ...record, portable: { nonce, data } } : undefined));
 };
 
 /**
@@ -341,49 +458,86 @@ export const portableOf = async (id: string, v: Uint8Array, key: Uint8Array): Pr
 
 /** The account exists and its passkey opened this vault: it is the account's from now on. */
 export const confirm = async (id: string) => {
-    const record = await load(id);
-    if (record?.provisional) {
-        delete record.provisional;
-        await save(record);
-    }
+    await update(id, (record) => {
+        if (!record?.provisional) return undefined;
+        const { provisional: _was, ...own } = record;
+        return own;
+    });
 };
 
-export const readContents = async (id: string, stateKey: Uint8Array): Promise<Contents> => {
-    const record = await load(id);
-    if (!record?.state) return { imported: {} };
-    const plain = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: record.state.nonce as BufferSource, additionalData: aad(id) },
-        await aes(stateKey, ["decrypt"]),
-        record.state.data as BufferSource,
-    );
+/** What a sealed state holds, opened with the state key; nothing yet where there is no state. */
+const openState = async (id: string, stateKey: Uint8Array, state: VaultRecord["state"]): Promise<Contents> => {
+    if (!state) return { imported: {} };
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: state.nonce as BufferSource, additionalData: aad(id) }, await aes(stateKey, ["decrypt"]), state.data as BufferSource);
     return JSON.parse(new TextDecoder().decode(plain)) as Contents;
 };
 
-/** Replaces the state, as the next revision. */
-export const writeContents = async (id: string, stateKey: Uint8Array, contents: Contents) => {
-    const record = await load(id);
-    if (!record) throw new Error("No vault to write to.");
-    const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const data = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv: nonce, additionalData: aad(id) },
-        await aes(stateKey, ["encrypt"]),
-        new TextEncoder().encode(JSON.stringify(contents)),
-    );
-    await save({ ...record, revision: record.revision + 1, state: { nonce, data: new Uint8Array(data) } });
-    await copied(id);
+export const readContents = async (id: string, stateKey: Uint8Array): Promise<Contents> => openState(id, stateKey, (await load(id))?.state);
+
+/** Whether two sealed states are one and the same sealing: each sealing has a nonce of its own. */
+const sameState = (a: VaultRecord["state"], b: VaultRecord["state"]): boolean =>
+    a === undefined || b === undefined ? a === b : a.nonce.length === b.nonce.length && a.nonce.every((byte, i) => byte === b.nonce[i]);
+
+/** How often a change to the state is made again on a state that another writer replaced meanwhile, before it fails in words. */
+const EDIT_TRIES = 4;
+
+/**
+ * CHANGES WHAT THE STATE HOLDS, as the next revision. `edit` is handed what the state holds NOW and changes it in
+ * place; where it throws, nothing is written and its error is this call's.
+ *
+ * THE CHANGE IS MADE ON THE STATE THAT IS REALLY THERE. A state is opened and sealed with WebCrypto, which a write's
+ * transaction cannot wait for (`update`): so the state is read, opened, changed and sealed first, and written ONLY
+ * WHERE THE RECORD STILL HOLDS THE STATE THAT WAS READ. Where another writer replaced it meanwhile, the whole is done
+ * again on what is there now (`edit` is called again, and may refuse now what it did before: a sub-seed that the
+ * other writer made). A few times; then it fails in words, with nothing written.
+ */
+export const editContents = async (id: string, stateKey: Uint8Array, edit: (contents: Contents) => void): Promise<void> => {
+    for (let tries = 0; tries < EDIT_TRIES; ++tries) {
+        const read = await load(id);
+        if (!read) throw new Error("No vault to write to.");
+        const contents = await openState(id, stateKey, read.state);
+        edit(contents);
+        const nonce = crypto.getRandomValues(new Uint8Array(12));
+        const data = new Uint8Array(
+            await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad(id) }, await aes(stateKey, ["encrypt"]), new TextEncoder().encode(JSON.stringify(contents))),
+        );
+        const written = await update(id, (record) => {
+            if (!record) throw new Error("No vault to write to.");
+            return sameState(record.state, read.state) ? { ...record, revision: record.revision + 1, state: { nonce, data } } : undefined;
+        });
+        if (written) {
+            await copied(id);
+            return;
+        }
+    }
+    throw new Error("The vault's contents kept changing while they were being written. Try again.");
 };
 
-/** Keeps V usable across page loads, until the vault is locked (`lock`) or the account signed out. */
-export const remember = async (id: string, v: Uint8Array) => {
-    const record = await load(id);
-    if (!record) throw new Error("No vault to unlock.");
+/** How long a passkey prompt made for the vault's page stays good for its action. */
+const PROVED_MS = 5 * 60 * 1000;
+
+/**
+ * Keeps V usable across page loads, until the vault is locked (`lock`) or the account signed out.
+ *
+ * `since`: the vault's count of locks where this unlock began (`Begun`). V IS KEPT ONLY WHERE THE VAULT WAS NOT LOCKED
+ * SINCE: an unlock that was begun before a lock does not land after it (`LockedMeanwhile`), and the vault stays
+ * locked. `fresh`: the passkey was used just now for the vault's own page, which may then do the one thing it asked
+ * for (`takeProved`); said in the same write, so that it is never said of a vault this unlock did not open.
+ *
+ * (The key V is kept under is made and V sealed BEFORE the write: `update` waits for nothing.)
+ */
+export const remember = async (id: string, v: Uint8Array, since: number, fresh = false) => {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
         "encrypt",
         "decrypt",
     ]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, v as BufferSource);
-    await save({ ...record, cache: { key, iv, data } });
+    await update(id, (record) => {
+        if (!record) throw new Error("No vault to unlock.");
+        if (locksOf(record) !== since) throw new LockedMeanwhile();
+        return { ...record, cache: { key, iv, data }, ...(fresh ? { proved: Date.now() + PROVED_MS } : {}) };
+    });
 };
 
 /** V, if the vault is unlocked here. */
@@ -456,27 +610,28 @@ export const terminalNoteId = (chainIdHex: string, account: string) => `terminal
  * vault's that finds the account left (`forgetStaleKeys`; enter/page.ts).
  * The passkey used to sign in again is what opens it, and where a page
  * closes the vault that passkey was used before the page ran.
+ *
+ * EVERY LOCK RAISES THE VAULT'S COUNT (`VaultRecord.locks`), ALSO THE LOCK OF A VAULT THAT IS LOCKED ALREADY: an
+ * unlock that is under way in another tab reads the count where it began and keeps V only where it has not moved
+ * (`remember`). A sign-out's lock of a locked vault wrote nothing, and an unlock begun before it landed after it.
+ * (`lockedAt` is said as before: only where the vault was open and its holder locked it.)
  */
 export const lock = async (id: string, byHolder = true) => {
-    const record = await load(id);
-    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined, ...(byHolder ? { lockedAt: Date.now() } : {}) });
+    await update(id, (record) => {
+        if (!record) return undefined;
+        const { cache, proved: _proved, ...rest } = record;
+        return { ...rest, locks: locksOf(record) + 1, ...(cache && byHolder ? { lockedAt: Date.now() } : {}) };
+    });
 };
 
-/** How long a passkey prompt made for the vault's page stays good for its action. */
-const PROVED_MS = 5 * 60 * 1000;
-
-export const markProved = async (id: string) => {
-    const record = await load(id);
-    if (record) await save({ ...record, proved: Date.now() + PROVED_MS });
-};
 export const isProved = async (id: string) => ((await load(id))?.proved ?? 0) > Date.now();
 /** True once, if the passkey was just used for the vault's page. */
-export const takeProved = async (id: string) => {
-    const record = await load(id);
-    if (!record || (record.proved ?? 0) <= Date.now()) return false;
-    await save({ ...record, proved: undefined });
-    return true;
-};
+export const takeProved = async (id: string) =>
+    (await update(id, (record) => {
+        if (!record || (record.proved ?? 0) <= Date.now()) return undefined;
+        const { proved: _spent, ...rest } = record;
+        return rest;
+    })) !== undefined;
 
 // A vault read from a backup file, waiting for the account's passkey to be
 // used so that it can be wrapped under it. Kept as the unlocked cache is:

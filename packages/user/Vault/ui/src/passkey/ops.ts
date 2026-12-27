@@ -16,8 +16,8 @@
 // sealed to it (`pk/key-finish`), and dropped where nothing was
 // (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptStands, signAsAccount, signedOutHere, signingKeyForGrant } from "../keystore";
-import { openWith } from "../session";
+import { NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptKeysThen, keptStands, signAsAccount, signedOutHere, signingKeyForGrant } from "../keystore";
+import { idOf, openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
 import { epochs, presentEpoch, raiseEpoch } from "../enter/epoch";
@@ -34,7 +34,7 @@ import {
     saysHeld,
     sealFor,
 } from "../enter/transport";
-import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
+import { type Begun, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, load, locksOf, putRecord, seesOwnPage, terminalNoteId } from "../store";
 import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 
@@ -179,17 +179,51 @@ export const holdAndDescribe = async (
     }
 };
 
+/** The account's vault record as it is where an unlock of it begins, and what that unlock holds itself to. */
+const begins = async (account: string): Promise<{ record: VaultRecord | undefined; begun: Begun }> => {
+    const record = await load(await idOf(account));
+    // (Where there is a vault, its count of locks. Where there is none there is no count: then what else of the
+    // account a sign-out takes away here, its kept keys, which the making reads again. keystore.ts `keptKeysThen`.)
+    return { record, begun: { locks: locksOf(record), ...(record ? {} : { beside: await keptKeysThen(account) }) } };
+};
+
+/**
+ * WHERE AN UNLOCK OF `account`'S VAULT BEGINS: what it reads there and holds every write of its to (store.ts `Begun`;
+ * gofractally/psibase#3462). An unlock that was begun before a lock, a sign-out's too, must not land after it.
+ *
+ * CALLED BEFORE THE PERSON IS ASKED FOR THE PASSKEY where the question and the opening are in one document, so that a
+ * sign-out made in another tab while the passkey sheet is open is seen (`beginUnlock` is this for the page that only
+ * opens the vault). Where the passkey was answered on another page and what it unlocked is held: BEFORE WHAT IS HELD
+ * IS READ (`passkeyOp`; enter/page.ts). A sign-out ends every hold (enter/epoch.ts, gofractally/psibase#3451): one
+ * that came before this reading leaves nothing to take, and one that comes after it moves the count read here.
+ */
+export const unlockBegins = async (account: string): Promise<Begun> => (await begins(account)).begun;
+
+/**
+ * THE SAME, FOR A PAGE THAT ASKS FOR THE PASSKEY AND THEN OPENS THE VAULT: `record` is the vault's record as it is now
+ * (the page names the passkey to ask for by it), and `open` opens the vault with what the passkey unlocked, held to
+ * what was read here.
+ */
+export const beginUnlock = async (account: string) => {
+    const { record, begun } = await begins(account);
+    return {
+        record,
+        open: (kept: Unlocked, fresh: boolean, forNewAccount = false, startAgain = forNewAccount) => openVaultWith(kept, account, fresh, begun, forNewAccount, startAgain),
+    };
+};
+
 /**
  * Opens (or makes) `account`'s vault with what its passkey unlocked. The
- * wrap key is made, used and wiped here.
+ * wrap key is made, used and wiped here. `begun`: what this unlock read
+ * where it began (`unlockBegins`); every caller reads it there.
  */
-export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, forNewAccount = false, startAgain = forNewAccount) => {
+export const openVaultWith = async (kept: Unlocked, account: string, fresh: boolean, begun: Begun, forNewAccount = false, startAgain = forNewAccount) => {
     const key = vaultWrapKey(kept.chainId, kept.root, numberOf(account));
     // (P: the vault's secret from this passkey. Made and wiped with the wrap key; session.ts says what it is for.)
     const derived = vaultSecretOf(kept.chainId, kept.root, numberOf(account));
     try {
         // (And which kind of thing this is, for the vault's record: the account's secret key, typed, or a passkey.)
-        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept));
+        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept), begun);
     } finally {
         key.fill(0);
         derived.fill(0);
@@ -227,9 +261,10 @@ export const keepActiveKey = async (kept: Unlocked, account: string, ownerSeq: b
  * The account is signed in on this browser: its vault is opened (or made)
  * with its passkey, and its active key, derived here, is put in the
  * vault's key store, where the plugins have it sign the account's
- * transactions. The key is never anywhere but this origin.
+ * transactions. The key is never anywhere but this origin. `begun`: what
+ * this unlock read where it began (`unlockBegins`).
  */
-export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): Promise<Adopted> => {
+export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint, begun: Begun): Promise<Adopted> => {
     let vault: Adopted["vault"] = "unlocked";
     // THE VAULT IS MADE AND OPENED IN THE VAULT'S OWN STORAGE ONLY. A frame
     // that does not see it (place.ts: under Supervisor's sign-in page, in a
@@ -240,7 +275,9 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
     // (enter/page.ts).
     if (await seesOwnPage()) {
         try {
-            vault = await openVaultWith(kept, account, false);
+            // (Where the vault was locked since the unlock began, this fails and NO KEY IS KEPT below: the account
+            // was signed out meanwhile.)
+            vault = await openVaultWith(kept, account, false, begun);
         } catch (e) {
             if (!(e instanceof Error && e.message === "wrong-passkey")) throw e;
             vault = "wrong-passkey";
@@ -415,8 +452,9 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // keys, and the epoch is the one thing that crosses to the copies kept under other pages: a store that
             // fails at a step here must not leave those standing, nor leave the request or what is in transit.
             // The person's "Try again" does every step again, and each is safe to do twice: a key, a grant or a
-            // request that is gone is not deleted again, a locked vault is not saved again, the epoch goes up by
-            // one more, and the node ends a session that is ended already.
+            // request that is gone is not deleted again, a locked vault stays locked (its count of locks goes up
+            // by one more: store.ts `lock`), the epoch goes up by one more, and the node ends a session that is
+            // ended already.
             const failures: unknown[] = [];
             const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
             // (The account's signing key and its grants kept here go, and its vault here is locked: keystore.ts.)
@@ -588,6 +626,10 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             return (note ? { at: note.at, publicKey: note.publicKey } : {}) satisfies TerminalNote;
         }
     }
+    // WHAT AN UNLOCK HOLDS ITSELF TO IS READ BEFORE WHAT THE PASSKEY UNLOCKED IS READ FROM WHERE IT IS HELD
+    // (`unlockBegins`): a sign-out that lands right after the hold was read moves the count read here, and the
+    // opening below gives up.
+    const begun = request.op === "pk/adopt" || request.op === "pk/open-vault" ? await unlockBegins(String(request.account)) : undefined;
     const kept = await held(request.handle);
     try {
         switch (request.op) {
@@ -618,7 +660,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             }
             case "pk/adopt":
                 // (Awaited here: what `kept` holds is wiped when this returns.)
-                return await adopt(kept, request.account, seq(request.ownerSeq), seq(request.activeSeq));
+                return await adopt(kept, request.account, seq(request.ownerSeq), seq(request.activeSeq), begun!);
             case "pk/list-locator":
                 return { locator: bytesToHex(listLocator(kept.chainId, kept.root)) };
             case "pk/list-open": {
@@ -641,7 +683,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
                 // (Only in the vault's own storage: see `adopt`.)
                 if (!(await seesOwnPage())) return { outcome: "unlocked" };
                 try {
-                    return { outcome: await openVaultWith(kept, request.account, false) };
+                    return { outcome: await openVaultWith(kept, request.account, false, begun!) };
                 } catch (e) {
                     if (e instanceof Error && e.message === "wrong-passkey") return { outcome: "wrong-passkey" };
                     throw e;

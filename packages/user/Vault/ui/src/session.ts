@@ -76,12 +76,14 @@ export const createErasable = async (account: string, service: string, name: str
     if (!v) throw new Error("the vault is locked");
     try {
         const key = stateKey(v, { chainId: await chainId(), account });
-        const contents = await store.readContents(id, key);
         const at = `${service}\n${name}`;
-        contents.erasable ??= {};
-        if (contents.erasable[at]) throw new Error("That sub-seed exists already.");
-        contents.erasable[at] = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-        await store.writeContents(id, key, contents);
+        // (Made on the state that is there when it is written: store.ts `editContents`. Of two that ask for the same
+        // sub-seed in the same moment one makes it, and the other is told that it exists.)
+        await store.editContents(id, key, (contents) => {
+            contents.erasable ??= {};
+            if (contents.erasable[at]) throw new Error("That sub-seed exists already.");
+            contents.erasable[at] = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+        });
     } finally {
         v.fill(0);
     }
@@ -98,11 +100,11 @@ export const destroyErasable = async (account: string, service: string, name: st
     try {
         const id = await idOf(account);
         const key = stateKey(v, { chainId: await chainId(), account });
-        const contents = await store.readContents(id, key);
         const at = `${service}\n${name}`;
-        if (!contents.erasable?.[at]) throw new Error("That sub-seed is already gone.");
-        delete contents.erasable[at];
-        await store.writeContents(id, key, contents);
+        await store.editContents(id, key, (contents) => {
+            if (!contents.erasable?.[at]) throw new Error("That sub-seed is already gone.");
+            delete contents.erasable[at];
+        });
     } finally {
         v.fill(0);
     }
@@ -163,67 +165,87 @@ export const openWith = async (
      * while the vault is locked its pages then ask for the key, and name no passkey to the device.
      */
     byKey = false,
+    /**
+     * WHAT THIS UNLOCK READ WHERE IT BEGAN: where the person was asked for the passkey, or, where the passkey was
+     * answered on another page, before what it unlocked was read from where it is held (passkey/ops.ts
+     * `unlockBegins`). EVERY WRITE BELOW THAT OPENS THE VAULT, MAKES IT, OR GIVES A PASSKEY A WRAPPER OF ITS V HOLDS
+     * ITSELF TO IT, inside its own transaction (store.ts `Begun`): a lock since then, a sign-out's too, and the
+     * opening gives up with `LockedMeanwhile` and the vault stays locked (gofractally/psibase#3462). None (a test,
+     * a caller that asked no question): what the first reading of the record below shows.
+     */
+    begun?: store.Begun,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
-    let record = await store.load(id);
+    const found = await store.load(id);
+    const began = begun ?? { locks: store.locksOf(found) };
     // A vault left by a sign-up that was given up holds nothing and was
     // wrapped for a passkey that is gone: a new sign-up starts it again.
-    if (record?.provisional && forNewAccount && startAgain) record = undefined;
+    const record = found?.provisional && forNewAccount && startAgain ? undefined : found;
     let outcome: "created" | "restored" | "unlocked" = "unlocked";
     let v: Uint8Array | undefined;
-    if (!record) {
-        const restoring = forNewAccount ? undefined : await store.takeRestore(id);
-        // V COMES FROM THE PASSKEY (2026-12-10): P. A backup file's V is the vault it was saved from, whatever
-        // made that one.
-        v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
-        await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount, !!derived && same(v, derived));
-        outcome = restoring ? "restored" : "created";
-    } else {
-        for (const wrapper of record.wrappers) {
-            try {
-                v = await store.unwrap(id, key, wrapper);
-                break;
-            } catch {
-                // Not this wrapper's key.
+    try {
+        if (!record) {
+            const restoring = forNewAccount ? undefined : await store.takeRestore(id);
+            // V COMES FROM THE PASSKEY (2026-12-10): P. A backup file's V is the vault it was saved from, whatever
+            // made that one.
+            v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
+            // (Wrapped BEFORE the vault is made: the making reads and writes in one transaction, which waits for
+            // nothing. It makes nothing where what this unlock read as it began no longer stands.)
+            await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount, !!derived && same(v, derived), began);
+            outcome = restoring ? "restored" : "created";
+        } else {
+            for (const wrapper of record.wrappers) {
+                try {
+                    v = await store.unwrap(id, key, wrapper);
+                    break;
+                } catch {
+                    // Not this wrapper's key.
+                }
+            }
+            if (!v) {
+                // The account's passkey was replaced (it was recovered with a
+                // new one). If the vault is unlocked here, V is at hand: it is
+                // wrapped for the new passkey too, checked to open with it,
+                // and from now on the new passkey opens the vault (section
+                // 10). If the vault is locked, nothing here can read V, and
+                // the vault is left exactly as it is: it comes back from its
+                // backup file.
+                const open = await store.recall(id);
+                if (!open) throw new Error("wrong-passkey");
+                // (From here `open` is wiped with `v`, however this ends.)
+                v = open;
+                const added = await store.wrap(id, key, credentialId, open);
+                const again = await store.unwrap(id, key, added);
+                if (again.length !== open.length || again.some((b, i) => b !== open[i])) throw new Error("wrong-passkey");
+                again.fill(0);
+                // (The wrapper holds a V read from the open vault: it is added only where the vault was not locked
+                // since this unlock began.)
+                await store.addWrapper(id, added, began.locks);
             }
         }
-        if (!v) {
-            // The account's passkey was replaced (it was recovered with a
-            // new one). If the vault is unlocked here, V is at hand: it is
-            // wrapped for the new passkey too, checked to open with it,
-            // and from now on the new passkey opens the vault (section
-            // 10). If the vault is locked, nothing here can read V, and
-            // the vault is left exactly as it is: it comes back from its
-            // backup file.
-            const open = await store.recall(id);
-            if (!open) throw new Error("wrong-passkey");
-            const added = await store.wrap(id, key, credentialId, open);
-            const again = await store.unwrap(id, key, added);
-            if (again.length !== open.length || again.some((b, i) => b !== open[i])) throw new Error("wrong-passkey");
-            again.fill(0);
-            await store.addWrapper(id, added);
-            v = open;
+        // A VAULT WHOSE V IS NOT P (made before 2026-12-10, or from a backup file of one) keeps P beside its V, the
+        // first time the passkey is used here: everything that hung off V stays as it was, and what is to be the same
+        // on every device (the settings key) comes from P. Kept once: a later passkey's P does not take its place.
+        // (Keeping P never stops a vault from opening: if it cannot be kept now, it is at the passkey's next use.)
+        if (derived) {
+            try {
+                if (same(v, derived)) await store.markRooted(id);
+                else await store.keepPortable(id, portableWrapKey(v, { chainId: await chainId(), account }), derived);
+            } catch {
+                // Not kept this time.
+            }
         }
+        if (!forNewAccount) await store.confirm(id);
+        // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
+        await store.noteOpenedBy(id, byKey);
+        // V IS KEPT, AND THE VAULT OPEN FROM HERE, ONLY WHERE IT WAS NOT LOCKED SINCE THIS UNLOCK BEGAN: where it was,
+        // this fails with `LockedMeanwhile` and the vault stays locked. That the passkey was just used (`fresh`) is
+        // said in the same write.
+        await store.remember(id, v, began.locks, fresh);
+        return outcome;
+    } finally {
+        v?.fill(0);
     }
-    // A VAULT WHOSE V IS NOT P (made before 2026-12-10, or from a backup file of one) keeps P beside its V, the
-    // first time the passkey is used here: everything that hung off V stays as it was, and what is to be the same
-    // on every device (the settings key) comes from P. Kept once: a later passkey's P does not take its place.
-    // (Keeping P never stops a vault from opening: if it cannot be kept now, it is at the passkey's next use.)
-    if (derived) {
-        try {
-            if (same(v, derived)) await store.markRooted(id);
-            else await store.keepPortable(id, portableWrapKey(v, { chainId: await chainId(), account }), derived);
-        } catch {
-            // Not kept this time.
-        }
-    }
-    if (!forNewAccount) await store.confirm(id);
-    // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
-    await store.noteOpenedBy(id, byKey);
-    await store.remember(id, v);
-    v.fill(0);
-    if (fresh) await store.markProved(id);
-    return outcome;
 };
 
 const same = (a: Uint8Array, b: Uint8Array) => {
@@ -552,19 +574,25 @@ export const importPhrase = async (account: string, service: string, name: strin
     const phrase = cleanPhrase(text);
     if (!phrase) throw new Error("That is not a recovery phrase: check each word and their order.");
     if (!name.startsWith(IMPORTED) || name.length > 32) throw new Error("That is not a name for an imported phrase.");
+    const id = await idOf(account);
+    // (The vault's count of locks, read BEFORE its secret is: what is kept again below is kept only where the vault
+    // was not locked since.)
+    const since = store.locksOf(await store.load(id));
     const v = await secretByPasskey(account);
     try {
-        const id = await idOf(account);
         const key = stateKey(v, { chainId: await chainId(), account });
-        const contents = await store.readContents(id, key);
         const at = `${service}\n${name}`;
-        if (contents.imported[at]) throw new Error("A phrase was already brought in under that name.");
-        if (Object.entries(contents.imported).some(([k, p]) => k.startsWith(`${service}\n`) && p === phrase))
-            throw new Error("That phrase was brought in before.");
-        contents.imported[at] = phrase;
-        await store.writeContents(id, key, contents);
-        // Usable at once, as after any passkey prompt.
-        await store.remember(id, v);
+        await store.editContents(id, key, (contents) => {
+            if (contents.imported[at]) throw new Error("A phrase was already brought in under that name.");
+            if (Object.entries(contents.imported).some(([k, p]) => k.startsWith(`${service}\n`) && p === phrase))
+                throw new Error("That phrase was brought in before.");
+            contents.imported[at] = phrase;
+        });
+        // Usable at once, as after any passkey prompt. NOT WHERE THE VAULT WAS LOCKED MEANWHILE (its account was
+        // signed out in another tab while the phrase was being kept): the phrase is kept, and the vault stays locked.
+        await store.remember(id, v, since).catch((e: unknown) => {
+            if (!(e instanceof store.LockedMeanwhile)) throw e;
+        });
     } finally {
         v.fill(0);
     }
