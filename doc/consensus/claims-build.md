@@ -6242,7 +6242,7 @@ it is not among the stored modules a test of the node can load.
 ### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; NOT BUILT in the C++ Transact)
 
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
-after the actions and the callbacks and only where resource monitoring is on and authority
+after the actions and the callbacks and only where a billing service is set and authority
 is enforced, reads the time (`CpuLimit::getCpuTime`) and calls
 `VirtualServer::useCpuSys(sender, nanoseconds, proofGas)`, then `finishTx`.
 
@@ -6511,8 +6511,8 @@ BUILT, and what holds it:
    G1 to G6; the transaction that makes the put and a second one after it in that block
    are billed under the pair before, and one that names that block, a block later, under
    the changed pair) (`rust/node/psinode-native/tests/system_services.rs`). Their chain
-   has resource monitoring on and, at `vserver`, a module that takes every call and does
-   nothing; the arguments are read from the transaction's trace. They show nothing of
+   has `vserver` set as the billing service and, there, a module that takes every call and
+   does nothing; the arguments are read from the transaction's trace. They show nothing of
    what a billing service does with the argument.
 3. `VirtualServer` (one build, in Rust: `packages/system/VirtualServer/service`): the
    third argument, the rate's field and its action, and the service's view in the library
@@ -7160,7 +7160,7 @@ pages of an instance not drawn, made with and grown by).
     `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` and
     `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`
     (4.7): an accepted transaction's whole stated gas reaches `useCpuSys` FROM THE RUST
-    BUILD OF `Transact`, on a chain with resource monitoring on and a module at `vserver`
+    BUILD OF `Transact`, on a chain with `vserver` set as the billing service and a module there
     that takes every call and does nothing; the third holds the pair it is stated under in
     the block that changes the pair. (Seen failing with the service handing two arguments;
     with the header's 16 bits handed as they are; with 0 handed; and, the second test and

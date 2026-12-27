@@ -4504,16 +4504,16 @@ fn a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_ch
 // runs used. A transaction with no claim states nothing: 0.
 //
 // What these tests show and what they do not: the chain has, at `vserver`,
-// a module that takes every call and does nothing, and its boot turns
-// resource monitoring on, so the Rust Transact makes the calls it makes on
-// a chain that bills, and the arguments of `useCpuSys` are read from the
-// transaction's trace. What a billing service does with them is not shown
-// here (its own tests are its package's), and neither is the C++ build of
-// Transact, which is the one in the packages.
+// a module that takes every call and does nothing, and its boot names
+// that account as the billing service, so the Rust Transact makes the
+// calls it makes on a chain that bills, and the arguments of `useCpuSys`
+// are read from the transaction's trace. What a billing service does with
+// them is not shown here (its own tests are its package's), and neither is
+// the C++ build of Transact, which is the one in the packages.
 
-/// A chain as [`chain_of_alice`] makes it, with resource monitoring on
-/// and, at `vserver`, a module that takes every call, does nothing and
-/// answers nothing ([`answers`]).
+/// A chain as [`chain_of_alice`] makes it, with `vserver` set as the
+/// billing service and, at `vserver`, a module that takes every call,
+/// does nothing and answers nothing ([`answers`]).
 fn chain_that_bills(name: &str) -> Chain {
     chain_that_bills_with(name, Vec::new())
 }
@@ -4541,12 +4541,12 @@ fn chain_that_bills_with(name: &str, mut more: Vec<(&str, u64, Vec<u8>)>) -> Cha
                         NewAccountMode::RequireNew,
                     )),
                 ),
-                // (Transact takes this from `vserver` only)
+                // (Transact takes this from the account `transact` only)
                 action(
-                    "vserver",
                     "transact",
-                    "resMonitoring",
-                    psio::to_pssz(&(true,)),
+                    "transact",
+                    "setBillingService",
+                    billing_of(Some("vserver")),
                 ),
                 action("transact", "transact", "finishBoot", Vec::new()),
             ],
@@ -5061,7 +5061,13 @@ fn only_the_account_transact_sets_the_billing_service() {
         Ok(Vec::new())
     );
     assert_eq!(billing_service(&mut chain), Some(account("biller")));
-    assert!(billing_row(&chain).is_some());
+    // THE ROW'S FORM, which both builds of the service write and the
+    // queue service reads: a record of one member, the account (one byte
+    // that says 8, then the 8 bytes of the account's number).
+    assert_eq!(
+        billing_row(&chain),
+        Some([&[8u8][..], &account("biller").value.to_le_bytes()].concat())
+    );
     // (whoever else asks is still refused, and it stays)
     refused_by(
         "transact",
@@ -16219,9 +16225,9 @@ fn auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_
 // transaction no limit of its own (`BlockContext::push_transaction`,
 // `ForkDb::push_transaction`: the time limit there is for the proofs).
 // The one limit is the one a service arms with the host call
-// `setMaxCpuTime`. `transact`, where its resource monitoring is on, names
-// the payer to the billing service (`vserver`, `setBillableAcc`); that
-// calls `cpu-limit::setCpuLimit` with a limit where billing is enabled
+// `setMaxCpuTime`. `transact`, where a billing service is set, names the
+// payer to it (`setBillableAcc`; `vserver` on these chains); that calls
+// `cpu-limit::setCpuLimit` with a limit where billing is enabled
 // and with none where it is not; and `cpu-limit` makes the host call only
 // for a limit. The run of a transaction counts no gas, and the end of the
 // block's time ends no run.
@@ -16293,24 +16299,26 @@ fn loops_for_ever(body: &str) -> Vec<u8> {
 /// (`setBillableAcc`), it calls the built `cpu-limit` in the run mode
 /// `rpc` (the value 1 of `call`'s flags): `setCpuLimit` with `limit`, as
 /// the billing service does where billing is enabled, or with none, as it
-/// does where it is not. Its own action `monitor` turns the resource
-/// monitoring of `transact` on, as the billing service's `init` does. A
-/// call of the two that is refused ends it in a trap. Any other action
-/// returns nothing.
+/// does where it is not. A call of it that is refused ends it in a trap.
+/// Any other action returns nothing. (It does not turn itself on: no
+/// billing service can. The account `transact` names it, see
+/// `setBillingService`.)
+///
+/// It stands at the account `vserver`, and has to: the built `cpu-limit`
+/// takes `setCpuLimit` from that name alone (not changed with
+/// gofractally/psibase#3467).
 fn stands_for_billing(limit: Option<std::time::Duration>) -> Vec<u8> {
     let data =
         |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("\\{byte:02x}")).collect() };
     let number = |method: &str| MethodNumber::from(method).value as i64;
     let limit = psio::to_pssz(&(limit.map(|limit| limit.as_nanos() as u64),));
-    let on = psio::to_pssz(&(true,));
-    assert!(limit.len() <= 64 && on.len() <= 64);
+    assert!(limit.len() <= 64);
     wat::parse_str(format!(
         r#"(module
   (import "env" "call"
     (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
   (memory (export "memory") 1)
   (data (i32.const 0) "{limit_bytes}")
-  (data (i32.const 64) "{on_bytes}")
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "called") (param i64 i64) (param $method i64) (param i32 i32)
     (if (i64.eq (local.get $method) (i64.const {set_billable_acc}))
@@ -16320,26 +16328,13 @@ fn stands_for_billing(limit: Option<std::time::Duration>) -> Vec<u8> {
                 (i32.const 0) (i32.const {limit_size}) (i64.const 1)
                 (i32.const 512) (i32.const 256))
               (i64.const 0))
-          (then (unreachable)))))
-    (if (i64.eq (local.get $method) (i64.const {monitor}))
-      (then
-        (if (i64.lt_s
-              (call $call (i64.const {me}) (i64.const {transact}) (i64.const {res_monitoring})
-                (i32.const 64) (i32.const {on_size}) (i64.const 0)
-                (i32.const 512) (i32.const 256))
-              (i64.const 0))
           (then (unreachable)))))))"#,
         limit_bytes = data(&limit),
         limit_size = limit.len(),
-        on_bytes = data(&on),
-        on_size = on.len(),
         me = account("vserver").value as i64,
         set_billable_acc = number("setBillableAcc"),
         cpu_limit = account("cpu-limit").value as i64,
         set_cpu_limit = number("setCpuLimit"),
-        monitor = number("monitor"),
-        transact = psibase::TRANSACTION_SERVICE.value as i64,
-        res_monitoring = number("resMonitoring"),
     ))
     .unwrap()
 }
@@ -16404,21 +16399,21 @@ fn the_process_of_one_run_under_the_hard_limit() {
         )
     };
     if billing != "none" {
-        // The resource monitoring of `transact` is turned on, in a
-        // transaction of a block before
-        let bc = chain.block();
-        bc.call_start_block().unwrap();
-        push(
-            &bc,
-            tapos_of(&chain, 5),
-            vec![action("alice", "vserver", "monitor", Vec::new())],
-        )
-        .unwrap();
-        chain.finish(bc);
+        // `transact` is told which service bills, in a block before, by
+        // the account `transact` itself
+        assert_eq!(
+            chain.call_started(
+                "transact",
+                "transact",
+                "setBillingService",
+                billing_of(Some("vserver"))
+            ),
+            Ok(Vec::new())
+        );
     }
     assert_eq!(
-        chain.call_started("alice", "transact", "isResMonitoring", Vec::new()),
-        Ok(psio::to_pssz(&(billing != "none")))
+        billing_service(&mut chain),
+        (billing != "none").then(|| account("vserver"))
     );
 
     let bc = chain.block();
@@ -16662,9 +16657,9 @@ fn cut_and_the_block_goes_on(became: &Became, named: &str) -> std::time::Duratio
 }
 
 /// THE CONTROL: WHERE BILLING ARMS A LIMIT, A RUN THAT NEVER ENDS IS CUT
-/// AT IT. The billing is there, the resource monitoring of `transact` is
-/// on, and the run of every transaction asks for a limit once and is
-/// given one. The transaction whose action never ends is ended by the
+/// AT IT. The billing is there, `transact` is told that it bills, and
+/// the run of every transaction asks for a limit once and is given one.
+/// The transaction whose action never ends is ended by the
 /// watchdog when the limit has passed and not before, with the node's
 /// words and cause; it is not in the block, and the block goes on. With
 /// either loop. This is what the two tests after it would see.
@@ -16677,8 +16672,8 @@ fn a_pushed_transaction_that_never_ends_is_cut_at_the_limit_billing_armed() {
     }
 }
 
-/// A CHAIN WITH NO BILLING SERVICE: `transact` has no row of resource
-/// monitoring, names no payer to anybody, and no run asks for a limit.
+/// A CHAIN WITH NO BILLING SERVICE: `transact` has no row that names
+/// one, names no payer to anybody, and no run asks for a limit.
 /// The run of a transaction whose action never ends must be ended by the
 /// node all the same.
 ///
@@ -16696,9 +16691,9 @@ fn a_pushed_transaction_that_never_ends_is_cut_on_a_chain_with_no_billing_servic
     }
 }
 
-/// THE BILLING SERVICE IS THERE AND BILLING IS NOT ENABLED: the resource
-/// monitoring of `transact` is on, the run of every transaction asks for
-/// a limit once, and is given none. The run of a transaction whose action
+/// THE BILLING SERVICE IS THERE AND BILLING IS NOT ENABLED: `transact`
+/// is told that it bills, the run of every transaction asks for a limit
+/// once, and is given none. The run of a transaction whose action
 /// never ends must be ended by the node all the same.
 ///
 /// IT IS NOT. As run: with either loop the transaction was still running

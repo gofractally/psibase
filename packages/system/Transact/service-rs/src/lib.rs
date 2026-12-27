@@ -37,7 +37,14 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    #[table(name = "ResMonitoringConfigTable", index = 1)]
+    // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names
+    // the account of the service this one tells of every block and every
+    // transaction, and which alone may mark a span of writes as the
+    // system's. NO ROW IS NO BILLING: no call is made, nothing is stored
+    // for it. The name of no billing service is written in this service's
+    // code: only `setBillingService` writes the row, and only this account
+    // sends it.
+    #[table(name = "BillingServiceTable", index = 1)]
     #[derive(
         Debug,
         Clone,
@@ -48,10 +55,10 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
-    pub struct ResMonitoringConfig {
-        pub enabled: bool,
+    pub struct BillingService {
+        pub service: AccountNumber,
     }
-    impl ResMonitoringConfig {
+    impl BillingService {
         #[primary_key]
         fn pk(&self) {}
     }
@@ -183,7 +190,7 @@ pub mod service {
     use crate::state::*;
     use crate::tables::*;
     use crate::AuthTarget;
-    use psibase::services::{events, virtual_server};
+    use psibase::services::events;
     use psibase::*;
 
     const WRONG_SENDER: &str = "Wrong sender";
@@ -304,8 +311,8 @@ pub mod service {
             }
         }
 
-        if res_monitoring_enabled() {
-            virtual_server::Wrapper::call().notifyBlock(stat.current.blockNum);
+        if let Some(billing) = billing() {
+            billing.notifyBlock(stat.current.blockNum);
         }
     }
 
@@ -662,27 +669,35 @@ pub mod service {
         process_transaction(transaction.bytes(), speculative);
     }
 
+    // Names the service that bills, or none (see `BillingServiceTable`).
+    // Sent by this account alone: whoever may act as `transact` decides who
+    // bills, and no service turns itself on.
     #[action]
-    fn resMonitoring(enable: bool) {
+    fn setBillingService(service: Option<AccountNumber>) {
         let _entered = enter();
-        check(get_sender() == account!("vserver"), WRONG_SENDER);
+        check(get_sender() == get_service(), WRONG_SENDER);
         crate::state::recurse();
-        ResMonitoringConfigTable::read_write()
-            .put(&ResMonitoringConfig { enabled: enable })
-            .unwrap();
-        res_monitoring_set(enable);
+        // (first: the row is the first thing the service that is set is
+        // told of)
+        set_billing_service(service);
+        let table = BillingServiceTable::read_write();
+        match service {
+            Some(service) => table.put(&BillingService { service }).unwrap(),
+            None => table.erase(&()),
+        }
     }
 
     #[action]
-    fn isResMonitoring() -> bool {
+    fn getBillingService() -> Option<AccountNumber> {
         let _entered = enter();
-        res_monitoring_enabled()
+        billing_service()
     }
 
     #[action]
     fn systemWrite(enable: bool) {
         let _entered = enter();
-        check(get_sender() == account!("vserver"), WRONG_SENDER);
+        // Only the service that bills, and nobody where none is set
+        check(billing_service() == Some(get_sender()), WRONG_SENDER);
         if enable {
             begin_system_storage();
         } else {

@@ -1631,7 +1631,7 @@ transaction service pulls it:
 
 1. In `Transact`'s `processTransaction`, after the actions and the
    `onTransaction` callbacks (`packages/system/Transact/src/Transact.cpp`,
-   the block under `resMonitoringEnabled()`), it calls
+   the block under `billingService()`), it calls
    `CpuLimit::getCpuTime()`.
 2. `CpuLimit` calls the host function `clockTimeGet` with the CPU clock
    (2 or 3). The node answers with `TransactionContext::get_billable_time`

@@ -389,14 +389,22 @@ mod service {
             psibase::claim_gas::DEFAULT_PICOSECONDS_A_UNIT,
         );
 
-        Transact::call().resMonitoring(false);
+        // THIS SERVICE DOES NOT TURN ITSELF ON (gofractally/psibase#3467):
+        // `Transact` tells it what transactions store once the account
+        // `transact` has named it (`transact::setBillingService`, the entry
+        // after `init` in this package's postinstall), from that action on.
+        // So nothing of what `init` stores is told to it, and all of it has
+        // to be in the count below: written before the db scan, or added by
+        // hand after it.
 
-        // `InitRow`, `NetworkSpecs`, and `CapacityPricing` are necessarily written
-        // after the db scan, and before resMonitoring is enabled (from where on
-        // `Transact` tells what this transaction stores, at its settlement).
-        // Therefore we must explicitly add what they are billed as into the
-        // prealloc. Everything is counted as the node counts a row: its cost,
-        // not its key and value (gofractally/psibase#2509).
+        // Event indexes: written before the scan, which counts them.
+        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("billed"), 0);
+
+        // `InitRow`, `NetworkSpecs`, `CapacityPricing` and the index's first
+        // point (`DiskSurge::initialize`) are necessarily written after the
+        // db scan. Therefore we must explicitly add what they are billed as
+        // into the prealloc. Everything is counted as the node counts a row:
+        // its cost, not its key and value (gofractally/psibase#2509).
         // (A checked sum, as `get_prealloc`'s own is, failing in the same
         // words, `disk accounting overflow`: the count of what a chain
         // stores has no bound of its own that this code could state.)
@@ -410,6 +418,12 @@ mod service {
             row_size(
                 &crate::db::write::<CapacityPricingTable, _>(),
                 &CapacityPricing::default(),
+            ),
+            row_size(
+                &crate::db::write::<IndexPointsTable, _>(),
+                &IndexPoints {
+                    points: vec![IndexPoint::default()],
+                },
             ),
         ]
         .into_iter()
@@ -439,15 +453,14 @@ mod service {
             disk_params.give_back_fee_ppm,
         );
 
-        Transact::call().resMonitoring(true);
-
-        // Event indexes
-        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("billed"), 0);
-
-        // What is there already: bytes nobody paid for.
+        // What is there already: bytes nobody paid for. (The row is there
+        // and keeps its size, here and when the surge figures are put in
+        // it: these writes add nothing to the count.)
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.account(prealloc as i128);
         pricing.put();
+        // (the surge figures in that row, and the index's first point:
+        // the row added by hand above)
         DiskSurge::initialize(&disk_params, crate::db::current_block());
     }
 

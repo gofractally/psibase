@@ -67,10 +67,6 @@ pub fn accounts() -> accounts::Actions<ServiceCaller> {
     accounts::Wrapper::call()
 }
 
-fn vserver() -> virtual_server::Actions<ServiceCaller> {
-    virtual_server::Wrapper::call()
-}
-
 /// Calls an action as it is, and aborts with it if it does
 pub fn call_action(action: &Action) -> Vec<u8> {
     call_or_abort(
@@ -179,31 +175,42 @@ pub fn signing_head() -> SigningHead {
 }
 
 // ---------------------------------------------------------------------
-// Whether resource monitoring is on, as read once in this transaction:
-// each reading is a call to open the table, which a traced transaction
-// records. Only `resMonitoring` changes the row, and it sets this.
+// The service that bills, if one is set (`BillingServiceTable`), as read
+// once in this transaction: each reading is a call to open the table,
+// which a traced transaction records. Only `setBillingService` changes
+// the row, and it sets this.
+//
+// The calls are the billing interface the library declares
+// (`psibase::services::virtual_server`), sent to the account of the row:
+// the same calls with the same arguments whichever account that is.
 
-static mut RES_MONITORING: Option<bool> = None;
+static mut BILLING_SERVICE: Option<Option<AccountNumber>> = None;
 
-pub fn res_monitoring_enabled() -> bool {
+pub fn billing_service() -> Option<AccountNumber> {
     unsafe {
-        if RES_MONITORING.is_none() {
-            let config = ResMonitoringConfigTable::read_write()
-                .get_index_pk()
-                .get(&());
-            RES_MONITORING = Some(config.is_some_and(|config| config.enabled));
+        if BILLING_SERVICE.is_none() {
+            let row = BillingServiceTable::read_write().get_index_pk().get(&());
+            BILLING_SERVICE = Some(row.map(|row| row.service));
         }
-        RES_MONITORING.unwrap()
+        BILLING_SERVICE.unwrap()
     }
 }
 
-pub fn res_monitoring_set(enable: bool) {
+/// The billing service to call, where one is set
+pub fn billing() -> Option<virtual_server::Actions<ServiceCaller>> {
+    billing_service().map(virtual_server::Wrapper::call_to)
+}
+
+/// What `setBillingService` does here, BEFORE it writes the row.
+pub fn set_billing_service(service: Option<AccountNumber>) {
     unsafe {
-        RES_MONITORING = Some(enable);
-        // Monitoring starts here: what the transaction stored before is
-        // not told at its settlement (the resource service has just
-        // counted the whole database).
-        if enable && WINDOW.open {
+        BILLING_SERVICE = Some(service);
+        // The service that is set is told from here on: what the
+        // transaction stored before is not told at its settlement (a
+        // service that counts what the chain holds has counted it before
+        // it is set). The row that names the service is written after
+        // this reading, so it is told.
+        if service.is_some() && WINDOW.open {
             let sections = WINDOW.sections;
             let start = kv_get_storage_usage();
             WINDOW = StorageWindow {
@@ -295,7 +302,7 @@ fn close_root_action() -> StorageUsage {
     unsafe {
         let now = kv_get_storage_usage();
         if WINDOW.sections > 0 {
-            // A span the resource service has open is the system's up to
+            // A span the billing service has open is the system's up to
             // here, and goes on.
             add(&mut WINDOW.system, since(now, WINDOW.section_start));
             WINDOW.section_start = now;
@@ -350,7 +357,7 @@ impl Drop for SystemStorage {
 }
 
 // Closes the window, at the return of the last action: what the system
-// stored in it, and the reading it closed at. A span the resource service
+// stored in it, and the reading it closed at. A span the billing service
 // left open is closed with it.
 fn close_storage_window() -> (StorageUsage, StorageUsage) {
     unsafe {
@@ -654,12 +661,12 @@ pub fn check_auth(
     let mut flags = 0;
     if first && !read_only {
         flags |= FIRST_AUTH_FLAG;
-        if res_monitoring_enabled() {
+        if let Some(billing) = billing() {
             // The system's own: the payer's fuel escrow may be taken here
             // and its credit row made. The check of authority below is
             // not: it runs code the account chose.
             let _system = SystemStorage::begin();
-            vserver().setBillableAcc(act.sender);
+            billing.setBillableAcc(act.sender);
         }
     }
     if read_only {
@@ -744,7 +751,7 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     unsafe {
         TRX_DATA = Some(bytes.to_vec());
         // A reading kept from an earlier transaction is not this one's
-        RES_MONITORING = None;
+        BILLING_SERVICE = None;
     }
     // FIRST READING of what the execution has stored: before anything of
     // this transaction has run or written.
@@ -777,8 +784,10 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
         record_applied(&id, tapos);
     }
 
-    if enforce_auth && res_monitoring_enabled() {
-        vserver().prestartTx(trx_sender);
+    if enforce_auth {
+        if let Some(billing) = billing() {
+            billing.prestartTx(trx_sender);
+        }
     }
 
     for (index, act) in trx.actions.iter().enumerate() {
@@ -794,11 +803,13 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
 
             // Anything that could be billed should be done after first
             // auth, because first auth may set a billable subaccount on
-            // the VirtualServer.
-            if first && res_monitoring_enabled() {
-                // The system's own (an escrow may be taken here too)
-                let _system = SystemStorage::begin();
-                vserver().useNetSys(act.sender, bytes.len() as u64);
+            // the billing service.
+            if first {
+                if let Some(billing) = billing() {
+                    // The system's own (an escrow may be taken here too)
+                    let _system = SystemStorage::begin();
+                    billing.useNetSys(act.sender, bytes.len() as u64);
+                }
             }
         }
 
@@ -840,7 +851,9 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
         }
     }
 
-    if res_monitoring_enabled() {
+    // (read here and not before: an action of the transaction may have
+    // set the service, or another, or none)
+    if let Some(billing) = billing() {
         // What the system stored after the window, up to here: on the
         // capacity curve, and nobody's charge.
         window_end = kv_get_storage_usage();
@@ -849,11 +862,11 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
             // (worked out first: reading it is part of the time billed)
             let proof_gas = stated_proof_gas(&trx);
             let cpu = cpu_limit::Wrapper::rpc().getCpuTime();
-            vserver().useCpuSys(trx.actions[0].sender, cpu.ticks() as u64, proof_gas);
+            billing.useCpuSys(trx.actions[0].sender, cpu.ticks() as u64, proof_gas);
         }
         // ONE settlement of the transaction, storage included.
         let by_action = unsafe { STORED_BY_ACTION.clone() };
-        vserver().finishTx(by_action, system_stored);
+        billing.finishTx(by_action, system_stored);
     }
 
     if let Some(indexer) = EventIndexerTable::read_write().get_index_pk().get(&()) {
@@ -863,11 +876,11 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     }
 
     // What was stored after the reading settlement was given. Nobody's
-    // charge; told to the resource service only when there is a net.
-    if res_monitoring_enabled() {
+    // charge; told to the billing service only when there is a net.
+    if let Some(billing) = billing() {
         let tail = since(kv_get_storage_usage(), window_end);
         if tail.objectiveAdded != tail.objectiveRemoved {
-            vserver().sysStored(tail);
+            billing.sysStored(tail);
         }
     }
 

@@ -29,7 +29,13 @@ data = [
 flags = ["isPrivileged"]
 server = "virtual-server"
 plugins = ["virtual-server-plugin"]
-postinstall = [{ sender = "vserver", service = "vserver", method = "init" }]
+# Two entries, in this order. `init` counts what the chain holds. Then the account `transact` names this service
+# as the one that bills (gofractally/psibase#3467): Transact names no billing service in its code and this service
+# cannot turn itself on, so the package says it here, where whoever installs the package sends it as `transact`.
+postinstall = [
+    { sender = "vserver", service = "vserver", method = "init" },
+    { sender = "transact", service = "transact", method = "setBillingService", data = { service = "vserver" } },
+]
 
 [dependencies]
 psio.workspace = true

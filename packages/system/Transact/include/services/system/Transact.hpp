@@ -166,13 +166,20 @@ namespace SystemService
    using TransactStatusTable = psibase::Table<TransactStatus, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(TransactStatusTable)
 
-   struct ResMonitoringConfig
+   // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names the
+   // account of the service this one tells of every block and every
+   // transaction, and which alone may mark a span of writes as the
+   // system's. NO ROW IS NO BILLING: no call is made, nothing is stored
+   // for it. The name of no billing service is written in this service's
+   // code: only `setBillingService` writes the row, and only this account
+   // sends it.
+   struct BillingService
    {
-      bool enabled = false;
+      psibase::AccountNumber service;
    };
-   PSIO_REFLECT(ResMonitoringConfig, enabled)
-   using ResMonitoringConfigTable = psibase::Table<ResMonitoringConfig, psibase::SingletonKey{}>;
-   PSIO_REFLECT_TYPENAME(ResMonitoringConfigTable)
+   PSIO_REFLECT(BillingService, service)
+   using BillingServiceTable = psibase::Table<BillingService, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(BillingServiceTable)
 
    // The block `startBlock` last ran in: how a transaction's check tells
    // that the block it is in was started. (The block a transaction names
@@ -362,7 +369,7 @@ namespace SystemService
       static constexpr uint64_t serviceFlags = psibase::CodeRow::isPrivileged;
 
       using Tables = psibase::ServiceTables<TransactStatusTable,
-                                            ResMonitoringConfigTable,
+                                            BillingServiceTable,
                                             BlockSummaryTable,
                                             AppliedTrxTable,
                                             CallbacksTable,
@@ -515,20 +522,30 @@ namespace SystemService
       bool checkFirstAuth(psibase::Checksum256                   id,
                           psio::pssz_view<psibase::Transaction> transaction);
 
-      /// Enable/disable resource monitoring
-      void resMonitoring(bool enable);
+      /// Names the service that bills, or none (gofractally/psibase#3467).
+      ///
+      /// While one is named, this service tells it of every block
+      /// (`notifyBlock`) and of every transaction (`prestartTx`,
+      /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
+      /// `sysStored`: the interface `VirtualServer` declares, sent to the
+      /// account named here), and takes `systemWrite` from it alone.
+      /// While none is named it makes none of these calls and stores
+      /// nothing for them: a chain that never sends this has no billing.
+      ///
+      /// The sender must be `transact` itself. No service turns itself on.
+      void setBillingService(std::optional<psibase::AccountNumber> service);
 
-      /// Returns true if resource monitoring is enabled
-      bool isResMonitoring();
+      /// The service that bills, if one is set
+      std::optional<psibase::AccountNumber> getBillingService();
 
       /// Marks what is stored from here on as the system's own, not the
       /// transaction's payer's (`enable`), until it is called again with
       /// `false` or the transaction's last action returns
-      /// (gofractally/psibase#2437). The resource service brackets with it
+      /// (gofractally/psibase#2437). The billing service brackets with it
       /// the taking of a fuel escrow and the credit row that makes: what
       /// is stored between the two calls is accounted on the capacity
-      /// curve and charged to nobody. Callable only by the VirtualServer
-      /// service.
+      /// curve and charged to nobody. Callable only by the service that
+      /// bills (`setBillingService`); by nobody where none is set.
       void systemWrite(bool enable);
 
       /// Indicates whether the caller has outstanding work
@@ -596,8 +613,8 @@ namespace SystemService
                 method(runAs, action, allowedActions),
                 method(isAuth, actions, authorizers),
                 method(checkFirstAuth, id, transaction),
-                method(resMonitoring, enable),
-                method(isResMonitoring),
+                method(setBillingService, service),
+                method(getBillingService),
                 method(systemWrite, enable),
                 method(setWork, work),
                 method(getTransaction),

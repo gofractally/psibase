@@ -24,20 +24,29 @@ namespace SystemService
 
    namespace
    {
-      // Whether resource monitoring is on, as read once in this transaction:
-      // each reading is a call to open the table, which a traced transaction
-      // records. Only `resMonitoring` changes the row, and it sets this.
-      std::optional<bool> resMonitoringCache;
+      // The service that bills, if one is set (`BillingServiceTable`), as
+      // read once in this transaction: each reading is a call to open the
+      // table, which a traced transaction records. Only `setBillingService`
+      // changes the row, and it sets this.
+      //
+      // The calls are the billing interface `VirtualServer` declares, sent
+      // to the account of the row: the same calls with the same arguments
+      // whichever account that is.
+      std::optional<AccountNumber> billingServiceCache;
+      bool                         billingServiceRead = false;
 
-      bool resMonitoringEnabled()
+      std::optional<AccountNumber> billingService()
       {
-         if (!resMonitoringCache)
+         if (!billingServiceRead)
          {
-            auto table  = Transact::Tables(Transact::service).open<ResMonitoringConfigTable>();
-            auto config = table.get({});
-            resMonitoringCache = config && config->enabled;
+            auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
+            auto row   = table.get({});
+            billingServiceCache.reset();
+            if (row)
+               billingServiceCache = row->service;
+            billingServiceRead = true;
          }
-         return *resMonitoringCache;
+         return billingServiceCache;
       }
 
       // WHAT A TRANSACTION STORED (gofractally/psibase#2437).
@@ -288,10 +297,10 @@ namespace SystemService
          snap.put({stat.head->header.time, psibase::Seconds{0}});
       }
 
-      if (resMonitoringEnabled())
+      if (auto billing = billingService())
       {
          auto _ = recurse();
-         to<VirtualServer>().notifyBlock(stat.current.blockNum);
+         to<VirtualServer>(*billing).notifyBlock(stat.current.blockNum);
       }
    }
 
@@ -1122,15 +1131,15 @@ namespace SystemService
          {
             flags |= AuthInterface::firstAuthFlag;
 
-            if (resMonitoringEnabled())
+            if (auto billing = billingService())
             {
-               // If resMonitoring is disabled, no CPU limit is set for the transaction
+               // Where no billing service is set, no CPU limit is set for the transaction
                //
                // The system's own: the payer's fuel escrow may be taken
                // here and its credit row made. The check of authority
                // below is not: it runs code the account chose.
                SystemStorage sys;
-               to<VirtualServer>().setBillableAcc(act.sender());
+               to<VirtualServer>(*billing).setBillableAcc(act.sender());
             }
          }
          if (readOnly)
@@ -1176,19 +1185,22 @@ namespace SystemService
       return enforceAuth;
    }
 
-   void Transact::resMonitoring(bool enable)
+   // Names the service that bills, or none (see `BillingServiceTable`).
+   // Sent by this account alone: whoever may act as `transact` decides who
+   // bills, and no service turns itself on.
+   void Transact::setBillingService(std::optional<psibase::AccountNumber> service)
    {
-      check(getSender() == VirtualServer::service, "Wrong sender");
+      check(getSender() == getReceiver(), "Wrong sender");
       auto _ = recurse();
 
-      Transact::Tables(Transact::service)
-          .open<ResMonitoringConfigTable>()  //
-          .put({.enabled = enable});
-      resMonitoringCache = enable;
-      // Monitoring starts here: what the transaction stored before is not
-      // told at its settlement (the resource service has just counted the
-      // whole database, `init`).
-      if (enable && storageWindow.open)
+      billingServiceCache = service;
+      billingServiceRead  = true;
+      // The service that is set is told from here on: what the transaction
+      // stored before is not told at its settlement (a service that counts
+      // what the chain holds has counted it before it is set). The row
+      // that names the service is written after this reading, so it is
+      // told.
+      if (service && storageWindow.open)
       {
          auto sections              = storageWindow.sections;
          storageWindow              = {};
@@ -1197,20 +1209,26 @@ namespace SystemService
          storageWindow.sectionStart = storageWindow.start;
          storageWindow.actionStart  = storageWindow.start;
          storageWindow.sections     = sections;
-         // (Nor what the root actions before this one stored: the
-         // resource service has counted it with the rest.)
+         // (Nor what the root actions before this one stored.)
          storedByAction.clear();
       }
+      auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
+      if (service)
+         table.put({*service});
+      else
+         table.erase({});
    }
 
-   bool Transact::isResMonitoring()
+   std::optional<psibase::AccountNumber> Transact::getBillingService()
    {
-      return resMonitoringEnabled();
+      return billingService();
    }
 
    void Transact::systemWrite(bool enable)
    {
-      check(getSender() == VirtualServer::service, "Wrong sender");
+      // Only the service that bills, and nobody where none is set
+      auto billing = billingService();
+      check(billing && *billing == getSender(), "Wrong sender");
       if (enable)
          beginSystemStorage();
       else
@@ -1335,7 +1353,7 @@ namespace SystemService
       // A reading kept from an earlier transaction is not this one's: every
       // node must read the row at the same point, whether or not it runs
       // transactions in one instance of this service.
-      resMonitoringCache.reset();
+      billingServiceRead = false;
       // FIRST READING of what the execution has stored
       // (gofractally/psibase#2437): before anything of this transaction
       // has run or written. See StorageWindow.
@@ -1392,9 +1410,10 @@ namespace SystemService
       Actor<CpuLimit> cpuLimit(Transact::service, CpuLimit::service, CallFlags::runModeRpc);
       Actor<Accounts> accounts(Transact::service, Accounts::service);
 
-      if (enforceAuth && resMonitoringEnabled())
+      if (enforceAuth)
       {
-         to<VirtualServer>().prestartTx(trxSender.value());
+         if (auto billing = billingService())
+            to<VirtualServer>(*billing).prestartTx(trxSender.value());
       }
 
       for (auto act : trx.actions())
@@ -1408,15 +1427,15 @@ namespace SystemService
             if (first)
             {
                // Anything that could be billed should be done after first auth, because first
-               //   auth may set a billable subaccount on the VirtualServer.
+               //   auth may set a billable subaccount on the billing service.
 
-               if (resMonitoringEnabled())
+               if (auto billing = billingService())
                {
                   uint64_t      netUsage = t.size();
                   AccountNumber sender   = act.sender();
                   // The system's own (an escrow may be taken here too)
                   SystemStorage sys;
-                  to<VirtualServer>().useNetSys(sender, netUsage);
+                  to<VirtualServer>(*billing).useNetSys(sender, netUsage);
                }
             }
          }
@@ -1468,7 +1487,9 @@ namespace SystemService
       }
 
       check(!trx.actions().empty(), "transaction must have at least one action");
-      if (resMonitoringEnabled())
+      // (read here and not before: an action of the transaction may have
+      // set the service, or another, or none)
+      if (auto billing = billingService())
       {
          // What the system stored after the window, up to here: on the
          // capacity curve, and nobody's charge. What settlement itself
@@ -1479,7 +1500,8 @@ namespace SystemService
          {
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
             // The C++ build of Transact bills no proof gas yet.
-            to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count(), uint64_t{0});
+            to<VirtualServer>(*billing).useCpuSys(trx.actions()[0].sender(), cpuUsage.count(),
+                                                  uint64_t{0});
          }
          // ONE settlement of the transaction, storage included: each root
          // action's net is a use of disk or a free, in order, and the
@@ -1487,7 +1509,7 @@ namespace SystemService
          // gofractally/psibase#2445). A transaction of the boot has no
          // payer: the resource service counts what it stored as bytes
          // nobody paid for.
-         to<VirtualServer>().finishTx(storedByAction, stored.system);
+         to<VirtualServer>(*billing).finishTx(storedByAction, stored.system);
       }
 
       if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
@@ -1506,11 +1528,11 @@ namespace SystemService
       // charge; told to the resource service so that the capacity curve
       // holds every byte there is, and only when there is a net (settlement
       // rewrites rows that exist, which is none).
-      if (resMonitoringEnabled())
+      if (auto billing = billingService())
       {
          auto tail = since(getStorageUsage(), stored.windowEnd);
          if (tail.objectiveAdded != tail.objectiveRemoved)
-            to<VirtualServer>().sysStored(tail);
+            to<VirtualServer>(*billing).sysStored(tail);
       }
 
       trxData = std::span<const char>{};

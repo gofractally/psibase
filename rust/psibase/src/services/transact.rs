@@ -332,15 +332,25 @@ mod service {
         unimplemented!()
     }
 
-    /// Enable/disable resource monitoring
+    /// Names the service that bills, or none (gofractally/psibase#3467).
+    ///
+    /// While one is named, this service tells it of every block
+    /// (`notifyBlock`) and of every transaction (`prestartTx`,
+    /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
+    /// `sysStored`: the interface of `services::virtual_server`, sent to
+    /// the account named here), and takes `systemWrite` from it alone.
+    /// While none is named it makes none of these calls and stores
+    /// nothing for them: a chain that never sends this has no billing.
+    ///
+    /// The sender must be `transact` itself. No service turns itself on.
     #[action]
-    fn resMonitoring(enable: bool) {
+    fn setBillingService(service: Option<AccountNumber>) {
         unimplemented!()
     }
 
-    /// Returns true if resource monitoring is enabled
+    /// The service that bills, if one is set
     #[action]
-    fn isResMonitoring() -> bool {
+    fn getBillingService() -> Option<AccountNumber> {
         unimplemented!()
     }
 
@@ -348,7 +358,8 @@ mod service {
     /// transaction's payer's (`enable`), until it is called again with
     /// `false` or the transaction's last action returns
     /// (gofractally/psibase#2437): accounted on the capacity curve and
-    /// charged to nobody. Callable only by the VirtualServer service.
+    /// charged to nobody. Callable only by the service that bills
+    /// (`setBillingService`); by nobody where none is set.
     #[action]
     fn systemWrite(enable: bool) {
         unimplemented!()
