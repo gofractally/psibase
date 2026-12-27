@@ -141,6 +141,7 @@ if(DEFINED IS_WASM)
             doc/consensus/vectors/code-entries.json
             doc/consensus/vectors/state-checksum.json
             doc/consensus/vectors/signed-transaction.json
+            doc/consensus/vectors/signing-head.json
             doc/consensus/vectors/claim-gas.json
             doc/consensus/vectors/code-id.json
             doc/consensus/host-api.json
@@ -156,8 +157,8 @@ if(DEFINED IS_WASM)
     endforeach()
 
     add_executable(psibase-common-tests ${psibase_common_tests_sources})
-    # (PSIBASE_CLAIMS_VECTORS_DIR: signed-transaction.json, claim-gas.json
-    # and code-id.json are read from it.)
+    # (PSIBASE_CLAIMS_VECTORS_DIR: signed-transaction.json,
+    # signing-head.json, claim-gas.json and code-id.json are read from it.)
     target_compile_definitions(psibase-common-tests PRIVATE
         PSIBASE_ACCOUNT_NAME_VECTORS="${psibase_common_tests_vectors}/account-names.json"
         PSIBASE_BLOCK_HEADER_V2_VECTORS="${psibase_common_tests_vectors}/block-header-v2.json"
