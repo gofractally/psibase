@@ -483,6 +483,7 @@ fn a_claim_the_reader_of_a_record_does_not_take_is_refused() {
     let file = vectors("signed-transaction.json");
     let refused = cases(&file, "refused");
     let (mut old_form, mut words_seen) = (0, std::collections::BTreeSet::new());
+    let mut by_name = std::collections::BTreeMap::new();
     for case in refused {
         let name = case["name"].as_str().unwrap();
         let words = case["words"]
@@ -520,6 +521,16 @@ fn a_claim_the_reader_of_a_record_does_not_take_is_refused() {
         }
         old_form += usize::from(name.contains("the form before the whole hash"));
         words_seen.insert(words);
+        by_name.insert(name, words);
+    }
+    // Over 36 a fixed part grows by whole places of 4 bytes: each of the
+    // three sizes between 36 and 40 has its case, and is no such place.
+    for size in [37, 38, 39] {
+        assert_eq!(
+            by_name.get(format!("a fixed part of {size}").as_str()),
+            Some(&"pssz: partial unknown optional slot"),
+            "a fixed part of {size}"
+        );
     }
     // Three cases of the form before the whole hash, and each of the
     // reader's four refusals of a claim's frame at least once.
