@@ -105,6 +105,21 @@ pub struct Plan {
     pub folder: PathBuf,
     /// The toolchain's program that makes a library.
     pub archiver: PathBuf,
+    /// The first line of what the toolchain says it is.
+    pub toolchain: String,
+}
+
+impl Plan {
+    /// One line that says what made the libraries of [`Plan::folder`]
+    /// ([`cpp::Library::made_by`]): this build, and what they follow
+    /// from.
+    pub fn made_by(&self) -> String {
+        format!(
+            "compiled by app-build, cache entry {}: every source's bytes, the words the \
+             compiler was given, and the toolchain `{}`",
+            self.key, self.toolchain
+        )
+    }
 }
 
 /// What the toolchain says it is: what its compiler answers to
@@ -342,6 +357,7 @@ pub fn plan(
         objects,
         archives,
         archiver: toolchain.join("bin/llvm-ar"),
+        toolchain: version.lines().next().unwrap_or_default().to_string(),
     })
 }
 

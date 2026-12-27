@@ -4,8 +4,10 @@
 //! [`commands`] says what is run, as data, [`shown`] writes it down, a
 //! command a line, and [`run`] runs one of them.
 //!
-//! A C++ part is built by one compile of each `.cpp` file of its place
-//! and one link of the objects, both by the toolchain's `clang++`:
+//! A C++ part is built by THREE KINDS OF COMMAND, each one explicit: a
+//! compile of each `.cpp` file of its place and one link of the objects,
+//! both by the toolchain's `clang++`, and then the optimiser, which is
+//! not of the toolchain:
 //!
 //! ```text
 //! <toolchain>/bin/clang++ --target=wasm32-wasip1 --sysroot=<toolchain>/share/wasi-sysroot
@@ -17,13 +19,18 @@
 //!     <LINK_SERVICE, with the part's own stack if it says one>
 //!     <FEATURES> <LINK> <KEEPS> -Wl,-Map=<built>/objects/<kind>/link.map
 //!     <the objects> -o <built>/<kind>.not-optimised.wasm <LINKED>
+//!
+//! <wasm-opt> <OPTIMISER_FEATURES> <built>/<kind>.not-optimised.wasm
+//!     <OPTIMISED> -o <built>/<kind>.wasm
 //! ```
 //!
 //! WHAT THE LINK LEAVES IS NOT WHAT A DEPLOY TAKES, and its name says so
 //! ([`NOT_OPTIMISED`]): the tree's own link goes on to optimise the
 //! module, by a program the linking compiler looks for on PATH. Here the
 //! compiler is given nothing that makes it look for one, and optimising
-//! is a command of its own. Beside the module the linker writes its map:
+//! is a command of its own, by a program that is named
+//! ([`Kit::optimiser`]). Where none is named there is no third command,
+//! and no `<kind>.wasm`. Beside the module the linker writes its map:
 //! which member of which library every piece of the module came from.
 //!
 //! THE FLAGS ARE THE TREE'S OWN, the ones its CMake project compiles and
@@ -55,6 +62,11 @@ use std::process;
 
 // ---- where the compiler comes from --------------------------------------
 
+/// The variable that names the optimiser, where the command is not given
+/// one. It is this build's own: the tree's build takes the first
+/// `wasm-opt` of PATH, and a program of PATH is never taken here.
+pub const OPTIMISER_VARIABLE: &str = "APP_BUILD_WASM_OPT";
+
 /// The variable that names the toolchain's folder. It is the one the
 /// tree's own build reads (`CMakeLists.txt`, `set(WASI_SDK_PREFIX
 /// $ENV{WASI_SDK_PREFIX})`; `wasm/toolchain.cmake` takes the compilers
@@ -76,7 +88,7 @@ pub fn toolchain(given: Option<&OsStr>, variable: Option<&OsStr>) -> Result<Path
         _ => Err(format!(
             "no toolchain is named: a C++ part is compiled by the clang++ of a WASI SDK, and \
              nothing says where that SDK is. Name its folder (the one that holds bin/clang++) \
-             in {TOOLCHAIN_VARIABLE}. No other place is tried"
+             with --toolchain or in {TOOLCHAIN_VARIABLE}. No other place is tried"
         )),
     }
 }
@@ -176,6 +188,27 @@ pub const MAP_FILE: &str = "link.map";
 /// not optimised, and it is not what a deploy takes.
 pub const NOT_OPTIMISED: &str = ".not-optimised.wasm";
 
+/// The instructions the optimiser is told a module may hold
+/// (`libraries/psibase/sdk/psibase-wasm-opt`: `features="..."`, word for
+/// word: it is what the tree's own build gives its `wasm-opt`).
+pub const OPTIMISER_FEATURES: &[&str] = &[
+    "--enable-sign-ext",
+    "--enable-nontrapping-float-to-int",
+    "--enable-simd",
+    "--enable-bulk-memory",
+    "--enable-wide-arithmetic",
+    "--enable-multivalue",
+];
+
+/// How far a module is optimised: the `-O3` of the tree's link line
+/// ([`LINK`] says why it is not the link's here), which the linking
+/// compiler passes on to the `wasm-opt` it runs.
+pub const OPTIMISED: &str = "-O3";
+
+/// The oldest Binaryen whose `wasm-opt` reads the instructions a service
+/// is compiled with (`wasm/CMakeLists.txt`: "binaryen 133 or newer").
+pub const OPTIMISER_AT_LEAST: u32 = 133;
+
 /// One thing a service is linked with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Linked {
@@ -232,6 +265,12 @@ pub struct Kit {
     /// (`CMakeLists.txt`: `-DCMAKE_SYSROOT=${WASI_SDK_PREFIX}/share/wasi-sysroot`).
     pub toolchain: PathBuf,
     pub library: Library,
+    /// Binaryen's `wasm-opt`, the program itself by its path
+    /// ([`optimiser_is`]). It is not of the toolchain, and it is never
+    /// taken from PATH. `None` is the choice to stop after the link:
+    /// then no part gets its `<kind>.wasm`, and what the link left is
+    /// named as not optimised.
+    pub optimiser: Option<PathBuf>,
 }
 
 /// psibase's service library, as every C++ part is given it unasked.
@@ -243,9 +282,15 @@ pub struct Library {
     /// ([`kit::Description::header_folders`]).
     pub headers: Vec<PathBuf>,
     /// The folder of its compiled code: a file `lib<name>.a` for every
-    /// [`Linked::Library`] of [`LINKED`]. This build compiles it
-    /// ([`crate::library`]).
+    /// [`Linked::Library`] of [`LINKED`]. WHO MADE IT IS NOT ASSUMED
+    /// HERE: the link takes the folder as it is given. Today this build
+    /// compiles it into its cache ([`crate::library`]); a folder made
+    /// otherwise and held to what it is said to be is given the same
+    /// way.
     pub compiled: PathBuf,
+    /// One line that says what made that folder's libraries, for the one
+    /// who reads what was built ([`crate::library::Plan::made_by`]).
+    pub made_by: String,
 }
 
 // ---- the commands ------------------------------------------------------------
@@ -257,6 +302,8 @@ pub enum Does {
     Compile { source: String },
     /// Links the part's objects into its module.
     Link,
+    /// Optimises the module the link left.
+    Optimise,
 }
 
 /// One program that is run, and every word it is given.
@@ -266,8 +313,8 @@ pub struct Command {
     pub does: Does,
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// The file it writes: an object, or the part's module as the linker
-    /// leaves it.
+    /// The file it writes: an object, the part's module as the linker
+    /// leaves it, or the module.
     pub makes: PathBuf,
 }
 
@@ -277,6 +324,7 @@ impl Command {
         let does = match &self.does {
             Does::Compile { source } => source.as_str(),
             Does::Link => "link",
+            Does::Optimise => "optimise",
         };
         format!("[{}] {does}", self.role.table())
     }
@@ -361,11 +409,13 @@ pub(crate) fn toolchain_libraries(toolchain: &Path) -> PathBuf {
 }
 
 /// What builds the app's C++ parts, in the order of the parts: for each,
-/// a compile of every source and then the link. The objects go to
-/// `<built>/objects/<kind>/`, each named by its source's path in the
-/// project, the linker's map goes beside them, and the module to
-/// `<built>/<kind>.not-optimised.wasm` ([`Role::built`],
-/// [`NOT_OPTIMISED`]). A part in another language has no command here.
+/// a compile of every source, then the link, then (where an optimiser is
+/// named) the optimiser. The objects go to `<built>/objects/<kind>/`,
+/// each named by its source's path in the project, the linker's map goes
+/// beside them, what the link leaves to
+/// `<built>/<kind>.not-optimised.wasm` ([`NOT_OPTIMISED`]) and the module
+/// to `<built>/<kind>.wasm` ([`Role::built`]). A part in another language
+/// has no command here.
 ///
 /// Every path is used as it is given. Nothing is run, and nothing is
 /// read: the project's folder is not looked at again, the app is as
@@ -494,9 +544,69 @@ fn part(
         // (the compiler links: it knows the toolchain's own libraries)
         program: kit.toolchain.join("bin/clang++"),
         args,
-        makes: module,
+        makes: module.clone(),
     });
+
+    if let Some(optimiser) = &kit.optimiser {
+        let optimised = built.join(unit.role.built());
+        let mut args: Vec<String> = OPTIMISER_FEATURES
+            .iter()
+            .map(|feature| feature.to_string())
+            .collect();
+        args.extend([
+            module.display().to_string(),
+            OPTIMISED.to_string(),
+            "-o".to_string(),
+            optimised.display().to_string(),
+        ]);
+        all.push(Command {
+            role: unit.role,
+            does: Does::Optimise,
+            program: optimiser.clone(),
+            args,
+            makes: optimised,
+        });
+    }
     Ok(())
+}
+
+/// What the optimiser says it is, where it is one this build can use:
+/// the program is asked for its version, as the tree's own build asks the
+/// `wasm-opt` of PATH (`wasm/CMakeLists.txt`), and one older than
+/// [`OPTIMISER_AT_LEAST`] is refused, since it cannot read a service.
+pub fn optimiser_is(program: &Path) -> Result<String, String> {
+    let not_one = |why: String| {
+        format!(
+            "{} is not an optimiser this build can use: {why}. Name Binaryen's wasm-opt \
+             ({OPTIMISER_AT_LEAST} or newer), the program itself, with --wasm-opt or in \
+             {OPTIMISER_VARIABLE}",
+            program.display()
+        )
+    };
+    let said = process::Command::new(program)
+        .arg("--version")
+        .stdin(process::Stdio::null())
+        .output()
+        .map_err(|why| not_one(format!("it could not be run ({why})")))?;
+    let text = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    // (the tree's own reading of it: the number after the word `version`)
+    let version = text
+        .split("version ")
+        .nth(1)
+        .map(|rest| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match version {
+        Some(version) if version >= OPTIMISER_AT_LEAST => Ok(text),
+        _ => Err(not_one(format!(
+            "asked for its version it says '{text}', and Binaryen {OPTIMISER_AT_LEAST} or \
+             newer is required: older versions cannot read the wide-arithmetic instructions \
+             services are compiled with"
+        ))),
+    }
 }
 
 /// Whether `source` is a file of `place`: the place itself where that is
