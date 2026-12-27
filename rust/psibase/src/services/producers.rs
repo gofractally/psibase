@@ -44,13 +44,15 @@ pub const NO: u8 = 2;
 )]
 pub enum Change {
     /// 0: a registered candidate joins the producers, with the key it
-    /// has registered.
+    /// has registered. One that has registered no key joins only while
+    /// no producer has a key, in force or in a set that waits.
     Admit(AccountNumber),
     /// 1: a producer leaves.
     Remove(AccountNumber),
     /// 2: the whole set, in this order, and the form of consensus (BFT,
     /// or else CFT). A producer in force keeps the key in force; a
-    /// candidate takes the key it has registered.
+    /// candidate takes the key it has registered, and one that has
+    /// registered none is named only while no producer has a key.
     Set {
         bft: bool,
         producers: BoundedList<AccountNumber, MAX_SET>,
@@ -351,6 +353,12 @@ mod service {
     /// holds the key makes it (`psibase prove-key`). Registering the same
     /// claim again needs no proof; a candidate with no key (the empty
     /// claim) gives none.
+    ///
+    /// The producers vote on an account, and its seat is its
+    /// registration when the last yes is counted. So a registration
+    /// that changes the key (another, or none in place of one) ends an
+    /// open decision to admit the sender as void, with the votes it
+    /// had: the admission is proposed again, of the seat as it is.
     #[action]
     fn regCandidate(endpoint: String, claim: Claim, proof: Vec<u8>) {
         unimplemented!();

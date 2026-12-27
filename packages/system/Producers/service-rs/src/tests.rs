@@ -1699,6 +1699,11 @@ fn a_key_taken_and_a_set_decided_in_one_block(chain: psibase::Chain) -> Result<(
     let (of_a, of_b) = (key(21), key(22));
     register_key(&chain, A, &of_a)?;
     register_key(&chain, B, &of_b)?;
+    // (Each that joins has a key of its own: beside a seat that has a
+    // key, a registration with none is no seat. S37, S41.)
+    let (of_c, of_d) = (key(23), key(24));
+    register_key(&chain, C, &of_c)?;
+    register_key(&chain, D, &of_d)?;
 
     // THE KEY FIRST. A opens the set of three: one yes of the two needed.
     let three = propose(&chain, A, set_of(false, &[A, B, C])).get()?;
@@ -1717,7 +1722,7 @@ fn a_key_taken_and_a_set_decided_in_one_block(chain: psibase::Chain) -> Result<(
         "the set decided after B took its key has lost that key"
     );
     assert_eq!(key_in(&next.consensus, A), Claim::default());
-    assert_eq!(key_in(&next.consensus, C), Claim::default());
+    assert_eq!(key_in(&next.consensus, C), claim_of(&of_c));
     assert_eq!(last_own_key(&chain, B), Some(at));
     settle(&chain);
     assert!(said(&chain).contains(&taken(block, B, &of_b)));
@@ -1741,6 +1746,7 @@ fn a_key_taken_and_a_set_decided_in_one_block(chain: psibase::Chain) -> Result<(
     );
     assert_eq!(key_in(&next.consensus, A), claim_of(&of_a));
     assert_eq!(key_in(&next.consensus, B), claim_of(&of_b));
+    assert_eq!(key_in(&next.consensus, D), claim_of(&of_d));
     assert_eq!(last_own_key(&chain, A), Some(at));
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, B, C, D]);

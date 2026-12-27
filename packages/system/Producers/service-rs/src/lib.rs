@@ -900,16 +900,40 @@ pub mod service {
         producers_of(&pending_or_current(status).data).clone()
     }
 
+    // Whether any producer has a key to sign blocks with: one in force,
+    // or one of a set that is decided and waiting.
+    fn a_producer_has_a_key(status: &StatusRow) -> bool {
+        let keyed = |consensus: &Consensus| {
+            let seats = producers_of(&consensus.data);
+            seats.iter().any(|seat| !no_claim(&seat.auth))
+        };
+        let waiting = status.consensus.next.as_ref();
+        keyed(&status.consensus.current) || waiting.is_some_and(|next| keyed(&next.consensus))
+    }
+
     // The seat a candidate takes among the producers: its name and the
-    // keys it has registered. `Err`, with the reason: it is no candidate,
-    // or it has a key it has not proven.
-    fn seat_of_candidate(name: AccountNumber) -> Result<Producer, String> {
+    // keys it has registered. `Err`, with the reason: it is no candidate;
+    // it has a key it has not proven; or it has no key and a producer
+    // has one (`beside_a_key`).
+    //
+    // A SEAT WITH NO KEY is signed for by whoever reaches the network.
+    // That is a test chain's seat, and on such a chain every seat is
+    // one: beside a seat that has a key, none is made. (A producer in
+    // force keeps the seat it has: this is asked of who would be
+    // seated.)
+    fn seat_of_candidate(name: AccountNumber, beside_a_key: bool) -> Result<Producer, String> {
         let Some(candidate) = CandidateInfoTable::read().get_index_pk().get(&name) else {
             return Err(format!("{} is not a registered candidate", name));
         };
         // (A candidate's key is stored only with its proof checked.)
         if !(candidate.proven || no_claim(&candidate.claim)) {
             return Err(format!("{} has not proven its key", name));
+        }
+        if beside_a_key && no_claim(&candidate.claim) {
+            return Err(format!(
+                "{} has registered no key, and a producer has one",
+                name
+            ));
         }
         Ok(Producer {
             name,
@@ -918,8 +942,8 @@ pub mod service {
         })
     }
 
-    fn seat_or_abort(name: AccountNumber) -> Producer {
-        match seat_of_candidate(name) {
+    fn seat_or_abort(name: AccountNumber, beside_a_key: bool) -> Producer {
+        match seat_of_candidate(name, beside_a_key) {
             Ok(seat) => seat,
             Err(why) => abort_message(&why),
         }
@@ -1025,6 +1049,27 @@ pub mod service {
         }
         table.put(&candidate).unwrap();
         say_candidate(&candidate);
+        // WHAT IS VOTED IS WHAT IS SEATED. The producers vote on an
+        // account, and its seat is its registration as it is when the
+        // last yes is counted. Another key, or none in place of one, is
+        // another seat than the one the votes so far were given for: an
+        // open decision to admit the sender has nothing to decide, as
+        // when it leaves. (Another address under the same key is the
+        // same seat.)
+        if existing.is_some_and(|was| was.claim != candidate.claim) {
+            void_admission(sender);
+        }
+    }
+
+    // Ends the open decision to admit `candidate`, if there is one, as
+    // void, with the votes it had.
+    fn void_admission(candidate: AccountNumber) {
+        if let Some(decision) = DecisionTable::read()
+            .get_index_by_change()
+            .get(&Change::Admit(candidate).key())
+        {
+            retire(&decision, true, VOID, &in_force());
+        }
     }
 
     fn finality_key_id(claim: &Claim) -> Checksum256 {
@@ -1121,12 +1166,7 @@ pub mod service {
         }
         ProducersUi::CandidateGone { account: sender }.emit_public();
         // A decision to admit it, if one is open, has nothing to decide.
-        if let Some(decision) = DecisionTable::read()
-            .get_index_by_change()
-            .get(&Change::Admit(sender).key())
-        {
-            retire(&decision, true, VOID, &in_force());
-        }
+        void_admission(sender);
     }
 
     // ------------------------------------------------------------------
@@ -1134,14 +1174,17 @@ pub mod service {
 
     // What an action reads of the chain's status, once: the block it runs
     // in, and the producers IN FORCE with their form. A set that is
-    // decided and has not taken over (`status.consensus.next`) is not
-    // looked at: it changes nothing here until it is the one in force.
+    // decided and has not taken over (`status.consensus.next`) changes
+    // nothing here until it is the one in force, and one thing is read
+    // of it: whether a seat of it has a key (`a_key`).
     struct InForce {
         block: u32,
         at: u32,
         names: Vec<AccountNumber>,
         bft: bool,
         aggregate_finality: bool,
+        // (The one thing read of a set that waits: `a_producer_has_a_key`.)
+        a_key: bool,
     }
 
     fn in_force() -> InForce {
@@ -1153,6 +1196,7 @@ pub mod service {
             names: producers_of(&current.data).iter().map(|p| p.name).collect(),
             bft: matches!(current.data, ConsensusData::BftConsensus(_)),
             aggregate_finality: current.aggregateFinality.is_some(),
+            a_key: a_producer_has_a_key(&status),
         }
     }
 
@@ -1166,7 +1210,7 @@ pub mod service {
                 if now.names.contains(name) {
                     return Err(format!("{} is already a producer", name));
                 }
-                seat_of_candidate(*name)?;
+                seat_of_candidate(*name, now.a_key)?;
                 somebody_acts_as(*name)
             }
             Change::Remove(name) => {
@@ -1193,7 +1237,7 @@ pub mod service {
                     }
                     // (a producer in force keeps its seat)
                     if !now.names.contains(name) {
-                        seat_of_candidate(*name)?;
+                        seat_of_candidate(*name, now.a_key)?;
                         somebody_acts_as(*name)?;
                     }
                 }
@@ -1336,7 +1380,7 @@ pub mod service {
     // key is not what was registered) it aborts with the reason, and with
     // it the vote that would have decided it: nothing is recorded, and
     // the same vote decides it when it can be made.
-    fn make(change: &Change, id: u32) {
+    fn make(change: &Change, id: u32, now: &InForce) {
         match change {
             Change::Admit(name) => {
                 let status = status_to_change();
@@ -1345,7 +1389,7 @@ pub mod service {
                 if prods.iter().any(|p| p.name == *name) {
                     abort_message(&format!("{} is already a producer", name));
                 }
-                prods.push(seat_or_abort(*name));
+                prods.push(seat_or_abort(*name, now.a_key));
                 let from = pending_or_current(&status).data.clone();
                 put_producers(status, from, prods, max_prods());
             }
@@ -1364,7 +1408,7 @@ pub mod service {
                         |set: &[Producer]| set.iter().find(|seat| seat.name == *name).cloned();
                     match held(in_force) {
                         Some(seat) => held(decided).unwrap_or(seat),
-                        None => seat_or_abort(*name),
+                        None => seat_or_abort(*name, now.a_key),
                     }
                 };
                 let producers: Vec<Producer> = producers.0.iter().map(seat_of).collect();
@@ -1540,7 +1584,7 @@ pub mod service {
         }
         let votes = tally(&now.names, now.bft, &decision.yes, &decision.no);
         if votes.carried() {
-            make(&decision.change, decision.id);
+            make(&decision.change, decision.id, now);
             retire(&decision, stored, APPLIED, now);
         } else if votes.cannot_carry() {
             retire(&decision, stored, REFUSED, now);
