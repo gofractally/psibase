@@ -77,10 +77,10 @@ interface transactions {
     // The sign-up account made on the key the node signs as it with, with
     // the producer's account as its recovery partner, and given fuel. Sent
     // as `producer`, whose key (PEM) is the transaction's one claim.
-    make-signup-account: func(producer: string, producer-key: string, account: string, account-key: string, token: u32, fuel: u64, at: head) -> result<list<u8>, string>;
+    make-signup-account: func(producer: string, producer-key: string, key-checker: list<u8>, account: string, account-key: string, token: u32, fuel: u64, at: head) -> result<list<u8>, string>;
 
     // `amount` of the token paid from the producer's account to `account`.
-    pay: func(producer: string, producer-key: string, account: string, token: u32, amount: u64, memo: string, at: head) -> result<list<u8>, string>;
+    pay: func(producer: string, producer-key: string, key-checker: list<u8>, account: string, token: u32, amount: u64, memo: string, at: head) -> result<list<u8>, string>;
 
     // The transaction with its signatures, as the chain takes a pushed one.
     signed: func(transaction: list<u8>, proofs: list<list<u8>>) -> result<list<u8>, string>;

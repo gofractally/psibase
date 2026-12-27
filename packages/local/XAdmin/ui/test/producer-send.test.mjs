@@ -1,8 +1,15 @@
 // ONE TRANSACTION AS THE PRODUCER'S ACCOUNT (src/lib/producer-send.ts), in the
 // order a signer works in (doc/consensus/claims.md, section 8): THE PERSON'S
-// TOUCH FIRST, then the chain's signing head, once, then build, what a key
-// signs, the vault's signature, the push. Nothing a person waits on comes
-// after the head is read.
+// TOUCH FIRST, then the chain's signing head, once, and beside it WHICH CODE
+// CHECKS THE KEY NOW (the node's list of key checkers, once), then build,
+// what a key signs, the vault's signature, the push. Nothing a person waits
+// on comes after the head is read.
+//
+// THE CLAIM NAMES ITS CHECKER BY THE ID OF ITS CODE (gofractally/psibase#3412):
+// the builder is handed the id that the list read FOR THIS SENDING holds for
+// the checker account of the key's type. Nothing of a list is kept from one
+// sending to the next, and where the id cannot be had nothing is built,
+// signed or pushed.
 //
 // The page's wasm, the vault and the node are stood in for here: each writes
 // what it was asked into one log, in order. The transaction the stand-in
@@ -15,6 +22,8 @@ import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { accountNumber } from "../../../../user/CommonApi/common/packages/common-lib/src/account-number.ts";
+import { NO_CHECKER, NO_CHECKERS_HERE } from "../../../../user/CommonApi/common/packages/common-lib/src/checkers.ts";
 import { packTransaction, signatureBudget } from "../../../../user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
 import { sendAsProducer, signingHead } from "../src/lib/producer-send.ts";
 
@@ -42,12 +51,31 @@ const signedHashOf = (transaction, blockId) => {
     return crypto.createHash("sha256").update(Buffer.concat([Buffer.from("psibase:transaction:v1", "ascii"), blockId, id])).digest();
 };
 
-/** A sequenced transaction as the page's wasm builds one for the head it is given (wasm/wit/world.wit, `head`). */
-const built = (at) =>
+/**
+ * The public half of the key that signs for the producer's account, PEM, as the page has it of the vault
+ * (src/lib/vault-key.ts): a P-256 key (a fixed one: the generator point), whose checker account is `verify-r1`.
+ */
+const KEY = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaxfR8uEsQkf4vOblY6RA8ncDfYEt\n6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9Q==\n-----END PUBLIC KEY-----\n";
+/** An id of code: 8 bytes. */
+const idOf = (byte) => new Uint8Array(8).fill(byte);
+/** The id of the code the key's checker account holds, where a test says nothing else. */
+const CHECKER = idOf(0x5a);
+/** A node's list of key checkers (common-lib checkers.ts `Checker`): `verify-r1` holds `r1`, among others and not first. */
+const listOf = (r1) => [
+    { account: accountNumber("verify-k1"), codeId: idOf(0x11) },
+    { account: accountNumber("verify-r1"), codeId: r1 },
+    { account: accountNumber("another-checker"), codeId: idOf(0x33) },
+];
+
+/**
+ * A sequenced transaction as the page's wasm builds one for the head and the checker's id it is given
+ * (wasm/wit/world.wit, `head` and `key-checker`).
+ */
+const built = (at, checker = CHECKER) =>
     packTransaction({
         tapos: { expiration: BigInt(at.timeSeconds), flags: 2, refBlockIndex: at.refBlockIndex, claimBudget: signatureBudget(at.claimGasLimit, at.claimGasSetup, 1) },
         actions: [{ sender: 7n, service: 8n, method: 9n, rawData: Uint8Array.of(1, 2, 3) }],
-        claims: [{ verifier: new Uint8Array(8).fill(5), rawData: Uint8Array.of(4, 4) }],
+        claims: [{ verifier: checker, rawData: Uint8Array.of(4, 4) }],
     });
 
 const TOUCH = { nonce: "the-nodes-nonce", box: "the-box" };
@@ -55,14 +83,15 @@ const PROOF = new Uint8Array(64).fill(9);
 
 /**
  * A sending with every part stood in for. `log`: what was asked, in order. `over`: parts to put in the place of
- * the stand-ins. `development`: a test node, where no passkey is asked for.
+ * the stand-ins. `development`: a test node, where no passkey is asked for. `checkers`: the list the node answers.
  */
-const world = ({ development = false, head = HEAD, over = {} } = {}) => {
+const world = ({ development = false, head = HEAD, checkers = listOf(CHECKER), over = {} } = {}) => {
     const log = [];
-    const seen = { builtFor: [], signed: [], pushed: [], said: [] };
+    const seen = { builtFor: [], builtWith: [], signed: [], pushed: [], said: [] };
     const sending = {
         what: "Paying 5 to x-signup",
         producer: "prod",
+        key: KEY,
         ...(development
             ? {}
             : {
@@ -75,10 +104,15 @@ const world = ({ development = false, head = HEAD, over = {} } = {}) => {
             log.push("head");
             return head;
         },
-        build: (at) => {
+        checkers: async () => {
+            log.push("checkers");
+            return checkers;
+        },
+        build: (at, checker) => {
             log.push("build");
             seen.builtFor.push(at);
-            return built(at);
+            seen.builtWith.push(checker === undefined ? "no id" : toHex(checker));
+            return built(at, checker);
         },
         sign: async (signedHash, touch) => {
             log.push("sign");
@@ -96,11 +130,12 @@ const world = ({ development = false, head = HEAD, over = {} } = {}) => {
     return { sending, log, seen };
 };
 
-test("the touch comes first; then the head is read, once; then it is built, signed and pushed", async () => {
+test("the touch comes first; then the head is read, once, and the list of key checkers, once; then it is built, signed and pushed", async () => {
     const { sending, log } = world();
     await sendAsProducer(sending);
-    // (The faults: the head read before the passkey is asked for, as it was; the head read twice.)
-    assert.deepEqual(log, ["touch", "head", "build", "sign", "push"]);
+    // (The faults: the head read before the passkey is asked for, as it was; the head read twice; the list not
+    // asked for, as it was, or asked before the person said yes.)
+    assert.deepEqual(log, ["touch", "head", "checkers", "build", "sign", "push"]);
 });
 
 test("a person who does not touch is asked nothing more of: the head is never read", async () => {
@@ -113,14 +148,14 @@ test("a person who does not touch is asked nothing more of: the head is never re
         },
     });
     await assert.rejects(sendAsProducer(sending), /The browser gave no passkey/);
-    // (The fault: the head read, or the transaction built, while the passkey's sheet is open or after it was dismissed.)
+    // (The fault: the head or the list read, or the transaction built, while the passkey's sheet is open or after it was dismissed.)
     assert.deepEqual(log, ["touch"]);
 });
 
 test("on a test node no passkey is asked for, and the vault is given no touch", async () => {
     const { sending, log, seen } = world({ development: true });
     await sendAsProducer(sending);
-    assert.deepEqual(log, ["head", "build", "sign", "push"]);
+    assert.deepEqual(log, ["head", "checkers", "build", "sign", "push"]);
     // (The fault: a touch made up where none was asked for.)
     assert.deepEqual(seen.signed.map((s) => s.touch), [undefined]);
 });
@@ -163,18 +198,18 @@ for (const [what, proofs] of [
             return proofs;
         };
         await assert.rejects(sendAsProducer(sending), { message: "The node's vault gave no signature." });
-        assert.deepEqual(log, ["touch", "head", "build", "sign"]);
+        assert.deepEqual(log, ["touch", "head", "checkers", "build", "sign"]);
     });
 
 test("a transaction built for another block than the head's is not signed", async () => {
     const { sending, log } = world();
-    sending.build = (at) => {
+    sending.build = (at, checker) => {
         log.push("build");
-        return built({ ...at, refBlockIndex: at.refBlockIndex + 1 });
+        return built({ ...at, refBlockIndex: at.refBlockIndex + 1 }, checker);
     };
     await assert.rejects(sendAsProducer(sending), { message: "the transaction's header does not name the block it would be signed for" });
     // (The fault: signed by the id and the head's block, whatever the header names.)
-    assert.deepEqual(log, ["touch", "head", "build"]);
+    assert.deepEqual(log, ["touch", "head", "checkers", "build"]);
 });
 
 test("the chain's refusal is told with what was being done, and nothing signs again by itself", async () => {
@@ -187,7 +222,7 @@ test("the chain's refusal is told with what was being done, and nothing signs ag
     };
     await assert.rejects(sendAsProducer(sending), { message: `Paying 5 to x-signup: ${refusal}` });
     // (The fault: after a refusal that names another block, the head read again and the vault asked again.)
-    assert.deepEqual(log, ["touch", "head", "build", "sign", "push"]);
+    assert.deepEqual(log, ["touch", "head", "checkers", "build", "sign", "push"]);
 });
 
 test("the page is told what is being done: the touch asked for by the producer's name, then the wait for a block", async () => {
@@ -198,6 +233,79 @@ test("the page is told what is being done: the touch asked for by the producer's
     await sendAsProducer(dev.sending);
     // (The fault: a passkey asked for in words on a node that has none.)
     assert.deepEqual(dev.seen.said, ["Paying 5 to x-signup.", "Paying 5 to x-signup: sent, waiting for a block."]);
+});
+
+// ------------------------------------------- which code checks the key
+
+test("the builder is handed the id that the node's list holds, at this sending, for the checker account of the key's type", async () => {
+    const { sending, seen } = world({ checkers: listOf(idOf(0xa1)) });
+    await sendAsProducer(sending);
+    // (The faults: no id handed over, so that the builder names an account, as it did; the first entry's id; an
+    // entry of another account.)
+    assert.deepEqual(seen.builtWith, [toHex(idOf(0xa1))]);
+});
+
+test("what is signed and pushed is the transaction whose claim names that id", async () => {
+    const { sending, seen } = world({ checkers: listOf(idOf(0xa1)) });
+    await sendAsProducer(sending);
+    const transaction = built({ refBlockIndex: HEAD.refBlockIndex, timeSeconds: Number(HEAD.headTime), claimGasLimit: HEAD.claimGasLimit, claimGasSetup: HEAD.claimGasSetup }, idOf(0xa1));
+    assert.deepEqual(seen.signed.map((s) => s.signedHash), [toHex(signedHashOf(transaction, HEAD.refBlockId))]);
+    assert.deepEqual(seen.pushed.map((p) => p.transaction), [toHex(transaction)]);
+});
+
+test("nothing of a list is kept: the next sending asks the node again, and builds with what it answers then", async () => {
+    // (The account's code was replaced between the two: the node lists another id.)
+    const answers = [listOf(idOf(0xa1)), listOf(idOf(0xb2))];
+    const { sending, log, seen } = world();
+    sending.checkers = async () => {
+        log.push("checkers");
+        return answers.shift();
+    };
+    await sendAsProducer(sending);
+    await sendAsProducer(sending);
+    // (The fault: the first sending's id built into the second transaction, which the chain refuses.)
+    assert.deepEqual(seen.builtWith, [toHex(idOf(0xa1)), toHex(idOf(0xb2))]);
+    assert.deepEqual(log, ["touch", "head", "checkers", "build", "sign", "push", "touch", "head", "checkers", "build", "sign", "push"]);
+});
+
+const NOT_SIGNED_FOR_GOOD = "Nothing was signed, and pressing again will not change that.";
+const NOT_SIGNED_AGAIN = "Nothing was signed: press again.";
+
+test("a list with no entry for the key's checker account: said with the shared library's words, and nothing is built, signed or pushed", async () => {
+    const { sending, log } = world({ checkers: listOf(CHECKER).filter((checker) => checker.account !== accountNumber("verify-r1")) });
+    await assert.rejects(sendAsProducer(sending), {
+        message: `Paying 5 to x-signup: this chain cannot check the key this node signs with (${NO_CHECKER}). ${NOT_SIGNED_FOR_GOOD}`,
+    });
+    // (The faults: another entry's id taken; the account's number put in the id's place; a claim of 8 zero bytes.)
+    assert.deepEqual(log, ["touch", "head", "checkers"]);
+});
+
+for (const [what, thrown, words] of [
+    ["has no such list", new Error(NO_CHECKERS_HERE), `this chain cannot check the key this node signs with (${NO_CHECKERS_HERE}). ${NOT_SIGNED_FOR_GOOD}`],
+    [
+        "answers something else than the list",
+        new Error("the network did not say which code checks a key (503)"),
+        `the node did not say which code checks the key it signs with (the network did not say which code checks a key (503)). ${NOT_SIGNED_AGAIN}`,
+    ],
+    ["is not reached", new TypeError("Failed to fetch"), `the node did not say which code checks the key it signs with (Failed to fetch). ${NOT_SIGNED_AGAIN}`],
+])
+    test(`a node that ${what}: said, with the words of whoever failed, and nothing is built, signed or pushed`, async () => {
+        const { sending, log } = world();
+        sending.checkers = async () => {
+            log.push("checkers");
+            throw thrown;
+        };
+        await assert.rejects(sendAsProducer(sending), { message: `Paying 5 to x-signup: ${words}` });
+        // (The fault: a transaction built all the same, with an id from before or with an account's number.)
+        assert.deepEqual(log, ["touch", "head", "checkers"]);
+    });
+
+test("a key of no kind a chain checks: said before the person is asked for anything, and nothing is read", async () => {
+    // (An Ed25519 public key, the example of RFC 8410: no verify service takes it.)
+    const { sending, log } = world();
+    sending.key = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----\n";
+    await assert.rejects(sendAsProducer(sending), { message: "The key this node holds for prod is of no kind a chain checks: nothing can be signed with it." });
+    assert.deepEqual(log, []);
 });
 
 // ------------------------------------------------------------ the head

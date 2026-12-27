@@ -361,6 +361,7 @@ const LIMIT_TOO_SMALL: &str = "the chain's limit for proofs does not cover one s
 fn sequenced(
     sender: AccountNumber,
     key: &AnyPublicKey,
+    _checker: &[u8],
     actions: Vec<Action>,
     at: &Head,
 ) -> Result<Vec<u8>, String> {
@@ -410,6 +411,7 @@ impl Transactions for XAdminPlugin {
     fn make_signup_account(
         producer: String,
         producer_key: String,
+        key_checker: Vec<u8>,
         new_account: String,
         account_key: String,
         token: u32,
@@ -428,12 +430,19 @@ impl Transactions for XAdminPlugin {
                 "fuel for the sign-up account",
             )?,
         ];
-        sequenced(producer, &public_key(producer_key)?, actions, &at)
+        sequenced(
+            producer,
+            &public_key(producer_key)?,
+            &key_checker,
+            actions,
+            &at,
+        )
     }
 
     fn pay(
         producer: String,
         producer_key: String,
+        key_checker: Vec<u8>,
         to: String,
         token: u32,
         amount: u64,
@@ -449,7 +458,13 @@ impl Transactions for XAdminPlugin {
             amount,
             &memo,
         )?];
-        sequenced(producer, &public_key(producer_key)?, actions, &at)
+        sequenced(
+            producer,
+            &public_key(producer_key)?,
+            &key_checker,
+            actions,
+            &at,
+        )
     }
 
     fn signed(transaction: Vec<u8>, proofs: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
@@ -699,6 +714,7 @@ mod tests {
         let packed = XAdminPlugin::pay(
             producer.into(),
             p256_pem(),
+            AN_ID.to_vec(),
             "payee".into(),
             1,
             5,
@@ -778,6 +794,7 @@ mod tests {
         let refused = XAdminPlugin::pay(
             "payer-limit".into(),
             p256_pem(),
+            AN_ID.to_vec(),
             "payee".into(),
             1,
             5,
@@ -788,6 +805,120 @@ mod tests {
             refused,
             Err("the chain's limit for proofs does not cover one signature".to_string())
         );
+    }
+
+    // THE CLAIM NAMES THE CHECKER'S CODE, NEVER ITS ACCOUNT
+    // (gofractally/psibase#3412; doc/consensus/claims-build.md, 3.4). The
+    // chain counts a claim for a key only where its 8 bytes are the id of
+    // the code that checks the key. The page reads that id from the node
+    // for each signing and hands it to the builder; the builder puts it
+    // into the claim and takes nothing else in its place. Both builders
+    // that send as the producer's account are held to it: the payment
+    // ("Pay the miner's pot") and the making of the sign-up account ("Open
+    // sign-up" pressed by hand).
+
+    /// Two ids of code as a node lists them: any 8 bytes that are not all zero.
+    const AN_ID: CodeId = [0xc7, 0x15, 0x9e, 0x02, 0x4b, 0xd3, 0x60, 0xa8];
+    const ANOTHER_ID: CodeId = [0x01, 0, 0, 0, 0, 0, 0, 0x80];
+
+    /// What a builder is given beside the producer and the id: the rest is the same every time.
+    type Builder = fn(&str, Vec<u8>) -> Result<Vec<u8>, String>;
+
+    /// The two builders of a transaction as the producer's account, by the names world.wit gives them.
+    fn builders() -> [(&'static str, Builder); 2] {
+        fn payment(producer: &str, checker: Vec<u8>) -> Result<Vec<u8>, String> {
+            XAdminPlugin::pay(
+                producer.into(),
+                p256_pem(),
+                checker,
+                "payee".into(),
+                1,
+                5,
+                "a payment".into(),
+                head_under(claim_gas::DEFAULT_LIMIT),
+            )
+        }
+        fn signup(producer: &str, checker: Vec<u8>) -> Result<Vec<u8>, String> {
+            XAdminPlugin::make_signup_account(
+                producer.into(),
+                p256_pem(),
+                checker,
+                "signupsvc".into(),
+                p256_pem(),
+                1,
+                5,
+                head_under(claim_gas::DEFAULT_LIMIT),
+            )
+        }
+        [("pay", payment), ("make-signup-account", signup)]
+    }
+
+    /// The producer's key of these tests: the DER bytes of its SubjectPublicKeyInfo.
+    fn producer_spki() -> Vec<u8> {
+        public_key(p256_pem()).unwrap().key.rawData.to_vec()
+    }
+
+    /// (The fault: the claim named the ACCOUNT of the key's checker, as
+    /// `AnyPublicKey::from_spki` forms it, whatever the chain's checker
+    /// was. The chain counted it for no key and refused every transaction
+    /// of the page as the producer's account: "Authorization for prod ->
+    /// tokens::transfer failed". A second fault this holds off: an id kept
+    /// from an earlier building.)
+    #[test]
+    fn a_transaction_as_the_producer_claims_its_key_by_the_id_of_the_checkers_code_it_is_given() {
+        let key = producer_spki();
+        let checker_account = verifier_for(&key).unwrap();
+        for (name, build) in builders() {
+            for (producer, id) in [("claims-one", AN_ID), ("claims-two", ANOTHER_ID)] {
+                let packed = build(producer, id.to_vec()).unwrap();
+                let claims = psio::from_pssz::<Transaction>(&packed).unwrap().claims;
+                assert_eq!(claims.len(), 1, "{name}");
+                assert_eq!(
+                    (claimed_code_id(&claims[0]), &claims[0].rawData[..]),
+                    (id, &key[..]),
+                    "{name}"
+                );
+                assert_ne!(claims[0].service, checker_account, "{name}");
+            }
+        }
+    }
+
+    /// (The faults: a claim of 8 zero bytes, which names no code; bytes cut
+    /// or padded to 8; the number of the checker's account handed in where
+    /// the id belongs, which builds the claim the chain refuses.)
+    #[test]
+    fn what_is_no_id_of_code_builds_nothing() {
+        let account_number = verifier_for(&producer_spki())
+            .unwrap()
+            .value
+            .to_le_bytes()
+            .to_vec();
+        for (name, build) in builders() {
+            for (given, why) in [
+                (
+                    Vec::new(),
+                    "the id of the code that checks the producer's key is 0 bytes: an id is 8 bytes",
+                ),
+                (
+                    AN_ID[..7].to_vec(),
+                    "the id of the code that checks the producer's key is 7 bytes: an id is 8 bytes",
+                ),
+                (
+                    [&AN_ID[..], &[0x01]].concat(),
+                    "the id of the code that checks the producer's key is 9 bytes: an id is 8 bytes",
+                ),
+                (
+                    vec![0; 8],
+                    "the id of the code that checks the producer's key is 8 zero bytes, which name no code",
+                ),
+                (
+                    account_number.clone(),
+                    "the id of the code that checks the producer's key is the number of the account verify-r1: a claim names the code, never the account",
+                ),
+            ] {
+                assert_eq!(build("claims-none", given), Err(why.to_string()), "{name}");
+            }
+        }
     }
 
     /// A P-256 public key, PEM (a fixed one: the generator point).
