@@ -53,7 +53,10 @@
 //
 // ANOTHER APP'S REQUEST takes the place of the tabs while one waits: the
 // plugin's question as it is, "Always trust <app> for this", Allow / Don't
-// allow. Then the next one, then the tabs again.
+// allow. Then the next one, then the tabs again. A request about an
+// account's PAGES (to publish them, to take them down) is drawn the same
+// way, with the plugin's one line under the question; the box is there only
+// where the plugin has words for it (taking pages down is asked every time).
 //
 // NO SENTENCE EXPLAINS THE INTERFACE OR THE MODEL: a card, a frame, a badge
 // and a button say what they are by their shape and their label. The words
@@ -66,6 +69,7 @@ import {
     type Access,
     type AccountsHooks,
     type Asking,
+    type AskingPages,
     type AuthService,
     type Choice,
     type Holder,
@@ -79,6 +83,7 @@ import {
     type Slots,
     type Stop,
     type TrustedApp,
+    type TrustedPages,
     why,
 } from "./hooks";
 import { fingerprintWords } from "../../../../shared-ui/lib/fingerprint.ts";
@@ -183,17 +188,30 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     let services: ServiceState = { known: false };
     let requests: Asking[] = [];
     let trusted: TrustedApp[] = [];
+    // The same two about an account's pages: lists of their own, as the plugin's rows are.
+    let pageRequests: AskingPages[] = [];
+    let trustedPages: TrustedPages[] = [];
+    /** A request that waits, whichever it is about. */
+    type Waiting = { about: "program"; request: Asking } | { about: "pages"; request: AskingPages };
+    /** Every request that waits, the oldest first. */
+    const waiting = (): Waiting[] =>
+        [...requests.map((request): Waiting => ({ about: "program", request })), ...pageRequests.map((request): Waiting => ({ about: "pages", request }))].sort(
+            (a, b) => a.request.askedAt - b.request.askedAt || (a.request.id < b.request.id ? -1 : a.request.id > b.request.id ? 1 : 0),
+        );
+    /** A trust to publish, among the rows that are being removed: never the key of a trust with the program (three parts, and no name has a "/"). */
+    const pagesKey = (row: TrustedPages) => `${row.account}/${row.app}/${row.kind}`;
     /** The request the client asked to be shown first; "": the oldest. */
     let front = "";
     let alwaysTrust = false;
     let answering = false;
     let requestNote = "";
     let trustNote = "";
+    let pagesTrustNote = "";
     const removing = new Set<string>();
     /** The requests whose answer was taken: no longer the person's to press, and on the page until the watch says they are gone. */
     const answered = new Set<string>();
     /** What each watch said last beside its data, by what it watches ("requests", "profile", …). */
-    type Kind = "profile" | "slots" | "services" | "requests" | "trusted";
+    type Kind = "profile" | "slots" | "services" | "requests" | "trusted" | "pageRequests" | "trustedPages";
     const told = new Map<Kind, { pending: boolean; followed: boolean; error: string }>();
     /** The open watches: of the signed-in person, of the account shown, and of a change being made. */
     let userStops: Stop[] = [];
@@ -272,16 +290,27 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         userStops = [];
         told.delete("requests");
         told.delete("trusted");
+        told.delete("pageRequests");
+        told.delete("trustedPages");
         if (!session.ready || !session.user) return;
         const user = session.user;
         const still = () => user === session.user;
+        // (A request whose answer was taken and that is in NEITHER list any more: gone. One list's answer says
+        // nothing of a request of the other.)
+        const settleAnswered = () => {
+            for (const id of [...answered]) if (!requests.some((row) => row.id === id) && !pageRequests.some((row) => row.id === id)) answered.delete(id);
+        };
+        // (A row that was being removed and is in neither list any more: done.)
+        const settleRemoving = () => {
+            for (const key of [...removing]) if (!trusted.some((row) => `${row.account}/${row.app}` === key) && !trustedPages.some((row) => pagesKey(row) === key)) removing.delete(key);
+        };
         userStops = [
             hooks.watchRequests(
                 take<Asking[]>(
                     "requests",
                     (rows) => {
                         requests = rows;
-                        for (const id of [...answered]) if (!rows.some((row) => row.id === id)) answered.delete(id);
+                        settleAnswered();
                     },
                     still,
                 ),
@@ -291,8 +320,27 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     "trusted",
                     (rows) => {
                         trusted = rows;
-                        // (A row that was being removed and is gone: done.)
-                        for (const key of [...removing]) if (!rows.some((row) => `${row.account}/${row.app}` === key)) removing.delete(key);
+                        settleRemoving();
+                    },
+                    still,
+                ),
+            ),
+            hooks.watchPageRequests(
+                take<AskingPages[]>(
+                    "pageRequests",
+                    (rows) => {
+                        pageRequests = rows;
+                        settleAnswered();
+                    },
+                    still,
+                ),
+            ),
+            hooks.watchTrustedPages(
+                take<TrustedPages[]>(
+                    "trustedPages",
+                    (rows) => {
+                        trustedPages = rows;
+                        settleRemoving();
                     },
                     still,
                 ),
@@ -357,21 +405,22 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
     };
 
     // ----------------------------------------------------- what is pressed
-    const answer = (request: Asking, allow: boolean) => {
+    const answer = (request: Asking | AskingPages, allow: boolean) => {
         if (answering) return;
         answering = true;
         requestNote = "";
         draw();
         run(
             hooks
-                // "Always" is a way of allowing: a refusal is never kept as a trust.
-                .answerRequest(request.id, allow, allow && alwaysTrust)
+                // "Always" is a way of allowing: a refusal is never kept as a trust. And it is said only of a request
+                // that has words for it: a box ticked for another request is not this one's.
+                .answerRequest(request.id, allow, allow && alwaysTrust && request.always !== "")
                 .then(
                     () => {
                         alwaysTrust = false;
                         if (front === request.id) front = "";
                         // TAKEN. The request is not taken off the page here: the watch says when it is gone.
-                        if (requests.some((row) => row.id === request.id)) answered.add(request.id);
+                        if (requests.some((row) => row.id === request.id) || pageRequests.some((row) => row.id === request.id)) answered.add(request.id);
                     },
                     (e) => void (requestNote = why(e)),
                 )
@@ -396,6 +445,26 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                     (e) => {
                         removing.delete(key);
                         trustNote = why(e);
+                    },
+                )
+                .then(draw),
+        );
+    };
+    const removePages = (row: TrustedPages) => {
+        const key = pagesKey(row);
+        if (removing.has(key)) return;
+        removing.add(key);
+        pagesTrustNote = "";
+        draw();
+        run(
+            hooks
+                // (The row's own kind is handed back: the page knows no kind by number.)
+                .distrustEntry(row.account, row.app, row.kind)
+                .then(
+                    () => void (trustedPages.some((one) => pagesKey(one) === key) || removing.delete(key)),
+                    (e) => {
+                        removing.delete(key);
+                        pagesTrustNote = why(e);
                     },
                 )
                 .then(draw),
@@ -481,26 +550,37 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         wrap.append(input);
         return wrap;
     };
-    const drawRequest = (request: Asking, waiting: number) => {
+    const drawRequest = ({ about, request }: Waiting, count: number) => {
         const sheet = spec(el("section", undefined, "request", "request"), "services.requests");
         sheet.setAttribute("aria-labelledby", "request-question");
         const asked = el("h2", request.question, undefined, "request-question");
         asked.id = "request-question";
         sheet.append(asked);
-        if (waiting > 1) sheet.append(el("p", `${waiting - 1} more ${waiting === 2 ? "request waits" : "requests wait"} after this one.`, "note", "request-more"));
+        // What allowing does, in the plugin's one line (a request about pages has one).
+        if (about === "pages" && request.note) sheet.append(el("p", request.note, undefined, "request-does"));
+        if (count > 1) sheet.append(el("p", `${count - 1} more ${count === 2 ? "request waits" : "requests wait"} after this one.`, "note", "request-more"));
 
-        const check = el("label", undefined, "check");
-        const box = el("input", undefined, undefined, "request-always");
-        box.type = "checkbox";
         const taken = answering || answered.has(request.id);
-        box.checked = alwaysTrust;
-        box.disabled = taken;
-        box.addEventListener("change", () => void (alwaysTrust = box.checked));
-        check.append(box, el("span", request.always));
-        sheet.append(check);
+        // The box is the plugin's words for it: where it has none (taking pages down is asked every time), there is no box.
+        if (request.always) {
+            const check = el("label", undefined, "check");
+            const box = el("input", undefined, undefined, "request-always");
+            box.type = "checkbox";
+            box.checked = alwaysTrust;
+            box.disabled = taken;
+            box.addEventListener("change", () => void (alwaysTrust = box.checked));
+            check.append(box, el("span", request.always));
+            sheet.append(check);
+        }
 
         sheet.append(actions(button("Allow", "request-allow", () => answer(request, true), true, taken), button("Don't allow", "request-decline", () => answer(request, false), false, taken)));
         if (requestNote) sheet.append(el("p", requestNote, "note bad", "request-note"));
+        if (about === "pages") {
+            // The folder's id is the plugin's text of it, the one the file store shows for the folder; a request to
+            // take pages down names no folder. (The same names as the plugin's terminal view gives them.)
+            sheet.append(facts([["Asked", dateWords(request.askedAt)], ...(request.folderId ? ([["Folder id", request.folderId]] as [string, string][]) : [])]));
+            return sheet;
+        }
         // The hash of a request is the chain's: of the code as it is stored, not of a file. Its size is what the app
         // STATED for the code and nobody checked: it is named so, and nothing here calls the code a program. (The
         // same names as the plugin's terminal view gives them: packages/system/Accounts/cli-view/src/model.rs.)
@@ -1059,11 +1139,34 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
         }
         if (trustNote) list.append(el("p", trustNote, "note bad", "trusted-note"));
         out.push(list);
+
+        // The apps trusted to publish an account's pages: a list of its own, there only while it has a row (or
+        // something to say of a row that was pressed).
+        if (trustedPages.length || pagesTrustNote) {
+            const pages = spec(el("section", undefined, undefined, "trusted-pages"), "services.trusted");
+            pages.append(el("h2", "Apps you always trust to publish pages"));
+            for (const row of trustedPages) {
+                const line = el("div", undefined, "row", "trusted-pages-row");
+                line.dataset.app = row.app;
+                const text = el("div");
+                const name = el("div");
+                name.append(accountName(row.app));
+                const since = el("small");
+                since.append("for ", accountName(row.account), `, since ${dateWords(row.since)}`);
+                text.append(name, since);
+                const removal = button("Remove", "trusted-pages-remove", () => removePages(row), false, removing.has(pagesKey(row)));
+                removal.setAttribute("aria-label", `Remove ${row.app} from the apps you always trust to publish the pages of ${row.account}`);
+                line.append(text, removal);
+                pages.append(line);
+            }
+            if (pagesTrustNote) pages.append(el("p", pagesTrustNote, "note bad", "trusted-pages-note"));
+            out.push(pages);
+        }
         return out;
     };
 
     /** What each tab shows is watched by these. */
-    const WATCHED: Record<Tab, Kind[]> = { profile: ["profile"], security: ["slots"], services: ["services", "trusted"] };
+    const WATCHED: Record<Tab, Kind[]> = { profile: ["profile"], security: ["slots"], services: ["services", "trusted", "trustedPages"] };
     /**
      * What the watches of what is on the page said of themselves: "Not live" where an answer said changes do not
      * arrive by themselves, and why where one could not be read. Nothing where all is well.
@@ -1112,10 +1215,12 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
             // INSIDE HOME THE PAGE HAS NO SIGN-IN OF ITS OWN: Home is asked, and signs the person in for every app.
             card.append(actions(hooks.home.inside() ? button("Sign in", "sign-in", () => hooks.home.askSignIn(), true) : link("Sign in", hooks.links.signIn(), "sign-in")));
             parts.push(card);
-        } else if (requests.length) {
-            // A request waits: it is the one thing on the page until it is answered.
-            const sheet = drawRequest(requests.find((r) => r.id === front) ?? requests[0], requests.length);
-            sheet.prepend(...said(["requests"]));
+        } else if (requests.length || pageRequests.length) {
+            // A request waits: it is the one thing on the page until it is answered. (The one the client asked to
+            // be shown, or the oldest of both lists.)
+            const all = waiting();
+            const sheet = drawRequest(all.find((one) => one.request.id === front) ?? all[0], all.length);
+            sheet.prepend(...said(["requests", "pageRequests"]));
             parts.push(sheet);
         } else {
             // A tab the hooks have nothing for is not there: the address may have named it.
@@ -1167,9 +1272,11 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                 forget();
                 requests = [];
                 trusted = [];
+                pageRequests = [];
+                trustedPages = [];
                 front = "";
                 alwaysTrust = false;
-                requestNote = trustNote = "";
+                requestNote = trustNote = pagesTrustNote = "";
                 answered.clear();
                 removing.clear();
                 // (And nothing a watch said of the one before is said of this one.)

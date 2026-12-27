@@ -182,6 +182,17 @@ fn set_error(trace: &mut TransactionTrace, error: &Error) {
 }
 
 /// `testerRunAction`
+///
+/// IN THE RUN MODE `verify` THE RUN IS COUNTED AS A NODE'S OWN PRE-CHECK
+/// OF A CLAIM IS (doc/consensus/claims-build.md, 4.5). The action names
+/// code by its id there, and a run of such code that is not counted has
+/// no gas and ends at once (4.4). A test has what the pre-check has, a
+/// claim's action and no transaction, so no budget and no pair: the run
+/// is given what that one is given
+/// (`TransactionContext::count_pre_check`), and one that ends over it
+/// fails with the node's text for that, whatever else it did, as it does
+/// in the node's run queue (`run_queue::run_action`). No other mode is
+/// counted.
 fn run_action(
     chain: &mut TestChain,
     mode: u32,
@@ -201,7 +212,19 @@ fn run_action(
     };
     let exec = |bc: &Rc<BlockContext>, trace: &mut TransactionTrace| {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), db_mode);
-        let result = tc.exec_non_trx_action(0, action);
+        let counted = db_mode.verify_by_id();
+        let result = (|| -> psinode_native::error::Result<()> {
+            if counted {
+                tc.count_pre_check()?;
+            }
+            match tc.exec_non_trx_action(0, action) {
+                Err(Error::Timeout) => Err(Error::Timeout),
+                _ if counted && tc.claim_run().is_none() => {
+                    Err(psinode_native::transaction_context::run_over())
+                }
+                other => other,
+            }
+        })();
         *trace = tc.take_trace();
         if let Err(e) = result {
             set_error(trace, &e);
@@ -265,10 +288,20 @@ fn push_transaction(
         // timing/limits.
         // All its proofs, under its budget, as a node checks them (also
         // where it has no claim: it then states the budget 0).
+        // A transaction this check refuses is told to the chain's
+        // `rejectTransaction` callbacks through the block being built,
+        // the one it would have run in, as a node's producer tells it
+        // (`ForkDb::push_transaction_deferring`): what waits to hear of
+        // the transaction hears of it (gofractally/psibase#3275).
         {
             let _transaction = TransactionScope::new(id);
-            let (proof_traces, result) =
-                proof_bc.verify_proofs(signed.transaction.bytes(), &signed.proofs, None, None, &[]);
+            let (proof_traces, result) = proof_bc.verify_proofs(
+                signed.transaction.bytes(),
+                &signed.proofs,
+                None,
+                Some(&bc),
+                &[],
+            );
             for proof_trace in proof_traces {
                 // Who failed it is the run's to say (`fail_trace` reads the mark)
                 trace.cause = proof_trace.cause;

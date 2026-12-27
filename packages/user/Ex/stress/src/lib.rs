@@ -105,6 +105,8 @@ pub fn create(base: u32, quote: u32, x: u64, y: u64, fee_ppm: u32) -> Action {
         base_amount: x,
         quote_amount: y,
         fee_ppm,
+        base_name: String::new(),
+        quote_name: String::new(),
     }
 }
 /// A grid price as an exact limit, where a ratio of two u64 can say it. The

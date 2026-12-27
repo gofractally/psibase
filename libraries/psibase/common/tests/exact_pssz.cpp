@@ -259,7 +259,7 @@ TEST_CASE("exact bytes: bytes that are not exactly a packed header are refused",
    auto        doc     = load(PSIBASE_BLOCK_HEADER_V2_VECTORS);
    const auto& refused = doc["refused"];
    REQUIRE(refused.IsArray());
-   REQUIRE(refused.Size() == 10);
+   REQUIRE(refused.Size() == 22);
    int skipped = 0;
    for (const auto& form : refused.GetArray())
    {
@@ -297,8 +297,11 @@ TEST_CASE("exact bytes: bytes that are not exactly a packed header are refused",
          CHECK_THROWS(psio::from_pssz<BlockHeader>(std::span<const char>{bytes}));
       }
    }
-   // (the forms with a place nobody knows are the ones a plain reader takes)
-   CHECK(skipped == 8);
+   // The forms with a sixth place, which nobody knows, are the ones a
+   // plain reader takes. A fifth place is that of deploymentRoot: such a
+   // reader knows it and takes neither an empty one at the end nor one
+   // that is not 32 bytes.
+   CHECK(skipped == 10);
 }
 
 // L2 on its own: with the guard off (a test's switch), bytes that are not
@@ -392,7 +395,7 @@ TEST_CASE("exact bytes: an id is of the bytes received", "[block][header-v2][exa
       // (and the guard is on again)
       CHECK_THROWS(packedHeaderBlockId(bytes));
    }
-   CHECK(shown == 8);
+   CHECK(shown == 10);
 
    // The headers of the file, with authCode too: the id of the bytes as
    // they lie in a signed block and in a stored row is the file's

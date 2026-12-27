@@ -1,7 +1,6 @@
 use crate::math_utils::*;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
-use async_graphql::{ComplexObject, SimpleObject};
 use psibase::services::diff_adjust::Wrapper as DiffAdjust;
 use psibase::services::nft::Wrapper as Nft;
 use psibase::*;
@@ -250,7 +249,7 @@ impl RateLimitPricing {
     }
 }
 
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct Thresholds {
     /// The percentage of average consumption below which the price of the
     /// resource will decrease
@@ -260,17 +259,17 @@ pub struct Thresholds {
     pub congested_pct: String,
 }
 
-#[ComplexObject]
+#[psio::graphql_object(complex)]
 impl RateLimitPricing {
     /// The resource usage as a percentage of total capacity averaged over the
     /// last `num_blocks_to_average` blocks
-    pub async fn avg_usage_pct(&self) -> String {
+    pub fn avg_usage_pct(&self) -> String {
         let ppm = ratio_to_ppm(self.avg_usage, capacity(self.resource())) as u64;
         ppm_to_pct(ppm).to_string()
     }
 
     /// The threshold percentages below/above which the price will decrease/increase
-    pub async fn thresholds(&self) -> Thresholds {
+    pub fn thresholds(&self) -> Thresholds {
         let (target_min, target_max) = DiffAdjust::call().get_targets(self.diff_adjust_id);
         Thresholds {
             idle_pct: ppm_to_pct(target_min as u64).to_string(),
@@ -279,12 +278,12 @@ impl RateLimitPricing {
     }
 
     /// The price per billable unit
-    pub async fn price_per_unit(&self) -> u64 {
+    pub fn price_per_unit(&self) -> u64 {
         self.price()
     }
 
     /// The total number of available billable units
-    pub async fn available_units(&self) -> u64 {
+    pub fn available_units(&self) -> u64 {
         capacity(self.resource()) / self.billable_unit
     }
 }

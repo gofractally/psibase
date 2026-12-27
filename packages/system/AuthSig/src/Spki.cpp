@@ -13,25 +13,26 @@ namespace SystemService
          return psibase::hasSubjectPublicKeyInfoShape(data);
       }
 
-      std::vector<unsigned char> parseSubjectPublicKeyInfoFromPem(std::string_view s)
+      // The one reading of a public key's text, and the one place that
+      // says what a text is not: the three sentences
+      // `parseSubjectPublicKeyInfo` aborts with, looked for in this order.
+      PublicKeyText readSubjectPublicKeyInfo(std::string_view s)
       {
+         if (!s.starts_with("-----BEGIN"))
+            return {std::nullopt, "Expected public key"};
          auto der = psibase::pemDecode(s, "PUBLIC KEY");
-         psibase::check(der.has_value(), "Pem->SPKI: Expected a PEM encoded PUBLIC KEY");
-         psibase::check(SubjectPublicKeyInfo::validate(*der),
-                        "Pem->SPKI: not a SubjectPublicKeyInfo");
-         return std::move(*der);
+         if (!der.has_value())
+            return {std::nullopt, "Pem->SPKI: Expected a PEM encoded PUBLIC KEY"};
+         if (!SubjectPublicKeyInfo::validate(*der))
+            return {std::nullopt, "Pem->SPKI: not a SubjectPublicKeyInfo"};
+         return {std::move(der), {}};
       }
 
       std::vector<unsigned char> parseSubjectPublicKeyInfo(std::string_view s)
       {
-         if (s.starts_with("-----BEGIN"))
-         {
-            return parseSubjectPublicKeyInfoFromPem(s);
-         }
-         else
-         {
-            psibase::abortMessage("Expected public key");
-         }
+         auto read = readSubjectPublicKeyInfo(s);
+         psibase::check(read.der.has_value(), read.why);
+         return std::move(*read.der);
       }
 
       std::string to_string(const SubjectPublicKeyInfo& key)

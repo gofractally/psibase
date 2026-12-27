@@ -51,6 +51,10 @@ namespace psibase
    static constexpr NativeTableNum markedOutletTable = 29;  // subjective
    // The record of recent blocks (RecentBlockRow): the node's alone
    static constexpr NativeTableNum recentBlockTable = 30;  // objective
+   // 31 and 32 are reserved for the code ID and claim gas tables.
+   // Node-owned deployment directory committed by the block header.
+   static constexpr NativeTableNum deploymentTable = 33;  // objective
+   static_assert(deploymentTable != recentBlockTable);
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 

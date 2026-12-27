@@ -14,14 +14,17 @@
 //!    already ([crate::SitePlan::handles] asked of `r-ipfs`).
 //! 3. [AppFolder::of_files] (or one read from the chain, for a folder
 //!    that is in the account's files already), then [deploy]: THE ONE
-//!    TRANSACTION that makes the folder the account's code and site, and
-//!    keeps its place in the app store.
+//!    TRANSACTION that makes the folder the account's code and site,
+//!    publishes it (the account's code entry of its pages, and the file
+//!    store's follow: [crate::publish_actions]) and keeps its place in
+//!    the app store.
 
 use crate::app_folder::{deploy_actions, AppManifest, CodeState, APP_MANIFEST, NODE_LOCAL_FILE};
 use crate::app_profile::{AppProfile, APP_PROFILE};
 use crate::files_format::{self, Cid, Digest};
 use crate::services::{appstore, ipfs};
-use crate::{AccountNumber, Action, ServiceWrapper, SitePlan};
+use crate::site_files::SITE_PATH;
+use crate::{publish_actions, AccountNumber, Action, ServiceWrapper, SitePlan};
 use std::collections::HashSet;
 
 /// The most file trees and folders one transaction of an upload stores,
@@ -90,17 +93,64 @@ pub struct Upload {
     /// Then the file trees and folders, each naming what is stored before
     /// it: each entry one transaction, in this order.
     pub structure: Vec<Vec<Action>>,
-    /// Last, the one write that gives the folder its name in the
-    /// account's files. None: the account's files have this folder at
-    /// that name already.
-    pub name: Option<Action>,
+    /// Last, ONE TRANSACTION: the write that gives the folder its name
+    /// in the account's files (`names`) and, where that name is `/site`,
+    /// what publishes the folder as the account's pages (`publishes`).
+    /// Empty: nothing is left to send.
+    pub last: Vec<Action>,
+    /// `last` gives the folder its name. False: the account's files have
+    /// this folder at that name already.
+    pub names: bool,
+    /// `last` publishes the folder as the account's pages
+    /// ([crate::publish_actions]: the account's own code entry, then the
+    /// file store's follow). So an upload to `/site` always has a last
+    /// transaction: where the entry names the folder already and the
+    /// store holds it, the two change nothing.
+    pub publishes: bool,
+    /// `last` changes the folder kept at `/site` and publishes nothing:
+    /// the upload is to a path BELOW `/site` (`/site/img`), and the write
+    /// that names the folder there makes the folder at `/site` anew. What
+    /// the account's address serves is what its code entry names, so the
+    /// pages are as they were ([Upload::not_published] is what a tool
+    /// says then).
+    pub below_site: bool,
 }
 
 impl Upload {
     /// How many transactions it is.
     pub fn transactions(&self) -> usize {
-        self.chunks.len() + self.structure.len() + self.name.iter().count()
+        self.chunks.len() + self.structure.len() + usize::from(!self.last.is_empty())
     }
+
+    /// The one line a tool prints after an upload that changed the folder
+    /// kept at `/site` and published nothing (`below_site`), with the
+    /// command that publishes. None: there is nothing of the kind to say.
+    pub fn not_published(&self, account: AccountNumber) -> Option<String> {
+        self.below_site.then(|| {
+            format!(
+                "The folder kept at {account}{SITE_PATH} changed and is NOT published: what the \
+                 address of {account} serves is as it was. To publish it: psibase files upload \
+                 <the directory of the whole site> --to site -S {account}"
+            )
+        })
+    }
+}
+
+/// What a listing of an account's files says of an app folder beside its
+/// name: that it is one, and, where its id is the id of the folder kept
+/// at `/site`, that it is kept there too (the same folder under another
+/// name). `path`: the folder's own path; `id`: its id; `site`: the id of
+/// the folder kept at `/site`, if one is. Of `/site` itself no more is
+/// said: it is that folder. The note is of the path alone and says
+/// nothing of what the account's address serves, which is what its code
+/// entry names and the file store holds as published: a listing reads
+/// neither.
+pub fn app_folder_notes(path: &str, id: &str, site: Option<&str>) -> Vec<&'static str> {
+    let mut notes = vec!["app folder"];
+    if path != SITE_PATH && site == Some(id) {
+        notes.push("kept at /site");
+    }
+    notes
 }
 
 /// What stores `plan` in `account`'s files at `path` (`/my-app`).
@@ -126,11 +176,31 @@ pub fn upload(
         structure.push(rest.drain(..n).collect());
     }
     let id = plan.id.to_string();
+    let names = at_path != Some(id.as_str());
+    // A folder named `/site` is the account's pages only once the
+    // account's code entry names it and the file store holds what the
+    // entry names: the name alone publishes nothing.
+    let publishes = path == SITE_PATH;
+    // A path below `/site` is a place inside the folder kept there: the
+    // write that names it changes that folder, and nothing is published.
+    let below_site = names
+        && path
+            .strip_prefix(SITE_PATH)
+            .is_some_and(|below| below.starts_with('/'));
+    let mut last = Vec::new();
+    if names {
+        last.push(ipfs::Wrapper::pack_from(account).setPath(path.to_string(), id));
+    }
+    if publishes {
+        last.extend(publish_actions(account, &plan.id));
+    }
     Upload {
         chunks: plan.chunk_actions(account, have),
         structure,
-        name: (at_path != Some(id.as_str()))
-            .then(|| ipfs::Wrapper::pack_from(account).setPath(path.to_string(), id)),
+        last,
+        names,
+        publishes,
+        below_site,
     }
 }
 
@@ -253,8 +323,9 @@ pub fn relist(
 #[derive(Debug, Clone)]
 pub struct Deploy {
     /// THE ONE TRANSACTION, sent by the app's account: all of it happens
-    /// or none ([deploy_actions], and the store's listing where the app
-    /// is in the store).
+    /// or none ([deploy_actions]; what publishes the folder as the
+    /// account's pages, [crate::publish_actions]; and the store's listing
+    /// where the app is in the store).
     pub actions: Vec<Action>,
     /// What it does about the app's place in the store.
     pub relist: Relist,
@@ -266,30 +337,44 @@ pub struct Deploy {
 /// each code file of the folder with the hash of what its account runs
 /// ([CodeState::runs]); `site_before`, the id of the account's `/site`;
 /// `listed`, the id of the folder the app store shows the app from.
+///
+/// Refused where `folder.id` is not the content id of a folder.
 pub fn deploy(
     account: AccountNumber,
     folder: &AppFolder,
     code: &[CodeState],
     site_before: Option<&str>,
     listed: Option<&str>,
-) -> Deploy {
+) -> Result<Deploy, anyhow::Error> {
+    let Some(id) = Cid::parse(&folder.id).filter(|id| !id.is_raw()) else {
+        return Err(anyhow::anyhow!(
+            "{} is not the content id of a folder: nothing can be deployed from it",
+            folder.id
+        ));
+    };
     let relist = relist(listed, site_before, &folder.id, &folder.profile);
     let mut actions = deploy_actions(account, &folder.path, &folder.manifest, code);
+    // THE PAGES ARE PUBLISHED in the deploy's own transaction, once the
+    // store's `deploy` has made the folder the account's `/site`: the
+    // account's own code entry names the folder, then the file store
+    // follows the entry. The store's `deploy` does neither, and the pages
+    // are served only while what the store holds is what the entry names.
+    actions.extend(publish_actions(account, &id));
     if let Relist::With(profile) = &relist {
         // In the deploy's own transaction: the store never shows the app
         // from a site it no longer has, and never stops showing it.
         actions.push(appstore::Wrapper::pack_from(account).list(
-            crate::site_files::SITE_PATH.to_string(),
+            SITE_PATH.to_string(),
             profile.name.clone(),
             profile.summary.clone(),
             profile.category.clone(),
         ));
     }
-    Deploy {
+    Ok(Deploy {
         actions,
         relist,
         site_changes: site_before != Some(folder.id.as_str()),
-    }
+    })
 }
 
 impl Deploy {
@@ -358,7 +443,8 @@ impl StoreOutcome {
 mod tests {
     use super::*;
     use crate as psibase;
-    use crate::{account, MethodNumber};
+    use crate::services::setcode;
+    use crate::{account, MethodNumber, SITE_KIND};
 
     const PROFILE: &str = r#"{"name":"Notes","summary":"Notes you keep","category":"tools"}"#;
 
@@ -384,6 +470,30 @@ mod tests {
         actions.iter().map(|a| (a.service, a.method)).collect()
     }
 
+    /// The two actions that publish `id` as `me`'s pages, held to what
+    /// they must say: the account's OWN code entry of its pages, whose
+    /// hash read as a content id is the folder's id, then the file
+    /// store's follow of that account.
+    fn assert_publishes(pair: &[Action], me: AccountNumber, id: &str) {
+        assert_eq!(
+            pair.iter()
+                .map(|a| (a.sender, a.service, a.method))
+                .collect::<Vec<_>>(),
+            [
+                (me, setcode::SERVICE, MethodNumber::from("setEntry")),
+                (me, ipfs::SERVICE, MethodNumber::from("followEntry")),
+            ]
+        );
+        let (of, kind, hash) =
+            psio::from_pssz::<(AccountNumber, u8, [u8; 32])>(&pair[0].rawData).unwrap();
+        assert_eq!((of, kind), (me, SITE_KIND));
+        assert_eq!(Cid::node(hash).to_string(), id);
+        assert_eq!(
+            psio::from_pssz::<(AccountNumber,)>(&pair[1].rawData).unwrap(),
+            (me,)
+        );
+    }
+
     #[test]
     fn an_upload_is_chunks_then_structure_then_the_name() {
         let (_, app) = folder("rdnotes", None);
@@ -395,9 +505,10 @@ mod tests {
             assert!(batch.len() <= MAX_STRUCTURE_ACTIONS);
         }
         assert_eq!(
-            all.name.as_ref().map(|a| (a.service, a.method)),
-            Some((ipfs::SERVICE, MethodNumber::from("setPath")))
+            methods(&all.last),
+            [(ipfs::SERVICE, MethodNumber::from("setPath"))]
         );
+        assert!(all.names && !all.publishes);
         assert_eq!(
             all.transactions(),
             all.chunks.len() + all.structure.len() + 1
@@ -410,8 +521,137 @@ mod tests {
         let none = upload(&app.plan, me, &have, "/notes-1", Some(&id));
         assert!(none.chunks.is_empty());
         assert!(none.structure.is_empty());
-        assert!(none.name.is_none());
+        assert!(none.last.is_empty());
+        assert!(!none.names && !none.publishes);
         assert_eq!(none.transactions(), 0);
+    }
+
+    /// A FOLDER NAMED `/site` IS THE ACCOUNT'S PAGES ONLY ONCE IT IS
+    /// PUBLISHED: the account's code entry names it and the file store
+    /// follows the entry. An upload to `/site` sends the name and the two
+    /// that publish in its LAST transaction, all three together; it sends
+    /// the two where the name is in place already; and an upload to any
+    /// other name publishes nothing.
+    #[test]
+    fn an_upload_to_the_site_folder_publishes_it_in_its_last_transaction() {
+        let (_, app) = folder("rdnotes", None);
+        let me = account!("rdnotes");
+        let id = app.plan.id.to_string();
+
+        let first = upload(&app.plan, me, &HashSet::new(), "/site", None);
+        assert!(first.names && first.publishes);
+        assert_eq!(first.last.len(), 3);
+        assert_eq!(
+            (
+                first.last[0].sender,
+                first.last[0].service,
+                first.last[0].method
+            ),
+            (me, ipfs::SERVICE, MethodNumber::from("setPath"))
+        );
+        assert_eq!(
+            psio::from_pssz::<(String, String)>(&first.last[0].rawData).unwrap(),
+            ("/site".to_string(), id.clone())
+        );
+        assert_publishes(&first.last[1..], me, &id);
+        assert_eq!(
+            first.transactions(),
+            first.chunks.len() + first.structure.len() + 1
+        );
+
+        // The name is in place: what publishes is sent all the same (a
+        // folder at `/site` may be one no entry names).
+        let have: HashSet<Cid> = app.plan.handles().into_iter().collect();
+        let again = upload(&app.plan, me, &have, "/site", Some(&id));
+        assert!(!again.names && again.publishes);
+        assert_publishes(&again.last, me, &id);
+        assert_eq!(again.transactions(), 1);
+
+        // Another name, even one that begins like it: only the name.
+        let other = upload(&app.plan, me, &HashSet::new(), "/site-2", None);
+        assert_eq!(
+            methods(&other.last),
+            [(ipfs::SERVICE, MethodNumber::from("setPath"))]
+        );
+        assert!(!other.publishes);
+    }
+
+    /// AN UPLOAD BELOW `/site` PUBLISHES NOTHING, AND THE TOOL SAYS SO. The
+    /// write that names `/site/img` changes the folder kept at `/site`,
+    /// and what the account's address serves is what its code entry names:
+    /// the pages are as they were. The tool says that in one line, with
+    /// the command that publishes. It says nothing of the kind after an
+    /// upload that published (`/site` itself), one to another name, or one
+    /// that changed nothing.
+    // FAULT: the line is left out below `/site`, so a person takes the
+    // changed folder for what is served; or it is said where the upload
+    // published, where the name only begins like `/site`, or where
+    // nothing changed.
+    #[test]
+    fn an_upload_below_the_site_folder_says_it_is_not_published_and_how_to_publish() {
+        let (_, app) = folder("rdnotes", None);
+        let me = account!("rdnotes");
+        let nothing = HashSet::new();
+        const LINE: &str =
+            "The folder kept at rdnotes/site changed and is NOT published: what the \
+            address of rdnotes serves is as it was. To publish it: psibase files upload <the \
+            directory of the whole site> --to site -S rdnotes";
+
+        for path in ["/site/img", "/site/a/b"] {
+            let below = upload(&app.plan, me, &nothing, path, None);
+            // The name, and nothing that publishes.
+            assert_eq!(
+                methods(&below.last),
+                [(ipfs::SERVICE, MethodNumber::from("setPath"))],
+                "{path}"
+            );
+            assert!(below.names && !below.publishes, "{path}");
+            assert_eq!(below.not_published(me).as_deref(), Some(LINE), "{path}");
+        }
+
+        // `/site` itself: published, in the same transaction.
+        let site = upload(&app.plan, me, &nothing, "/site", None);
+        assert!(site.publishes);
+        assert_eq!(site.not_published(me), None);
+        // Another name, one that begins like it, one that has it further in.
+        for path in ["/notes-1", "/site-2", "/sites/img", "/kept/site/img"] {
+            let other = upload(&app.plan, me, &nothing, path, None);
+            assert_eq!(other.not_published(me), None, "{path}");
+        }
+        // Below `/site`, and the folder is there already: nothing is
+        // written, so the kept folder did not change.
+        let have: HashSet<Cid> = app.plan.handles().into_iter().collect();
+        let id = app.plan.id.to_string();
+        let same = upload(&app.plan, me, &have, "/site/img", Some(&id));
+        assert!(same.last.is_empty());
+        assert_eq!(same.not_published(me), None);
+    }
+
+    /// A LISTING SAYS WHERE A FOLDER IS KEPT, NOT WHAT IS SERVED. An app
+    /// folder whose id is the id of the folder kept at `/site` is noted as
+    /// kept there, under whatever other name it is listed; a folder of
+    /// another id is not, nor is `/site` itself, nor any folder where
+    /// nothing is kept at `/site`. The word is of the path: the listing
+    /// reads neither the account's code entry nor what the file store
+    /// holds as published.
+    // FAULT: the note is given whatever the folder's id, or to `/site`
+    // itself; or its word says the folder is what the address serves.
+    #[test]
+    fn a_listing_notes_an_app_folder_kept_at_site_by_its_id() {
+        let (kept, other) = ("bafy-kept", "bafy-other");
+        const KEPT: [&str; 2] = ["app folder", "kept at /site"];
+        const PLAIN: [&str; 1] = ["app folder"];
+
+        // The same folder under another name, at the top or further in.
+        for path in ["/todo-2", "/releases/site"] {
+            assert_eq!(app_folder_notes(path, kept, Some(kept)), KEPT, "{path}");
+        }
+        // A folder of another id.
+        assert_eq!(app_folder_notes("/todo-1", other, Some(kept)), PLAIN);
+        // `/site` itself.
+        assert_eq!(app_folder_notes("/site", kept, Some(kept)), PLAIN);
+        // Nothing is kept at `/site`.
+        assert_eq!(app_folder_notes("/todo-2", kept, None), PLAIN);
     }
 
     #[test]
@@ -447,31 +687,36 @@ mod tests {
             .collect();
 
         // Listed from the site it has, and the site becomes this folder:
-        // the listing goes in the same transaction, last.
-        let listed = deploy(me, &folder, &code, Some("old"), Some("old"));
+        // the listing goes in the same transaction, last. Before it the
+        // folder is PUBLISHED, right after the store's `deploy` made it
+        // the account's `/site`: the account's own code entry, then the
+        // store's follow.
+        let listed = deploy(me, &folder, &code, Some("old"), Some("old")).unwrap();
         assert!(matches!(listed.relist, Relist::With(_)));
         assert!(listed.site_changes);
         let sent = methods(&listed.actions);
+        let n = sent.len();
         assert_eq!(
             sent.last(),
             Some(&(appstore::SERVICE, MethodNumber::from("list")))
         );
-        assert_eq!(
-            sent[sent.len() - 2],
-            (ipfs::SERVICE, MethodNumber::from("deploy"))
-        );
+        assert_eq!(sent[n - 4], (ipfs::SERVICE, MethodNumber::from("deploy")));
+        assert_publishes(&listed.actions[n - 3..n - 1], me, &id);
         assert_eq!(
             listed.store_outcome(true, true, true).unwrap().said(me),
             "Notes: rdnotes is listed in the app store from rdnotes/site (tools), with this release"
         );
 
-        // Not in the store: nothing is listed by a deploy.
-        let unlisted = deploy(me, &folder, &code, Some("old"), None);
+        // Not in the store: nothing is listed by a deploy. It ends with
+        // the store's `deploy` and the two that publish.
+        let unlisted = deploy(me, &folder, &code, Some("old"), None).unwrap();
         assert_eq!(unlisted.relist, Relist::No);
+        let n = unlisted.actions.len();
         assert_eq!(
-            methods(&unlisted.actions).last(),
-            Some(&(ipfs::SERVICE, MethodNumber::from("deploy")))
+            methods(&unlisted.actions)[n - 3],
+            (ipfs::SERVICE, MethodNumber::from("deploy"))
         );
+        assert_publishes(&unlisted.actions[n - 2..], me, &id);
         assert_eq!(
             unlisted.store_outcome(false, false, true),
             Some(StoreOutcome::NotListed)
@@ -483,11 +728,35 @@ mod tests {
         );
         assert_eq!(unlisted.store_outcome(false, false, false), None);
 
-        // The same folder again: the site does not change.
-        let again = deploy(me, &folder, &code, Some(&id), Some(&id));
+        // The same folder again: the site does not change. What
+        // publishes is sent all the same: the path says nothing of what
+        // the entry names.
+        let again = deploy(me, &folder, &code, Some(&id), Some(&id)).unwrap();
         assert_eq!(again.relist, Relist::No);
         assert!(!again.site_changes);
         assert_eq!(again.store_outcome(true, true, true), None);
+        let n = again.actions.len();
+        assert_publishes(&again.actions[n - 2..], me, &id);
+
+        // What is no folder's id is refused, in words: an id that is not
+        // one, and the id of a file.
+        let of = |id: String| AppFolder {
+            id,
+            ..folder.clone()
+        };
+        assert_eq!(
+            deploy(me, &of("old".to_string()), &code, None, None)
+                .unwrap_err()
+                .to_string(),
+            "old is not the content id of a folder: nothing can be deployed from it"
+        );
+        let file = Cid::of_chunk(b"a file").to_string();
+        assert_eq!(
+            deploy(me, &of(file.clone()), &code, None, None)
+                .unwrap_err()
+                .to_string(),
+            format!("{file} is not the content id of a folder: nothing can be deployed from it")
+        );
     }
 
     #[test]
@@ -496,7 +765,7 @@ mod tests {
         let me = account!("rdnotes");
         let id = app.plan.id.to_string();
         let folder = AppFolder::of_files("/notes-3", &id, app.manifest.unwrap(), &files).unwrap();
-        let out = deploy(me, &folder, &[], Some("old"), Some("old"));
+        let out = deploy(me, &folder, &[], Some("old"), Some("old")).unwrap();
         assert!(matches!(out.relist, Relist::Leaves(_)));
         assert!(methods(&out.actions)
             .iter()

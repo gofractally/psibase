@@ -1,0 +1,1 @@
+query($market: Int!, $token: Int!, $amount: UInt64!, $from: String!, $to: String!) { marginMove(market: $market, token: $token, amount: $amount, from: $from, to: $to) { repays heldAfter { base quote } owesAfter holdsAfter levelAfter most refused refusal { kind token more most mostBorrow least below { m x } above { m x } leastOrder } } }

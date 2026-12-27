@@ -159,6 +159,20 @@ pub mod service {
         unimplemented!()
     }
 
+    /// Makes the store agree with `account`'s code entry of the kind
+    /// `SITE_KIND` (the folder of its pages, gofractally/psibase#3374):
+    /// the store holds the folder the entry names as the account's
+    /// published one and lets go of the one it held before, or lets go
+    /// where the account has no entry. Refused, and nothing changes, where
+    /// the entry names a folder the store does not have whole. Anyone may
+    /// send it. An account's pages are served only while the store holds
+    /// as published what the entry names, so a tool that publishes sends
+    /// this last, in the transaction of the account's `setcode.setEntry`.
+    #[action]
+    fn followEntry(account: AccountNumber) {
+        unimplemented!()
+    }
+
     /// Releases what waits to be released, at most `max` steps. Anyone may
     /// call it. True: something is left, call again.
     #[action]

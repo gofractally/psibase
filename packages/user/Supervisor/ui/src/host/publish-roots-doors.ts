@@ -3,6 +3,7 @@
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { fetchHead } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
+import { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
@@ -10,12 +11,7 @@ import { noteResponse, noteSending } from "./signed-log";
 import { indexedDbBackend } from "./tables";
 import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
 
-const AUTH_SERVICE = "auth-sig";
 const text = new TextEncoder();
-
-/** A key as the node writes it (PEM, or hex DER), as lowercase hex DER. */
-const derHex = (key: string): string =>
-    key.includes("BEGIN") ? Array.from(atob(key.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("") : key.toLowerCase();
 
 export const rootsDoors = (chain: string, token: () => Promise<string | undefined>, vault: RootsDoors["vault"]): RootsDoors => {
     const who = async (): Promise<Record<string, string>> => {
@@ -52,16 +48,22 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             return (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }));
         },
         activeKey: async (account) => {
-            const res = await fetch(siblingUrl(null, AUTH_SERVICE, "/graphql"), {
+            // (The record's prepared query, answered in bytes: ../auth-record.ts. No record, and an answer that is none, are both "could not be read".)
+            const res = await fetch(siblingUrl(null, AUTH_SERVICE, RECORD_PATH), {
                 method: "POST",
                 cache: "no-store",
-                headers: { "Content-Type": "application/graphql", ...(await who()) },
-                body: `{ account(name: ${JSON.stringify(account)}) { active { key verifier } } }`,
+                headers: { "Content-Type": RECORD_TYPE, ...(await who()) },
+                body: recordRequest(account) as BodyInit,
             });
-            const active = res.ok ? ((await res.json()) as { data?: { account?: { active?: { key?: unknown; verifier?: unknown } } | null } }).data?.account?.active : undefined;
-            if (typeof active?.key !== "string") throw new Error(failure("host", "the account's key could not be read"));
-            // (What the record answered beside the key, as it came: where it gave none, none is handed on and nothing is signed.)
-            return { checker: active.verifier, der: derHex(active.key) };
+            let active: RecordKey | undefined;
+            try {
+                active = res.ok ? recordOf(new Uint8Array(await res.arrayBuffer()))?.active : undefined;
+            } catch {
+                active = undefined;
+            }
+            if (!active) throw new Error(failure("host", "the account's key could not be read"));
+            // (What the record answered beside the key, as it came: its checker's 8 bytes. A claim's bytes are made of it in ../stored-checker.ts.)
+            return { checker: active.checker, der: Array.from(active.key, (byte) => byte.toString(16).padStart(2, "0")).join("") };
         },
         // (The node's packed head, asked now and never out of a cache; its three ways of giving none are the reader's own sentences.)
         head: () =>

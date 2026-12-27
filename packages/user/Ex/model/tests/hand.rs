@@ -1756,3 +1756,116 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid() {
         assert_eq!(m.step(2000, "mallory", &act).unwrap_err(), "overflow");
     }
 }
+
+/// Point (e): THE MARKET'S SHORT NAMES, as the `names-*` files hold them, and each plant's.
+#[test]
+fn a_markets_short_names_are_checked_kept_and_said() {
+    let written = |name: &str, f: Faults| {
+        ex_model::vector::write_unchecked(&file(name), f).expect("the vector runs")
+    };
+    // What a step is told: its refusal, or the two last of event 0's ten fields.
+    let told = |name: &str, step: usize, f: Faults| {
+        let v = written(name, f);
+        let e = &v["steps"][step]["expect"];
+        if let Some(text) = e["refused"].as_str() {
+            return Err(text.to_string());
+        }
+        let created = e["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["name"] == "marketCreated")
+            .expect("event 0");
+        let fields = created["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 10);
+        Ok([8, 9].map(|i| fields[i].as_str().unwrap().to_string()))
+    };
+    // What the market's query answers, market by market.
+    let answers = |f: Faults| -> Vec<[String; 2]> {
+        written("names-given", f)["final"]["queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|q| q["query"].as_str().unwrap().contains("baseName"))
+            .map(|q| {
+                let m = &q["answer"]["public"]["market"];
+                ["baseName", "quoteName"].map(|k| m[k].as_str().unwrap().to_string())
+            })
+            .collect()
+    };
+    let ok = |a: &str, b: &str| Ok([a.to_string(), b.to_string()]);
+    let bad = || Err("bad name".to_string());
+    let none = Faults::NONE;
+    let one = Faults::one;
+
+    // Given: event 0 says them; a name not written or empty is the empty text.
+    assert_eq!(told("names-given", 0, none), ok("BTC", "USD"));
+    assert_eq!(told("names-given", 1, none), ok("ABCDEFG8", ""));
+    assert_eq!(told("names-given", 2, none), ok("", "0"));
+    // PLANTED (NamesNotInEvent): event 0 says none.
+    assert_eq!(
+        told("names-given", 0, one(Fault::NamesNotInEvent)),
+        ok("", "")
+    );
+    // The older caller writes neither key, and is read: event 0 carries both, empty.
+    let older = &file("names-absent")["steps"][0]["args"];
+    assert!(older.get("baseName").is_none() && older.get("quoteName").is_none());
+    assert_eq!(told("names-absent", 0, none), ok("", ""));
+    // Kept in the row the right way round: the query answers the row.
+    let pairs = |f: Faults| answers(f).iter().map(|p| p.join("/")).collect::<Vec<_>>();
+    assert_eq!(pairs(none), ["BTC/USD", "ABCDEFG8/", "/0"]);
+    // PLANTED (NamesSwapped): the wrong way round.
+    assert_eq!(
+        pairs(one(Fault::NamesSwapped)),
+        ["USD/BTC", "/ABCDEFG8", "0/"]
+    );
+
+    // Nine characters are refused, the base's or the quote's; eight are kept.
+    assert_eq!(told("names-too-long", 0, none), bad());
+    assert_eq!(told("names-too-long", 1, none), bad());
+    assert_eq!(told("names-too-long", 2, none), ok("ABCDEFGH", "12345678"));
+    // PLANTED (NameNineAccepted).
+    assert_eq!(
+        told("names-too-long", 0, one(Fault::NameNineAccepted)),
+        ok("ABCDEFGHI", "USD")
+    );
+    // A lowercase letter is refused.
+    assert_eq!(told("names-lowercase", 0, none), bad());
+    assert_eq!(told("names-lowercase", 1, none), bad());
+    // PLANTED (NameLowercaseAccepted).
+    assert_eq!(
+        told("names-lowercase", 0, one(Fault::NameLowercaseAccepted)),
+        ok("btc", "USD")
+    );
+    // A hyphen, a space, a full stop, a capital letter outside A to Z: refused.
+    for step in 0..4 {
+        assert_eq!(
+            told("names-bad-character", step, none),
+            bad(),
+            "step {step}"
+        );
+    }
+    // PLANTED (NameSymbolAccepted).
+    assert_eq!(
+        told("names-bad-character", 0, one(Fault::NameSymbolAccepted)),
+        ok("BT-C", "USD")
+    );
+    // The capital letter outside A to Z passes too: step 4 is then refused only because
+    // step 1's market exists by then.
+    assert_eq!(
+        told("names-bad-character", 3, one(Fault::NameSymbolAccepted)),
+        Err("market exists".to_string())
+    );
+    // The refusal's place: after `bad fee`, before `market exists` and `pool too small`.
+    assert_eq!(
+        told("names-refusal-place", 0, none),
+        Err("bad fee".to_string())
+    );
+    assert_eq!(told("names-refusal-place", 2, none), bad());
+    assert_eq!(told("names-refusal-place", 3, none), bad());
+    // PLANTED (NameCheckedAfterExists).
+    assert_eq!(
+        told("names-refusal-place", 2, one(Fault::NameCheckedAfterExists)),
+        Err("market exists".to_string())
+    );
+}

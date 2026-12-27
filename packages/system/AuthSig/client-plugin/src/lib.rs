@@ -5,7 +5,9 @@
 //!
 //! - THE ONE READ ([`read_records`]): the records the key service answers,
 //!   each as plain members ([`Record`]). A key's checker is there as its 8
-//!   bytes.
+//!   bytes. What is asked and how the answer's bytes are read is not this
+//!   crate's: the request is made and the answer read by the crate
+//!   `auth-sig-record` (`../record`), which the older plugin links too.
 //! - THE ONE READ OF THE NODE'S LIST OF CHECKERS ([`current_checkers`]):
 //!   which account holds which checker's code now.
 //! - EVERYTHING ELSE works on those two answers and asks nothing: what a
@@ -18,11 +20,15 @@
 //! account's number and is never written as a name. What a person is SHOWN
 //! is the account that holds that code now, where one of the chain's
 //! checker accounts does: a name for showing, looked up by the id.
+//!
+//! WHO IS ANSWERED: auth-sig's own view, and nobody else ([`own_view_only`],
+//! gofractally/psibase#3383). Every read here is made as the signed-in
+//! person, signed in to auth-sig; none of it leaves by another app's plugin.
 
 pub use auth_sig_client_api as api;
 
 use api::{ApiHandler, KeyInfo, Pending, Status};
-use psibase_client_plugin::{host, kind, AccountNumber, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, AccountNumber, Error, Result};
 
 struct AuthSig;
 
@@ -89,7 +95,11 @@ pub struct Record {
     pub freeze_seconds: u32,
     pub pending: Option<PendingChange>,
     /// How many sets of new keys wait for the partner while the account is
-    /// frozen.
+    /// frozen: READ WITH THE RECORD, by every read there is, so it is a
+    /// number and 0 says that none waits. One account's record
+    /// ([`Asked::Account`]) is asked with the ids of its sets, in the one
+    /// request; an entry of a partner's lists comes with the sets
+    /// themselves. This is how many were read.
     pub recovery_requests: u32,
 }
 
@@ -107,30 +117,151 @@ pub enum Asked<'a> {
 
 /// THE ONE READ OF THE KEY SERVICE: the records `asked` names.
 ///
-/// NOT BUILT. What is asked is the key service's query side,
-/// `auth-sig+1`: the package takes it from the one build there is of it,
-/// written in C++ (`../../src/RAuthSig.cpp`), beside the Rust build of
-/// the service. By that file as it is in this tree (read, not run here)
-/// it answers a key's `checker` (its 8 bytes) to a compiled query, and
-/// the member `verifier` is gone from it: a reader that asks it is
-/// refused. The compiled query is prepared against
-/// packages/system/AuthSig/schema.bin (not in the tree yet) and held to
-/// the request and answer bytes of
-/// packages/system/AuthSig/test/vectors/record-pql.json (the file is in
-/// the tree with its cases; the bytes are written by the query service's
-/// own test, which has not run). Until then nothing is read: no query is
-/// made up here, the text door is not asked in its place, and `verifier`
-/// is not asked. What the read that was here did, and the one that comes
-/// must do: a refusal that begins `permission denied` is the failure
-/// [`kind::NOT_SIGNED_IN`]; a partner's lists are read whole (they are
-/// short: at most 20 pages of 100); and a key whose stored id is 8 zero
-/// bytes is refused in words (they name no code), as the reader of the
-/// node's list of checkers refuses such an entry.
+/// Every one of the three is asked of the key service's query side
+/// (`auth-sig+1`) as a compiled query, through the host (`host::query_as`,
+/// [`host::PQL`]: the host posts the bytes to the service's `/pql` and
+/// hands back the bytes of the answer). Each request is made and each
+/// answer is read by `auth_sig_record`, the one maker and the one reader
+/// of those bytes, held to the service's own vector
+/// (packages/system/AuthSig/test/vectors/record-pql.json); this function
+/// reads none of them. Nothing is asked by the text door, and `verifier`
+/// (a member the service no longer has) is not asked.
+///
+/// ONE ACCOUNT'S RECORD ([`Asked::Account`]) is ONE request, and the
+/// sets of new keys that wait for its partner are in it, by their ids
+/// (`auth_sig_record::with_ids_request`): the record is handed on with
+/// how many they are, as of the same block. Nothing is asked a second
+/// time for them, and the record is not asked without them: an answer
+/// that says nothing of the sets is no answer to this, and is never told
+/// as a record of which none waits.
+///
+/// A PARTNER'S TWO LISTS ([`Asked::PartnerOf`], [`Asked::WaitingOn`]) are
+/// read WHOLE, page after page, [`auth_sig_record::PAGE`] accounts to a
+/// page: the crate says which page to ask next and when the list is whole,
+/// and a list is handed on whole or not at all. Each account of a list
+/// comes with the sets of new keys that wait for it, as they were read.
+///
+/// THE SERVICE ANSWERS A LIST TO THE PARTNER'S OWN SESSION ALONE, and it
+/// refuses anybody else IN ITS ANSWER: the list's field is null there and
+/// is named as the field that failed, in the service's words, which begin
+/// `permission denied`. The crate reads that as what it is
+/// (`NotRecord::Failed`), and here it is the failure
+/// [`kind::NOT_SIGNED_IN`], in words for a person and not the service's
+/// ([`not_read`]). The request is not aborted, so no host's sentence
+/// about a failed request has to be read for what it means.
+///
+/// What is no record fails the read, in words ([`not_read`]): a key whose
+/// stored id is 8 zero bytes (they name no code), a request the service
+/// refused, a field it could not answer, an answer that is not one, the
+/// record of another account, a page a list cannot be read on from. "No
+/// record" and "no account" are said only where the service says so. A
+/// call the host could not make, or that the node did not answer, fails
+/// the read as the host said it, with the host's kind, and nothing here
+/// reads those words.
 async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
-    let _ = asked;
-    Err(Error::new(
-        "the account service's records cannot be read by this build yet",
+    use auth_sig_record::{List, Listing};
+    let (Asked::Account(name) | Asked::PartnerOf(name) | Asked::WaitingOn(name)) = asked;
+    let account = AccountNumber::from_text(name)
+        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))?
+        .value;
+    let list = match asked {
+        Asked::Account(_) => {
+            let request = auth_sig_record::with_ids_request(account);
+            let answer = host::query_as(host::PQL, request).await?;
+            let read = auth_sig_record::read_with_ids(account, &answer)
+                .map_err(|why| not_read(why, account))?;
+            return match read {
+                None => Ok(Vec::new()),
+                Some(read) => Ok(vec![plain(read.record, counted(read.ids.len())?)]),
+            };
+        }
+        Asked::PartnerOf(_) => List::Accounts,
+        Asked::WaitingOn(_) => List::Waiting,
+    };
+    let mut page = auth_sig_record::first_page(list, account, auth_sig_record::PAGE);
+    loop {
+        let answer = host::query_as(host::PQL, page.request().to_vec()).await?;
+        match page
+            .answered(&answer)
+            .map_err(|why| not_read(why, account))?
+        {
+            Listing::More(next) => page = next,
+            Listing::Whole(listed) => {
+                return listed
+                    .into_iter()
+                    .map(|entry| Ok(plain(entry.record, counted(entry.recovery_requests.len())?)))
+                    .collect()
+            }
+        }
+    }
+}
+
+/// How many sets of new keys were read with a record, as a record says
+/// it.
+fn counted(sets: usize) -> Result<u32> {
+    u32::try_from(sets).map_err(|_| bad("more sets of new keys than can be counted"))
+}
+
+/// Why a record was not read, as this plugin fails. `asked`: the account
+/// that was asked about (the account whose record it is, or the partner
+/// whose list it is).
+///
+/// "You may not be told" (the service's reason begins `permission denied`)
+/// is the failure [`kind::NOT_SIGNED_IN`], and its words are FOR A PERSON:
+/// the crate's one sentence ([`auth_sig_record::not_signed_in_as`]) with
+/// `asked`, and nothing else. The service's reason decides this and is
+/// not handed on: it is a sentence for who builds a reader, with a
+/// service's name in it. Every other refusal is said in the reader's
+/// words. An account is written as a person reads one.
+///
+/// WHAT IS LOOKED AT IS THE SERVICE'S REASON INSIDE ITS ANSWER, as the
+/// crate read it: the reason of a request it refused, or of a field that
+/// failed (how a list is refused to who is not its partner). This is never
+/// handed a host's sentence: a call the host could not make does not come
+/// here ([`read_records`] hands its failure on as it is, with its kind).
+fn not_read(why: auth_sig_record::NotRecord, asked: u64) -> Error {
+    let name = |account| AccountNumber::new(account).text();
+    if why.permission_denied() {
+        return Error::of(
+            kind::NOT_SIGNED_IN,
+            auth_sig_record::not_signed_in_as(name(asked)),
+        );
+    }
+    Error::new(format!(
+        "the account's record cannot be read: {}",
+        why.words(name)
     ))
+}
+
+/// A record as its one reader gave it, in this plugin's plain members: an
+/// account as the text of its number, a key as its text, a time as the
+/// chain writes it, a state and a kind in the service's own letters.
+/// `sets`: how many sets of new keys were read with it.
+fn plain(record: auth_sig_record::Record, sets: u32) -> Record {
+    let name = |account: u64| AccountNumber::new(account).text();
+    let key = |key: &auth_sig_record::Key| StoredKey {
+        key: key.pem(),
+        checker: key.checker,
+        seq: key.seq,
+    };
+    Record {
+        account: name(record.account),
+        state: record.state.name().to_string(),
+        state_until: record.state_until.map(|at| at.text()),
+        owner: key(&record.owner),
+        active: key(&record.active),
+        partner: record.partner.map(name),
+        pause_seconds: record.pause_seconds,
+        freeze_seconds: record.freeze_seconds,
+        pending: record.pending.map(|pending| PendingChange {
+            kind: pending.kind.name().to_string(),
+            partner: pending.partner.map(name),
+            pause_seconds: pending.pause_seconds,
+            freeze_seconds: pending.freeze_seconds,
+            requested: pending.requested.text(),
+        }),
+        recovery_requests: sets,
+    }
 }
 
 // ------------------------------------------------ a key's checker, by name
@@ -229,7 +360,7 @@ pub fn status_of(record: &Record, checkers: &[Checker]) -> Result<Status> {
             freeze_seconds: pending.freeze_seconds.unwrap_or(0),
             requested: pending.requested.clone(),
         }),
-        recovery_requests: record.recovery_requests,
+        recovery_requests: Some(record.recovery_requests),
     })
 }
 
@@ -273,12 +404,38 @@ fn signed_in() -> Result<String> {
     Ok(user)
 }
 
+/// WHO IS ANSWERED: auth-sig's own view, and nobody else
+/// (gofractally/psibase#3383).
+///
+/// The broker delivers a plugin's request to another app's plugin, so who
+/// is answered is this plugin's own rule. The service answers a partner's
+/// two lists to the partner alone, signed in to auth-sig, and this plugin
+/// reads as exactly that: answered to anybody, it would hand any app the
+/// person has open which accounts they are the recovery partner of and
+/// which of those wait. An account's record is held the same way, so that
+/// nothing read here as the signed-in person leaves by another app.
+///
+/// The check is the one the plugins of accounts and of auth-multi make: the
+/// chain of requests began at a view of this app (`origin`, which the
+/// broker writes), and it is that view that asks (`sender`). It comes
+/// first in a read: who it is not for is told so, and nothing is asked of
+/// the host on their behalf.
+fn own_view_only() -> Result<()> {
+    if host::origin() == host::service() && envelope::is_view(&host::sender()) {
+        return Ok(());
+    }
+    Err(Error::new(
+        "this is for auth-sig's own view: the account's sign-in and security page",
+    ))
+}
+
 impl ApiHandler for AuthSig {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
     }
 
     async fn status(&self, account: String) -> Result<Status> {
+        own_view_only()?;
         let account = if account.is_empty() {
             signed_in()?
         } else {
@@ -299,6 +456,7 @@ impl ApiHandler for AuthSig {
     }
 
     async fn partner_of(&self) -> Result<Vec<String>> {
+        own_view_only()?;
         let user = signed_in()?;
         Ok(read_records(Asked::PartnerOf(&user))
             .await?
@@ -308,6 +466,7 @@ impl ApiHandler for AuthSig {
     }
 
     async fn waiting(&self) -> Result<Vec<Status>> {
+        own_view_only()?;
         let user = signed_in()?;
         let records = read_records(Asked::WaitingOn(&user)).await?;
         if records.is_empty() {

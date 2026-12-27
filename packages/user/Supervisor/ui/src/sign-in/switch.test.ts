@@ -25,11 +25,13 @@ const BODY = readFileSync(resolve(import.meta.dirname, "../../switch.html"), "ut
     .replace(/<script[\s\S]*?<\/script>/g, "");
 
 /** THE DEVICE'S RECORD AND THE PLUGINS: shop is entered as alice; bob is held here and shop was entered as bob before. */
+/** (AND THE SAME IS RECORDED OF `x-events`, one of the node's own services, as a browser has it that entered one before that was refused.) */
+const ENTERED = vi.hoisted(() => ["shop", "x-events"]);
 const device = vi.hoisted(() => ({ token: undefined as string | undefined, logins: [] as [string, string][] }));
 vi.mock("./device", () => ({
-    accountFor: (app: string) => (app === "shop" ? "alice" : undefined),
+    accountFor: (app: string) => (ENTERED.includes(app) ? "alice" : undefined),
     heldAccounts: () => ["alice", "bob"],
-    connectedAccounts: async (app: string) => (app === "shop" ? ["alice", "bob"] : []),
+    connectedAccounts: async (app: string) => (ENTERED.includes(app) ? ["alice", "bob"] : []),
     loginFor: async (app: string, account: string) => void device.logins.push([app, account]),
     rememberChoice: () => undefined,
     tokenFor: async () => device.token,
@@ -57,15 +59,15 @@ const anOpener = () => {
     return opener;
 };
 
-/** Loads the page at the address of a switch of shop to bob with the one-use value `n` (`more`: the rest of the address); answers how its round ended. */
-const load = async (n: string, more = "") => {
-    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/switch.html?app=shop&account=bob&path=%2Finbox&n=${n}${more}`);
+/** Loads the page at the address of a switch of shop (or `app`) to bob with the one-use value `n` (`more`: the rest of the address); answers how its round ended. */
+const load = async (n: string, more = "", app = "shop") => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/switch.html?app=${app}&account=bob&path=%2Finbox&n=${n}${more}`);
     document.body.innerHTML = BODY;
     Object.defineProperty(window, "opener", { configurable: true, value: more.includes("popup=1") ? anOpener() : null });
     vi.resetModules();
     // "Don't ask again" is set for the app, and the supervisor's frame under the app's page noted that the app asked for this very switch.
-    (await import("./fast-switch")).setFast("shop", true);
-    expect((await import("../asked-list")).noteAsked("shop", "bob", n)).toBe(true);
+    (await import("./fast-switch")).setFast(app, true);
+    expect((await import("../asked-list")).noteAsked(app, "bob", n)).toBe(true);
     const end = new Promise<End>((resolve) => (ended = resolve));
     await import("./switch");
     return end;
@@ -77,7 +79,8 @@ beforeAll(() => {
     vi.spyOn(window.location, "replace").mockImplementation((to: string | URL) => ended({ kind: "left", to: String(to) }));
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
         node.seen.push(url);
-        if (url === `${APP_ORIGIN}/common/enter`) ended({ kind: "posted", fields: Object.fromEntries(new URLSearchParams(init.body as string)) });
+        // (A post to any host's entering page ends the round here; WHICH host it went to is in what the node saw, `posts`.)
+        if (url.endsWith("/common/enter")) ended({ kind: "posted", fields: Object.fromEntries(new URLSearchParams(init.body as string)) });
         return { ok: true, url };
     });
 });
@@ -132,6 +135,16 @@ describe("THE SWITCH IN THE SAME WINDOW: the account's session goes to the app's
         const ends = await switchOut("same");
         for (const id of Object.keys(OUT)) expect(ends[id], id).toEqual({ kind: "left", to: "/sign-in.html?step=account&switch=bob&app=shop&path=%2Finbox" });
         expect(posts()).toEqual([]);
+    });
+});
+
+describe("THE ADDRESS NAMES ONE OF THE NODE'S OWN SERVICES FOR THE APP (node-own.ts; gofractally/psibase#3386)", () => {
+    it("nothing is switched there, though the record says it is entered and \"Don't ask again\" is set for it: no log-in is made, nothing is posted to any host, and the sign-in page is given the name, which it says is no app", async () => {
+        device.token = jwt({ sub: "bob", exp: SECONDS + 3600 });
+        const end = await load("the-nodes-own", "", "x-events");
+        // FAULT (the name the address gave taken for an app, destination.ts `readDestination`): red here: bob is logged in to `x-events` and the session posted to its host.
+        // FAULT (the switching page leaves for the sign-in page without the name): red here: the address has no `app`, and the sign-in page says nothing.
+        expect({ end, logins: device.logins, posts: posts() }).toEqual({ end: { kind: "left", to: "/sign-in.html?step=account&switch=bob&app=x-events" }, logins: [], posts: [] });
     });
 });
 

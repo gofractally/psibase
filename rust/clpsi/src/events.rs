@@ -71,6 +71,8 @@ struct EventsOfBlock {
     sub: u32,
     /// Each a packed `UiEventBody`, handed on as it lies.
     events: Vec<Vec<u8>>,
+    /// The block's time: its header's, seconds since 1970.
+    time: u32,
 }
 #[derive(Debug, Clone, PsszPack, PsszUnpack)]
 struct EventsReset {
@@ -114,6 +116,35 @@ const BLOCK_SUB: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub block: u32,
+    /// The block's time: its header's, seconds since 1970, AS THE NODE
+    /// SAID IT WITH THE BLOCK'S EVENTS ([`EventsOfBlock`]'s `time`). A
+    /// node says a block's own event in that block's message.
+    pub time: u32,
+}
+
+/// How the connection ends when the node sends a message that cannot be
+/// read: as "not live", with the reason for a person.
+fn unreadable(error: &dyn std::fmt::Display) -> Ended {
+    Ended::Closed(
+        failure(
+            kind::HOST,
+            format!(
+                "the node sent a message this client cannot read ({error}): they are different versions. Start the client again; if this stays, the node needs updating. What is shown is not live."
+            ),
+        ),
+        true,
+    )
+}
+
+/// A subscription's events of a block, as the driver is told of them:
+/// with the block's time as the node said it.
+fn events_of(block: EventsOfBlock) -> Event {
+    Event::Events {
+        sub: block.sub,
+        block: block.block,
+        time: block.time,
+        bodies: block.events,
+    }
 }
 
 /// A packed `UiEventBody`: its service, its type bits and its data.
@@ -129,13 +160,14 @@ fn body_parts(body: &[u8]) -> Option<(u64, u64, &[u8])> {
 /// The head a `BlockEvent` describes: `{blockNum u32, time i64, producer
 /// u64, commitNum u32, blockId [32], previous [32]}`, 88 bytes of fixed
 /// members behind the header of an extensible record (one byte here: the
-/// record is small).
-fn head_of(data: &[u8]) -> Option<Head> {
+/// record is small). `time`: the block's time as the message said it that
+/// the event came in.
+fn head_of(data: &[u8], time: u32) -> Option<Head> {
     const FIXED: usize = 88;
     let header = data.len().checked_sub(FIXED).filter(|h| *h <= 4)?;
     let fields = &data[header..];
     let block = u32::from_le_bytes(fields.get(0..4)?.try_into().ok()?);
-    Some(Head { block })
+    Some(Head { block, time })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +212,8 @@ pub enum Event {
     Events {
         sub: u32,
         block: u32,
+        /// The block's time: its header's, seconds since 1970.
+        time: u32,
         bodies: Vec<Vec<u8>>,
     },
     Head(Head),
@@ -398,10 +432,14 @@ async fn serve(
                 };
                 let message = match psio::from_pssz::<EventSocketMessage>(&bytes) {
                     Ok(message) => message,
-                    Err(error) => {
-                        crate::dev_log(&format!("event socket: a message that is none of the known ones: {error}"));
-                        continue;
-                    }
+                    // A message that cannot be read is NOT passed over in
+                    // silence: with it dropped the state stayed "live"
+                    // and every view kept its first answer for good, with
+                    // nothing to say why. The node and this client are of
+                    // one release, so this is a node that is not this
+                    // client's: the connection ends, every subscription
+                    // with it, and the state says "not live" and why.
+                    Err(error) => return unreadable(&error),
                 };
                 if !live {
                     live = true;
@@ -421,7 +459,7 @@ async fn serve(
                         for body in &block.events {
                             if let Some((_, ty, data)) = body_parts(body) {
                                 if ty & BLOCK_EVENT_BIT != 0 {
-                                    if let Some(head) = head_of(data) {
+                                    if let Some(head) = head_of(data, block.time) {
                                         let _ = events.send(Event::Head(head));
                                     }
                                 }
@@ -430,7 +468,7 @@ async fn serve(
                     }
                     EventSocketMessage::OfBlock(block) => {
                         if wanted.contains_key(&block.sub) {
-                            let _ = events.send(Event::Events { sub: block.sub, block: block.block, bodies: block.events });
+                            let _ = events.send(events_of(block));
                         }
                     }
                     EventSocketMessage::Reset(_) => {
@@ -474,8 +512,284 @@ pub(crate) mod tests {
         id[28..].copy_from_slice(&0xdeadbeefu32.to_le_bytes());
         data.extend(id);
         data.extend([0u8; 32]);
-        let head = head_of(&data).unwrap();
-        assert_eq!(head, Head { block: 300 });
+        // (the same block's time as its message says it: whole seconds)
+        let head = head_of(&data, 1_799_999_200).unwrap();
+        assert_eq!(
+            head,
+            Head {
+                block: 300,
+                time: 1_799_999_200
+            }
+        );
+    }
+
+    fn from_hex(hex: &str) -> Vec<u8> {
+        (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The bytes are the file every node's tests hold their writer against
+    /// (written out by hand from the layout): the block, the subscription,
+    /// each body as it lies, and the block's time, the record's last
+    /// member (gofractally/psibase#2659).
+    #[test]
+    fn a_blocks_events_are_read_with_the_blocks_time() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../doc/consensus/vectors/events-of-block.json"
+        ))
+        .unwrap();
+        let messages = vectors["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        for message in messages {
+            let read =
+                psio::from_pssz::<EventSocketMessage>(&from_hex(message["hex"].as_str().unwrap()))
+                    .unwrap();
+            let EventSocketMessage::OfBlock(read) = read else {
+                panic!("not a block's events: {read:?}")
+            };
+            let bodies: Vec<Vec<u8>> = message["bodies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|body| from_hex(body.as_str().unwrap()))
+                .collect();
+            assert_eq!(
+                (
+                    u64::from(read.block),
+                    u64::from(read.sub),
+                    u64::from(read.time)
+                ),
+                (
+                    message["block"].as_u64().unwrap(),
+                    message["sub"].as_u64().unwrap(),
+                    message["time"].as_u64().unwrap()
+                )
+            );
+            assert_eq!(read.events, bodies);
+            // And as the driver is told of them
+            let Event::Events {
+                sub,
+                block,
+                time,
+                bodies: told,
+            } = events_of(read)
+            else {
+                panic!("not events")
+            };
+            assert_eq!(
+                (u64::from(block), u64::from(sub), u64::from(time)),
+                (
+                    message["block"].as_u64().unwrap(),
+                    message["sub"].as_u64().unwrap(),
+                    message["time"].as_u64().unwrap()
+                )
+            );
+            assert_eq!(told, bodies);
+        }
+        // (the first has a time that is no small number by chance)
+        assert_eq!(messages[0]["time"].as_u64(), Some(1_766_102_400));
+        // What a node sent before the time was a member, [1][12][block]
+        // [sub][12] and the list, is not read: with no events, and with one.
+        for before in [
+            "010c00000005000000060000000c000000",
+            "010c00000005000000060000000c0000000400000007",
+        ] {
+            assert!(
+                psio::from_pssz::<EventSocketMessage>(&from_hex(before)).is_err(),
+                "{before}"
+            );
+        }
+    }
+
+    /// A node that says one message this client reads and then one it
+    /// cannot (a block's events as they were before the time was a member).
+    /// What the client says of its connection, in order, until it is "not
+    /// live"; and whether the client then closed the connection.
+    #[tokio::test]
+    async fn a_message_that_cannot_be_read_ends_the_live_state_with_the_reason() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            // (the client's first words: its token and the block subscription)
+            socket.next().await.unwrap().unwrap();
+            // EventsSubscribed(7), then the events of block 5 without the time
+            for hex in ["000407000000", "010c00000005000000060000000c000000"] {
+                socket
+                    .send(Message::Binary(from_hex(hex).into()))
+                    .await
+                    .unwrap();
+            }
+            // Whether the client goes: a close, or the end of the stream
+            loop {
+                match socket.next().await {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return true,
+                    Some(Ok(_)) => {}
+                }
+            }
+        });
+        let node = Node::new(
+            &format!("http://psibase.localhost:{port}/"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node, receiver, events_tx));
+        commands
+            .send(Command::Subscribe {
+                sub: 3,
+                service: "tokens".to_string(),
+                target: "/graphql".to_string(),
+                query: b"{ q }".to_vec(),
+                content_type: None,
+            })
+            .unwrap();
+        let mut said = Vec::new();
+        let mut ended = Vec::new();
+        let wait = std::time::Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout(wait, events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Event::State(Connection::NotLive(reason)) => {
+                    said.push(format!("not live: {reason}"));
+                    break;
+                }
+                Event::State(state) => said.push(format!("{state:?}")),
+                Event::Ended { sub, reason } => ended.push((sub, reason)),
+                _ => {}
+            }
+        }
+        let reason = "host: the node sent a message this client cannot read (";
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(&said[..2], ["Connecting", "Live"]);
+        assert!(
+            said[2].starts_with(&format!("not live: {reason}")),
+            "{said:?}"
+        );
+        assert!(
+            said[2].ends_with(
+                "): they are different versions. Start the client again; if this stays, the node needs updating. What is shown is not live."
+            ),
+            "{said:?}"
+        );
+        // The subscription that was held ended with the same words, before
+        // the state was told
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].0, 3);
+        assert_eq!(format!("not live: {}", ended[0].1), said[2]);
+        assert!(tokio::time::timeout(wait, server).await.unwrap().unwrap());
+        running.abort();
+    }
+
+    /// An event's body and the node's own event of a block, as the node
+    /// declares the two records (psibase/UiEvent.hpp): packed by the
+    /// packer, for a test that plays the node.
+    #[derive(PsszPack)]
+    struct NodesEventBody {
+        service: AccountNumber,
+        r#type: u64,
+        #[psio(max = 2048)]
+        data: Vec<u8>,
+    }
+    #[allow(non_snake_case)]
+    #[derive(PsszPack)]
+    struct NodesBlockEvent {
+        blockNum: u32,
+        /// Microseconds since 1970.
+        time: i64,
+        producer: AccountNumber,
+        commitNum: u32,
+        blockId: [u8; 32],
+        previous: [u8; 32],
+    }
+
+    /// THE HEAD IS TOLD WITH THE TIME THE NODE SAYS WITH THE BLOCK'S
+    /// EVENTS (gofractally/psibase#2659: the last member of a block's
+    /// events, seconds since 1970). A node says a block's own event, "this
+    /// block became the head", in that block's message: the head the
+    /// driver is told is the event's block at the message's time. THE
+    /// FAULT: the message's time not handed on, so that an update of the
+    /// head says another time to a plugin, or none.
+    #[tokio::test]
+    async fn the_head_is_told_with_the_time_the_node_says_with_the_blocks_events() {
+        const TIME: u32 = 1_766_102_400;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            // (the client's first words: its token and the block subscription)
+            socket.next().await.unwrap().unwrap();
+            // Block 300 became the head: `transact`'s UI event with the
+            // block event's bit, in the events of block 300.
+            let event = NodesEventBody {
+                service: psibase::services::transact::SERVICE,
+                r#type: (1 << 56) | BLOCK_EVENT_BIT,
+                data: psio::to_pssz(&NodesBlockEvent {
+                    blockNum: 300,
+                    time: i64::from(TIME) * 1_000_000,
+                    producer: AccountNumber::from_exact("prod").unwrap(),
+                    commitNum: 290,
+                    blockId: [7; 32],
+                    previous: [6; 32],
+                }),
+            };
+            let said = [
+                EventSocketMessage::Subscribed(EventsSubscribed { block: 299 }),
+                EventSocketMessage::OfBlock(EventsOfBlock {
+                    block: 300,
+                    sub: BLOCK_SUB,
+                    events: vec![psio::to_pssz(&event)],
+                    time: TIME,
+                }),
+            ];
+            for message in &said {
+                socket
+                    .send(Message::Binary(psio::to_pssz(message).into()))
+                    .await
+                    .unwrap();
+            }
+            // Until the client goes.
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let node = Node::new(
+            &format!("http://psibase.localhost:{port}/"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        // (Held to the end: a client whose commands are gone stops.)
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node, receiver, events_tx));
+        let wait = std::time::Duration::from_secs(20);
+        let head = loop {
+            let event = tokio::time::timeout(wait, events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let Event::Head(head) = event {
+                break head;
+            }
+        };
+        assert_eq!(
+            head,
+            Head {
+                block: 300,
+                time: TIME
+            }
+        );
+        running.abort();
+        server.abort();
     }
 
     /// The record as the node declares it (services/local/XEvents.hpp):

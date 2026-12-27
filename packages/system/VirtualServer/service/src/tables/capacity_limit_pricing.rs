@@ -35,7 +35,6 @@
 use crate::math_utils::PPM;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
-use async_graphql::ComplexObject;
 use psibase::services::token_types::{Decimal, Precision, Quantity};
 use psibase::services::virtual_server::DISK_PRICE_BYTES;
 use psibase::*;
@@ -396,24 +395,24 @@ pub(crate) fn sys_decimal(value: u64) -> Decimal {
     Decimal::new(Quantity::new(value), sys_token_precision())
 }
 
-#[ComplexObject]
+#[psio::graphql_object(complex)]
 impl CapacityPricing {
     /// The budget: the most tokens that can ever be paid in, denominated in the billing token.
-    pub async fn max_reserve(&self) -> Decimal {
+    pub fn max_reserve(&self) -> Decimal {
         sys_decimal(self.max_reserve)
     }
 
     /// The billing tokens the curve holds for bytes taken from it.
-    pub async fn collateral(&self) -> Decimal {
+    pub fn collateral(&self) -> Decimal {
         sys_decimal(self.collateral)
     }
 
     /// Spot price per MB (1,000,000 bytes), denominated in the billing token.
-    pub async fn spot_price(&self) -> Decimal {
+    pub fn spot_price(&self) -> Decimal {
         sys_decimal(self.curve().spot_price())
     }
 
-    pub async fn utilization_pct(&self) -> String {
+    pub fn utilization_pct(&self) -> String {
         let ppm = self.utilization_ppm() as u64;
         Decimal::new(ppm.into(), Precision::new(4).unwrap()).to_string()
     }

@@ -325,6 +325,14 @@ TestBlock makeSibling(const TestBlock& block)
        "makeOtherBlock where the greater id is not what the test is about");
 }
 
+TestSiblings makeSiblings(const TestBlock& block)
+{
+   TestBlock other = makeOtherBlock(block, 1);
+   if (other.id() > block.id())
+      return {block, other};
+   return {other, block};
+}
+
 TestBlock makeOtherBlock(const TestBlock& block, int secondsLater)
 {
    SignedBlock copy = block.block.block->unpack();

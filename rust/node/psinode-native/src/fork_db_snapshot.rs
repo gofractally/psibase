@@ -556,6 +556,9 @@ impl ForkDb {
             return Ok(());
         }
         state.check_link(info.header.blockNum, &info.header.previous)?;
+        // Every header has the root of the deployment tree, whatever
+        // blocks lie between it and the one before.
+        crate::header_validation::deployment_root(&info.header)?;
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
             check(
@@ -931,10 +934,19 @@ impl ForkDb {
 
     /// The time of the block a snapshot being received lands on, as its
     /// rows say so far (nothing of them is verified before
-    /// [`ForkDb::apply_snapshot`]). `None`: the rows do not say.
+    /// [`ForkDb::apply_snapshot`]). `None`: the rows do not say, or could
+    /// not be read, which [`ForkDb::apply_snapshot`] then meets itself.
+    ///
+    /// The status row is read and nothing is asked of it: a state that is
+    /// wrong in another way still says its time, so a snapshot dated
+    /// ahead is refused as dated ahead whatever else it fails.
     pub fn snapshot_head_time(&self, loader: &SnapshotLoader) -> Option<psibase::BlockTime> {
-        let status = self.get_status(Some(loader.revision.clone())).ok()?;
-        Some(status.head?.header.time)
+        let db = Database::new(
+            self.system_context.shared_database.clone(),
+            loader.revision.clone(),
+        );
+        let _session = db.start_read().ok()?;
+        Some(read_status(&db).ok()??.head?.header.time)
     }
 
     /// C++ `apply_snapshot`.
@@ -949,6 +961,20 @@ impl ForkDb {
         signatures: &[StateSignature],
     ) -> ForkResult<Option<Checksum256>> {
         check(loader.complete(), "Incomplete snapshot")?;
+        // THE HEAD CHECK COMES FIRST: the state that came has a head, the
+        // head's header has the root of the deployment tree and is the
+        // header of the head's id, and the state's root row names that
+        // root. Two rows are read, before any signature is verified and
+        // before the state is hashed: a peer cannot have this node do
+        // that work for a snapshot one row refuses. The state is this
+        // node's own rows with the snapshot's put on top of them, so it
+        // is a plain refusal, laid to what came.
+        //
+        // ONE CHECK. From here to where this state is written as the
+        // state of its block (`write_revision`, below) nothing writes a
+        // row of it: the loader is owned by this call, and what follows
+        // reads.
+        let status = self.taken_status(loader.revision.clone())?;
         let validator = loader
             .validator
             .as_ref()
@@ -983,10 +1009,12 @@ impl ForkDb {
         // gave must be the chain's, and a node must not end without it.
         let records = validator.records.clone();
         {
-            let status = self.get_status(Some(revision.clone()))?;
+            // (The head was held to its deployment root at the top.)
+            let head = status.head.as_ref().expect("checked at the top");
+            check(head.blockId == loader.block_id, "Wrong id in snapshot")?;
             // The last header given, if it is the snapshot's block or the
             // one before it, is that block or the one it builds on.
-            if let (Some((last, last_id)), Some(head)) = (&validator.last_header, &status.head) {
+            if let Some((last, last_id)) = &validator.last_header {
                 let linked = if *last == head.header.blockNum {
                     *last_id == head.blockId
                 } else {

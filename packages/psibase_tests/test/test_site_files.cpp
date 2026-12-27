@@ -1,8 +1,12 @@
 // A package that keeps its site in Files (`site-store = "files"`: its pages
 // are under site/<account>/ in the archive) is installed with its pages by
 // a chain the C++ tester boots: PackagedService::storeSite sends the
-// chunks, trees and folders and then setPath("/site", id). Tokens is such a
-// package.
+// chunks, trees and folders and then the switch, in one transaction:
+// setPath("/site", id), the account's own setcode.setEntry that names the
+// folder, and ipfs.followEntry (gofractally/psibase#3374: the file store
+// serves an account's pages only while what it holds as published is what
+// the account's code entry names, so without the last two this test's
+// front page is 404). Tokens is such a package.
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/Rpc.hpp>
 

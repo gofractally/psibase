@@ -19,6 +19,7 @@
 // page sealed for the frame (`vk`, in the fragment), which it hands to the
 // frame and puts in no address. The rules of that are here: `owesLogin`,
 // `carriedKeyText`, `finishedByThePage`.
+import { forNodeOwn } from "./node-own";
 import { forWantOfKey } from "./quiet-entry";
 
 const query = new URLSearchParams(window.location.search);
@@ -91,9 +92,13 @@ export const readReturn = (href: string): { here: string; sealed: string | undef
  * found after the address is read and is not always the name in it: a name whose host the node redirects to another
  * app's is signed in under that app's, and the network's own name is `www` for the plugins (main.ts `start`,
  * `nameForPlugins`). Compared with the name in the address, such a round's own return was taken for nobody's.
+ *
+ * AND NEVER A RECORD OF A ROUND INTO ONE OF THE NODE'S OWN SERVICES (node-own.ts `forNodeOwn`; gofractally/
+ * psibase#3386): by the name it has for the app, or by where its last step posts. This page keeps none; one that is
+ * found is finished by nobody.
  */
-export const returnsTo = (kept: { back?: unknown; at?: unknown } | null | undefined, here: string, now: number): boolean =>
-    !!kept && typeof kept.back === "string" && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000;
+export const returnsTo = (kept: { back?: unknown; at?: unknown; app?: unknown; action?: unknown } | null | undefined, here: string, now: number): boolean =>
+    !!kept && typeof kept.back === "string" && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000 && !forNodeOwn(kept);
 
 /**
  * WHAT BECOMES OF THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING (passkey.ts `vaultKeyRequest`) when the visitor is
@@ -170,7 +175,7 @@ export const lastStep = (appOrigin: string, from: URLSearchParams, sealedGrant?:
 export const vaultPageAddress = (
     vaultOrigin: string,
     from: URLSearchParams,
-    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean; entered?: string; signer?: string },
+    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean; entered?: string; signer?: string; byKey?: boolean },
 ): string => {
     const enter = from.get("enter");
     return `${vaultOrigin}/grant.html?${new URLSearchParams({
@@ -190,6 +195,10 @@ export const vaultPageAddress = (
         // The vault's frame in THIS page keeps no key of the account's and gave a request for one to be carried to it
         // (passkey.ts `vaultKeyRequest`): passed on as it came, as `enter` is.
         ...(to.signer ? { signer: to.signer } : {}),
+        // THE ACCOUNT SIGNS IN HERE WITH ITS SECRET KEY (`byKey`: this browser's record, device.ts `signsInHere`): where
+        // the vault's page has to ask for what opens the account, it asks for the key, and names no passkey by the id
+        // its vault was made with, which stands in for one (Vault enter/passkey-visit.ts; gofractally/psibase#3310).
+        ...(to.byKey ? { other: "1" } : {}),
         return: to.back,
     })}`;
 };

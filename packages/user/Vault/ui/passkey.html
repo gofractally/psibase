@@ -101,7 +101,8 @@
                 <button id="export-done" type="button">Done</button>
             </div>
 
-            <ul>
+            <!-- (Not shown while the account's secret key is asked for, nor once it was used: src/passkey/page.ts `askSecretKey`.) -->
+            <ul id="about-passkey">
                 <li>Your passkey belongs to <span id="host"></span>, and is only ever used here.</li>
                 <li>Its secret never leaves this page. The page you came from is told only that the passkey was used, and is given public keys and signatures.</li>
             </ul>

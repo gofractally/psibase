@@ -208,10 +208,11 @@ export type Listener = {
 
 export type EventSocketHandlers = {
     state(state: SocketState): void;
-    /** The chain's head moved to `block`. */
-    head(block: number): void;
+    /** The chain's head moved to `block`, whose time is `time` (seconds since 1970). */
+    head(block: number, time: number): void;
     answer(sub: number, block: number, status: number, body: Uint8Array): void;
-    events(sub: number, block: number, bodies: Uint8Array[]): void;
+    /** `time`: the block's, seconds since 1970, as the node said it with the events. */
+    events(sub: number, block: number, time: number, bodies: Uint8Array[]): void;
     /** The subscription is over; `reason` is a failure with a kind. */
     ended(sub: number, reason: string): void;
     /** The node's reset notice (the chain switched forks; `block`: the block it names, the last that did not change), told once, before the subscriptions are ended for it. */
@@ -292,7 +293,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         kinds: KIND_UI,
         event: (_block, body) => {
             const head = deps.codec.blockEvent(body, transact);
-            if (head) on.head(head.block);
+            if (head) on.head(head.block, head.time);
         },
     });
     /** THE ONE FILTER that is sent for `service`: the bits and the kinds of every listener of it, OR-ed. None: nobody listens to it. */
@@ -406,8 +407,21 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         let message;
         try {
             message = deps.codec.unpack(data);
-        } catch {
-            return; // none of the known messages
+        } catch (error) {
+            // A message that cannot be read is NOT dropped in silence: with it dropped the state stayed
+            // "live" and every view kept its first answer for good, with nothing to say why. The node and
+            // the Supervisor are of one release, so this is a node that is not this Supervisor's: the
+            // connection is closed, every subscription ends with the reason, and the state says "not live".
+            const mine = socket;
+            lost(
+                failure(
+                    "host",
+                    `the node sent a message this page's software cannot read (${error instanceof Error ? error.message : String(error)}): they are different versions. Reload the page; if this stays, the node needs updating. What is shown is not live.`,
+                ),
+                true,
+            );
+            mine?.close();
+            return;
         }
         switch (message.type) {
             case "subscribed":
@@ -444,7 +458,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 // handed to the listeners it is for, by its type: also one still on its way under the number of
                 // a subscription that is over here (the node does not send it again under another number).
                 for (const body of message.bodies) hand(message.block, body);
-                if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
+                if (wanted.has(message.sub)) on.events(message.sub, message.block, message.time, message.bodies);
                 return;
             }
             case "reset":

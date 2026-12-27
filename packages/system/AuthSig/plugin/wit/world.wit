@@ -142,10 +142,18 @@ interface queries {
         state-since: option<string>,
         state-until: option<string>,
         pending: option<pending-change>,
-        recovery-requests: list<recovery-request>,
+        /// The sets of new keys that wait for the partner while the account is
+        /// frozen. None: not asked with this call (`get-status`: one account's
+        /// record), which does not say that there are none. An entry of a
+        /// partner's lists (`get-partner-accounts`, `get-partner-requests`)
+        /// always has it, empty where no set waits.
+        recovery-requests: option<list<recovery-request>>,
     }
 
     /// The record of `account`, or none if it is not a key-controlled account.
+    ///
+    /// Callable only by auth-sig's own page: any other app is refused in
+    /// words, as for the two lists below, and no trust level opens it.
     get-status: func(account: string) -> result<option<account-status>, error>;
 
     /// The accounts whose recovery partner is `partner`. The service answers
