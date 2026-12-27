@@ -106,7 +106,7 @@ import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, STORE_APP, calledBy, categoryLabel, namedOf, searchOf, storePage } from "./store";
 // (The apps on the account's home screen: one of its own settings. What the dock makes of that list.)
-import { type FileReading, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, listWith, listWithout, mayChange, startCopy, watchedFile } from "./grid";
+import { type FileReading, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, listWith, mayChange, removed, startCopy, watchedFile } from "./grid";
 
 /**
  * What each of the network's own apps is called: the one list every client of this tree reads (clpsi reads the
@@ -1904,8 +1904,10 @@ const drawLauncher = () => {
             // (Not removed, and the icon comes back: another account by now, or the list is not known, or it would be
             // a first list while the account's file could not be read.)
             if (who !== as || !mayAddRemove()) return false;
-            // (The list without it, kept as every setting is; the home screen follows the list, `listSaid`.)
-            putSettings({ apps: listWithout(list.names(), app) });
+            // (The list without it, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT: "may reach you when closed", the
+            // camera and microphone and its block go in this one write, grid.ts `removed`. Kept as every setting is;
+            // the home screen follows the list, `listSaid`.)
+            putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));
             return true;
         },
         onKeep: (layout) => {

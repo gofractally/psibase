@@ -459,13 +459,15 @@ export interface HomeSettings {
     /**
      * "MAY REACH ME WHEN CLOSED", app by app, where the account said so: whether another account's page of that app
      * may reach this account through the introducer while the app's own page is not open here (peer.ts). An app
-     * that is not named has the default (`REACH_DEFAULT`).
+     * that is not named has the default (`REACH_DEFAULT`). The app's entry goes with the app when the person removes
+     * it from the home screen (grid.ts `removed`): added again, it starts as any app does.
      */
     reach?: Record<string, boolean>;
     /**
      * "MAY USE THE CAMERA AND MICROPHONE", app by app, where the account said so: whether the dock lets that app's
      * frame ask the browser for them (the frame's `allow`). The browser still asks the person, for the dock's own
-     * site. An app that is not named has the default (`MEDIA_DEFAULT`).
+     * site. An app that is not named has the default (`MEDIA_DEFAULT`). The app's entry goes with the app when the
+     * person removes it from the home screen (grid.ts `removed`).
      */
     media?: Record<string, boolean>;
     /**

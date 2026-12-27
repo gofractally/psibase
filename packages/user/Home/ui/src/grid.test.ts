@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import { openSettings } from "../../../CommonApi/common/packages/common-lib/src/settings";
 import { mayFrame, waitsForList } from "./arrive";
-import { HOME_SETTINGS, type HomeSettings, MAX_APPS, cleanSettings } from "./desk";
-import { START_KEY, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, listWith, listWithout, mayChange, startCopy, watchedFile } from "./grid";
+import { HOME_SETTINGS, type HomeSettings, MAX_APPS, cleanSettings, frameAllow, mayReachClosed } from "./desk";
+import { START_KEY, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, listWith, listWithout, mayChange, removed, startCopy, watchedFile } from "./grid";
 import { appsOf, reconcile } from "./launcher-layout";
 
 /** What the dock calls two apps. */
@@ -344,6 +344,38 @@ describe("arranging the home screen writes no list (arranged)", () => {
         const first = load(kept, ["chat", "forum"]);
         first.settings.set({ apps: listWith(first.names, "notes") });
         expect(load(kept, ["chat", "forum", "shop"]).names).toEqual(["chat", "forum", "notes"]);
+    });
+});
+
+describe('what "Remove" writes: the list without the app, and nothing the account gave that app is left (removed)', () => {
+    const NAMES = ["notes", "chat", "forum"];
+    it("the list without the app; a setting that does not name the app is not written", () => {
+        expect(removed({ reach: { notes: true }, media: { notes: true }, asks: { notes: false } }, NAMES, "chat")).toEqual({ apps: ["notes", "forum"] });
+    });
+    it('"MAY REACH YOU WHEN CLOSED" GOES WITH THE APP: its entry is taken out, and another app\'s stays', () => {
+        expect(removed({ reach: { chat: true, notes: true } }, NAMES, "chat").reach).toEqual({ notes: true });
+    });
+    it("THE CAMERA AND MICROPHONE GO WITH IT", () => {
+        expect(removed({ media: { chat: true, notes: true } }, NAMES, "chat").media).toEqual({ notes: true });
+    });
+    it("and its block from asking for approvals, in the same write", () => {
+        expect(removed({ asks: { chat: false, notes: false } }, NAMES, "chat").asks).toEqual({ notes: false });
+    });
+    it("what goes is the app's entry, whatever it says: one that says no goes too", () => {
+        expect(removed({ reach: { chat: false } }, NAMES, "chat").reach).toEqual({});
+    });
+    it("REMOVED AND ADDED AGAIN, THE APP STARTS AS ANY APP DOES: the dock is present for it no longer while it is closed, and its frame may not ask for the camera", () => {
+        // (The account's settings on this device, over what the test holds; read anew at the end, as a load reads them.)
+        const kept = { text: null as string | null };
+        const open = () => openSettings<HomeSettings>({ account: "alice1", app: "home", name: "preferences", defaults: HOME_SETTINGS, clean: cleanSettings, cache: { read: () => kept.text, write: (text) => void (kept.text = text) } });
+        const settings = open();
+        settings.set({ apps: NAMES, reach: { chat: true, notes: true }, media: { chat: true } });
+        // (The home screen's "Remove", then an "Add" of the same app: the two writes as the dock makes them.)
+        settings.set(removed(settings.get(), settings.get().apps ?? [], "chat"));
+        settings.set({ apps: listWith(settings.get().apps ?? [], "chat") });
+        const now = open().get();
+        expect((now.apps ?? []).map((app) => [app, mayReachClosed(now, app)])).toEqual([["notes", true], ["forum", false], ["chat", false]]);
+        expect(frameAllow(now, "chat")).toBe("clipboard-write");
     });
 });
 

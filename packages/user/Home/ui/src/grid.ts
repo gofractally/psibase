@@ -29,6 +29,29 @@ export const listWith = (names: readonly string[], app: string): string[] => (na
 /** The list without `app`. */
 export const listWithout = (names: readonly string[], app: string): string[] => names.filter((one) => one !== app);
 
+/** What the account's settings hold app by app that goes with an app (`removed`). */
+type Given = { [K in "reach" | "media" | "asks"]?: Record<string, boolean> | undefined };
+/** A setting without `app`'s entry, where it has one of its own (a name every object carries by itself is no entry); undefined: it names the app nowhere. */
+const less = (of: Record<string, boolean> | undefined, app: string): Record<string, boolean> | undefined =>
+    of && Object.prototype.hasOwnProperty.call(of, app) ? Object.fromEntries(Object.entries(of).filter(([name]) => name !== app)) : undefined;
+/**
+ * WHAT "Remove" WRITES, in its one write: the list without `app`, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT. Its
+ * entries of "may reach you when closed" (`reach`), of the camera and microphone (`media`) and its block from asking
+ * for approvals (`asks`) go with it: an app the person adds again starts as any app does. Neither switch is shown
+ * for an app that is not on the list, so an entry left behind could be seen and taken back nowhere, and would hold
+ * again, with no word of the person's, the moment the app is on the list again.
+ * A SETTING THAT DOES NOT NAME THE APP IS NOT WRITTEN: what is written here holds over what the account's file has,
+ * key by key, when the file is next read (common-lib settings.ts), and a key that did not change is left the file's.
+ * NOT TAKEN: what the person refused the app (`hostsRefused`: it grants nothing, and Settings shows it for any app);
+ * and what the supervisor keeps for the app on this device, which is not the dock's.
+ */
+export const removed = (now: Given | undefined, names: readonly string[], app: string): Partial<HomeSettings> => {
+    const reach = less(now?.reach, app);
+    const media = less(now?.media, app);
+    const asks = less(now?.asks, app);
+    return { apps: listWithout(names, app), ...(reach ? { reach } : {}), ...(media ? { media } : {}), ...(asks ? { asks } : {}) };
+};
+
 /**
  * WHAT ARRANGING THE HOME SCREEN WRITES: the arrangement, and NOTHING OF THE LIST. An account whose person only moved
  * icons has still never added or removed an app: it goes on with the network's starting grid, and has an app the
