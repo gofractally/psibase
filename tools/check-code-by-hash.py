@@ -11,6 +11,8 @@ file that holds it, and fails on one it does not know.
 WHAT IS LOOKED FOR, line by line:
 
   - the old names, in every file: NAMES below, as they are written;
+  - the tool's command that prints an id of code, `code-id`, in every
+    file: where it is called, said, described or made into a longer name;
   - the words that say "id" of code, in every file, in either case and
     with `id` or `ids`: the four of NARROW wherever they stand, and the
     three of WIDE where the same line, the line before it or the line
@@ -133,6 +135,11 @@ _SERVICE = r"""(?<![A-Za-z0-9_])service\\*["']?\s*[:=]\s*"""
 # for; texts in small letters one of which every line it finds holds)
 PATTERNS = [(name, None, re.compile(re.escape(name)), [name.lower()]) for name in NAMES]
 PATTERNS += [(phrase, None, _phrase(phrase), _held(phrase)) for phrase in NARROW]
+PATTERNS += [
+    # Never inside a longer word (`unicode-ident`), and not the vector
+    # file's name, which is one of NAMES.
+    (COMMAND, None, re.compile(r'(?<![A-Za-z0-9_])code-id(?!\.json)(?![A-Za-z0-9_])'), ['code-id']),
+]
 PATTERNS += [
     ('claim.service', UNCOMPILED, re.compile(r'claim\.service(?![A-Za-z0-9_])'), ['claim.service']),
     ('claim["service"]', UNCOMPILED, re.compile(r"""claim\[["']service["']\]"""), ['claim[']),
