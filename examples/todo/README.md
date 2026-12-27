@@ -363,11 +363,14 @@ first account's list to the second, whatever page asks
 shows the network's apps in frames beside a list. The page is written to run
 there: its content policy allows the frame, it reaches its plugin through
 the page library, and it hides its own account line (`data-dock-hide`).
-But today the home page shows only the apps of the network's own list
-(`rust/psibase_client_plugin/apps.txt` in the psibase checkout), and an app
-you deploy is not on it. For any other account it says, for example,
-`"todo" is not one of the apps here. Open todo.mynet.localhost in its own
-tab`, with a link. So today your app runs on its own host.
+Which apps are in a person's dock is the app store's to say: the apps the
+network adds for everybody, and the apps the person added from the store.
+So list the app in the store (part 4, step 6) and add it there.
+For an app that is not one of theirs the home page says so in a line (it
+ends `is not one of your apps.`), and the app still runs on its own host.
+(`rust/psibase_client_plugin/apps.txt` in the psibase checkout puts nothing
+in a dock: it only gives some of the network's own apps the name a person
+reads.)
 
 ## 6. Use it in a terminal
 
