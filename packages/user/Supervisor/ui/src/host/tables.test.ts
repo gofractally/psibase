@@ -135,7 +135,7 @@ describe("a table store", () => {
         const store = createTableStore("alice", memoryBackend());
         await store.apply("one", [write("T", bytes(1), bytes(1))]);
         expect(await store.get("two", "T", bytes(1))).toBe(null);
-        const elsewhere = new BytesMap([[bytes(2), bytes(5)]]);
+        const elsewhere = new BytesMap<Uint8Array>([[bytes(2), bytes(5)]]);
         store.bind("one", "Bound", {
             rows: async () => [...elsewhere].reverse(),
             get: async (k) => elsewhere.get(k) ?? null,
