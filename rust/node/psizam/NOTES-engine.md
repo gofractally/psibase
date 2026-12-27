@@ -521,7 +521,7 @@ nothing here turns it off because the C++ does not.
 **Since then (gofractally/psibase#3420): the profile stays allowed, for a
 claim's code as for a service's, and how such code is run is a rule that is
 written down:** `doc/consensus/claims.md`, section 7, with run cases in
-`doc/consensus/vectors/claim-code-run.json` (42 modules; the node's test
+`doc/consensus/vectors/claim-code-run.json` (54 modules; the node's test
 `a_claims_code_is_run_as_the_run_vectors_say`). In short: the address of a load
 or a store is the address from the stack in its low 16 bits plus the operator's
 offset, which is not cut; the instance's memory is 131,086 bytes (65,535 +

@@ -6631,7 +6631,19 @@ x86-64 Linux, warnings denied:
     function is what accepts), having called no code and held one page; and the same
     code given to an account and called as a service returns. The file is what the
     test's table makes, the test holds it to that, and each count is stated by the
-    rule's numbers. `a_block_whose_claim_names_code_with_an_authors_section_is_applied`:
+    rule's numbers. WHAT EACH OF THE 27 HOLDS: two are the code alone, which has no
+    custom section at all (the test's text names nothing, so its assembler writes no
+    section `name`, and the test holds that). TEN HOLD THAT THE SECTION IS LEFT OUT,
+    since the compiler refuses the module if it is handed the section: `webidl-bindings`
+    (3), `wasm-interface-types` (2), an author's costs of no byte (3) and of one cost
+    for two functions (2). FIFTEEN HOLD THAT THE SECTION CHANGES NOTHING, and are
+    accepted with the same count on this engine where the section is handed on: a
+    `name` that is no list of names (2), `.debug_info` (2), the branch hints (2),
+    `target_features` (2), an author's `psizam.defer-start` (5) and an author's costs of
+    the right length (2). (Shown by a planted fault, on x86-64 Linux, warnings denied:
+    with every custom section handed on and the ten taken out of the test's table,
+    every other case of the file was as the table says.)
+    `a_block_whose_claim_names_code_with_an_authors_section_is_applied`:
     a producer takes a transaction whose claim names code with a `webidl-bindings`, or
     with an author's costs of no byte, and a node that checks a block which holds such
     a claim applies it. `an_authors_stack_costs_and_defer_start_change_nothing_of_a_run_in_the_node`
@@ -6652,18 +6664,19 @@ ON A CLAIM'S CODE IS ALLOWED"; gofractally/psibase#3420). No source of a node ch
 for it: the rule is what the pinned engine and the node's check of a span do, written
 down and held by cases, so that neither can move without a test failing.
 
-46. `a_claims_code_is_run_as_the_run_vectors_say` (45) holds the node to 42 modules
-    more of `vectors/claim-code-run.json`, which has 69 with them, 47 accepted and 22
-    refused. Fifteen codes of one page that may never be more, each with the section
-    in its two forms (pointers of 16 bits, and of 32) and, for twelve of them, without
+46. `a_claims_code_is_run_as_the_run_vectors_say` (45) holds the node to 54 modules
+    more of `vectors/claim-code-run.json`, which has 81 with them, 53 accepted and 28
+    refused. Nineteen codes of one page that may never be more, each with the section
+    in its two forms (pointers of 16 bits, and of 32) and, for sixteen of them, without
     it:
     - the byte at the address 65,536 read, and accepted if it is the byte at 0 (with
       the section: accepted, 597; without: the run ends, out of bounds);
     - a byte written at the address 4,294,967,295 and read at 65,535 (615; without:
       out of bounds);
     - a byte written at the address 65,535 with the offset 65,535, the byte 131,070,
-      read back there, and the byte 65,534 of the page still zero (642; without: out
-      of bounds);
+      read back there, and the bytes 65,534 and 65,535 of the page still zero (669;
+      without: out of bounds). The byte 65,534 is the one a sum cut to 16 bits would
+      write, and the byte 65,535 the one a store that added no offset would;
     - eight bytes written at the bytes 131,070 to 131,077, the last a claim's code
       reaches, and read back (615; without: out of bounds);
     - the byte 131,070 zero as a run begins, and then written (615, and the same at
@@ -6683,13 +6696,17 @@ down and held by cases, so that neither can move without a test failing.
       ends);
     - `memory.fill` of no bytes at the address 65,536 (701, all three) and at 65,537
       (the run ends, all three);
+    - `memory.init` of one byte of a data segment to the address 65,536 (the run
+      ends, all three) and of none (581, all three);
+    - `memory.copy` of the byte at the address 0 to the address 65,536 (the run ends,
+      all three) and of none (605, all three): where the operator writes, as the
+      case above is of where it reads;
     - a data segment of one byte at the address 65,536 (no instance is made, all
       three: a segment is placed by its address whole).
-    (`memory.init`, which the rule names beside `memory.fill` and `memory.copy`, has
-    no case of its own here: the engine bounds the three in one place.)
     The two forms of the profile come to the same in every case. Each count was stated
     in the test's table by the rule's numbers before the code was run, and was what the
     run counted (a load 16, a store 16, `if` 8, `memory.grow` 32, `memory.fill` 128,
+    `memory.copy` 32, `memory.init` 8,
     `call` 64, the node's call 500). Every verdict was as the table said too. The
     words of a refusal are the Rust node program's and no rule, and the table had the
     words of one wrong before its first run: an access of eight bytes that is out of
@@ -6730,9 +6747,28 @@ down and held by cases, so that neither can move without a test failing.
     the section); admission holding no load, no store and no vector operator of such
     a module to the offset (48, at its first operator); admission holding no atomic
     operator to it (48, at the first atomic one). WHAT NO PLANT HERE REACHES: the cut
-    of an address and the 131,086 bytes are the pinned engine's, which this tree does
-    not change; the cases hold them from outside, and an engine that did either
-    another way fails 46 and 47.
+    of an address, the offset added to it and the 131,086 bytes are the pinned
+    engine's, which this tree does not change; the cases hold them from outside, and
+    this is what each holds. THE CUT: the first two cases of 46. An engine that cut no
+    address, or cut to another width, fails them. THE SUM: the third case of 46, by
+    its two bytes of the page that are still zero. An engine that cut the sum to 16
+    bits fails it at the byte 65,534, and one that added no offset at the byte
+    65,535. THE BYTES ABOVE THE PAGE: the fourth case, to the byte 131,077, and 47,
+    to the byte 131,085; and the fifth, that they are zero as each run begins. Those
+    two and 47 write and read back through one address and one offset, so they hold
+    how far the memory reaches and not where an access lands: that is the third
+    case's alone. SHOWN OF THE THIRD CASE, on x86-64 Linux, warnings denied, with the
+    offset taken out of its store and out of the load that reads the byte back, which
+    is the module as an engine that added no offset would run it: the run ends at the
+    hold of the byte 65,535, and the claim is refused. With that hold taken out as
+    well, as the case stood before it was mended, the same module was accepted in
+    both forms of the profile with the count of the true one, 642: the case then held
+    the sum against a cut and against nothing else. AND OF THE FOUR CASES OF
+    `memory.init` AND OF WHERE `memory.copy` WRITES, that each stands at the bound:
+    with the address one lower the one byte is written and the claim accepted (582
+    and 606), and with the address one higher the range of no bytes ends the run.
+    No engine was built to leave the offset out or to bound those operators another
+    way: the plants are of the cases' modules, and of nothing else.
 
 ### 4.9 The other half
 
@@ -6933,7 +6969,7 @@ step, from this text and the vector files:
   48; gofractally/psibase#3420). Nothing is known to differ between the two programs,
   and nothing is asked to be built: the rule is what the engine both run does, and what
   each program's check of a span does. NOT YET HELD in the native node program written
-  in C++: it reads no file of run cases. It is to be held to the 42 modules of the
+  in C++: it reads no file of run cases. It is to be held to the 54 modules of the
   profile in `vectors/claim-code-run.json`, a claim's code in both forms of the
   profile, each accepted with the count the file states or refused. Three things that
   nothing compares yet: (1) the engine's corpus records a service of the profile the

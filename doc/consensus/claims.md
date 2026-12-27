@@ -872,8 +872,8 @@ the same code without the section is, a claim's as a service's, but for what fol
 - NO POOL. An instance of such a module is made outside the engine's pool of instances,
   whose memories are not of this shape. No answer of a node hangs on it.
 
-(`vectors/claim-code-run.json`, the cases whose names begin `code of one page`: fifteen
-codes, each with the section in its two forms and, for twelve of them, without it, 42
+(`vectors/claim-code-run.json`, the cases whose names begin `code of one page`: nineteen
+codes, each with the section in its two forms and, for sixteen of them, without it, 54
 modules, each with what the check of a claim that names it comes to, and each count
 stated by the rule's numbers. A service's code may hold vector operators and atomic
 operators, which a claim's may not: what the profile changes for those, and how this
@@ -1239,7 +1239,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
 | `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
-| `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile: 69 modules by their bytes, each with what the check of a claim that names it comes to, accepted with what its run counts (47) or failed (22). Code with a custom section of its author's (27), and fifteen codes of one page with the profile in its two forms and without it (42). Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
+| `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile: 81 modules by their bytes, each with what the check of a claim that names it comes to, accepted with what its run counts (53) or failed (28). Code alone and with a custom section of its author's (27), and nineteen codes of one page with the profile in its two forms and without it (54). Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
