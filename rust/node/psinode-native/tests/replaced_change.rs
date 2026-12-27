@@ -1515,3 +1515,323 @@ fn a_listed_checker_accepts_by_true_only() {
         "code that returns nothing, and code that returns 00"
     );
 }
+
+/// Verify code for the tests below: a module whose `called` is `body`,
+/// with `items` before it. The byte at address 0 of its memory is 01, and
+/// what the code is handed is `$size` bytes at `$data`.
+fn checker(items: &str, body: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  {items}
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64)
+    (param $data i32) (param $size i32)
+    {body}))"#
+    ))
+    .unwrap()
+}
+
+/// What code does that accepts a proof: it answers the one byte 01.
+const ACCEPTS: &str = "(call $setRetval (i32.const 0) (i32.const 1))";
+
+/// Verify code that accepts every proof, different for each `tag`.
+fn accepting(tag: u32) -> Vec<u8> {
+    checker(
+        &format!(r#"(func (export "tag") (result i32) (i32.const {tag}))"#),
+        ACCEPTS,
+    )
+}
+
+/// Verify code that accepts a proof whose last byte is `!`, and no other.
+/// The proof is the last of what a claim's code is handed
+/// (`psibase::make_verify`), so its last byte is the last the code has.
+fn accepting_what_ends_in_a_bang() -> Vec<u8> {
+    checker(
+        "",
+        &format!(
+            "(if (i32.eq (i32.const 33) (i32.load8_u (i32.sub \
+             (i32.add (local.get $data) (local.get $size)) (i32.const 1)))) \
+             (then {ACCEPTS}))"
+        ),
+    )
+}
+
+/// The keys of a producer: a signature for every claim that names one of
+/// `codes`, and none for any other claim.
+struct KeysUnder {
+    codes: Vec<psibase::Checksum256>,
+    signature: Vec<u8>,
+}
+
+impl psinode_native::prover::Prover for KeysUnder {
+    fn prove(&self, _data: &[u8], claim: &Claim) -> psinode_native::Result<Vec<u8>> {
+        Ok(if self.codes.contains(&claim.verifier) {
+            self.signature.clone()
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+/// What a node makes of a block that arrives (`ForkDb::insert_block`):
+/// `None`, the state of its header is made; or the words the block is
+/// refused with, as the block's own failure, with no state made of its
+/// header. A block arrives once.
+fn arrives(node: &mut Producing, block: &SignedBlock) -> Option<String> {
+    let id = BlockInfo::new(block.block.header.clone()).blockId;
+    match node.chain.insert_block(block.clone()) {
+        Ok((state, new)) => {
+            assert!(new, "the block arrives for the first time");
+            assert_eq!(state, Some(id));
+            assert!(node.chain.get_state(&id).is_some());
+            None
+        }
+        Err(error) => {
+            assert!(
+                matches!(error, psinode_native::Error::Other(_)),
+                "the header's own failure, not the node's: {error:?}"
+            );
+            assert!(
+                node.chain.get_state(&id).is_none(),
+                "no state is made of a header that is refused"
+            );
+            Some(error.to_string())
+        }
+    }
+}
+
+/// Test 3 of 5.10 (doc/consensus/claims-build.md). A BLOCK IS SIGNED UNDER
+/// A CLAIM BY HASH. The producer's claim names listed code by the hash the
+/// chain stores it under. The producer signs its blocks, and a node that
+/// is sent them checks each signature by that code where the block
+/// arrives, and takes the block: it makes the state of its header. The
+/// code here accepts a signature that ends in `!` and no other: the same
+/// block with another signature, and with none, is refused there, in the
+/// words of a claim's code that did not accept, and the node keeps
+/// nothing of it.
+///
+/// (The node that is sent the blocks does not run them: the writes of
+/// this file's chains are made by a script of the test and are in no
+/// transaction. What it holds of the chain's verify code it has from the
+/// headers, as every node has.)
+#[test]
+fn a_block_is_signed_under_a_claim_by_hash() {
+    const REFUSED: &str = "the claim's code did not accept the proof";
+    let code = accepting_what_ends_in_a_bang();
+    let hash = stored_hash(&code);
+    assert_eq!(
+        psibase::make_verify(&[0; 32], &Claim::default(), b"signed!")
+            .rawData
+            .last(),
+        Some(&b'!'),
+        "the proof is the last of what a claim's code is handed"
+    );
+    let mut node = Producing::new("signed-by-hash");
+    // A node that is sent the producer's blocks. The two made the same
+    // first block.
+    let mut follower = Producing::new("signed-by-hash-follower");
+    assert_eq!(
+        node.chain.get_head_state().block_id(),
+        follower.chain.get_head_state().block_id()
+    );
+    node.chain.set_prover(Rc::new(KeysUnder {
+        codes: vec![hash],
+        signature: b"signed!".to_vec(),
+    }));
+    // Block 3 makes the code a verify service's, and block 4 ends that
+    // change. Block 5 asks for the producer under a claim that names the
+    // code, and block 6 ends that change.
+    let bc = node.start();
+    node.put(&bc, &Producing::verify_service("verify-x", &code));
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(4);
+    let keyed = Producing::ask(&bc, |consensus| {
+        consensus.data = producers(&["a"], Some(&hash))
+    });
+    node.put(&bc, &[keyed]);
+    let (header5, state5) = node.finish(bc);
+    assert!(state5.is_some());
+    assert_eq!(
+        header5.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a"], Some(&hash)))
+    );
+    // Blocks 6 to 8. The first block that follows the end of the change
+    // is the first the producer signs under the claim.
+    for irreversible in 5..=7 {
+        let bc = node.start_with(irreversible);
+        assert!(
+            node.finish(bc).1.is_some(),
+            "the producer's block {}",
+            irreversible + 1
+        );
+    }
+    let signatures: Vec<Vec<u8>> = (3..=8).map(|number| node.block(number).signature).collect();
+    assert_eq!(
+        signatures,
+        [&b""[..], b"", b"", b"", b"signed!", b"signed!"],
+        "the signatures of blocks 3 to 8"
+    );
+
+    for number in 3..=6 {
+        assert_eq!(
+            arrives(&mut follower, &node.block(number)),
+            None,
+            "block {number}"
+        );
+    }
+    let block7 = node.block(7);
+    let checked = follower.chain.signatures_verified;
+    for signature in [&b"signed?"[..], b""] {
+        let other = SignedBlock {
+            signature: signature.to_vec(),
+            ..block7.clone()
+        };
+        assert_eq!(
+            arrives(&mut follower, &other).as_deref(),
+            Some(REFUSED),
+            "block 7 with the signature {signature:?}"
+        );
+        let id = BlockInfo::new(block7.block.header.clone()).blockId;
+        assert!(
+            follower.chain.get(&id).unwrap().is_none(),
+            "a block whose signature is refused is not kept"
+        );
+    }
+    assert_eq!(follower.chain.signatures_verified, checked);
+    assert_eq!(arrives(&mut follower, &block7), None);
+    assert_eq!(follower.chain.signatures_verified, checked + 1);
+    assert_eq!(arrives(&mut follower, &node.block(8)), None);
+    assert_eq!(follower.chain.signatures_verified, checked + 2);
+}
+
+/// Test 5 of 5.10 (doc/consensus/claims-build.md). STORED CODE THAT IS NOT
+/// LISTED CHECKS NO BLOCK. The chain holds the code, and an account holds
+/// it, without the flag of a verify service: it is in no entry of the
+/// consensus. A producer's claim that names it is refused where a service
+/// writes the status row, and as a header.
+///
+/// AND THE ONE PLACE A PRODUCER'S SIGNATURE IS CHECKED AT, ASKED DIRECTLY
+/// with a claim whose hash the list lacks, refuses the signature in the
+/// words of the list. It does so on the state that holds the listed code
+/// alone, where a search of the store would find nothing, and on the
+/// chain's whole state, where a search of the store would find the code
+/// and run it: the list is asked before the store. Both times it is the
+/// signature that is refused, and no failure of the node's own. (This
+/// code accepts every proof: run, it would take the signature.)
+#[test]
+fn stored_code_that_is_not_listed_checks_no_block() {
+    use psinode_native::execution_context::CLAIM_CODE_NOT_LISTED;
+    use psinode_native::header_validation::CLAIM_WITHOUT_SERVICE;
+    use psinode_native::verify_prover::ListedState;
+    let listed = accepting(1);
+    let held = CodeByHashRow::of_module(&accepting(2), 0, 1);
+    let held_hash = held.codeHash;
+    let mut node = Producing::new("stored-not-listed");
+    let bc = node.start();
+    node.put(&bc, &Producing::verify_service("verify-x", &listed));
+    node.put(
+        &bc,
+        &[
+            Put::CodeByHash(held),
+            Put::Code(CodeRow {
+                codeNum: account("plain"),
+                flags: 0,
+                codeHash: held_hash,
+                vmType: 0,
+                vmVersion: 1,
+            }),
+        ],
+    );
+    assert!(node.finish(bc).1.is_some());
+    let bc = node.start_with(3);
+    let state4 = node.finish(bc).1.expect("block 4 is produced");
+    let current = state4
+        .next_producers
+        .as_ref()
+        .expect("block 4 ends the change")
+        .consensus
+        .clone();
+    assert_eq!(
+        current
+            .services
+            .iter()
+            .map(|entry| entry.codeHash)
+            .collect::<Vec<_>>(),
+        [stored_hash(&listed)],
+        "the list has the one code"
+    );
+
+    // Where a service writes the status row
+    let bc = node.start_with(4);
+    let keyed = Producing::ask(&bc, |consensus| {
+        consensus.data = producers(&["a"], Some(&held_hash))
+    });
+    assert_eq!(
+        node.try_put(&bc, &[keyed]),
+        Err(CLAIM_WITHOUT_SERVICE.to_string())
+    );
+    let (header5, state5) = node.finish(bc);
+    assert!(state5.is_some());
+    assert_eq!(header5.newConsensus, None);
+
+    // As a header
+    let announcing = |code: &psibase::Checksum256| {
+        let mut header = header5.clone();
+        let mut consensus = current.clone();
+        consensus.data = producers(&["a"], Some(code));
+        header.newConsensus = Some(consensus);
+        node.follow(&state4, &header)
+    };
+    assert_eq!(
+        announcing(&held_hash),
+        Err(CLAIM_WITHOUT_SERVICE.to_string())
+    );
+    assert_eq!(announcing(&stored_hash(&listed)), Ok(()));
+
+    // The one place, asked directly
+    let on_the_listed_code = state4.get_next_auth_revision().unwrap();
+    let on_the_whole_state = ListedState::new(
+        node.chain
+            .get_head_state()
+            .revision
+            .clone()
+            .expect("the state of the head"),
+        &on_the_listed_code.services,
+    );
+    let signed_under = |on: &ListedState, code: psibase::Checksum256| {
+        node.chain.verify_revision(
+            on.clone(),
+            b"what the producer signed",
+            &Claim {
+                verifier: code,
+                rawData: b"a key".to_vec(),
+            },
+            b"a signature",
+        )
+    };
+    for (what, on) in [
+        ("the state of the listed code", &on_the_listed_code),
+        ("the chain's whole state", &on_the_whole_state),
+    ] {
+        assert_eq!(
+            signed_under(on, stored_hash(&listed)).map_err(|e| e.to_string()),
+            Ok(()),
+            "listed code, on {what}"
+        );
+        let refusal = signed_under(on, held_hash).expect_err(what);
+        assert_eq!(refusal.to_string(), CLAIM_CODE_NOT_LISTED, "on {what}");
+        assert!(
+            matches!(refusal, psinode_native::Error::Other(_)),
+            "on {what} the signature is refused, and nothing of the node's own failed: \
+             {refusal:?}"
+        );
+    }
+}
