@@ -31,6 +31,7 @@
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { type Stored, fakeIndexedDB, rowsOf } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
@@ -44,61 +45,20 @@ const OTHER_CHAIN = new Uint8Array(32).fill(8);
 /** The name of the database the vault's records are in (store.ts). */
 const VAULT_DB = "psibase-vault";
 
-type Rows = Map<string, unknown>;
-/** What a browser keeps for the vault's host in ONE storage: each database's rows, by the database's name. */
-type Kept = Map<string, Rows>;
+/** What a browser keeps for the vault's host in ONE storage: its databases, by name. */
+type Kept = Stored;
 /** What the browser's store is made to fail at: `op` on a row whose id begins with `id`. */
 type Failing = { op: "delete" | "put"; id: string };
 /** Where the store fails, for one test. As the browser's: the transaction ends with an error and the row is as it was. */
 let failing: Failing[];
 /** What a transaction that was made to fail ends with: it says which. */
 const storeFailed = (at: Failing) => `the store failed: ${at.op} ${at.id}`;
-/** The browser's databases over `kept`, as far as the vault uses them. (No cursor: what is swept with one before a passkey's use is held fails, and the holding goes on, passkey/held.ts.) */
-const databases = (kept: Kept) => {
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const database = (rows: Rows) => ({
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            /** Where the store is made to fail at this (`failing`): the transaction's error, and nothing done. */
-            const refused = (op: Failing["op"], id: string) => {
-                const at = failing.find((f) => f.op === op && id.startsWith(f.id));
-                if (!at) return undefined;
-                tx.error = new Error(storeFailed(at));
-                queueMicrotask(() => tx.onerror?.());
-                return { result: undefined };
-            };
-            const tx: { oncomplete?: () => void; onerror?: () => void; error?: Error; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    // (A row is kept under its own id, or under the key given beside it: what a passkey unlocked, passkey/held.ts.)
-                    put: (row: { id?: string }, key = String(row.id)) => refused("put", key) ?? (rows.set(key, row), request(tx, key)),
-                    // (As the browser's: a row of that id is there already, and the transaction fails.)
-                    add: (row: { id: string }) => {
-                        if (!rows.has(row.id)) return rows.set(row.id, row), request(tx, row.id);
-                        queueMicrotask(() => tx.onerror?.());
-                        return { result: undefined };
-                    },
-                    delete: (id: string) => refused("delete", id) ?? (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
+/** The browser's databases over `kept` (the stand-in the vault's tests share, browser.testkit.ts), failing where `failing` says. */
+const databases = (kept: Kept) =>
+    fakeIndexedDB(kept, (op, id) => {
+        const at = failing.find((f) => f.op === op && id.startsWith(f.id));
+        return at && new Error(storeFailed(at));
     });
-    return {
-        open: (name: string) => {
-            if (!kept.has(name)) kept.set(name, new Map());
-            const req: { result: ReturnType<typeof database>; onsuccess?: () => void } = { result: database(kept.get(name)!) };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-};
 
 /** One document of the vault's host. */
 interface Place {
@@ -252,7 +212,7 @@ const inApp = async (place: Place, account = ACCOUNT) => {
 /** Whether `account`'s vault is open, asked in the vault's own storage as its pages ask. */
 const vault = (place: Place, account = ACCOUNT) => at(place).session.stateOf(account);
 /** The account's vault on this chain as its storage keeps it. */
-const record = (place: Place) => place.kept.get(VAULT_DB)?.get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
+const record = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults").get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
 /** A page of the vault starts in `place` (own-page.ts): the accounts whose kept key it took. */
 const pageStarts = (place: Place) => at(place).keystore.forgetStaleKeys(place.epoch.epochs());
 /**
@@ -379,7 +339,7 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
 });
 
 /** Every row of the vault's database in `place`'s storage, by its id. */
-const rows = (place: Place) => place.kept.get(VAULT_DB)!;
+const rows = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults");
 
 describe("ONLY A VAULT IS FOUND UNDER AN ACCOUNT'S NAME (store.ts `vaultIdsOf`: a vault's id is a chain's id in hex, then the name)", () => {
     it("a record of another kind is not named, whatever its id ends with or is, and neither sign-out changes a byte of it", async () => {

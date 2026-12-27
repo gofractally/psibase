@@ -10,6 +10,7 @@ import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
+import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber, serviceSecret, settingsKey } from "./derive";
 import { decodeGrant } from "./enter/grant";
 import { type PrivateKey, publicPem } from "./keystore-codec";
@@ -24,33 +25,8 @@ const browser = () => {
     const rows = new Map<string, unknown>();
     /** `reads`: called with the id of each row as it is read (what another tab does between two steps of one page). */
     const place: { rows: Map<string, unknown>; reads?: (id: string) => void; use: () => void } = { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => (place.reads?.(id), request(tx, rows.get(id))),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    const idb = {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
+    // (The stand-in the vault's tests share: browser.testkit.ts.)
+    const idb = fakeIndexedDBOver(rows, (id) => place.reads?.(id));
     return place;
 };
 
