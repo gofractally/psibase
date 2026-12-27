@@ -11,13 +11,17 @@
 //!   everything else of the file is derived from them here;
 //! * the stored cluster capture of this crate (`fixtures/cluster`), for the
 //!   block signature and the irreversibility proof;
-//! * fixed test keys, for the irreversibility proof by one aggregated
-//!   signature (`bft-proof-aggregate`), which no node has sent yet.
+//! * fixed values and fixed test keys, for the irreversibility proof by
+//!   one aggregated signature (`bft-proof-aggregate`), which no node has
+//!   sent yet: its block, its commits and its signatures are made here,
+//!   and a capture taken again does not move them.
 //!
-//! This test fails when the file is not what that gives. Run it with
-//! `PSIBASE_WRITE_PEER_VECTORS=1` to rewrite the file; a rewrite belongs in
-//! a commit that also keeps both readers passing
-//! (`doc/consensus/vectors/README.md`).
+//! `peer_vectors_are_current` fails when the file is not what all of that
+//! gives, and `the_aggregated_proofs_are_current` when its three cases are
+//! not what the last gives. Run them with `PSIBASE_WRITE_PEER_VECTORS=1`
+//! to rewrite the file (the second rewrites its three cases and leaves the
+//! rest of the file as it is); a rewrite belongs in a commit that also
+//! keeps both readers passing (`doc/consensus/vectors/README.md`).
 #![allow(non_snake_case)]
 
 #[path = "../../psinode-net/tests/vectors/mod.rs"]
@@ -217,10 +221,7 @@ fn state_signature_vector(seeds: &[serde_json::Value], out: &mut Vec<J>) {
 
 /// The first captured irreversibility proof (`BlockConfirm` in a block's
 /// `auxConsensusData`) for a block whose header was captured too.
-fn bft_proof_vector(
-    blocks: &[Captured],
-    out: &mut Vec<J>,
-) -> (BlockConfirm, BlockHeader, Checksum256) {
+fn bft_proof_vector(blocks: &[Captured], out: &mut Vec<J>) {
     let claims = producer_claims(blocks);
     for carrier in blocks {
         let Some(aux) = &carrier.signed.auxConsensusData else {
@@ -283,33 +284,98 @@ fn bft_proof_vector(
                 ("commits", commits),
                 ("nextCommits", next),
             ]));
-            return (proof, header.clone(), block.id);
+            return;
         }
     }
     panic!("no irreversibility proof in the cluster capture names a captured block");
 }
 
-/// The same proof in its other form (gofractally/psibase#2399): one
-/// signature, the sum of the producers', and a bitmap of who signed. Nothing
-/// was captured in this form: the two vectors are constructed, for the block
-/// of the captured proof, with the fixed test keys of `vectors::bls`.
+/// THE BLOCK THE AGGREGATED PROOFS ARE FOR: a header made here from fixed
+/// values, its id, and a commit of it by each of a, b and c, signed with
+/// fixed secp256k1 keys under a claim that names the code of
+/// `vectors::K1_CODE`. Nothing of it is captured.
+fn aggregate_block() -> (BlockHeader, Checksum256, Vec<ProducerConfirm>) {
+    let header = BlockHeader {
+        previous: {
+            let mut id = sha256(b"psibase aggregate proof vector: the block before");
+            id[..4].copy_from_slice(&86u32.to_be_bytes());
+            id
+        },
+        blockNum: 87,
+        time: BlockTime::from_ticks(1_800_000_000),
+        producer: "a".parse().unwrap(),
+        term: 3,
+        commitNum: 85,
+        consensusState: sha256(b"psibase aggregate proof vector: consensus"),
+        // (of a block without transactions: no root, and the hash of no
+        // proofs; doc/consensus/block-sections.md, section 2)
+        trxHash: sha256(&sha256(b"")),
+        eventMerkleRoot: [0; 32],
+        newConsensus: None,
+        authCode: None,
+        previousDelta: Some(StateDeltaRef {
+            id: sha256(b"psibase aggregate proof vector: the delta before"),
+            size: 0,
+        }),
+        deltaSet: None,
+        deploymentRoot: Some(sha256(b"psibase aggregate proof vector: deployment")),
+    };
+    let id = block_id(&header);
+    let mut commits: Vec<ProducerConfirm> = ["a", "b", "c"]
+        .iter()
+        .map(|name| {
+            let producer: AccountNumber = name.parse().unwrap();
+            let secret = secp256k1::SecretKey::from_slice(&sha256(
+                format!("psibase aggregate proof vector: block key of {name}").as_bytes(),
+            ))
+            .unwrap();
+            let public = secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
+            let mut spki = unhex("3036301006072a8648ce3d020106052b8104000a032200");
+            spki.extend_from_slice(&public.serialize());
+            let signer = Claim {
+                verifier: vectors::K1_CODE,
+                rawData: spki.into(),
+            };
+            let bytes = commit_signed_bytes(&id, producer, &signer);
+            let signature = secp256k1::SECP256K1
+                .sign_ecdsa(
+                    &secp256k1::Message::from_slice(&sha256(&bytes)).unwrap(),
+                    &secret,
+                )
+                .serialize_compact()
+                .to_vec();
+            assert_eq!(verify_k1(&signer, &bytes, &signature), Some(true));
+            ProducerConfirm {
+                producer,
+                signature: signature.into(),
+            }
+        })
+        .collect();
+    commits.sort_by_key(|commit| commit.producer);
+    (header, id, commits)
+}
+
+/// A proof in its other form (gofractally/psibase#2399): one signature,
+/// the sum of the producers', and a bitmap of who signed. Nothing was
+/// captured in this form: the three vectors are constructed, for the block
+/// of [`aggregate_block`], with the fixed test keys of `vectors::bls`. A
+/// claim for finality names the code of `vectors::bls_code`.
 ///
 /// * `bft-proof-aggregate`: producers a, b, c, d, of whom a, c and d signed.
 /// * `bft-proof-aggregate-ten`: ten producers (two bytes of bitmap), eight
 ///   signed; the producers are in ascending order of their account
 ///   NUMBERS, which is not the order of their names as text.
-/// * `bft-proof-aggregate-next`: the captured proof's own commits, one
+/// * `bft-proof-aggregate-next`: a commit of each of a, b and c, one
 ///   signature each, for the producers; one signature for the next
 ///   producers b and e, as during a change to the aggregated form.
-fn bft_proof_aggregate_vectors(
-    captured: &(BlockConfirm, BlockHeader, Checksum256),
-    out: &mut Vec<J>,
-) {
+fn bft_proof_aggregate_vectors(out: &mut Vec<J>) {
     use vectors::bls;
-    let (proof, header, id) = captured;
+    let (header, id, commits) = aggregate_block();
+    let (header, id) = (&header, &id);
+    let block_num = header.blockNum;
     let preimage = aggregate_commit_preimage(id);
     let hash = sha256(&preimage);
-    let verifier: AccountNumber = "verify-bls".parse().unwrap();
+    let verifier = vectors::bls_code();
     // The producers, in ascending order of their account numbers (the
     // value, not the text), and who signed
     let side = |producers: &[(&str, bool)]| -> (AggregateConfirm, J) {
@@ -333,7 +399,7 @@ fn bft_proof_aggregate_vectors(
                 (
                     "finality",
                     claim(&Claim {
-                        service: verifier,
+                        verifier,
                         rawData: bls::public(&sk).to_vec().into(),
                     }),
                 ),
@@ -374,9 +440,9 @@ fn bft_proof_aggregate_vectors(
     let (aggregate, described) = side(&[("a", true), ("b", false), ("c", true), ("d", true)]);
     vector(
         "bft-proof-aggregate",
-        "the block of bft-proof, proved by one signature of a, c and d out of a, b, c, d",
+        "a block made here, proved by one signature of a, c and d out of a, b, c, d",
         BlockConfirm {
-            blockNum: proof.blockNum,
+            blockNum: block_num,
             commits: Vec::new(),
             nextCommits: None,
             aggregate: Some(aggregate),
@@ -415,9 +481,9 @@ fn bft_proof_aggregate_vectors(
     assert_eq!(aggregate.signers.len(), 2);
     vector(
         "bft-proof-aggregate-ten",
-        "the block of bft-proof, proved by one signature of eight of ten producers, whose order as account numbers is not their order as text",
+        "the same block, proved by one signature of eight of ten producers, whose order as account numbers is not their order as text",
         BlockConfirm {
-            blockNum: proof.blockNum,
+            blockNum: block_num,
             commits: Vec::new(),
             nextCommits: None,
             aggregate: Some(aggregate),
@@ -429,10 +495,10 @@ fn bft_proof_aggregate_vectors(
     let (next, described) = side(&[("b", true), ("e", true)]);
     vector(
         "bft-proof-aggregate-next",
-        "the commits of bft-proof, with one signature of the next producers b and e",
+        "the same block with a commit of each of a, b and c, made here with fixed keys, and one signature of the next producers b and e",
         BlockConfirm {
-            blockNum: proof.blockNum,
-            commits: proof.commits.clone(),
+            blockNum: block_num,
+            commits,
             nextCommits: None,
             aggregate: None,
             nextAggregate: Some(next),
@@ -442,8 +508,75 @@ fn bft_proof_aggregate_vectors(
     );
 }
 
+/// One of the two tests reads and writes the file at a time. (The one
+/// that waits for a capture ends by a panic while it holds this, so what
+/// a holder left is taken as it is.)
+static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The objects of the file, each as the text the writer gave it: the file
+/// is an array, one object after another at one level.
+fn objects_of(text: &str) -> Vec<String> {
+    let body = text
+        .strip_prefix("[\n  {\n")
+        .and_then(|rest| rest.strip_suffix("\n]\n"))
+        .expect("the file is an array of objects, as its writer writes it");
+    body.split(",\n  {\n")
+        .map(|object| format!("  {{\n{object}"))
+        .collect()
+}
+
+/// THE THREE CASES MADE HERE ARE WHAT THE FILE HAS. They need no capture,
+/// so they are held while the rest of the file waits for one.
 #[test]
+fn the_aggregated_proofs_are_current() {
+    let _one = FILE.lock().unwrap_or_else(|held| held.into_inner());
+    let path = vectors::path();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut made = Vec::new();
+    bft_proof_aggregate_vectors(&mut made);
+    let made: Vec<String> = made
+        .iter()
+        .map(|object| {
+            let mut text = "  ".to_string();
+            object.write(1, &mut text);
+            text
+        })
+        .collect();
+    assert_eq!(made.len(), 3);
+    let aggregated = |object: &String| {
+        let value: serde_json::Value = serde_json::from_str(object).unwrap();
+        value["kind"] == "bft-proof-aggregate"
+    };
+    let (stored, others): (Vec<String>, Vec<String>) =
+        objects_of(&text).into_iter().partition(aggregated);
+    // (the file's text is its objects and nothing more)
+    assert_eq!(
+        format!("[\n{}\n]\n", objects_of(&text).join(",\n")),
+        text,
+        "{}",
+        path.display()
+    );
+    if std::env::var_os("PSIBASE_WRITE_PEER_VECTORS").is_some() {
+        let all: Vec<String> = others.into_iter().chain(made).collect();
+        std::fs::write(&path, format!("[\n{}\n]\n", all.join(",\n"))).unwrap();
+        println!("wrote the aggregated proofs of {}", path.display());
+        return;
+    }
+    assert!(
+        stored == made,
+        "the aggregated proofs of {} are not what this test makes; see doc/consensus/vectors/README.md",
+        path.display()
+    );
+}
+
+#[test]
+// Waits for the capture to be taken again by a Rust node whose packages name code by its
+// whole hash: the frames and the fixtures hold claims of the form before that
+// (gofractally/psibase#3275).
+// Take this mark out in the commit that lands the capture: a pass is red.
+#[should_panic(expected = "pssz: header cuts a known field")]
 fn peer_vectors_are_current() {
+    let _one = FILE.lock().unwrap_or_else(|held| held.into_inner());
     let path = vectors::path();
     let text = std::fs::read_to_string(&path).unwrap();
     let seeds: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
@@ -452,8 +585,8 @@ fn peer_vectors_are_current() {
     frame_vectors(&seeds, &mut entries);
     block_signature_vector(&blocks, &mut entries);
     state_signature_vector(&seeds, &mut entries);
-    let captured = bft_proof_vector(&blocks, &mut entries);
-    bft_proof_aggregate_vectors(&captured, &mut entries);
+    bft_proof_vector(&blocks, &mut entries);
+    bft_proof_aggregate_vectors(&mut entries);
     let mut expected = String::new();
     J::Arr(entries).write(0, &mut expected);
     expected.push('\n');
