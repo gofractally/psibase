@@ -4228,3 +4228,61 @@ fn nor_beside_a_key_of_the_set_that_waits(chain: psibase::Chain) -> Result<(), p
     assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
     Ok(())
 }
+
+/// S38. ONE PRODUCER DOES NOT TAKE AWAY AN UPGRADE'S WAY BACK (the
+/// second reading, A3). Every decision that ends is a result, one its
+/// proposer took back too, and the results kept are the last 32. What an
+/// upgrade keeps of the way back is no part of that count: one producer
+/// of two opens a decision and takes it back 32 times, the upgrade's
+/// result leaves the 32, and the going back from that upgrade is still
+/// decided and made.
+///
+/// Fault it catches: what an upgrade kept erased with its result (one
+/// producer, alone and in one block's worth of transactions, takes from
+/// the others the going back from an upgrade that went wrong).
+#[psibase::test_case(packages("Producers"))]
+fn one_producer_does_not_take_away_the_way_back(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(X)?;
+    let wren = account!("wren");
+    owned_by_root(&chain, wren)?;
+    let module = module_of(&chain, PRODUCERS);
+    let mut releases = Vec::new();
+    for n in 1u8..=2 {
+        let code = marked(&module, format!("{wren} {n}").as_bytes());
+        let page = format!("<p>{wren} {n}</p>");
+        let tree = app_folder(wren, &[(&service_file(wren), &code)], &page);
+        let out = publish(&chain, X, &format!("/release-{n}"), &tree);
+        let says = of_account(&out, wren, &[(0, &service_file(wren), &code)]);
+        releases.push(release_of(&out, &n.to_string(), vec![says]));
+    }
+    let runs =
+        |n: usize| code_of(&chain, wren) == Some(releases[n - 1].accounts.0[0].code.0[0].hash);
+    let mut upgrades = Vec::new();
+    for release in &releases {
+        let id = name_release(&chain, A, release).get()?;
+        upgrades.push(decide(&chain, Change::Upgrade { release: id })?);
+    }
+    let second = upgrades[1];
+    assert!(runs(2));
+    assert!(upgraded(&chain, second).is_some());
+
+    // Two producers from here on: one yes decides nothing.
+    network(&chain, &[B], false)?;
+    for n in 0..32u8 {
+        let open = propose(&chain, A, Change::MaxProducers(20 + n % 2)).get()?;
+        withdraw(&chain, A, open).get()?;
+        assert_eq!(ended(&chain, open), Some((WITHDRAWN, 1, 0)));
+    }
+    // The upgrade's result has left the 32 that are kept.
+    assert_eq!(outcome(&chain, second), None);
+
+    let back = propose(&chain, A, Change::GoBack(second)).get()?;
+    vote(&chain, B, back, YES).get()?;
+    assert_eq!(ended(&chain, back), Some((APPLIED, 2, 0)));
+    assert!(runs(1));
+    assert_eq!(front_page(&chain, wren), (200, format!("<p>{wren} 1</p>")));
+    Ok(())
+}
