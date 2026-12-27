@@ -480,11 +480,13 @@ impl Host {
                                     block,
                                     answer: Some(br#"{"data":{"state":{"newest":0}}}"#.to_vec()),
                                     events: vec![],
+                                    time: None,
                                 },
                                 Update {
                                     block: block + 1,
                                     answer: None,
                                     events: vec![],
+                                    time: None,
                                 },
                             ] {
                                 broker::reply(
@@ -595,6 +597,7 @@ impl Host {
             block: self.node.block,
             answer: Some(br#"{"data":{"state":{"newest":0}}}"#.to_vec()),
             events: vec![],
+            time: None,
         });
     }
 
@@ -606,6 +609,7 @@ impl Host {
             block,
             answer: None,
             events: events.into_iter().map(said).collect(),
+            time: None,
         });
     }
 

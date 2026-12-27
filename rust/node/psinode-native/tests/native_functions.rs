@@ -3332,6 +3332,355 @@ fn a_put_of_the_claim_gas_row_is_as_the_vectors_say() {
     assert!(may >= 3 && may_not >= 3, "{may} and {may_not}");
 }
 
+// THE FURTHER CODE ENTRIES OF ACCOUNTS (gofractally/psibase#3374): native
+// table 34, one row an account beside its code row, which a privileged
+// service writes (`setcode`) and the node holds, at every put, to the one
+// canonical form (`psibase::CodeEntriesRow::canonical`).
+
+/// The key of an account's row of code entries.
+fn entries_key(name: &str) -> Vec<u8> {
+    psio::to_key(&psibase::code_entries_key(name.parse().unwrap()))
+}
+
+/// The row of an account with these entries, packed: each a kind and the
+/// byte its hash is 32 of.
+fn entries_row(name: &str, entries: &[(u8, u8)]) -> Vec<u8> {
+    psio::to_pssz(&psibase::CodeEntriesRow {
+        account: name.parse().unwrap(),
+        entries: entries
+            .iter()
+            .map(|(kind, byte)| psibase::CodeEntry {
+                kind: *kind,
+                hash: [*byte; 32],
+            })
+            .collect(),
+    })
+}
+
+/// `code-entries.json`: the rows of table 34 and what each is held to,
+/// written by a program that packs and reads the row by itself. The node
+/// program written in C++ is to read the same file.
+fn code_entries_vectors() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-entries.json"
+    ))
+    .unwrap()
+}
+
+/// The cases of the vector file with a member this node does not know
+/// (in the row, in each entry, in one entry among others): each its name
+/// and its bytes. A reader that skips what it does not know reads a row
+/// from every one of them, so a check built on such a reader takes them;
+/// that is asserted here, of each.
+fn rows_with_a_member_more() -> Vec<(String, Vec<u8>)> {
+    let file = code_entries_vectors();
+    let rows: Vec<(String, Vec<u8>)> = file["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case.get("skipping").is_some())
+        .map(|case| {
+            assert_eq!(case["key"].as_str().map(unhex), Some(entries_key("alice")));
+            (
+                case["name"].as_str().unwrap().to_string(),
+                unhex(case["value"].as_str().unwrap()),
+            )
+        })
+        .collect();
+    assert!(rows.len() >= 4);
+    for (name, value) in &rows {
+        assert!(
+            psio::from_pssz::<psibase::CodeEntriesRow>(value).is_ok(),
+            "{name}: a reader that skips what it does not know reads a row"
+        );
+    }
+    rows
+}
+
+/// The row the chain holds under a key of `native`, if it has one.
+fn native_stored(chain: &Chain, key: &[u8]) -> Option<Vec<u8>> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(psibase::DbId::Native, key)
+        .unwrap()
+}
+
+/// A privileged service puts, changes and removes an account's row of
+/// code entries, and each write is counted for storage as any row a
+/// service writes: by the row's key and value, and by the difference when
+/// a row takes the place of another. A service without the privilege
+/// writes none.
+#[test]
+fn a_privileged_service_writes_an_accounts_code_entries() {
+    use psibase::{storage_cost, StorageUsage};
+    let mut chain = Chain::new("code-entries");
+    chain.set_privileged(true);
+    let none = StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    let key = entries_key("alice");
+    assert_eq!(key, [0, 34, 0, 0x09, 0x17, 0x8f, 0, 0, 0, 0, 0]);
+    let one = entries_row("alice", &[(psibase::SITE_KIND, 0xab)]);
+    let two = entries_row("alice", &[(psibase::SITE_KIND, 0xab), (2, 0xcd)]);
+    assert_eq!((one.len(), two.len()), (54, 92));
+    assert_eq!(native_stored(&chain, &key), None, "no account has a row");
+
+    let (trace, usage) = chain.run_usage(native_put(&key, &one));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(one.clone()));
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveAdded: storage_cost(11, 54),
+            ..none.clone()
+        },
+        "a new row: its key and its value"
+    );
+    // One entry more: the difference.
+    let (trace, usage) = chain.run_usage(native_put(&key, &two));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(two.clone()));
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveAdded: storage_cost(11, 92) - storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    // Another hash under a kind: the row is as long as it was.
+    let other = entries_row("alice", &[(psibase::SITE_KIND, 0xef), (2, 0xcd)]);
+    let (trace, usage) = chain.run_usage(native_put(&key, &other));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(other));
+    assert_eq!(usage, none);
+    // A ROW WITH A MEMBER THIS NODE DOES NOT KNOW IS NOT WRITTEN, though
+    // a reader that skips such members reads a row from it: the check is
+    // of the exact bytes. What was there stays.
+    let there = native_stored(&chain, &key);
+    for (name, wider) in rows_with_a_member_more() {
+        let (trace, usage) = chain.run_usage(native_put(&key, &wider));
+        assert_eq!(
+            trace.error_text().as_deref(),
+            Some("CodeEntriesRow has invalid format"),
+            "{name}"
+        );
+        assert_eq!(usage, none, "{name}");
+        assert_eq!(native_stored(&chain, &key), there, "{name}");
+    }
+    // One entry fewer: the difference, as removed.
+    let (trace, usage) = chain.run_usage(native_put(&key, &one));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveRemoved: storage_cost(11, 92) - storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    // Another account's row is another row.
+    let bob = entries_key("bob");
+    let bobs = entries_row("bob", &[(7, 1)]);
+    assert_eq!(chain.run(native_put(&bob, &bobs)).error_text(), None);
+    assert_eq!(native_stored(&chain, &bob), Some(bobs.clone()));
+    assert_eq!(native_stored(&chain, &key), Some(one.clone()));
+    // The row removed: an account with no entry has no row.
+    let (trace, usage) = chain.run_usage(native_remove(&key));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), None);
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveRemoved: storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    assert_eq!(native_stored(&chain, &bob), Some(bobs.clone()));
+
+    // A service without the privilege opens no write handle to `native`:
+    // it neither puts a row nor removes one.
+    chain.set_privileged(false);
+    const NO_DATABASE: &str = "service may not open databases";
+    let error = chain.run(native_put(&key, &one)).error_text();
+    assert_eq!(error.as_deref(), Some(NO_DATABASE));
+    assert_eq!(native_stored(&chain, &key), None);
+    let error = chain.run(native_remove(&bob)).error_text();
+    assert_eq!(error.as_deref(), Some(NO_DATABASE));
+    assert_eq!(native_stored(&chain, &bob), Some(bobs));
+}
+
+/// Every put of a row of table 34 is held to the canonical form, whoever
+/// makes it: a row that breaks a rule is refused in that rule's own words
+/// (the library's, `psibase::NotCodeEntries`), fails its transaction, and
+/// leaves what was there. Where there was no row, and where there was one.
+#[test]
+fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
+    const FORMAT: &str = "CodeEntriesRow has invalid format";
+    const KEY: &str = "CodeEntriesRow has incorrect key";
+    const NO_ACCOUNT: &str =
+        "CodeEntriesRow is of an account whose primary is 0, which is no account";
+    const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
+    const KIND_ZERO: &str =
+        "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
+    const ZERO_HASH: &str = "CodeEntriesRow has an entry whose hash is all zeros";
+    const NOT_RISING: &str = "CodeEntriesRow's kinds do not strictly rise";
+    const NUMBER_255: &str = "#aaaaaaaaaaaaa+255";
+    assert_eq!(entries_key(NUMBER_255)[3..], [0, 0, 0, 0, 0, 0, 0, 255]);
+    let key = entries_key("alice");
+    let good = entries_row("alice", &[(1, 0xab), (2, 0xcd)]);
+    let mut longer = good.clone();
+    longer.push(0);
+    let mut longer_key = key.clone();
+    longer_key.push(0);
+    let cases: Vec<(&str, Vec<u8>, Vec<u8>, &str)> = vec![
+        ("other bytes", key.clone(), b"junk".to_vec(), FORMAT),
+        ("no bytes", key.clone(), Vec::new(), FORMAT),
+        ("one byte more", key.clone(), longer, FORMAT),
+        (
+            "one byte short",
+            key.clone(),
+            good[..good.len() - 1].to_vec(),
+            FORMAT,
+        ),
+        (
+            "another account's key",
+            entries_key("bob"),
+            good.clone(),
+            KEY,
+        ),
+        ("a key that goes on", longer_key, good.clone(), KEY),
+        // (account 0, whose name is the empty one, is no account; nor is
+        // a number whose primary is 0: the last of them, 255, is written
+        // as the primary 0 in 13 letters and its last byte)
+        (
+            "account 0",
+            entries_key(""),
+            entries_row("", &[(1, 0xab), (2, 0xcd)]),
+            NO_ACCOUNT,
+        ),
+        (
+            "account 0 with no entry",
+            entries_key(""),
+            entries_row("", &[]),
+            NO_ACCOUNT,
+        ),
+        (
+            "the account numbered 255",
+            entries_key(NUMBER_255),
+            entries_row(NUMBER_255, &[(1, 0xab), (2, 0xcd)]),
+            NO_ACCOUNT,
+        ),
+        ("no entry", key.clone(), entries_row("alice", &[]), NO_ENTRY),
+        (
+            "kind 0",
+            key.clone(),
+            entries_row("alice", &[(0, 0xab), (1, 0xcd)]),
+            KIND_ZERO,
+        ),
+        (
+            "a hash of zeros",
+            key.clone(),
+            entries_row("alice", &[(1, 0xab), (2, 0)]),
+            ZERO_HASH,
+        ),
+        (
+            "a kind twice",
+            key.clone(),
+            entries_row("alice", &[(1, 0xab), (1, 0xcd)]),
+            NOT_RISING,
+        ),
+        (
+            "kinds falling",
+            key.clone(),
+            entries_row("alice", &[(2, 0xab), (1, 0xcd)]),
+            NOT_RISING,
+        ),
+    ];
+    let texts: std::collections::BTreeSet<&str> = cases.iter().map(|case| case.3).collect();
+    assert_eq!(texts.len(), 7, "a text for each rule");
+
+    // THE CAUSE of each refusal is the node's cause for an argument (8,
+    // `causes` of host-api.json; the vector file states it), never the
+    // service's own abort (0).
+    let file = code_entries_vectors();
+    let cause = file["put"]["cause"].as_u64().map(|cause| cause as u32);
+    assert_eq!(cause, Some(psinode_native::error::Cause::Argument as u32));
+    assert_eq!(cause, Some(8));
+
+    // Where the account has no row.
+    let mut chain = Chain::new("code-entries-rules");
+    chain.set_privileged(true);
+    for (name, at, value, text) in &cases {
+        let error = chain.run(native_put(at, value)).error_text();
+        assert_eq!(error.as_deref(), Some(*text), "{name}");
+        assert_eq!(chain.last_cause, cause, "{name}");
+        assert_eq!(native_stored(&chain, at), None, "{name}");
+    }
+    // The row in canonical form is taken: only the rows were at fault.
+    assert_eq!(chain.run(native_put(&key, &good)).error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(good.clone()));
+    // Where it has one: the row stays as it was.
+    for (name, at, value, text) in &cases {
+        let error = chain.run(native_put(at, value)).error_text();
+        assert_eq!(error.as_deref(), Some(*text), "{name}, over a row");
+        assert_eq!(chain.last_cause, cause, "{name}, over a row");
+        assert_eq!(native_stored(&chain, &key), Some(good.clone()), "{name}");
+    }
+    // A row with a member this node does not know, over the row: refused
+    // for its format, as any bytes that are not exactly a packed row.
+    for (name, wider) in rows_with_a_member_more() {
+        let error = chain.run(native_put(&key, &wider)).error_text();
+        assert_eq!(error.as_deref(), Some(FORMAT), "{name}");
+        assert_eq!(chain.last_cause, cause, "{name}");
+        assert_eq!(native_stored(&chain, &key), Some(good.clone()), "{name}");
+    }
+
+    // THE VECTOR FILE, row by row, each as a put where its key has no
+    // row: taken and stored as it is, or refused in the file's words with
+    // that cause, nothing stored. The table is the key's first two bytes,
+    // and every key of table 34 reaches this check whatever follows them
+    // (another index, a longer key). A key that is not of table 34 does
+    // not: such a put ends with another table's refusal, and the case is
+    // the library's alone.
+    let mut chain = Chain::new("code-entries-vectors");
+    chain.set_privileged(true);
+    let (mut taken, mut refused, mut elsewhere) = (0, 0, 0);
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let at = unhex(case["key"].as_str().unwrap());
+        let value = unhex(case["value"].as_str().unwrap());
+        let error = chain.run(native_put(&at, &value)).error_text();
+        if !at.starts_with(&[0, 34]) {
+            assert!(error.is_some(), "{name}");
+            assert_ne!(error.as_deref(), case["why"].as_str(), "{name}");
+            elsewhere += 1;
+            continue;
+        }
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(error, None, "{name}");
+                assert_eq!(native_stored(&chain, &at), Some(value), "{name}");
+                assert_eq!(chain.run(native_remove(&at)).error_text(), None);
+                taken += 1;
+            }
+            "refused" => {
+                assert_eq!(error.as_deref(), case["why"].as_str(), "{name}");
+                assert_eq!(chain.last_cause, cause, "{name}");
+                texts.insert(error.unwrap());
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+        assert_eq!(native_stored(&chain, &at), None, "{name}");
+    }
+    assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
+    assert!(taken >= 9 && refused >= 43 && elsewhere == 3);
+}
+
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what
 /// a service's put and remove in the two tables of attesting delta sets end
 /// with, and the row after. The outcomes are the file's, written by hand in
@@ -8453,4 +8802,1153 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
         ask(&mut chain, id, &number(0)),
         Err("the budget is under the setup of its claims".to_string())
     );
+}
+
+/// WHAT THE TESTS OF A CALL IN THE CALLBACK MODE ON A NODE THAT APPLIES A
+/// BLOCK SHARE (gofractally/psibase#3326): one chain, nodes on it, and the
+/// code a node may run in place of the chain's.
+///
+/// The chain's services. `transact` reads the transaction it is handed.
+/// For one that holds the marker `CALL` it calls `cb` in the callback mode
+/// (the value 2 of `call`'s flags) and keeps what it was answered: two
+/// host calls after the call. For one that holds `GOTO` and an account it
+/// calls that account with no flag, and where it is told of an abort
+/// there it aborts in its turn with the bytes it was given; what a call
+/// that returned was answered it keeps as for `CALL`. `cb` returns
+/// "ok". `aborts` aborts with "no" and `denies` with "theirs", whoever
+/// calls them. `goeson` and `traps` call `cb` in the callback mode
+/// themselves, and then: `goeson` calls `denies`, is told of its abort,
+/// and goes on; `traps` traps.
+///
+/// FOR A CLAIM CHECKED INSIDE SUCH A CALL (`call` with the value 3 of its
+/// flags, which names code by its id and has it run as a claim's checker
+/// is: doc/consensus/claims-build.md, 3.5) the chain holds code to ask,
+/// each under an account that nothing calls. The code of `accepts` returns
+/// the byte 01 and that of `refuses` 00. That of `trapsin` traps. That of
+/// `toldturn` calls the code of `aborts` by its id, is told of its abort,
+/// and aborts in its turn with the bytes it was given; that of `toldon`
+/// is told the same and returns. And two services more that make the call
+/// in the callback mode themselves, and then, in the transaction's own
+/// run: `after` has a claim checked by the code of `accepts`, calls `cb`
+/// with no flag, has a claim checked by the code of `aborts`, calls `cb`
+/// in the callback mode once more, and returns what the four answered
+/// (`AFTER`); `asksnone` names, with the value 3, an id that no code of
+/// the chain has.
+///
+/// AND TO FILL A TRANSACTION'S ROOM FOR SERVICES, which is 32 by the
+/// default of a chain (`transact` and the service it calls are two of
+/// them): 30 accounts more, `code2` to `code31`, each with code of its
+/// own that returns one byte. `asks30` makes the call in the callback
+/// mode and then has a claim checked by the code of each of the 30;
+/// `calls30` calls each of the 30 accounts with no flag instead. Both
+/// fill the room to the one. `asks31` and `calls31` do the same and then
+/// one more, with the code and with the account of `accepts`: one too
+/// many.
+mod callback_mode {
+    use super::*;
+    use psibase::{Block, Checksum256, DbId, Tapos};
+    pub use psinode_native::error::Cause;
+
+    pub fn account(name: &str) -> AccountNumber {
+        name.parse().unwrap()
+    }
+
+    const CALL_IMPORT: &str = r#"(import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))"#;
+
+    fn transact() -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  {CALL_IMPORT}
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "answer")
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  ;; Where these four bytes are in the transaction, or 0
+  (func $find (param $p i32) (param $end i32) (param $marker i32) (result i32)
+    (loop $scan
+      (if (i32.gt_u (i32.add (local.get $p) (i32.const 4)) (local.get $end))
+        (then (return (i32.const 0))))
+      (if (i32.eq (i32.load align=1 (local.get $p)) (local.get $marker))
+        (then (return (local.get $p))))
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br $scan))
+    (unreachable))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $end i32) (local $p i32) (local $told i64)
+    (local.set $end (i32.add (local.get $at) (local.get $size)))
+    ;; CALL: `call`'s result (8 bytes) and the first 8 bytes of its
+    ;; destination go under the key `answer` of the `service` database
+    (if (call $find (local.get $at) (local.get $end) (i32.const 0x4c4c4143))
+      (then
+        (i64.store (i32.const 512)
+          (call $call (i64.const {transact}) (i64.const {cb}) (i64.const 0)
+            (i32.const 0) (i32.const 0) (i64.const 2) (i32.const 520) (i32.const 8)))
+        (drop (call $kvPut
+          (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 3))
+          (i32.const 16) (i32.const 6) (i32.const 512) (i32.const 16) (i32.const 0)))
+        (return)))
+    ;; GOTO, then the 8 bytes of an account
+    (local.set $p (call $find (local.get $at) (local.get $end) (i32.const 0x4f544f47)))
+    (if (i32.eqz (local.get $p)) (then (return)))
+    (local.set $told
+      (call $call (i64.const {transact})
+        (i64.load align=1 (i32.add (local.get $p) (i32.const 4)))
+        (i64.const 0) (i32.const 0) (i32.const 0) (i64.const 0)
+        (i32.const 2048) (i32.const 64)))
+    ;; -size - 1: the bytes of the abort are at the destination
+    (if (i64.lt_s (local.get $told) (i64.const 0))
+      (then (call $abort (i32.const 2048)
+        (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))))
+    ;; It returned: `call`'s result and the first 8 bytes it was given go
+    ;; under `answer`, as for CALL
+    (i64.store (i32.const 512) (local.get $told))
+    (i64.store (i32.const 520) (i64.load (i32.const 2048)))
+    (drop (call $kvPut
+      (call $kvOpen (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 3))
+      (i32.const 16) (i32.const 6) (i32.const 512) (i32.const 16) (i32.const 0)))))"#,
+            transact = psibase::TRANSACTION_SERVICE.value as i64,
+            cb = account("cb").value as i64
+        ))
+        .unwrap()
+    }
+
+    /// Code that says `text` and nothing else: with the import
+    /// `abortMessage` it aborts with it, with `setRetval` it returns it.
+    pub fn says(import: &str, text: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "{import}" (func $say (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{text}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $say (i32.const 0) (i32.const {}))))"#,
+            text.len()
+        ))
+        .unwrap()
+    }
+
+    /// Code that calls `callee`, as itself and with this value of `flags`,
+    /// and then does `then`. What `call` returned is in `$told`, and the
+    /// bytes it was given are at address 64.
+    fn calls(callee: &str, flags: u64, then: &str) -> Vec<u8> {
+        calls_number(account(callee).value, flags, then)
+    }
+
+    /// The same for a callee that is named by a number: an account's, or
+    /// the id of code the chain holds (with the value 3 of `flags`, and
+    /// with no flag in code that was itself asked so).
+    fn calls_number(callee: u64, flags: u64, then: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  {CALL_IMPORT}
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64) (param $service i64) (param i64 i32 i32)
+    (local $told i64)
+    (local.set $told {call})
+    {then}))"#,
+            call = a_call(callee, flags)
+        ))
+        .unwrap()
+    }
+
+    /// One call of [`calls`]'s code, as wat: of `callee`, as the code
+    /// itself, with no arguments and this value of `flags`. What it is
+    /// given is written at address 64.
+    fn a_call(callee: u64, flags: u64) -> String {
+        format!(
+            "(call $call (local.get $service) (i64.const {}) (i64.const 0) \
+             (i32.const 0) (i32.const 0) (i64.const {flags}) (i32.const 64) (i32.const 16))",
+            callee as i64
+        )
+    }
+
+    /// After a call, in [`calls`]'s code: it aborts with the bytes it was
+    /// told of an abort with (-size - 1: they are at the destination).
+    const ABORTS_IN_ITS_TURN: &str = "(call $abort (i32.const 64) \
+        (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))";
+
+    /// After a call: it returns the bytes it was given, whether they are
+    /// what the callee returned or what the callee aborted with.
+    const RETURNS_THEM: &str = "(if (i64.lt_s (local.get $told) (i64.const 0)) \
+        (then (local.set $told (i64.sub (i64.const -1) (local.get $told))))) \
+        (call $setRetval (i32.const 64) (i32.wrap_i64 (local.get $told)))";
+
+    /// After a call: it aborts with `text`.
+    fn aborts_with(text: &str) -> String {
+        let written: String = text
+            .bytes()
+            .enumerate()
+            .map(|(at, byte)| format!("(i32.store8 (i32.const {at}) (i32.const {byte})) "))
+            .collect();
+        format!(
+            "{written}(call $abort (i32.const 0) (i32.const {}))",
+            text.len()
+        )
+    }
+
+    /// What a node runs in place of the chain's `cb`: code that calls the
+    /// chain's `aborts`, is told of its abort, and aborts in its turn with
+    /// the bytes it was given (-size - 1: they are at the destination).
+    pub fn told_and_aborts() -> Vec<u8> {
+        calls("aborts", 0, ABORTS_IN_ITS_TURN)
+    }
+
+    /// The same, but told of the abort it returns: it goes on.
+    pub fn told_and_returns() -> Vec<u8> {
+        calls("aborts", 0, "")
+    }
+
+    /// Code that returns this one byte. Asked as a claim's checker, 01 is
+    /// its yes and 00 its no; the node reads neither.
+    fn answers(byte: u8) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\{byte:02x}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+        ))
+        .unwrap()
+    }
+
+    /// Code that traps.
+    fn trapping() -> Vec<u8> {
+        wat::parse_str(
+            r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32) (unreachable)))"#,
+        )
+        .unwrap()
+    }
+
+    /// Code that calls the code of the chain's `aborts` by its id, with no
+    /// flag as code that was asked calls, is told of its abort, and then
+    /// does `then`.
+    fn told_inside(then: &str) -> Vec<u8> {
+        calls_number(id_of(&says("abortMessage", "no")), 0, then)
+    }
+
+    /// The id of a module's code as the chain stores it, as the number a
+    /// call names it by.
+    fn id_of(module: &[u8]) -> u64 {
+        id_number(&psibase::CodeByHashRow::of_module(module, 0, 0))
+    }
+
+    pub const TRAP: &str = "wasm trap: wasm `unreachable` instruction executed";
+    /// The node's refusal of a service that goes on after `call` told it
+    /// of an abort; the abort that began it is named after it.
+    pub const WENT_ON: &str = "a service went on after it was told of an abort";
+
+    /// How the run of a node's own `cb` ends.
+    pub enum Ends {
+        /// It returns these bytes
+        Returns(&'static [u8]),
+        /// It aborts, with these
+        Aborts(&'static str),
+        /// The node ends it, with this error
+        Fails(String),
+    }
+
+    /// Code a node runs in place of the chain's `cb`, which has a claim
+    /// checked: it asks code the chain holds, with the value 3 of `call`'s
+    /// flags, and then does one more thing.
+    pub struct Asks {
+        pub name: &'static str,
+        pub own: Vec<u8>,
+        /// What the call with the value 3 is answered: the bytes the asked
+        /// code returned, or the error its run ended with
+        pub answered: Result<&'static [u8], String>,
+        pub ends: Ends,
+    }
+
+    /// EVERY WAY A CHECK INSIDE A CALL IN THE CALLBACK MODE GOES, AND WHAT
+    /// THE CODE THAT ASKED DOES NEXT. The asked code accepts, refuses, or
+    /// aborts, or is told of an abort of code IT called and aborts in its
+    /// turn: each is an answer, after which the code that asked returns
+    /// what it was given, or aborts with "mine". Or the asked code traps,
+    /// or is told of an abort and returns: the node ends the run there. And
+    /// one that has a claim checked, then calls the chain's `aborts`, is
+    /// told, and aborts in its turn.
+    pub fn checks_in_the_callback() -> Vec<Asks> {
+        let asks = |checker: Vec<u8>, then: &str| calls_number(id_of(&checker), 3, then);
+        let no = || says("abortMessage", "no");
+        let told_and_aborts = || told_inside(ABORTS_IN_ITS_TURN);
+        let mine = aborts_with("mine");
+        let went_on = format!("{WENT_ON}: no");
+        let aborts_in_the_callback = format!(
+            "(local.set $told {}) {ABORTS_IN_ITS_TURN}",
+            a_call(account("aborts").value, 0)
+        );
+        let row = |name, own, answered: Result<&'static [u8], &str>, ends| Asks {
+            name,
+            own,
+            answered: answered.map_err(str::to_string),
+            ends,
+        };
+        vec![
+            row(
+                "accepts-returns",
+                asks(answers(1), RETURNS_THEM),
+                Ok(&[1]),
+                Ends::Returns(&[1]),
+            ),
+            row(
+                "refuses-returns",
+                asks(answers(0), RETURNS_THEM),
+                Ok(&[0]),
+                Ends::Returns(&[0]),
+            ),
+            row(
+                "aborts-returns",
+                asks(no(), RETURNS_THEM),
+                Err("no"),
+                Ends::Returns(b"no"),
+            ),
+            row(
+                "told-returns",
+                asks(told_and_aborts(), RETURNS_THEM),
+                Err("no"),
+                Ends::Returns(b"no"),
+            ),
+            row(
+                "accepts-aborts",
+                asks(answers(1), &mine),
+                Ok(&[1]),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "refuses-aborts",
+                asks(answers(0), &mine),
+                Ok(&[0]),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "aborts-aborts",
+                asks(no(), &mine),
+                Err("no"),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "told-aborts",
+                asks(told_and_aborts(), &mine),
+                Err("no"),
+                Ends::Aborts("mine"),
+            ),
+            row(
+                "accepts-then-told",
+                asks(answers(1), &aborts_in_the_callback),
+                Ok(&[1]),
+                Ends::Aborts("no"),
+            ),
+            row(
+                "traps",
+                asks(trapping(), RETURNS_THEM),
+                Err(TRAP),
+                Ends::Fails(TRAP.to_string()),
+            ),
+            row(
+                "told-goes-on",
+                asks(told_inside(""), RETURNS_THEM),
+                Err(&went_on),
+                Ends::Fails(went_on.clone()),
+            ),
+        ]
+    }
+
+    /// What the chain's `after` returns: for each of the four calls it
+    /// makes after its first, the lowest byte of `call`'s result and the
+    /// first byte it was given. The check that accepts: one byte, 01. `cb`
+    /// with no flag: two bytes, "ok". The check that aborts: -3, which is
+    /// an abort of two bytes, "no". `cb` in the callback mode: "ok".
+    pub const AFTER: [u8; 8] = [1, 1, 2, b'o', 0xFD, b'n', 2, b'o'];
+
+    pub fn signed(transaction: &Transaction) -> SignedTransaction {
+        SignedTransaction {
+            transaction: psio::pssz::Nested::new(transaction).unwrap(),
+            proofs: Vec::new(),
+            subjectiveData: None,
+        }
+    }
+
+    /// A transaction of the chain after its first block, with these bytes
+    /// for `transact` to read: `CALL`, or [`goto`] an account.
+    pub fn transaction(data: &[u8]) -> Transaction {
+        Transaction {
+            tapos: Tapos::default(),
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                rawData: data.to_vec(),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        }
+    }
+
+    pub fn goto(callee: &str) -> Vec<u8> {
+        [b"GOTO".as_slice(), &account(callee).value.to_le_bytes()].concat()
+    }
+
+    fn genesis() -> SignedTransaction {
+        let service = |name: &str, flags: u64, code: Vec<u8>| {
+            GenesisService::of_module(account(name), flags, 1, &code)
+        };
+        let then_told_and_goes_on = format!(
+            "(drop (call $call (local.get $service) (i64.const {}) (i64.const 0) \
+             (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 64) (i32.const 16))) \
+             (call $setRetval (i32.const 0) (i32.const 1))",
+            account("denies").value as i64
+        );
+        // (`call`'s result and the first byte it was given, kept at `at`)
+        let keeps = |at: u32, call: String| {
+            format!(
+                "(i32.store8 (i32.const {at}) (i32.wrap_i64 {call})) \
+                 (i32.store8 (i32.const {}) (i32.load8_u (i32.const 64))) ",
+                at + 1
+            )
+        };
+        let then_asks_and_calls = [
+            keeps(32, a_call(id_of(&answers(1)), 3)),
+            keeps(34, a_call(account("cb").value, 0)),
+            keeps(36, a_call(id_of(&says("abortMessage", "no")), 3)),
+            keeps(38, a_call(account("cb").value, 2)),
+            "(call $setRetval (i32.const 32) (i32.const 8))".to_string(),
+        ]
+        .concat();
+        // (an id that no code of the chain has)
+        let then_asks_none = format!("(drop {})", a_call(0x0101_0101_0101_0101, 3));
+        // The 30 that fill a transaction's room, and what asks or calls
+        // each of them in turn, and `accepts` after them where that is
+        // one too many: codes by their ids with the value 3, accounts by
+        // their names with no flag.
+        let fillers = || (2u8..32).map(|byte| (format!("code{byte}"), answers(byte)));
+        let then_each = |flags: u64, and_one_more: bool| {
+            let number = |name: &str, code: Vec<u8>| match flags {
+                3 => id_of(&code),
+                _ => account(name).value,
+            };
+            fillers()
+                .map(|(name, code)| number(&name, code))
+                .chain(and_one_more.then(|| number("accepts", answers(1))))
+                .map(|callee| format!("(drop {}) ", a_call(callee, flags)))
+                .collect::<String>()
+        };
+        signed(&Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                rawData: psio::to_pssz(&GenesisActionData {
+                    debug: None,
+                    memo: String::new(),
+                    services: [
+                        GenesisService::of_module(
+                            psibase::TRANSACTION_SERVICE,
+                            CodeRow::IS_PRIVILEGED,
+                            1,
+                            &transact(),
+                        ),
+                        service("cb", CodeRow::ALLOW_CALLBACK_MODE, says("setRetval", "ok")),
+                        service("aborts", 0, says("abortMessage", "no")),
+                        service("denies", 0, says("abortMessage", "theirs")),
+                        service("goeson", 0, calls("cb", 2, &then_told_and_goes_on)),
+                        service("traps", 0, calls("cb", 2, "(unreachable)")),
+                        service("accepts", 0, answers(1)),
+                        service("refuses", 0, answers(0)),
+                        service("trapsin", 0, trapping()),
+                        service("toldturn", 0, told_inside(ABORTS_IN_ITS_TURN)),
+                        service("toldon", 0, told_inside("")),
+                        service("after", 0, calls("cb", 2, &then_asks_and_calls)),
+                        service("asksnone", 0, calls("cb", 2, &then_asks_none)),
+                        service("asks30", 0, calls("cb", 2, &then_each(3, false))),
+                        service("asks31", 0, calls("cb", 2, &then_each(3, true))),
+                        service("calls30", 0, calls("cb", 2, &then_each(0, false))),
+                        service("calls31", 0, calls("cb", 2, &then_each(0, true))),
+                    ]
+                    .into_iter()
+                    .chain(fillers().map(|(name, code)| service(&name, 0, code)))
+                    .collect(),
+                }),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        })
+    }
+
+    pub struct Node {
+        _scratch: Scratch,
+        system_context: Rc<SystemContext>,
+        writer: WriterPtr,
+        revision: ConstRevisionPtr,
+        /// The traces of the transactions of the last block this node
+        /// applied, or began to apply
+        pub traces: Vec<TransactionTrace>,
+    }
+
+    impl Node {
+        fn new(name: &str) -> Node {
+            let scratch = Scratch::new(name);
+            let shared = SharedDatabase::open(
+                &scratch.join("node"),
+                &DatabaseConfig::with_sizes(1 << 27),
+                OpenMode::CreateNew,
+            )
+            .unwrap();
+            let system_context = Rc::new(SystemContext::new(
+                shared.clone(),
+                WasmCache::new(16, None).unwrap(),
+            ));
+            let writer = shared.create_writer();
+            let revision = shared.get_head();
+            Node {
+                _scratch: scratch,
+                system_context,
+                writer,
+                revision,
+                traces: Vec::new(),
+            }
+        }
+        fn context(&self, producing: bool) -> Rc<BlockContext> {
+            BlockContext::new(
+                &self.system_context,
+                self.revision.clone(),
+                self.writer.clone(),
+                producing,
+            )
+            .unwrap()
+        }
+        /// This node runs `module` in place of the chain's code of
+        /// `account` wherever a node may run its own (a call in the
+        /// callback mode): a node-local service that stands for a
+        /// chain's, as the node's own packages are stored.
+        fn runs_its_own(&self, account: AccountNumber, module: &[u8]) {
+            // (stored as the chain stores code: known by the hash of
+            // what is kept)
+            let by_hash = psibase::CodeByHashRow::of_module(module, 0, 0);
+            let row = CodeRow {
+                codeNum: account,
+                flags: CodeRow::IS_REPLACEMENT,
+                codeHash: by_hash.codeHash.clone(),
+                vmType: 0,
+                vmVersion: 0,
+            };
+            let shared = &self.system_context.shared_database;
+            shared
+                .kv_put_subjective(
+                    &self.writer,
+                    DbId::NativeSubjective,
+                    &psio::to_key(&row.key()),
+                    &psio::to_pssz(&row),
+                )
+                .unwrap();
+            shared
+                .kv_put_subjective(
+                    &self.writer,
+                    DbId::NativeSubjective,
+                    &psio::to_key(&by_hash.key()),
+                    &psio::to_pssz(&by_hash),
+                )
+                .unwrap();
+        }
+        /// Produces a block of these transactions, or says why the first
+        /// that was refused was refused.
+        pub fn produce(
+            &mut self,
+            transactions: Vec<SignedTransaction>,
+            undo: bool,
+        ) -> Result<(Block, Checksum256), String> {
+            let bc = self.context(true);
+            bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+            for transaction in transactions {
+                let (_trace, result) = bc.push_transaction(transaction, undo, true);
+                result.map_err(|e| e.what())?;
+            }
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .unwrap();
+            self.revision = revision;
+            let block = bc.current.borrow().clone();
+            Ok((block, id))
+        }
+        /// Applies a block another node produced: its id here.
+        pub fn apply(&mut self, block: &Block) -> Result<Checksum256, String> {
+            let bc = self.context(false);
+            bc.make_state_delta(block.header.previousDelta)
+                .map_err(|e| e.what())?;
+            bc.start_block(block.clone()).map_err(|e| e.what())?;
+            let executed = bc.exec_all_in_block();
+            self.traces = bc.transaction_traces.borrow().clone();
+            executed.map_err(|e| e.what())?;
+            let (revision, id) = bc
+                .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+                .map_err(|e| e.what())?;
+            self.revision = revision;
+            Ok(id)
+        }
+        /// What this node refuses a block with that no node could have
+        /// produced: `like`, a block this node could apply, with
+        /// `transaction` for its transactions and these answers recorded
+        /// for it. The text, and the cause in the transaction's trace.
+        /// Nothing of the block is kept.
+        pub fn refuses(
+            &mut self,
+            like: &Block,
+            transaction: &Transaction,
+            recorded: &[&[u8]],
+        ) -> Result<(), (String, Option<u8>)> {
+            let mut block = like.clone();
+            block.transactions = vec![psio::pssz::Nested::new(transaction).unwrap()];
+            block.subjectiveData = vec![recorded.iter().map(|answer| answer.to_vec()).collect()];
+            block.proofs = block.proofs.map(|_| vec![Vec::new()]);
+            let bc = self.context(false);
+            bc.make_state_delta(block.header.previousDelta).unwrap();
+            bc.start_block(block).unwrap();
+            let executed = bc.exec_all_in_block();
+            self.traces = bc.transaction_traces.borrow().clone();
+            let cause = self.traces.last().and_then(|trace| trace.cause);
+            executed.map_err(|e| (e.what(), cause))
+        }
+        /// The row the chain's `transact` keeps, as this node's head has it
+        pub fn answer(&self) -> Option<Vec<u8>> {
+            let database = psinode_native::db::Database::new(
+                self.system_context.shared_database.clone(),
+                self.revision.clone(),
+            );
+            let _reading = database.start_read().unwrap();
+            database
+                .kv_get_raw(DbId::Service, b"answer")
+                .unwrap()
+                .map(|row| row.to_vec())
+        }
+        /// The error the trace of the last block's first transaction has
+        /// at the first call its first action made: for a transaction
+        /// with `CALL`, at the call in the callback mode.
+        pub fn error_at_the_call(&self) -> Option<String> {
+            self.traces[0].action_traces[0]
+                .inner_traces
+                .iter()
+                .find_map(|inner| match &inner.inner {
+                    psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+                    _ => None,
+                })
+                .expect("the action made a call")
+        }
+        /// What the same trace has of the first call that the service
+        /// called there made in its turn: what it returned, or the error
+        /// its run ended with. For a node whose own `cb` has a claim
+        /// checked, that is the check.
+        pub fn check_at_the_call(&self) -> Option<Result<Vec<u8>, String>> {
+            let first_call = |trace: &psibase::ActionTrace| {
+                trace
+                    .inner_traces
+                    .iter()
+                    .find_map(|inner| match &inner.inner {
+                        psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.clone()),
+                        _ => None,
+                    })
+            };
+            let check = first_call(&first_call(&self.traces[0].action_traces[0])?)?;
+            Some(match check.error_text() {
+                Some(error) => Err(error),
+                None => Ok(check.raw_retval),
+            })
+        }
+    }
+
+    /// The chain: its first block, and the node that produced it.
+    pub struct CallbackChain {
+        name: String,
+        pub producer: Node,
+        first: Block,
+        first_id: Checksum256,
+    }
+
+    impl CallbackChain {
+        pub fn new(name: &str) -> CallbackChain {
+            let mut producer = Node::new(&format!("{name}-producer"));
+            let (first, first_id) = producer.produce(vec![genesis()], false).unwrap();
+            CallbackChain {
+                name: name.to_string(),
+                producer,
+                first,
+                first_id,
+            }
+        }
+        /// One more node, which has applied the first block. `own`: what
+        /// it runs in place of the chain's `cb`.
+        pub fn node(&self, name: &str, own: Option<&[u8]>) -> Node {
+            let mut node = Node::new(&format!("{}-{name}", self.name));
+            assert_eq!(node.apply(&self.first), Ok(self.first_id));
+            if let Some(own) = own {
+                node.runs_its_own(account("cb"), own);
+            }
+            node
+        }
+    }
+
+    /// What `transact` keeps of a call that was answered "ok": the size 2,
+    /// and the bytes in a destination of 8.
+    pub fn told_ok() -> Option<Vec<u8>> {
+        Some([2i64.to_le_bytes().to_vec(), b"ok\0\0\0\0\0\0".to_vec()].concat())
+    }
+
+    /// The same of a call that was answered these bytes, which are at
+    /// most 8.
+    pub fn told(answer: &[u8]) -> Option<Vec<u8>> {
+        let mut given = [0u8; 8];
+        given[..answer.len()].copy_from_slice(answer);
+        Some([(answer.len() as i64).to_le_bytes(), given].concat())
+    }
+}
+
+/// A NODE THAT APPLIES A BLOCK DROPS THE FAILURE OF A CALL IN THE CALLBACK
+/// MODE, WHATEVER THE FAILURE WAS. What a service does in the callback mode
+/// is a node's own business: a node may run code of its own in place of
+/// the chain's there, and what the call answers a transaction is what the
+/// block recorded. So the node that produced the block ran the call, it
+/// returned, and the transaction is in the block; a node that applies the
+/// block runs the call for itself, and where it fails there the failure is
+/// dropped and the transaction goes on with the recorded answer.
+///
+/// Here the call fails on the applying node in two ways. The service
+/// called aborts: dropped, and the node agrees with the block. The service
+/// called is told of the abort of a service IT called, and aborts in its
+/// turn: that has to be dropped the same way. (As the node was, the second
+/// left the transaction aborting on that node, which then refused a block
+/// the producer had made: gofractally/psibase#3326.)
+#[test]
+fn a_node_that_applies_a_block_drops_a_callbacks_failure_that_began_in_its_callee() {
+    use callback_mode::*;
+    // What a node runs in place of the chain's `cb`. One aborts with
+    // "mine". The other calls the chain's `aborts`, is told of its abort,
+    // and aborts in its turn with the bytes it was given.
+    let aborts_itself = says("abortMessage", "mine");
+    let told_and_aborts = told_and_aborts();
+    // A transaction for which `transact` makes the call
+    let calling = signed(&transaction(b"CALL"));
+
+    // Four nodes on one chain. Two run the chain's `cb`; the two others
+    // run code of their own in its place.
+    let mut chain = CallbackChain::new("callback-abort");
+    let mut plain = chain.node("plain", None);
+    let mut direct = chain.node("direct", Some(&aborts_itself));
+    let mut nested = chain.node("nested", Some(&told_and_aborts));
+
+    // THE NODE THAT PRODUCES runs the chain's `cb`: the call returns "ok",
+    // the transaction is in the block, and the block records the answer.
+    let (block, id_here) = chain.producer.produce(vec![calling.clone()], true).unwrap();
+    assert_eq!(block.transactions.len(), 1);
+    assert_eq!(block.subjectiveData, vec![vec![b"ok".to_vec()]]);
+    assert_eq!(chain.producer.answer(), told_ok());
+    // A node that applies it and runs the chain's `cb` too agrees
+    assert_eq!(plain.apply(&block), Ok(id_here));
+    assert_eq!(plain.answer(), told_ok());
+
+    // WHERE A NODE THAT RUNS SUCH CODE OF ITS OWN PRODUCES, the failure is
+    // not dropped: the caller of the call is told of the abort as of any
+    // callee's, so the transaction fails on that node and is in no block
+    // of its making. With either code.
+    for (name, own) in [
+        ("produces-1", &aborts_itself),
+        ("produces-2", &told_and_aborts),
+    ] {
+        let mut node = chain.node(name, Some(own));
+        let refused = node.produce(vec![calling.clone()], true).err();
+        assert!(
+            refused.as_deref().is_some_and(
+                |text| text.starts_with("a service went on after it was told of an abort")
+            ),
+            "{refused:?}"
+        );
+    }
+
+    // A NODE WHOSE OWN `cb` ABORTS. The failure is dropped: the
+    // transaction is answered what the block recorded, and the node
+    // agrees with the block. THAT THE NODE RAN ITS OWN CODE FOR THE CALL,
+    // AND THAT THE RUN FAILED, is in the node's own trace: the error at
+    // the call is that code's abort, beside the recorded answer. (A node
+    // that did not run the call at all would agree with the block too.)
+    assert_eq!(direct.apply(&block), Ok(id_here));
+    assert_eq!(direct.answer(), told_ok());
+    assert_eq!(direct.error_at_the_call().as_deref(), Some("mine"));
+
+    // A NODE WHOSE OWN `cb` IS TOLD OF AN ABORT AND ABORTS IN ITS TURN.
+    // The same: the failure of the call is this node's own business. The
+    // error at the call is "no": the node's code aborted with the bytes
+    // it was told, which are those of the abort of the chain's `aborts`.
+    assert_eq!(nested.apply(&block), Ok(id_here));
+    assert_eq!(nested.answer(), told_ok());
+    assert_eq!(nested.error_at_the_call().as_deref(), Some("no"));
+}
+
+/// THE SAME WHERE THE SERVICE CALLED IS TOLD OF AN ABORT AND RETURNS. A
+/// service that was told of an abort and goes on has failed, by the node's
+/// rule; in the callback mode on a node that applies a block that failure
+/// is dropped as every other is. The node's own trace shows it at the
+/// call, beside the answer the block recorded.
+#[test]
+fn a_callback_that_was_told_of_an_abort_and_returned_is_dropped_as_one_that_failed() {
+    use callback_mode::*;
+    let mut chain = CallbackChain::new("callback-returns");
+    let mut plain = chain.node("plain", None);
+    let mut returns = chain.node("returns", Some(&told_and_returns()));
+    let (block, id_here) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+
+    assert_eq!(plain.apply(&block), Ok(id_here));
+    assert_eq!(plain.error_at_the_call(), None);
+
+    assert_eq!(returns.apply(&block), Ok(id_here));
+    assert_eq!(returns.answer(), told_ok());
+    assert_eq!(
+        returns.error_at_the_call().as_deref(),
+        Some("a service went on after it was told of an abort: no")
+    );
+}
+
+/// AN ABORT THAT IS THE TRANSACTION'S OWN STILL ENDS IT, after a failure
+/// of a call in the callback mode that the node dropped. The chain's
+/// `goeson` makes the call in the callback mode, then calls `denies`, is
+/// told of its abort ("theirs"), and goes on. No node takes that
+/// transaction: not one that produces, and not one that applies a block
+/// with it, whatever the node ran for the call before and however that
+/// failed. And the abort that is named is the transaction's own, not one
+/// that was dropped with the call.
+#[test]
+fn an_abort_of_the_transactions_own_still_ends_it_after_a_dropped_callback_failure() {
+    use callback_mode::*;
+    const WENT_ON: &str = "a service went on after it was told of an abort: theirs";
+    let told_and_goes_on = transaction(&goto("goeson"));
+    let mut chain = CallbackChain::new("callback-then-told");
+    let own: [(&str, Option<Vec<u8>>); 4] = [
+        ("plain", None),
+        ("direct", Some(says("abortMessage", "mine"))),
+        ("nested", Some(told_and_aborts())),
+        ("returns", Some(told_and_returns())),
+    ];
+    let mut nodes: Vec<Node> = own
+        .iter()
+        .map(|(name, own)| chain.node(name, own.as_deref()))
+        .collect();
+
+    // The node that produces refuses the transaction
+    assert_eq!(
+        chain
+            .producer
+            .produce(vec![signed(&told_and_goes_on)], true)
+            .err()
+            .as_deref(),
+        Some(WENT_ON)
+    );
+    // A block the chain can have next, for its header
+    let (like, _) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+    // Every node that applies a block with it refuses the block, for the
+    // same reason
+    for ((name, _), node) in own.iter().zip(&mut nodes) {
+        assert_eq!(
+            node.refuses(&like, &told_and_goes_on, &[b"ok"]),
+            Err((WENT_ON.to_string(), Some(Cause::Refused as u8))),
+            "{name}"
+        );
+    }
+}
+
+/// NOTHING OF A DROPPED FAILURE IS TOLD TO THE TRANSACTION LATER. Where a
+/// node's own code aborted in the callback mode and the failure was
+/// dropped, what the node raises afterwards is the node's failure still: a
+/// trap of the transaction's own code is a trap, and its caller is not
+/// told of an abort, with the bytes of the dropped one, to run on with. The
+/// chain's `traps` makes the call in the callback mode and traps; and a
+/// block that records no answer for the call is refused for that.
+#[test]
+fn a_trap_after_a_dropped_callback_abort_is_a_trap_and_no_abort() {
+    use callback_mode::*;
+    const TRAP: &str = "wasm trap: wasm `unreachable` instruction executed";
+    const NO_ANSWER: &str = "missing subjective data";
+    let then_traps = transaction(&goto("traps"));
+    let calling = transaction(b"CALL");
+    let mut chain = CallbackChain::new("callback-then-trap");
+    let own: [(&str, Option<Vec<u8>>); 3] = [
+        ("plain", None),
+        ("direct", Some(says("abortMessage", "mine"))),
+        ("nested", Some(told_and_aborts())),
+    ];
+    let mut nodes: Vec<Node> = own
+        .iter()
+        .map(|(name, own)| chain.node(name, own.as_deref()))
+        .collect();
+
+    assert_eq!(
+        chain
+            .producer
+            .produce(vec![signed(&then_traps)], true)
+            .err()
+            .as_deref(),
+        Some(TRAP)
+    );
+    let (like, _) = chain
+        .producer
+        .produce(vec![signed(&calling)], true)
+        .unwrap();
+    for ((name, _), node) in own.iter().zip(&mut nodes) {
+        // The trap of the transaction's own code, after the call
+        assert_eq!(
+            node.refuses(&like, &then_traps, &[b"ok"]),
+            Err((TRAP.to_string(), Some(Cause::Trap as u8))),
+            "{name}"
+        );
+        // No answer recorded for the call: the node's refusal, raised
+        // where the call would be answered
+        assert_eq!(
+            node.refuses(&like, &calling, &[]),
+            Err((NO_ANSWER.to_string(), Some(Cause::Node as u8))),
+            "{name}"
+        );
+    }
+}
+
+/// A CLAIM CHECKED INSIDE A CALL IN THE CALLBACK MODE, ON A NODE THAT
+/// APPLIES A BLOCK, IS THAT NODE'S OWN BUSINESS LIKE THE REST OF THE RUN.
+/// The node that produced the block ran the chain's `cb`, which asks
+/// nothing. Each node here runs code of its own in its place, which has a
+/// claim checked (a call with the value 3 of `call`'s flags) and then
+/// returns or aborts: every way of [`callback_mode::checks_in_the_callback`].
+///
+/// Each of them agrees with the block and keeps the answer the block
+/// recorded. And each made the check: its own trace has, under the call
+/// in the callback mode, what the check was answered, and at the call how
+/// the run ended. That is where the two things the node puts back meet.
+/// What a check was told of aborts ends with the check: code that asked,
+/// and whose check was told of an abort inside, is told of none itself,
+/// and returns. What the run in the callback mode knows of aborts ends
+/// with that run: the transaction goes on and is in the block.
+#[test]
+fn a_check_asked_in_the_callback_mode_is_an_applying_nodes_own_business() {
+    use callback_mode::*;
+    let mut chain = CallbackChain::new("callback-check");
+    let (block, id_here) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+    assert_eq!(block.subjectiveData, vec![vec![b"ok".to_vec()]]);
+
+    for asks in checks_in_the_callback() {
+        let name = asks.name;
+        let mut node = chain.node(name, Some(&asks.own));
+        assert_eq!(node.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(node.answer(), told_ok(), "{name}");
+        // The check, as this node ran it
+        assert_eq!(
+            node.check_at_the_call(),
+            Some(asks.answered.map(|bytes| bytes.to_vec())),
+            "{name}"
+        );
+        // and how the run of the node's own code ended
+        let failure = match asks.ends {
+            Ends::Returns(_) => None,
+            Ends::Aborts(text) => Some(text.to_string()),
+            Ends::Fails(text) => Some(text),
+        };
+        assert_eq!(node.error_at_the_call(), failure, "{name}");
+    }
+}
+
+/// THE SAME CODE WHERE A BLOCK IS PRODUCED. A node that produces runs the
+/// call in the callback mode for the block: what its own code returns is
+/// the answer the block records, and a failure is not dropped there.
+///
+/// Where the code returns after its check, the block records what it
+/// returned, which is what the check was answered: and a node that
+/// applies the block with the same code, and one with the chain's, agree
+/// with it and keep the same answer. The node with the same code ran the
+/// check too, and its run ended as the producer's did: with no error.
+///
+/// Where the code aborts after its check, the caller is told and goes on:
+/// the node's refusal, which names the abort of the code that asked and
+/// not an abort its check was told of. Where the node ended the check,
+/// the transaction ends with that. Neither is in a block of that node.
+#[test]
+fn a_check_asked_in_the_callback_mode_answers_alike_where_a_block_is_made_and_applied() {
+    use callback_mode::*;
+    let chain = CallbackChain::new("callback-check-made");
+    let calling = signed(&transaction(b"CALL"));
+
+    for asks in checks_in_the_callback() {
+        let name = asks.name;
+        let mut produces = chain.node(&format!("{name}-produces"), Some(&asks.own));
+        let produced = produces.produce(vec![calling.clone()], true);
+        let answer = match asks.ends {
+            Ends::Returns(answer) => answer,
+            Ends::Aborts(text) => {
+                assert_eq!(produced.err(), Some(format!("{WENT_ON}: {text}")), "{name}");
+                continue;
+            }
+            Ends::Fails(text) => {
+                assert_eq!(produced.err(), Some(text), "{name}");
+                continue;
+            }
+        };
+        let (block, id_here) = produced.unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(block.subjectiveData, vec![vec![answer.to_vec()]], "{name}");
+        assert_eq!(produces.answer(), told(answer), "{name}");
+
+        let mut same = chain.node(&format!("{name}-applies"), Some(&asks.own));
+        assert_eq!(same.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(same.answer(), told(answer), "{name}");
+        assert_eq!(
+            same.check_at_the_call(),
+            Some(asks.answered.map(|bytes| bytes.to_vec())),
+            "{name}"
+        );
+        assert_eq!(same.error_at_the_call(), None, "{name}");
+
+        let mut plain = chain.node(&format!("{name}-plain"), None);
+        assert_eq!(plain.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(plain.answer(), told(answer), "{name}");
+    }
+}
+
+/// WHAT A TRANSACTION DOES AFTER A CALL IN THE CALLBACK MODE GOES ON A
+/// NODE THAT APPLIES THE BLOCK AS IT WENT WHERE THE BLOCK WAS MADE,
+/// whatever that node's own code asked inside the call, and however the
+/// check and the run around it ended. Nothing of the check is left on
+/// the transaction. The nodes: one that runs the chain's `cb`, and one
+/// for each way of [`callback_mode::checks_in_the_callback`].
+///
+/// One block of three transactions, each of which makes the call first.
+///
+/// THE ROOM FOR SERVICES. A check asked inside the call is counted with
+/// the call's own services, which are the node's business, and takes
+/// none of the transaction's room. `asks30` then has claims checked by 30
+/// codes and `calls30` calls 30 accounts: with `transact` and the service
+/// itself that is the 32 a transaction of this chain may have, to the
+/// one. A node that had counted its own check among them would refuse
+/// the block.
+///
+/// THE TRANSACTION'S OWN CHECKS AND CALLS (`after`). A claim checked
+/// after the call is answered as on the producer, by code that returns
+/// and by code that aborts; a call with no flag reaches the account it
+/// names, and is not taken for a call inside a check, where the number
+/// would name code by its id; and a second call in the callback mode is
+/// answered what the block recorded. What `after` was answered is in the
+/// chain's state, the same on every node.
+#[test]
+fn what_follows_a_check_asked_in_the_callback_mode_goes_as_where_the_block_was_made() {
+    use callback_mode::*;
+    let mut chain = CallbackChain::new("callback-check-then");
+    let mut nodes = vec![("plain", chain.node("plain", None))];
+    for asks in checks_in_the_callback() {
+        nodes.push((asks.name, chain.node(asks.name, Some(&asks.own))));
+    }
+
+    let (block, id_here) = chain
+        .producer
+        .produce(
+            ["asks30", "calls30", "after"]
+                .map(|service| signed(&transaction(&goto(service))))
+                .to_vec(),
+            true,
+        )
+        .unwrap();
+    // (the answers recorded: of one call in the callback mode each, and
+    // of two for `after`)
+    let ok = || b"ok".to_vec();
+    assert_eq!(
+        block.subjectiveData,
+        vec![vec![ok()], vec![ok()], vec![ok(), ok()]]
+    );
+    assert_eq!(chain.producer.answer(), told(&AFTER));
+
+    for (name, node) in &mut nodes {
+        assert_eq!(node.apply(&block), Ok(id_here), "{name}");
+        assert_eq!(node.answer(), told(&AFTER), "{name}");
+    }
+}
+
+/// AND WHAT NO NODE TAKES AFTER SUCH A CALL, NO NODE TAKES, for the same
+/// reason and with the same cause: the node that produces, a node that
+/// applies with the chain's `cb`, and one for each way of
+/// [`callback_mode::checks_in_the_callback`].
+///
+/// NO ABORT INSIDE THE CALL IS THE TRANSACTION'S. An abort of the
+/// transaction's own of which a service was told and went on (`goeson`)
+/// is named by itself: not by an abort the check was told of, and not by
+/// the abort of the code that asked. A trap of the transaction's own
+/// (`traps`) is a trap, and no abort handed to a caller with the bytes of
+/// one that was dropped.
+///
+/// A CHECK THAT IS REFUSED IS REFUSED ALIKE: one that names code the
+/// chain does not hold (`asksnone`), and one that is one more than the
+/// transaction has room for (`asks31`).
+///
+/// A CALL THAT IS REFUSED IS REFUSED ALIKE, and as a call of the
+/// transaction's: `calls31` calls one account more than the transaction
+/// has room for, and is refused with the chain's limit. (A node on which
+/// something of its check were still open would count those calls with
+/// the check, and not refuse them so.)
+#[test]
+fn what_no_node_takes_after_a_check_asked_in_the_callback_mode_no_node_takes() {
+    use callback_mode::*;
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    const NO_ROOM: &str = "service limit exceeded: at most 32 services in one transaction";
+    let went_on = format!("{WENT_ON}: theirs");
+    let no_node_takes: Vec<(Transaction, &str, u8)> = [
+        ("goeson", went_on.as_str(), Cause::Refused),
+        ("traps", TRAP, Cause::Trap),
+        ("asksnone", NOT_HELD, Cause::Code),
+        ("asks31", NO_ROOM, Cause::Limit),
+        ("calls31", NO_ROOM, Cause::Limit),
+    ]
+    .into_iter()
+    .map(|(service, why, cause)| (transaction(&goto(service)), why, cause as u8))
+    .collect();
+
+    let mut chain = CallbackChain::new("callback-check-refused");
+    let mut nodes = vec![("plain", chain.node("plain", None))];
+    for asks in checks_in_the_callback() {
+        nodes.push((asks.name, chain.node(asks.name, Some(&asks.own))));
+    }
+
+    // The node that produces refuses each
+    for (refused, why, _) in &no_node_takes {
+        assert_eq!(
+            chain
+                .producer
+                .produce(vec![signed(refused)], true)
+                .err()
+                .as_deref(),
+            Some(*why)
+        );
+    }
+    // A block the chain can have next, for its header
+    let (like, _) = chain
+        .producer
+        .produce(vec![signed(&transaction(b"CALL"))], true)
+        .unwrap();
+    // Every node that applies a block with one of them refuses the block
+    // (the answer recorded is for its one call in the callback mode)
+    for (name, node) in &mut nodes {
+        for (refused, why, cause) in &no_node_takes {
+            assert_eq!(
+                node.refuses(&like, refused, &[b"ok"]),
+                Err((why.to_string(), Some(*cause))),
+                "{name}: {why}"
+            );
+        }
+    }
 }

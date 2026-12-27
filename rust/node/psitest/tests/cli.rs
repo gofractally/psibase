@@ -1,7 +1,8 @@
 //! The tool as a process: the modules of `programs/psitest/tests` (what the
 //! C++ build's CTest runs: `psitest-engine`, `psitest-module-runs`,
 //! `psitest-runaway-module-is-stopped`, `psitest-module-trap`,
-//! `psitest-module-unknown-import`), with the C++ tool's exit status and
+//! `psitest-module-unknown-import`,
+//! `psitest-module-remove-is-refused`), with the C++ tool's exit status and
 //! words, and modules of this crate for the tester's own host functions.
 //!
 //! The differential run against the C++ tool is `compare.py`; it needs a
@@ -152,6 +153,23 @@ fn an_unknown_import_is_the_engines_error() {
         o.stderr,
         "test module failed on wasmtime: unknown import: `env::notATesterFunction` has not been defined\n"
     );
+}
+
+#[test]
+fn removing_is_refused_and_nothing_is_removed() {
+    // (Under the build's own folder: nothing is written elsewhere.)
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("remove-is-refused");
+    let (file, empty) = (folder.join("file"), folder.join("empty"));
+    std::fs::create_dir_all(&empty).expect("the folder is made");
+    std::fs::write(&file, "kept\n").expect("the file is written");
+    let o = psitest(
+        &[path(&cpp_module("remove.wat")), path(&file), path(&empty)],
+        &[],
+    );
+    // 0: both removals were answered "not supported" and the module still finds both.
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    assert_eq!(std::fs::read_to_string(&file).expect("the file"), "kept\n");
+    assert!(empty.is_dir());
 }
 
 #[test]

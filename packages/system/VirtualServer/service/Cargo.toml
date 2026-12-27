@@ -39,6 +39,11 @@ psibase_macros.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde-aux.workspace = true
+# For the records `#[psibase::service]` makes of the history events, which
+# derive its `SimpleObject`: the macro's output does not compile without
+# (`gql = false`: "struct import `HistoryEvents` is private",
+# gofractally/psibase#3094; this line goes when that is mended). No query
+# is answered through it: the queries are `psio::graphql` (src/rpc.rs).
 async-graphql.workspace = true
 url = "2.5.2"
 psibase-system-workspace-hack.workspace = true

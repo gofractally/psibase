@@ -72,6 +72,19 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
         "add_for_app",
         2,
     ),
+    // accounts, the front of setcode: `setcode.setEntry` (an account's pages: the entry of the pages' kind is this
+    // hash) for the calling app's transaction. The twin of `add_for_app`, over rows of its own. 1. `Allowed::Once`:
+    // only where the person approved exactly this (this app, this account, this kind, this hash) in accounts' own
+    // view, and after `erase_asked_entry_if` used that approval up, before the action is added. 2.
+    // `Allowed::Standing`: only where a `TrustedEntry` row for this account, app and kind is on record, which the
+    // person's own "always" in accounts' own view wrote; NEVER FOR A REMOVAL (taking pages down is asked every
+    // time). Before either: the account is the signed-in one, the entry is an account's pages with a hash of 32
+    // bytes, and the caller is an app's own plugin on that app's own page.
+    (
+        "packages/system/Accounts/client-plugin/src/lib.rs",
+        "add_entry_for_app",
+        2,
+    ),
     // Files, an app's folder in the user's files (`app_write_into`, `app_remove_from`): `putChunks` and
     // `setAppPath` of the CALLING app's own folder, in the transaction that app's plugin opened.
     // `Allowed::Standing`: after `calling_app` (the caller is an app's own plugin, by the broker's stamp), the

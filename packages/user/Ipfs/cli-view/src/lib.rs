@@ -288,7 +288,7 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
     let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
     let dim = Style::new().fg(Color::DarkGray);
     let bold = Style::new().add_modifier(Modifier::BOLD);
-    let live = Style::new().fg(Color::Green);
+    let green = Style::new().fg(Color::Green);
     let area = frame.area();
     let status = Line::styled(
         format!("  {}", b.message),
@@ -343,10 +343,10 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
     lines.push(match (o.found, o.site) {
         (true, true) => Line::styled(
             format!(
-                "  ● This folder is {site_of} website.   {}.{}",
+                "  ● Files of {site_of} website, shown at {}.{} once published",
                 o.account, b.network
             ),
-            live,
+            green,
         ),
         _ => Line::from(""),
     });
@@ -422,9 +422,11 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
             } else {
                 kind_word(&entry.content_type)
             };
-            // The top folder `site` is what the account's website serves.
+            // The top folder `site` is where the files of the account's website are
+            // kept, and its address is where they are shown once published. (What is
+            // published is not read here.)
             let site = if folder && o.path == "/" && entry.name == "site" {
-                format!("   ● live  {}.{}", o.account, b.network)
+                format!("   ● files of {}.{}", o.account, b.network)
             } else {
                 String::new()
             };

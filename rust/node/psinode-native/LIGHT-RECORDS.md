@@ -232,15 +232,23 @@ next: {newConsensus of start, start}}))` as their `consensusState`. Block
 
 **A header without `authCode`.** The header is the combined one of
 `doc/consensus/header-v2.md`: `trxHash` where `trxMerkleRoot` was, and
-`previousDelta` after `authCode`. A record holds `pssz(BlockHeader)` with
-`authCode` absent and every other member as the block has it,
-`previousDelta` too. The SHA-256 of these bytes, with the block number
-written over its first four bytes (most significant first), is the
-block's id. Example, the header of a first block (no `newConsensus`, and
-a first block has no `previousDelta`):
+`previousDelta`, `deltaSet` and `deploymentRoot` after `authCode`. A
+record holds `pssz(BlockHeader)` with `authCode` absent and every other
+member as the block has it. The SHA-256 of these bytes, with the block
+number written over its first four bytes (most significant first), is
+the block's id.
+
+Every block's header has `deploymentRoot`, the root of the deployment
+tree (`doc/consensus/deployment-directory.md`), and it is the header's
+last member. So the fixed part of every header in a record is 172 bytes
+long: the 152 of the members every header has, and the places of the
+five optional ones. A header without the root is refused where a
+record's header is read. Example, the header of a first block (no
+`newConsensus`, and a first block has no `previousDelta`), with `44` for
+the bytes of the root:
 
 ```
-98 00 00 00                  the fixed part is 152 bytes long
+ac 00 00 00                  the fixed part is 172 bytes long
 00 × 32                      previous
 02 00 00 00                  blockNum = 2
 01 00 00 00                  time = 1 second
@@ -250,24 +258,28 @@ a first block has no `previousDelta`):
 11 × 32                      consensusState
 22 × 32                      trxHash
 33 × 32                      eventMerkleRoot
-                             (newConsensus, authCode, previousDelta: absent at the end, left out)
+ac 00 00 00                  newConsensus: absent (it ends where authCode starts)
+ac 00 00 00                  authCode: 172 bytes after the start of the fixed part
+ad 00 00 00                  previousDelta: absent
+ad 00 00 00                  deltaSet: absent
+ad 00 00 00                  deploymentRoot: 173
+00                           authCode, absent and not at the end: one byte
+44 × 32                      deploymentRoot (to the end of the header)
 ```
 
-SHA-256 of these 156 bytes is `d9 d0 3d b8 50 05 ee 39 ...`; the id is
-`00 00 00 02 50 05 ee 39 26 ef d4 76 69 83 08 76 3b db c0 cf 42 4b 59 13 f7
-2a f2 73 98 e1 50 c1`. A header that carries `newConsensus` has a fixed part
-of 156 bytes: the 152 above and the place of `newConsensus`.
+SHA-256 of these 209 bytes is `d2 fd 92 59 95 1c b8 7d ...`; the id is
+`00 00 00 02 95 1c b8 7d 6e a6 48 7b 34 5c 82 9f d8 2a bc 1a 07 82 65 5b 04
+58 a1 7c 47 ae 5e 98`. A header that carries `newConsensus` has the same
+fixed part; the bytes of `newConsensus` come first after it.
 
 Every block after the first names the state delta of the block before it
-(`previousDelta`), so its header in a record has a fixed part of 164
-bytes (the 152 above and the places of `newConsensus`, `authCode` and
-`previousDelta`), and the 40 bytes of the reference are its last. The
-absent `authCode` is then not at the end, and PSSZ writes one byte `00`
-for it where its place points: the bytes are those of
-`doc/consensus/vectors/block-header-v2.json` (`hashed` of the cases
-`previousDelta` and `newConsensusAndPreviousDelta`). A reader that takes
-members by their place in the fixed part (the first 152 bytes) reads on
-unchanged.
+(`previousDelta`): the 40 bytes of the reference come after the byte of
+`authCode` and before the root, and the header is 249 bytes. The bytes
+are those of `doc/consensus/vectors/block-header-v2.json` (`hashed` of
+the cases `deploymentRoot-previousDelta` and `deploymentRoot-all`; the
+cases without `deploymentRoot` in their name are the packing's, and no
+record holds such a header). A reader that takes members by their place
+in the fixed part (the first 152 bytes) reads on unchanged.
 
 Worked example of the record, with stand-ins for the headers (`05 05 05`,
 `06 06`, `07`) and the proof (`cc cc cc cc`):

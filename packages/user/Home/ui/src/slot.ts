@@ -28,6 +28,12 @@
  *     has not shown it is the page the dock started is told nothing), and the page answers `keys-ready` with it.
  *     The load's word says a document of that origin at that path is there; the `keys-open` word says the dock
  *     chose to open it as its keys view. That slot is shown when BOTH have come back.
+ *   - OR THE PAGE ANSWERS `keys-not-here` WITH THAT WORD (gofractally/psibase#3338): its keys are not in the frame
+ *     (a browser that keeps a framed origin's storage apart shows the frame no session; or its session ran out).
+ *     It draws nothing, and the dock takes the tab to that page's own keys (main.ts `keysToTab`). Taken only with
+ *     the word of the `keys-open` posted to this slot (`slotKeysNotHere`), also after `keys-ready` (the page found,
+ *     later, that it has nothing of the keys to draw): from any other slot, with any other word or from another
+ *     origin it is nothing.
  *   - Until then nothing of the frame is drawn and no press or key reaches it: the stage's own ground and nothing
  *     said (`wait`), and the dock's note when the wait, counted from the load, runs out (`silent`).
  *
@@ -54,6 +60,8 @@ export type Slot = {
     word: string | undefined;
     /** "Account & keys" only: the word of the dock's `keys-open`, until `keys-ready` brings it back. */
     keys: string | undefined;
+    /** "Account & keys" only: that word once `keys-ready` has brought it back. Its page may still say `keys-not-here` with it. */
+    keysTaken?: string;
     /** The path the dock started: what a hello must say. */
     path: string;
     /** How many times the frame has loaded. */
@@ -68,7 +76,7 @@ export type Slot = {
 export const slotMade = (word: string, path: string, keys?: string): Slot => ({ word, keys, path, loads: 0, greeted: false, cover: "wait" });
 
 /** The word is dead and the slot covered. */
-const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined, greeted: false, cover: "left" });
+const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined, keysTaken: undefined, greeted: false, cover: "left" });
 
 /** The frame's `load`. The first is the dock's own (`posts`, below); any later one kills the word and covers the slot. */
 export const slotLoaded = (slot: Slot): Slot => (slot.loads === 0 ? { ...slot, loads: 1 } : { ...dead(slot), loads: slot.loads + 1 });
@@ -107,8 +115,17 @@ export const keysOpens = (before: Slot, after: Slot): string | undefined => (!be
  */
 export const slotKeysReady = (slot: Slot, origin: string, own: string, word: unknown): Slot => {
     if (origin !== own || typeof word !== "string" || slot.keys === undefined || word !== slot.keys) return slot;
-    return { ...slot, keys: undefined, cover: slot.greeted ? undefined : slot.cover };
+    return { ...slot, keys: undefined, keysTaken: slot.keys, cover: slot.greeted ? undefined : slot.cover };
 };
+
+/**
+ * "Account & keys" says ITS KEYS ARE NOT IN THIS FRAME (`keys-not-here`): whether that is taken. From the slot's own
+ * frame window (main.ts holds it), said by a document of `origin`, with the word of the `keys-open` the dock posted
+ * to this slot: the one it has not answered yet, or the one it answered with `keys-ready`. Nothing for a slot that
+ * was sent no `keys-open` (every app's), for the load's word or any other, nor once the frame has loaded again.
+ */
+export const slotKeysNotHere = (slot: Slot, origin: string, own: string, word: unknown): boolean =>
+    origin === own && typeof word === "string" && (word === slot.keys || word === slot.keysTaken);
 
 /**
  * THE APPROVAL WINDOW'S FRAME is a slot too (made with a word, at the owning app's `approve.html`): what the window

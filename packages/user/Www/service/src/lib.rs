@@ -35,8 +35,8 @@ pub mod service {
                 return true;
             }
             // A site kept in Files (a package with `site-store = "files"`:
-            // the wallet, the resource service): the folder
-            // `site` of the account's files, asked of `r-ipfs` where that
+            // the wallet, the resource service): the folder the account's
+            // code entry names as its pages, asked of `r-ipfs` where that
             // is installed, as the app's own server asks it. A site's
             // files are stored compressed and sent as stored: the question
             // takes Brotli, as the browser that will open the page does

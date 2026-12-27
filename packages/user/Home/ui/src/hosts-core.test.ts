@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isApp } from "./desk";
-import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, questionStep, domainOf, hasLine, hostOf, isHostDomain, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
+import { MAX_HOSTS, type OutsideLine, allowStep, claimantsOf, cleanApproved, pressedNow, questionStep, domainOf, hasLine, hostOf, isHostDomain, linesKept, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 
@@ -144,5 +144,123 @@ describe("a host, for an app in the dock", () => {
         // No question up: nothing to do.
         expect(questionStep(undefined, { account: true })).toBe("keep");
         expect(questionStep(undefined, { press: true, who: "alice", now: 5_000, holdMs: 1_200 })).toBe("keep");
+    });
+});
+
+// THE SUPERVISOR'S LIST AS SETTINGS SHOWS IT (`linesKept`): what was last read of it, for drawing. The supervisor's side
+// is the test's hand: each asking, and the way to answer it.
+describe("the supervisor's lines as Settings shows them: read when the section is drawn, and again when what was read holds no longer", () => {
+    const line = (app: string, host = "x-files.files.example"): OutsideLine => ({ app, via: app, host, at: 1 });
+    const made = () => {
+        const state = { who: "alice" as string | null, apps: ["ex", "mail"], frame: true, inView: false };
+        /** Each asking of the supervisor: for which apps, and the way to answer it. */
+        const asked: { apps: readonly string[]; answer(lines: OutsideLine[]): void }[] = [];
+        let drawn = 0;
+        const kept = linesKept({
+            who: () => state.who,
+            apps: () => state.apps,
+            list: (apps) => (state.frame ? new Promise<OutsideLine[]>((answer) => void asked.push({ apps: [...apps], answer })) : undefined),
+            // (Whoever draws: where the section is the one in view it is drawn, and drawing it reads what is due.)
+            changed: () => {
+                drawn++;
+                if (state.inView) kept.due();
+            },
+        });
+        return { kept, state, asked, drawn: () => drawn };
+    };
+    /** As far as lines read and shown: one of `ex`. */
+    const read = async () => {
+        const m = made();
+        m.kept.due();
+        m.asked[0].answer([line("ex")]);
+        await Promise.resolve();
+        return m;
+    };
+
+    it("drawing the section asks the supervisor for the dock's apps, ONCE: drawn again with nothing changed, nothing more is asked; until it answers, no line is shown", () => {
+        const m = made();
+        m.kept.due();
+        m.kept.due();
+        expect([m.asked.map((one) => one.apps), m.kept.shown()]).toEqual([[["ex", "mail"]], []]);
+    });
+    it("its answer is what is shown, and whoever draws is told", async () => {
+        const m = await read();
+        expect([m.kept.shown(), m.drawn()]).toEqual([[line("ex")], 1]);
+    });
+    it("ANOTHER ACCOUNT: nothing of the one before's is shown; drawn, it is read again; and an answer that comes for the one before is not kept", async () => {
+        const m = made();
+        m.kept.due();
+        m.state.who = "bob";
+        const shown = m.kept.shown();
+        m.kept.due();
+        m.asked[0].answer([line("ex")]);
+        await Promise.resolve();
+        expect([shown, m.asked.length, m.kept.shown()]).toEqual([[], 2, []]);
+    });
+    it("what one account read is not shown to the next", async () => {
+        const m = await read();
+        m.state.who = "bob";
+        m.kept.due();
+        expect(m.kept.shown()).toEqual([]);
+    });
+    it("the dock has another number of apps: read again, for those", async () => {
+        const m = await read();
+        m.state.apps = ["ex", "mail", "chat"];
+        m.kept.due();
+        expect(m.asked.map((one) => one.apps)).toEqual([["ex", "mail"], ["ex", "mail", "chat"]]);
+    });
+    it("nobody is signed in, or there is nobody to ask yet: nothing is asked, and it stays due", () => {
+        const m = made();
+        m.state.who = null;
+        m.kept.due();
+        m.state.who = "alice";
+        m.state.frame = false;
+        m.kept.due();
+        const before = m.asked.length;
+        m.state.frame = true;
+        m.kept.due();
+        expect([before, m.asked.length]).toEqual([0, 1]);
+    });
+    it("`read` asks again whatever is held (a line was taken back), and what was shown stays until the answer", async () => {
+        const m = await read();
+        m.kept.read();
+        expect([m.asked.length, m.kept.shown()]).toEqual([2, [line("ex")]]);
+    });
+
+    describe("THE SUPERVISOR'S RECORDS WERE ERASED (`unread`)", () => {
+        it("THE LINES ARE SHOWN NO LONGER, at once, and whoever draws is told", async () => {
+            const m = await read();
+            const before = m.drawn();
+            m.kept.unread();
+            expect([m.kept.shown(), m.drawn() - before]).toEqual([[], 1]);
+        });
+        it("the section is not in view: nothing is asked then; THEY ARE READ AGAIN when it is next drawn", async () => {
+            const m = await read();
+            m.kept.unread();
+            const before = m.asked.length;
+            m.kept.due();
+            expect([before, m.asked.length]).toEqual([1, 2]);
+        });
+        it("THE SECTION IS THE ONE IN VIEW: they are read again AT ONCE", async () => {
+            const m = await read();
+            m.state.inView = true;
+            m.kept.unread();
+            expect(m.asked.length).toBe(2);
+        });
+        it("an answer to an asking from BEFORE the erasing is not kept (what it lists is erased); the asking after it is", async () => {
+            const m = made();
+            m.kept.due();
+            m.kept.unread();
+            m.asked[0].answer([line("ex")]);
+            await Promise.resolve();
+            const stale = m.kept.shown();
+            m.kept.due();
+            m.asked[1].answer([]);
+            await Promise.resolve();
+            m.kept.read();
+            m.asked[2].answer([line("mail")]);
+            await Promise.resolve();
+            expect([stale, m.kept.shown()]).toEqual([[], [line("mail")]]);
+        });
     });
 });

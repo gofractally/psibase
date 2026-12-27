@@ -270,9 +270,11 @@ pub struct SignIn {
     /// made, and who wrote that passphrase down.
     wrote: Option<Wrote>,
     pub attempt: Option<Attempt>,
-    /// Shown because the signed-in account's key was replaced: the screen
-    /// says so, and signing in again as the SAME account is what it is for.
-    again: bool,
+    /// Shown because the signed-in account can no longer act from this
+    /// terminal, and why ([`Again`]): the screen says so, and signing in
+    /// again as the SAME account is what it is for. None: a screen the
+    /// person asked for.
+    again: Option<Again>,
     /// The network as the frame names it, and its id.
     network: String,
     /// The root the sign-in page's link names: the network's host, with
@@ -302,10 +304,30 @@ pub enum Step {
 const BROWSER: &str = "Sign in with your browser   (accounts made with a passkey)";
 const KEY_FILE: &str = "I have a key file";
 
+/// Why the sign-in screen came up of itself for the account that is
+/// signed in: each has its own sentence on the screen.
+enum Again {
+    /// The account's key was replaced: the network takes this terminal's
+    /// key for it no more.
+    KeyReplaced,
+    /// The network no longer takes the sign-in (its token), and it could
+    /// not be renewed here: the account's key is locked, or the node does
+    /// not take the token it gave at a renewal. No key was replaced, and
+    /// nothing says so.
+    NotTaken,
+}
+
 impl SignIn {
     /// The screen as it is shown when the account's key was replaced.
     pub fn again(mut self) -> SignIn {
-        self.again = true;
+        self.again = Some(Again::KeyReplaced);
+        self
+    }
+
+    /// The screen as it is shown when the network no longer takes the
+    /// account's sign-in and this terminal could not renew it.
+    pub fn not_taken(mut self) -> SignIn {
+        self.again = Some(Again::NotTaken);
         self
     }
 
@@ -321,7 +343,7 @@ impl SignIn {
             kept: Kept::Nothing,
             wrote: None,
             attempt: None,
-            again: false,
+            again: None,
             network: String::new(),
             root: String::new(),
             chain: String::new(),
@@ -1012,9 +1034,10 @@ impl SignIn {
                         self.message.clear();
                         if self.selected == 0 {
                             // Which account, first: the code that binds the browser's approval to this
-                            // terminal is of the account too. (Signing in again after a replaced key: the same one.)
+                            // terminal is of the account too. (Signing in again after a replaced key, or a
+                            // sign-in the network no longer takes: the same one.)
                             self.stage = Stage::Account {
-                                typed: if self.again {
+                                typed: if self.again.is_some() {
                                     self.user.clone()
                                 } else {
                                     String::new()
@@ -1155,13 +1178,17 @@ impl SignIn {
             };
         }
         line(1, "Sign in".to_string(), 15, term::style::BOLD);
-        let who = match self.user.is_empty() {
-            true => "Nobody is signed in at this terminal.".to_string(),
-            false if self.again => format!(
+        let who = match (self.user.is_empty(), &self.again) {
+            (true, _) => "Nobody is signed in at this terminal.".to_string(),
+            (false, Some(Again::KeyReplaced)) => format!(
                 "{}'s key was replaced, so this terminal can no longer act as {}. Sign in again (as {}, or another account).",
                 self.user, self.user, self.user
             ),
-            false => format!("{} is signed in at this terminal; signing in as another account ends that session.", self.user),
+            (false, Some(Again::NotTaken)) => format!(
+                "The network no longer takes {}'s sign-in on this terminal. Sign in again (as {}, or another account).",
+                self.user, self.user
+            ),
+            (false, None) => format!("{} is signed in at this terminal; signing in as another account ends that session.", self.user),
         };
         let mut y = 2;
         para!(y, who, 9, 0);

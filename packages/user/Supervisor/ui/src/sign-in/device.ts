@@ -6,15 +6,18 @@
 // store; owner keys are nowhere.
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
-import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
+import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
+import { nodeOwn } from "./node-own";
 import { forgetSignedOut } from "../left-list";
+import { type SignsInBy, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
 import { adopting, loggingIn } from "./adopt-tries";
 import { bytesToHex, hexToBytes } from "./key-format";
+import { type RemoveDoors } from "./remove-here";
 import {
     type ListedAccount,
     type ListStore,
@@ -28,9 +31,12 @@ import {
     type PasskeyNotes,
     accountKeys,
     adoptInVault,
+    chooseOtherWay,
+    leaveWayToVault,
     noteFor,
     notesOnChain,
     openVault,
+    pressedAgainst,
     type Unlocked,
     fromB64Url,
     relabelPasskey,
@@ -61,6 +67,13 @@ export interface DeviceEntry extends ListedAccount {
      * the one to ask for when the account is signed in to or changed here.
      */
     credentialId?: string;
+    /**
+     * THE ID IS NO PASSKEY'S: the account was opened here with its SECRET KEY typed in a passkey's place, and the id
+     * is what the vault has stand in for one. Such an account signs in here with its key, on the vault's page
+     * (`chooseWayFor`), and no device is asked for a passkey of that id (`credentialFor`). Written with the id and
+     * read in one place each: ../opened-by.ts.
+     */
+    byKey?: true;
     /**
      * The account's signing key was sealed for a terminal from this browser
      * (on the vault's page): when (seconds since 1970), and which signing key it
@@ -149,17 +162,23 @@ export const rememberOnDevice = (
     // they say that a terminal was handed the signing key, which stays
     // noted while that key is the account's.
     const before = device.accounts.find((a) => a.name === entry.name);
-    const credentialId = before?.credentialId;
     const terminal = before?.terminal?.activeSeq === entry.activeSeq ? before.terminal : undefined;
     saveDevice({
         ...device,
-        accounts: withAccount(device.accounts, {
-            ...(credentialId ? { credentialId } : {}),
-            ...(terminal ? { terminal } : {}),
-            ...entry,
-            held,
-            ...(source ? { source } : {}),
-        } as DeviceEntry),
+        accounts: withAccount(
+            device.accounts,
+            // (What opened the account here, AND WHICH KIND OF ID THAT IS, go on together as they were noted.)
+            openedBy(
+                {
+                    ...(terminal ? { terminal } : {}),
+                    ...entry,
+                    held,
+                    ...(source ? { source } : {}),
+                } as DeviceEntry,
+                before?.credentialId ?? "",
+                signsInBy(before) === "key",
+            ),
+        ),
         current: makeCurrent ? entry.name : (device.current ?? entry.name),
         // The name chosen with the passkey is spoken for once it is an
         // account, and the passkey made for it is then that account's.
@@ -215,15 +234,63 @@ export const signedOutAccounts = (): string[] =>
         .accounts.filter((a) => a.signedOut === true)
         .map((a) => a.name);
 
-/** Notes which passkey opened `name` here. Nothing if the account is not on this browser. */
-export const noteCredential = (name: string, credentialId: string) => {
+/**
+ * Notes which passkey opened `name` here. Nothing if the account is not on this browser.
+ * `byKey`: THE VAULT'S WORD of what was just used (passkey.ts `Unlocked.byKey`): no passkey, but the account's secret
+ * key typed in one's place, whose id only stands in for a passkey's. The kind is noted with the id (../opened-by.ts):
+ * a key marks the account as one that signs in here with its key, and a passkey that opens it later takes the mark
+ * away.
+ */
+export const noteCredential = (name: string, credentialId: string, byKey: boolean) => {
     const device = loadDevice();
     if (!device.accounts.some((a) => a.name === name)) return;
     saveDevice({
         ...device,
-        accounts: device.accounts.map((a) => (a.name === name ? { ...a, credentialId } : a)),
+        accounts: device.accounts.map((a) => (a.name === name ? openedBy(a, credentialId, byKey) : a)),
     });
 };
+
+/**
+ * HOW `name` SIGNS IN ON THIS BROWSER, by its record here: with its secret key (`key`), with a passkey this browser
+ * knows (`passkey`), or neither is known here (`unknown`: not listed, or listed with nothing noted of what opened it).
+ */
+export const signsInHere = (name: string): SignsInBy => signsInBy(loadDevice().accounts.find((a) => a.name === name));
+
+/**
+ * Whether what was just used is what this browser's record says opened `name` here: the same id, of the same kind.
+ * For an account that signs in here with its secret key this is "the same key was typed again": the vault gives one
+ * key one id (Vault passkey/secret-key.ts).
+ */
+export const openedHereBy = (name: string, used: { credentialId: string; byKey: boolean }): boolean => {
+    const entry = loadDevice().accounts.find((a) => a.name === name);
+    return !!entry?.credentialId && entry.credentialId === used.credentialId && (signsInBy(entry) === "key") === used.byKey;
+};
+
+/**
+ * THE WAY OF A LOG-IN THAT NAMES NO WAY ITSELF ("Log in" with a name typed; "Continue as <name>" where the vault
+ * holds no key for the account; an owner action): the account's SECRET KEY, asked for on the vault's page in place of
+ * the passkey, where this browser's record says the account signs in here with its key; the passkey for every other
+ * account, as ever. A press that does name its way ("Other options", a row of the chooser) says it itself
+ * (passkey.ts `chooseOtherWay`). Either way the other one stays a press away on the vault's page.
+ *
+ * For every other account NOTHING is said of the way (passkey.ts `leaveWayToVault`): the vault's page asks as its own
+ * record of the account says, a passkey unless the vault itself was last opened with the key.
+ */
+export const chooseWayFor = (name: string): void => (signsInHere(name) === "key" ? chooseOtherWay() : leaveWayToVault());
+
+/**
+ * A ROW'S PRESS FOR A PASSKEY, said to the vault's page only where it goes against this browser's record of `name`:
+ * the row of an account that signs in here with its key, pressed after the chooser's "Use a passkey". The vault's
+ * page then asks for a passkey although its own record says the key (passkey.ts `pressedAgainst`). On the row of any
+ * other account a passkey is what is asked anyway, and nothing is said.
+ */
+export const settleWayFor = (name: string): void => pressedAgainst(signsInHere(name));
+
+/**
+ * The same word for a visit to the vault's page that this page makes by an address of its own (its unlock, `do=vault`):
+ * `params` with `other=1` where `name` signs in here with its secret key, and as they are for every other account.
+ */
+export const withWayFor = (name: string, params: Record<string, string>): Record<string, string> => (signsInHere(name) === "key" ? { ...params, other: "1" } : params);
 
 /**
  * Notes that the signing key of `name` (the one with this sequence value)
@@ -243,9 +310,14 @@ export const noteTerminal = (name: string, activeSeq: string, at: number) => {
     });
 };
 
-/** The passkey that opened `name` on this browser, if it is known. */
+/**
+ * The passkey that opened `name` on this browser, if it is known. NOTHING FOR AN ACCOUNT THAT SIGNS IN HERE WITH ITS
+ * SECRET KEY: the id its record holds stands in for a passkey's, and a device asked for a passkey of that id has
+ * none to offer (gofractally/psibase#3310).
+ */
 export const credentialFor = (name: string): Uint8Array | undefined => {
-    const id = loadDevice().accounts.find((a) => a.name === name)?.credentialId;
+    const entry = loadDevice().accounts.find((a) => a.name === name);
+    const id = signsInBy(entry) === "passkey" ? entry?.credentialId : undefined;
     try {
         return id ? fromB64Url(id) : undefined;
     } catch {
@@ -362,7 +434,15 @@ export const appsEnteredAs = (account: string): string[] => {
     return Object.keys(apps).filter((app) => sameAccount(apps[app], account));
 };
 
+/**
+ * The choice made for `app` is recorded: `account`, or that the visitor left it (nothing given).
+ *
+ * NO ACCOUNT IS RECORDED FOR ONE OF THE NODE'S OWN SERVICES (node-own.ts; gofractally/psibase#3386): no account is
+ * entered into one. THAT ONE WAS LEFT IS RECORDED AS FOR ANY APP: a browser that entered one before that was refused
+ * has the choice in its record, and leaving it is what takes it out.
+ */
 export const rememberChoice = (app: string, account: string | undefined) => {
+    if (account && nodeOwn(app)) return;
     const device = loadDevice();
     saveDevice({ ...device, apps: { ...device.apps, [app]: account ?? "" } });
 };
@@ -436,15 +516,75 @@ export const claimByName = async (
     const entry = { name, ownerSeq: found.keys.owner.seq, activeSeq: found.keys.active.seq };
     if (found.record.state !== "normal") {
         rememberOnDevice(entry, false, false);
-        noteCredential(name, unlocked.credentialId);
+        noteCredential(name, unlocked.credentialId, unlocked.byKey);
         return "not-usable";
     }
     await adoptFromVault("supervisor", unlocked, name, found.keys);
     rememberOnDevice(entry, false);
-    noteCredential(name, unlocked.credentialId);
+    // (With which kind of id it is, as the vault said of what was used: a passkey's, or a typed secret key's stand-in.)
+    noteCredential(name, unlocked.credentialId, unlocked.byKey);
     // The same use of the passkey opens the account's vault.
     await openVault(unlocked, name);
     return "held";
+};
+
+/** An account's two key numbers as the network names them now: its key record's, or those of the keys a passkey derives on it. */
+export interface KeysNow {
+    owner: { seq: unknown };
+    active: { seq: unknown };
+}
+
+/**
+ * THE ONE MEANING OF "REPLACED" ON THESE PAGES (gofractally/psibase#3369): the two numbers this browser's record has
+ * for an account (`made`: the ones the key it holds was derived with) are not the two the account's key record names
+ * now (`now`). EITHER number: the signing key is derived from both. Compared as text: they are u64 values written as
+ * decimal text, and one that was kept as a number reads as its text.
+ *
+ * Every place that decides it asks this function: the accounts' check before they are offered (`recheckDevice`), the
+ * passkey's list (`syncAccounts`), and the page an app sent the visitor straight back to (`keptKeyReplaced`).
+ *
+ * It answers for a key that was MADE from the two numbers. Whether an entry's key is such a one is `numbersSpeakFor`,
+ * which the accounts' check and the page an app sent the visitor back to ask first.
+ */
+export const keysReplaced = (made: Pick<ListedAccount, "ownerSeq" | "activeSeq">, now: KeysNow): boolean =>
+    String(now.owner.seq) !== String(made.ownerSeq) || String(now.active.seq) !== String(made.activeSeq);
+
+/**
+ * WHETHER THIS BROWSER'S TWO NUMBERS SPEAK FOR THE KEY IT KEEPS FOR `entry`. They do where the key was MADE from them:
+ * the passkey derives an account's key from both. They do not for a key that was BROUGHT IN (`source: "imported"`, a
+ * key pasted from a key file): the entry's numbers are the key record's as they were at the import, and the key is
+ * the pasted one whatever the record names since. After a change of the account's owner key it still signs, under
+ * numbers that are no longer the record's.
+ *
+ * AN ACCOUNT OPENED HERE WITH ITS SECRET KEY TYPED IN A PASSKEY'S PLACE (`byKey`, ../opened-by.ts) IS NOT SUCH A ONE:
+ * the typed key is the seed a passkey's answer is made into, and the account's keys are made of it and the two
+ * numbers exactly as from a passkey (Vault passkey/secret-key.ts). Its numbers speak, and it is told that its keys
+ * were replaced as any other is, in the words for its key (once-more.ts `replacedWords`).
+ *
+ * THE ONE PLACE THAT SAYS SO, asked before `keysReplaced` by the accounts' check (`recheckDevice`) and by the page an
+ * app sent the visitor straight back to (`keptKeyReplaced`). Where the numbers do not speak, these pages cannot say
+ * "replaced", and do not.
+ */
+export const numbersSpeakFor = (entry: Pick<DeviceEntry, "source">): boolean => entry.source !== "imported";
+
+/**
+ * WHETHER THE KEY THE VAULT KEEPS FOR `account` IS ONE THE ACCOUNT NO LONGER HAS (once-more.ts). The vault's frame
+ * says only THAT it keeps a key of the account (`vault`), never which; what this browser's own record (`accounts`)
+ * has for the account are the numbers that key was made with, and `now` is the account's key record as read now.
+ *
+ * True only where all of them speak: the vault keeps a key, this browser's record has the account with a key made
+ * from its numbers (`numbersSpeakFor`), the key record was read, and `keysReplaced`. Anything else is not "replaced":
+ * the vault keeps nothing or could not be asked, the record has no such account or has it with a key that was
+ * brought in, or the network could not say (`now` undefined: the read failed, or there is no key record).
+ */
+export const keptKeyReplaced = (
+    vault: boolean | undefined,
+    accounts: readonly Pick<DeviceEntry, "name" | "ownerSeq" | "activeSeq" | "source">[],
+    account: string,
+    now: KeysNow | undefined,
+): boolean => {
+    const made = accounts.find((a) => a.name === account);
+    return vault === true && !!made && numbersSpeakFor(made) && !!now && keysReplaced(made, now);
 };
 
 /**
@@ -462,11 +602,9 @@ export const recheckDevice = async (net: Network) => {
             dropFromDevice(entry.name);
             continue;
         }
-        if (entry.source === "imported" || entry.held === false) continue;
-        if (
-            String(record.owner.seq) !== String(entry.ownerSeq) ||
-            String(record.active.seq) !== String(entry.activeSeq)
-        ) {
+        // (A key that was brought in is not made from the entry's numbers: nothing is said of it here. `numbersSpeakFor`.)
+        if (!numbersSpeakFor(entry) || entry.held === false) continue;
+        if (keysReplaced(entry, record)) {
             rememberOnDevice(
                 { name: entry.name, ownerSeq: entry.ownerSeq, activeSeq: entry.activeSeq },
                 false,
@@ -570,17 +708,30 @@ export const enteredHereAs = async (): Promise<string | undefined> => {
 };
 export const forgetAccount = (account: string) =>
     callPlugin(loginAdmin("forgetAccount", account));
+/**
+ * What "Remove from this browser" and "Sign out of this browser" ask of this browser (remove-here.ts): the plugins
+ * forget the account; where they did not, they are asked where a sign-in of it is still kept; and only an account
+ * that was forgotten leaves this browser's list.
+ */
+export const removeDoors: RemoveDoors = {
+    forget: forgetAccount,
+    // (This host's own beside the apps of the record: a page here brought the account to this browser as it.)
+    entered: (account) => [...appsEnteredAs(account), SUPERVISOR_APP],
+    kept: tokenFor,
+    drop: dropFromDevice,
+    warn: (...said) => console.warn(...said),
+};
 
 // ----------------------------------------------------- chain records
 
 export interface ChainKey {
-    /** The key: a key of the record as the hex of its DER bytes; a key of a recovery request as the service's text query writes it (PEM, or that hex). */
+    /** The key: a key of the record, as the hex of its DER bytes. */
     key: string;
     seq: bigint;
     /**
      * What the record answered beside the key for the checker the chain holds with it, AS IT CAME: the 8 bytes of
-     * the id of that checker's code (the keys of a recovery request are not asked for one). A claim's 8 bytes are
-     * made of it in one place, ../stored-checker.ts; nothing here reads it.
+     * the id of that checker's code. A claim's 8 bytes are made of it in one place, ../stored-checker.ts; nothing
+     * here reads it.
      */
     checker?: unknown;
 }
@@ -601,13 +752,13 @@ export interface ChainRecord {
         pauseSeconds?: number;
         freezeSeconds?: number;
     };
-    recoveryRequests: { id: number; owner: ChainKey; active: ChainKey }[];
+    /** The recovery requests that wait, by their ids: these pages say how many there are and nothing of them. */
+    recoveryRequests: { id: number }[];
 }
 
-// THE RECORD ITSELF IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: one prepared query, where `checker`
-// is 8 bytes and a key its DER bytes). What is asked beside it, as text: the recovery requests that wait, which are
-// no member of the record and whose keys carry no checker for these pages.
-const REQUESTS_FIELDS = `recoveryRequests { id owner { key seq } active { key seq } }`;
+// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is 8 bytes
+// and a key its DER bytes), and so are the recovery requests that wait, which are no member of the record: a second
+// prepared query beside it, by their ids alone. Nothing is asked of the service as text.
 
 // A public key however the node writes it (PEM or hex DER), as the hex of
 // its compressed point, so that two spellings of one key compare equal.
@@ -639,13 +790,11 @@ export const sameKey = (a: string, b: string) => pointOf(a) === pointOf(b);
 const chainKey = (raw: RecordKey): ChainKey => ({ key: bytesToHex(raw.key), seq: raw.seq, checker: raw.checker });
 const nameOf = (account: { value: bigint } | null): string | undefined => (account && account.value !== 0n ? accountName(account.value) : undefined);
 
-type RawKey = { key: string; seq: string | number };
-type RawRequest = { id: number; owner: RawKey; active: RawKey };
-/** A key of a recovery request, as the service's text query writes it. */
-const requestKey = (raw: RawKey): ChainKey => ({ key: raw.key, seq: BigInt(String(raw.seq)) });
-
-/** The record as these pages use it, from the service's packed answer (a time is seconds) and the requests that wait. */
-export const toRecord = (raw: AuthRecord, recoveryRequests: ChainRecord["recoveryRequests"] = []): ChainRecord => ({
+/**
+ * The record as these pages use it, from the service's packed answer (a time is seconds) and the requests that wait.
+ * (The requests are always given: a record whose requests were not read is not a record with none.)
+ */
+export const toRecord = (raw: AuthRecord, recoveryRequests: ChainRecord["recoveryRequests"]): ChainRecord => ({
     account: accountName(raw.account.value),
     owner: chainKey(raw.owner),
     active: chainKey(raw.active),
@@ -668,8 +817,9 @@ export const toRecord = (raw: AuthRecord, recoveryRequests: ChainRecord["recover
 
 /**
  * The account's record as of the current block, or nothing if there is no such key-controlled account. Two
- * questions, asked together: the record (the prepared query, at the service's `/pql`) and the recovery requests that
- * wait. A question the node did not answer, or answered with what is no answer, throws: that is never "no account".
+ * questions, asked together, each a prepared query at the service's `/pql`: the record, and the recovery requests
+ * that wait. A question the node did not answer, or answered with what is no answer, throws: that is never "no
+ * account", and never "no request waits".
  */
 export const fetchRecord = async (
     authOrigin: string,
@@ -677,19 +827,17 @@ export const fetchRecord = async (
     token?: string,
 ): Promise<ChainRecord | undefined> => {
     const who: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-    const [record, requests] = await Promise.all([
-        fetch(`${authOrigin}${RECORD_PATH}`, { method: "POST", headers: { "Content-Type": RECORD_TYPE, ...who }, body: recordRequest(name) as BodyInit }).then(async (res) => {
-            if (!res.ok) throw new Error("Could not read the account.");
-            return recordOf(new Uint8Array(await res.arrayBuffer()));
-        }),
-        fetch(`${authOrigin}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", ...who }, body: `{ account(name: ${JSON.stringify(name)}) { ${REQUESTS_FIELDS} } }` }).then(async (res) => {
-            if (!res.ok) throw new Error("Could not read the account.");
-            const reply = (await res.json()) as { data?: { account?: { recoveryRequests?: RawRequest[] } | null }; errors?: { message: string }[] };
-            if (reply.errors?.length) throw new Error(reply.errors[0].message);
-            return (reply.data?.account?.recoveryRequests ?? []).map((r) => ({ id: Number(r.id), owner: requestKey(r.owner), active: requestKey(r.active) }));
-        }),
-    ]);
-    return record ? toRecord(record, requests) : undefined;
+    /** One prepared question, asked: the bytes of the service's answer. */
+    const asked = async (request: Uint8Array): Promise<Uint8Array> => {
+        const res = await fetch(`${authOrigin}${RECORD_PATH}`, { method: "POST", headers: { "Content-Type": RECORD_TYPE, ...who }, body: request as BodyInit });
+        if (!res.ok) throw new Error("Could not read the account.");
+        return new Uint8Array(await res.arrayBuffer());
+    };
+    const [record, requests] = await Promise.all([asked(recordRequest(name)).then(recordOf), asked(requestsRequest(name)).then(requestsOf)]);
+    if (!record) return undefined;
+    // (The two were answered apart. A record whose requests were answered "no record" is not a record with none.)
+    if (requests === null) throw new Error("Could not read the account.");
+    return toRecord(record, requests);
 };
 
 /**
@@ -810,11 +958,7 @@ export const syncAccounts = async (
         const found = await keysFor(net, unlocked, entry.name).catch(() => undefined);
         if (!found) continue; // No longer this passkey's account.
         const here = device.accounts.find((a) => a.name === entry.name);
-        const upToDate =
-            here &&
-            here.held !== false &&
-            here.ownerSeq === found.keys.owner.seq &&
-            here.activeSeq === found.keys.active.seq;
+        const upToDate = here && here.held !== false && !keysReplaced(here, found.keys);
         if (!upToDate) {
             if (found.record.state !== "normal") {
                 // A paused or frozen account cannot sign in; keep its name

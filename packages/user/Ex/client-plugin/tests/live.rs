@@ -146,11 +146,8 @@ fn a_query_let_go_of_while_its_read_is_out_does_not_keep_the_next_one_waiting_an
     assert_eq!(host.latest(&two)["history"][0]["amount"], json!(500));
 }
 
-/// The same while the device's own records are being read (the first thing
-/// a query waits for when the app opens): they are read for the next query,
-/// which does not go ahead without them.
-#[test]
-fn a_query_let_go_of_while_the_devices_records_are_read_leaves_them_to_be_read_for_the_next() {
+/// Alice's resting order with a time an hour ahead (its record is on the device): the host, and the time.
+fn an_order_with_a_time() -> (Host, u32) {
     let mut host = Host::with_market();
     let expires = host.chain.time + 3600;
     let order = (Order {
@@ -171,8 +168,40 @@ fn a_query_let_go_of_while_the_devices_records_are_read_leaves_them_to_be_read_f
         state::APPLIED
     );
     host.block();
-    // The app opens again on this device (the module is new, the device's records stand).
+    (host, expires)
+}
+
+/// THE DEVICE'S RECORDS ARE READ WHEN THE APP OPENS (at the host's word of who is signed in). A query that
+/// comes while that reading is out does not go ahead without them: an order's time would be missing from
+/// its answer.
+#[test]
+fn a_query_opened_while_the_opening_reads_the_devices_records_waits_for_them() {
+    let (mut host, expires) = an_order_with_a_time();
+    // The app opens again on this device (the module is new, the device's records stand), and the device is
+    // slow: its answers are on their way.
+    host.hold = vec!["table_get", "table_range"];
     host.sign_in("alice");
+    let first = host.open(ORDERS);
+    let waited = host.quiet(&first) && host.held_out() > 0;
+    host.answer_held();
+    assert_eq!(
+        (waited, host.latest(&first)["orders"][0]["expires"].clone()),
+        (true, json!(expires)),
+        "it waits for the device's records, and says the order's time"
+    );
+}
+
+/// The same where a QUERY reads the device's own records (the opening's reading failed, so the first query
+/// that comes reads them): let go of while it reads, it leaves them to be read for the next query, which
+/// does not go ahead without them.
+#[test]
+fn a_query_let_go_of_while_the_devices_records_are_read_leaves_them_to_be_read_for_the_next() {
+    let (mut host, expires) = an_order_with_a_time();
+    // The app opens again on this device (the module is new, the device's records stand); the reading at
+    // its opening fails.
+    host.fail_tables = true;
+    host.sign_in("alice");
+    host.fail_tables = false;
     host.hold = vec!["table_get", "table_range"];
     let first = host.open(ORDERS);
     assert!(host.quiet(&first), "it waits for the device's records");
@@ -184,7 +213,9 @@ fn a_query_let_go_of_while_the_devices_records_are_read_leaves_them_to_be_read_f
     host.answer_held();
     assert_eq!(host.latest(&second)["orders"][0]["expires"], json!(expires));
     // And two queries opened together: the second waits for the first one's reading, and both say the time.
+    host.fail_tables = true;
     host.sign_in("alice");
+    host.fail_tables = false;
     host.hold = vec!["table_get", "table_range"];
     let (one, two) = (host.open(ORDERS), host.open(ORDERS));
     assert!(host.quiet(&one) && host.quiet(&two));
@@ -215,6 +246,8 @@ fn a_page_far_down_a_long_list_is_reached_page_after_page_and_nothing_is_said_to
                     base_amount: 10_000,
                     quote_amount: 10_000,
                     fee_ppm: fee,
+                    base_name: String::new(),
+                    quote_name: String::new(),
                 },
             )
             .unwrap();

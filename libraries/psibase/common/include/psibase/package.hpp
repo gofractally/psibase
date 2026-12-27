@@ -88,9 +88,17 @@ namespace psibase
       std::vector<site_files::SitePlan> sitePlans() const;
       // The actions that put the package's sites in Files on a chain that
       // is being booted: everything, in order, sent by the app's account,
-      // ending with setPath("/site", id). The `ipfs` service must be
-      // installed by then.
-      void storeSite(std::vector<Action>& actions) const;
+      // each site ending with its switch (SitePlan::switchActions: the
+      // path, the app's own code entry, the file store's follow). The
+      // `ipfs` and `setcode` services must be installed by then.
+      //
+      // `whole` gets, for each site, the range [first, last) of `actions`
+      // that is its switch: a range is ONE transaction's, and whoever cuts
+      // `actions` into transactions cuts inside none. (The twin of the
+      // groups of PackagedService::store_site in
+      // rust/psibase/src/package.rs.)
+      void storeSite(std::vector<Action>&                              actions,
+                     std::vector<std::pair<std::size_t, std::size_t>>& whole) const;
       void regServer(std::vector<Action>& actions) const;
       void postinstall(std::vector<Action>&             actions,
                        std::span<const PackagedService> packages) const;

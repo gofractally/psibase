@@ -54,7 +54,7 @@ const pluginFile = (version: number): Uint8Array => {
 const UiEventBody = record("UiEventBody", { service: u64, type: u64, data: field(bytes, { max: 2048 }) });
 const Message = variant({
     EventsSubscribed: record("EventsSubscribed", { block: u32 }),
-    EventsOfBlock: record("EventsOfBlock", { block: u32, sub: u32, events: list(nested(UiEventBody)) }),
+    EventsOfBlock: record("EventsOfBlock", { block: u32, sub: u32, events: list(nested(UiEventBody)), time: u32 }),
     EventsReset: record("EventsReset", { block: u32 }),
     QueryResult: record("QueryResult", { sub: u32, block: u32, status: u16, body: bytes }),
     EventsGap: record("EventsGap", { sub: u32, oldest: u32 }),
@@ -241,12 +241,12 @@ const made = (user = "alice") => {
         },
         subscribed: (block: number) => tell("EventsSubscribed", { block }),
         /** The node published `block`: the head a request is answered from. */
-        head: (block: number) => tell("EventsOfBlock", { block, sub: 0, events: [headIs(block)] }),
+        head: (block: number) => tell("EventsOfBlock", { block, sub: 0, events: [headIs(block)], time: 0 }),
         answer: (sub: number, block: number) => tell("QueryResult", { sub, block, status: 200, body: new TextEncoder().encode("{}") }),
         /** The service refused the query of `sub`: a status that is not 200. */
         refuses: (sub: number, block: number) => tell("QueryResult", { sub, block, status: 403, body: new TextEncoder().encode("permission denied") }),
         /** The events of `block` under the subscription `sub` (0: the host's own filters). */
-        events: (block: number, bodies: Body[], sub = 0) => tell("EventsOfBlock", { block, sub, events: bodies }),
+        events: (block: number, bodies: Body[], sub = 0) => tell("EventsOfBlock", { block, sub, events: bodies, time: 0 }),
         reset: (block: number) => tell("EventsReset", { block }),
         gap: (sub: number) => tell("EventsGap", { sub, oldest: 1 }),
         drops: () => connections.at(-1)!.onclose({ code: 1006, reason: "" }),
