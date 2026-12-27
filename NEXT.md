@@ -452,9 +452,11 @@ claim names code.
 
 Red on this tip, and known:
 
-- `rs-test-Relay` and `rs-test-Bridge`: "the budget is under the setup of its claims" (the
-  relay's test library states the old budget; the relay's own checker comes to claims by
-  code id in a step of its own).
+- `rs-test-Relay` and `rs-test-Bridge`: "the claim names code this chain does not hold" (a
+  relay claim names its checker's account; the relay's own checker comes to claims by code
+  id in a step of its own). The relay's test library states a budget for its claims as the
+  relay's carrier does, by a count of them; while it stated none the two ended earlier, as
+  "the budget is under the setup of its claims".
 - No longer red: `rs-test-Ipfs` (the stale test of a consent's version is mended; the
   package's 72 tests passed on macOS at the file store's own tip). `schema-docs-unit`: four
   line numbers of its source list were stale at the tip before this one, where it was not
