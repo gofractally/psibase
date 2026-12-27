@@ -612,8 +612,15 @@ fn measure(chain: &Chain, times: usize, mut make: impl FnMut(usize) -> Vec<Actio
     };
     for i in 0..times {
         let actions = make(i);
-        // (After the block's start, which writes the surge row itself.)
+        // THE SECOND TRANSACTION OF ITS BLOCK. The first billed
+        // transaction of a block brings the service's figures up to the
+        // block and writes them (the curve's row, which holds the surge
+        // figures, among them), and is told what the block's start
+        // stored: neither is the measured transaction's own. So bob
+        // transacts first.
         chain.start_block();
+        let first = push_actions(chain, vec![Wrapper::pack_from(BOB).conf_buffer(None)]);
+        assert!(first.error.is_none(), "{:?}", first.error_text());
         let before = own_rows(chain);
         let records = super::helpers::records(chain);
         let ran = super::disk::try_run_in_block(chain, actions);
@@ -643,9 +650,10 @@ fn median(values: &[u64]) -> u64 {
 }
 
 // THE OVERHEAD TABLE, MEASURED. Rows written are found by comparing this
-// service's rows before and after (the block's start writes the surge
-// row and the open bars). Rows read are by construction, said in the
-// table printed. The time is the whole transaction's as it was billed,
+// service's rows before and after (the first billed transaction of a
+// block writes the surge figures and the open bars, so the measured one
+// is the second of its block: `measure`). Rows read are by construction,
+// said in the table printed. The time is the whole transaction's as it was billed,
 // on this machine, in the tester: the median of the runs; what disk adds
 // is the difference from the plain transfer.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]

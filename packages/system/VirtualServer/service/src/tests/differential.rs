@@ -18,6 +18,17 @@
 //! which the bytes depend on). Without the variable the test says so and
 //! does nothing.
 //!
+//! WHAT IS TRUE OF THIS TEST TODAY: IT RUNS NOWHERE, AND IS NOT COUNTED AS
+//! A TEST. It passes by doing nothing wherever `VSERVER_BASELINE_WASM` is
+//! not set, and no run sets it: the baseline, e3640381f, is the service
+//! from before `startBilling` (gofractally/psibase#3467) and from before
+//! `useCpuSys` took a third argument, so it cannot run under the
+//! `transact` of this tree, which calls both. A test that cannot fail
+//! shows nothing. The baseline is not moved by the change that stopped
+//! the report of a block's start (gofractally/psibase#3478), which is
+//! meant to move figures; the run below is as it was written, for
+//! whoever arms the guard again with a service that can run.
+//!
 //! The baseline is replaced deliberately. When the service is MEANT to
 //! behave differently (a new field, a changed price), this test fails;
 //! then the script's commit and the sha256 here are moved to the revision
@@ -560,7 +571,9 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
         None,
     );
 
-    // Blocks, past two multiples of ten: `notifyBlock` reports every tenth.
+    // Blocks, past two multiples of ten. (No block's start is reported to
+    // the service: the next billed transaction brings its figures up over
+    // all of them, and keeps those of the newest tenth in the history.)
     for _ in 0..21 {
         chain.start_block();
     }
