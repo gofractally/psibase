@@ -522,6 +522,7 @@ LISTED = together(
         doc/src/run-infrastructure/cli/psibase.md
         doc/src/specifications/app-architecture/client-plugins/hosts.md
         doc/verify-sig/lean/VerifySig.cpp
+        libraries/net/test/test_snapshot_tools.cpp
         libraries/psibase/common/include/psibase/nativeTables.hpp
         packages/local/XAdmin/ui/src/lib/open-signup.ts
         packages/local/XAdmin/ui/wasm/wit/world.wit

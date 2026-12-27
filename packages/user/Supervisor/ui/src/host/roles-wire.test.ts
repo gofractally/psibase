@@ -60,7 +60,7 @@ describe("who may ask about a send in a role (roles-wrap, roles-send, roles-rend
     it("the dock's own page, on its own channel, for the account it is signed in as: yes", () => {
         expect(whyNotTheDocks("home", docks, "alice")).toBeUndefined();
     });
-    it("REFUSED, and in these words: a page of any other app; the dock's channel as an app's view; the terminal's", () => {
+    it("REFUSED, and in these words: a page of any other app; the dock's channel as an app's view", () => {
         const only = "only the dock unwinds a send";
         expect(whyNotTheDocks("home", { ...docks, app: "tokens", channel: { app: "tokens" } }, "alice")).toBe(only);
         // (An app's page that names the dock as its channel's app.)
@@ -68,7 +68,6 @@ describe("who may ask about a send in a role (roles-wrap, roles-send, roles-rend
         // (The dock's own page, on a channel it opened as the view of an app: that channel is the app's.)
         expect(whyNotTheDocks("home", { ...docks, channel: { app: "tokens", shell: "home" } }, "alice")).toBe(only);
         expect(whyNotTheDocks("home", { ...docks, channel: { app: "home", shell: "home" } }, "alice")).toBe(only);
-        expect(whyNotTheDocks("home", { ...docks, channel: { app: "home", terminal: true } }, "alice")).toBe(only);
     });
     it("REFUSED: for another account than the page is signed in as, for nobody, or said by a page nobody is signed in on", () => {
         const not = "this page is not signed in as that account";

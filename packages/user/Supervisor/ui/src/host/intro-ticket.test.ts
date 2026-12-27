@@ -14,11 +14,9 @@ describe("whose ticket a request is for", () => {
         expect(ticketWhose("home", dock, "alice", { as: "alice" }, (app, path) => `http://${app}.psichat.localhost:8380${path}`)).toMatchObject({ socket: "ws://x-intro.psichat.localhost:8380/socket" });
     });
 
-    it("NO APP'S PAGE: not at its own address, not through the dock as an app's view, not the terminal page", () => {
+    it("NO APP'S PAGE: not at its own address, not through the dock as an app's view", () => {
         expect(ticketWhose("chat", { app: "chat" }, "alice", { as: "alice" }, sibling)).toMatchObject({ ok: false, code: "refused" });
         expect(ticketWhose("home", { app: "chat", shell: "home" }, "alice", { as: "alice" }, sibling)).toMatchObject({ ok: false, code: "refused" });
-        expect(ticketWhose("home", { app: "home", shell: "home", terminal: true }, "alice", { as: "alice" }, sibling)).toMatchObject({ ok: false, code: "refused" });
-        expect(ticketWhose("cli", { app: "home", shell: "cli" }, "alice", { as: "alice" }, sibling)).toMatchObject({ ok: false, code: "refused" });
     });
 
     it("only for the account the host runs as", () => {

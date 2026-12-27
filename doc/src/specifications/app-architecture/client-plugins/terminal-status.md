@@ -65,8 +65,7 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   the same against a node (a real clpsi: sign in, upload, list, download and compare,
   publish, unpin, and the view with keys); it was written but not yet run. On an attached
   terminal the broker process draws the chooser from the terminal's starting directory.
-  Gaps: browser support outside the [terminal page](files.md), saving a whole folder
-  and a clipboard.
+  Gaps: [browser support](files.md), saving a whole folder and a clipboard.
 
 ## Subscriptions, upgrades and block tracking
 

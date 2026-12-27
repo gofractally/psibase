@@ -160,7 +160,7 @@ export const SPEC: SpecRow[] = [
         where: "inviter of an account, readable by others",
         needs: "invite service: a query of the inviter by account. Today `consumed(inviteId, inviter, account)` is told to the inviter's own session only.",
         hooks: ["watchProfile"],
-        evidence: ["packages/user/Invite/include/services/user/Invite.hpp:221-225 (consumed: to the inviter's session and nobody else)", "packages/user/Invite/client-plugin/api/src/lib.rs:154 (made_me: only about the signed-in account, for an id it knows)"],
+        evidence: ["the invite service's `consumed` (the invite service is not in this tree): to the inviter's session and nobody else", "the invite service's client plugin, `made_me` (the same): only about the signed-in account, for an id it knows"],
     },
     {
         id: "profile.kind",
@@ -640,7 +640,7 @@ export const SPEC: SpecRow[] = [
         where: "a file chooser for an app's page; and the App Store has no upgrade",
         needs: "Not on the Accounts page in the design. Today it works in accounts' terminal view (choose a file, see it checked, confirm: the plugin's `choose_program` and `replace_program`), and the live page says in one sentence that it is done there. For the App Store to take it over: (1) the host shows its file chooser for a page in a browser (Home's frame, on the plugin's behalf: the page never holds the file); (2) the App Store's publisher page installs a version of a package (packages `postinstall` and setcode through accounts' plugin, which stays the guard: the \"Apps you always trust\" rows); (3) then accounts' terminal view drops its own replacing and points to the App Store.",
         hooks: [],
-        evidence: [`${ACCOUNTS_API}:206 (choose_program)`, `${ACCOUNTS_API}:213 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:1338-1342 (pick_files, save_file: for the terminal page)", "packages/system/Accounts/cli-view/src/lib.rs:150 (the terminal view: choose_program)"],
+        evidence: [`${ACCOUNTS_API}:206 (choose_program)`, `${ACCOUNTS_API}:213 (replace_program)`, "packages/user/Supervisor/ui/src/host/host.ts:2435-2437 (pick_files, save_file: the host in a browser has no such service)", "packages/system/Accounts/cli-view/src/lib.rs:150 (the terminal view: choose_program)"],
     },
     {
         id: "services.none",

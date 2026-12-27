@@ -54,13 +54,13 @@ export const MAX_ACTIONS = 16;
 /** The dock's four requests about a send in a role. */
 export type RolesAsk = "roles-wrap" | "roles-send" | "roles-render" | "roles-working";
 /**
- * WHO MAY ASK ANY OF THEM: the dock's own page, on its own channel (the view of no app, and not the terminal's), for
+ * WHO MAY ASK ANY OF THEM: the dock's own page, on its own channel (the view of no app), for
  * the account it is signed in as. `app`: the app of the page's origin; `channel`: the channel the request came on;
  * `user`: who the page's host is signed in as (none: nobody); `as`: who the request says it is for. Undefined: it
  * may; else the refusal's words, which the dock is answered (`{ ok: false, message }`) and nothing is asked of any plugin.
  */
-export const whyNotTheDocks = (dock: string, from: { app: string; channel: { app: string; shell?: string; terminal?: boolean }; user: string | undefined }, as: unknown): string | undefined => {
-    if (from.app !== dock || from.channel.app !== dock || from.channel.shell !== undefined || from.channel.terminal === true) return "only the dock unwinds a send";
+export const whyNotTheDocks = (dock: string, from: { app: string; channel: { app: string; shell?: string }; user: string | undefined }, as: unknown): string | undefined => {
+    if (from.app !== dock || from.channel.app !== dock || from.channel.shell !== undefined) return "only the dock unwinds a send";
     if (!from.user || as !== from.user) return "this page is not signed in as that account";
     return undefined;
 };

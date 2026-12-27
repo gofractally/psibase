@@ -269,6 +269,46 @@ account where a claim now names code, so the Rust tester answers "the claim name
 chain does not hold". The C++ declaration of `setcode` lacks `authEntry`, `holdCode`,
 `releaseCode` and `setEntry`, so the two `psio_twins` tests are red. Tracked in #3374.
 
+Two database handles open from the start (gofractally/psibase#3406). Rust side: the node,
+the library. The C++ side lacks: the two entries in an instance's table and the refusal to
+close them (`BucketSet`, the two places an instance is made); `call` refused on an index
+thread whatever it names, with `standardOpen` and `standardOpenRefusal` removed; the
+library's use of the two for a service's own tables
+(`libraries/psibase/service/src/Table.cpp`). Meanwhile it gives a service's first handle the
+number 0, answers a service's 63rd and 64th own handle where the Rust node program refuses
+them, does not refuse `kvClose` of 0 or 1 in the rule's words, and cannot follow a chain
+whose services use handle 0 or 1; on an index thread it still answers `db::open` of a
+service's own rows, which the Rust node program refuses like every call there. Tests that
+end otherwise in the node program written in C++, red there until its twin: the cases of the
+conformance test that name a handle number, the seven named `starting handles: ...` among
+them; the index event and block vector tests (every service of the two files uses handle 0,
+and the case `fails-call-db-open-of-its-own-rows` ends there); the test that holds its index
+gas to `doc/consensus/host-api.json`, where `call` is now `refused`. THEY ARE NOT MARKED
+YET: no list of that program's tests names them. The marks are made from the first run of
+these tests on the Linux build machine, compiled there.
+
+WHAT STOPS ON THE NODE PROGRAM WRITTEN IN C++ THE DAY THIS LANDS, and it is the largest
+group: every chain started on it. A service built with the new Rust service library opens
+its own tables with `kvOpenAt(0, ...)`, and in that program handle 0 is no handle
+("Invalid bucket"), or the first one the service opened. The smallest package set,
+`Minimal`, holds the billing service, which has a Rust build only and whose `init` the
+start of a chain runs: its first line reads a row of its own. So, once the packages are
+built with this library, by reading: each of the 34 entries `psinode_test_...`
+(`programs/psinode/CMakeLists.txt`) that starts a chain fails in the start, and under the
+tester written in C++ so does every package test, and every case of the run that compares
+the two testers, in which a Rust-built service opens a table of its own (the token service
+has a Rust build only). None of it was run, and which entries reach such an open was not
+established one by one. A build with the Rust tester and the Rust node program, which is
+what every build runs, is not touched. WHAT BRINGS IT BACK IS STEP 1 ON THE C++ SIDE ALONE:
+the two entries in an instance's table. The C++ service library need not change for it.
+The rows are in `doc/consensus/cpp-follows.md`.
+
+Found beside it, and older than this change: the two node programs do not refuse alike a
+put or a remove under the prefix of the table of failed events in the write-only database.
+The Rust node program refuses it (now with a test); the one written in C++ takes it. The
+Rust node program has the rule and the other follows (gofractally/psibase#3464;
+`doc/consensus/cpp-follows.md`, the last row of its table).
+
 **The second merge (26 December, evening).** THE TWO TIPS BEFORE THIS ONE, `f980c4e351` AND
 `81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them
 stopped on two Rust compile errors; all the C++ that had never met a compiler compiled, with

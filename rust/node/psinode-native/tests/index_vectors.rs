@@ -10,8 +10,7 @@
 //!
 //! Written again with `PSINODE_WRITE_INDEX_VECTORS=1`. The engine's own
 //! vectors (operators, bulk memory, traps) are
-//! `../psizam/tests/engine-data/gas-vectors.txt`; the rule of the standard
-//! open is `tests/data/standard-open-vectors.txt`.
+//! `../psizam/tests/engine-data/gas-vectors.txt`.
 
 mod common;
 use common::index_services::{
@@ -929,7 +928,7 @@ fn service(more: &str, start: &str, body: &str) -> Vec<u8> {
   (func (export "start") (param i64)
     {start})
   (func $called (param i64 i64 i32)
-    (local $h i32) (local $n i32)
+    (local $n i32)
     {body}))
 "#,
         more_imports = more_imports.join("\n"),
@@ -971,12 +970,12 @@ fn open_at_2000(db: DbId, prefix: &[u8], mode: u8) -> (String, usize) {
     )
 }
 
-/// The call [`call_at_2000`] put in memory, with these flags and this
+/// The call [`call_at_2000`] put in memory, without flags and with this
 /// many bytes of arguments: what `call` answered, an `i64`.
-fn call_made(len: usize, flags: u64) -> String {
+fn call_made(len: usize) -> String {
     format!(
         "(call $call (i64.load (i32.const 3000)) (i64.load (i32.const 3008)) (i64.load (i32.const 3016)) \
-         (i32.const 3100) (i32.const {len}) (i64.const {flags}) (i32.const 61000) (i32.const 64))"
+         (i32.const 3100) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64))"
     )
 }
 
@@ -1000,8 +999,8 @@ fn cases() -> Vec<Case> {
             edge: true,
         });
     };
-    const OPEN: &str = "(local.set $h (call $own (local.get 0)))";
-    const PUT: &str = "(drop (call $kvPutFlags (local.get $h) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))";
+    // Its own rows: handle 0, which it starts with
+    const PUT: &str = "(drop (call $kvPutFlags (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))";
 
     // What an event costs before it does anything, and its `start`
     one("empty", "", "", "");
@@ -1050,62 +1049,39 @@ fn cases() -> Vec<Case> {
         "",
         "(drop (call $importHandles (i32.const 61000) (i32.const 256)))",
     );
-    one("open", "", "", OPEN);
-    one("kvOpenAt", "", "", &format!("{OPEN} (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3)))"));
-    one(
-        "kvClose",
-        "",
-        "",
-        &format!("{OPEN} (call $kvClose (local.get $h))"),
-    );
-    one("kvPut-2-5", "", "", &format!("{OPEN} {PUT}"));
-    one("kvPut-64-1000", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 100) (i32.const 64) (i32.const 4096) (i32.const 1000) (i32.const 0)))"));
-    one("kvPut-twice", "", "", &format!("{OPEN} {PUT} {PUT}"));
-    one("kvGet-none", "", "", &format!("{OPEN} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))"));
-    one("kvGet-5", "", "", &format!("{OPEN} {PUT} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))"));
+    const OPEN_AT: &str =
+        "(call $kvOpenAt (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 3))";
+    one("kvOpenAt", "", "", &format!("(drop {OPEN_AT})"));
+    // (of a handle it opened: the two it starts with are not closed)
+    one("kvClose", "", "", &format!("(call $kvClose {OPEN_AT})"));
+    one("kvPut-2-5", "", "", PUT);
+    one("kvPut-64-1000", "", "", "(drop (call $kvPutFlags (i32.const 0) (i32.const 100) (i32.const 64) (i32.const 4096) (i32.const 1000) (i32.const 0)))");
+    one("kvPut-twice", "", "", &format!("{PUT} {PUT}"));
+    one("kvGet-none", "", "", "(drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))");
+    one("kvGet-5", "", "", &format!("{PUT} (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))"));
     one(
         "kvRemove-none",
         "",
         "",
-        &format!("{OPEN} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"),
+        "(call $kvRemove (i32.const 0) (i32.const 16) (i32.const 2))",
     );
     one(
         "kvRemove",
         "",
         "",
-        &format!("{OPEN} {PUT} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"),
+        &format!("{PUT} (call $kvRemove (i32.const 0) (i32.const 16) (i32.const 2))"),
     );
     // A scan of the service's rows from `k1` on, one row at most, with
     // its value; the same from the end; and the removal of that range
-    const SCAN: &str = "(drop (call $kvScan (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8192) (i32.const 256) (i32.const 1) (i32.const 64)))";
-    const SCAN_BACK: &str = "(drop (call $kvScan (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8192) (i32.const 256) (i32.const 1) (i32.const 64)))";
-    const REMOVE_RANGE: &str = "(drop (call $kvRemoveRange (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8)))";
-    one("kvScan-none", "", "", &format!("{OPEN} {SCAN}"));
-    one("kvScan", "", "", &format!("{OPEN} {PUT} {SCAN}"));
-    one(
-        "kvScan-from-the-end-none",
-        "",
-        "",
-        &format!("{OPEN} {SCAN_BACK}"),
-    );
-    one(
-        "kvScan-from-the-end",
-        "",
-        "",
-        &format!("{OPEN} {PUT} {SCAN_BACK}"),
-    );
-    one(
-        "kvRemoveRange-none",
-        "",
-        "",
-        &format!("{OPEN} {REMOVE_RANGE}"),
-    );
-    one(
-        "kvRemoveRange",
-        "",
-        "",
-        &format!("{OPEN} {PUT} {REMOVE_RANGE}"),
-    );
+    const SCAN: &str = "(drop (call $kvScan (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8192) (i32.const 256) (i32.const 1) (i32.const 64)))";
+    const SCAN_BACK: &str = "(drop (call $kvScan (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8192) (i32.const 256) (i32.const 1) (i32.const 64)))";
+    const REMOVE_RANGE: &str = "(drop (call $kvRemoveRange (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8)))";
+    one("kvScan-none", "", "", SCAN);
+    one("kvScan", "", "", &format!("{PUT} {SCAN}"));
+    one("kvScan-from-the-end-none", "", "", SCAN_BACK);
+    one("kvScan-from-the-end", "", "", &format!("{PUT} {SCAN_BACK}"));
+    one("kvRemoveRange-none", "", "", REMOVE_RANGE);
+    one("kvRemoveRange", "", "", &format!("{PUT} {REMOVE_RANGE}"));
     for len in [0usize, 55, 64, 65, 170, 1100] {
         let expected: [u8; 32] = psibase::sha256(&vec![0u8; len]).into();
         one(
@@ -1183,13 +1159,8 @@ fn cases() -> Vec<Case> {
         AMPLE,
     );
     fails("fails-out-of-gas", "", "", "(loop $l (br $l))", 100_000);
-    fails(
-        "fails-out-of-gas-in-a-host-call",
-        "",
-        "",
-        &format!("{OPEN} {PUT}"),
-        5_600,
-    );
+    // (less than the put's fixed charge)
+    fails("fails-out-of-gas-in-a-host-call", "", "", PUT, 5_000);
     fails("fails-trap-unreachable", "", "", "unreachable", AMPLE);
     fails(
         "fails-trap-divide-by-zero",
@@ -1264,13 +1235,13 @@ fn cases() -> Vec<Case> {
         AMPLE,
     );
     // A host function's refusal of what it was given
-    fails("fails-host-pointer-out-of-memory", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 0x7ffffff0) (i32.const 16) (i32.const 32) (i32.const 5) (i32.const 0)))"), AMPLE);
+    fails("fails-host-pointer-out-of-memory", "", "", "(drop (call $kvPutFlags (i32.const 0) (i32.const 0x7ffffff0) (i32.const 16) (i32.const 32) (i32.const 5) (i32.const 0)))", AMPLE);
     fails("fails-host-no-such-handle", "", "", "(drop (call $kvPutFlags (i32.const 99) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))", AMPLE);
-    fails("fails-host-key-too-long", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 4096) (i32.const 100000) (i32.const 32) (i32.const 5) (i32.const 0)))"), AMPLE);
+    fails("fails-host-key-too-long", "", "", "(drop (call $kvPutFlags (i32.const 0) (i32.const 4096) (i32.const 100000) (i32.const 32) (i32.const 5) (i32.const 0)))", AMPLE);
     // A value of more bytes than the chain's maxValueSize (8 MiB): the
     // service first grows its memory to hold it (129 pages more)
     let big = |bytes: u32| {
-        format!("{OPEN} (drop (memory.grow (i32.const 129))) (drop (call $kvPutFlags (local.get $h) (i32.const 16) (i32.const 2) (i32.const 65536) (i32.const {bytes}) (i32.const 0)))")
+        format!("(drop (memory.grow (i32.const 129))) (drop (call $kvPutFlags (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 65536) (i32.const {bytes}) (i32.const 0)))")
     };
     fails(
         "kvPut-value-of-maxValueSize",
@@ -1286,20 +1257,22 @@ fn cases() -> Vec<Case> {
         &big((8 << 20) + 1),
         1 << 40,
     );
-    // Handles: 64 at one time (MAX_HANDLES); the 65th open fails
+    // Handles: 64 at one time (MAX_HANDLES), the two a service starts
+    // with included; the 65th fails
     let handles = |more: u32| {
-        format!("{OPEN} (loop $next (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (local.set $n (i32.add (local.get $n) (i32.const 1))) (br_if $next (i32.lt_u (local.get $n) (i32.const {more}))))")
+        format!("(loop $next (drop (call $kvOpenAt (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 3))) (local.set $n (i32.add (local.get $n) (i32.const 1))) (br_if $next (i32.lt_u (local.get $n) (i32.const {more}))))")
     };
-    fails("kvOpenAt-to-64-handles", "", "", &handles(63), AMPLE);
-    fails("fails-host-65-handles", "", "", &handles(64), AMPLE);
-    // (a handle that was closed is free again)
+    fails("kvOpenAt-to-64-handles", "", "", &handles(62), AMPLE);
+    fails("fails-host-65-handles", "", "", &handles(63), AMPLE);
+    // (a handle that was closed is free again: 63 opens, one of them
+    // closed before the last)
     fails(
-        "kvOpenAt-65-opens-one-closed",
+        "kvOpenAt-63-opens-one-closed",
         "",
         "",
         &format!(
-            "{} (global.set $count (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (call $kvClose (global.get $count)) (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3)))",
-            handles(62)
+            "{} (global.set $count (call $kvOpenAt (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 3))) (call $kvClose (global.get $count)) (drop (call $kvOpenAt (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 3)))",
+            handles(61)
         ),
         AMPLE,
     );
@@ -1381,101 +1354,27 @@ fn cases() -> Vec<Case> {
         AMPLE,
     );
     let me = account("idxvec");
-    let own = psio::to_key(&me);
-    // The standard open, and every call that is not it
-    let (data, len) = open_at_2000(DbId::Service, &own, 1);
+    // A put through handle 1, which a service starts with to read its
+    // family's rows
     fails(
         "fails-write-through-a-handle-to-read",
-        &data,
         "",
-        &format!("(drop {}) (drop (call $importHandles (i32.const 61000) (i32.const 256))) (drop (call $kvPutFlags (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))", call_made(len, 0)),
+        "",
+        "(drop (call $kvPutFlags (i32.const 1) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))",
         AMPLE,
     );
-    let calling = |len: usize, flags: u64| format!("(drop {})", call_made(len, flags));
-    let (data, len) = open_at_2000(DbId::Service, &psio::to_key(&account("idxa")), 3);
+    // EVERY CALL IS REFUSED, WHATEVER IT NAMES (gofractally/psibase#3406;
+    // the function with nothing named is `fails-refused-call` below). The
+    // first is the call a service's library made for its own tables
+    // before every service started with its two handles: the node
+    // answered that one itself on an index thread, and answers none now.
+    let calling = |len: usize| format!("(drop {})", call_made(len));
+    let (data, len) = open_at_2000(DbId::Service, &psio::to_key(&me), 3);
     fails(
-        "fails-open-another-services-rows",
+        "fails-call-db-open-of-its-own-rows",
         &data,
         "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    let (data, len) = open_at_2000(DbId::Service, &[0u8; 8], 1);
-    fails(
-        "fails-open-the-table-of-failed-events",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    let (data, len) = open_at_2000(DbId::Service, &own[..7], 3);
-    fails(
-        "fails-open-7-bytes-to-write",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    let (data, len) = open_at_2000(DbId::Service, &own, 4);
-    fails(
-        "fails-open-no-such-mode",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    for (name, db) in [
-        ("native", DbId::Native),
-        ("writeOnly", DbId::WriteOnly),
-        ("events1", DbId::Events1),
-        ("events2", DbId::Events2),
-        ("events3", DbId::Events3),
-    ] {
-        let (data, len) = open_at_2000(db, &own, 3);
-        fails(
-            &format!("fails-open-{name}-by-number"),
-            &data,
-            "",
-            &calling(len, 0),
-            AMPLE,
-        );
-    }
-    let (data, len) = open_at_2000(DbId::Service, &own, 3);
-    fails(
-        "fails-open-with-call-flags",
-        &data,
-        "",
-        &calling(len, 1),
-        AMPLE,
-    );
-    let (data, len) = {
-        use psibase::ServiceWrapper;
-        let action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
-        call_at_2000(
-            account("idxa"),
-            action.service,
-            action.method,
-            &action.rawData,
-        )
-    };
-    fails(
-        "fails-open-as-another-sender",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    let (data, len) = call_at_2000(
-        me,
-        psibase::services::db::SERVICE,
-        psibase::MethodNumber::from("close"),
-        &Vec::new(),
-    );
-    fails(
-        "fails-call-another-action-of-db",
-        &data,
-        "",
-        &calling(len, 0),
+        &calling(len),
         AMPLE,
     );
     let (data, len) = call_at_2000(
@@ -1488,100 +1387,39 @@ fn cases() -> Vec<Case> {
         "fails-call-another-service",
         &data,
         "",
-        &calling(len, 0),
+        &calling(len),
         AMPLE,
     );
     let (data, len) = call_at_2000(me, me, psibase::MethodNumber::from("index"), &Vec::new());
-    fails("fails-call-itself", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(
-        me,
-        psibase::services::db::SERVICE,
-        psibase::MethodNumber::from("open"),
-        &vec![1, 2, 3],
-    );
-    fails(
-        "fails-open-with-arguments-that-do-not-unpack",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    // (no numbers at 3000: service 0)
-    fails(
-        "fails-call-of-no-service",
-        "(data (i32.const 3100) \"\\ff\\ff\\ff\")",
-        "",
-        &calling(3, 0),
-        AMPLE,
-    );
-    // The same three calls that are not the open, each with the arguments
-    // of an open that is allowed: the arguments do not make it one
-    let good = {
-        use psibase::ServiceWrapper;
-        let action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
-        action.rawData.to_vec()
+    fails("fails-call-itself", &data, "", &calling(len), AMPLE);
+    // The whole prefix of a handle is held to maxKeySize (128: these
+    // chains have the default configuration). Handle 0 has the 8 bytes of
+    // the account: 120 more open beneath it, and the event writes a row
+    // under them with an empty key; 121 do not.
+    let beneath = |more: usize| {
+        (
+            format!("(data (i32.const 3100) \"{}\")", "\\5a".repeat(more)),
+            format!(
+                "(call $kvOpenAt (i32.const 0) (i32.const 3100) (i32.const {more}) (i32.const 3))"
+            ),
+        )
     };
-    let (data, len) = call_at_2000(
-        me,
-        psibase::services::db::SERVICE,
-        psibase::MethodNumber::from("close"),
-        &good,
-    );
+    let (data, open) = beneath(120);
     fails(
-        "fails-call-another-action-of-db-with-the-arguments-of-an-open",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    let (data, len) = call_at_2000(
-        me,
-        account("idxa"),
-        psibase::MethodNumber::from("open"),
-        &good,
-    );
-    fails(
-        "fails-call-another-service-with-the-arguments-of-an-open",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    let (data, len) = call_at_2000(me, me, psibase::MethodNumber::from("open"), &good);
-    fails(
-        "fails-call-itself-with-the-arguments-of-an-open",
-        &data,
-        "",
-        &calling(len, 0),
-        AMPLE,
-    );
-    // The prefix of an open is held to maxKeySize (128: these chains have
-    // the default configuration). One of 128 bytes opens, and the event
-    // writes a row under it with an empty key; one of 129 does not.
-    let prefix = |len: usize| {
-        let mut prefix = own.clone();
-        prefix.resize(len, 0x5a);
-        prefix
-    };
-    let (data, len) = open_at_2000(DbId::Service, &prefix(128), 3);
-    fails(
-        "open-prefix-of-maxKeySize",
+        "kvOpenAt-prefix-of-maxKeySize",
         &data,
         "",
         &format!(
-                "(if (i64.lt_s {} (i64.const 0)) (then unreachable)) \
-                 (local.set $n (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256)))) \
-                 (drop (call $kvPutFlags (i32.load (i32.add (i32.const 60996) (local.get $n))) (i32.const 16) (i32.const 0) (i32.const 32) (i32.const 5) (i32.const 0)))",
-            call_made(len, 0)
+            "(drop (call $kvPutFlags {open} (i32.const 16) (i32.const 0) (i32.const 32) (i32.const 5) (i32.const 0)))"
         ),
         AMPLE,
     );
-    let (data, len) = open_at_2000(DbId::Service, &prefix(129), 3);
+    let (data, open) = beneath(121);
     fails(
-        "fails-open-prefix-longer-than-maxKeySize",
+        "fails-kvOpenAt-prefix-longer-than-maxKeySize",
         &data,
         "",
-        &calling(len, 0),
+        &format!("(drop {open})"),
         AMPLE,
     );
 
@@ -1604,31 +1442,8 @@ fn cases() -> Vec<Case> {
             "",
             "",
             &format!(
-                "{OPEN} (if {IS_FIRST} (then {PUT} unreachable)) \
-                 (if (i64.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)) (i64.const -1)) (then unreachable))"
-            ),
-        )),
-        events: vec![long(), event(AMPLE)],
-        edge: false,
-    });
-    // What an open leaves to be imported is the event's: the first event
-    // opens and does not call importHandles; the second, of the same
-    // instance, calls it and is given no handle (it fails otherwise).
-    let (data, len) = open_at_2000(DbId::Service, &own, 3);
-    two.push(Case {
-        name: "an-open-is-not-left-for-the-next-event-to-import".to_string(),
-        thread: 3,
-        code: Code::Module(service(
-            &data,
-            "",
-            &format!(
-                "(if {IS_FIRST} \
-                   (then (if (i64.lt_s {} (i64.const 0)) (then unreachable)) \
-                         (global.set $count (i32.const 1))) \
-                   (else (if (i32.ne (global.get $count) (i32.const 1)) (then unreachable)) \
-                         (local.set $n (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256)))) \
-                         (if (i32.ne (local.get $n) (i32.const 0)) (then unreachable))))",
-                call_made(len, 0)
+                "(if {IS_FIRST} (then {PUT} unreachable)) \
+                 (if (i64.ne (call $kvGet (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)) (i64.const -1)) (then unreachable))"
             ),
         )),
         events: vec![long(), event(AMPLE)],
@@ -1710,7 +1525,7 @@ fn cases() -> Vec<Case> {
         SHA256_IMPORT,
         &sha256_check(4096, 1100, 8192, &psibase::sha256(&[0u8; 1100]).into()),
     );
-    first("thread-1-kvPut", "", &format!("{OPEN} {PUT}"));
+    first("thread-1-kvPut", "", PUT);
     first(
         "thread-1-indexSetRoot",
         "",
@@ -1759,17 +1574,19 @@ fn index_event_vectors() {
         "# The node gives the service the action index (index-bytes-vectors.txt, index-action) as sender 0.",
         "# A case named X/least states the least gas with which the event of case X ends, and X/short one less.",
         "# The chain has no configuration row: maxKeySize is 128.",
+        "# A service has its rows through the two handles it starts with (gofractally/psibase#3406): 0, its own",
+        "# rows in the thread's events database, to read and write, and 1, its family's rows there, to read.",
+        "# It makes no call for them, and every call it makes is refused.",
         "#",
         "# Cases whose outcome needs a word (the events of a case with two tell each other apart by their value):",
-        "#   open-prefix-of-maxKeySize  the service opens its database with a prefix of 128 bytes and writes a row",
-        "#       under it with an empty key; with one byte more the open is refused (fails-open-prefix-longer-...).",
-        "#   fails-call-...-with-the-arguments-of-an-open  a call to another action of db, to another service and",
-        "#       to the service itself, each with the packed arguments of an open that is allowed.",
+        "#   kvOpenAt-prefix-of-maxKeySize  the service opens beneath handle 0 with 120 bytes more (128 with the 8",
+        "#       of its account) and writes a row under them with an empty key; with one byte more the open is",
+        "#       refused (fails-kvOpenAt-prefix-longer-...).",
+        "#   fails-call-db-open-of-its-own-rows  the call db::open(service, the account's 8 bytes, read and write),",
+        "#       which a service's library made for its own tables before every service started with handle 0:",
+        "#       refused like every call.",
         "#   the-write-of-a-failed-event-is-taken-back  event 0 writes a row and fails; event 1 fails if it finds",
         "#       the row, and ends.",
-        "#   an-open-is-not-left-for-the-next-event-to-import  event 0 opens and does not call importHandles;",
-        "#       event 1, of the same instance (it fails if its global is not what event 0 left), calls",
-        "#       importHandles and fails unless the list it is given is empty (no bytes).",
     ]
     .iter()
     .map(|line| line.to_string())
@@ -1887,12 +1704,12 @@ fn index_event_vectors() {
         DATABASE_CALL + 7 * HOST_BYTE + 7
     );
     assert_eq!(
-        used["kvPut-2-5"] - used["open"],
+        used["kvPut-2-5"] - used["empty"],
         DATABASE_CALL + 7 * HOST_BYTE + 7
     );
     // a read pays for the key it gives and for what it finds
     assert_eq!(
-        used["kvGet-none"] - used["open"],
+        used["kvGet-none"] - used["empty"],
         DATABASE_CALL + 2 * HOST_BYTE + 7
     );
     assert_eq!(
@@ -1903,7 +1720,8 @@ fn index_event_vectors() {
         used["kvRemove"] - used["kvPut-2-5"],
         DATABASE_CALL + 2 * HOST_BYTE + 4
     );
-    assert_eq!(used["kvClose"] - used["open"], HOST_CALL + 2);
+    // (the close, and the one operator that calls it)
+    assert_eq!(used["kvClose"] - used["kvOpenAt"], HOST_CALL + 1);
     // a scan pays for the key it starts at, for each row it steps over,
     // and for the bytes of its answer: the 17 of an answer without rows,
     // and for a row its value's size (4), its key (2 and the key) and its
@@ -1911,7 +1729,7 @@ fn index_event_vectors() {
     let scan_row = psinode_native::index_gas::SCAN_ROW;
     let remove_row = psinode_native::index_gas::REMOVE_ROW;
     assert_eq!(
-        used["kvScan-none"] - used["open"],
+        used["kvScan-none"] - used["empty"],
         DATABASE_CALL + (2 + 17) * HOST_BYTE + 11
     );
     assert_eq!(
@@ -1924,7 +1742,7 @@ fn index_event_vectors() {
     // a removal of a range pays for the key it starts at and, for each
     // row it removes, REMOVE_ROW and the row's key
     assert_eq!(
-        used["kvRemoveRange-none"] - used["open"],
+        used["kvRemoveRange-none"] - used["empty"],
         DATABASE_CALL + 2 * HOST_BYTE + 8
     );
     assert_eq!(
@@ -1966,16 +1784,15 @@ fn index_event_vectors() {
     );
     assert_eq!(outcomes["start-out-of-gas"], [Outcome::Fails; 3]);
     assert!(matches!(
-        outcomes["open-prefix-of-maxKeySize"][..],
+        outcomes["kvOpenAt-prefix-of-maxKeySize"][..],
         [Outcome::Ends(_)]
     ));
+    // (refused as every function an index service may not call is, and
+    // not answered)
+    assert_eq!(outcomes["fails-refused-call"], [Outcome::Fails]);
     assert!(matches!(
         outcomes["the-write-of-a-failed-event-is-taken-back"][..],
         [Outcome::Fails, Outcome::Ends(_)]
-    ));
-    assert!(matches!(
-        outcomes["an-open-is-not-left-for-the-next-event-to-import"][..],
-        [Outcome::Ends(_), Outcome::Ends(_)]
     ));
     // The thread of the services that cannot fail counts nothing
     for name in [

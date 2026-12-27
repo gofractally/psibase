@@ -89,8 +89,10 @@ enum Load {
     Returns,
     /// A request to `idxslow` alone, with 1,000,000 of gas.
     Slow,
-    /// A request to `idxcall` on thread 1, which calls a service.
-    Calls,
+    /// A request to this service on thread 3, which makes a call:
+    /// `idxcall` calls another index service, `idxopens` calls `db::open`
+    /// for its own rows.
+    Calls(&'static str),
     /// A request to `idxfail` alone, with a value of this many bytes.
     Fails(u32),
     /// A request to `idxbench` on thread 3, which does case this of
@@ -113,10 +115,10 @@ enum Load {
     /// event fails, after it has stored and reported, when it is this
     /// many-th event of its instance ([`rooting`]).
     Rooting(u32),
-    /// A request to each of `idxown`, `idxpeek` and `idxnum` on thread 3.
-    /// The first is an ordinary service without a flag and stores what it
-    /// is given in its standard database; the second asks for `idxown`'s
-    /// rows; the third opens a database by its number.
+    /// A request to each of `idxown` and `idxnum` on thread 3. The first
+    /// is an ordinary service without a flag and stores what it is given
+    /// through the handle it starts with; the second opens a database by
+    /// its number.
     Open,
     /// A request to `idxown` on thread 3, and a call to a service beside
     /// it (not privileged) that reads `idxown`'s count in `events3` from
@@ -143,9 +145,6 @@ enum Load {
     /// Two requests to `idxa` on thread 3 with this gas each; the
     /// transaction then fails unless `indexGasStated` says the third.
     Stated(u64, u64, u64),
-    /// A request to `idxforge` on thread 1, which writes to the table of
-    /// failed events.
-    Forge,
     /// Two requests to `idxmem` on thread 2 and one to `idxmemf` on
     /// thread 3, which keep counters in their memory. A transaction with
     /// an action fails after it has made them.
@@ -172,6 +171,18 @@ enum Load {
     /// whole share of sequence numbers for every event, and one number
     /// more if the byte is 1.
     SequenceShare,
+    /// The two handles a service starts with (gofractally/psibase#3406).
+    /// Three requests on thread 3: to the account beside `idxzero`, to
+    /// `idxzero` and to `idxone` ([`starting`]); and a call of `idxzero`
+    /// in the transaction. None of the three calls a service.
+    Starting,
+    /// A request to `idxa`; and `transact`, which is privileged and so may
+    /// open a database by its number, writes the write-only database
+    /// (`events0`) by the size of the transaction's action: with 1,000
+    /// bytes a put of the first key above the table of failed events,
+    /// with 1,600 a put of a key of that table, with 2,200 a remove of
+    /// that key.
+    Events0,
 }
 
 /// A `transact` that, for every transaction, reads the count row of
@@ -186,18 +197,24 @@ fn transact(load: Load) -> Vec<u8> {
             ],
         );
     }
-    let request = |gas: u64, thread: u32, service: &str, key: (u32, u32), value: (u32, u32)| {
+    let request_to = |gas: u64,
+                      thread: u32,
+                      service: AccountNumber,
+                      key: (u32, u32),
+                      value: (u32, u32)| {
         format!(
             "(call $indexEvent (i64.const {gas}) (i32.const {thread}) (i64.const {}) (i32.const {}) (i32.const {}) (i32.const {}) (i32.const {}) (i32.const 0))",
-            account(service).value as i64, key.0, key.1, value.0, value.1
+            service.value as i64, key.0, key.1, value.0, value.1
         )
+    };
+    let request = |gas: u64, thread: u32, service: &str, key: (u32, u32), value: (u32, u32)| {
+        request_to(gas, thread, account(service), key, value)
     };
     let second = 1_000_000_000u64;
     let a = match load {
         Load::Memory => request(second, 2, "idxmem", (32, 2), (40, 5)),
-        Load::Forge => request(second, 3, "idxforge", (32, 2), (40, 5)),
         Load::Slow => request(1_000_000, 2, "idxslow", (32, 2), (40, 5)),
-        Load::Calls => request(second, 3, "idxcall", (32, 2), (40, 5)),
+        Load::Calls(caller) => request(second, 3, caller, (32, 2), (40, 5)),
         Load::Fails(len) => request(second, 3, "idxfail", (48, 1), (2048, len)),
         Load::RootValue(len) => request(0, 1, "idxroot", (32, 2), (2048, len)),
         Load::Tree(..) | Load::Rooting(_) => request(0, 1, "idxtree", (32, 2), (40, 5)),
@@ -209,6 +226,7 @@ fn transact(load: Load) -> Vec<u8> {
         // (zeros, clear of where the transaction is placed)
         Load::Key(len) => request(second, 3, "idxa", (8192, len), (40, 5)),
         Load::Stated(first, _, _) => request(first, 3, "idxa", (32, 2), (40, 5)),
+        Load::Starting => request_to(second, 3, beside("idxzero", 1), (32, 2), (40, 5)),
         Load::Span(ptr, len, flags) => {
             let call = request(second, 3, "idxa", (32, 2), (ptr, len));
             let end = "(i32.const 0))";
@@ -251,15 +269,7 @@ fn transact(load: Load) -> Vec<u8> {
     } else if load == Load::Open {
         rest += &format!(
             "(drop {})\n",
-            request(second, 3, "idxpeek", (48, 1), (40, 5))
-        );
-        rest += &format!(
-            "(drop {})\n",
             request(second, 3, "idxnum", (48, 1), (40, 5))
-        );
-        rest += &format!(
-            "(drop {})\n",
-            request(second, 3, "idxnumdb", (48, 1), (40, 5))
         );
     } else if let Load::Outside(_) = load {
         // (a call to the service that reads `idxown`'s rows from outside)
@@ -291,6 +301,41 @@ fn transact(load: Load) -> Vec<u8> {
             "(if (i32.gt_u (local.get $size) (i32.const 800)) (then (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 3000) (i32.const {key_len}) (i32.const 3100) (i32.const {value_len}))))\n",
             native = DbId::Native as u32,
         );
+    } else if load == Load::Starting {
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 3, "idxzero", (48, 1), (40, 5))
+        );
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 3, "idxone", (48, 1), (40, 5))
+        );
+        // (and `idxzero` is called in the transaction itself)
+        rest += &format!(
+            "(if (i64.lt_s (call $call (i64.const {}) (i64.const {}) (i64.const {}) (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 5300) (i32.const 64)) (i64.const 0)) (then unreachable))\n",
+            psibase::TRANSACTION_SERVICE.value as i64,
+            account("idxzero").value as i64,
+            psibase::MethodNumber::from("put").value as i64,
+        );
+    } else if load == Load::Events0 {
+        // (a key of the table of failed events is at 320; at 368 ten zero
+        // bytes and a 1, the first key above the table; `hello` at 40)
+        let open = format!(
+            "(call $kvOpen (i32.const {}) (i32.const 0) (i32.const 0) (i32.const 2))",
+            DbId::WriteOnly as u32
+        );
+        let in_table = format!(
+            "{open} (i32.const 320) (i32.const {})",
+            psio::to_key(&psibase::failed_index_event_key(3, 2)).len()
+        );
+        rest += &format!(
+            "(if (i32.gt_u (local.get $size) (i32.const 2000))
+               (then (call $kvRemove {in_table}))
+               (else (if (i32.gt_u (local.get $size) (i32.const 1400))
+                 (then (call $kvPut {in_table} (i32.const 40) (i32.const 5)))
+                 (else (if (i32.gt_u (local.get $size) (i32.const 800))
+                   (then (call $kvPut {open} (i32.const 368) (i32.const 11) (i32.const 40) (i32.const 5))))))))\n"
+        );
     } else if load == Load::Memory {
         rest += &format!(
             "(drop {})\n",
@@ -311,9 +356,8 @@ fn transact(load: Load) -> Vec<u8> {
             | Load::Key(_)
             | Load::Span(..)
             | Load::Stated(..)
-            | Load::Forge
             | Load::Slow
-            | Load::Calls
+            | Load::Calls(_)
             | Load::Expiry
             | Load::Fails(_)
             | Load::RootValue(_)
@@ -326,6 +370,7 @@ fn transact(load: Load) -> Vec<u8> {
             | Load::SlowIfAction
             | Load::Sequence
             | Load::SequenceShare
+            | Load::Starting
     ) {
         // B: its key is A's event number, its value what was read
         rest += &format!(
@@ -439,24 +484,17 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
   {IMPORTS}
   (memory (export "memory") 1)
   (global $g (mut i32) (i32.const 0))
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func $called (param i64 i64 i32)
-    (local $h i32)
-    ;; (opened once: the instance, and the handle with it, is kept for
-    ;; the block)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
-    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (global.set $g (i32.add (global.get $g) (i32.const 1)))
     (i32.store (i32.const 100) (global.get $g))
     (i32.store (i32.const 104) (i32.add (i32.load (i32.const 104)) (i32.const 1)))
     (i32.store8 (i32.const 23) (i32.const 101))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 100) (i32.const 8))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 100) (i32.const 8))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
     {fail}))
 "#,
     ))
@@ -478,23 +516,18 @@ fn sequencing() -> Vec<u8> {
   {IMPORTS}
   {GET_SEQUENCE}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func $called (param $self i64) (param $sender i64) (param $size i32)
-    (local $h i32)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get $self)))))
-    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (i64.store (i32.const 64) (call $getSequence))
     (i64.store (i32.const 72) (call $getSequence))
     (i32.store8 (i32.const 23) (i32.const 115))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
     (i32.store8 (i32.const 23) (i32.const 101))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))
     (if (i32.eq (i32.load8_u (i32.add (i32.const 1023) (local.get $size))) (i32.const 1))
       (then unreachable))))
 "#,
@@ -513,16 +546,11 @@ fn sharing() -> Vec<u8> {
   {IMPORTS}
   {GET_SEQUENCE}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
   (func $called (param $self i64) (param $sender i64) (param $size i32)
-    (local $h i32)
     (local $left i32)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get $self)))))
-    (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (i64.store (i32.const 64) (call $getSequence))
     (local.set $left (i32.const 1022))
     (loop $l
@@ -533,9 +561,9 @@ fn sharing() -> Vec<u8> {
     (if (i32.eq (i32.load8_u (i32.add (i32.const 1023) (local.get $size))) (i32.const 1))
       (then (drop (call $getSequence))))
     (i32.store8 (i32.const 23) (i32.const 115))
-    (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
+    (call $kvPut (i32.const 0) (i32.const 23) (i32.const 5) (i32.const 64) (i32.const 16))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
-    (call $kvPut (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4))))
 "#,
     ))
 }
@@ -562,8 +590,8 @@ fn remembered(rows: &Map) -> Vec<(u32, u32)> {
 
 /// What `idxbench` can be made to do: a name, how many turns an event
 /// makes, what it does once before them, and what it does each turn. `$h`
-/// is a handle on its database, `$i` the turn; a key of 8 bytes is at
-/// 1024 and a value at 65536.
+/// is the handle on its own rows (0, which it starts with), `$i` the turn;
+/// a key of 8 bytes is at 1024 and a value at 65536.
 const BENCH: &[(&str, u32, &str, &str)] = &[
     ("a turn of the loop and nothing else", 200_000, "", ""),
     ("kvOpenAt and kvClose", 5_000, "", "(call $kvClose (call $kvOpenAt (local.get $h) (i32.const 0) (i32.const 0) (i32.const 1)))"),
@@ -650,8 +678,8 @@ fn bench(_db: DbId, case: usize) -> Vec<u8> {
   (memory (export "memory") 32)
   (data (i32.const 1024) "k")
   (func $called (param i64 i64 i32)
+    ;; (`$h` is 0: the handle on its own rows)
     (local $h i32) (local $i i32)
-    (local.set $h (call $own (local.get 0)))
     {before}
     (loop $next
       {each}
@@ -672,7 +700,7 @@ fn slow(_db: DbId) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 16) "y")
   (func $called (param i64 i64 i32)
-    (call $kvPut (call $own (local.get 0))
+    (call $kvPut (i32.const 0)
       (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
     (loop $forever (br $forever))))
 "#,
@@ -688,16 +716,13 @@ fn spinning(_db: DbId, turns: u64) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "s")
   (func $called (param i64 i64 i32)
     (local $i i64)
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
     (loop $turn
       (local.set $i (i64.add (local.get $i) (i64.const 1)))
       (br_if $turn (i64.lt_u (local.get $i) (i64.const {turns}))))
-    (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))))
 "#,
     ))
 }
@@ -811,7 +836,7 @@ fn querying() -> Vec<u8> {
 /// Writes the services of the live run into the directory
 /// `PSINODE_INDEX_LIVE_WASM` names (`psinode/live/index_requests_live.py`
 /// says what each is for). The index services are ordinary services:
-/// none has the privileged flag, and each opens its standard database.
+/// none has the privileged flag, and each has its rows through handle 0.
 #[test]
 #[ignore]
 fn write_live_services() {
@@ -924,13 +949,14 @@ fn write_live_services() {
     .unwrap();
 }
 
-/// An index service `caller` that asks for a part of the standard database
-/// that is not its own: `prefix`, to read and write, by the call every
-/// service's library makes (`db::open`). `db`: the database it names.
-fn opening(caller: &str, db: DbId, prefix: &[u8]) -> Vec<u8> {
+/// An index service that makes the call a service's library made for its
+/// own tables before every service started with its two handles
+/// (gofractally/psibase#3406): `db::open` of the `service` database under
+/// `prefix`, to read and write. On an index thread the node answered that
+/// one call itself. It answers none now.
+fn opening(prefix: &[u8]) -> Vec<u8> {
     use psibase::ServiceWrapper;
-    let action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), 3);
-    let _ = caller;
+    let action = psibase::services::db::Wrapper::pack().open(DbId::Service, prefix.to_vec(), 3);
     let (bytes, len) = escaped(&action.rawData);
     let to = format!(
         "(i64.const {}) (i64.const {})",
@@ -943,10 +969,59 @@ fn opening(caller: &str, db: DbId, prefix: &[u8]) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 2000) "{bytes}")
   (func $called (param i64 i64 i32)
-    (drop (call $call (local.get 0) {to} (i32.const 2000) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64)))
-    (drop (call $importHandles (i32.const 61000) (i32.const 256)))
-    (call $kvPut (i32.const 0) (i32.const 2000) (i32.const 1) (i32.const 2000) (i32.const 1))))
+    (drop (call $call (local.get 0) {to} (i32.const 2000) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64)))))
 "#,
+    ))
+}
+
+/// A service that calls nobody and names no handle but the two it starts
+/// with (gofractally/psibase#3406). `beside`: the last byte of the account
+/// beside it, whose row `s` it reads through handle 1.
+///
+/// Given an index event it puts row `e` through handle 0, reads the row
+/// `s` of the account beside it through handle 1, and keeps what that
+/// read answered as row `r` (the size in 8 bytes, then 8 bytes of the
+/// value). Before that it calls `importHandles` and fails unless the list
+/// is empty (no bytes): nothing can have been handed to an index service.
+/// Called by any other method (in a transaction) it puts row `t` through
+/// handle 0.
+fn starting(beside: u8) -> Vec<u8> {
+    let method_at = method_at();
+    assemble(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (data (i32.const 16) "etr")
+  (data (i32.const 20) "\{beside:02x}s")
+  (func $called (param i64 i64 i32)
+    (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {index}))
+      (then
+        (if (i64.ne (call $importHandles (i32.const 61000) (i32.const 256)) (i64.const 0)) (then unreachable))
+        (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
+        (i64.store (i32.const 64)
+          (call $kvGet (i32.const 1) (i32.const 20) (i32.const 2) (i32.const 72) (i32.const 8) (i32.const 0)))
+        (call $kvPut (i32.const 0) (i32.const 18) (i32.const 1) (i32.const 64) (i32.const 16)))
+      (else
+        (call $kvPut (i32.const 0) (i32.const 17) (i32.const 1) (i32.const 17) (i32.const 1))))))
+"#,
+        index = psibase::MethodNumber::from("index").value as i64,
+    ))
+}
+
+/// An index service that puts row `key` through this handle, of the two a
+/// service starts with, and calls nobody.
+fn putting(handle: u32, key: &str) -> Vec<u8> {
+    assemble(format!(
+        r#"
+(module
+  {IMPORTS}
+  (memory (export "memory") 1)
+  (data (i32.const 16) "{key}")
+  (func $called (param i64 i64 i32)
+    (call $kvPut (i32.const {handle}) (i32.const 16) (i32.const {len}) (i32.const 16) (i32.const {len}))))
+"#,
+        len = key.len(),
     ))
 }
 
@@ -993,18 +1068,15 @@ fn rooting(fails_at: u32) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 2)
-  (global $opened (mut i32) (i32.const -1))
   (global $seen (mut i32) (i32.const 0))
   (data (i32.const 16) "n")
   (func $called (param i64 i64 i32)
     (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block})) (then (return)))
-    (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
     (global.set $seen (i32.add (global.get $seen) (i32.const 1)))
     (i32.store (i32.const 64) (i32.const 0))
-    (drop (call $kvGet (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4) (i32.const 0)))
+    (drop (call $kvGet (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4) (i32.const 0)))
     (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
-    (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
+    (call $kvPut (i32.const 0) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
     (call $indexSetRoot (i32.const 64) (i32.const 32))
     (if (i32.eq (global.get $seen) (i32.const {fails_at})) (then unreachable))))
 "#,
@@ -1123,7 +1195,7 @@ fn genesis(load: Load) -> SignedTransaction {
         services: vec![
             GenesisService::of_module(psibase::TRANSACTION_SERVICE, privileged, 1, &transact(load)),
             // No index service has the privileged flag (but `idxnum`, which
-            // is there to be refused): each opens its standard database.
+            // is there to be refused): each has its rows through handle 0.
             service("idxa", 0, store(DbId::Events3, false)),
             service("idxb", 0, store(DbId::Events2, false)),
             service(
@@ -1143,7 +1215,7 @@ fn genesis(load: Load) -> SignedTransaction {
                 CodeRow::INDEX_CANNOT_FAIL,
                 store(DbId::Events1, true),
             ),
-            // (no privileged flag: the standard database needs none)
+            // (no privileged flag: handle 0 needs none)
             service(
                 "idxtree",
                 CodeRow::INDEX_CANNOT_FAIL,
@@ -1156,29 +1228,14 @@ fn genesis(load: Load) -> SignedTransaction {
             // (as `idxroot`, and not one that cannot fail)
             service("idxlate", 0, store(DbId::Events1, false)),
             service("idxslow", 0, slow(DbId::Events2)),
-            // (asks for the node's table of failed events, under account 0)
-            service("idxforge", 0, opening("idxforge", DbId::Service, &[0u8; 8])),
             service("idxcall", 0, calling("idxcall")),
-            // An ordinary service: no flag, and the standard database
+            // (asks `db` for its own rows, as a service's library did
+            // before the two handles)
+            service("idxopens", 0, opening(&psio::to_key(&account("idxopens")))),
+            // An ordinary service: no flag, and its rows through handle 0
             service("idxown", 0, store(DbId::Events3, false)),
-            // (asks for `idxown`'s rows)
-            service(
-                "idxpeek",
-                0,
-                opening("idxpeek", DbId::Service, &psio::to_key(&account("idxown"))),
-            ),
             // (privileged, and names a database)
             service("idxnum", privileged, numbering(DbId::Events3)),
-            // (names its own thread's database in the standard call)
-            service(
-                "idxnumdb",
-                0,
-                opening(
-                    "idxnumdb",
-                    DbId::Events3,
-                    &psio::to_key(&account("idxnumdb")),
-                ),
-            ),
             // The stand-in for `db`, and two services beside `idxown`
             // that read its rows from outside
             service("db", privileged, opener()),
@@ -1229,6 +1286,14 @@ fn genesis(load: Load) -> SignedTransaction {
     }
     if load == Load::Sequence {
         data.services.push(service("idxseq", 0, sequencing()));
+    }
+    if load == Load::Starting {
+        let sibling = beside("idxzero", 1);
+        data.services
+            .push(service("idxzero", 0, starting(psio::to_key(&sibling)[7])));
+        data.services
+            .push(GenesisService::of_module(sibling, 0, 1, &putting(0, "s")));
+        data.services.push(service("idxone", 0, putting(1, "w")));
     }
     if load == Load::SequenceShare {
         data.services.push(service("idxseq", 0, sharing()));
@@ -2028,12 +2093,11 @@ fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
 /// it is on, it just sees the 'standard database' mapped like other
 /// services, only native knows that it mapped a different dedicated db".
 ///
-/// A service without a flag, which opens its standard database the way
-/// every service's library does, is an index service as it stands: its
-/// rows are in its thread's `events` database under its account, and
-/// nothing is in the `service` database. It cannot reach another
-/// service's rows, and no service on an index thread opens a database by
-/// its number, with the privileged flag or through the standard call.
+/// A service without a flag, which reaches its rows through the handle
+/// every service starts with, is an index service as it stands: its rows
+/// are in its thread's `events` database under its account, and nothing
+/// is in the `service` database. No service on an index thread opens a
+/// database by its number, with the privileged flag or without.
 /// What a failed event reported is taken back with what it wrote: the
 /// header's root is the last one the root service reported in an event of
 /// the block that did not fail, and zero if there is none. (The root
@@ -2115,23 +2179,23 @@ fn an_ordinary_service_is_an_index_service_with_its_standard_database() {
     let (genesis_block, _) = node.produce_genesis(Load::Open);
     follower.apply(&genesis_block).unwrap();
     let (block, id) = node.produce(2);
-    // Of a transaction's four requests the first is indexed (`idxown`)
-    // and the others fail (`idxpeek`, `idxnum`, `idxnumdb`)
-    assert_eq!(record_of(&block).unwrap(), (8, vec![1, 2, 3, 5, 6, 7]));
+    // Of a transaction's two requests the first is indexed (`idxown`)
+    // and the second fails (`idxnum`)
+    assert_eq!(record_of(&block).unwrap(), (4, vec![1, 3]));
     let events3 = node.rows(DbId::Events3);
     assert_eq!(
         failed_events(&events3)
             .iter()
             .map(|row| row.2)
             .collect::<Vec<_>>(),
-        ["idxpeek", "idxnum", "idxnumdb", "idxpeek", "idxnum", "idxnumdb"].map(account)
+        ["idxnum", "idxnum"].map(account)
     );
     // `idxown`'s rows: its count and its two events, under its account,
     // in the database of the thread its requests named
     let own = rows_of(&events3, "idxown");
     assert_eq!(own.len(), 3);
     assert_eq!(stored(&events3).len(), 2);
-    assert_eq!(events3.len(), 3 + 6);
+    assert_eq!(events3.len(), 3 + 2);
     assert!(events3.contains_key(&key_of("idxown", b"n")));
     // Nothing of it is in the `service` database, or in another thread's
     assert!(node
@@ -2585,7 +2649,7 @@ fn an_event_out_of_gas_fails_the_same_on_every_node() {
 /// first database call fails there, on every node.
 #[test]
 fn a_host_call_is_paid_in_gas() {
-    use psinode_native::index_gas::{DATABASE_CALL, HOST_CALL};
+    use psinode_native::index_gas::DATABASE_CALL;
     let run = |name: &str, gas: u64| {
         let mut producer = Node::new(&format!("{name}-producer"), Mode::Threads);
         let mut inline = Node::new(&format!("{name}-inline"), Mode::Inline);
@@ -2602,18 +2666,19 @@ fn a_host_call_is_paid_in_gas() {
         assert_eq!(follower.threads().stats().gas_used, used);
         (record_of(&block), used)
     };
-    // `idxa` reads its action, opens its database, and reads and writes
-    // rows. Less than one database call: it fails at the first, with all
+    // `idxa` reads a row and writes two, through the handle it starts
+    // with. Less than one database call: it fails at the first, with all
     // its gas gone.
     assert_eq!(
         run("gas-short", DATABASE_CALL - 1),
         (Some((1, vec![0])), DATABASE_CALL - 1)
     );
-    // Enough: what it used is mostly what the host took
+    // Enough: what it used is mostly what the host took, for its three
+    // database calls
     let (record, used) = run("gas-enough", 1_000_000);
     assert_eq!(record, None);
     assert!(
-        used > 2 * DATABASE_CALL + 2 * HOST_CALL && used < 10 * DATABASE_CALL,
+        used > 3 * DATABASE_CALL && used < 4 * DATABASE_CALL,
         "{used}"
     );
 }
@@ -2789,31 +2854,143 @@ fn a_threads_failure_keeps_its_kind_through_the_join() {
     }
 }
 
-/// An index service is alone with its database: a call to another service
-/// is refused, and the event that made it fails.
+/// THE TWO HANDLES AN INDEX SERVICE STARTS WITH ARE OF ITS THREAD'S
+/// DATABASE (gofractally/psibase#3406, rule 5). A service that calls
+/// nobody puts a row through handle 0 in its event: the row is in the
+/// thread's `events` database under the service's account, and not in the
+/// service database. The same account, called in a transaction, puts
+/// through handle 0 too, and that row is in the service database only.
+/// Through handle 1 the event reads the row the account beside it wrote on
+/// the same thread; a put through handle 1 fails the event.
 #[test]
-fn an_index_service_cannot_call_another_service() {
-    let mut producer = Node::new("calls", Mode::Threads);
-    let (genesis_block, _) = producer.produce_genesis(Load::Calls);
-    let (block, id) = producer.produce(1);
-    assert_eq!(record_of(&block).unwrap(), (1, vec![0]));
-    let events1 = producer.rows(DbId::Events3);
-    assert_eq!(failed_events(&events1), [(3, 0, account("idxcall"))]);
-    assert_eq!(events1.len(), 1);
-    let mut follower = Node::new("calls-follower", Mode::Threads);
+fn an_index_services_starting_handles_are_of_its_threads_database() {
+    let mut node = Node::new("starting", Mode::Threads);
+    let mut follower = Node::new("starting-follower", Mode::Inline);
+    let (genesis_block, _) = node.produce_genesis(Load::Starting);
     follower.apply(&genesis_block).unwrap();
+    let (block, id) = node.produce(1);
+    // Of the three requests the last fails: `idxone` puts through handle 1
+    assert_eq!(record_of(&block).unwrap(), (3, vec![2]));
+    let events3 = node.rows(DbId::Events3);
+    assert_eq!(failed_events(&events3), [(3, 2, account("idxone"))]);
+    let sibling = psio::to_key(&beside("idxzero", 1));
+    let own = psio::to_key(&account("idxzero"));
+    assert_eq!(sibling[..7], own[..7]);
+    // The thread's database: the row of the account beside, and the two
+    // rows of `idxzero`'s event. What handle 1 read there is that row
+    // (1 byte, `s`)
+    let read = [&1u64.to_le_bytes()[..], b"s", &[0; 7]].concat();
+    let rows: Map = [
+        (key_of("idxzero", b"e"), b"e".to_vec()),
+        (key_of("idxzero", b"r"), read),
+        ([&sibling[..], b"s"].concat(), b"s".to_vec()),
+    ]
+    .into_iter()
+    .collect();
+    let indexed: Map = events3
+        .iter()
+        .filter(|(key, _)| key.starts_with(&own[..7]))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    assert_eq!(indexed, rows);
+    assert_eq!(events3.len(), rows.len() + 1);
+    assert!(node.rows(DbId::Events2).is_empty() && node.rows(DbId::Events1).is_empty());
+    // The service database: the row the transaction's call put, alone
+    let service: Map = [(key_of("idxzero", b"t"), b"t".to_vec())]
+        .into_iter()
+        .collect();
+    assert_eq!(node.rows(DbId::Service), service);
     assert_eq!(follower.apply(&block).unwrap(), id);
-    // Why it failed, as a node says it that is given the block without
-    // the mark
+    assert_eq!(follower.events(), node.events());
+    // Why the third failed, as a node says it that is given the block
+    // without the mark
     let mut unmarked = block.clone();
     unmarked.failedEvents = None;
-    let mut other = Node::new("calls-unmarked", Mode::Threads);
+    let mut other = Node::new("starting-unmarked", Mode::Threads);
     other.apply(&genesis_block).unwrap();
     let error = other.apply(&unmarked).unwrap_err();
+    let family: String = psio::to_key(&account("idxone"))[..7]
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
     assert!(
-        error.contains("an index service cannot call another service"),
+        error.contains(&format!(
+            "Cannot write to this db handle db=19 prefix={family} mode=1"
+        )),
         "{error}"
     );
+}
+
+/// THE TABLE OF FAILED EVENTS IS THE NODE'S, in every `events` database:
+/// a service's put or remove under the table's prefix is refused
+/// (`check_not_failed_events_table`). No index service reaches the table
+/// to write: handle 0 is under its own account, and handle 1 only reads.
+/// A transaction does. `events0` is the write-only database, and a
+/// service that may open databases opens it by its number and writes it:
+/// its put of a key of the table and its remove of that key are refused
+/// in the guard's words, and its put of the first key above the table is
+/// taken.
+#[test]
+fn a_service_cannot_write_the_table_of_failed_events() {
+    let table = psio::to_key(&psibase::failed_index_event_prefix());
+    let mut above = table.clone();
+    *above.last_mut().unwrap() = 1;
+    let mut node = Node::new("failed-table", Mode::Inline);
+    node.produce_genesis(Load::Events0);
+    let bc = node.begin();
+    // The first key above the table: the put is taken
+    let (trace, result) = bc.push_transaction(transaction_of(1, 1000), true, true);
+    result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
+    // A key of the table: the put is refused, and so is the remove
+    for (n, action, what) in [(2, 1600, "put"), (3, 2200, "remove")] {
+        let (_, result) = bc.push_transaction(transaction_of(n, action), true, true);
+        let error = result
+            .expect_err(&format!("the {what} of a key of the table was taken"))
+            .to_string();
+        assert!(
+            error.contains("the table of failed events is written by the node only"),
+            "{what}: {error}"
+        );
+    }
+    let (block, _) = node.finish(&bc);
+    assert_eq!(block.transactions.len(), 1);
+    let rows = node.rows(DbId::WriteOnly);
+    assert_eq!(rows.get(&above).map(Vec::as_slice), Some(&b"hello"[..]));
+    assert!(!rows.keys().any(|key| key.starts_with(&table)));
+}
+
+/// AN INDEX SERVICE IS ALONE WITH ITS DATABASE: EVERY CALL IS REFUSED,
+/// WHATEVER IT NAMES (gofractally/psibase#3406, rule 15), and the event
+/// that made it fails. `idxcall` calls another index service. `idxopens`
+/// makes the call a service's library made for its own tables before
+/// every service started with its two handles, `db::open` of its own
+/// rows: the node answered that one itself on an index thread, and
+/// answers none now.
+#[test]
+fn an_index_service_cannot_call_another_service() {
+    for caller in ["idxcall", "idxopens"] {
+        let mut producer = Node::new(&format!("calls-{caller}"), Mode::Threads);
+        let (genesis_block, _) = producer.produce_genesis(Load::Calls(caller));
+        let (block, id) = producer.produce(1);
+        assert_eq!(record_of(&block), Some((1, vec![0])), "{caller}");
+        let events3 = producer.rows(DbId::Events3);
+        assert_eq!(failed_events(&events3), [(3, 0, account(caller))]);
+        assert_eq!(events3.len(), 1, "{caller}");
+        let mut follower = Node::new(&format!("calls-{caller}-follower"), Mode::Threads);
+        follower.apply(&genesis_block).unwrap();
+        assert_eq!(follower.apply(&block).unwrap(), id);
+        // Why it failed, as a node says it that is given the block
+        // without the mark
+        let mut unmarked = block.clone();
+        unmarked.failedEvents = None;
+        let mut other = Node::new(&format!("calls-{caller}-unmarked"), Mode::Threads);
+        other.apply(&genesis_block).unwrap();
+        let error = other.apply(&unmarked).unwrap_err();
+        assert!(
+            error.contains("an index service cannot call another service"),
+            "{caller}: {error}"
+        );
+    }
 }
 
 /// One index thread is for the index services that cannot fail. Its events
@@ -3963,19 +4140,6 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
         reads[FAILED as usize..],
         [[size; 4], [-1; 4], [-1; 4], [size, size, size, -1]]
     );
-}
-
-/// The table of failed events is the node's: a service's write to it is
-/// refused (and the event that tried is itself a failed event).
-#[test]
-fn a_service_cannot_write_the_table_of_failed_events() {
-    let mut node = Node::new("forge", Mode::Threads);
-    node.produce_genesis(Load::Forge);
-    let (block, _) = node.produce(1);
-    assert_eq!(record_of(&block).unwrap(), (1, vec![0]));
-    let events1 = node.rows(DbId::Events3);
-    assert_eq!(failed_events(&events1), [(3, 0, account("idxforge"))]);
-    assert_eq!(events1.len(), 1);
 }
 
 /// An index service's instance lives for one block: what it keeps in its

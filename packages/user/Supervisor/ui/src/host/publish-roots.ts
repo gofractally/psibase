@@ -123,11 +123,11 @@ export type RootsWhose = { ok: true; account: string; press: boolean } | { ok: f
  * Whose keys a `key-rows` request is about and whether it carries the person's press, or why it is not taken.
  * `sessionApp`: the app of the origin that posted; `channel`: what this frame made the channel as; `user`: whom the
  * channel's host runs as. ONLY THE DOCK'S OWN CHANNEL (not an app's page at its own address, not an app's page the
- * dock shows, not the terminal page), only for the account it runs as; and a `press` that is not the boolean `true`
+ * dock shows), only for the account it runs as; and a `press` that is not the boolean `true`
  * is no press.
  */
-export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: string; terminal?: boolean }, user: string | undefined, request: { as: unknown; press?: unknown }): RootsWhose => {
-    if (sessionApp !== DOCK_APP || channel.app !== DOCK_APP || channel.shell !== undefined || channel.terminal === true)
+export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: string }, user: string | undefined, request: { as: unknown; press?: unknown }): RootsWhose => {
+    if (sessionApp !== DOCK_APP || channel.app !== DOCK_APP || channel.shell !== undefined)
         return { ok: false, code: "refused", message: "only the dock's own panel asks about an account's published keys" };
     if (!user || typeof request.as !== "string" || request.as !== user) return { ok: false, code: "another-account", message: "this page is not signed in as that account" };
     return { ok: true, account: user, press: request.press === true };

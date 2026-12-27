@@ -2,23 +2,23 @@
 #
 #   <account> | <name> | <one line>
 #
-# Read by everything that shows an app by name, so that a person reads the same name everywhere
-# and never an account's name where a name exists: the dock (packages/user/Home), whose page reads
-# this file itself, and, through rust/psibase_client_plugin/src/apps.rs, the App Store's client
-# plugin (packages/user/AppStore/client-plugin) and clpsi (rust/clpsi). The order is the dock's.
-# An app that is not here is shown by its account's name.
+# THE APPS OF THIS TREE ONLY. An app that is kept in a repository of its own has no line here: its
+# listing in the app store says what it is called (rust/psibase_client_plugin/src/apps.rs has the
+# test that holds this).
+#
+# Read by what shows an app by name, so that a person reads the same name everywhere and never an
+# account's name where a name exists. Through rust/psibase_client_plugin/src/apps.rs: the App
+# Store's client plugin (packages/user/AppStore/client-plugin: the name of an app that another
+# works with) and clpsi (rust/clpsi: the names, and the order of the apps on a terminal, which is
+# this list's and then the apps that are not here, in the alphabet of their names). The dock's page
+# (packages/user/Home) reads this file itself, to name an app that has no listing in the store: a
+# listing's own name goes first there, and an app of the account's with neither is not shown.
+# Elsewhere an app that is not here is shown by its listing's name or by its account's.
 tokens | Wallet | Your tokens: send, receive, and what is waiting for you.
 bridge | Token Bridge | Send tokens to an account on another network.
 relay | Networks | The other networks this one is connected to.
 ipfs | Files | Keep files and folders on the network, and share them by a link.
-favor | Favor | Favors given and returned.
-mining | Mining | Mine in this browser and be paid in the network's token.
-contacts | Contacts | Accounts you gave a name of your own, kept on this device.
 profiles | Profile | Your name and picture, as other accounts see them.
-forum | Forum | Communities: topics, replies, likes, and the people who keep them.
-invite | Invite | Bring someone in: a new account with fuel and a welcome gift from you.
-cli | Terminal | Every app as a text screen, for people who like a keyboard.
 vserver | Resources | Your fuel, and what the network charges for it.
-chat | Chat | Private messages and small groups, sealed end to end.
-teams | Teams | Channels, direct messages and threads for a team, kept in your own files.
-mail | Mail | Letters to people on this network, sealed so that only the two of you can read them.
+accounts | Accounts | The service your account runs, and which apps may update it or publish your pages.
+auth-sig | Sign-in & security | Your keys and recovery partner, and the people you can help.

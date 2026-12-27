@@ -1,3 +1,13 @@
+# THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
+# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
+# is turned by reading. WHY, by reading (it was not run here): it is run by
+# wallet_test.py, whose head says why that cannot run here; it funds its
+# account by wallet_test's `welcome` (`genesis.release`: no package of this
+# tree makes `genesis`); and it gives www's view with `--dev www=` and
+# reaches the sign-in screen by that view's row "Create an account" and by
+# the view's key `s` (this tree has no www crates). Its subject, signing in
+# through the browser, is all the client's own and is still on this line.
+# It is turned with wallet_test.py, not before.
 """wallet_test.py's phase C10: signing in through the browser, with
 cli_login_page.py playing the supervisor's page. `t` is wallet_test itself.
 

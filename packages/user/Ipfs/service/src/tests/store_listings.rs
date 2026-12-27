@@ -82,9 +82,15 @@ const PRODUCTION: [(&str, &str); 7] = [
 /// key for its producer, whose account is then on `auth-any`; the
 /// production set does not have that package (and a node gives a key).
 fn booted(set: &str) -> Chain {
+    booted_sets(&[set])
+}
+
+/// `booted`, for a test that names the packages or sets of its boot.
+pub(super) fn booted_sets(sets: &[&str]) -> Chain {
     let chain = Chain::new();
     let essential = EssentialServices::with_key(&None);
-    let names = [set.to_string(), "AuthAny".to_string()];
+    let mut names: Vec<String> = sets.iter().map(|set| set.to_string()).collect();
+    names.push("AuthAny".to_string());
     let mut packages = ready(Chain::test_registry().resolve(&names, false, &essential)).unwrap();
     let (boot, rest) = create_boot_transactions(
         &None,

@@ -34,9 +34,10 @@ what:  Sign-up through a provider, from the ticket as far as the account: the in
        arrival, and a destination's fragment cut off; what the operator is told the
        inviting account holds, and how many invites that funds.
 why:   Nine cases of packages/local/XSignup/test/XSignup-test.cpp booted the packages
-       Genesis (a network's token) and Invite, which left. The eleven cases that stay run
-       on a chain with no invite service, where every request for an invite is answered
-       "not inviting". Owed where the invite service lives.
+       Genesis (a network's token) and Invite, which left. The twelve cases that stay run
+       on a chain with no invite service, where a request for an invite is answered "not
+       inviting", or "no invites to give" where the node's inviting account is there with
+       its key. Owed where the invite service lives.
 
 path:  packages/local/XSignup/src/XSignup.cpp
 what:  The recovery partner's tie: the inviting account acting as recovery partner for a
@@ -50,7 +51,7 @@ what:  That terms are given on a network with an invite service and no favor ser
        (`termsNow` asks for code on the billing, invite and token services and no longer
        on the account `favor`).
 why:   Never tested here: terms are given only after a call to the invite service
-       (getGiftCost), and the eleven cases of packages/local/XSignup/test/XSignup-test.cpp
+       (getGiftCost), and the twelve cases of packages/local/XSignup/test/XSignup-test.cpp
        run on a chain that has none (Invite left). Owed where the invite service lives: a
        case that boots it without a favor service and reads the terms.
 

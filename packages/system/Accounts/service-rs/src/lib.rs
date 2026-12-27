@@ -223,10 +223,9 @@ pub mod service {
                 "The 'x-' account prefix is reserved for infrastructure providers",
             );
         } else {
-            check(
-                get_sender() == get_service() || get_sender() == account!("namemarket"),
-                "unauthorized",
-            );
+            // The service itself and nobody else: no account has this by
+            // its name (gofractally/psibase#3441).
+            check(get_sender() == get_service(), "unauthorized");
         }
         preapproved().push(name);
     }

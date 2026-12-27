@@ -470,7 +470,7 @@ export class Publications<Page = unknown> {
     /**
      * What to add to a transaction of `app`'s page that has `count` actions: nothing, or `set` (the account's older
      * roots) and/or `publishAccount` and/or `publishAppKey`, in that order. NEVER REJECTS, and whatever cannot be learned adds nothing: the user's transaction goes as
-     * it was. `allowed`: false where a publication is refused (the terminal page; a transaction to be confirmed).
+     * it was. `allowed`: false where a publication is refused (a transaction to be confirmed).
      * `refilled`: the transaction carries a refill of the user's fuel (the broker's fuel prefix).
      *
      * AT THE EDGE OF FUEL NOTHING IS ADDED (`short`): a publication must not be what makes the person's transaction

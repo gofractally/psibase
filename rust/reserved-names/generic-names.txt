@@ -63,3 +63,4 @@ psi
 psibase
 namemarket
 contacts
+cli

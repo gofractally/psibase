@@ -198,12 +198,10 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(h.submitted).toEqual([]);
     });
 
-    it("REFUSED: NO PAGE OF THE APP IS OPEN: the dock's own channel to the app's plugin is not one, nor the terminal page, nor another app's page", async () => {
+    it("REFUSED: NO PAGE OF THE APP IS OPEN: the dock's own channel to the app's plugin is not one, nor another app's page", async () => {
         const h = made();
         await h.store!.set(CHAIN, "alice", "ex", true, REASON);
         h.page("ex", { page: false }); // `dock/ex`: the dock speaks to ex's plugin with no page of ex
-        h.page("ex", { terminal: true }); // the terminal page in the dock, on ex
-        h.page("ex", { shell: "cli" }); // the network's terminal page, on ex
         h.page("chat");
         expect(await h.answerTo(h.call("submit", tx("ex"), UNDER))).toEqual(no("no page of ex is open"));
         expect(h.submitted).toEqual([]);
@@ -354,7 +352,7 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
 
     it("APPLIED: the dock is told on the channel of the page it was signed through, not before the answer, once, with the time the answer was known and no fuel figure; no other channel is told", async () => {
         const h = await ready();
-        const rest = [h.page("ex"), h.page("ex", {}, "own address"), h.page("ex", { page: false }), h.page("ex", { terminal: true }), h.page("chat"), h.page("home", {}, "own address")];
+        const rest = [h.page("ex"), h.page("ex", {}, "own address"), h.page("ex", { page: false }), h.page("chat"), h.page("home", {}, "own address")];
         const wait = heldSubmit(h);
         const id = h.call("submit", tx("ex"), UNDER);
         await wait.reached;

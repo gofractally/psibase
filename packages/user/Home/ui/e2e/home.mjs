@@ -10,11 +10,11 @@
 // /?welcome=<inviter>&invite=<id>, with the welcome's page in front (main.ts,
 // "the welcome"). THE DOCK READS ONLY THAT A WELCOME IS ASKED FOR: who
 // invited and by which invite are the invite app's to know, and the dock's
-// welcome names nobody. The walk's three accounts leave it the three ways
-// there are: "Not now" on its page, the bar's Home, and an app the person
-// opens themselves (the bar's Home, then the app's icon on the home screen);
-// and it holds that no welcome comes up at the dock's own address where none
-// is asked for.
+// welcome names nobody. The walk's accounts leave it by "Not now" on its
+// page and by the bar's Home (an app the person opens themselves from
+// within the welcome is those same presses: the bar's Home, then the app's
+// icon on the home screen, as the second account does); and it holds that
+// no welcome comes up at the dock's own address where none is asked for.
 //
 // THE DOCK IS THE ONE BAR: an app is opened by its icon on the landing page's home screen
 // (`#track .slot`); one that is open already, also by its row in the network's panel (`#net`, `#panel-net`);
@@ -32,7 +32,7 @@
 //
 // ALL OF THESE ARE NEEDED, and the walk says so and does not start without
 // them. VERIFY_WASM and VERIFY_SCHEMA are a service that takes any action
-// (services/psibase_tests VerifyMirror), put at the asking app's account so
+// (packages/psibase_tests VerifyMirror), put at the asking app's account so
 // that its own action in the one transaction is applied: the walk claims
 // "paid", in the dock and at the app's own host, and without a service
 // there the chain refuses the transaction ("unknown service account").
@@ -66,7 +66,7 @@ import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.m
 // invite service said who invited as `#kykzmmw5q5pia`, and the newcomer was started no welcome. So:
 //   - D, WHO MAKES AN INVITE, ALWAYS HAS A NAME WITH NO SHORT NUMBER. Whoever a person invites is told who invited
 //     them BY NAME, whatever the name is: that is the case every run walks, not one run in seven.
-//   - A, B, C AND E ALWAYS HAVE A NAME THEIR NUMBER SPELLS. Their steps are about the dock and its welcome, and no
+//   - A, C AND E ALWAYS HAVE A NAME THEIR NUMBER SPELLS. Their steps are about the dock and its welcome, and no
 //     step of theirs changes colour with a draw. (The dock as an account with no short number has walks of its own:
 //     open-apps.mjs and safari-walk.mjs, with HASHED_USER=1.)
 // Each is two letters and six drawn ones, as before: drawn again until it is of the kind asked for.
@@ -74,7 +74,6 @@ import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.m
 // IS HELD BY NUMBER (`sameAccount`) and never by comparing two texts: a record may say an account by its name or by
 // the text of its number, and both are that account.
 const A = readableName("dk");
-const B = readableName("dl");
 const C = readableName("dm");
 const D = hashedName("dn");
 const E = readableName("do");
@@ -95,7 +94,7 @@ const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
 await needsNewAccounts("home.mjs");
-console.log(`the walk's people: ${[A, B, C, D, E].map(kindOf).join("; ")}`);
+console.log(`the walk's people: ${[A, C, D, E].map(kindOf).join("; ")}`);
 /**
  * PROFILE'S WELCOME PAGE ASKS WHO YOU ARE AND NOTHING ELSE (a name, a picture). It says nothing of the invite that
  * made the account: nobody it is "From", no amount, no gift or fuel, and no favor. And it did not ask for the invite's
@@ -568,10 +567,10 @@ await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store 
 // booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources, Contacts and Favor, and its store lists
 // the apps whose packages carry a listing (the packages list themselves, at a boot and at an install:
 // packages/user/AppStore/STORE.md, "A package that lists itself"; nothing is uploaded or listed by hand). The
-// test's asking app is in no package (the walk lists it itself), and a new account has not added the Terminal
-// or Invite. The walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
+// test's asking app is in no package (the walk lists it itself), and a new account has not added Invite. The
+// walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
 // runs (the store's own `setPreAdded`, as the store's account), and puts the list back as it was when it ends.
-const NEEDED = ["cli", SHOP, "favor", "invite"];
+const NEEDED = [SHOP, "favor", "invite"];
 await step(p, `the apps this walk opens are put on the chain's pre-added list (${NEEDED.join(", ")}; the test's asking app is made first), and ${A}'s dock has them the next time it is loaded, with no welcome started by it`, async () => {
     try {
         P(["create", "-i", SHOP]);
@@ -1794,47 +1793,6 @@ await step(p, "a WINDOW of another network: the app asks, the dock asks the pers
     return `the bar: "${said}"; the window's opener is not the dock's page, and its try at sending the tab away gave ${hello.seen.sentTheTabAway}`;
 });
 
-await step(p, "the Terminal, from the dock: every app's text screen in a page, through the dock's one supervisor like any app; the wallet's screen opens in it and shows the account's psi", async () => {
-    const asked = await open("cli", () => window.__cli?.ready === true);
-    const disagreed = p.log.filter((l) => /do not agree on who is signed in/.test(l));
-    check(disagreed.length === 0, `the terminal's page said: ${disagreed.join(" | ")}`);
-    const f = frameOf(page, "cli");
-    const screen = () => f.evaluate(() => window.__cli?.text() ?? "");
-    const until = async (ok, why) => {
-        const end = Date.now() + T;
-        for (;;) {
-            const text = await screen().catch(() => "");
-            if (ok(text)) return text;
-            if (Date.now() > end) throw new Error(`the terminal does not show ${why}:\n${text}`);
-            await page.waitForTimeout(150);
-        }
-    };
-    const landing = await until((t) => t.split("\n")[0].includes(A) && /Wallet/.test(t), "its landing screen as this account");
-    // The wallet's card: its number is the key that opens it.
-    const card = /(\d)\s+Wallet/.exec(landing)?.[1];
-    check(card, `no card for the wallet on the landing screen:\n${landing}`);
-    await f.locator("#terminal").click();
-    await page.keyboard.press(card);
-    const wallet = await until((t) => t.split("\n")[0].includes("clpsi  tokens") && /psi\s+\d+\.\d{4}/.test(t), "the wallet's screen with the psi balance");
-    const line = wallet.split("\n").find((l) => /psi\s+\d+\.\d{4}/.test(l)).trim().replace(/\s+/g, " ");
-    check(new URL(page.url()).host === `home.${root}` && (await dockState(page)).active === "cli", "the terminal is not in front in the dock");
-    // WHOSE SUPERVISOR: the dock's one. The terminal's page makes no frame of the supervisor's host of its own; the
-    // dock carries its channels, marked as the terminal page's, and the dock's page still holds exactly one such frame.
-    const own = page.frames().filter((x) => x.parentFrame() === f).map((x) => `${new URL(x.url() || "about:blank").host.split(".")[0]}${new URL(x.url() || "about:blank").pathname}`);
-    check(!own.some((x) => x.startsWith("supervisor")), `the terminal's page made frames of its own: ${own.join(", ")}`);
-    const docks = page.frames().filter((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `supervisor.${root}`);
-    check(docks.length === 1 && new URL(docks[0].url()).pathname === "/host.html", `the dock's page holds ${docks.length} frames of the supervisor's host`);
-    // The Terminal is listed, so the bar shows its listing's icon beside the app's name, in place of the letter (a page's own icon is used only for an app that is not listed).
-    // (The faults: the bar showing no icon, or another app's listing icon, for a listed app.)
-    await page.waitForSelector("#here img.mark.icon", { timeout: T });
-    const icon = await page.locator("#here img.mark.icon").getAttribute("src");
-    // (Held on the path and query, whether the address is written from the root or in full.)
-    const iconAt = /^https?:\/\//.test(icon ?? "") ? `${new URL(icon).pathname}${new URL(icon).search}` : (icon ?? "");
-    check(/^\/proxy\/appstore\/listing\/cli\/icon\?v=[A-Za-z0-9]+$/.test(iconAt), `the bar shows ${String(icon).slice(0, 40)} for the Terminal`);
-    await shot("6-terminal");
-    return `${asked}; the wallet's screen: "${line}"; the terminal's page has no supervisor frame of its own`;
-});
-
 await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refused with a hop, the page shows the wallet's sentence and ONE button, the press takes the tab to the wallet's approval page, and after Approve the person is back and the same call is paid", async () => {
     if (PARTITIONED)
         return "NOT RUN in this mode: on pages of their own the request the wallet's plugin recorded under the asking app's page is not in the store the wallet's own page sees (gofractally/psibase#2376); the dock is the path there";
@@ -1948,8 +1906,8 @@ await step(p, "a browser that does not say where a request comes from: the app's
 });
 
 // EVERY APP OF THE DOCK'S LIST, one by one, as a person opens it: after its one round its page is in its frame,
-// its own host says it is this account, and it shows its first screen. (The Wallet, the Terminal and the asking app
-// are walked above.) An app that does not come up framed fails here.
+// its own host says it is this account, and it shows its first screen. (The Wallet and the asking app are walked
+// above.) An app that does not come up framed fails here.
 const LISTED = [
     { app: "ipfs", name: "Files", shows: /Your files/ },
     { app: "contacts", name: "Contacts", shows: /Add a contact/ },
@@ -2106,62 +2064,6 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
     const state = await dockState(page);
     check(state.account === null && state.frames.length === 0 && (await page.locator("#stage iframe").count()) === 0, `after signing out: ${JSON.stringify(state)}`);
     return `${asked}; its plugin acts as ${user}; signed out: no frame, the signed-out page`;
-}, false);
-
-// THE OTHER ORDER, by somebody else in a browser of their own: the walk above opens the Wallet first and the Terminal
-// after it; here the Terminal is the first app the account opens, and the Wallet the second. AND THE THIRD WAY OUT OF
-// A WELCOME: this account opens an app themselves while the welcome's first page is in front (`pressApp`: the bar's
-// Home, then the app's icon on the home screen; the network's panel lists only the apps that are open).
-// (B: named in the walk's first lines.)
-await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the bar FIRST: the welcome is over and its page gone, the terminal is ${B}'s; the Wallet opens beside it second, and back at the terminal it is still ${B}'s`, async () => {
-    const q = await person();
-    hearProfilesAskingInvite(q.context);
-    const tab = q.page;
-    await signUp(q, B);
-    await tab.waitForFunction(() => window.__home?.welcome?.step?.app === "profiles" && window.__home.frames.includes("profiles"), null, { timeout: T });
-    const asked = await openFor(q, B, "cli", () => window.__cli?.ready === true);
-    let s = await seen(tab);
-    noWelcome(s, B, "after opening the Terminal from the bar");
-    check(s.active === "cli" && !s.frames.includes("profiles") && !frameOf(tab, "profiles"), `the welcome's page stayed behind the Terminal: ${JSON.stringify({ active: s.active, frames: s.frames, staged: s.staged })}`);
-    const loads = () => q.navigations.filter((n) => !n.top && new URL(n.url || "about:blank").host === `cli.${root}`).length;
-    const screen = () => frameOf(tab, "cli")?.evaluate(() => window.__cli?.text() ?? "").catch(() => "") ?? "";
-    const end = Date.now() + T;
-    let landing = "";
-    // (Its first screen lists the apps by their accounts for somebody who has used none yet: the wallet is "tokens" there.)
-    while (!(landing.split("\n")[0].includes(B) && /Your apps/.test(landing) && /\d\s+(Wallet|tokens)/.test(landing))) {
-        if (Date.now() > end) {
-            await tab.screenshot({ path: `${shots}/fail-terminal-first.png` }).catch(() => {});
-            throw new Error(`the terminal does not show its landing screen as ${B}: "${landing.replace(/\s+/g, " ").slice(0, 200)}"; its frame was loaded ${loads()} times; the dock: ${JSON.stringify(await dockState(tab).catch(() => null))}; ${q.log.slice(-8).join(" | ")}`);
-        }
-        await tab.waitForTimeout(150);
-        landing = await screen();
-    }
-    // The Wallet second. (Where frames' storage is kept apart its own page does not come up yet, as in the step above: said, not failed.)
-    let wallet = "the wallet's page is up beside it";
-    try {
-        await openFor(q, B, "tokens", walletUp);
-    } catch (e) {
-        if (!PARTITIONED) throw e;
-        wallet = "the wallet's own page NOT UP in this mode (as above)";
-    }
-    const state = await dockState(tab);
-    check(state.active === "tokens" && state.open.includes("cli") && state.open.includes("tokens"), `the dock: ${JSON.stringify(state)}`);
-    // Back to the Terminal: still this account's, and not started again as anybody else.
-    await pressApp(tab, "cli");
-    let after = "";
-    for (const until = Date.now() + T; !(after.split("\n")[0].includes(B) && /Your apps/.test(after)); ) {
-        if (Date.now() > until) throw new Error(`back at the terminal it shows: "${after.replace(/\s+/g, " ").slice(0, 200)}"; the dock: ${JSON.stringify(await dockState(tab).catch(() => null))}`);
-        await tab.waitForTimeout(150);
-        after = await screen();
-    }
-    check(!/session is over/.test(after) && !(await tab.locator("#note:not([hidden])").isVisible()), `back at the terminal: ${after.replace(/\s+/g, " ").slice(0, 200)}`);
-    const said = q.log.filter((l) => /do not agree on who is signed in/.test(l));
-    check(said.length === 0, `the terminal's page said: ${said.join(" | ")}`);
-    s = await seen(tab);
-    noWelcome(s, B, "at the end");
-    await tab.screenshot({ path: `${shots}/8-terminal-first.png` }).catch(() => {});
-    await q.context.close();
-    return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}`;
 }, false);
 
 // (D: named in the walk's first lines, and ALWAYS BY A NAME WITH NO SHORT NUMBER: why is said there.)

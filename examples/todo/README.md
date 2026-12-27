@@ -139,8 +139,8 @@ You need:
 
 ## 1. Start a chain on your computer
 
-The psibase checkout has a script that starts one node, boots a development
-chain with the network's own apps on it, and turns on sign-up:
+The psibase checkout has a script that starts one node and boots a
+development chain with the network's own apps on it:
 
 ```sh
 PSIBASE_HOST=mynet.localhost PSIBASE_CA=$HOME/.psibase-dev-ca \
@@ -168,8 +168,9 @@ openssl req -x509 -new -key ca.key -days 825 -subj "/CN=psibase dev CA" -out ca.
 # then tell your system to trust ca.pem (macOS: Keychain Access; Linux: update-ca-certificates)
 ```
 
-Open `https://www.mynet.localhost:8911/`. That is the network's landing
-page. You will make your own account there in step 5.
+Open `https://home.mynet.localhost:8911/`. That is the network's front
+page (the network's bare address, `https://mynet.localhost:8911/`, leads
+there too). You will sign in there in step 5.
 
 ## 2. Choose the app's account
 
@@ -342,20 +343,36 @@ What to know:
 
 ## 5. Use it in a browser
 
-1. Open `https://www.mynet.localhost:8911/` and press **Sign in**. Choose
-   the development sign-in, choose a name, and make the passkey. You come back
-   signed in.
-2. Open `https://todo.mynet.localhost:8911/`. The first time, the network
+1. Make an account to sign in as. On the chain of step 1 the command line
+   makes it, with a key that you keep (`psibase` and `$NODE` are step 4's;
+   the last command gives the account fuel, as step 4 gave the app's):
+
+   ```sh
+   psibase key generate -o /tmp/mynet/alice.key
+   psibase create -k /tmp/mynet/alice.key alice $NODE
+   PSIBASE_HOST=mynet.localhost $PSIBASE_SRC/tools/apps-demo/fuel.sh $PSIBASE_BUILD /tmp/mynet alice
+   ```
+
+2. Open `https://home.mynet.localhost:8911/` and press **Sign in**. Type the
+   account's name and press **Log in**. Your device has no passkey for this
+   account; when that is known, the page asks "Is it yours?": press **Sign
+   in with a key file**. The page asks your device for a passkey for this
+   browser (and has one made if there is none), then for the key: give it
+   the one line of `/tmp/mynet/alice.key`. The key is checked against the
+   network and kept in this browser. (**This step and the one before it
+   were written from the code of the command and of the sign-in page; they
+   were not run for this README.**)
+3. Open `https://todo.mynet.localhost:8911/`. The first time, the network
    asks which account to open the app as: press **Continue as** your name.
-3. Type something into **What needs doing?** and press **Add**.
-4. Tick an item to mark it done. Press **Remove** to remove it.
+4. Type something into **What needs doing?** and press **Add**.
+5. Tick an item to mark it done. Press **Remove** to remove it.
 
 Each change shows "Working…" and then a sentence, once it is in a block.
 Load the page again: the list is still there. It is the chain's, not the
 page's.
 
-**Privacy, seen from outside.** Make a second account in another browser
-profile and open the app: the list is empty. The chain itself refuses the
+**Privacy, seen from outside.** Make a second account the same way, sign in
+as it in another browser profile and open the app: the list is empty. The chain itself refuses the
 first account's list to the second, whatever page asks
 (`this list is private: only its owner may read it`).
 
@@ -363,11 +380,14 @@ first account's list to the second, whatever page asks
 shows the network's apps in frames beside a list. The page is written to run
 there: its content policy allows the frame, it reaches its plugin through
 the page library, and it hides its own account line (`data-dock-hide`).
-But today the home page shows only the apps of the network's own list
-(`rust/psibase_client_plugin/apps.txt` in the psibase checkout), and an app
-you deploy is not on it. For any other account it says, for example,
-`"todo" is not one of the apps here. Open todo.mynet.localhost in its own
-tab`, with a link. So today your app runs on its own host.
+Which apps are in a person's dock is the app store's to say: the apps the
+network adds for everybody, and the apps the person added from the store.
+So list the app in the store (part 4, step 6) and add it there.
+For an app that is not one of theirs the home page says so in a line (it
+ends `is not one of your apps.`), and the app still runs on its own host.
+(`rust/psibase_client_plugin/apps.txt` in the psibase checkout puts nothing
+in a dock: it only gives some of the network's own apps the name a person
+reads.)
 
 ## 6. Use it in a terminal
 
@@ -382,9 +402,9 @@ cp $PSIBASE_BUILD/rust/wasm32-unknown-unknown/release/psibase_vault.wasm $PSIBAS
 ```
 
 A terminal signs with a key it holds. This makes an account `walt` with such
-a key, gives it fuel, and signs in (`psibase` and `$NODE` are step 4's). (An account made in the browser can also
-be handed to the terminal, by `clpsi` and "Sign in" there; that way was
-**not run** for this README.)
+a key, gives it fuel, and signs in (`psibase` and `$NODE` are step 4's). (An account that is signed in
+in a browser can also be handed to the terminal, by `clpsi` and "Sign in"
+there; that way was **not run** for this README.)
 
 ```sh
 export CLPSI_HOME=/tmp/mynet-walt CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file
@@ -770,16 +790,18 @@ run:
 - Step 4, every command, for the account `todo` on one chain and, from the
   copy outside the repository, for `mytasks` on another. The outputs shown
   are those of the `todo` run, with ids shortened.
-- Step 5, by a script that drives a real browser as a new person would
-  ([`test/browser.mjs`](test/browser.mjs)): sign-up at the landing page, the
-  app on its own host, a second account, and the home page's answer for an
-  app that is not on its list.
+- Step 5 from its third line on, by a script that drives a real browser
+  ([`test/browser.mjs`](test/browser.mjs)): the app on its own host, a
+  second account, and the home page's answer for an app that is not one of
+  the account's. The two accounts of that run were made another way, which
+  this tree does not have.
 - Step 6, as written, for two accounts.
 - Steps 7 and 8, as written. The change of the page was checked through the
   terminal view (a file of the same site), not by looking at the page again.
 
 Not run: the commands that make a certificate authority (step 1); the
-hand-over of a browser account to the terminal; the app inside the home
+account and the sign-in with a key file of step 5, as they are written
+here; the hand-over of a browser account to the terminal; the app inside the home
 page's frame on this tree (it is not on the list); anything on Linux, or in
 Safari or Firefox.
 

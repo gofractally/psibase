@@ -269,13 +269,6 @@ describe("the question whether an app may read the record: taken only on a chann
         says(channel, asks("activity"));
         expect([heard, dropped]).toEqual([[], ["a question about reading the record of what was sent, for activity, came on a channel that is no page's of an app, and was dropped"]]);
     });
-    it("on a channel of the terminal page, which names the app its channel speaks for: dropped, whichever app it names", () => {
-        const { heard, dropped, opens, says } = made();
-        const channel = opens(5, "cli", "t1", "activity");
-        says(channel, asks("cli"));
-        says(channel, asks("activity", 2));
-        expect([heard, dropped.length]).toEqual([[], 2]);
-    });
     it.each([
         ["a number that is none", { ask: 1.5 }],
         ["an app that is no account's name", { app: "Activity" }],

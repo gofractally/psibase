@@ -119,6 +119,19 @@ fn the_abort_maximum_is_the_tables() {
     );
 }
 
+/// The most handles an instance's table holds, the two a service starts
+/// with included (doc/consensus/host-api.md, section 2): the table's
+/// number, set and not only proposed.
+#[test]
+fn the_handle_limit_is_the_tables() {
+    let table = table();
+    assert_eq!(
+        number(&table, "MAX_OPEN_HANDLES"),
+        u64::from(psibase::WasmConfigRow::MAX_HANDLES)
+    );
+    assert_eq!(table["numbers"]["MAX_OPEN_HANDLES"]["status"], "set");
+}
+
 /// A module with these exports and nothing else, each a function of the
 /// given type.
 fn module_exporting(exports: &[(&str, &[&str], &[&str])]) -> Vec<u8> {

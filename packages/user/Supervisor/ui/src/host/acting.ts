@@ -17,8 +17,8 @@
 // and the auth services of the accounts on the stack the person entered.
 //
 // WHO IS TOLD THE ROLE: the plugin of an app the dock shows (a channel the
-// dock carries for that app). NOT the dock's own plugin, not the terminal
-// page, not a page outside the dock, and NOT the auth service of an account on
+// dock carries for that app). NOT the dock's own plugin,
+// not a page outside the dock, and NOT the auth service of an account on
 // the stack: those services are the one place that learns the person (their
 // plugin is handed account and parent by `wrap`, and their own page acts for
 // the person who is looking). An auth service that is on no account of the
@@ -66,10 +66,10 @@ export const actingOf = (person: string, stack: unknown, auth: unknown): Acting 
  * own one of several rungs, the deepest counts. The person's own auth service is told the person.
  * A service that is the auth service of no account on the stack is an ordinary app.
  */
-export const toldAs = (acting: Acting | undefined, user: string, channel: { app: string; shell?: string; terminal?: boolean }): string | undefined => {
+export const toldAs = (acting: Acting | undefined, user: string, channel: { app: string; shell?: string }): string | undefined => {
     if (!acting || !user || acting.person !== user) return undefined;
     // Only a channel the dock carries for an app it shows.
-    if (channel.shell !== DOCK_APP || channel.terminal === true || channel.app === DOCK_APP) return undefined;
+    if (channel.shell !== DOCK_APP || channel.app === DOCK_APP) return undefined;
     const rung = acting.auth.lastIndexOf(channel.app) - 1;
     if (rung > 0) return acting.stack[rung - 1];
     // (rung 0: the first account's own service; rung -1: the person's own. Both: the person.)

@@ -674,16 +674,18 @@ fn a_handle_it_granted_is_the_callers_to_use() {
 
 // A HANDLE IT GRANTED IS THE CALLER'S ALONE (gofractally/psibase#2725). What
 // `open` exports is a copy for the caller to take; `db` keeps no handle of
-// its own after the call. A service has 64 handles in a transaction
-// (`WasmConfigRow::MAX_HANDLES`), and `db` is one instance for all its
-// callers there, so a handle it kept for each call would bound the opens of
-// a whole transaction at 64, whoever asked and whatever they closed.
+// its own after the call. A service has 62 handles of its own in a
+// transaction (`WasmConfigRow::MAX_HANDLES`, 64, less the two it starts
+// with), and `db` is one instance for all its callers there, so a handle it
+// kept for each call would bound the opens of a whole transaction at 62,
+// whoever asked and whatever they closed.
 #[test]
 fn db_keeps_no_handle_of_a_table_it_opened_for_a_caller() {
     let mut chain = Chain::new("db-opens");
     let prefix = key("conformcap");
-    // One open: the handle taken (the caller's first, 0) and closed
-    let open_and_close = |script: Script| script.open(&prefix).u32(13).u32(0);
+    // One open: the handle taken (the first after the two the caller
+    // starts with, 2) and closed
+    let open_and_close = |script: Script| script.open(&prefix).u32(13).u32(2);
     let run = |chain: &mut Chain, script: Script| {
         chain.act(
             DbMode::transaction(),
@@ -708,6 +710,96 @@ fn db_keeps_no_handle_of_a_table_it_opened_for_a_caller() {
         let out = run(&mut chain, script).unwrap_or_else(|e| panic!("{opens} opens: {e}"));
         assert!(out == one.repeat(opens), "{opens} opens: {out:?}");
     }
+}
+
+// A HANDLE A SERVICE STARTS WITH IS HANDED ON AS A COPY OF THE CALLER'S
+// (gofractally/psibase#3406, rule 13). `conformcap` exports its handle 0,
+// its own rows, and calls `root` (the same module under another account):
+// what `root` imports is an ordinary handle of its own table, number 2,
+// and a row it puts through it is under `conformcap`'s 8 bytes, not its
+// own. The copy of handle 1 is to read, as handle 1 is: `root`'s put
+// through it is refused, in words that name `conformcap`'s 7 bytes.
+#[test]
+fn a_starting_handle_is_exported_as_a_copy_of_the_callers() {
+    let mut chain = Chain::new("starting-export");
+    let caller_key = key("conformcap");
+    let callee_key = key("root");
+    let run = |chain: &mut Chain, script: Script| {
+        chain.act(
+            DbMode::transaction(),
+            Action {
+                sender: account("conformcap"),
+                service: account("conformcap"),
+                method: MethodNumber::from("run"),
+                rawData: script.0.into(),
+            },
+        )
+    };
+    // What `root` does: it takes what was exported for it (16 bytes of
+    // the list), puts a row through number 2, and closes number 2
+    let callee = |row: &[u8]| {
+        Script::new()
+            .u32(15)
+            .u32(16)
+            .u32(16)
+            .u32(2)
+            .bytes(row)
+            .bytes(b"from root")
+            .u32(0)
+            .u32(13)
+            .u32(2)
+    };
+    // What `conformcap` does: it exports this handle, calls `root` (40
+    // bytes of what it returns), and reads row `x` through its handle 0
+    let caller = |handle: u32, inner: Script| {
+        Script::new()
+            .u32(14)
+            .bytes(&psio::to_pssz(&vec![handle]))
+            .u32(9)
+            .u64(account("conformcap").value)
+            .u64(account("root").value)
+            .u64(MethodNumber::from("run").value)
+            .bytes(&inner.0)
+            .u64(0)
+            .u32(40)
+            .u32(18)
+            .u32(0)
+            .bytes(b"x")
+            .u32(16)
+            .u32(0)
+    };
+    let out = run(&mut chain, caller(0, callee(b"x"))).unwrap();
+    // `root` returned 32 bytes: the list it imported and its put's answer
+    assert_eq!(out[..8], 32u64.to_le_bytes(), "{out:?}");
+    let returned = &out[8..48];
+    let size = u64::from_le_bytes(returned[..8].try_into().unwrap()) as usize;
+    let handles: Vec<u32> = psio::from_pssz(&returned[8..8 + size]).unwrap();
+    assert_eq!(handles, [2]);
+    assert_eq!(returned[24..32], (-1i64).to_le_bytes(), "no row was there");
+    // After the return `conformcap` reads the row through its handle 0
+    assert_eq!(out[48..56], 9u64.to_le_bytes());
+    assert_eq!(&out[56..65], b"from root");
+    let bc = chain.block();
+    let stored = |account: &[u8]| {
+        bc.db
+            .kv_get_raw(DbId::Service, &[account, b"x"].concat())
+            .unwrap()
+    };
+    assert_eq!(stored(&caller_key).as_deref(), Some(&b"from root"[..]));
+    assert_eq!(stored(&callee_key), None);
+    drop(bc);
+
+    let through_family = [&caller_key[7..], b"y"].concat();
+    let family: String = caller_key[..7]
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    assert_eq!(
+        run(&mut chain, caller(1, callee(&through_family))),
+        Err(format!(
+            "Cannot write to this db handle db=0 prefix={family} mode=1"
+        ))
+    );
 }
 
 #[test]
@@ -1288,10 +1380,20 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         "subaccount alice+2 can only be created by alice",
     );
-    assert_eq!(
+    // (no account has this by its name: gofractally/psibase#3441)
+    no_refusal(
         acc(
             &mut chain,
             "namemarket",
+            "preapproveAcc",
+            psio::to_pssz(&(account("carolina"),)),
+        ),
+        "unauthorized",
+    );
+    assert_eq!(
+        acc(
+            &mut chain,
+            "accounts",
             "preapproveAcc",
             psio::to_pssz(&(account("carolina"),))
         ),
@@ -1468,6 +1570,65 @@ fn accounts_its_rows_checks_and_texts() {
         get_account(&mut chain, "longname1"),
         Some((account("longname1"), account("auth-any"), 2, 0))
     );
+}
+
+// A NAME GIVES NO RIGHT TO PREAPPROVE (gofractally/psibase#3441).
+// `preapproveAcc` frees a name from the rules `newAccount` holds an
+// ordinary name to (eight characters at least). FAULT: it took the call
+// from a sender NAMED `namemarket` as well as from the service itself, and
+// nothing makes that account: it has ten characters, so `newAccount` gives
+// it to whoever asks first, and its holder made any ordinary name of any
+// length in two actions of one transaction (a preapproval stands until the
+// transaction ends). The whole road here, each action as its sender, with
+// the Rust Transact checking the authority.
+#[test]
+fn accounts_gives_no_short_name_through_an_account_named_namemarket() {
+    let mut chain = chain_of_alice("accounts-namemarket");
+    let new = |sender: &str, name: &str| {
+        action(
+            sender,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(
+                account(name),
+                account("auth-any"),
+                NewAccountMode::RequireNew,
+            )),
+        )
+    };
+    let preapprove = |sender: &str, name: &str| {
+        action(
+            sender,
+            "accounts",
+            "preapproveAcc",
+            psio::to_pssz(&(account(name),)),
+        )
+    };
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    // An ordinary account is refused a name of three characters
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![new("alice", "qzx")]),
+        Err("account name must be at least 8 characters: qzx".to_string())
+    );
+    // and is given `namemarket`, as it is given any free name of ten
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![new("alice", "namemarket")]),
+        Ok(vec![psio::to_pssz(&true)])
+    );
+    // The holder of that name preapproves nothing, so the short name is
+    // not made by the action after it either. (The transaction is refused
+    // whole: nothing of it is left to look for.)
+    assert_eq!(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![preapprove("namemarket", "qzx"), new("namemarket", "qzx")]
+        ),
+        Err("unauthorized".to_string()),
+        "preapproveAcc and newAccount of a short name, as the account `namemarket`"
+    );
+    chain.finish(bc);
 }
 
 // ONE ACTION THAT ASKS ABOUT MANY ACCOUNTS (gofractally/psibase#2725): a
@@ -4869,8 +5030,8 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
 // (gofractally/psibase#2725). After the boot transact asks `accounts` for
 // the auth service of every action's sender, and each of those calls opens
 // the account table through `db`. The number of actions a transaction may
-// have is not bounded by the 64 handles a service has: the C++ services run
-// 130, and so do these.
+// have is not bounded by the 62 handles of its own a service has: the C++
+// services run 130, and so do these.
 #[test]
 fn a_transaction_of_130_senders_is_applied_in_a_block_after_the_boot() {
     const SENDERS: usize = 130;
