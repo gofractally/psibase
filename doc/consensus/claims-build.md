@@ -391,8 +391,9 @@ the first that fails refusing the transaction:
   code: `call` (next point), `setRetval`, `getResult`, `abortMessage`, `sha256`, and
   `writeConsole` (kept where a node keeps a trace, nowhere else). Two more are answered
   and can do nothing: `exportHandles` of an empty list, and `importHandles`, which gives
-  an empty list, because verify code has no database handle and can come by none (it can
-  open no database, and code that calls it or that it calls has none to pass). The other
+  an empty list, because verify code has no database handle and can come by none (it is not
+  given the two handles a service starts with, it can open no database, and code that calls
+  it or that it calls has none to pass). The other
   33 are refused, each with the text it has today, where the arguments are well formed
   (an argument that is wrong in itself, a mode that is none, a key too long, is refused
   as it is anywhere and may be said first):

@@ -620,7 +620,9 @@ const WRITE: u32 = 3;
 
 /// What `x-run::postFor` does: in one section, the run's row and then the
 /// row that says whom it is for. `post_run`: whether the run's row is
-/// written. Then the row is read back, which finds nothing.
+/// written. Then the row is read back, which finds nothing. (The two
+/// databases it opens are its handles 2 and 3: a service starts with 0
+/// and 1.)
 fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
     let mut ops = vec![
         (
@@ -641,7 +643,7 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
         ops.push((
             KV_PUT,
             vec![
-                U32(0),
+                U32(2),
                 Bytes(psio::to_key(&psibase::run_key(run))),
                 Bytes(psio::to_pssz(&run_row(run))),
                 U32(0),
@@ -652,7 +654,7 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
     ops.push((
         KV_PUT,
         vec![
-            U32(1),
+            U32(3),
             Bytes(psio::to_key(&row.key())),
             Bytes(psio::to_pssz(&row)),
             U32(0),
@@ -660,7 +662,7 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
     ));
     ops.push((
         KV_GET,
-        vec![U32(1), Bytes(psio::to_key(&row.key())), U32(64), U32(0)],
+        vec![U32(3), Bytes(psio::to_key(&row.key())), U32(64), U32(0)],
     ));
     ops.push((COMMIT_SUBJECTIVE, vec![]));
     script(&ops)
@@ -682,7 +684,7 @@ fn identify(fd: i32, name: &str) -> Vec<u8> {
         (
             KV_PUT,
             vec![
-                U32(0),
+                U32(2),
                 Bytes(psio::to_key(&row.key())),
                 Bytes(psio::to_pssz(&row)),
                 U32(0),

@@ -120,7 +120,7 @@ fn native_put(key: &[u8], value: &[u8]) -> Vec<u8> {
     bytes(&mut data, &[]);
     word(&mut data, 3);
     word(&mut data, 16);
-    word(&mut data, 0);
+    word(&mut data, 2);
     bytes(&mut data, key);
     bytes(&mut data, value);
     word(&mut data, 0);
@@ -135,7 +135,7 @@ fn native_remove(key: &[u8]) -> Vec<u8> {
     bytes(&mut data, &[]);
     word(&mut data, 3);
     word(&mut data, 17);
-    word(&mut data, 0);
+    word(&mut data, 2);
     bytes(&mut data, key);
     data
 }

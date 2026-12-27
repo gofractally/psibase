@@ -138,7 +138,8 @@ pub mod service {
         // is no mode is the node's to refuse, as it is for the C++ service).
         // The handle is this service's own from here to the end of `open`,
         // where it closes: one instance of this service answers every
-        // caller in a transaction and has 64 handles there.
+        // caller in a transaction and has 62 handles there, beside the two
+        // it starts with.
         let handle = KvHandle::open_direct_mode_number(db, &prefix, mode);
         // What is exported is a copy, which the caller takes. The answer is
         // the handle's place among the exported ones.
