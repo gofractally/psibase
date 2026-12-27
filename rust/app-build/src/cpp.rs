@@ -2,8 +2,7 @@
 //! every word each is given.
 //!
 //! [`commands`] says what is run, as data, [`shown`] writes it down, a
-//! command a line, and [`run`] runs one of them. Run so far: a compile.
-//! The link waits for the library to be compiled.
+//! command a line, and [`run`] runs one of them.
 //!
 //! A C++ part is built by one compile of each `.cpp` file of its place
 //! and one link of the objects, both by the toolchain's `clang++`:
@@ -16,9 +15,16 @@
 //!
 //! <toolchain>/bin/clang++ --target=wasm32-wasip1 --sysroot=<toolchain>/share/wasi-sysroot
 //!     <LINK_SERVICE, with the part's own stack if it says one>
-//!     <FEATURES> -B<scripts>/psibase- <LINK>
-//!     <the objects> -o <built>/<kind>.wasm <LINKED>
+//!     <FEATURES> <LINK> <KEEPS> -Wl,-Map=<built>/objects/<kind>/link.map
+//!     <the objects> -o <built>/<kind>.not-optimised.wasm <LINKED>
 //! ```
+//!
+//! WHAT THE LINK LEAVES IS NOT WHAT A DEPLOY TAKES, and its name says so
+//! ([`NOT_OPTIMISED`]): the tree's own link goes on to optimise the
+//! module, by a program the linking compiler looks for on PATH. Here the
+//! compiler is given nothing that makes it look for one, and optimising
+//! is a command of its own. Beside the module the linker writes its map:
+//! which member of which library every piece of the module came from.
 //!
 //! THE FLAGS ARE THE TREE'S OWN, the ones its CMake project compiles and
 //! links a service with today. Each is written once, below, as a
@@ -139,16 +145,36 @@ pub const STACK: &str = "-Wl,-z,stack-size=";
 
 /// How every module is linked (`wasm/CMakeLists.txt`:
 /// `target_link_options(wasm-base INTERFACE ${WASM_FEATURES}
-/// -B.../sdk/psibase- ...)`, what follows the `-B`). The tree's `-L` for
-/// the libraries it built is not copied: here every library is given by
-/// its path, and no folder is searched for one.
-pub const LINK: &[&str] = &["-Wl,--strip-all", "-O3"];
+/// -B.../sdk/psibase- -Wl,--strip-all -O3 ...)`).
+///
+/// NOT COPIED, two words of that line: `-B.../sdk/psibase-` and `-O3`.
+/// At a link `-O3` does one thing: it makes the compiler look for a
+/// program `wasm-opt`, first where `-B` says (the tree's script
+/// `psibase-wasm-opt`, which runs the `wasm-opt` of PATH) and then on
+/// PATH, and run it on the module the linker made. Here no program is
+/// taken from PATH, so the link is given neither word and the module is
+/// optimised by a command of its own.
+///
+/// Not copied either: the tree's `-L` for the libraries it built. Every
+/// library is given by its path, and no folder is searched for one.
+pub const LINK: &[&str] = &["-Wl,--strip-all"];
 
-/// What `-B` is given, after the folder of the tree's script
-/// `psibase-wasm-opt` ([`Library::scripts`]). With it, and `-O3`, the
-/// linking compiler runs that script on the module the linker made: the
-/// script runs `wasm-opt` with the instructions a service may hold.
-pub const OPTIMISER: &str = "psibase-";
+/// What the linking compiler tells the linker besides, where it has
+/// found a `wasm-opt` to run: the section that says which instructions
+/// the module holds stays in, though all else that is not code or data is
+/// stripped. The tree's modules have that section, so it is asked for
+/// here in so many words.
+pub const KEEPS: &str = "-Wl,--keep-section=target_features";
+
+/// The option that has the linker write its map, before the file's name.
+pub const MAP: &str = "-Wl,-Map=";
+
+/// The name of the map, in the folder of the part's objects.
+pub const MAP_FILE: &str = "link.map";
+
+/// How the module the linker leaves ends, in the place of `.wasm`: it is
+/// not optimised, and it is not what a deploy takes.
+pub const NOT_OPTIMISED: &str = ".not-optimised.wasm";
 
 /// One thing a service is linked with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,13 +239,13 @@ pub struct Kit {
 pub struct Library {
     /// Its header folders, in the order the compiler is given them,
     /// after the project's own: psibase's headers, those they need
-    /// (PSIO's, Boost's), and those of the services a service calls.
+    /// (PSIO's, Boost's), and those of the services a service calls
+    /// ([`kit::Description::header_folders`]).
     pub headers: Vec<PathBuf>,
     /// The folder of its compiled code: a file `lib<name>.a` for every
-    /// [`Linked::Library`] of [`LINKED`].
+    /// [`Linked::Library`] of [`LINKED`]. This build compiles it
+    /// ([`crate::library`]).
     pub compiled: PathBuf,
-    /// The folder of the script `psibase-wasm-opt` ([`OPTIMISER`]).
-    pub scripts: PathBuf,
 }
 
 // ---- the commands ------------------------------------------------------------
@@ -240,7 +266,8 @@ pub struct Command {
     pub does: Does,
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// The file it writes: an object, or the part's module.
+    /// The file it writes: an object, or the part's module as the linker
+    /// leaves it.
     pub makes: PathBuf,
 }
 
@@ -282,7 +309,7 @@ pub fn shown(commands: &[Command]) -> String {
 
 /// A word as a shell takes it: as it is, or in single quotes where it
 /// holds anything a shell would split it at or read.
-fn word(text: &str) -> String {
+pub(crate) fn word(text: &str) -> String {
     let plain = !text.is_empty()
         && text
             .bytes()
@@ -294,11 +321,51 @@ fn word(text: &str) -> String {
     }
 }
 
+/// The compiler of a source and every word it is given before the `-o`:
+/// `clang++`, or for a `.c` file `clang` and no [`STANDARD`]
+/// (`wasm/toolchain.cmake`: `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`).
+/// `defines` are words as the compiler takes them (`-DNAME`), `folders`
+/// the header folders. A service's source and a source of psibase's
+/// library are compiled by these words alike.
+pub(crate) fn compiles(
+    toolchain: &Path,
+    source: &str,
+    defines: &[String],
+    folders: &[PathBuf],
+) -> (PathBuf, Vec<String>) {
+    let c = source.ends_with(".c");
+    let mut args = vec![
+        format!("--target={TARGET}"),
+        format!(
+            "--sysroot={}",
+            toolchain.join("share/wasi-sysroot").display()
+        ),
+    ];
+    args.extend(defines.iter().cloned());
+    args.extend(
+        folders
+            .iter()
+            .map(|folder| format!("-I{}", folder.display())),
+    );
+    if !c {
+        args.push(STANDARD.to_string());
+    }
+    args.extend(FEATURES.iter().chain(COMPILE).map(|flag| flag.to_string()));
+    let compiler = if c { "bin/clang" } else { "bin/clang++" };
+    (toolchain.join(compiler), args)
+}
+
+/// The folder of the toolchain's own libraries (`libc.a`, `libc++abi.a`).
+pub(crate) fn toolchain_libraries(toolchain: &Path) -> PathBuf {
+    toolchain.join("share/wasi-sysroot/lib").join(TARGET)
+}
+
 /// What builds the app's C++ parts, in the order of the parts: for each,
 /// a compile of every source and then the link. The objects go to
 /// `<built>/objects/<kind>/`, each named by its source's path in the
-/// project, and the module to `<built>/<kind>.wasm` ([`Role::built`]).
-/// A part in another language has no command here.
+/// project, the linker's map goes beside them, and the module to
+/// `<built>/<kind>.not-optimised.wasm` ([`Role::built`],
+/// [`NOT_OPTIMISED`]). A part in another language has no command here.
 ///
 /// Every path is used as it is given. Nothing is run, and nothing is
 /// read: the project's folder is not looked at again, the app is as
@@ -355,29 +422,25 @@ fn part(
         ));
     }
 
-    let compiler = kit.toolchain.join("bin/clang++");
-    let begins = [
-        format!("--target={TARGET}"),
-        format!(
-            "--sysroot={}",
-            kit.toolchain.join("share/wasi-sysroot").display()
-        ),
-    ];
     let module = unit.role.built();
-    let objects = built.join("objects").join(module.trim_end_matches(".wasm"));
+    let kind = module.trim_end_matches(".wasm");
+    let objects = built.join("objects").join(kind);
+    let defines: Vec<String> = PSIO
+        .iter()
+        .chain([&SERVICE])
+        .map(|define| define.to_string())
+        .collect();
+    let folders: Vec<PathBuf> = unit
+        .own_headers
+        .iter()
+        .map(|folder| project.join(folder))
+        .chain(kit.library.headers.iter().cloned())
+        .collect();
 
     let mut made = Vec::new();
     for source in sources {
         let object = objects.join(format!("{source}.o"));
-        let mut args = begins.to_vec();
-        args.extend(PSIO.iter().map(|define| define.to_string()));
-        args.push(SERVICE.to_string());
-        let own = unit.own_headers.iter().map(|folder| project.join(folder));
-        for folder in own.chain(kit.library.headers.iter().cloned()) {
-            args.push(format!("-I{}", folder.display()));
-        }
-        args.push(STANDARD.to_string());
-        args.extend(FEATURES.iter().chain(COMPILE).map(|flag| flag.to_string()));
+        let (program, mut args) = compiles(&kit.toolchain, source, &defines, &folders);
         args.extend([
             "-o".to_string(),
             object.display().to_string(),
@@ -389,25 +452,29 @@ fn part(
             does: Does::Compile {
                 source: source.clone(),
             },
-            program: compiler.clone(),
+            program,
             args,
             makes: object.clone(),
         });
         made.push(object);
     }
 
-    let module = built.join(module);
-    let mut args = begins.to_vec();
+    let module = built.join(format!("{kind}{NOT_OPTIMISED}"));
+    let mut args = vec![
+        format!("--target={TARGET}"),
+        format!(
+            "--sysroot={}",
+            kit.toolchain.join("share/wasi-sysroot").display()
+        ),
+    ];
     args.extend(LINK_SERVICE.iter().map(|option| match unit.stack_size {
         Some(bytes) if option.starts_with(STACK) => format!("{STACK}{bytes}"),
         _ => option.to_string(),
     }));
     args.extend(FEATURES.iter().map(|flag| flag.to_string()));
-    args.push(format!(
-        "-B{}",
-        kit.library.scripts.join(OPTIMISER).display()
-    ));
     args.extend(LINK.iter().map(|flag| flag.to_string()));
+    args.push(KEEPS.to_string());
+    args.push(format!("{MAP}{}", objects.join(MAP_FILE).display()));
     args.extend(made.iter().map(|object| object.display().to_string()));
     args.extend(["-o".to_string(), module.display().to_string()]);
     args.extend(LINKED.iter().map(|linked| {
@@ -424,7 +491,8 @@ fn part(
     all.push(Command {
         role: unit.role,
         does: Does::Link,
-        program: compiler,
+        // (the compiler links: it knows the toolchain's own libraries)
+        program: kit.toolchain.join("bin/clang++"),
         args,
         makes: module,
     });
