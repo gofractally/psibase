@@ -73,11 +73,12 @@ const start = async () => {
     }
     if (!createsAccounts(status)) {
         // THIS HOST CREATES NO ACCOUNT, and the whole page says so: its
-        // heading and its title, not only the missing buttons. (Said, not
-        // hidden: a new account enters by an invite, and anybody who has an
-        // account can make one.) What is true here is offered: the way to
-        // log in, and the way back.
-        const words = noAccountsWords(rootName, rootName);
+        // heading and its title, not only the missing buttons, and under
+        // them whom to ask, in the sign-in page's own sentence. The
+        // network's name in it is this page's own host without its first
+        // label and its port (`rootName`), put on the page as text. What
+        // is true here is offered: the way to log in, and the way back.
+        const words = noAccountsWords(rootName);
         document.title = words.title;
         $("title").textContent = words.title;
         $("lede").textContent = words.lede;
