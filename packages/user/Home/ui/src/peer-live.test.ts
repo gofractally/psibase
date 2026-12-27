@@ -38,6 +38,27 @@ function make() {
     return { peers, ask, answer, start, posted, received, state, open, hide, ring };
 }
 describe("Home live peers", () => {
+    it("lists successful subscriptions for the media switch without granting capture or leaking across users", () => {
+        const { peers, ask, answer, state, start } = make();
+        state.installed = false;
+        ask("present");
+        expect(peers.mediaApps()).toEqual([]);
+        state.installed = true;
+        ask("present");
+        expect(peers.mediaApps()).toEqual([]);
+        answer(instance);
+        expect(peers.mediaApps()).toEqual(["chat"]);
+        expect(state.approved).toBe(false);
+        peers.gone(1);
+        expect(peers.mediaApps()).toEqual(["chat"]);
+        state.user = "bob";
+        expect(peers.mediaApps()).toEqual([]);
+        start();
+        expect(peers.mediaApps()).toEqual(["chat"]);
+        peers.reset();
+        expect(peers.mediaApps()).toEqual([]);
+    });
+
     it("binds all live commands to one installed frame, preserves bytes and separates foreground access", () => {
         const { peers, ask, answer, posted, received, state } = make();
         state.ready = false;

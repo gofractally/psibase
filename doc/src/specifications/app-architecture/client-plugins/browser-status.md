@@ -288,3 +288,9 @@ does not ring. Supervisor holds up to 16 live invitations in memory for up to
 checks conversation permissions and asks the recipient to accept. Media and
 device permission prompts belong in the foreground. Home never captures audio
 or video on an incoming invitation.
+
+An app that has successfully subscribed appears in Home’s **May use the
+camera and microphone** settings for this account. A subscription never
+enables that switch. The user must enable it separately and reopen the
+app so the new frame has the updated permissions policy. The browser’s
+own media permission still applies.

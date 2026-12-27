@@ -3494,14 +3494,14 @@ const reachRows = (): Node[] => {
  */
 const mediaRows = (): Node[] => {
     const now = settings?.get();
-    const named = [...new Set([...MEDIA_DEFAULT, ...Object.keys(now?.media ?? {}), ...peer.seen()])].filter(inDock).sort();
+    const named = [...new Set([...MEDIA_DEFAULT, ...Object.keys(now?.media ?? {}), ...peer.seen(), ...live.mediaApps()])].filter(inDock).sort();
     if (!named.length) return [];
     return [
         el("div", { class: "rule" }),
         el("div", { class: "head" }, el("span", {}, "May use the camera and microphone")),
         ...named.map((app) => {
             const on = mayUseMedia(now, app);
-            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "media", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "For calls. Your browser still asks you first" : "Not allowed. Holds from the next time it is opened")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "media", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "Reopen the app for calls. Your browser still controls access" : "Not allowed. Holds from the next time it is opened")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
         }),
     ];
 };

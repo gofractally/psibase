@@ -38,6 +38,9 @@ const unavailable = { error: "Peer unavailable" };
 export function livePeers(policy: Policy) {
     let sequence = 0;
     const listeners = new Map<string, Listener>();
+    // Like dock.peer, expose apps that have actually subscribed to the settings UI.
+    // Discovery grants neither a media permission nor a background subscription.
+    const seen = new Map<string, string>();
     const pending = new Map<number, Pending>();
     const current = (l: Listener) => listeners.get(l.app) === l && policy.user() === l.user && policy.state(l.app) === "ready";
     function finish(id: number, result: object) {
@@ -177,7 +180,10 @@ export function livePeers(policy: Policy) {
                 finish(id, unavailable);
                 if (task.action === "present") drop(l);
             } else {
-                if (task.action === "present") l.instance = m.value as string;
+                if (task.action === "present") {
+                    l.instance = m.value as string;
+                    seen.set(l.app, l.user);
+                }
                 finish(id, { value: m.value });
             }
         } else if (op === "live-event") {
@@ -195,6 +201,10 @@ export function livePeers(policy: Policy) {
     return {
         event,
         message,
+        mediaApps() {
+            const owner = policy.user();
+            return Array.from(seen, ([app, user]) => user === owner ? app : "").filter(Boolean);
+        },
         listening(app: string) {
             const l = listeners.get(app);
             return !!l?.started && current(l);
@@ -211,6 +221,7 @@ export function livePeers(policy: Policy) {
             if (ringing) void alert(ringing);
         },
         reset() {
+            seen.clear();
             silence();
             for (const l of listeners.values()) drop(l);
         },
