@@ -94,13 +94,32 @@ impl std::fmt::Display for Bucket {
     }
 }
 
+/// How `kvClose` refuses a handle the table started with.
+pub const STARTING_HANDLES_STAY: &str = "the handles a service starts with cannot be closed";
+
 /// C++ `BucketSet`.
 #[derive(Clone, Debug, Default)]
 pub struct BucketSet {
     pub buckets: Vec<Bucket>,
+    /// How many handles the table started with
+    /// ([`BucketSet::starting_with`]). They have the numbers below this,
+    /// and they are never closed, so those numbers are never free.
+    started: usize,
 }
 
 impl BucketSet {
+    /// The table of an instance that starts with `entries` open: they have
+    /// the numbers from 0, in their order, for the life of the table
+    /// (doc/consensus/host-api.md, "The two handles a service starts
+    /// with"). What the entries are is not decided here
+    /// (`db_mode::starting_handles`).
+    pub fn starting_with(entries: Vec<Bucket>) -> BucketSet {
+        BucketSet {
+            started: entries.len(),
+            buckets: entries,
+        }
+    }
+
     /// Reuses the lowest-numbered free slot, otherwise appends.
     pub fn open(
         &mut self,
@@ -158,9 +177,11 @@ impl BucketSet {
         Ok(result)
     }
 
-    /// Marks the slot free; its number is reused, its contents stay.
+    /// Marks the slot free; its number is reused, its contents stay. A
+    /// handle the table started with is not closed.
     pub fn close(&mut self, handle: KvHandle) -> Result<()> {
         let index = handle as usize;
+        check_as(index >= self.started, Cause::Refused, STARTING_HANDLES_STAY)?;
         check_as(
             index < self.buckets.len() && self.buckets[index].mode != KvMode::None,
             Cause::Refused,
@@ -179,5 +200,147 @@ impl BucketSet {
             "Invalid bucket",
         )?;
         Ok(&self.buckets[index])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: u32 = 64;
+    const TOO_MANY: &str = "Too many database handles";
+    const NO_SUCH: &str = "Invalid bucket";
+
+    fn entry(prefix: &[u8], mode: KvMode) -> Bucket {
+        Bucket {
+            db: DbId::Service,
+            prefix: prefix.to_vec(),
+            mode,
+        }
+    }
+
+    /// A table as an instance's is made: two entries, the second read only.
+    fn started() -> BucketSet {
+        BucketSet::starting_with(vec![
+            entry(b"own rows", KvMode::ReadWrite),
+            entry(b"family", KvMode::Read),
+        ])
+    }
+
+    fn refusal<T: std::fmt::Debug>(result: Result<T>) -> (String, Option<Cause>) {
+        let error = result.expect_err("refused");
+        (error.what(), error.cause())
+    }
+
+    fn open(table: &mut BucketSet, prefix: &[u8]) -> Result<KvHandle> {
+        table.open(DbId::Service, prefix.to_vec(), KvMode::Read, LIMIT)
+    }
+
+    #[test]
+    fn the_starting_entries_have_the_first_numbers_and_stay() {
+        let mut table = started();
+        assert_eq!(
+            table.get(0).unwrap(),
+            &entry(b"own rows", KvMode::ReadWrite)
+        );
+        assert_eq!(table.get(1).unwrap(), &entry(b"family", KvMode::Read));
+        // Neither is closed, and the refusal changes nothing
+        for handle in [0, 1] {
+            assert_eq!(
+                refusal(table.close(handle)),
+                (STARTING_HANDLES_STAY.to_string(), Some(Cause::Refused)),
+                "close({handle})"
+            );
+        }
+        assert_eq!(
+            table.get(0).unwrap(),
+            &entry(b"own rows", KvMode::ReadWrite)
+        );
+        assert_eq!(table.get(1).unwrap(), &entry(b"family", KvMode::Read));
+        // so their numbers are never given to another handle
+        assert_eq!(open(&mut table, b"a").unwrap(), 2);
+        assert_eq!(open(&mut table, b"b").unwrap(), 3);
+        // A handle opened later is closed as before, once
+        table.close(2).unwrap();
+        assert_eq!(
+            refusal(table.close(2)),
+            (NO_SUCH.to_string(), Some(Cause::Refused))
+        );
+        assert_eq!(
+            refusal(table.close(4)),
+            (NO_SUCH.to_string(), Some(Cause::Refused))
+        );
+        assert_eq!(open(&mut table, b"c").unwrap(), 2, "the lowest free number");
+        assert_eq!(table.get(2).unwrap().prefix, b"c");
+    }
+
+    /// A table that started with nothing (a verify run's) is as it was:
+    /// number 0 is no handle until one is opened, and that one is closed.
+    #[test]
+    fn a_table_that_starts_empty_has_no_handle_that_stays() {
+        let mut table = BucketSet::starting_with(Vec::new());
+        for handle in [0, 1] {
+            assert_eq!(
+                refusal(table.close(handle)),
+                (NO_SUCH.to_string(), Some(Cause::Refused))
+            );
+            assert_eq!(
+                refusal(table.get(handle).map(|_| ())),
+                (NO_SUCH.to_string(), Some(Cause::Refused))
+            );
+        }
+        assert_eq!(open(&mut table, b"a").unwrap(), 0);
+        table.close(0).unwrap();
+        assert_eq!(open(&mut table, b"b").unwrap(), 0);
+    }
+
+    #[test]
+    fn the_starting_entries_count_against_the_limit_of_open() {
+        let mut table = started();
+        for number in 2..LIMIT {
+            assert_eq!(open(&mut table, b"p").unwrap(), number);
+        }
+        assert_eq!(table.buckets.len(), LIMIT as usize);
+        assert_eq!(
+            refusal(open(&mut table, b"p")),
+            (TOO_MANY.to_string(), Some(Cause::Limit))
+        );
+        // One closed, one opened: its number
+        table.close(40).unwrap();
+        assert_eq!(open(&mut table, b"q").unwrap(), 40);
+        assert_eq!(
+            refusal(open(&mut table, b"p")),
+            (TOO_MANY.to_string(), Some(Cause::Limit))
+        );
+    }
+
+    #[test]
+    fn imported_entries_go_after_the_starting_ones() {
+        let imported = |count: usize| -> Vec<Bucket> {
+            (0..count)
+                .map(|i| entry(&[b'i', i as u8], KvMode::ReadWrite))
+                .collect()
+        };
+        let mut table = started();
+        let mut source = imported(2);
+        assert_eq!(table.add(&mut source, LIMIT).unwrap(), [2, 3]);
+        assert!(source.is_empty());
+        assert_eq!(table.get(0).unwrap().prefix, b"own rows");
+        assert_eq!(table.get(1).unwrap().prefix, b"family");
+        assert_eq!(table.get(2).unwrap().prefix, [b'i', 0]);
+        // A free number between is used first, the starting ones never
+        table.close(2).unwrap();
+        assert_eq!(table.add(&mut imported(3), LIMIT).unwrap(), [2, 4, 5]);
+        // The limit counts the two: 6 are held, so 58 more fit and 59 do not
+        assert_eq!(
+            refusal(table.clone().add(&mut imported(59), LIMIT)),
+            (TOO_MANY.to_string(), Some(Cause::Limit))
+        );
+        let numbers = table.add(&mut imported(58), LIMIT).unwrap();
+        assert_eq!(numbers, (6..64).collect::<Vec<KvHandle>>());
+        assert_eq!(
+            refusal(table.add(&mut imported(1), LIMIT)),
+            (TOO_MANY.to_string(), Some(Cause::Limit))
+        );
     }
 }
