@@ -287,6 +287,27 @@ gas to `doc/consensus/host-api.json`, where `call` is now `refused`. THEY ARE NO
 YET: no list of that program's tests names them. The marks are made from the first run of
 these tests on the Linux build machine, compiled there.
 
+WHAT STOPS ON THE NODE PROGRAM WRITTEN IN C++ THE DAY THIS LANDS, and it is the largest
+group: every chain started on it. A service built with the new Rust service library opens
+its own tables with `kvOpenAt(0, ...)`, and in that program handle 0 is no handle
+("Invalid bucket"), or the first one the service opened. The smallest package set,
+`Minimal`, holds the billing service, which has a Rust build only and whose `init` the
+start of a chain runs: its first line reads a row of its own. So, once the packages are
+built with this library, by reading: each of the 34 entries `psinode_test_...`
+(`programs/psinode/CMakeLists.txt`) that starts a chain fails in the start, and under the
+tester written in C++ so does every package test, and every case of the run that compares
+the two testers, in which a Rust-built service opens a table of its own (the token service
+has a Rust build only). None of it was run, and which entries reach such an open was not
+established one by one. A build with the Rust tester and the Rust node program, which is
+what every build runs, is not touched. WHAT BRINGS IT BACK IS STEP 1 ON THE C++ SIDE ALONE:
+the two entries in an instance's table. The C++ service library need not change for it.
+The rows are in `doc/consensus/cpp-follows.md`.
+
+Found beside it, and older than this change: the two node programs do not refuse alike a
+put or a remove under the prefix of the table of failed events in the write-only database.
+The Rust node program refuses it (now with a test); the one written in C++ takes it. Which
+is the rule is not decided (`doc/consensus/cpp-follows.md`, the last row of its table).
+
 **The second merge (26 December, evening).** THE TWO TIPS BEFORE THIS ONE, `f980c4e351` AND
 `81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them
 stopped on two Rust compile errors; all the C++ that had never met a compiler compiled, with
