@@ -9415,8 +9415,12 @@ reading named were read; the others are listed from the search. BY KEEPER:
   - `leaving.json` is written by `rust/node/psinode-net/tests/golden.rs`, and
     `block-sections.json` by `tests/block_sections.rs` beside it: with the node's commit.
   - `rust-twins.json` is written by the C++ test `rust_twins.cpp`. Its 18 lines with a
-    claim are written BY HAND as the C++ side must then write them, and the C++ `[twins]`
-    case on the Linux build machine confirms them (`cpp-follows.md`).
+    claim are written BY HAND, and the C++ `[twins]` case on the Linux build machine
+    confirms them. The 17 lines of values, calls and the transaction are expected to
+    stand. LINE 2, THE SCHEMA, WILL DIFFER and is taken from that run: the writer numbers
+    a type without a name by how many types it met before, the hand kept the old
+    numbers, and an optional hash is now met earlier (`cpp-follows.md` has the two
+    numbers).
   - `candidate-key.json` is written by a test of the node
     (`rust/node/psinode/tests/consensus_sim/candidate_key.rs`) and copied to
     `packages/system/Producers/test/`: with the node's commit.
