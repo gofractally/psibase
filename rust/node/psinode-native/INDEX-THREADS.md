@@ -1424,9 +1424,10 @@ move and the block's sending. No order makes the two publications one.
 (The store's head used to move before the header's state was made: a
 block that failed there was the head of the store and not of the fork
 database, and a node started again on that store took it for its head.)
-Test: `psinode-native/tests/store_head.rs` (feature `test-faults`; the
-fault place `produce-state`, as `!full` and as the store's other
-failure).
+Tests: `psinode-native/tests/store_head.rs` (feature `test-faults`; the
+fault places `produce-state`, before the header's state, and
+`produce-proof`, before the proof's read, each as `!full` and as the
+store's other failure).
 
 **Under the check of a block's consensus data** (the `BlockConfirm` a
 block arrives with, and the row stored under a block's id;
