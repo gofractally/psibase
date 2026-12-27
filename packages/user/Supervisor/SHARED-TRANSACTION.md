@@ -19,7 +19,8 @@ answered there (`Applied.answers`, `rust/psibase_client_plugin/src/host.rs`):
 one entry for each action that plugin itself added, in the order it added
 them, empty where an action returned nothing. Nothing of anybody else's is in
 it: no entry for an action another app's plugin added, none for what the
-broker or the host put in (fuel, the user's keys), and neither their number
+broker or the host put in (the user's keys; in the terminal a fuel app's
+actions too), and neither their number
 nor their place, so the list is the same whatever stood between or around the
 opener's actions. A plugin that only joined is told nothing, as before. Which
 actions are the submitting plugin's own is the broker's record (`Submit.own`:
@@ -87,7 +88,7 @@ at the two add sites of `request_payment` and nowhere else.
 `confirm` false, no `under`, `joined` not empty. Signed iff all of:
 
 - every action's sender is `u`, and `A` is entered as `u`, as for OWN;
-- every non-fuel action's service is `A` or a joined service; every joined
+- every action's service is `A` or a joined service; every joined
   service has an action, is an app's name, is not `A`, is named once, and is not
   on the DENYLIST (an account-control service's actions stay on its own page);
 - every joined service is entered as `u` in this browser;
@@ -135,9 +136,9 @@ be confirmed, or under `submit_under`, is still refused with evidence.
 ## What the host now trusts, and the risk
 
 What the host verifies itself: the sender, the page's session and each joined
-service's session, the denylist, the fuel shape, each piece of evidence, and
+service's session, the denylist, each piece of evidence, and
 that the bytes signed are the bytes checked. That `O`'s plugin said the word is
-the broker's word, as `under` and `fuel` are.
+the broker's word, as `under` is.
 
 **For `once` and for `standing`, the host has seen nothing. `O`'s plugin's word
 is the whole reason the action is signed.** A line that says `Once` without
@@ -169,23 +170,15 @@ it was built and then removed (16 December 2026): the Supervisor does not track
 permissions; that is the client plugin's role, and though a plugin reads and
 writes its saved state through the host, the decision is always the plugin's.
 
-## Every plugin method that adds to another app's transaction (head 7b19c0b514)
+## Plugin methods that add to another app's transaction
 
-The same test lists these. None says the word except the first, so none of the
-rest is signed unasked.
+The same test lists these, among every such method of the client plugins in
+the tree. Neither says the word, so neither is signed unasked.
 
 | Plugin method | Adds | Consults |
 |---|---|---|
-| tokens `request_payment` | `transfer`, with the word | the one-time record, or a standing permission; else `needs-user` |
-| tokens `refuel` | `transfer` to the user's own fuel | caller is the resource app; the host pins the shape it signs |
-| tokens `deposit_into` | `transfer` from the user's balance into the CALLER's custody | nothing. To be removed by the wallet's builder; callers ask `request_payment` |
-| tokens `withdraw_from` | `transfer` from what the caller holds for the user to the user's balance | nothing. Open: see below |
-| tokens `accept_into` | `accept(token)` | nothing. Open: see below |
-| nft `accept` | `debit` | nothing |
-| nft `offer` | `credit` | a question the client draws (`host::ask`), unless the caller issued the NFT |
 | sites `store`, `remove` | `storeSys`, `remove` | that the path is the caller's own |
 | relay `prove_into` | evidence only, no action | that the message is for the caller |
-| virtual-server `top_up` | `refresh_res` | fuel, in the broker's own transaction |
 
 Bridge's plugin calls `deposit_into`, `withdraw_from` and `accept_into`.
 Until that caller moves to `request_payment`, its transactions are refused
