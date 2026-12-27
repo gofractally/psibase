@@ -3425,6 +3425,10 @@ enum ProducersSaid {
     Voted(u32, AccountNumber, u8),
     /// bit 4
     Decided(DecisionEnd),
+    /// Another of the service's events, by its bit: its data is not read
+    /// here (packages/system/Producers/service-rs/src/tests.rs reads
+    /// them all).
+    Other(u64),
 }
 
 /// What one action of `producers` did by itself in a block: its answer,
@@ -3573,7 +3577,7 @@ fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, Produce
                         at,
                     })
                 }
-                other => panic!("producers has no event of bit {other:#x}"),
+                other => ProducersSaid::Other(other),
             };
             (event.readers, said)
         })
@@ -4247,6 +4251,339 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
         Ok(Vec::new())
     );
     assert_eq!(registered(&mut chain), Some(key("says-yes")));
+}
+
+// A SEAT'S FINALITY KEY IS ITS ACCOUNT'S REGISTRATION, AND STAYS SO
+// (gofractally/psibase#2484, the second reading of the service, A1).
+// Every set the service asks for is held to that, seat by seat. FAULT
+// (found by that reading): `regFinality` was open to a seated producer,
+// and `None` needs no proof. One producer that sent it had a seat that
+// was no longer its registration, and from then on every set that kept
+// it was refused: no admission, no removal of another, no key taken by
+// another. One account stopped every change of the set but its own
+// removal.
+//
+// So `regFinality` is refused while the sender has a seat, in force or
+// waiting. A seated producer changes its finality key by leaving the set
+// and being admitted again.
+const FINALITY_SEATED: &str = "Cannot change the finality key: account is an active producer";
+const FINALITY_WAITING: &str =
+    "Cannot change the finality key: account is scheduled to become a producer";
+
+/// A chain whose one checker accepts every proof (`says-yes`), with the
+/// accounts `alice`, `bob` and `carol`, and its one producer the name 0.
+fn chain_of_finality_keys(name: &str) -> Chain {
+    let mut chain = Chain::with_services(
+        name,
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        false,
+        vec![("says-yes", CodeRow::IS_VERIFY, answers(Some(1)))],
+        |_| {},
+    );
+    accounts_to_seat(&mut chain, &["alice", "bob", "carol"]);
+    // (a seat's key names a checker the chain has: `check_change`)
+    assert!(status(&chain)
+        .consensus
+        .current
+        .services
+        .iter()
+        .any(|service| service.codeNum == account("says-yes")));
+    chain
+}
+
+/// A key of the checker `says-yes`
+fn yes_key(n: u8) -> Claim {
+    Claim {
+        service: account("says-yes"),
+        rawData: vec![n, n, n],
+    }
+}
+
+/// The arguments of `regCandidate`: an address, the key, its proof
+fn offers(claim: &Claim) -> Vec<u8> {
+    let proof = if *claim == Claim::default() {
+        Vec::new()
+    } else {
+        b"proof".to_vec()
+    };
+    psio::to_pssz(&("x:1".to_string(), claim.clone(), proof))
+}
+
+/// The arguments of `regFinality`: the key and its proof, or none
+fn finality_of(key: Option<Claim>) -> Vec<u8> {
+    let proof = key.as_ref().map_or(Vec::new(), |_| b"proof".to_vec());
+    psio::to_pssz(&(key, proof))
+}
+
+/// A block that says the block before it is final, and does nothing
+/// else: a set that was decided in the block before is in force after it.
+fn a_block_more(chain: &mut Chain) {
+    producers_act(chain, 0, account("carol"), "getMaxProds", Vec::new())
+        .answer
+        .unwrap();
+}
+
+/// The seat of `name` in the set in force
+fn seat_in_force(chain: &Chain, name: AccountNumber) -> Option<Producer> {
+    match &status(chain).consensus.current.data {
+        ConsensusData::CftConsensus(cft) => cft.producers.iter().find(|p| p.name == name).cloned(),
+        other => panic!("the chain of the test is CFT: {other:?}"),
+    }
+}
+
+/// The finality key `name` has registered (`None`: none, or no candidate)
+fn finality_registered(chain: &mut Chain, name: AccountNumber) -> Option<Claim> {
+    let row = pr(chain, "carol", "getCandidate", psio::to_pssz(&(name,))).unwrap();
+    psio::from_pssz::<Option<(AccountNumber, String, Claim, Option<Claim>, bool)>>(&row)
+        .unwrap()
+        .and_then(|row| row.3)
+}
+
+// THE SCENARIO OF THE READING. alice is seated with a finality key and
+// sends `regFinality(None, [])`. Afterwards the set still changes: another
+// is admitted, another producer takes a key of its own, another is
+// removed. (On the service as it was, the yes that decides the admission
+// was refused with "The finality key of alice is not the one it
+// registered", and so was each of the other two.)
+#[test]
+fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
+    let mut chain = chain_of_finality_keys("producers-finality-seat");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let zero = AccountNumber::new(0);
+    let (alice, bob) = (account("alice"), account("bob"));
+    let asks = |change: &Change| psio::to_pssz(&(change.clone(),));
+    let yes = |id: u32| psio::to_pssz(&(id, VOTE_YES));
+
+    // alice offers itself with no key to sign blocks with (a test chain's
+    // seat) and a finality key, and the one producer admits it.
+    let did = producers_act(&mut chain, 0, alice, "regCandidate", offers(&Claim::default()));
+    assert_eq!(did.answer, nothing);
+    let did = producers_act(&mut chain, 0, alice, "regFinality", finality_of(Some(yes_key(1))));
+    assert_eq!(did.answer, nothing);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&1u32)));
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    assert_eq!(
+        seat_in_force(&chain, alice).unwrap().finality,
+        Some(yes_key(1))
+    );
+
+    // SEATED, IT SENDS `regFinality(None, [])`. (What it was answered is
+    // looked at last: first, what the set can still do.)
+    let answered = producers_act(&mut chain, 0, alice, "regFinality", finality_of(None)).answer;
+
+    // AN ADMISSION OF ANOTHER: both producers' yes.
+    let did = producers_act(&mut chain, 0, bob, "regCandidate", offers(&Claim::default()));
+    assert_eq!(did.answer, nothing);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
+    let did = producers_act(&mut chain, 0, alice, "vote", yes(2));
+    assert_eq!(did.answer, nothing, "the yes that admits bob");
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice, bob]);
+
+    // ANOTHER PRODUCER TAKES A KEY OF ITS OWN: the set with that key in
+    // its seat, and every other seat as it is.
+    let did = producers_act(&mut chain, 0, bob, "regCandidate", offers(&yes_key(2)));
+    assert_eq!(did.answer, nothing);
+    let did = producers_act(&mut chain, 0, bob, "takeKey", Vec::new());
+    assert_eq!(did.answer, nothing, "bob takes its key");
+    a_block_more(&mut chain);
+    assert_eq!(seat_in_force(&chain, bob).unwrap().auth, yes_key(2));
+
+    // A REMOVAL OF ANOTHER: two of the three.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Remove(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&3u32)));
+    let did = producers_act(&mut chain, 0, alice, "vote", yes(3));
+    assert_eq!(did.answer, nothing, "the yes that removes bob");
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+
+    // AND WHY: the seated producer was refused, so its seat is its
+    // registration still.
+    refused_by("producers", answered, FINALITY_SEATED);
+    assert_eq!(
+        seat_in_force(&chain, alice).unwrap().finality,
+        Some(yes_key(1))
+    );
+    assert_eq!(finality_registered(&mut chain, alice), Some(yes_key(1)));
+}
+
+// WHO CHANGES A FINALITY KEY, AND WHEN. A candidate with no seat, as it
+// likes; the key it gives up is free for another. An account with a
+// seat, waiting or in force, not at all: neither another key, nor none,
+// nor the key it has. It leaves the set, registers the key, and is
+// admitted again with it. Beside these, the refusals of `regFinality`
+// that no test held: one holder for a key, and only a candidate has one.
+#[test]
+fn a_producer_changes_its_finality_key_only_by_leaving_the_set() {
+    let mut chain = chain_of_finality_keys("producers-finality-change");
+    let no = |did: ProducersDid, text: &str| refused_by("producers", did.answer, text);
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let zero = AccountNumber::new(0);
+    let (alice, bob, carol) = (account("alice"), account("bob"), account("carol"));
+    let asks = |change: &Change| psio::to_pssz(&(change.clone(),));
+    let yes = |id: u32| psio::to_pssz(&(id, VOTE_YES));
+    let registers = |chain: &mut Chain, who: AccountNumber, key: Option<Claim>| {
+        producers_act(chain, 0, who, "regFinality", finality_of(key))
+    };
+
+    // ONLY A CANDIDATE HAS A FINALITY KEY, AND A KEY HAS ONE HOLDER.
+    no(
+        registers(&mut chain, carol, Some(yes_key(1))),
+        "Not a registered candidate",
+    );
+    for who in [alice, bob] {
+        let did = producers_act(&mut chain, 0, who, "regCandidate", offers(&Claim::default()));
+        assert_eq!(did.answer, nothing);
+    }
+    assert_eq!(registers(&mut chain, alice, Some(yes_key(1))).answer, nothing);
+    no(
+        registers(&mut chain, bob, Some(yes_key(1))),
+        "Finality key already registered by alice",
+    );
+    assert_eq!(finality_registered(&mut chain, bob), None);
+
+    // A CANDIDATE WITH NO SEAT changes its key as it likes, and the key
+    // it gave up is free.
+    assert_eq!(registers(&mut chain, alice, Some(yes_key(2))).answer, nothing);
+    assert_eq!(registers(&mut chain, bob, Some(yes_key(1))).answer, nothing);
+    assert_eq!(registers(&mut chain, bob, None).answer, nothing);
+    assert_eq!(finality_registered(&mut chain, alice), Some(yes_key(2)));
+    assert_eq!(finality_registered(&mut chain, bob), None);
+
+    // WHILE ITS SEAT WAITS (decided in the block before, not in force
+    // yet), alice changes nothing of it.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&1u32)));
+    assert_eq!(names_in_force(&chain), vec![zero]);
+    no(registers(&mut chain, alice, None), FINALITY_WAITING);
+    // IN FORCE: not another key, not none, not the key it has.
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    no(registers(&mut chain, alice, None), FINALITY_SEATED);
+    no(registers(&mut chain, alice, Some(yes_key(3))), FINALITY_SEATED);
+    no(registers(&mut chain, alice, Some(yes_key(2))), FINALITY_SEATED);
+    assert_eq!(finality_registered(&mut chain, alice), Some(yes_key(2)));
+    assert_eq!(
+        seat_in_force(&chain, alice).unwrap().finality,
+        Some(yes_key(2))
+    );
+
+    // IT LEAVES THE SET (both producers' yes), and until the set without
+    // it is in force its seat is in force.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Remove(alice)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
+    let did = producers_act(&mut chain, 0, alice, "vote", yes(2));
+    assert_eq!(did.answer, nothing);
+    no(registers(&mut chain, alice, Some(yes_key(3))), FINALITY_SEATED);
+    assert_eq!(names_in_force(&chain), vec![zero]);
+    // With no seat it registers the other key, and is admitted with it.
+    assert_eq!(registers(&mut chain, alice, Some(yes_key(3))).answer, nothing);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&3u32)));
+    a_block_more(&mut chain);
+    assert_eq!(
+        seat_in_force(&chain, alice).unwrap().finality,
+        Some(yes_key(3))
+    );
+}
+
+// THE SAME RULE AT A CHAIN'S FIRST BLOCK, the one place a set is taken
+// as it is given (`setProducers`): a seat's finality key is the one its
+// account registered in that block, and no other. (After the first
+// block every seat is built from a registration or kept as it is in
+// force, so this is where the refusal can still be met.)
+#[test]
+fn a_first_block_seats_no_finality_key_its_account_has_not_registered() {
+    const NOT_REGISTERED: &str = "The finality key of alice is not the one it registered";
+    let seated = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let wrote = seated.clone();
+    let _chain = Chain::with_services(
+        "producers-first-finality",
+        transact_wasm(),
+        true,
+        vec![("says-yes", CodeRow::IS_VERIFY, answers(Some(1)))],
+        move |bc| {
+            let boot = || Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            // A first block in which alice registers `registered` and
+            // the set names alice with `named`
+            let first = |registered: Option<Claim>, named: Claim| {
+                let mut actions = vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    action(
+                        "accounts",
+                        "accounts",
+                        "newAccount",
+                        psio::to_pssz(&(
+                            account("alice"),
+                            account("auth-any"),
+                            NewAccountMode::RequireNew,
+                        )),
+                    ),
+                    action(
+                        "alice",
+                        "producers",
+                        "regCandidate",
+                        offers(&Claim::default()),
+                    ),
+                ];
+                if registered.is_some() {
+                    actions.push(action(
+                        "alice",
+                        "producers",
+                        "regFinality",
+                        finality_of(registered),
+                    ));
+                }
+                let set = vec![Producer {
+                    name: account("alice"),
+                    auth: Claim::default(),
+                    finality: Some(named),
+                }];
+                actions.push(action(
+                    "producers",
+                    "producers",
+                    "setProducers",
+                    psio::to_pssz(&(set,)),
+                ));
+                actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+                actions
+            };
+            // alice registered none; alice registered another.
+            transact_refused_by(
+                "producers",
+                push(bc, boot(), first(None, yes_key(1))),
+                NOT_REGISTERED,
+            );
+            transact_refused_by(
+                "producers",
+                push(bc, boot(), first(Some(yes_key(2)), yes_key(1))),
+                NOT_REGISTERED,
+            );
+            // The key it registered is the key of its seat.
+            push(bc, boot(), first(Some(yes_key(1)), yes_key(1))).unwrap();
+            let status: StatusRow = bc
+                .db
+                .kv_get(DbId::Native, &psibase::status_key())
+                .unwrap()
+                .unwrap();
+            *wrote.borrow_mut() = status.consensus.next.map(|next| next.consensus.data);
+        },
+    );
+    assert_eq!(
+        seated.borrow().clone(),
+        Some(ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![Producer {
+                name: account("alice"),
+                auth: Claim::default(),
+                finality: Some(yes_key(1)),
+            }],
+        }))
+    );
 }
 
 // ---------------------------------------------------------------------
