@@ -504,6 +504,13 @@ pub struct CheckNeed {
     /// Counted units, which are the same under every pair: with the
     /// rule's room.
     pub units: u64,
+    /// The codes the check calls (doc/consensus/claims-build.md, 5.7). A
+    /// COUNT and no price. NOT BUILT: nothing prices it yet
+    /// ([`CheckNeed::under`]) and the rule stops at a run that called
+    /// code ([`CheckNeed::by_the_rule`]); the test
+    /// `a_need_has_a_third_part_for_the_codes_a_check_calls` is red until
+    /// both are built.
+    pub called: u64,
     /// The 64 KiB pages of memory the checker's instance holds. A COUNT
     /// and no price: what a page costs is asked where a pair is known
     /// ([`claim_gas::page`]).
@@ -535,6 +542,7 @@ impl CheckNeed {
         let pages = measured.pages * claim_gas::page(claim_gas::DEFAULT_SETUP);
         CheckNeed {
             units: whole - pages,
+            called: measured.called,
             pages: measured.pages,
         }
     }
@@ -1247,7 +1255,13 @@ mod tests {
             called: 0,
             pages,
         };
-        let parts = |units: u64, pages: u64| CheckNeed { units, pages };
+        // (None of the four calls code: the third part of a need is 0 for
+        // each. The test below is of a need that has one.)
+        let parts = |units: u64, pages: u64| CheckNeed {
+            units,
+            called: 0,
+            pages,
+        };
         let four = [
             (VERIFY_K1, run(13_214_847, 1), parts(17_750_000, 1)),
             (VERIFY_R1, run(27_734_226, 1), parts(36_250_000, 1)),
@@ -1337,6 +1351,109 @@ mod tests {
             key_check_needs_under(DEFAULT_PAIR, Vec::<Vec<u8>>::new()),
             Ok(vec![])
         );
+    }
+
+    /// A NEED HAS A THIRD PART, THE CODES A CHECK CALLS
+    /// (doc/consensus/claims-build.md, 5.7). A node charges a run three
+    /// things ([`claim_gas::Run::used`]): its count, one `setup` for each
+    /// code it called, and the price of a page for each page of every
+    /// instance. A need states all three. `called` is a COUNT, priced at
+    /// the pair's `setup` where a pair is known, as the pages are priced
+    /// at its page. The rule makes the parts of a run that called code so
+    /// that under the default pair the whole is the rule's number to the
+    /// unit, and under every pair the need covers what the run is charged
+    /// there. (The faults: a called code priced at nothing; a called code
+    /// priced at the default `setup` whatever the pair's; the rule's
+    /// units not less the called codes, so that the need under the
+    /// default pair is over the rule's number.)
+    ///
+    /// The runs are EXAMPLES of the shape a checker has that gives each
+    /// signature to another code (the counts are of the kind the Rust
+    /// node's test `the_relays_shape` prints for 3 and for 15 signatures)
+    /// and no measurement of a stored checker: no need of the table is
+    /// made from them.
+    #[test]
+    fn a_need_has_a_third_part_for_the_codes_a_check_calls() {
+        use crate::claim_gas::{self, Pair, Run, DEFAULT_PAIR};
+        let run = |counted: u64, called: u64, pages: u64| Run {
+            counted,
+            called,
+            pages,
+        };
+        let parts = |units: u64, called: u64, pages: u64| CheckNeed {
+            units,
+            called,
+            pages,
+        };
+        // (the run; its need by the rule; the rule's number of what the
+        // run is charged under the default pair)
+        let cases = [
+            // 40,740,174 charged: the count, one setup, two pages
+            (run(39_240_174, 1, 2), parts(51_500_000, 1, 2), 53_000_000),
+            // 197,547,153 charged
+            (run(196_047_153, 1, 2), parts(255_500_000, 1, 2), 257_000_000),
+            // Two codes called and three pages: 43,750,000 charged
+            (run(41_000_000, 2, 3), parts(54_250_000, 2, 3), 57_000_000),
+        ];
+        for (run, need, whole) in cases {
+            // The rule takes a run that called code
+            assert_eq!(CheckNeed::by_the_rule(run), need, "{run:?}");
+            // Under the default pair: the rule's number, to the unit
+            let charged = u64::try_from(run.used(DEFAULT_PAIR)).unwrap();
+            assert_eq!(need_by_the_rule(charged), whole, "{run:?}");
+            assert_eq!(need.under(DEFAULT_PAIR), whole, "{run:?}");
+            // The units alone hold the count and 30% more
+            assert!(need.units as u128 * 10 >= run.counted as u128 * 13);
+            // Under any pair: the units, each called code at that pair's
+            // setup, each page at that pair's price; and that covers what
+            // the run is charged there
+            for setup in [0, 3, 4, 300_000, 2_500_000, 16_000_000, 1 << 40] {
+                let pair = Pair {
+                    limit: 1 << 34,
+                    setup,
+                };
+                let under =
+                    need.units + need.called * setup + need.pages * claim_gas::page(setup);
+                assert_eq!(need.under(pair), under, "{run:?}: {setup}");
+                assert!(under as u128 >= run.used(pair), "{run:?}: {setup}");
+            }
+        }
+        // EVERY CALLED CODE IS COUNTED, at the pair's own setup, and the
+        // need does not hang on the limit
+        let need = parts(10, 3, 0);
+        for limit in [0, 1, u64::MAX] {
+            let pair = Pair {
+                limit,
+                setup: 4_000_000,
+            };
+            assert_eq!(need.under(pair), 12_000_010);
+        }
+        // Called codes past 64 bits: the need is held at the largest
+        // number, which no limit covers with a setup
+        let largest = Pair {
+            limit: u64::MAX,
+            setup: u64::MAX,
+        };
+        assert_eq!(parts(0, 2, 0).under(largest), u64::MAX);
+        assert_eq!(parts(u64::MAX, 1, 0).under(DEFAULT_PAIR), u64::MAX);
+        // A RUN THAT CALLED NOTHING HAS THE NEED IT HAD: the four standard
+        // checkers call no code, and their needs under the default pair
+        // have not moved by a unit
+        let four = [
+            (VERIFY_K1, VERIFY_K1_RUN, 18_000_000, VERIFY_K1_NEED),
+            (VERIFY_R1, VERIFY_R1_RUN, 36_500_000, VERIFY_R1_NEED),
+            (VERIFY_BLS, VERIFY_BLS_RUN, 1_127_500_000, VERIFY_BLS_NEED),
+            (VERIFY_384, VERIFY_384_RUN, 167_000_000, VERIFY_384_NEED),
+        ];
+        for (verifier, run, whole, constant) in four {
+            assert_eq!(run.called, 0, "{verifier}");
+            let need = check_need_parts(verifier).unwrap();
+            assert_eq!(need, CheckNeed::by_the_rule(run), "{verifier}");
+            assert_eq!(need.called, 0, "{verifier}");
+            assert_eq!(need.under(DEFAULT_PAIR), whole, "{verifier}");
+            assert_eq!(constant, whole, "{verifier}");
+            assert_eq!(check_need(verifier), Ok(whole), "{verifier}");
+        }
     }
 
     /// A HEAD STATES THE PAGES OF A CHECK AT ITS OWN `setup`. A run pays,
