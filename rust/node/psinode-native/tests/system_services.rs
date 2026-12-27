@@ -43,7 +43,7 @@ const VERIFY_K1_WASM: &[u8] = include_bytes!("data/verify-k1-service.wasm");
 const VERIFY_R1_WASM: &[u8] = include_bytes!("data/verify-r1-service.wasm");
 const AUTH_SIG_WASM: &[u8] = include_bytes!("data/auth-sig-service.wasm");
 const VERIFY_BLS_WASM: &[u8] = include_bytes!("data/verify-bls-service.wasm");
-const TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
+const STORED_TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
 const CREDENTIALS_WASM: &[u8] = include_bytes!("data/credentials-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const ASKER_WASM: &[u8] = include_bytes!("data/asker-rs.wasm");
@@ -56,6 +56,23 @@ const TRANSACT_WAT: &str = r#"
 
 fn account(name: &str) -> AccountNumber {
     name.parse().unwrap()
+}
+
+/// THE `Transact` THE CHAINS OF THIS FILE RUN: the stored module of its
+/// Rust build (`tests/data/transact-service.wasm`), or the module the
+/// environment names, `TRANSACT_SERVICE_WASM=<path>`.
+///
+/// The variable is for a change of the service whose stored module has
+/// not been made again yet: with it the tests run the `Transact` this
+/// tree builds. `tools/check-stored-modules.py SOURCE_DIR SCRATCH_DIR
+/// --only transact-service` leaves that module at
+/// `SCRATCH_DIR/transact-service.wasm` and writes nothing in the tree.
+/// Without the variable nothing is different from before.
+fn transact_wasm() -> Vec<u8> {
+    match std::env::var_os("TRANSACT_SERVICE_WASM") {
+        Some(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")),
+        None => STORED_TRANSACT_WASM.to_vec(),
+    }
 }
 
 struct Chain {
@@ -3756,7 +3773,7 @@ fn transact_runs_the_transactions_of_blocks() {
     };
     // THE BOOT, all of it in the genesis block: there is no block to name
     // and no authority is checked until finishBoot has run.
-    let mut chain = Chain::with_transact("transact", TRANSACT_WASM.to_vec(), true, |bc| {
+    let mut chain = Chain::with_transact("transact", transact_wasm(), true, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -4257,7 +4274,7 @@ fn signing_head_under(
 /// A chain of the Rust Transact past its boot, with one account, `alice`,
 /// whose auth service asks nothing (`auth-any`).
 fn chain_of_alice(name: &str) -> Chain {
-    Chain::with_transact(name, TRANSACT_WASM.to_vec(), true, |bc| {
+    Chain::with_transact(name, transact_wasm(), true, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -4504,7 +4521,7 @@ fn chain_that_bills(name: &str) -> Chain {
 /// [`chain_that_bills`] with these services beside it.
 fn chain_that_bills_with(name: &str, mut more: Vec<(&str, u64, Vec<u8>)>) -> Chain {
     more.push(("vserver", 0, answers(None)));
-    Chain::with_services(name, TRANSACT_WASM.to_vec(), true, more, |bc| {
+    Chain::with_services(name, transact_wasm(), true, more, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -4966,7 +4983,7 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
         expiration: TimePointSec::from_ticks(3),
         ..Default::default()
     };
-    let mut chain = Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
+    let mut chain = Chain::with_transact("applied", transact_wasm(), true, |bc| {
         every_sender_is_told(bc, &boot, "in the boot");
         let told_so_far = applied_events(bc).len();
 
@@ -5039,7 +5056,7 @@ fn a_transaction_of_130_senders_is_applied_in_a_block_after_the_boot() {
         expiration: TimePointSec::from_ticks(3),
         ..Default::default()
     };
-    let mut chain = Chain::with_transact("many-actions", TRANSACT_WASM.to_vec(), true, |bc| {
+    let mut chain = Chain::with_transact("many-actions", transact_wasm(), true, |bc| {
         // The accounts, ten to a transaction
         let mut actions = vec![action("accounts", "accounts", "init", Vec::new())];
         for first in (0..SENDERS).step_by(10) {
@@ -5650,7 +5667,7 @@ fn entry_trx(
 /// bob and carol (anybody's signature is theirs), and the services of
 /// `more` beside the usual ones.
 fn entries_chain(name: &str, more: Vec<(&str, u64, Vec<u8>)>) -> Chain {
-    Chain::with_services(name, TRANSACT_WASM.to_vec(), true, more, |bc| {
+    Chain::with_services(name, transact_wasm(), true, more, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -6750,7 +6767,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
     const USER: &str = "keyholder";
     let mut chain = Chain::with_services(
         "auth-sig-ids",
-        TRANSACT_WASM.to_vec(),
+        transact_wasm(),
         true,
         vec![
             // An allowed checker of this chain: its account carries the
@@ -7351,35 +7368,30 @@ fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id(
     const PROD: &str = "prod";
     let held = p256_key(81);
     let held_public = psibase::AnyPublicKey::from_spki(held.spki.clone()).unwrap();
-    let mut chain = Chain::with_transact(
-        "producer-held-by-node",
-        TRANSACT_WASM.to_vec(),
-        true,
-        |bc| {
-            let boot = Tapos {
-                expiration: TimePointSec::from_ticks(3),
-                ..Default::default()
-            };
-            let mut actions = vec![
-                action("accounts", "accounts", "init", Vec::new()),
-                // (the producer's account, made with the auth service it
-                // is left with, as the boot makes it)
-                action(
-                    "accounts",
-                    "accounts",
-                    "newAccount",
-                    psio::to_pssz(&(
-                        account(PROD),
-                        account("auth-delg"),
-                        NewAccountMode::RequireNew,
-                    )),
-                ),
-            ];
-            actions.extend(psibase::held_by_node_actions(account(PROD), &held_public));
-            actions.push(action("transact", "transact", "finishBoot", Vec::new()));
-            push(bc, boot, actions).unwrap();
-        },
-    );
+    let mut chain = Chain::with_transact("producer-held-by-node", transact_wasm(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let mut actions = vec![
+            action("accounts", "accounts", "init", Vec::new()),
+            // (the producer's account, made with the auth service it
+            // is left with, as the boot makes it)
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(PROD),
+                    account("auth-delg"),
+                    NewAccountMode::RequireNew,
+                )),
+            ),
+        ];
+        actions.extend(psibase::held_by_node_actions(account(PROD), &held_public));
+        actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+        push(bc, boot, actions).unwrap();
+    });
     let auth_of = |chain: &mut Chain, name: &str| {
         chain
             .call_started(
@@ -7518,7 +7530,7 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
     let key = k1_key(31);
     let mut chain = Chain::with_services(
         "credential-active",
-        TRANSACT_WASM.to_vec(),
+        transact_wasm(),
         true,
         vec![
             ("credential", 0, CREDENTIALS_WASM.to_vec()),
@@ -7668,7 +7680,7 @@ fn auth_sig_keys_and_the_states_of_an_account() {
     let (owner, active, active2, owner2, owner3) =
         (k1_key(1), k1_key(2), k1_key(3), k1_key(4), k1_key(5));
     const USER: &str = "keyholder";
-    let mut chain = Chain::with_transact("auth-sig", TRANSACT_WASM.to_vec(), true, |bc| {
+    let mut chain = Chain::with_transact("auth-sig", transact_wasm(), true, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -8343,7 +8355,7 @@ fn auth_sig_changed_story() -> (Vec<(AccountNumber, Vec<u8>)>, Vec<(MethodNumber
     let (owner, active, active2, active3) = (key(41), key(42), key(43), key(44));
     let (owner2, owner3, owner4, owner5) = (key(45), key(46), key(47), key(48));
     let (lone_owner, lone_active, hashed_key, bobs) = (key(49), key(50), key(51), key(52));
-    let mut chain = Chain::with_transact("auth-sig-tells", TRANSACT_WASM.to_vec(), true, |bc| {
+    let mut chain = Chain::with_transact("auth-sig-tells", transact_wasm(), true, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -8940,7 +8952,7 @@ fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may()
     const USER: &str = "keyholder";
     // (a name auth-sig takes for a new account has 8 characters or more)
     const PAUSER: &str = "keypauser";
-    let mut chain = Chain::with_transact("auth-sig-roles", TRANSACT_WASM.to_vec(), true, |bc| {
+    let mut chain = Chain::with_transact("auth-sig-roles", transact_wasm(), true, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -9154,7 +9166,7 @@ fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may()
 // `keyholder`, an account of auth-sig with an owner key and an active key
 // whose recovery partner is alice.
 fn auth_sig_chain_of_one_keyholder(name: &str, owner: &Key, active: &Key) -> Chain {
-    Chain::with_transact(name, TRANSACT_WASM.to_vec(), true, |bc| {
+    Chain::with_transact(name, transact_wasm(), true, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
@@ -10942,7 +10954,7 @@ fn multi_chain_with(name: &str, br1_flags: u64, more: Vec<(&str, u64, Vec<u8>)>)
         ("verify-br1", br1_flags, accepts_anything_too()),
     ];
     services.extend(more);
-    let mut chain = Chain::with_services(name, TRANSACT_WASM.to_vec(), true, services, |bc| {
+    let mut chain = Chain::with_services(name, transact_wasm(), true, services, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
             ..Default::default()
