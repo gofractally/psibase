@@ -1566,6 +1566,26 @@ namespace SystemService
 
       auto root        = to<XHttp>().rootHost(req.host);
       auto service_opt = getTargetService(req, root);
+      // NO REQUESTS BETWEEN APP SUBDOMAINS, on this road as on serve's
+      // (gofractally/psibase#3424). A query over the events socket is a
+      // request of the page that opened the socket. x-events keeps that
+      // page's origin and names it here in `Origin`: the one thing of
+      // this request that says where it comes from, and nothing a
+      // client's message can set. So the query is held to the rule a
+      // request of that page is held to, by the same one place
+      // (http_detail::betweenHosts), and refused in the same words,
+      // whatever token it carries. A socket that names no page (a client
+      // that is no browser) brings no Origin and is not what the rule is
+      // about, as its own request is not. (Of what the rule lets through,
+      // only the sources reach this road: the frame documents and the
+      // links are navigations, which a query is not.)
+      if (service_opt && http_detail::betweenHosts(req, root, *service_opt).refused)
+      {
+         std::string_view msg = http_detail::betweenHostsRefusal;
+         return HttpReply{.status      = HttpStatus::forbidden,
+                          .contentType = "application/json",
+                          .body        = std::vector(msg.begin(), msg.end())};
+      }
       if (!service_opt || service_opt->subaccount() || getRedirect(*service_opt))
          return {};
 

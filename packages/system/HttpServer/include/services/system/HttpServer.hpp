@@ -158,9 +158,15 @@ namespace SystemService
 
       /// The reply `req` would get, for a request that did not arrive as an
       /// HTTP request of its own: a query sent over the events socket
-      /// (gofractally/psibase#2311). Called by x-http. The same rules as
-      /// serve: who the request is from is taken from its credentials, the
-      /// identity gate applies, and the target service's server answers.
+      /// (gofractally/psibase#2311). Called by x-http. These rules of
+      /// serve hold here: who the request is from is taken from its
+      /// credentials; the identity gate applies; a request that a page of
+      /// one app's host makes of another app's host is refused, 403, by
+      /// the same one place (http_detail::betweenHosts; the page is the
+      /// one that opened the socket, which x-events names in `Origin`:
+      /// gofractally/psibase#3424); and the target service's server
+      /// answers. Not every rule of serve is here: that issue sets the
+      /// two side by side (`/common/whoami` is answered by serve alone).
       /// There is no socket, so only what a server answers at once can be
       /// asked this way; nothing where there is no answer.
       std::optional<psibase::HttpReply> query(psibase::HttpRequest req);

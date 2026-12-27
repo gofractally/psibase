@@ -617,7 +617,9 @@ namespace SystemService::http_detail
    /// of `target` (an account under the root host `root`) is refused
    /// because a page of another app's host makes it. The one place that
    /// decides it; the chain's HTTP service answers such a request 403, and
-   /// x-http charges it to no account.
+   /// x-http charges it to no account. A query over the events socket is
+   /// asked the same (HttpServer::query): it is a request of the page that
+   /// opened the socket, whose origin x-events names on it.
    ///
    /// What is let through:
    ///  - every request to the supervisor's host (every app embeds its

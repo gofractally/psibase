@@ -1353,17 +1353,17 @@ class TestUiEvents(unittest.TestCase):
         # with the query, in one message (as a feed of many apps says each
         # app's).
         #
-        # RED UNTIL gofractally/psibase#3424 IS MENDED (this paragraph goes
-        # with the mend). As read in the services, the query over the
-        # socket is answered today, 200 and alice's row: x-events builds
-        # the request with no Origin, and `HttpServer::query` does not ask
-        # `betweenHosts`. The first status read from a socket is where the
-        # case fails.
+        # (Before the mend of gofractally/psibase#3424 the query over the
+        # socket was answered, 200 and alice's row: x-events built the
+        # request with no Origin, and `HttpServer::query` did not ask
+        # `betweenHosts`.)
         #
-        # Not asked here, because the issue leaves both to the mend: what
-        # such a page's query is answered on a socket that has said no
-        # token, and whether a refused query leaves the socket a
-        # subscription to the events of the service it named.
+        # A socket of such a page that has said no token: the case after
+        # the next. NOT ASKED HERE, and not decided by that mend: whether
+        # such a socket may hold a FILTER on another app's service as an
+        # account, by a `subscribe` or by the one a query makes, a refused
+        # query too. The events a socket is sent go by who the socket is,
+        # as before (the same issue asks it).
         #
         # Fails if a query from a page of one app's host to another app's
         # service is answered (any status but 403; today 200), if it is

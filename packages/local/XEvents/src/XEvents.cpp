@@ -176,11 +176,21 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
    // token, and the token can be looked at again while the socket is open
    // (gofractally/psibase#2817): somebody taken from this request would
    // be kept for as long as the socket lives.
+   // THE PAGE THAT OPENED THE SOCKET IS KEPT (gofractally/psibase#3424):
+   // the Origin of this request, which a browser writes and a page cannot.
+   // Not for who the socket is. A query on the socket is a request of
+   // that page to the service it names, and is held to what the page's
+   // own request there is held to (recv). A client that names no origin
+   // is no page.
+   std::string origin;
+   if (auto named = request.getHeader("origin"))
+      origin = std::string{*named};
    to<XHttp>().accept(*socket, *reply);
    auto table = open<EventSocketTable>();
    PSIBASE_SUBJECTIVE_TX
    {
-      table.put({.socket = *socket, .host = request.host});
+      // (a copy: the section may be run again)
+      table.put({.socket = *socket, .host = request.host, .origin = origin});
       to<XHttp>().setCallback(*socket, MethodNumber{"recv"}, MethodNumber{"close"});
    }
    return {};
@@ -397,6 +407,17 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       }
       if (!row->token.empty())
          http.headers.push_back({"authorization", "Bearer " + row->token});
+      // THE PAGE THAT OPENED THE SOCKET ASKS (gofractally/psibase#3424): the
+      // request names it, as a browser names the page of a request that
+      // comes by itself. The chain's HTTP service holds the query to the
+      // rule between two apps' hosts by it (HttpServer::query, which asks
+      // http_detail::betweenHosts as serve does): a page of one app's host
+      // that asks another app's service is answered 403 there, whatever
+      // token the socket has. The rule is read in that one place and not
+      // here. Nothing else of the opening request is passed on, and a
+      // client's message cannot name an origin.
+      if (!row->origin.empty())
+         http.headers.push_back({"origin", row->origin});
       auto reply = to<XHttp>().query(std::move(http));
 
       QueryResult result{.sub    = q.sub,

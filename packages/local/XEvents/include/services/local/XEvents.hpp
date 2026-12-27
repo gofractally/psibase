@@ -58,6 +58,12 @@ namespace LocalService
       // The host the connection was made to: a token is checked as a
       // request to this host would be.
       std::string host;
+      // THE PAGE THAT OPENED THE SOCKET (gofractally/psibase#3424): the
+      // Origin header of the opening request as it came, which a browser
+      // writes and a page cannot. Empty: the request named none (a client
+      // that is no browser). A query on the socket is a request of that
+      // page, and says so with this.
+      std::string origin;
       // One entry per service
       std::vector<psibase::UiEventFilter> filters;
       // Signed in with a passkey and no account (a guest): reads as nobody,
@@ -79,7 +85,17 @@ namespace LocalService
       //   under, which is the number as that look found it.
       std::uint32_t from = 0;
       using ByToken      = psibase::CompositeKey<&EventSocket::tokenId, &EventSocket::socket>;
-      PSIO_REFLECT(EventSocket, socket, user, token, host, filters, guest, tokenId, until, from)
+      PSIO_REFLECT(EventSocket,
+                   socket,
+                   user,
+                   token,
+                   host,
+                   origin,
+                   filters,
+                   guest,
+                   tokenId,
+                   until,
+                   from)
    };
    using EventSocketTable =
        psibase::Table<EventSocket, &EventSocket::socket, EventSocket::ByToken{}>;
@@ -320,6 +336,30 @@ namespace LocalService
    /// itself, since a page has no token.
    /// What an app may read of the user's services is decided by the
    /// supervisor, which owns the signed-in socket.
+   ///
+   /// WHAT A PAGE MAY ASK OVER ITS SOCKET (gofractally/psibase#3424). A
+   /// `query` is a request to the service it names, made by the page
+   /// that opened the socket, and it is held to what that page's own
+   /// request to the service's host is held to. This service keeps the
+   /// Origin of the request that opened the socket and names it on the
+   /// request it builds for a query; the chain's HTTP service asks the
+   /// one rule between two apps' hosts of it
+   /// (SystemService::http_detail::betweenHosts), as it does of a request
+   /// that comes by itself. So a query from a page of one app's host to
+   /// ANOTHER app's service is answered 403 in the ordinary answer frame,
+   /// in the words a request of that page is refused with, whatever token
+   /// the socket has and where it has none. The socket stays open. What
+   /// that rule lets through is let through here: the service's own
+   /// page, the supervisor's pages and the node's own services' pages
+   /// (which act for the person at every app), and a socket that names
+   /// no page at all (a client that is no browser).
+   ///
+   /// NOT HELD TO THAT RULE: A FILTER. What a socket is sent of a
+   /// service's events goes by who the socket is (its token) and not by
+   /// the page that opened it, for a `subscribe` and for the filter a
+   /// query makes, a refused query too. Whether a page of one app's host
+   /// should be sent another app's events as the account is asked in the
+   /// same issue and not decided.
    ///
    /// On a node that keeps no events (psinode --ui-events off) the socket
    /// is closed when it asks for a subscription.
