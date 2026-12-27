@@ -61,7 +61,7 @@ const OWN = [
         put: 'apps: seeded([...((document.body.dataset.had ||= String(apps.length || "")), apps.slice(0, Number(document.body.dataset.had) || apps.length)), ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),',
     },
     { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
-    { name: `"Remove" takes the icon away and the account's list is not changed`, file: MAIN, find: "            putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));\n            return true;", put: "            void removed({ ...settings?.get(), asks: asksNow() }, list.names(), app);\n            return true;" },
+    { name: `"Remove" takes the icon away and the account's list is not changed`, file: MAIN, find: "    putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));\n    return true;", put: "    void removed({ ...settings?.get(), asks: asksNow() }, list.names(), app);\n    return true;" },
     // (ONE THING says "Remove" cannot be asked for with no network: the page's own host is not connected, `link.down`,
     // handed to the one rule of what is offered, src/grid.ts `mayChange`.)
     { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "mayChange({ down: link.down,", put: "mayChange({ down: false," },

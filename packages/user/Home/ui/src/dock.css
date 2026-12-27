@@ -303,6 +303,8 @@ body[data-width="narrow"] .hint { font-size: 14px; }
 #note p { margin: 0; font-weight: 600; }
 #note p.hint { font-weight: 400; }
 #note .row { margin-top: 0; }
+/* ("Remove from Home" where it cannot be removed now: drawn as not offered; the reason is the hint under the presses.) */
+#note .press[disabled] { opacity: 0.6; cursor: default; }
 /* (What the dock knows of why, behind "Details": never on the main line.) */
 #note details { color: var(--soft); font-size: 13.5px; }
 #note summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }

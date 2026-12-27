@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
@@ -107,7 +107,7 @@ import { pwa } from "./pwa";
 import { type DockApp, type StoreCard, STORE_APP, calledBy, categoryLabel, namedOf, searchOf, storePage } from "./store";
 // (The apps on the account's home screen: one of its own settings. What the dock makes of that list.)
 import { type FileReading, CANT_APPS, added, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, mayChange, removed, startCopy, watchedFile } from "./grid";
-import { ADD_IDS, addLands, addRowShown, mayAdd, mountAddField } from "./add-field";
+import { type May, ADD_IDS, addLands, addRowShown, mayAdd, mountAddField, whyNot } from "./add-field";
 
 /**
  * What each of the network's own apps is called: the one list every client of this tree reads (clpsi reads the
@@ -1430,10 +1430,19 @@ const draw = () => {
         // (No link to the app's own host: an app the dock lists opens in the dock or not at all. What the dock knows of the
         // cause is behind "Details", and the one press makes the frame anew: arrive.ts `mutedWords`.)
         const words = mutedWords(name, why, HELLO_WAIT_MS);
+        // ("Remove from Home", the second press: an account added by its name may have no page that comes up in a
+        // frame. Where it cannot be removed now it is drawn as not offered, the button's own `disabled`, and the
+        // reason is said under the presses. arrive.ts `mutedRemove`.)
+        const remove = noteRemove(active, why);
+        const presses = [
+            ...(words.press ? [el("button", { class: "press", type: "button", "data-do": "slot-again" }, words.press)] : []),
+            ...(remove ? [el("button", { class: "press quiet", type: "button", id: "note-remove", "data-do": "note-remove", ...(remove.cant === undefined ? {} : { disabled: "" }) }, remove.press)] : []),
+        ];
         note.replaceChildren(
             el("p", {}, words.said),
             ...(words.details ? [el("details", { id: "note-details" }, el("summary", {}, words.details.summary), el("span", {}, words.details.text))] : []),
-            ...(words.press ? [el("div", { class: "row" }, el("button", { class: "press", type: "button", "data-do": "slot-again" }, words.press))] : []),
+            ...(presses.length ? [el("div", { class: "row" }, ...presses)] : []),
+            ...(remove?.cant === undefined ? [] : [el("p", { class: "hint", id: "note-remove-why" }, remove.cant)]),
         );
     }
 };
@@ -1775,6 +1784,20 @@ const addApp = (app: string) => {
     // (The list with it at its end, and nothing else: grid.ts `added`.)
     putSettings(added(list.names(), app));
 };
+/**
+ * Remove, THE PERSON'S OWN PRESS: the home screen's (`drawLauncher`), and "Remove from Home" on the dock's note over
+ * an app that cannot open inside this page (arrive.ts `mutedRemove`). ONE WRITE FOR BOTH. Answers whether it was
+ * written: not where the list is not known, or where it would be a first list while the account's file could not be
+ * read (`mayAddRemove`).
+ */
+const removeApp = (app: string): boolean => {
+    if (!who || !mayAddRemove()) return false;
+    // (The list without it, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT: "may reach you when closed", the camera
+    // and microphone and its block go in this one write, grid.ts `removed`. Kept as every setting is; the home
+    // screen follows the list, `listSaid`.)
+    putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));
+    return true;
+};
 
 const storeRow = (card: StoreCard) => {
     const mine = inDock(card.account);
@@ -1906,13 +1929,8 @@ const drawLauncher = () => {
             // (Once the launcher's own press is over: it has taken the icon from its place by then.)
             await Promise.resolve();
             // (Not removed, and the icon comes back: another account by now, or the list is not known, or it would be
-            // a first list while the account's file could not be read.)
-            if (who !== as || !mayAddRemove()) return false;
-            // (The list without it, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT: "may reach you when closed", the
-            // camera and microphone and its block go in this one write, grid.ts `removed`. Kept as every setting is;
-            // the home screen follows the list, `listSaid`.)
-            putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));
-            return true;
+            // a first list while the account's file could not be read. The one write: `removeApp`.)
+            return who === as && removeApp(app);
         },
         onKeep: (layout) => {
             if (who !== as) return;
@@ -1964,8 +1982,7 @@ const addRow = mountAddField(
         },
         has: (account) => list.has(account),
         full: () => list.names().length >= MAX_APPS,
-        // (The same five facts `mayAddRemove` goes by; and why not, where not: add-field.ts `mayAdd`.)
-        may: () => (settings ? mayAdd({ down: link.down, state: list.state(), own: settings.get().apps !== undefined, remote: settings.remote, fileRead: settingsRead.get(settingsKey) === true }) : "loading"),
+        may: () => mayNow(),
         add: (account) => {
             // THE FIELD'S ADD FRAMES NOTHING AND GOES ON TO NOTHING. What the dock kept of where the person was going,
             // and a request that waits to show this very account, are let go BEFORE the write: the list's own word
@@ -2693,6 +2710,18 @@ let settingsKey = "";
  * account's file holds. Where they are not, nothing is shown in their place.
  */
 const mayAddRemove = (): boolean => !!settings && mayChange({ down: link.down, state: list.state(), own: settings.get().apps !== undefined, remote: settings.remote, fileRead: settingsRead.get(settingsKey) === true });
+/**
+ * THE SAME, WITH WHY NOT where not (add-field.ts `mayAdd`: "yes" exactly where `mayAddRemove` holds, by the same five
+ * facts): for the two places that draw a press as not offered and say the reason: the row "Add an app", and "Remove
+ * from Home" on the dock's note over an app that cannot open inside this page.
+ */
+const mayNow = (): May => (settings ? mayAdd({ down: link.down, state: list.state(), own: settings.get().apps !== undefined, remote: settings.remote, fileRead: settingsRead.get(settingsKey) === true }) : "loading");
+/**
+ * "Remove from Home" on the dock's note over `app`, whose page did not come up in its frame (`why`: desk.ts
+ * `whyNotShown`): whether the press is there, and why it is not offered now (arrive.ts `mutedRemove`). The one rule
+ * for drawing the press and for taking it.
+ */
+const noteRemove = (app: string, why: "no-referer" | "refused") => mutedRemove({ why, listed: inDock(app), store: app === STORE_APP, cant: whyNot(mayNow())?.line });
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (text: string) => {
     // (A plugin's answer writes bytes as hex in capitals; the vault's in small letters.)
@@ -3989,6 +4018,19 @@ document.addEventListener("click", (event) => {
             const app = active;
             tryAgain(app);
             return show(app, desk.routes[app], false, undefined, "pressed");
+        }
+        case "note-remove": {
+            // (The person's own press on the dock's note over an app that cannot open inside this page: the app is
+            // taken off the home screen, by the home screen's own "Remove": `removeApp`. Only where the press is
+            // offered, by the rule that drew it: `noteRemove`. FIRST THE HOME SCREEN, so that nothing is in front
+            // when the list changes and no page of the app is shown anew (`dropGone`); THEN the one write.)
+            if (!who || !active || active === KEYS_APP || !silent.has(active)) return;
+            const app = active;
+            const offered = noteRemove(app, whyNotShown({ saidWhoAsked: $<HTMLIFrameElement>("opener").contentWindow?.saidWhoAsked }));
+            if (!offered || offered.cant !== undefined) return;
+            goHome();
+            removeApp(app);
+            return;
         }
     }
 });

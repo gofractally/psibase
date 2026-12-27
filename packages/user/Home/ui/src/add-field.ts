@@ -66,6 +66,13 @@ export const addText = (typed: string): string => typed.replace(/\s+/g, "").repl
  */
 export type May = "yes" | "no-network" | "loading" | "cant";
 export const mayAdd = (of: { down: boolean; state: ListState; own: boolean; remote: boolean; fileRead: boolean }): May => (of.down ? "no-network" : of.state === "copy" ? "loading" : mayChange(of) ? "yes" : "cant");
+/**
+ * WHY NOT, as a line says it; undefined where it can be made. `again`: the press that asks for the apps again goes
+ * with the line. (The same holds of a "Remove": what is offered where is one rule, grid.ts `mayChange`. The dock's
+ * note over an app that cannot open says these words beside its "Remove from Home": arrive.ts `mutedRemove`.)
+ */
+export const whyNot = (may: May): { line: string; again?: true } | undefined =>
+    may === "no-network" ? { line: networkWords(true) } : may === "loading" ? { line: ADD_WORDS.loading } : may === "cant" ? { line: CANT_APPS, again: true } : undefined;
 
 /**
  * WHETHER THE ROW IS SHOWN on the landing page: somebody is signed in; the home screen is what the page shows, not
@@ -128,10 +135,8 @@ export const addField = (d: AddDoings, draw: () => void) => {
      * it is asked of the chain.
      */
     const against = (name: string): { line: string; again?: true } | undefined => {
-        const may = d.may();
-        if (may === "no-network") return { line: networkWords(true) };
-        if (may === "loading") return { line: ADD_WORDS.loading };
-        if (may === "cant") return { line: CANT_APPS, again: true };
+        const not = whyNot(d.may());
+        if (not) return not;
         if (!d.isAccount(name)) return { line: ADD_WORDS.notOne(name) };
         if (d.has(name)) return { line: ADD_WORDS.already(name) };
         if (d.full()) return { line: ADD_WORDS.full };

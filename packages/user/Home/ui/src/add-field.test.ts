@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../CommonApi/common/packages/common-lib/src/quiet-field";
-import { type AddDoings, type AddParts, type May, addLands, addRowShown, addText, mayAdd, mountAddField } from "./add-field";
+import { type AddDoings, type AddParts, type May, addLands, addRowShown, addText, mayAdd, mountAddField, whyNot } from "./add-field";
 import { nextAsked, parse, welcomeAsked } from "./desk";
 import { type ListState, mayChange } from "./grid";
 import { settingsAt } from "./settings-core";
@@ -383,5 +383,16 @@ describe('"Add an app": the press stays on the page', () => {
         const p = row();
         p.type("shop");
         expect(p.press()).toEqual([true]);
+    });
+});
+
+describe("why an app cannot be added or removed now, by what this device knows, as a line says it (whyNot)", () => {
+    it.each([
+        ["it can: nothing is said", "yes" as May, undefined],
+        ["the page's own host is not connected", "no-network" as May, { line: "No network" }],
+        ["her apps are being read for the first time", "loading" as May, { line: "Loading your apps…" }],
+        ["her apps could not be loaded: the press that asks for them again goes with the line", "cant" as May, { line: "Can't load your apps", again: true }],
+    ])("%s", (_, may, said) => {
+        expect(whyNot(may)).toEqual(said);
     });
 });

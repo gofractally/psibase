@@ -792,3 +792,17 @@ export const mutedWords = (name: string, why: "no-referer" | "refused", waited: 
                   text: `The frame finished loading, and the page in it did not announce itself to Home within ${waited / 1000} seconds. Home cannot see into another site's frame, so it cannot tell a page that failed to start from a host that refused it.`,
               },
           };
+
+/**
+ * "REMOVE FROM HOME", THE SECOND PRESS ON THAT NOTE where it says that the app cannot open inside this page. An
+ * account a person added by its name (add-field.ts) may have no page that comes up in a frame: this is the way to
+ * take it off the home screen from the place where they see that. WHAT THE PRESS DOES IS THE HOME SCREEN'S OWN
+ * "Remove" (grid.ts `removed`), and the person is then at the home screen (main.ts).
+ * NO PRESS where there is nothing to remove, or nothing wrong with the app: an app that is not in the account's list
+ * (`listed` false: a page of the network's own, framed without being in it); the way to the store (`store`), which has
+ * no "Remove" on the home screen either; and where the browser's setting keeps every app from opening ("no-referer").
+ * `cant`: why it cannot be removed NOW, by what this device knows (add-field.ts `whyNot`). The press is then drawn as
+ * not offered (the button's own `disabled`), and the reason is said beside it.
+ */
+export const mutedRemove = (of: { why: "no-referer" | "refused"; listed: boolean; store: boolean; cant: string | undefined }): { press: string; cant?: string } | undefined =>
+    of.why !== "refused" || !of.listed || of.store ? undefined : { press: "Remove from Home", ...(of.cant === undefined ? {} : { cant: of.cant }) };

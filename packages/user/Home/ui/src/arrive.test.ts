@@ -817,3 +817,24 @@ describe("an app's page did not come up in its frame (mutedWords): plain words u
         for (const text of [words.said, words.press, words.details?.text]) expect(text).not.toMatch(/own tab|https?:/);
     });
 });
+
+describe('"Remove from Home", the second press on the note over an app that cannot open inside this page (mutedRemove)', () => {
+    /** An app of the account's own list whose page did not come up, with nothing that stands against removing it now. */
+    const ONE = { why: "refused" as "refused" | "no-referer", listed: true, store: false, cant: undefined as string | undefined };
+    it("AN APP OF HER OWN LIST: the press, in its own words, and nothing that says it cannot be pressed", async () => {
+        const { mutedRemove } = await import("./arrive");
+        expect(mutedRemove(ONE)).toEqual({ press: "Remove from Home" });
+    });
+    it.each([
+        ["an app that is not in her list (a page of the network's own, framed without being in it): there is nothing to remove", { ...ONE, listed: false }],
+        ['the way to the store: it has no "Remove" on the home screen either', { ...ONE, store: true }],
+        ["her browser's setting, which keeps every app from opening: the app is not what is wrong", { ...ONE, why: "no-referer" as const }],
+    ])("NO PRESS for %s", async (_, of) => {
+        const { mutedRemove } = await import("./arrive");
+        expect(mutedRemove(of)).toBeUndefined();
+    });
+    it("IT CANNOT BE REMOVED NOW, by what this device knows: the press is there with the reason, for the dock to draw it as not offered", async () => {
+        const { mutedRemove } = await import("./arrive");
+        expect(mutedRemove({ ...ONE, cant: "No network" })).toEqual({ press: "Remove from Home", cant: "No network" });
+    });
+});
