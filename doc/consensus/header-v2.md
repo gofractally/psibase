@@ -365,10 +365,16 @@ What L3 does not reach, and why that is sound:
 | How a part of a stored block is compressed | The row is not hashed. Two rows with the same parts inflated are the same block |
 | Rows of the node's own store read back | They were held to L3 when they came in, and are read through the same functions |
 
-The 22 `refused` cases of `block-header-v2.json` include an unknown sixth
+The 23 `refused` cases of `block-header-v2.json` include an unknown sixth
 place after an absent `deploymentRoot`, with and without `deltaSet`, and
 after a root. They
-also exercise a redundant empty fourth or first place. The `notExact`
+also exercise a redundant empty fourth or first place. The last has its
+place more INSIDE the header: a producer's claim of `newConsensus` with a
+fixed part of 40 where a claim's is 36. A transaction's claim of that
+shape is taken, by the first row of the table above
+(`signed-transaction.json`, `takenLonger`); a claim in a header is exact
+with the header, and the exact reader refuses it in the same words as a
+place after the header's own. The `notExact`
 cases of `delta-attest.json` cover a commit with a
 second place, empty or populated, in message 48 and a stored block row.
 Tests, `rust/node/psinode-net/tests/block_header_v2.rs`:
