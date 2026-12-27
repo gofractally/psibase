@@ -38,7 +38,7 @@
 //! shows the row all the same.
 #![allow(non_snake_case)]
 
-#[psibase::service(name = "producers+1")]
+#[psibase::service(name = "producers+1", query = "Query")]
 mod service {
     use producers_core::Change;
     use producers_service::tables::{
