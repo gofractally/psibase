@@ -90,11 +90,71 @@ pub const MAX_CANDIDATE_DATA: usize = 64 + MAX_ENDPOINT;
 const _: () = assert!(MAX_DECISION_DATA <= MAX_EVENT_DATA);
 const _: () = assert!(MAX_CANDIDATE_DATA <= MAX_EVENT_DATA);
 
+/// The most bytes of who runs a node, of where it is, and of how its
+/// operator is reached ([`Card`]).
+pub const MAX_OPERATOR: usize = 64;
+pub const MAX_SITE: usize = 64;
+pub const MAX_CONTACT: usize = 128;
+/// The most bytes of the data of `CardSet`: the card's four texts, and
+/// 48 for what stands beside them.
+pub const MAX_CARD_DATA: usize = 48 + MAX_ENDPOINT + MAX_OPERATOR + MAX_SITE + MAX_CONTACT;
+const _: () = assert!(MAX_CARD_DATA <= MAX_EVENT_DATA);
+
+/// WHAT AN ACCOUNT SAYS OF THE NODE IT OFFERS OR RUNS (`setCard`), for
+/// the other operators and for anybody who looks. It is what the
+/// account says: nothing here is checked against anything, and nothing
+/// of the chain depends on it. A member left empty (zeros, for the
+/// country and the software) is not said.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Card {
+    /// The address other nodes connect to.
+    pub peer: BoundedString<MAX_ENDPOINT>,
+    /// Who runs the node.
+    pub operator: BoundedString<MAX_OPERATOR>,
+    /// The country it runs in: two capital letters.
+    pub country: [u8; 2],
+    /// Where it runs: a town, a data centre.
+    pub site: BoundedString<MAX_SITE>,
+    /// How its operator is reached.
+    pub contact: BoundedString<MAX_CONTACT>,
+    /// The node software it runs: the three numbers of its version.
+    pub software: [u16; 3],
+}
+
+impl Card {
+    /// Why this is no card the service takes, if it is none. The one
+    /// place its form is held (the lengths are its types').
+    pub fn refused(&self) -> Option<&'static str> {
+        let capital = |letter: &u8| letter.is_ascii_uppercase();
+        if self.country != [0, 0] && !self.country.iter().all(capital) {
+            return Some("a country is two capital letters");
+        }
+        None
+    }
+
+    /// Whether nothing is said: the card an account sets to have none.
+    pub fn says_nothing(&self) -> bool {
+        *self == Card::default()
+    }
+}
+
 /// THE SERVICE'S UI EVENTS. Each is an operation a reader applies to
 /// what it holds; none is sent for an action that changed nothing.
 ///
-/// Who is sent which: the candidates, the results, (with `Decided`)
-/// every change that was made and a key a producer took are public. An
+/// Who is sent which: the candidates and what each says of its node,
+/// the results, (with `Decided`) every change that was made and a key
+/// a producer took are public. An
 /// open decision and its votes
 /// go to the producers in force when the event is emitted, and for an
 /// `Admit` to the candidate it names.
@@ -171,6 +231,13 @@ pub enum ProducersUi {
         keyId: [u8; 32],
         block: u32,
     },
+    /// `account` says this of its node ([`Card`]), whole: new, or
+    /// changed.
+    #[bit(6)]
+    CardSet { account: AccountNumber, card: Card },
+    /// `account` says nothing of its node any more.
+    #[bit(7)]
+    CardGone { account: AccountNumber },
 }
 
 #[cfg(test)]
