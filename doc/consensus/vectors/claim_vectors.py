@@ -561,25 +561,35 @@ def signed_transaction_file():
                  "code that checks the claim, 36 again (where rawData begins), then rawData to "
                  "the end of the claim",
                  "a claim whose fixed part is 12, the form before the whole hash, is REFUSED "
-                 "where a transaction is read: it is never read as a shorter claim. `refused` "
-                 "has the cases: `transaction` is refused where it is read as a transaction; "
-                 "`packed` is the record that is pushed around it, with a proof for each "
-                 "claim, and the transaction in it is refused the same way wherever it is "
-                 "read. `why` is for a person and is not compared",
+                 "where a transaction is read: it is never read as a shorter claim",
+                 "`refused` has the cases. THE BYTES TO REFUSE ARE `transaction`, where it is "
+                 "read as a transaction. `packed` is NOT bytes that are refused as they stand, "
+                 "which `packed` of a refused case is in other files of this folder: it is the "
+                 "record that is pushed around the transaction, with a proof for each claim. "
+                 "Its own two offsets read well, and the transaction in it is refused the "
+                 "same way wherever it is read. `why` is for a person and is not compared",
                  "`claim` is a claim alone, member by member and `packed`. In JSON `verifier` "
-                 "is the 32 bytes as 64 hex digits and `rawData` is hex (lower case here, as "
-                 "every byte of this file is; a node may write upper case: compare the bytes "
-                 "and not the text). 32 zero bytes name no code; no other 32 bytes are "
-                 "special, and no part of them is read by itself",
+                 "is the 32 bytes as 64 hex digits and `rawData` is hex. 32 zero bytes name "
+                 "no code; no other 32 bytes are special, and no part of them is read by "
+                 "itself",
                  "every size and every offset is a u32, least significant byte first. A record "
                  "begins with the size of its fixed part, and an offset in that part counts "
-                 "from the START OF THE FIXED PART, which is the byte after the size: so what "
-                 "follows a fixed part of 36 (a claim), of 28 (an action) or of 8 (the record "
-                 "that is pushed) stands at that same number. In a list of records each offset "
+                 "from the START OF THE FIXED PART, which is the byte after the size: so the "
+                 "FIRST thing that follows a fixed part of 36 (a claim), of 28 (an action) or "
+                 "of 8 (the record that is pushed) stands at that same number, and what comes "
+                 "after it stands where its own offset says. In a list of records each offset "
                  "counts from the start of the list",
-                 "the hashes in the claims of this file are of two of the `codes` of "
-                 "code-hash.json, bytes that are not compressed: they name no code that a "
-                 "chain stores, and nothing in this file needs them to. Do not look them up"],
+                 "a list has no count in front: its first offset divided by 4 is the number "
+                 "of its items, a list of none is no bytes at all, and an item ends where the "
+                 "next begins or where the list ends. Bytes (rawData, a proof, the "
+                 "transaction in the record that is pushed) have no size of their own: they "
+                 "run to the end of their place. The record that is pushed has a fixed part "
+                 "of 8 here because its third member is absent",
+                 "the hashes in the claims of `transactions`, `signedTransaction` and "
+                 "`refused` are of two of the `codes` of code-hash.json, bytes that are not "
+                 "compressed: they name no code that a chain stores, and nothing in this file "
+                 "needs them to. Do not look them up. Two cases of `claim` have 32 bytes that "
+                 "are the hash of nothing: a made-up hash, and 32 zero bytes"],
         "header": header_cases,
         "signingHead": heads,
         "headNamed": head_named_cases,
@@ -1022,7 +1032,8 @@ def code_hash_file():
                  "the numbers of accounts and of methods are packed bytes, least significant "
                  "first, typed into the program that wrote this file. Names with their numbers "
                  "are in account-names.json beside this file (some accounts) and in "
-                 "doc/method-names/names.csv (methods: `id`, most significant digit first)"],
+                 "doc/method-names/names.csv (some methods: `id`, most significant digit "
+                 "first; `verifySys` is there)"],
         "codes": [{"name": name, "code": hx(code), "codeHash": hx(code_hash(code))}
                   for name, code in codes],
         "entry": {"note": "how a node enters the code a claim names, to check one proof: ONE "
@@ -1703,6 +1714,10 @@ def main():
     assert value(0xFFFF) == TOP
     assert all(value(p) < value(p + 1) for p in range(0xFFFF)), "strictly increasing"
     assert tapos(1_700_000_000, 0, 7, 0).hex() == "00f15365000000000000070000"
+    # (the form of a claim, written out by hand: what holds `claim` itself)
+    assert claim(bytes(range(1, 33)), b"\xd1\xd2").hex() == (
+        "24000000" "0102030405060708090a0b0c0d0e0f10" "1112131415161718191a1b1c1d1e1f20"
+        "24000000" "d1d2")
     sys.stderr.write("named-block checks against a walk of the record: %d\n" % checked)
     if check:
         beside = arguments[1] if len(arguments) == 2 else os.path.dirname(os.path.abspath(__file__))

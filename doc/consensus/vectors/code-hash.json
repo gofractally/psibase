@@ -9,7 +9,7 @@
   "an action that names code, and no account, is entered with sender 0, service 0 and the hash as the first 32 bytes of its data (`entry`)",
   "`entry` gives ONE action as TWO values, on purpose: `action` is what a trace shows (the hash in front of the data), `handed` is what the code receives (the same without the 32 bytes). A reader of traces wants the first",
   "an offset counts from the start of the fixed part it stands in, the byte after that part's 4-byte size: what follows a fixed part of 40 (`args`) or of 28 (an action) stands at that same number (signed-transaction.json, `rule`)",
-  "the numbers of accounts and of methods are packed bytes, least significant first, typed into the program that wrote this file. Names with their numbers are in account-names.json beside this file (some accounts) and in doc/method-names/names.csv (methods: `id`, most significant digit first)"
+  "the numbers of accounts and of methods are packed bytes, least significant first, typed into the program that wrote this file. Names with their numbers are in account-names.json beside this file (some accounts) and in doc/method-names/names.csv (some methods: `id`, most significant digit first; `verifySys` is there)"
  ],
  "codes": [
   {

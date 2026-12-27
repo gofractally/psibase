@@ -437,8 +437,9 @@ path, folds every path to the root, and for every entry of `folds` finds
 
 ## `signed-transaction.json`, `code-hash.json`, `checkers.json`: for a reader in another language
 
-Ten things a reader must know that the bytes alone do not say. Where a file
-states one, it is a line of that file's `rule`, written by `claim_vectors.py`.
+Fourteen things a reader must know that the bytes alone do not say. Where a
+file states one, it is a line of that file's `rule`, written by
+`claim_vectors.py`.
 
 1. **The form of a claim.** `24000000`, the 32 bytes of the hash of the code
    that checks the claim, `24000000`, then `rawData` to the end of the claim
@@ -450,14 +451,25 @@ states one, it is a line of that file's `rule`, written by `claim_vectors.py`.
    bytes as 64 hex digits. `refused` has three transactions a reader must
    refuse: a claim of the old form alone, one after a claim of 32 bytes, and
    one whose bytes after the size are those of a claim of 32 bytes, which a
-   reader that skips the size takes. `transaction` is refused where it is
-   read; `packed` is the record that is pushed around it.
-2. **Where an offset counts from.** From the start of the fixed part it stands
-   in, which is the byte after that part's 4-byte size. So what follows a
-   fixed part stands at the part's own size: 36 in a claim, 28 in an action,
-   40 in the arguments of verify code (`args`), 8 in the record that is
-   pushed. In a list of records each offset counts from the start of the
-   list.
+   reader that skips the size takes. THE BYTES TO REFUSE ARE `transaction`,
+   where it is read as a transaction. `packed` is not bytes that are refused
+   as they stand, which `packed` of a refused case is in other files of this
+   folder: it is the record that is pushed around the transaction, and its
+   own two offsets read well.
+2. **Where an offset counts from, and what has no size.** An offset counts
+   from the start of the fixed part it stands in, which is the byte after
+   that part's 4-byte size. So the FIRST thing that follows a fixed part
+   stands at the part's own size: 36 in a claim, 28 in an action, 40 in the
+   arguments of verify code (`args`), 8 in the record that is pushed. What
+   comes after it stands where its own offset says. In a list of records
+   each offset counts from the start of the list. A list has no count in
+   front: its first offset divided by 4 is the number of its items, a list of
+   none is no bytes at all, and an item ends where the next begins or where
+   the list ends. Bytes (`rawData`, a proof, the transaction in the record
+   that is pushed) have no size of their own: they run to the end of their
+   place. The record that is pushed has a fixed part of 8 in these files
+   because its third member is absent. The widths of the four members of a
+   transaction's header are in `../claims.md`, section 2.
 3. **Which bytes a hash is of.** On a chain `codeHash` is SHA-256 of the bytes
    as they are STORED, which is the module compressed, one Brotli stream; it
    is never the hash of the bare module. The `code` of `code-hash.json` is
@@ -466,8 +478,10 @@ states one, it is a line of that file's `rule`, written by `claim_vectors.py`.
    a chain gets a hash no node knows. `stored-code.json` holds the compressed
    cases.
 4. **The hashes in the claims of `signed-transaction.json` name no stored
-   code.** They are two of the `codes` of `code-hash.json`. Do not look them
-   up.
+   code.** Those of `transactions`, `signedTransaction` and `refused` are two
+   of the `codes` of `code-hash.json`. Do not look them up. Two cases of
+   `claim` have 32 bytes that are the hash of nothing: a made-up hash, and 32
+   zero bytes.
 5. **`checkers.json`.** `account` is a whole number of 64 bits as DECIMAL TEXT
    (a number of 53 bits does not hold it), packed least significant byte
    first. The answer is a bare list: no count and no size in front, and zero
@@ -479,15 +493,19 @@ states one, it is a line of that file's `rule`, written by `claim_vectors.py`.
 7. **Numbers of accounts and of methods** are given as packed bytes, least
    significant first, and were typed into the program that wrote the files.
    Names with their numbers are in `account-names.json` here (some accounts)
-   and in `doc/method-names/names.csv` (methods; its `id` has the most
-   significant digit first).
+   and in `doc/method-names/names.csv` (some methods; its `id` has the most
+   significant digit first). `credit` and `verifySys` are in that list;
+   `loginSys` is not. Of the checker accounts of `checkers.json` only
+   `verify-k1` has its number in another file here (`candidate-key.json`):
+   a reader that packs names can check the others.
 8. **`entry` of `code-hash.json` gives one action as two values, on purpose.**
    `action` is what a trace shows: `sender` 0, `service` 0, and the hash in
    front of the data. `handed` is what the code receives: the same without
    the 32 bytes. A reader of traces wants the first.
 9. **Only 32 zero bytes name no code.** A hash whose first eight bytes are
-   zero is a hash like any other. `code-hash.json` and `checkers.json` each
-   have such a case, with two different made-up hashes.
+   zero is a hash like any other. `code-hash.json`, `checkers.json` and
+   `claim` of `signed-transaction.json` each have such a case; the first and
+   the third have one made-up hash, `checkers.json` another.
 10. **`code-id.json` is going**, with its `ids`, `codeId`, `binding` and
     `table`; `codes` (name, code, `codeHash`) of `code-hash.json` stands in
     its place. No program writes the old file any more. It stays in the
@@ -499,6 +517,32 @@ states one, it is a line of that file's `rule`, written by `claim_vectors.py`.
     `packages/user/CommonApi/common/packages/common-lib/test/transaction-bytes.test.mjs`
     and `packages/user/Supervisor/ui/src/host/key-ids.test.ts`, until each
     is moved. Read `code-hash.json` now.
+11. **Hex is compared as bytes.** Every hex text of these three files is in
+    lower case. A node's library may write upper case in JSON (the Rust
+    library does) and reads either. For every member that is hex (`verifier`,
+    `rawData`, `packed`, a hash, a proof) compare the bytes and never the
+    text.
+12. **Two names for the same 32 bytes, and what `why` is.** `verifier` is the
+    member of a claim. `codeHash` is the member of a code's row, of a case of
+    `codes` and of an entry of the list of checkers. Where a claim names
+    code the two hold the same 32 bytes, and each keeps the name its own
+    record gives it. `why` in these three files is for a person and is never
+    compared. (In `claim-gas.json` and `stored-code.json` it is a node's own
+    words, and tests compare it.)
+13. **Other files of this folder still hold a claim by account** (a member
+    `service`, or packed bytes that begin `0c000000`): `candidate-key.json`,
+    `claim-without-service.json`, `consensus-finality.json`,
+    `delta-attest-rules.json`, `peer-messages.json` and `leaving.json`. Each
+    is made again with the program that writes it, in this same step
+    (`../claims-build.md`, H.10). Until then take the form of a claim from
+    these three files only.
+14. **What the program's `--check` shows.** `claim_vectors.py --check` runs
+    the program again and compares what it writes with the six files, byte
+    for byte: it shows a file changed by hand, and a program changed without
+    its files. It does not show a program that packs wrongly. That is held
+    by the bytes written out by hand in the program (a header, a claim), by
+    the tests that read the files, and by a reader built from these notes
+    alone.
 
 ## Regenerating `peer-messages.json`
 
