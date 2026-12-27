@@ -1309,9 +1309,24 @@ add_test(
             TestUiEvents.test_subscribe_on_a_socket_whose_token_has_ended_closes_it
             TestUiEvents.test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts
 )
+# A filter lives only as long as the socket is the account that made it
+# (gofractally/psibase#3381): what a socket keeps where a message makes it
+# somebody else. The token alone, the token with something, the two forms
+# of one message by which a socket stayed for ever, and the guest's on a
+# node that answers only the identified. Five more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-filters-of-an-account
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 900
+            TestUiEvents.test_token_alone_that_changes_who_the_socket_is_drops_its_filters
+            TestUiEvents.test_token_of_another_account_drops_the_filters_of_the_last_whatever_comes_with_it
+            TestUiEvents.test_a_socket_made_nobody_keeps_no_filter_of_the_account_it_was
+            TestUiEvents.test_a_socket_made_another_account_keeps_no_filter_of_the_account_it_was
+            TestUiEvents.test_a_guest_made_nobody_keeps_no_filter_on_a_node_that_answers_the_identified
+)
 set_tests_properties(rust-node-ui-events
     rust-node-ui-events-test_first_subscriber_reads_again_once
     rust-node-ui-events-sign-in-ends
+    rust-node-ui-events-filters-of-an-account
     PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE

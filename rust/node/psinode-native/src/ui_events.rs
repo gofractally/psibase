@@ -4407,4 +4407,164 @@ mod tests {
         assert_eq!(alice.closed(), ENDED);
         assert_eq!(texts(&alice), [] as [&str; 0]);
     }
+
+    #[test]
+    fn what_a_held_socket_says_next_does_not_lift_the_hold() {
+        // A block in progress moves alice's number: her socket is sent
+        // nothing more of it. Whatever the socket's service then says of
+        // the socket, the hold stays for as long as that block is in
+        // progress.
+        let filters = |end: Option<UiEventFilter>| {
+            let mut all = vec![filter("emitter", ALL, "alice", 1, 0)];
+            all.extend(end);
+            subscription(all)
+        };
+        let held = |d: &mut Dispatcher| {
+            d.head_is(4, id(4));
+            let alice = sink(1);
+            d.subscribe(
+                alice.clone(),
+                filters(Some(end("alice", 5, NO_EXPIRY))),
+                Instant::now(),
+            );
+            part(d, 5, 1, vec![told("one", &["alice"])]);
+            part(d, 5, 2, vec![moved("alice")]);
+            assert_eq!(texts(&alice), ["one"]);
+            alice
+        };
+        // The same filters under NO end (a socket that was made nobody and
+        // was left its filters): not sent the rest of the block
+        let mut d = at(100);
+        let alice = held(&mut d);
+        d.subscribe(alice.clone(), filters(None), Instant::now());
+        part(&mut d, 5, 3, vec![told("three", &["alice"])]);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+        // (it has no end now: the block closes nothing, and what the
+        // socket missed of it is not sent after)
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    told("one", &["alice"]),
+                    moved("alice"),
+                    told("three", &["alice"]),
+                ],
+            ),
+        );
+        assert_eq!(alice.closed(), None);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+
+        // Other filters under no end: the same
+        let mut d = at(100);
+        let alice = held(&mut d);
+        d.subscribe(
+            alice.clone(),
+            subscription(vec![filter("emitter", ALL, "", 1, 0)]),
+            Instant::now(),
+        );
+        part(
+            &mut d,
+            5,
+            3,
+            vec![emitted("emitter", 0, public(1, "three"))],
+        );
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+
+        // The same filters under the end of a renewed token: held still,
+        // and closed when the block is the head
+        let mut d = at(100);
+        let alice = held(&mut d);
+        d.subscribe(
+            alice.clone(),
+            filters(Some(end("alice", 5, 300))),
+            Instant::now(),
+        );
+        part(&mut d, 5, 3, vec![told("three", &["alice"])]);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    told("one", &["alice"]),
+                    moved("alice"),
+                    told("three", &["alice"]),
+                ],
+            ),
+        );
+        assert_eq!(alice.closed(), ENDED);
+    }
+
+    #[test]
+    fn a_switch_of_branch_closes_the_sockets_bound_above_its_first_block() {
+        // What the node closes such a socket with: an ordinary close, not
+        // the one of an ended sign-in. The client connects again, and its
+        // token is looked at against the chain as it now is.
+        const AGAIN: Option<(u16, &str, bool)> = Some((1012, "branch switched", true));
+        let chain = |d: &mut Dispatcher| {
+            for n in 1..=5 {
+                give(d, block(n, vec![]));
+            }
+        };
+        // Block `n` of another branch, built on `previous`
+        let other = |n: u32, previous: Checksum256, events: Vec<EmittedEvent>| {
+            let mut made = block(n, events);
+            made.block_id = id(100 * n);
+            made.previous = previous;
+            made
+        };
+        let mut d = at(100);
+        chain(&mut d);
+        // Sockets whose tokens were looked at when block 5 was the head
+        // (alice's and bob's), one of alice's looked at when block 3 was,
+        // and one of nobody's, which has no end
+        let above = listener(&mut d, 1, "alice", end("alice", 6, NO_EXPIRY));
+        let bob = listener(&mut d, 2, "bob", end("bob", 6, NO_EXPIRY));
+        let below = listener(&mut d, 3, "alice", end("alice", 4, NO_EXPIRY));
+        let nobody = sink(4);
+        d.subscribe(
+            nobody.clone(),
+            subscription(vec![filter("emitter", ALL, "", 1, 0)]),
+            Instant::now(),
+        );
+        // Block 4 of another branch, built on block 3, becomes the head. It
+        // moves alice's number. What blocks 4 and 5 of the branch that is
+        // left said of an account is not true of the chain any more: the
+        // sockets bound above block 4 are closed, whoever they are of
+        give(&mut d, other(4, id(3), vec![moved("alice")]));
+        assert_eq!(above.closed(), AGAIN);
+        assert_eq!(bob.closed(), AGAIN);
+        // The one bound below it is held to the event, as ever
+        assert_eq!(below.closed(), ENDED);
+        // ... and the one with no end stays
+        assert_eq!(nobody.closed(), None);
+        assert_eq!(d.subscribers(), 1);
+        give(
+            &mut d,
+            other(
+                5,
+                id(400),
+                vec![
+                    told("after", &["alice", "bob"]),
+                    emitted("emitter", 0, public(1, "all")),
+                ],
+            ),
+        );
+        assert_eq!(texts(&above), [] as [&str; 0]);
+        assert_eq!(texts(&bob), [] as [&str; 0]);
+        assert_eq!(texts(&nobody), ["all"]);
+
+        // The same where the switch is first seen as a block in progress:
+        // a transaction of a block at or below the last one delivered
+        let mut d = at(100);
+        chain(&mut d);
+        let above = listener(&mut d, 1, "alice", end("alice", 6, NO_EXPIRY));
+        let below = listener(&mut d, 3, "alice", end("alice", 4, NO_EXPIRY));
+        part(&mut d, 4, 1, vec![told("other", &["alice"])]);
+        assert_eq!(above.closed(), AGAIN);
+        assert_eq!(texts(&above), [] as [&str; 0]);
+        assert_eq!(below.closed(), None);
+        assert_eq!(texts(&below), ["other"]);
+    }
 }

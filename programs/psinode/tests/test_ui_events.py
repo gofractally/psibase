@@ -1907,25 +1907,33 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual(await closing(ws_short), (INVALID_TOKEN, []))
             self.assertEqual(await e.told(lasting), ['late'])
 
-    # WHAT A SOCKET KEEPS WHERE WHO IT IS CHANGES (gofractally/psibase#2817).
-    # A filter reads as the account the socket was when the filter was made,
-    # for as long as the socket has it. Clients change who a socket is in
-    # two ways, and they want opposite things of what it had:
-    # - a page's own events keep one socket. Where the page's user changes
-    #   they send the new token ALONE (an empty one for nobody) and then
-    #   ask again. What the socket was sent as the last user is to end
-    #   there, whatever is asked next.
-    # - the feed of a page of many apps sends each app's query WITH that
-    #   app's own token, in one message. Who the socket is changes from
-    #   query to query, and what the earlier messages asked for is to go on.
-    # So a message that brings a `token` and NOTHING ELSE (no `query`, no
-    # `subscribe`, no `unsubscribe`), and that makes the socket somebody
-    # else (another account, or nobody), DROPS EVERY FILTER THE SOCKET
-    # HAS. A token that comes with a query or a subscribe says whom that
-    # message's own filters read as, and drops nothing. One that comes
-    # with an unsubscribe removes what the message names and nothing
-    # more. And a token that comes alone and leaves the socket who it was
-    # drops nothing. Two cases share what follows.
+    # WHAT A SOCKET KEEPS WHERE WHO IT IS CHANGES (gofractally/psibase#2817,
+    # gofractally/psibase#3381). A FILTER LIVES ONLY AS LONG AS THE SOCKET
+    # IS THE ACCOUNT THAT MADE IT. A filter reads as the account the socket
+    # was when the filter was made. The moment a message makes the socket
+    # stop being that account (it brings the empty token, a token of
+    # another account, or a guest's), every filter made as that account is
+    # dropped, WHATEVER ELSE THE MESSAGE CARRIES: a query, a subscribe, an
+    # unsubscribe, an empty one too. What the message itself asks is then
+    # read as whom its token said.
+    #
+    # Before, only a token that came ALONE dropped anything. One message
+    # with the empty token and an empty `unsubscribe` left a socket that
+    # read as the old account and was held to no token at all: nothing
+    # that ends a sign-in could close it.
+    #
+    # What goes on:
+    # - a token of the SAME account (a renewed one) drops nothing;
+    # - what a socket asked as nobody stays where it becomes an account.
+    #   That is the road of the feed of a page of many apps: it opens as
+    #   nobody or as a guest and asks for the event of every block, and
+    #   then sends each app's query WITH the person's token for that app,
+    #   in one message. The tokens are of one account.
+    # - a token that comes ALONE (no `query`, no `subscribe`, no
+    #   `unsubscribe`) and makes the socket somebody else drops everything
+    #   the socket had, as it did: a page's own events send the new token
+    #   so and then ask again.
+    # The cases after this share what follows.
     def feed_readers(self, t):
         '''What the two cases ask and read with, on the node of `socket_owners`. Every
         socket they look at is also sent the node's own event of every block, in
@@ -2024,47 +2032,51 @@ class TestUiEvents(unittest.TestCase):
                     self.assertEqual(await f.told(ws, last), ({19: then_sent}, 18))
 
     @testutil.psinode_test
-    async def test_token_with_a_query_or_that_changes_nobody_drops_no_filter(self, cluster):
-        # WHAT DROPS NOTHING.
+    async def test_token_of_another_account_drops_the_filters_of_the_last_whatever_comes_with_it(
+            self, cluster):
+        # WHAT STAYS, AND WHAT GOES, WHERE A TOKEN COMES WITH SOMETHING.
         #
-        # A token that comes WITH a query or a subscribe, also where it is
-        # another account's than the socket's. This is the road of the feed
-        # of a page of many apps: its first message says who it is and asks
-        # for the event of every block, under the number 0; then each app's
-        # query comes with that app's own token, in one message. Here the
-        # first message is alice's and the query, of the emitter under 18,
-        # is bob's: the event of every block goes on coming under 0, and
-        # the emitter's events come under 18 as bob. Then a subscribe of
-        # one more service with alice's token: both go on, and what was
-        # asked as bob stays bob's.
+        # The road of the feed of a page of many apps: the socket opens as
+        # nobody and asks for the event of every block, under the number 0;
+        # then each app's query comes with the person's token for that app,
+        # in one message. Here the query, of the emitter under 18, comes
+        # with a token of bob's: the event of every block, asked as nobody,
+        # goes on coming under 0, and the emitter's events come under 18 as
+        # bob. Then a subscribe of one more service with ANOTHER token of
+        # bob's (a second sign-in): the same account, and nothing is
+        # dropped.
         #
-        # A token that comes with an UNSUBSCRIBE, of another account than
-        # the socket's: the feed sends each app's messages with that app's
-        # token, this one among them. The message removes the service it
-        # names. The socket's other filter, and the event of every block,
-        # go on.
+        # Then alice's token WITH an unsubscribe of that service: the socket
+        # is bob no more, and what it made as bob is dropped, the emitter's
+        # filter under 18 too, which the message does not name. What it
+        # asked as nobody, the event of every block, goes on.
         #
-        # And a token that comes ALONE and leaves the socket who it was: the
-        # token the socket has, said again, and another token of the same
-        # account (a second sign-in of alice's). What the socket was sent
-        # under 17 it is sent still.
+        # On a second socket, a token that comes ALONE and leaves the
+        # socket who it was: the token the socket has, said again, and
+        # another token of the same account. What the socket was sent under
+        # 17 it is sent still. Then bob's token WITH a query of another
+        # service: the socket is alice no more, and nothing more comes
+        # under 17.
         #
-        # Fails if the socket's filters are dropped wherever a message makes
-        # the socket somebody else (the first socket is sent no more block
-        # events: the read of them runs out of time), if they are dropped
-        # where a token comes with a subscribe and no query (the same, at
-        # the second step), if they are dropped where a token comes with
-        # an unsubscribe and nothing else (the socket is not told
-        # `subscribed` again: that read runs out of time), and if they are
-        # dropped at every token that comes alone, or at every token that
-        # is not the very one the socket has (nothing more comes under 17).
+        # Fails if a token of another account that comes with an
+        # unsubscribe, or with a query, leaves what the socket made as the
+        # account it was (the emitter's events still come, under 18 at the
+        # third step and under 17 at the last: this is what the node did);
+        # if what the socket asked as nobody is dropped where it becomes an
+        # account, or where the account changes (no more block events: the
+        # read of them runs out of time); and if a token of the same account
+        # drops anything, with a subscribe or alone (nothing more comes
+        # under 18, or under 17).
         t = self.socket_owners(cluster)
         f = self.feed_readers(t)
+        bob_again, alice_again = Transact(t.a).login('bob'), Transact(t.a).login('alice')
+        self.assertNotEqual(bob_again, t.bob)
+        self.assertNotEqual(alice_again, t.alice)
         async with open_socket(t.a, t.url, {}) as ws_witness:
             witness = await t.listen(ws_witness, t.alice)
 
             async with open_socket(t.a, t.url, {}) as ws:
-                await ws.send(request(token=t.alice, subscribe=[f.every_block]))
+                await ws.send(request(subscribe=[f.every_block]))
                 kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
                 self.assertEqual(kind, SUBSCRIBED)
                 await f.ask(ws, 18, EMITTER, token=t.bob)
@@ -2072,32 +2084,189 @@ class TestUiEvents(unittest.TestCase):
                 self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
 
                 # (answered `subscribed`: the message has been applied)
-                await ws.send(request(token=t.alice, subscribe=filters([{'service': SERVICE}])))
+                await ws.send(request(token=bob_again, subscribe=filters([{'service': SERVICE}])))
                 while (await asyncio.wait_for(ws.recv(), 15))[0] != SUBSCRIBED:
                     pass
                 last = await f.emitted(witness)
                 self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
 
-                # The socket is alice's and has two filters beside the
-                # block's: the emitter's under 18 and the one just made.
-                # bob's token WITH an unsubscribe of the second (answered
-                # `subscribed`, as every change of what is under 0 is)
-                await ws.send(request(token=t.bob, unsubscribe=[account_to_number(SERVICE)]))
+                # alice's token WITH an unsubscribe of the service just
+                # subscribed to (answered `subscribed`, as every change of
+                # what is under 0 is)
+                await ws.send(request(token=t.alice, unsubscribe=[account_to_number(SERVICE)]))
                 while (await asyncio.wait_for(ws.recv(), 15))[0] != SUBSCRIBED:
                     pass
                 last = await f.emitted(witness)
-                self.assertEqual(await f.told(ws, last), ({18: ['for bob', 'for all']}, 0))
+                self.assertEqual(await f.told(ws, last), ({}, 0))
 
-            again = Transact(t.a).login('alice')
-            self.assertNotEqual(again, t.alice)
             async with open_socket(t.a, t.url, {}) as ws:
                 await f.ask(ws, 17, EMITTER, token=t.alice)
                 await ws.send(request(token=t.alice))
-                await ws.send(request(token=again))
+                await ws.send(request(token=alice_again))
                 # (answered, so the two messages before it have been applied)
                 await f.ask(ws, 18, 'transact')
                 last = await f.emitted(witness)
                 self.assertEqual(await f.told(ws, last), ({17: ['for alice', 'for all']}, 18))
+
+                # bob's token WITH a query, of the event of every block
+                # under another number
+                await f.ask(ws, 20, 'transact', token=t.bob)
+                last = await f.emitted(witness)
+                self.assertEqual(await f.told(ws, last), ({}, 20))
+
+    # A SOCKET THAT STOPS BEING AN ACCOUNT KEEPS NOTHING IT MADE AS THAT
+    # ACCOUNT (gofractally/psibase#3381). The person the issue is about is
+    # the holder of a sign-in that is over, who only listens. Such a holder
+    # had one message to stay for ever: while the token is a session still,
+    # send the empty token (or a token of one's own) WITH an `unsubscribe`
+    # that names nothing. The node took the socket for somebody else, kept
+    # every filter it had (the message was not a token alone), and held the
+    # socket to no token of the old account: giving that token up, replacing
+    # the account's key or the token's expiry closed nothing, and what was
+    # for the old account alone went on being sent. Three cases share what
+    # follows.
+    def account_leavers(self, t, e):
+        '''What the cases do with, on the node of `socket_owners` and with `sign_in_enders`.'''
+        a = t.a
+        first, second = PrivateKey(), PrivateKey()
+        def signed_in_under_a_key():
+            # alice's account has a key, and she signs in under it
+            AuthSig(a).set_key('alice', first)
+            a.wait(new_block())
+            return e.transact.login('alice', keys=[first])
+        async def replace_key():
+            # Her owner key gives the account another active key: every
+            # sign-in made under the number before ends
+            await asyncio.to_thread(
+                a.push_action, 'alice', 'auth-sig', 'setActive',
+                {'active': {'key': second.spki_der(), 'seq': 0, 'verifier': None}}, keys=[first])
+            a.wait(new_block())
+        async def applied(ws, sub):
+            # A query of another service than the emitter, for an event that
+            # service does not have. It is answered, so the message before
+            # it has been applied; and the filter it makes is sent nothing.
+            await ws.send(request(query=Query(
+                sub, account_to_number('transact'), target='/common/tapos/head', method='GET',
+                mask=1 << 40, kinds=UI)))
+            while True:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                if message[0] == RESULT:
+                    break
+            _, _, got, _, status, _ = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((got, status), (sub, 200))
+        async def events_since(ws, seconds=5):
+            # Whether the socket is open still, and the frames of events it
+            # was sent (one `EVENTS` each)
+            ended, kinds = await closing(ws, seconds)
+            return ended, [kind for kind in kinds if kind == EVENTS]
+        return types.SimpleNamespace(signed_in_under_a_key=signed_in_under_a_key,
+                                     replace_key=replace_key, applied=applied,
+                                     events_since=events_since)
+
+    @testutil.psinode_test
+    async def test_a_socket_made_nobody_keeps_no_filter_of_the_account_it_was(self, cluster):
+        # A socket of alice's listens to the emitter. It sends the empty
+        # token WITH an unsubscribe that names nothing. Then alice's key is
+        # replaced (every sign-in of hers made before ends), and bob's
+        # account emits an event for alice and bob.
+        #
+        # The socket is nobody from that message on: it stays open, and it
+        # is sent nothing of what is for alice.
+        #
+        # Fails where the socket keeps the filter it made as alice: the
+        # event comes (one frame of events, where none is expected). This
+        # is what the node did.
+        t = self.socket_owners(cluster)
+        e = self.sign_in_enders(t)
+        k = self.account_leavers(t, e)
+        token = k.signed_in_under_a_key()
+        async with e.socket() as ws, e.socket() as ws_bob:
+            await t.listen(ws, token)
+            bob = await t.listen(ws_bob, t.bob)
+
+            await ws.send(request(token='', unsubscribe=[]))
+            await k.applied(ws, 9)
+            await k.replace_key()
+            await e.tell('after')
+            self.assertEqual(await e.told(bob), ['after'])
+            self.assertEqual(await k.events_since(ws), ('not closed', []))
+
+    @testutil.psinode_test
+    async def test_a_socket_made_another_account_keeps_no_filter_of_the_account_it_was(
+            self, cluster):
+        # The same with a token of ANOTHER account in place of the empty
+        # one (bob's: the holder's own second account, or anybody's whose
+        # token the holder has). Before, the socket was then held to that
+        # token alone, which its holder renews, and went on reading as
+        # alice.
+        #
+        # The socket is bob from that message on and has asked nothing as
+        # bob: it stays open and is sent nothing, neither what is for alice
+        # nor what is for bob.
+        #
+        # Fails where the socket keeps the filter it made as alice: the
+        # event comes. This is what the node did.
+        t = self.socket_owners(cluster)
+        e = self.sign_in_enders(t)
+        k = self.account_leavers(t, e)
+        token = k.signed_in_under_a_key()
+        async with e.socket() as ws, e.socket() as ws_bob:
+            await t.listen(ws, token)
+            bob = await t.listen(ws_bob, t.bob)
+
+            await ws.send(request(token=t.bob, unsubscribe=[]))
+            await k.applied(ws, 9)
+            await k.replace_key()
+            await e.tell('after')
+            self.assertEqual(await e.told(bob), ['after'])
+            self.assertEqual(await k.events_since(ws), ('not closed', []))
+
+    @testutil.psinode_test
+    async def test_a_guest_made_nobody_keeps_no_filter_on_a_node_that_answers_the_identified(
+            self, cluster):
+        # On a node that answers only whom it can bill, nobody is told
+        # nothing and a guest is told of the chain's blocks. A guest's
+        # socket listens to them. It sends the empty token WITH an
+        # unsubscribe that names nothing: it is nobody from there on, and
+        # is told of no more blocks.
+        #
+        # (No answer is owed to that message. Whatever was on its way to
+        # the socket when the node applied it has come two seconds later;
+        # the four seconds after those are the ones looked at.)
+        #
+        # Fails where the socket keeps the filter it made as the guest: the
+        # blocks' events go on coming, to nobody, on a node that tells
+        # nobody nothing. This is what the node did.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        guest = guest_session(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
+            reply.raise_for_status()
+        async def kinds_for(ws, seconds):
+            # The kinds of the messages that come in the next `seconds`
+            until, kinds = time.monotonic() + seconds, []
+            while True:
+                left = until - time.monotonic()
+                if left <= 0:
+                    return kinds
+                try:
+                    kinds.append((await asyncio.wait_for(ws.recv(), left))[0])
+                except asyncio.TimeoutError:
+                    return kinds
+        async with open_socket(a, url, {}) as ws:
+            await ws.send(request(token=guest))
+            await ws.send(request(subscribe=filters([{'service': 'transact'}])))
+            kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
+            self.assertEqual(kind, SUBSCRIBED)
+            # (it is told of a block)
+            self.assertEqual((await asyncio.wait_for(ws.recv(), 10))[0], EVENTS)
+
+            await ws.send(request(token='', unsubscribe=[]))
+            await kinds_for(ws, 2)
+            self.assertEqual(await kinds_for(ws, 4), [])
 
     @testutil.psinode_test
     async def test_limits(self, cluster):
