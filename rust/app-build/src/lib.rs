@@ -63,13 +63,21 @@
 //! files; [`plan`] says what it found, in words; [`manifest`] is the
 //! `psibase.json` the build writes; [`build`] compiles the parts (a Rust
 //! service, so far); [`cpp`] says what builds a C++ part (where its
-//! compiler comes from, and every command that is run: none is run yet);
-//! [`layout`] makes the folder to deploy from parts that are built. A key
-//! or table that is not known is refused, never passed over.
+//! compiler comes from, every command that is run, and how one is run);
+//! [`kit`] reads what a psibase source tree gives that build;
+//! [`library`] compiles psibase's own library from that tree's sources,
+//! into a cache that is named; [`cpp_build`] is the whole build of an
+//! app's C++ parts, from places that are each named, to the optimised
+//! module; [`layout`] makes the folder to deploy
+//! from parts that are built. A key or table that is not known is
+//! refused, never passed over.
 
 mod build;
 pub mod cpp;
+pub mod cpp_build;
+pub mod kit;
 mod layout;
+pub mod library;
 mod manifest;
 mod plan;
 

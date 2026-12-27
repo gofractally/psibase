@@ -1,15 +1,19 @@
-//! What builds a C++ part: where its compiler comes from, and the
-//! commands that are run, every word of them.
+//! What builds a C++ part: where its compiler comes from, the commands
+//! that are run, every word of them, how one is run, what a part may ask
+//! for, and which optimiser is one.
 //!
 //! No compiler is run by these tests, and none is looked for: the
-//! commands are read, not run. The real projects are read where they lie
-//! in the tree; the others are written into a folder of their own under
-//! the build's scratch folder and removed when their test ends.
+//! commands are read, and where one is run its program is a small script
+//! the test writes (tests/real.rs runs the real one). The real projects
+//! are read where they lie in the tree; the others are written into a
+//! folder of their own under the build's scratch folder and removed when
+//! their test ends.
 
 use app_build::cpp::{
-    self, commands, shown, toolchain, Command, Does, Kit, Library, Linked, TOOLCHAIN_VARIABLE,
+    self, asks_for_the_base_only, commands, optimiser_is, run, shown, toolchain, Command, Does,
+    Kit, Library, Linked, TOOLCHAIN_VARIABLE,
 };
-use app_build::{read, App, Language, Role};
+use app_build::{kit, read, App, Language, Role};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,7 +64,8 @@ fn the_toolchain_is_the_one_that_is_named() {
 fn a_toolchain_that_is_not_named() {
     const SAID: &str = "no toolchain is named: a C++ part is compiled by the clang++ of a WASI \
                         SDK, and nothing says where that SDK is. Name its folder (the one that \
-                        holds bin/clang++) in WASI_SDK_PREFIX. No other place is tried";
+                        holds bin/clang++) with --toolchain or in WASI_SDK_PREFIX. No other \
+                        place is tried";
     assert_eq!(toolchain(None, None).unwrap_err(), SAID);
     assert_eq!(toolchain(None, name("")).unwrap_err(), SAID);
     assert_eq!(
@@ -132,18 +137,21 @@ source = \"src\"
 ";
 
 fn auth_any_in_cpp() -> Project {
-    let project = Project::new("auth-any", &[("app.toml", AUTH_ANY_IN_CPP)]);
+    in_cpp("auth-any", AUTH_ANY_IN_CPP, "packages/system/AuthAny")
+}
+
+/// A project of a service's C++ sources: `description`, and the real
+/// src/ and include/ of the service's folder in the tree.
+fn in_cpp(name: &str, description: &str, real: &str) -> Project {
+    let project = Project::new(name, &[("app.toml", description)]);
     for folder in ["src", "include"] {
-        copy_folder(
-            &tree().join("packages/system/AuthAny").join(folder),
-            &project.0.join(folder),
-        );
+        copy_folder(&tree().join(real).join(folder), &project.0.join(folder));
     }
     project
 }
 
-/// The three things a part is built with, each in a place of its own.
-/// The library's are named as the tree's own build installs them
+/// The things a part is built with, each in a place of its own. The
+/// library's are named as the tree's own build installs them
 /// (libraries/psibase/sdk/psibase-config.cmake: `${root}/include`,
 /// `${root}/include/wasm32-psibase`, `${root}/include/psio/external`,
 /// `${root}/lib`).
@@ -157,8 +165,18 @@ fn kit() -> Kit {
                 "/psibase/include/psio/external".into(),
             ],
             compiled: "/psibase/lib".into(),
-            scripts: "/psibase/cmake".into(),
+            made_by: "made for a test".into(),
         },
+        // (the choice to stop after the link; `optimised` names one)
+        optimiser: None,
+    }
+}
+
+/// The same, with an optimiser named.
+fn optimised() -> Kit {
+    Kit {
+        optimiser: Some("/binaryen/bin/wasm-opt".into()),
+        ..kit()
     }
 }
 
@@ -185,20 +203,18 @@ const COMPILE_ENDS: &str = "
     -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
     -fno-exceptions -DCOMPILING_WASM -mthread-model single -O3";
 
-/// What every link begins with, the stack's size apart, and what a
-/// service is linked with after its own objects.
+/// What every link begins with, the stack's size apart, what follows up
+/// to the map, and what a service is linked with after its own objects.
 const LINK_BEGINS: &str = "
     --target=wasm32-wasip1 --sysroot=/toolchain/share/wasi-sysroot
     -Wl,--stack-first -Wl,--entry,start -Wl,--export=called -Wl,--export=psibase_alloc";
 const LINK_GOES_ON: &str = "
     -Wl,--no-merge-data-segments -nostdlib
     -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
-    -B/psibase/cmake/psibase- -Wl,--strip-all -O3";
+    -Wl,--strip-all -Wl,--keep-section=target_features";
 const LINKED_WITH: &str = "
     /psibase/lib/libpsibase-service-base.a
     /psibase/lib/libpsibase.a
-    /psibase/lib/libcrypto.a
-    /psibase/lib/libz.a
     /psibase/lib/libpsibase-service-verbose-abort.a
     -lc++
     /psibase/lib/libc++abi-replacements.a
@@ -210,6 +226,9 @@ const LINKED_WITH: &str = "
 /// one compile of its one source, given the project's own headers and
 /// then the library's, and one link of the object with what a service is
 /// linked with. As data, and as the text that is printed.
+///
+/// The link writes its map beside the objects. What it makes is named
+/// as what it is: not optimised, and so not `service.wasm`.
 #[test]
 fn auth_any_in_cpp_is_one_compile_and_one_link() {
     let project = auth_any_in_cpp();
@@ -234,7 +253,9 @@ fn auth_any_in_cpp_is_one_compile_and_one_link() {
     let link = words(
         &format!(
             "{LINK_BEGINS} -Wl,-z,stack-size=8192 {LINK_GOES_ON}
-             /built/objects/service/src/AuthAny.cpp.o -o /built/service.wasm {LINKED_WITH}"
+             -Wl,-Map=/built/objects/service/link.map
+             /built/objects/service/src/AuthAny.cpp.o
+             -o /built/service.not-optimised.wasm {LINKED_WITH}"
         ),
         &project.0,
     );
@@ -255,7 +276,7 @@ fn auth_any_in_cpp_is_one_compile_and_one_link() {
                 does: Does::Link,
                 program: COMPILER.into(),
                 args: link.clone(),
-                makes: "/built/service.wasm".into(),
+                makes: "/built/service.not-optimised.wasm".into(),
             },
         ]
     );
@@ -267,6 +288,52 @@ fn auth_any_in_cpp_is_one_compile_and_one_link() {
             link.join(" ")
         )
     );
+}
+
+/// WITH AN OPTIMISER NAMED THERE IS A THIRD COMMAND, by that program and
+/// no other: what the link left in, the module out, with the
+/// instructions a service may hold and the level of the tree's own
+/// build. With none named there are the two, and no `service.wasm`.
+#[test]
+fn a_named_optimiser_is_the_third_command() {
+    let project = in_cpp(
+        "auth-any-optimised",
+        AUTH_ANY_IN_CPP,
+        "packages/system/AuthAny",
+    );
+    let app = project.read();
+    let two = commands(&project.0, &app, Path::new("/built"), &kit()).unwrap();
+    let all = commands(&project.0, &app, Path::new("/built"), &optimised()).unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[..2], two);
+    assert!(two
+        .iter()
+        .all(|c| c.makes != Path::new("/built/service.wasm")));
+    let args = words(
+        "--enable-sign-ext --enable-nontrapping-float-to-int --enable-simd
+         --enable-bulk-memory --enable-wide-arithmetic --enable-multivalue
+         /built/service.not-optimised.wasm -O3 -o /built/service.wasm",
+        &project.0,
+    );
+    assert_eq!(
+        all[2],
+        Command {
+            role: Role::Service,
+            does: Does::Optimise,
+            program: "/binaryen/bin/wasm-opt".into(),
+            args: args.clone(),
+            makes: "/built/service.wasm".into(),
+        }
+    );
+    assert_eq!(
+        all[2].to_string(),
+        format!(
+            "[service] optimise: /binaryen/bin/wasm-opt {}",
+            args.join(" ")
+        )
+    );
+    // (what is optimised is what the link made)
+    assert_eq!(all[1].makes, Path::new("/built/service.not-optimised.wasm"));
 }
 
 /// Each of the block's lines that names something, without `${suffix}`.
@@ -331,12 +398,40 @@ fn the_flags_are_a_copy_of_the_trees_own() {
         ),
         cpp::LINK_SERVICE
     );
+    // Two words of the tree's line are not the link's here. With `-O3`
+    // the linking compiler looks for a program `wasm-opt`, first where
+    // `-B` says and then on PATH, and runs it on the module; here nothing
+    // is taken from PATH, and the link is given neither word.
+    assert_eq!(cpp::LINK, ["-Wl,--strip-all"]);
     assert!(wasm.contains(&format!(
         "target_link_options(wasm-base INTERFACE ${{WASM_FEATURES}} \
-         -B${{ROOT_SOURCE_DIR}}/libraries/psibase/sdk/{} {} -L${{ROOT_BINARY_DIR}}/wasm/deps/lib)",
-        cpp::OPTIMISER,
-        cpp::LINK.join(" ")
+         -B${{ROOT_SOURCE_DIR}}/libraries/psibase/sdk/psibase- {} {} \
+         -L${{ROOT_BINARY_DIR}}/wasm/deps/lib)",
+        cpp::LINK.join(" "),
+        cpp::OPTIMISED
     )));
+    // The third command is given what the tree's script gives the
+    // wasm-opt it runs, and the oldest that will do is the tree's.
+    assert!(
+        text_of("libraries/psibase/sdk/psibase-wasm-opt").contains(&format!(
+            "\nfeatures=\"{}\"\n",
+            cpp::OPTIMISER_FEATURES.join(" ")
+        ))
+    );
+    assert_eq!(cpp::OPTIMISED, "-O3");
+    assert!(wasm.contains(&format!(
+        "\"wasm-opt (binaryen {} or newer) must be on PATH to build the services\"",
+        cpp::OPTIMISER_AT_LEAST
+    )));
+    assert!(wasm.contains(&format!(
+        "if(NOT CMAKE_MATCH_1 OR CMAKE_MATCH_1 LESS {})",
+        cpp::OPTIMISER_AT_LEAST
+    )));
+    // (what the compiler tells the linker besides when it has found one,
+    // which the tree's modules therefore have; the map is this build's)
+    assert_eq!(cpp::KEEPS, "-Wl,--keep-section=target_features");
+    assert_eq!((cpp::MAP, cpp::MAP_FILE), ("-Wl,-Map=", "link.map"));
+    assert_eq!(cpp::NOT_OPTIMISED, ".not-optimised.wasm");
 
     // what a service is linked with, in the tree's order: auth-any is a
     // service with the tree's small allocator
@@ -346,7 +441,10 @@ fn the_flags_are_a_copy_of_the_trees_own() {
         "target_link_libraries(${name}${suffix} PUBLIC services_system${suffix} services_local \
          psibase-service-simple-malloc${suffix})"
     ));
-    // (psibase-service-base brings psibase, and psibase OpenSSL's crypto and z)
+    // (psibase-service-base brings psibase. In the tree psibase brings
+    // OpenSSL's crypto and z besides, which are compiled outside the
+    // build: here nothing compiled outside is linked, so neither is on
+    // the line, and tests/kit.rs holds which sources leave the library.)
     assert!(library
         .contains("target_link_libraries(psibase-service-base${suffix} PUBLIC psibase${suffix})"));
     assert!(library.contains(
@@ -368,8 +466,6 @@ fn the_flags_are_a_copy_of_the_trees_own() {
             "psibase-service-base" => linked.extend([
                 Linked::Library("psibase-service-base"),
                 Linked::Library("psibase"),
-                Linked::Library("crypto"),
-                Linked::Library("z"),
             ]),
             name => linked.push(Linked::Library(
                 match cpp::LINKED
@@ -436,14 +532,18 @@ fn every_source_of_a_part_and_a_stack_of_its_own() {
             (
                 Role::Service,
                 &Does::Link,
-                "/built/service.wasm".to_string()
+                "/built/service.not-optimised.wasm".to_string()
             ),
             (
                 Role::Query,
                 &compile("asks.cpp"),
                 "/built/objects/query/asks.cpp.o".to_string()
             ),
-            (Role::Query, &Does::Link, "/built/query.wasm".to_string()),
+            (
+                Role::Query,
+                &Does::Link,
+                "/built/query.not-optimised.wasm".to_string()
+            ),
         ]
     );
     // no include/ in the project: the library's headers alone
@@ -463,15 +563,20 @@ fn every_source_of_a_part_and_a_stack_of_its_own() {
         words(
             &format!(
                 "{LINK_BEGINS} -Wl,-z,stack-size=32768 {LINK_GOES_ON}
+                 -Wl,-Map=/built/objects/service/link.map
                  /built/objects/service/service/a.cpp.o
                  /built/objects/service/service/b.cpp.o
                  /built/objects/service/service/deep/c.cpp.o
-                 -o /built/service.wasm {LINKED_WITH}"
+                 -o /built/service.not-optimised.wasm {LINKED_WITH}"
             ),
             &project.0
         )
     );
     assert!(all[5].args.contains(&"-Wl,-z,stack-size=8192".to_string()));
+    // each part's map is with its own objects
+    assert!(all[5]
+        .args
+        .contains(&"-Wl,-Map=/built/objects/query/link.map".to_string()));
 }
 
 /// An app of several languages: the commands are those of its C++ parts.
@@ -504,7 +609,11 @@ fn auth_delegate_has_one_cpp_part_among_rust_ones() {
     );
     assert_eq!(
         (all[1].role, &all[1].does, all[1].makes.as_path()),
-        (Role::Query, &Does::Link, Path::new("/built/query.wasm"))
+        (
+            Role::Query,
+            &Does::Link,
+            Path::new("/built/query.not-optimised.wasm")
+        )
     );
     // and none for an app with no C++ part
     let rust = tree().join("packages/system/AuthAny");
@@ -626,5 +735,268 @@ fn a_word_a_shell_would_read_is_quoted() {
         shown(&[command]),
         "[index.2] link: '/tool chain/bin/clang++' '-I/my app/include' '-DSAID=it'\\''s' \
          -Wl,--entry,start '$HOME/a.o' ''\n"
+    );
+}
+
+// ---- running a command ---------------------------------------------------------
+
+/// A program made for one test: a script, in the test's own project.
+fn program(project: &Project, name: &str, text: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = project.0.join(name);
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Writes each word it was given on a line of the file that follows
+/// `-o`, and says a warning.
+const WRITES_ITS_WORDS: &str = "#!/bin/sh
+out=
+prev=
+for word in \"$@\"; do [ \"$prev\" = -o ] && out=$word; prev=$word; done
+printf '%s\\n' \"$@\" > \"$out\"
+echo 'warning: said by the program' >&2
+";
+
+/// A COMMAND IS RUN AS IT IS WRITTEN: the program, and each word as it
+/// is, with no shell between. The folder of what it makes is made first.
+/// What the program said is given back.
+#[test]
+fn a_command_is_run_as_it_is_written() {
+    let project = Project::new("run", &[("app.toml", "")]);
+    let made = project.0.join("built/objects/service/src/a b.cpp.o");
+    let command = Command {
+        role: Role::Service,
+        does: Does::Compile {
+            source: "src/a b.cpp".to_string(),
+        },
+        program: program(&project, "compiler", WRITES_ITS_WORDS),
+        args: vec![
+            "-DSAID=it's $HOME".to_string(),
+            "-o".to_string(),
+            made.display().to_string(),
+            "-c".to_string(),
+            "src/a b.cpp".to_string(),
+        ],
+        makes: made.clone(),
+    };
+    assert_eq!(run(&command).unwrap(), "warning: said by the program\n");
+    assert_eq!(
+        fs::read_to_string(&made).unwrap(),
+        format!(
+            "-DSAID=it's $HOME\n-o\n{}\n-c\nsrc/a b.cpp\n",
+            made.display()
+        )
+    );
+
+    // A program that ends well and leaves nothing: the file that was
+    // there from the run before does not pass for its work.
+    let nothing = Command {
+        program: program(&project, "nothing", "#!/bin/sh\nexit 0\n"),
+        ..command.clone()
+    };
+    assert_eq!(
+        run(&nothing).unwrap_err(),
+        format!(
+            "[service] src/a b.cpp failed: the command ended well and left no {}. The \
+             command:\n{nothing}",
+            made.display()
+        )
+    );
+    assert!(!made.exists());
+}
+
+/// A command that fails is the fault, with the command and what the
+/// program said. So is a program that is not there.
+#[test]
+fn a_command_that_fails_says_what_was_said() {
+    let project = Project::new("run-fails", &[("app.toml", "")]);
+    let command = Command {
+        role: Role::Query,
+        does: Does::Compile {
+            source: "src/a.cpp".to_string(),
+        },
+        program: program(
+            &project,
+            "compiler",
+            "#!/bin/sh\necho 'src/a.cpp:3:1: error: no' >&2\nexit 3\n",
+        ),
+        args: vec!["-c".to_string(), "src/a.cpp".to_string()],
+        makes: project.0.join("built/a.o"),
+    };
+    assert_eq!(
+        run(&command).unwrap_err(),
+        format!(
+            "[query] src/a.cpp failed: the command ended with exit status: 3. The command, and \
+             what it said:\n{command}\nsrc/a.cpp:3:1: error: no"
+        )
+    );
+    assert!(command.to_string().ends_with("/compiler -c src/a.cpp"));
+
+    let gone = Command {
+        does: Does::Link,
+        program: project.0.join("no-such-program"),
+        ..command.clone()
+    };
+    let said = run(&gone).unwrap_err();
+    assert!(
+        said.starts_with(&format!(
+            "[query] link: {} could not be run (",
+            gone.program.display()
+        )) && said.ends_with("). Nothing was made"),
+        "{said}"
+    );
+}
+
+// ---- which optimiser is one ------------------------------------------------------
+
+/// THE OPTIMISER IS ASKED WHAT IT IS before it is given a module: a
+/// Binaryen older than the tree's own build takes cannot read a service,
+/// and is refused in words. So is a program that is not there, or is not
+/// one.
+#[test]
+fn an_optimiser_is_one_that_is_new_enough() {
+    let project = Project::new("optimiser", &[("app.toml", "")]);
+    let says = |text: &str| {
+        program(
+            &project,
+            "wasm-opt",
+            &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo '{text}'\n"),
+        )
+    };
+    let refused = |program: &Path, why: &str| {
+        format!(
+            "{} is not an optimiser this build can use: {why}. Name Binaryen's wasm-opt (133 \
+             or newer), the program itself, with --wasm-opt or in APP_BUILD_WASM_OPT",
+            program.display()
+        )
+    };
+    let old = "older versions cannot read the wide-arithmetic instructions services are \
+               compiled with";
+
+    for good in ["wasm-opt version 133 (version_133)", "wasm-opt version 140"] {
+        assert_eq!(optimiser_is(&says(good)).unwrap(), good);
+    }
+    for bad in [
+        "wasm-opt version 132 (version_132)",
+        "wasm-opt version 99",
+        "hello",
+    ] {
+        let program = says(bad);
+        assert_eq!(
+            optimiser_is(&program).unwrap_err(),
+            refused(
+                &program,
+                &format!(
+                    "asked for its version it says '{bad}', and Binaryen 133 or newer is \
+                     required: {old}"
+                )
+            )
+        );
+    }
+    let gone = project.0.join("no-such-program");
+    let said = optimiser_is(&gone).unwrap_err();
+    assert!(
+        said.starts_with(&format!(
+            "{} is not an optimiser this build can use: it could not be run (",
+            gone.display()
+        )),
+        "{said}"
+    );
+}
+
+// ---- what a part asks for ------------------------------------------------------
+
+/// The line of a file of the tree that is `line`, from 1.
+fn line_of(file: &str, line: &str) -> usize {
+    1 + text_of(file)
+        .lines()
+        .position(|l| l == line)
+        .unwrap_or_else(|| panic!("{file} has no line {line:?}"))
+}
+
+fn not_of_the_base(kind: &str, asked: &str, at: &str, line: usize) -> String {
+    format!(
+        "[{kind}] asks for <{asked}> ({at} line {line}), the interface of a service that is not \
+         of the base: no folder of the kit's `services` holds it (libraries/psibase/kit.toml), \
+         and the project's own headers do not. The interface of another service is given when \
+         the project has a lock (gofractally/psibase#3422, step 7)"
+    )
+}
+
+/// A PART IS GIVEN THE INTERFACES OF THE BASE SERVICES AND NO OTHER.
+/// auth-any asks for two of them (Transact's and StagedTx's) and is
+/// taken; so are auth-delg's query service and verify-br1.
+#[test]
+fn auth_any_asks_for_the_base_only() {
+    let psibase = tree();
+    let kit = kit::read(&psibase).unwrap();
+    assert!(text_of("packages/system/AuthAny/src/AuthAny.cpp")
+        .contains("#include <services/system/StagedTx.hpp>"));
+    assert!(kit
+        .services
+        .contains(&"packages/system/StagedTx/service/cpp/include".to_string()));
+
+    // (a folder of this test's own: tests run at one time)
+    let project = in_cpp("auth-any-asks", AUTH_ANY_IN_CPP, "packages/system/AuthAny");
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase),
+        Ok(())
+    );
+    for real in ["packages/system/AuthDelegate", "packages/system/VerifyBr1"] {
+        let project = psibase.join(real);
+        assert_eq!(
+            asks_for_the_base_only(&project, &read(&project).unwrap(), &kit, &psibase),
+            Ok(())
+        );
+    }
+}
+
+/// A part that asks for the interface of a service outside the base is
+/// refused in words, before any compiler is run. Two real ones:
+/// http-server's service asks for Sites' itself; Transact's asks for
+/// VirtualServer's, which is of the base and asks for Tokens', which is
+/// not.
+#[test]
+fn a_part_that_asks_for_a_service_outside_the_base() {
+    let psibase = tree();
+    let kit = kit::read(&psibase).unwrap();
+
+    let project = in_cpp(
+        "http-server",
+        "account = \"http-server\"\nname = \"http-server-cpp\"\n\
+         [service]\nsource = \"src/HttpServer.cpp\"\n",
+        "packages/system/HttpServer",
+    );
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase).unwrap_err(),
+        not_of_the_base(
+            "service",
+            "services/user/Sites.hpp",
+            "src/HttpServer.cpp",
+            line_of(
+                "packages/system/HttpServer/src/HttpServer.cpp",
+                "#include <services/user/Sites.hpp>"
+            )
+        )
+    );
+
+    let project = in_cpp(
+        "transact",
+        "account = \"transact\"\nname = \"transact-cpp\"\n\
+         [service]\nsource = \"src/Transact.cpp\"\n",
+        "packages/system/Transact",
+    );
+    let through = "packages/system/VirtualServer/service/cpp/include/services/system/\
+                   VirtualServer.hpp";
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase).unwrap_err(),
+        not_of_the_base(
+            "service",
+            "services/user/Tokens.hpp",
+            &format!("psibase's {through}"),
+            line_of(through, "#include <services/user/Tokens.hpp>")
+        )
     );
 }
