@@ -37,6 +37,10 @@
 // nothing pushed, and says which road came. What is not reached by a person here is said at the walk's end as NOT
 // REACHED, with the unit test that holds it (Supervisor ui src/sign-in/dock-round-note.test.ts). A `relogin=<name>`
 // address typed by hand asks for nothing here either.
+// A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK (the walk's last step): the account's name typed on
+// the sign-in page's first screen and "Log in" pressed, on the way into the wallet at its own address, in a browser
+// new to the account, whose device has its passkey (the second browser of the first of those two rounds): the vault's
+// own page SHOWS which app can now use which account, once, and asks nothing.
 //
 // ONE PART NEEDS A PAGE THAT IS NOT ON THE NETWORK (OUTSIDE_PAGE,
 // outside-page.mjs): a window of another site, which posts to the frames
@@ -3279,6 +3283,21 @@ const typesPassword = (p, password) => {
 // THE TWO BROWSERS HAVE A PASSKEY WITH A TYPED PASSWORD: a passkey of the walk's device that is copied to another
 // window no longer gives its secret, and the vault's page then asks for the passkey's password, which a passkey that
 // gives its secret never had. A person's two devices have no such limit.
+// AND THE OTHER DEVICE'S OWN WAY IN IS A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK: that browser
+// is new to the account (its device has the passkey, and its storage nothing), and the person there types the
+// account's name on the sign-in page's first screen, on the way into the wallet at its own address, and presses
+// "Log in". What the vault's own page did on that way is read as that browser arrives (`typedLogIn`), TOLD in this
+// step's line, and HELD IN A STEP OF ITS OWN, the walk's last: this step is about the round that follows the log-in.
+/**
+ * What the other device's typed log-in into the wallet met (set in the step below, as that browser arrives): what the
+ * vault's own page did on the way, the tab's road, and how often the node was asked to keep a note that an account was
+ * chosen for an app, and to give one up.
+ */
+let typedLogIn;
+/** `typedLogIn`'s road and notes, in words. */
+const typedLogInRoad = () => `the road, visit by visit: ${typedLogIn.road}; the node was asked ${typedLogIn.kept} time(s) to keep a note that an account was chosen for an app, and ${typedLogIn.givenUp} time(s) to give one up`;
+/** What the vault's own page did at `typedLogIn`, in words. */
+const typedLogInMet = () => `the vault's own page ${typedLogIn.grants.map((one) => `${one.kind === "asked" ? "ASKED" : "SHOWED"} "${one.title}"`).join(", then ") || "neither asked nor showed"}`;
 const g = await visitor("G", false);
 const g2 = await visitor("G2", false);
 await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in Home; then ${G}'s signing key is replaced ON ANOTHER DEVICE (a second browser with the same passkey: "Sign out other devices") while Home's page stands at the wallet in the first, and "Create token" is pressed there: the transaction is not sent, Home takes the tab by itself by its own round, THE VAULT'S OWN PAGE ASKS, once, AND BEFORE THE PASSKEY IS ASKED FOR, the passkey is used once, and the tab is back at the same place with keys that stand; done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND, and is held against the rule in the step after the pair`, async () => {
@@ -3299,6 +3318,14 @@ await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in 
     } finally {
         entering();
     }
+    // (WHAT THAT LOG-IN MET, read as the other device arrives and before it does anything more: `typedLogIn`, above.
+    // That browser's record is whole here: it was made for this step, and no step began in its window.)
+    typedLogIn = {
+        grants: g2.grants.map(({ kind, title }) => ({ kind, title })),
+        road: roadSaid(g2),
+        kept: transit(g2, "chosen").filter((r) => r.method === "PUT").length,
+        givenUp: transit(g2, "chosen/take").filter((r) => r.method === "POST").length,
+    };
     await g2.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/&account=${G}`);
     await g2.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     await g2.page.locator('#view-manage button:has-text("Sign out other devices")').first().click({ timeout: T });
@@ -3353,7 +3380,7 @@ await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in 
         not = String(err?.message ?? err).split("\n")[0];
     }
     if (not) notAsRuled.push(`${which}: ${not}`);
-    return `the key was replaced on the other device. ${said}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS; and done again in Home: the token is created with the present key, the passkey not asked for again, and Home let its mark go"}`;
+    return `the other device was logged in to by the name typed, on the way into ${wallet} (TOLD HERE, and held in the walk's last step): ${typedLogInMet()}; ${typedLogInRoad()}. Then the key was replaced on the other device. ${said}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS; and done again in Home: the token is created with the present key, the passkey not asked for again, and Home let its mark go"}`;
 });
 
 /**
@@ -3470,6 +3497,30 @@ await step(h, `ITS KEY WENT, AND THE ACCOUNT WAS NOT MADE IN THIS BROWSER: ${H} 
 await step(f, "HOME'S OWN PAIR, AND WHAT FOLLOWS IT, ARE AS THE RULE SAYS: where this device could not sign, the transaction was not sent, Home took the tab by itself, once, by its own round, and brought it back to the same place with keys that stand, the vault's own page asking only where it must; done again, it went through; a round that went well bought the next, a round that was left bought none and the note's press made it; an address typed by hand asked for nothing; and after a sign-out the person was left at a passkey question with nothing sent", async () => {
     check(notAsRuled.length === 0, notAsRuled.join(" | "));
     return "all of them";
+});
+
+// A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK: THE VAULT'S OWN PAGE SHOWS, AND DOES NOT ASK. The
+// person typed the account's name on the sign-in page's first screen and pressed "Log in", on the way into the wallet
+// at its own address, in a browser new to the account, whose device has its passkey: the other device of the step
+// "ITS KEY WENT", where the log-in is made and what it met is read (`typedLogIn`). The press is their choice of the
+// account for the app, and the sign-in page says so to the vault's own page, which then SHOWS "<app> can now use
+// <account>", once, and asks nothing.
+// THE SIGN-IN PAGE SAYS IT ONLY FOR A LOG-IN A PERSON PRESSED FOR (Supervisor ui src/sign-in/main.ts `signIn`,
+// once-more.ts `pressedLogIn`): where it asks for the passkey by itself nobody chose anything, and the vault's own
+// page asks what it asks. So the press has to say that it is one. A first screen whose "Log in" did not say it would
+// leave the person who has just chosen with "Let <app> use <account>?": this line is red then, at "ASKED".
+// HELD HERE, IN A STEP OF ITS OWN AND THE WALK'S LAST: the step in which the log-in is made is about the round that
+// follows it, and a step that fails ends the walk, so a failure of this line costs no other line its judgement. (And
+// what the log-in met is told in that step's line, where that step ends: a walk that ends between the two has said it.)
+// TOLD, NOT HELD: the road, visit by visit, and how often the node was asked to keep a note that an account was
+// chosen for an app, and to give one up.
+await step(g2, `A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK: in a browser new to ${G}, whose device has ${G}'s passkey, ${G}'s name was typed on the sign-in page's first screen and "Log in" pressed, on the way into ${wallet} at its own address (the other device of the step "ITS KEY WENT", where that was done): the vault's own page SHOWS that ${wallet} can now use ${G}, once, and ASKS nothing`, async () => {
+    const { grants } = typedLogIn;
+    check(
+        grants.length === 1 && grants[0].kind === "shown" && grants[0].title === `${wallet}.${rootName} can now use ${G}`,
+        `${typedLogInMet()}, where it shows "${wallet}.${rootName} can now use ${G}", once, and asks nothing: the person pressed for this log-in (${typedLogInRoad()})`,
+    );
+    return `it showed that, once, and asked nothing. TOLD, NOT HELD: ${typedLogInRoad()}`;
 });
 
 // (With PLANTS=1: the wrong-expectation lines, and a run in which one of them was not reached or not red fails.)
