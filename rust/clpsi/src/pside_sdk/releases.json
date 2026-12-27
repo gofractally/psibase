@@ -11,14 +11,14 @@
     },
     "targets": {
       "macos-arm64": {
-        "bytes": 22821640,
-        "archive": "eb2073fb9c9f7527cdb754a31c0f21112f97a3207cf2f9de22b1ca87e227d108",
-        "executable": "99e92019ed9b3bb0d1e98b0472c08dc919ce8a0c3f4ae700420ab559e1cb3004"
+        "bytes": 22828314,
+        "archive": "f8b282583f02dc778de8bf3935909757d1bfb6f0f3e93f059dd36e5bb6024ebc",
+        "executable": "ed6dca9642aaa7e4fc15cb0b806924da4dec2a835fd6669d54d00c11d12edf31"
       },
       "linux-x86_64": {
-        "bytes": 26656845,
-        "archive": "074e3e253f04ed3bdfb679b8f39e4a633bb88110e1ac64fe883206f0dd982f43",
-        "executable": "391f6a95e176d4b1e858443b501c595c94d2224a33a38dc7d8c1fb1340b285f6"
+        "bytes": 26663223,
+        "archive": "f81e1594d0a363297150225634b747351736b4c8e66052f4b8c22980173accd3",
+        "executable": "3c0fec7c2aa538edd5b32ed6e754a497be7df179f82f90c89be5c61e0da84910"
       }
     }
   },
