@@ -303,9 +303,21 @@ impl Chain {
         method: &str,
         args: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
+        self.call_started_traced(sender, service, method, args).1
+    }
+
+    /// [`Self::call_started`], and before its answer the trace of the
+    /// action: what was called from inside it.
+    fn call_started_traced(
+        &mut self,
+        sender: &str,
+        service: &str,
+        method: &str,
+        args: Vec<u8>,
+    ) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
         let bc = self.block();
         bc.call_start_block().unwrap();
-        self.act_in(
+        self.act_in_traced(
             bc,
             DbMode::transaction(),
             packed_empty(Action {
@@ -324,6 +336,16 @@ impl Chain {
         mode: DbMode,
         action: Action,
     ) -> Result<Vec<u8>, String> {
+        self.act_in_traced(bc, mode, action).1
+    }
+
+    /// [`Self::act_in`], and before its answer the trace of the action
+    fn act_in_traced(
+        &mut self,
+        bc: Rc<BlockContext>,
+        mode: DbMode,
+        action: Action,
+    ) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         // A run of code by its id is counted, whoever makes it: it is
         // given far more than any check here uses, and the node draws
@@ -347,7 +369,7 @@ impl Chain {
         };
         drop(tc);
         self.finish(bc);
-        answer
+        (trace, answer)
     }
 
     /// An action of a transaction: its return value, or the text it
@@ -4887,9 +4909,22 @@ fn a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_bef
 /// The methods of every call of an action of `service` that a
 /// transaction's trace holds, in the order they were made.
 fn calls_of(trace: &psibase::TransactionTrace, service: &str) -> Vec<MethodNumber> {
-    fn within(trace: &psibase::ActionTrace, service: AccountNumber, out: &mut Vec<MethodNumber>) {
+    let made = callers_of(trace, service);
+    made.into_iter().map(|(_, method)| method).collect()
+}
+
+/// [`calls_of`], and with each call who made it (its sender).
+fn callers_of(
+    trace: &psibase::TransactionTrace,
+    service: &str,
+) -> Vec<(AccountNumber, MethodNumber)> {
+    fn within(
+        trace: &psibase::ActionTrace,
+        service: AccountNumber,
+        out: &mut Vec<(AccountNumber, MethodNumber)>,
+    ) {
         if trace.action.service == service {
-            out.push(trace.action.method);
+            out.push((trace.action.sender, trace.action.method));
         }
         for inner in &trace.inner_traces {
             if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
@@ -4940,6 +4975,12 @@ fn billing_row(chain: &Chain) -> Option<Vec<u8>> {
 /// is given.
 fn chain_with_two_billers(name: &str, billing: Option<&str>) -> Chain {
     let more = vec![("vserver", 0, answers(None)), ("biller", 0, answers(None))];
+    chain_with_billers(name, more, billing)
+}
+
+/// [`chain_with_two_billers`] with these services beside the usual ones
+/// (name, flags, code).
+fn chain_with_billers(name: &str, more: Vec<(&str, u64, Vec<u8>)>, billing: Option<&str>) -> Chain {
     Chain::with_services(name, transact_wasm(), true, more, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
@@ -5172,6 +5213,319 @@ fn only_the_billing_service_that_is_set_marks_a_system_write() {
             "Wrong sender",
         );
     }
+}
+
+// THE SET MAKES THE FIRST CALL. `setBillingService(some account)` writes
+// the row and, in the same action, calls that account once: `startBilling`,
+// the start action of the billing interface, sent by `transact`. A service
+// that counts what the chain holds takes its count there. Transact reads
+// what the execution has stored when the start action has returned, and
+// tells of what is stored after that reading only: so the count and the
+// telling meet at one point, and nothing an installer sends, in however
+// many transactions, falls between them.
+//
+// A set to none calls nobody. A set from one service to another tells only
+// the new one. A set that names the service that is set already changes
+// nothing and tells nobody. A start action that fails fails the set.
+//
+// What the tests below show and what they do not: at `biller` stands a
+// module that holds its start action to the rule a billing service is to
+// hold it to ([`starts_billing`]); the billing service of the package set
+// (`vserver`) is not on these chains.
+
+const NOT_TRANSACT: &str = "a billing service is started by transact alone";
+const NOT_NAMED: &str = "transact has not named this service as the one that bills";
+const NO_START: &str = "this billing service does not start";
+
+/// A BILLING SERVICE THAT HOLDS ITS START ACTION TO THE RULE. Called
+/// `startBilling`, it ends in an abort with these words:
+///
+/// * [`NOT_TRANSACT`] where the sender is not `transact`;
+/// * [`NOT_NAMED`] where `transact::getBillingService`, which it asks
+///   from inside the action, does not answer its own account;
+/// * [`NO_START`] where `starts` is false: a start that fails.
+///
+/// Otherwise it stores a row of its own, of 100 bytes (through the handle
+/// a service starts with), as a service that counts what the chain holds
+/// stores its count. Any other action returns nothing.
+fn starts_billing(starts: bool) -> Vec<u8> {
+    let number = |method: &str| MethodNumber::from(method).value as i64;
+    let fails = if starts {
+        String::new()
+    } else {
+        format!(
+            "(call $abort (i32.const 192) (i32.const {}))",
+            NO_START.len()
+        )
+    };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  ;; (the packed empty argument list, for `getBillingService`)
+  (data (i32.const 0) "\00")
+  (data (i32.const 16) "started")
+  (data (i32.const 64) "{NOT_TRANSACT}")
+  (data (i32.const 128) "{NOT_NAMED}")
+  (data (i32.const 192) "{NO_START}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    (if (i64.ne (local.get $method) (i64.const {start_billing}))
+      (then (return)))
+    (if (i64.ne (local.get $sender) (i64.const {transact}))
+      (then (call $abort (i32.const 64) (i32.const {not_transact_size}))))
+    ;; (the answer: the 8 bytes of an account, or nothing where none is set)
+    (if (i64.ne
+          (call $call (local.get $service) (i64.const {transact})
+            (i64.const {get_billing_service}) (i32.const 0) (i32.const 1) (i64.const 0)
+            (i32.const 512) (i32.const 256))
+          (i64.const 8))
+      (then (call $abort (i32.const 128) (i32.const {not_named_size}))))
+    (if (i64.ne (i64.load (i32.const 512)) (local.get $service))
+      (then (call $abort (i32.const 128) (i32.const {not_named_size}))))
+    {fails}
+    (drop (call $kvPut (i32.const 0) (i32.const 16) (i32.const 7)
+      (i32.const 256) (i32.const 100) (i32.const 0)))))"#,
+        start_billing = number("startBilling"),
+        get_billing_service = number("getBillingService"),
+        transact = psibase::TRANSACTION_SERVICE.value as i64,
+        not_transact_size = NOT_TRANSACT.len(),
+        not_named_size = NOT_NAMED.len(),
+    ))
+    .unwrap()
+}
+
+/// What every `finishTx` of a transaction's trace handed `service`: what
+/// each root action stored, and what the system did.
+fn settled_with(
+    trace: &psibase::TransactionTrace,
+    service: &str,
+) -> Vec<(Vec<psibase::StorageUsage>, psibase::StorageUsage)> {
+    fn walk(
+        trace: &psibase::ActionTrace,
+        service: AccountNumber,
+        out: &mut Vec<(Vec<psibase::StorageUsage>, psibase::StorageUsage)>,
+    ) {
+        if trace.action.service == service && trace.action.method == MethodNumber::from("finishTx")
+        {
+            out.push(psio::from_pssz(&trace.action.rawData[..]).expect("the two of finishTx"));
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                walk(inner, service, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for trace in &trace.action_traces {
+        walk(trace, account(service), &mut out);
+    }
+    out
+}
+
+// ONE CALL, THE START ACTION, BY `transact`, WITH THE ROW WRITTEN: the
+// service is asked nothing else by the set, and asking Transact from
+// inside its start it is told that it bills (or the stand-in had refused
+// the start, and the set with it).
+// FAULTS this fails from: no call made by the set; the call made before
+// the row is written; Transact not to be entered while it makes the call;
+// the call sent as another account than `transact`.
+#[test]
+fn the_set_makes_the_first_call_to_the_service_it_names() {
+    let more = vec![
+        ("vserver", 0, answers(None)),
+        ("biller", 0, starts_billing(true)),
+    ];
+    let mut chain = chain_with_billers("billing-first-call", more, None);
+    // (what the stand-in holds a start to, shown first: nobody but
+    // `transact` starts it, and nobody by hand while it is not named)
+    refused_by(
+        "biller",
+        chain.call_started("alice", "biller", "startBilling", Vec::new()),
+        NOT_TRANSACT,
+    );
+    refused_by(
+        "biller",
+        chain.call_started("transact", "biller", "startBilling", Vec::new()),
+        NOT_NAMED,
+    );
+
+    let (trace, result) = chain.call_started_traced(
+        "transact",
+        "transact",
+        "setBillingService",
+        billing_of(Some("biller")),
+    );
+    assert_eq!(result, Ok(Vec::new()));
+    assert_eq!(
+        callers_of(&trace, "biller"),
+        vec![(account("transact"), MethodNumber::from("startBilling"))]
+    );
+    assert_eq!(
+        calls_of(&trace, "transact"),
+        methods(&["setBillingService", "getBillingService"]),
+        "the service asked from inside its start"
+    );
+    assert_eq!(calls_of(&trace, "vserver"), Vec::new());
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+
+    // From the next block on it is told as a billing service is.
+    let (start, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(
+        calls_of(&start, "biller"),
+        methods(&["notifyBlock", "finishTx"])
+    );
+    assert_eq!(calls_of(&trace, "biller").len(), 5);
+}
+
+// NONE CALLS NOBODY; A SET TO ANOTHER TELLS ONLY THE NEW ONE; THE SAME
+// AGAIN TELLS NOBODY. (The service that billed before is not told that it
+// no longer does: it learns it from `getBillingService` if it asks.)
+// FAULTS this fails from: the service that billed before called by a set
+// to another or to none; a service started again by a set that names it
+// while it is set; a call made where none is set.
+#[test]
+fn a_set_to_none_calls_nobody_and_a_set_to_another_tells_only_the_new_one() {
+    let mut chain = chain_with_two_billers("billing-who-is-told", Some("biller"));
+    // What a set called of `biller` and of `vserver`
+    let set = |chain: &mut Chain, service: Option<&str>| {
+        let (trace, result) = chain.call_started_traced(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(service),
+        );
+        assert_eq!(result, Ok(Vec::new()), "{service:?}");
+        (calls_of(&trace, "biller"), calls_of(&trace, "vserver"))
+    };
+    let start = || methods(&["startBilling"]);
+    let nothing = Vec::new;
+    // To another: the new one alone
+    assert_eq!(set(&mut chain, Some("vserver")), (nothing(), start()));
+    // The same again: nobody, and it stays
+    assert_eq!(set(&mut chain, Some("vserver")), (nothing(), nothing()));
+    assert_eq!(billing_service(&mut chain), Some(account("vserver")));
+    // To none: nobody, and to none again
+    assert_eq!(set(&mut chain, None), (nothing(), nothing()));
+    assert_eq!(set(&mut chain, None), (nothing(), nothing()));
+    assert_eq!(billing_service(&mut chain), None);
+    // From none to a service: that one
+    assert_eq!(set(&mut chain, Some("biller")), (start(), nothing()));
+}
+
+// A START ACTION THAT FAILS FAILS THE SET: the set ends in the service's
+// own abort, so nothing of it is kept (the node undoes a failed action),
+// and what was set before, a service or none, is set after.
+// FAULTS this fails from: a set that goes on where the start it called
+// failed, which leaves a service named that never took its count.
+#[test]
+fn a_start_action_that_fails_fails_the_set_whole() {
+    let more = vec![
+        ("vserver", 0, answers(None)),
+        ("biller", 0, starts_billing(false)),
+    ];
+    let mut chain = chain_with_billers("billing-start-fails", more, Some("vserver"));
+    let set = |chain: &mut Chain, service: Option<&str>| {
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(service),
+        )
+    };
+    let row_of_vserver = billing_row(&chain);
+    assert!(row_of_vserver.is_some());
+    // With another service set
+    refused_by("biller", set(&mut chain, Some("biller")), NO_START);
+    assert_eq!(billing_service(&mut chain), Some(account("vserver")));
+    assert_eq!(billing_row(&chain), row_of_vserver);
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(calls_of(&trace, "vserver").len(), 5);
+    assert_eq!(calls_of(&trace, "biller"), Vec::new());
+
+    // With none set
+    assert_eq!(set(&mut chain, None), Ok(Vec::new()));
+    refused_by("biller", set(&mut chain, Some("biller")), NO_START);
+    assert_eq!(billing_service(&mut chain), None);
+    assert_eq!(billing_row(&chain), None);
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    for service in ["vserver", "biller"] {
+        assert_eq!(calls_of(&trace, service), Vec::new(), "{service}");
+    }
+}
+
+// THE POINT: WHAT IS STORED UP TO THE RETURN OF THE START ACTION IS THE
+// SERVICE'S TO COUNT, AND WHAT IS STORED AFTER IT IS TOLD. In one
+// transaction (the first block's), an account is made, the service is set,
+// which stores Transact's row and then the service's own row in its start,
+// and another account is made. The settlement of that transaction tells
+// the service of the root actions from the set on: of the set, nothing,
+// and of the account made after it, what it stored.
+// FAULTS this fails from: the reading taken before the row is written, or
+// before the start action is called, which tells the service again of
+// rows it has counted; no reading taken, which tells it of what the
+// transaction stored before it was set.
+#[test]
+fn what_is_stored_up_to_the_return_of_the_start_is_not_told() {
+    let more = vec![("biller", 0, starts_billing(true))];
+    let mut settled = Vec::new();
+    let _chain = Chain::with_services("billing-the-point", transact_wasm(), true, more, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let new_account = |name: &str| {
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(name),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            )
+        };
+        let actions = vec![
+            action("accounts", "accounts", "init", Vec::new()),
+            new_account("alice"),
+            action(
+                "transact",
+                "transact",
+                "setBillingService",
+                billing_of(Some("biller")),
+            ),
+            new_account("bob"),
+            action("transact", "transact", "finishBoot", Vec::new()),
+        ];
+        let (trace, result) = bc.push_transaction(signed(boot, actions), true, true);
+        result
+            .map_err(|e| e.what())
+            .expect("the transaction is applied");
+        assert_eq!(
+            calls_of(&trace, "biller")[0],
+            MethodNumber::from("startBilling")
+        );
+        settled = settled_with(&trace, "biller");
+    });
+    assert_eq!(settled.len(), 1, "one settlement");
+    let (by_action, _) = &settled[0];
+    // The set, bob's account, `finishBoot`
+    assert_eq!(by_action.len(), 3);
+    assert_eq!(
+        by_action[0],
+        psibase::StorageUsage::default(),
+        "the set: its row and the row of the start are before the reading"
+    );
+    assert!(
+        by_action[1].objectiveAdded > 0,
+        "an account made after the set is told: {:?}",
+        by_action[1]
+    );
 }
 
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
