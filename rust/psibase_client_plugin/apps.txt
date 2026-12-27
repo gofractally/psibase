@@ -20,5 +20,5 @@ relay | Networks | The other networks this one is connected to.
 ipfs | Files | Keep files and folders on the network, and share them by a link.
 profiles | Profile | Your name and picture, as other accounts see them.
 vserver | Resources | Your fuel, and what the network charges for it.
-accounts | Accounts | Your account's program, and which apps may replace it or publish your pages.
+accounts | Accounts | The service your account runs, and which apps may update it or publish your pages.
 auth-sig | Sign-in & security | Your keys and recovery partner, and the people you can help.
