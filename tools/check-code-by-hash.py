@@ -166,6 +166,15 @@ PACKED = 'a verify- account packed before bytes'
 # The same record with 8 zero bytes for the account: a claim that names no
 # service in the form that left, and the shape of other records too.
 PACKED_ZERO = 'eight zero bytes packed before bytes'
+# The same record with 8 bytes none of which is zero: what a claim of a
+# TRANSACTION had there, the first 8 bytes of a hash, which are any bytes.
+# (An account's number, an offset or a count in that place has a zero byte
+# in nearly every case, and a hash's first 8 bytes in about one of 32:
+# that one is not seen.)
+PACKED_ID = 'eight bytes, none of them zero, packed before bytes'
+# A member `verifier` given 16 hex digits as text: 8 bytes, where a hash is
+# 64 digits.
+GIVEN_HEX = 'verifier given 16 hex digits'
 
 # A member `service`, as it is written in a file no compiler reads: bare or
 # in quotes, the quotes as they are or behind backslashes, then `:` or `=`.
@@ -971,6 +980,18 @@ def self_test():
             holds('a/b.' + kind, line, {NAMED: 1}, 'a verifier given an account')
         holds('a/b.rs', line, {}, 'a file a compiler reads')
     holds('a/b.json', '"verifier": "%s",' % ('5e' * 32), {}, 'a verifier given a hash, as text')
+    # A verifier given 16 hex digits as text: an account's number, eight
+    # zero bytes, the first 8 bytes of a hash.
+    for line in ('"verifier": "0000fa8f55e48771",', '"verifier": "0000000000000000"',
+                 "{ verifier: '93a44bbb96c75121', rawData }", 'verifier = "93A44BBB96C75121"',
+                 '\\"verifier\\": \\"93a44bbb96c75121\\"'):
+        for kind in ('ts', 'py', 'json'):
+            holds('a/b.' + kind, line, {GIVEN_HEX: 1}, 'a verifier given 16 hex digits')
+        holds('a/b.rs', line, {}, 'a file a compiler reads')
+    holds('a/b.json', '"verifier": "%s",' % ('5e' * 31), {}, 'a verifier given 62 hex digits')
+    holds('a/b.json', '"verifier": "0000fa8f55e4877",', {}, 'a verifier given 15 hex digits')
+    holds('a/b.json', '"verifier": "0000fa8f55e487710",', {}, 'a verifier given 17 hex digits')
+    holds('a/b.json', '"verified": "0000fa8f55e48771",', {}, 'another member given 16 hex digits')
     for width in WIDTHS:
         for kind in ('ts', 'py', 'sh'):
             holds('a/b.' + kind, "/** A claim's %s from the number they are. */" % width, {CLAIM_WIDTH: 1},
@@ -991,6 +1012,22 @@ def self_test():
     none = '0c000000' + '00' * 8 + '0c000000'
     for path in ('a/b.json', 'a/b.txt', 'a/b.rs'):
         holds(path, '"claim": "%s",' % none, {PACKED_ZERO: 1}, 'a claim that names no service, in the form that left')
+        # (in capitals, and with one capital)
+        holds(path, '"claim": "%s",' % none.upper(), {PACKED_ZERO: 1}, 'the same in capitals')
+        holds(path, '"claim": "0C000000%s0c000000",' % ('00' * 8), {PACKED_ZERO: 1}, 'the same with one capital')
+    # What a transaction's claim had before bytes: the first 8 bytes of a
+    # hash, none of them zero here.
+    short = '93a44bbb96c75121'
+    for eight in (short, short.upper()):
+        for path in ('a/b.json', 'a/b.txt', 'a/b.rs'):
+            holds(path, '"transaction": "15000000%s%s%s3036301006"' % ('0c000000', eight, '0c000000'), {PACKED_ID: 1},
+                  "a transaction's claim packed in the form that left")
+    holds('a/b.json', '"x": "0c000000aabbccddeee487710c000000"', {PACKED: 1, PACKED_ID: 1},
+          'a verify- account with no zero byte: found as both')
+    holds('a/b.json', '"x": "0c000000%s0c000000"' % ('93a44bbb96c751' + '00'), {}, 'eight bytes with a zero among them')
+    holds('a/b.json', '"x": "0c000000%s0c000000"' % ('0' + short[1:]), {PACKED_ID: 1},
+          'a zero digit is no zero byte')
+    holds('a/b.json', '"x": "24000000%s24000000"' % short, {}, 'the 8 bytes before another offset')
     holds('a/b.json', '"claim": "24000000%s24000000",' % ('00' * 32), {}, 'a claim that names no code')
     holds('a/b.json', '"x": "0c000000%s0c000000"' % ('00' * 7 + '01'), {}, 'another number before bytes')
 
