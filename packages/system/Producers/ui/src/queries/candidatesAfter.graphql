@@ -1,0 +1,7 @@
+# The hundred offers after `after`: asked when the person asks for more.
+query($after: AccountNumber!) {
+  candidates(first: 100, after: $after) {
+    candidates { account endpoint keyService keyId key proven finality producer card { peer operator country site contact software } }
+    next
+  }
+}

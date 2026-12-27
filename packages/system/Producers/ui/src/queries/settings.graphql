@@ -1,0 +1,11 @@
+# What a decision sets, each with the value in force and the least and
+# the most a decision may set now.
+query {
+  settings {
+    maxProducers { value least most }
+    maxBlockSize { value least most }
+    maxCallDepth { value least most }
+    maxServices { value least most }
+    maxUiEvents { value least most }
+  }
+}

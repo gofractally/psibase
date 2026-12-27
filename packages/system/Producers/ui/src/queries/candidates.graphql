@@ -1,0 +1,9 @@
+# The accounts that have offered a node: the first hundred, in the order
+# of their accounts' numbers. `next` is where the hundred after them
+# begins (candidatesAfter.graphql), when there are more.
+query {
+  candidates(first: 100) {
+    candidates { account endpoint keyService keyId key proven finality producer card { peer operator country site contact software } }
+    next
+  }
+}

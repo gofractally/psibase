@@ -1,0 +1,4 @@
+# Whether a decision of the producers froze one account.
+query($account: AccountNumber!) {
+  frozen(account: $account) { account was }
+}

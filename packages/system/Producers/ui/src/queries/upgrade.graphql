@@ -1,0 +1,8 @@
+# An upgrade that was made, by the number of its decision: what each of
+# its accounts ran before. Asked of the service when its row is opened.
+query($result: Int!) {
+  upgrade(result: $result) {
+    result release label
+    before { account was { account folder code { sub name hash } } }
+  }
+}

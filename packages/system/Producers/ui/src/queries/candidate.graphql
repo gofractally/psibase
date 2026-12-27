@@ -1,0 +1,6 @@
+# One account's offer, whole. None: it has offered no node.
+query($account: AccountNumber!) {
+  candidate(account: $account) {
+    account endpoint keyService keyId key proven finality producer card { peer operator country site contact software }
+  }
+}
