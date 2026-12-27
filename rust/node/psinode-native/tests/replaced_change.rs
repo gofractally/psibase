@@ -220,6 +220,25 @@ impl Producing {
             .unwrap_or_else(|e| panic!("script: {e}"))
     }
 
+    /// The start of a script that writes the native database: `kvOpen`
+    /// of it, with no prefix, to read and to write. `self.handle` is the
+    /// handle that call gets.
+    fn open_native(&mut self, bc: &Rc<BlockContext>) -> Vec<u8> {
+        let u32le = |v: u32| v.to_le_bytes();
+        // kvOpen(native, no prefix, read and write)
+        let mut open = b"PSICONF\x02".to_vec();
+        open.extend_from_slice(&u32le(11));
+        open.extend_from_slice(&u32le(DbId::Native as u32));
+        open.extend_from_slice(&u32le(0));
+        open.extend_from_slice(&u32le(3));
+        if self.handle == 0 {
+            // What handle a script's first kvOpen gets.
+            let returned = self.run(bc, open.clone());
+            self.handle = u32::from_le_bytes(returned[..4].try_into().unwrap());
+        }
+        open
+    }
+
     /// The same; the error of a write that fails (none of the rows is
     /// then written).
     fn try_put(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> Result<(), String> {
@@ -228,18 +247,7 @@ impl Producing {
             data.extend_from_slice(&(b.len() as u32).to_le_bytes());
             data.extend_from_slice(b);
         };
-        // kvOpen(native, no prefix, read and write)
-        let mut open = b"PSICONF\x02".to_vec();
-        open.extend_from_slice(&u32le(11));
-        open.extend_from_slice(&u32le(DbId::Native as u32));
-        bytes(&mut open, &[]);
-        open.extend_from_slice(&u32le(3));
-        if self.handle == 0 {
-            // What handle a script's first kvOpen gets.
-            let returned = self.run(bc, open.clone());
-            self.handle = u32::from_le_bytes(returned[..4].try_into().unwrap());
-        }
-        let mut data = open;
+        let mut data = self.open_native(bc);
         for row in rows {
             let (key, value) = match row {
                 Put::Status(row) => (psio::to_key(&psibase::status_key()), psio::to_pssz(row)),
@@ -265,6 +273,36 @@ impl Producing {
             data.extend_from_slice(&u32le(0));
         }
         self.try_run(bc, data).map(|_| ())
+    }
+
+    /// `kvRemoveRange` on the native database from inside the block being
+    /// built: the keys from `lower` up to `upper`, both given whole (an
+    /// empty `upper` is the end of the database), with `flags` (1: from
+    /// the top; 2: without `lower`; 4: with `upper`) and at most
+    /// `max_rows` rows. What the call answered: how many rows it removed,
+    /// and whether it stopped at `max_rows`. The error of a removal that
+    /// is refused (nothing of the script is then written).
+    fn try_remove_range(
+        &mut self,
+        bc: &Rc<BlockContext>,
+        lower: &[u8],
+        upper: &[u8],
+        flags: u32,
+        max_rows: u32,
+    ) -> Result<(u32, bool), String> {
+        let mut data = self.open_native(bc);
+        data.extend_from_slice(&19u32.to_le_bytes());
+        data.extend_from_slice(&self.handle.to_le_bytes());
+        for bound in [lower, upper] {
+            data.extend_from_slice(&(bound.len() as u32).to_le_bytes());
+            data.extend_from_slice(bound);
+        }
+        data.extend_from_slice(&flags.to_le_bytes());
+        data.extend_from_slice(&max_rows.to_le_bytes());
+        // (what kvOpen answered, four bytes, then the removal's answer)
+        let answered = self.try_run(bc, data)?;
+        let result = u64::from_le_bytes(answered[4..12].try_into().unwrap());
+        Ok((result as u32, result >> 32 != 0))
     }
 
     /// The bytes of the status row in the block being built.
@@ -1955,6 +1993,130 @@ fn a_service_does_not_remove_the_status_row() {
         }
     };
     let mut node = Producing::with_first_block("status-row-removed", |node, bc| {
+        node.put(bc, &Producing::verify_service("verify-x", &x));
+        tried(node, bc, "the first block");
+    });
+    assert_eq!(node.stored_head(), 2);
+    let bc = node.start();
+    tried(&mut node, &bc, "block 3");
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+    assert_eq!(header3.newConsensus, None);
+    assert_eq!(node.stored_head(), 3);
+}
+
+/// THE STATUS ROW IS NOT REMOVED BY A RANGE EITHER
+/// (gofractally/psibase#3430). `kvRemoveRange` removes the rows a scan of
+/// its range returns, in the scan's order, each as `kvRemove` removes it:
+/// so a range that holds the status row's key is refused where the
+/// removal of the row is, in the same words
+/// (`a_service_does_not_remove_the_status_row`). Were a range to remove
+/// its rows by another road, a service would remove the row with it and
+/// then put what it liked: the way round that the refusal closes.
+///
+/// What the run shows, in a chain's first block and in a later one. The
+/// status row is the first row of the native database, so every range
+/// here that holds its key reaches it first. REFUSED, with nothing
+/// written: the whole database, with room for many rows and for one; the
+/// range from the row's key on; the row's key alone, walked from the
+/// bottom and from the top; the range that ends at the row's key and
+/// holds it. TAKEN, with nothing removed: the range that ends at the
+/// row's key without it, and the range from just above the key to the
+/// next table. And the same call does remove a row that is a service's
+/// to remove (the code row of an account that is no verify service): the
+/// refusal is the key's, not the call's. The blocks end as blocks with
+/// no such call do.
+#[test]
+fn a_service_does_not_remove_the_status_row_by_a_range() {
+    const STATUS_ROW_NOT_REMOVED: &str = "a service does not remove the status row";
+    const FROM_THE_TOP: u32 = 1;
+    const WITHOUT_LOWER: u32 = 2;
+    const WITH_UPPER: u32 = 4;
+    let x = verify_code(1);
+    let refused: Result<(u32, bool), String> = Err(STATUS_ROW_NOT_REMOVED.to_string());
+    let status_key = psio::to_key(&psibase::status_key());
+    // Where the table after the status row's begins (the code rows).
+    let next_table = psio::to_key(&psibase::code_key(AccountNumber::default()))[..2].to_vec();
+    assert!(status_key[..2] < next_table[..]);
+    let plain = CodeRow {
+        codeNum: account("plain"),
+        flags: 0,
+        codeHash: stored_hash(&x),
+        vmType: 0,
+        vmVersion: 1,
+    };
+    let plain_key = psio::to_key(&plain.key());
+    // What is tried in a block.
+    let tried = |node: &mut Producing, bc: &Rc<BlockContext>, block: &str| {
+        let bytes = Producing::status_bytes(bc);
+        assert!(bytes.is_some());
+        let holding: [(&str, &[u8], &[u8], u32, u32); 6] = [
+            ("the whole database", &[], &[], 0, 1024),
+            ("the whole database, one row at most", &[], &[], 0, 1),
+            ("from the row's key on", &status_key, &[], 0, 1024),
+            (
+                "the row's key alone",
+                &status_key,
+                &status_key,
+                WITH_UPPER,
+                1024,
+            ),
+            (
+                "the row's key alone, from the top",
+                &status_key,
+                &status_key,
+                WITH_UPPER | FROM_THE_TOP,
+                1024,
+            ),
+            (
+                "up to the row's key, with it",
+                &[],
+                &status_key,
+                WITH_UPPER,
+                1024,
+            ),
+        ];
+        for (name, lower, upper, flags, max_rows) in holding {
+            assert_eq!(
+                node.try_remove_range(bc, lower, upper, flags, max_rows),
+                refused,
+                "{block}: {name}"
+            );
+            assert_eq!(Producing::status_bytes(bc), bytes, "{block}: {name}");
+        }
+        let beside: [(&str, &[u8], &[u8], u32); 2] = [
+            ("up to the row's key, without it", &[], &status_key, 0),
+            (
+                "from just above the row's key to the next table",
+                &status_key,
+                &next_table,
+                WITHOUT_LOWER,
+            ),
+        ];
+        for (name, lower, upper, flags) in beside {
+            assert_eq!(
+                node.try_remove_range(bc, lower, upper, flags, 1024),
+                Ok((0, false)),
+                "{block}: {name}"
+            );
+            assert_eq!(Producing::status_bytes(bc), bytes, "{block}: {name}");
+        }
+        // The call removes: a row that is a service's to remove.
+        node.put(bc, &[Put::Code(plain.clone())]);
+        assert!(bc
+            .db
+            .kv_get_raw(DbId::Native, &plain_key)
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            node.try_remove_range(bc, &plain_key, &plain_key, WITH_UPPER, 1024),
+            Ok((1, false)),
+            "{block}: the code row of an account that is no verify service"
+        );
+        assert_eq!(bc.db.kv_get_raw(DbId::Native, &plain_key).unwrap(), None);
+        assert_eq!(Producing::status_bytes(bc), bytes, "{block}");
+    };
+    let mut node = Producing::with_first_block("status-row-range", |node, bc| {
         node.put(bc, &Producing::verify_service("verify-x", &x));
         tried(node, bc, "the first block");
     });
