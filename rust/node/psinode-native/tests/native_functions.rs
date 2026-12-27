@@ -595,6 +595,8 @@ fn write_console_is_imported_on_a_debug_chain_only() {
     const REFUSED: &str =
         "native WASM imports env.writeConsole, which only a service of a debug chain may";
     const FIXED: &str = "the chain's debug status does not change";
+    const REST_NOT_WRITTEN: &str = "a service writes only the pending change and the root of \
+         events of the status row: the rest is the node's";
     let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
     let bytes = |data: &mut Vec<u8>, b: &[u8]| {
         data.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -647,13 +649,16 @@ fn write_console_is_imported_on_a_debug_chain_only() {
             .error_text(),
         None
     );
+    // (Absent is false. The member is the node's to write all the same:
+    // a put that says "false" where the row has nothing is refused as
+    // any put of a member that is the node's, tests/replaced_change.rs.)
     row.debug = Some(false);
     assert_eq!(
         chain
             .run(put(&status_key, &psio::to_pssz(&row)))
-            .error_text(),
-        None,
-        "absent is false"
+            .error_text()
+            .as_deref(),
+        Some(REST_NOT_WRITTEN)
     );
     row.debug = Some(true);
     assert_eq!(

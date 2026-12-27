@@ -2170,3 +2170,445 @@ fn a_first_blocks_put_with_no_change_is_taken_and_the_node_makes_the_change() {
     assert!(state3.is_some(), "block 3 is made");
     assert_eq!(header3.newConsensus, None);
 }
+
+/// OF THE STATUS ROW A SERVICE WRITES THE CHANGE IT ASKS FOR AND THE ROOT
+/// OF EVENTS, AND NOTHING ELSE (gofractally/psibase#3430;
+/// doc/consensus/claims-build.md, 4.3, "The status row is not a way
+/// in"). Every other member of the row is the node's: the chain's id,
+/// the head, the chain's debug status, the consensus in office, and the
+/// header of the block being built, which the block's end forms the
+/// block's own header from. A put that differs from the row before it
+/// in any of them is refused, in a chain's first block and in every
+/// other, whatever else it holds.
+///
+/// What the run shows, in a first block and in a later one. One put for
+/// each member of the node's, with that member alone changed: REFUSED,
+/// in one text. The same with the two members a service does write
+/// changed too: refused. The chain's debug status keeps its own words,
+/// in a first block too. Nothing of a refused put is written. THE TWO A
+/// SERVICE WRITES ARE TAKEN: the root of events, which the block's
+/// header then carries, and a change of the producers, which the block
+/// announces.
+#[test]
+fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
+    const REST_NOT_WRITTEN: &str = "a service writes only the pending change and the root of \
+         events of the status row: the rest is the node's";
+    const DEBUG_FIXED: &str = "the chain's debug status does not change";
+    let refused: Result<(), String> = Err(REST_NOT_WRITTEN.to_string());
+    let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    let root: psibase::Checksum256 = [9u8; 32].into();
+    let other: psibase::Checksum256 = [7u8; 32].into();
+
+    type Change<'a> = &'a dyn Fn(&mut StatusRow);
+    let members: [(&str, Change); 13] = [
+        ("the block's number", &|row| row.current.blockNum += 1),
+        ("the block before", &|row| row.current.previous = other),
+        ("the block's time", &|row| {
+            row.current.time = BlockTime::from_ticks(1_000_000)
+        }),
+        ("the block's producer", &|row| {
+            row.current.producer = account("b")
+        }),
+        ("the term", &|row| row.current.term += 1),
+        ("the commit number", &|row| row.current.commitNum += 1),
+        ("the hash of the consensus", &|row| {
+            row.current.consensusState = other
+        }),
+        ("the hash of the transactions", &|row| {
+            row.current.trxHash = other
+        }),
+        ("a consensus the header announces", &|row| {
+            row.current.newConsensus = Some(Consensus::default())
+        }),
+        ("the code the header carries", &|row| {
+            row.current.authCode = Some(Vec::new())
+        }),
+        ("the head", &|row| {
+            row.head = match row.head.take() {
+                Some(_) => None,
+                None => Some(BlockInfo::new(BlockHeader::default())),
+            }
+        }),
+        ("the chain's id", &|row| row.chainId = other),
+        ("the debug status, absent said as false", &|row| {
+            row.debug = Some(false)
+        }),
+    ];
+    // What is tried in a block. `asked`: a change of this block that a
+    // service may ask for.
+    let tried = |node: &mut Producing, bc: &Rc<BlockContext>, block: &str, asked: &Put| {
+        let begun = status_of(bc);
+        assert_eq!(begun.debug, None);
+        let bytes = Producing::status_bytes(bc);
+        let Put::Status(asked_row) = asked else {
+            panic!("a status row")
+        };
+        for (name, change) in &members {
+            let mut row = begun.clone();
+            change(&mut row);
+            assert_ne!(row, begun, "{name}");
+            assert_eq!(
+                node.try_put(bc, &[Put::Status(row.clone())]),
+                refused,
+                "{block}: {name}, alone"
+            );
+            row.current.eventMerkleRoot = root;
+            row.consensus.next = asked_row.consensus.next.clone();
+            assert_eq!(
+                node.try_put(bc, &[Put::Status(row)]),
+                refused,
+                "{block}: {name}, with a change and a root of events"
+            );
+            assert_eq!(Producing::status_bytes(bc), bytes, "{block}: {name}");
+        }
+        let mut row = begun.clone();
+        row.debug = Some(true);
+        assert_eq!(
+            node.try_put(bc, &[Put::Status(row)]),
+            Err(DEBUG_FIXED.to_string()),
+            "{block}: the debug status"
+        );
+        assert_eq!(Producing::status_bytes(bc), bytes, "{block}");
+
+        // The two a service writes: each alone, then both.
+        let mut row = begun.clone();
+        row.current.eventMerkleRoot = other;
+        node.put(bc, &[Put::Status(row.clone())]);
+        assert_eq!(status_of(bc), row, "{block}: the root of events");
+        let mut row = begun.clone();
+        row.consensus.next = asked_row.consensus.next.clone();
+        node.put(bc, &[Put::Status(row.clone())]);
+        assert_eq!(status_of(bc), row, "{block}: the change");
+        row.current.eventMerkleRoot = root;
+        node.put(bc, &[Put::Status(row.clone())]);
+        assert_eq!(status_of(bc), row, "{block}: both");
+    };
+
+    let mut node = Producing::with_first_block("status-row-rest", |node, bc| {
+        let asked = Producing::ask(bc, |consensus| consensus.data = producers(&["a"], None));
+        tried(node, bc, "the first block", &asked);
+    });
+    assert_eq!(node.stored_head(), 2);
+    let header2 = node.block(2).block.header.clone();
+    assert_eq!(header2.eventMerkleRoot, root);
+    assert_eq!(
+        header2.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a"], None))
+    );
+
+    let bc = node.start();
+    let asked = Producing::set_producers(&bc);
+    tried(&mut node, &bc, "block 3", &asked);
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+    assert_eq!(header3.eventMerkleRoot, root);
+    assert_eq!(
+        header3.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a", "b", "c"], None))
+    );
+    assert_eq!(node.stored_head(), 3);
+}
+
+/// A CHANGE IS NUMBERED FOR THE BLOCK IT IS ASKED IN
+/// (gofractally/psibase#3430). A change a service asks for carries the
+/// number of the block that announces it (`consensus.next.blockNum`).
+/// The block's end announces a change whose number is the block's, and a
+/// block's start makes a change current once its number is no later than
+/// what the head commits. The put was not asked the number. SEEN BY A
+/// RUN before the rule: with nothing pending, block 3 took a change of
+/// the producers numbered 2. Its header announced nothing; block 4 began
+/// with those producers in office in the state's row, and announced
+/// nothing; and a node that followed the headers held the producers of
+/// before. A consensus was in office in the state that no header ever
+/// announced.
+///
+/// What the run shows. In a chain's first block (the node's number is 2)
+/// and in a later one, a change with any other number than the block's
+/// is refused, a number of the past and one of the future; nothing is
+/// written, and the block announces nothing of it. A change numbered for
+/// the block is taken and announced by that block's header. The
+/// producers in office in the state's row are, block for block, those of
+/// a node that followed the headers.
+#[test]
+fn a_change_is_numbered_for_the_block_it_is_asked_in() {
+    const OTHER_BLOCK: &str = "a change of consensus is numbered for the block it is asked in";
+    let refused: Result<(), String> = Err(OTHER_BLOCK.to_string());
+    let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    // The row with `names` as the producers of a change numbered `number`
+    let numbered = |bc: &Rc<BlockContext>, names: &[&str], number: u32| -> Put {
+        let mut row = status_of(bc);
+        let mut consensus = row.consensus.current.clone();
+        consensus.data = producers(names, None);
+        row.consensus.next = Some(PendingConsensus {
+            consensus,
+            blockNum: number,
+        });
+        Put::Status(row)
+    };
+    // The producers in office in the stored state, and those of the
+    // fork database's head: a node that followed the headers.
+    let in_office = |node: &Producing| -> (ConsensusData, ConsensusData) {
+        let head = node.chain.get_head_state();
+        let db = Database::new(node.shared.clone(), head.revision.clone().expect("a state"));
+        let _session = db.start_read().unwrap();
+        let stored: StatusRow = db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap();
+        (
+            stored.consensus.current.data,
+            head.producers.consensus.data.clone(),
+        )
+    };
+
+    let mut node = Producing::with_first_block("change-number", |node, bc| {
+        let bytes = Producing::status_bytes(bc);
+        assert_eq!(status_of(bc).current.blockNum, 2);
+        for number in [0, 1, 3, u32::MAX] {
+            assert_eq!(
+                node.try_put(bc, &[numbered(bc, &["a", "b"], number)]),
+                refused,
+                "the first block: a change numbered {number}"
+            );
+            assert_eq!(Producing::status_bytes(bc), bytes, "{number}");
+        }
+        node.put(bc, &[numbered(bc, &["a"], 2)]);
+    });
+    assert_eq!(node.stored_head(), 2);
+
+    // Block 3, nothing pending: the road as it was walked
+    let bc = node.start();
+    let begun = status_of(&bc);
+    assert_eq!(
+        (begun.current.blockNum, begun.consensus.next.is_none()),
+        (3, true)
+    );
+    assert_eq!(begun.consensus.current.data, producers(&["a"], None));
+    let bytes = Producing::status_bytes(&bc);
+    for number in [0, 2, 4, u32::MAX] {
+        assert_eq!(
+            node.try_put(&bc, &[numbered(&bc, &["a", "b"], number)]),
+            refused,
+            "block 3: a change numbered {number}"
+        );
+        assert_eq!(Producing::status_bytes(&bc), bytes, "{number}");
+    }
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+    assert_eq!(header3.newConsensus, None);
+    let (stored, followed) = in_office(&node);
+    assert_eq!(stored, followed);
+    assert_eq!(stored, producers(&["a"], None));
+
+    // Block 4 begins with what was in office, and a change numbered for
+    // it is taken and announced.
+    let bc = node.start_with(3);
+    let begun = status_of(&bc);
+    assert_eq!(begun.consensus.current.data, producers(&["a"], None));
+    assert_eq!(begun.consensus.next, None);
+    node.put(&bc, &[numbered(&bc, &["a", "b"], 4)]);
+    let (header4, state4) = node.finish(bc);
+    assert!(state4.is_some(), "block 4 is made");
+    assert_eq!(
+        header4.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a", "b"], None))
+    );
+    let (stored, followed) = in_office(&node);
+    assert_eq!(stored, followed);
+    assert_eq!(node.stored_head(), 4);
+}
+
+/// A SERVICE DOES NOT WRITE THE NUMBER OF THE BLOCK BEING BUILT
+/// (gofractally/psibase#3430). While a change is pending a service asks
+/// nothing of the consensus (header-v2.md, L6), and "pending" was told
+/// by a block number that the put itself supplied: the row's own
+/// `current.blockNum`. The block's end reads the same member of the
+/// stored row to tell whether a change is of the block. SEEN BY A RUN
+/// before the rule: with a change pending from block 3, a put of block 4
+/// with another change was refused as pending with the row's number as
+/// it was, and TAKEN with the number written as 3. The block's end then
+/// announced that change in block 4's header, which no node takes while
+/// a change is pending: the fork database refused the block its own
+/// node had made.
+///
+/// What the run shows, with a change pending from block 3, in block 4:
+/// the put with another change and the number written as 3 is refused,
+/// and so is a put that writes the number alone (which made the block's
+/// end announce the pending change a second time). Nothing is written.
+/// Block 4 is made, announces nothing, and is taken by a node that is
+/// sent its header; the store's head and the fork database's are block
+/// 4.
+#[test]
+fn a_service_does_not_write_the_number_of_the_block_being_built() {
+    use psinode_native::header_validation::CHANGE_PENDING;
+    const REST_NOT_WRITTEN: &str = "a service writes only the pending change and the root of \
+         events of the status row: the rest is the node's";
+    let refused: Result<(), String> = Err(REST_NOT_WRITTEN.to_string());
+    let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    let mut node = Producing::new("block-number-put");
+    let bc = node.start();
+    node.put(&bc, &[Producing::set_producers(&bc)]);
+    let (header3, state3) = node.finish(bc);
+    let state3 = state3.expect("block 3 is made");
+    assert_eq!(names(&header3), 3);
+
+    let bc = node.start();
+    let begun = status_of(&bc);
+    assert_eq!(
+        (
+            begun.current.blockNum,
+            begun.consensus.next.as_ref().map(|next| next.blockNum)
+        ),
+        (4, Some(3))
+    );
+    let bytes = Producing::status_bytes(&bc);
+    // Another change, with the row's number as it is: a change is pending
+    let mut another = begun.clone();
+    another.consensus.next.as_mut().unwrap().consensus.data = producers(&["a", "b"], None);
+    assert_eq!(
+        node.try_put(&bc, &[Put::Status(another.clone())]),
+        Err(CHANGE_PENDING.to_string())
+    );
+    // The same, with the row's number written as the pending change's
+    another.current.blockNum = 3;
+    assert_eq!(
+        node.try_put(&bc, &[Put::Status(another)]),
+        refused,
+        "another change, the block's number written as 3"
+    );
+    // The number alone
+    let mut number = begun.clone();
+    number.current.blockNum = 3;
+    assert_eq!(
+        node.try_put(&bc, &[Put::Status(number)]),
+        refused,
+        "the block's number written as 3"
+    );
+    assert_eq!(Producing::status_bytes(&bc), bytes);
+
+    let (header4, state4) = node.finish(bc);
+    assert!(state4.is_some(), "block 4 is made");
+    assert_eq!(header4.blockNum, 4);
+    assert_eq!(header4.newConsensus, None);
+    node.follow(&state3, &header4).unwrap();
+    assert_eq!(node.stored_head(), 4);
+    assert_eq!(node.chain.get_head_state().block_num(), 4);
+}
+
+/// THE BLOCK'S NUMBER A PUT IS ASKED WITH IS THE NODE'S OWN
+/// (gofractally/psibase#3430): that of the header the node is building,
+/// not the number in the row before the put and not the number in the
+/// put. Whether a change is pending, and whether the change a put asks
+/// for is of this block, are both asked with it. No service can make the
+/// row's number differ from the node's
+/// (`a_service_does_not_write_the_number_of_the_block_being_built`), so
+/// the row is made to differ here BY THE TEST'S OWN HAND, through the
+/// database: a state the node never makes. A put that then hands the
+/// row's number back as it found it is asked with the node's number all
+/// the same.
+///
+/// What the run shows. With a change pending from block 3, in block 4,
+/// and the row's number made 3: a put with another change is refused as
+/// pending. With nothing pending, in block 6, and the row's number made
+/// 5: a change numbered 5 is refused as of another block, and a change
+/// numbered 6 is taken; with the row's number put back the block
+/// announces it.
+#[test]
+fn a_put_is_asked_with_the_nodes_own_number_of_the_block() {
+    use psinode_native::header_validation::CHANGE_PENDING;
+    const OTHER_BLOCK: &str = "a change of consensus is numbered for the block it is asked in";
+    let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    let mut node = Producing::new("the-nodes-number");
+    let bc = node.start();
+    node.put(&bc, &[Producing::set_producers(&bc)]);
+    let (_, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is made");
+
+    // Block 4, a change pending from block 3
+    let bc = node.start();
+    let begun = status_of(&bc);
+    assert_eq!(
+        (
+            begun.current.blockNum,
+            begun.consensus.next.as_ref().map(|next| next.blockNum)
+        ),
+        (4, Some(3))
+    );
+    let mut made = begun.clone();
+    made.current.blockNum = 3;
+    node.put_status_row_back(&bc, &psio::to_pssz(&made));
+    let mut another = made.clone();
+    another.consensus.next.as_mut().unwrap().consensus.data = producers(&["a", "b"], None);
+    assert_eq!(
+        node.try_put(&bc, &[Put::Status(another)]),
+        Err(CHANGE_PENDING.to_string()),
+        "block 4, the row's number made 3: another change"
+    );
+    assert_eq!(status_of(&bc), made);
+    node.put_status_row_back(&bc, &psio::to_pssz(&begun));
+    let (header4, state4) = node.finish(bc);
+    assert!(state4.is_some(), "block 4 is made");
+    assert_eq!(header4.newConsensus, None);
+
+    // Block 5 commits 3: the change ends with it. Block 6 has nothing
+    // pending.
+    let bc = node.start_with(3);
+    assert!(node.finish(bc).1.is_some(), "block 5 is made");
+    let bc = node.start_with(5);
+    let begun = status_of(&bc);
+    assert_eq!(
+        (begun.current.blockNum, begun.consensus.next.is_none()),
+        (6, true)
+    );
+    let mut made = begun.clone();
+    made.current.blockNum = 5;
+    node.put_status_row_back(&bc, &psio::to_pssz(&made));
+    let asked = |number: u32| -> StatusRow {
+        let mut row = made.clone();
+        let mut consensus = row.consensus.current.clone();
+        consensus.data = producers(&["a", "b"], None);
+        row.consensus.next = Some(PendingConsensus {
+            consensus,
+            blockNum: number,
+        });
+        row
+    };
+    assert_eq!(
+        node.try_put(&bc, &[Put::Status(asked(5))]),
+        Err(OTHER_BLOCK.to_string()),
+        "block 6, the row's number made 5: a change numbered 5"
+    );
+    assert_eq!(status_of(&bc), made);
+    node.put(&bc, &[Put::Status(asked(6))]);
+    // (the row's number as the node wrote it, for the block's end)
+    let mut written = status_of(&bc);
+    assert_eq!(written, asked(6));
+    written.current.blockNum = 6;
+    node.put_status_row_back(&bc, &psio::to_pssz(&written));
+    let (header6, state6) = node.finish(bc);
+    assert!(state6.is_some(), "block 6 is made");
+    assert_eq!(
+        header6.newConsensus.map(|announced| announced.data),
+        Some(producers(&["a", "b"], None))
+    );
+}
