@@ -26,8 +26,8 @@ verifyViteCache(appDirectory);
 //   - on the supervisor's own page (index.html, the frame every app
 //     holds): the chunks its script imports when first needed, which the
 //     home page and the wallets need on every load (psio and the account
-//     numbers, for the live feed and an app's own events). Named there, so
-//     they arrive with the rest; they are still run only when asked for.
+//     numbers, for an app's own events). Named there, so they arrive with
+//     the rest; they are still run only when asked for.
 //     Not the translator (jco): megabytes that are fetched only when a
 //     plugin has to be translated, which a prepared plugin never is.
 //

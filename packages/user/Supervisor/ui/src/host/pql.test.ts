@@ -139,7 +139,8 @@ describe("GraphQL text for a service that publishes a pql schema", () => {
         const id = "#ozfpdizuzqoya";
         const name = "abcdefghijklmnopqrstuvwx";
         const memo = JSON.stringify({ issuer: id });
-        const answer = (issuer: string) => JSON.stringify({ memo, name: id, rows: [{ issuer, trustee: issuer + "+7", memo: id }] })
+        // (`field`: the member the row's first account stands under. `issuer` and `trustee` are both among tokens' own.)
+        const answer = (issuer: string, field = "issuer") => JSON.stringify({ memo, name: id, rows: [{ [field]: issuer, trustee: issuer + "+7", memo: id }] })
             .replace('"rows":', '"big":18446744073709551615,"rows":');
         expect(pql.displayAccounts("other", answer(id))).toBe(answer(id));
         expect(sent).toEqual([]);
@@ -151,12 +152,19 @@ describe("GraphQL text for a service that publishes a pql schema", () => {
         expect(await next).toBe("{}");
         expect(sent).toHaveLength(1);
         // ANOTHER APP's pages are not answered from what tokens' asking brought: Accounts is asked again, for it.
-        const exchange = pql.displayAccounts("exchange", answer(id));
-        expect(exchange).toBeInstanceOf(Promise);
-        expect(await exchange).toBe(answer(name).replace(name + "+7", id + "+7"));
+        // (The other app is `profiles`. Of its own view's members `account` is an account; `trustee` is not one of its
+        // own, so there it stays the number the plugin wrote.)
+        const own = (account: string) => answer(account, "account");
+        const shown = own(name).replace(name + "+7", id + "+7");
+        const profiles = pql.displayAccounts("profiles", own(id));
+        // FAULT (one store of names for every app): answered at once from what tokens' asking brought; red here.
+        expect(profiles).toBeInstanceOf(Promise);
+        // FAULT (a member that is not the app's own shown as a name, `trustee` for `profiles`): red here.
+        expect(await profiles).toBe(shown);
         expect(sent).toHaveLength(2);
         // Each again: from its own part, at once.
-        expect(pql.displayAccounts("exchange", answer(id))).toBe(answer(name).replace(name + "+7", id + "+7"));
+        // FAULT (an app's names not kept from one answer to its next): Accounts is asked again and the answer waits; red here.
+        expect(pql.displayAccounts("profiles", own(id))).toBe(shown);
         expect(pql.displayAccounts("tokens", answer(id))).toBe(answer(name));
         expect(sent).toHaveLength(2);
     });
