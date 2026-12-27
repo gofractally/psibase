@@ -96,9 +96,7 @@ const PANEL_FAULTS = [
     ["wide: no rule between the open apps and Home", `, el("div", { class: "rule" }), homeRow()];`, `, homeRow()];`],
     ["\"Get more apps\" is not there", STORE_ROW, ""],
     ["\"Get more apps\" is there twice", STORE_ROW, STORE_ROW + STORE_ROW],
-    ["the website is not the panel's last row", `        ...panel.first,\n        ...apps,`, `        ...panel.first,\n        el("a", { class: "item dim", href: panel.website.href, target: "_top" }, panel.website.label),\n        ...apps,`],
-    ["the website's row leads somewhere else", "href: panel.website.href, target", `href: "/", target`],
-    ["the website opens inside the frame, not in the tab", `href: panel.website.href, target: "_top" }`, "href: panel.website.href }"],
+    ["something is drawn after \"Get more apps\" (a rule: the store's row is not the panel's last)", STORE_ROW, STORE_ROW + `        el("div", { class: "rule" }),\n`],
     ["the rows of the installed app come last", `        ...panel.first,\n        ...apps,`, `        ...apps,\n        ...panel.first,`],
     ["the rows of the installed app are not drawn", `        ...panel.first,\n`, ""],
 ];
@@ -133,9 +131,10 @@ const WIRING_FAULTS = [
     ["a closed app's page keeps what it had open through the dock", "    forget: (frame) => forget(frame),\n", "    forget: () => undefined,\n"],
     ["the dock never says which app is in front (the order is the frames')", "    // (The open apps are listed by which was in front last: open-apps.ts.)\n    opens.seen(active);\n", ""],
     ["which app is in front is said after the panels are drawn (the panel is one draw behind)", "    opens.seen(active);\n    drawTop();\n    drawPanels();\n", "    drawTop();\n    drawPanels();\n    opens.seen(active);\n"],
-    ["a close never knows that the app was in front", "    front: () => active,\n", "    front: () => undefined,\n"],
+    // (With the line before it: `front: () => active,` alone is also key-round.ts's keeper's in main.ts, and a text that is there twice is not changed.)
+    ["a close never knows that the app was in front", "    forget: (frame) => forget(frame),\n    front: () => active,\n", "    forget: (frame) => forget(frame),\n    front: () => undefined,\n"],
     ["the panel lists every app the account has, open or not", "open: opens.list().map((app) => ({", "open: apps.map((one) => one.app).map((app) => ({"],
-    ["the panel is not told which app is in front", "        front: active,\n        website,", "        front: undefined,\n        website,"],
+    ["the panel is not told which app is in front", "        front: active,\n    });", "        front: undefined,\n    });"],
     ["the panel is a list on a phone too", `narrow: document.body.dataset.width === "narrow",\n        // (In a tab`, "narrow: false,\n        // (In a tab"],
     ["after a change of account the order of before is kept", "    left.clear();\n    opens.clear();\n", "    left.clear();\n"],
     ["a press on a close does nothing", `    if (t.hasAttribute(NET_CLOSE)) return closeApp(t.getAttribute(NET_CLOSE) ?? "", event.detail === 0);\n`, ""],

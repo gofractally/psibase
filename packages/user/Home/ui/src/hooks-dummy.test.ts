@@ -20,7 +20,6 @@ const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>]
     ["featured", (h) => h.featured],
     ["app", (h) => h.app("chat")],
     ["settingsFile", (h) => h.settingsFile],
-    ["isContact", (h) => h.isContact("bob22")],
     ["provider", (h) => h.provider("dave4")],
     ["backgroundList", (h) => h.backgroundList],
     ["signedList", (h) => h.signedList],
@@ -29,7 +28,6 @@ const ONCE: [ReadOnce, (hooks: HomeHooks) => Promise<unknown>][] = [
     ["categories", (h) => h.categories()],
     ["claimants", (h) => h.claimants("files.example")],
     ["myHosts", (h) => h.myHosts()],
-    ["madeMe", (h) => h.madeMe(7)],
 ];
 
 describe("the dummy's sample: one person's dock", () => {
@@ -47,7 +45,6 @@ describe("the dummy's sample: one person's dock", () => {
         expect(got(hooks.app("chat"))[0].data).toMatchObject({ account: "chat", name: "Chat" });
         expect(got(hooks.app("nosuch1"))[0].data).toBeNull();
         expect(got(hooks.settingsFile)[0].data).toBeNull();
-        expect([got(hooks.isContact("bob22"))[0].data, got(hooks.isContact("erin5"))[0].data]).toEqual([true, false]);
         expect([got(hooks.provider("dave4"))[0].data, got(hooks.provider("bob22"))[0].data]).toEqual(["https://other.example", ""]);
     });
     it("the store's list is the listing by category and by the start of a name, whatever the capitals", () => {
@@ -63,11 +60,10 @@ describe("the dummy's sample: one person's dock", () => {
         const { hooks, data } = hooksDummy();
         expect(await hooks.categories()).toEqual(data.categories);
         expect([await hooks.claimants("files.example"), await hooks.claimants("other.example"), await hooks.myHosts()]).toEqual([["files4"], [], ["files4"]]);
-        expect([await hooks.madeMe(7), await hooks.madeMe(8)]).toEqual([true, false]);
     });
     it("its people have names as free accounts have them: four characters or more, with a digit", () => {
         const { data } = hooksDummy();
-        const people = [data.account, ...data.contacts, ...Object.keys(data.providers), ...Object.keys(data.roles), ...data.changedKeys.keys.map((key) => key.account), ...Object.values(data.roles).flatMap((rows) => rows.map((row) => row.account)), ...data.myHosts];
+        const people = [data.account, ...Object.keys(data.providers), ...Object.keys(data.roles), ...data.changedKeys.keys.map((key) => key.account), ...Object.values(data.roles).flatMap((rows) => rows.map((row) => row.account)), ...data.myHosts];
         expect(people.filter((name) => !/^(?=.*\d)[a-z][a-z0-9-]{3,17}$/.test(name))).toEqual([]);
     });
 });

@@ -38,7 +38,7 @@
 // the words arrive (they are told before the dock's listener runs, in the same turn), and what the dock does with an
 // asking it does at once (the place it keeps, and its words that it is taking them, are there before it returns).
 
-export const CALL = "Sign up / Sign in";
+export const CALL = "Sign in";
 export const SENT_KEY = "psibase-home-visitor-sent";
 export const T = 15000;
 const GOING = /opens for somebody who is signed in\. Taking you to the sign-in page\./;

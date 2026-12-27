@@ -9,7 +9,7 @@
 //   1. A visitor opens Home's address of the wallet, signed out: the dock takes the tab to the network's sign-in page.
 //      They sign up there (the development provider, the invite's own page, the vault's window), and that window ends
 //      in Home as the new account. BEFORE ANYTHING IS PRESSED THERE, Home has said whether a welcome applies to this
-//      arrival (`window.__home.welcomeKnown`: the invite's record has answered by then), waited for as that state.
+//      arrival (`window.__home.welcomeKnown`: decided as the arrival's address is read), waited for as that state.
 //      HELD: Home keeps a welcome that waits.
 //   2. The account menu's "Settings", pressed while it waits. HELD: Settings is shown (the dock's own frame, at its
 //      own address, no app in front), and the welcome still waits. Where a step of the welcome is in front instead,
@@ -19,8 +19,7 @@
 //
 // NOT COVERED: the welcome's own pages and their answers (home.mjs walks them); the browser's Back and Forward out of
 // and into Settings, and a reload at Settings' address, while a welcome waits (desk.test.ts holds the rule they
-// share, `waitingWelcomeFires`; no browser has walked them); a welcome that is borne out only while the person is at
-// Settings (desk.ts `borneOutWelcomeDoes`: which comes first there is not a walk's to decide); a phone's width; WebKit.
+// share, `waitingWelcomeFires`; no browser has walked them); a phone's width; WebKit.
 //
 //   PSIBASE_HOST=<host> [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>] [SHOTS=<dir>] node welcome-waits.mjs <https-port>
 //
@@ -169,7 +168,7 @@ await step(`${A} SIGNS UP ON THE WAY TO THE WALLET: the sign-up ends in Home, an
     page = visitor.page;
     // (The invite's page, which says the account is made, is closed.)
     await visitor.invitePage?.close().catch(() => {});
-    // HOME HAS SAID WHETHER A WELCOME APPLIES: the invite's record has answered, and a welcome that waits is kept.
+    // HOME HAS SAID WHETHER A WELCOME APPLIES (it reads that one is asked for, and asks nobody), and one that waits is kept.
     // Waited for as that state, for no longer than 30 s, with nothing pressed meanwhile. (Pressed sooner, whether Home
     // had kept it yet was a race.)
     await orSay(

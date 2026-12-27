@@ -25,9 +25,9 @@ import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "isContact" | "provider" | "backgroundList" | "signedList";
+export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "backgroundList" | "signedList";
 /** What is read once. */
-export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
+export type ReadOnce = "categories" | "claimants" | "myHosts";
 /** What the person does. */
 export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "eraseKept";
 /** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
@@ -71,14 +71,11 @@ const sample = () => ({
     settingsFile: null as Uint8Array | null,
     /** The accounts each account may act as. */
     roles: { alice1: [role("bakery5", "approve", { waiting: 2 }), role("choir7", "propose"), role("street-news3", "view", { public: true })] } as Record<string, Role[]>,
-    contacts: ["bob22", "carol3"],
     /** Where an account is reached, if not here. */
     providers: { dave4: "https://other.example" } as Record<string, string>,
     /** Who registered each host's domain, and the hosts the person lists as their own. */
     claimants: { "files.example": ["files4"] } as Record<string, string[]>,
     myHosts: ["files4"],
-    /** The invitation that made the account. */
-    invite: 7,
     /** The apps that asked to act in the background, each with its switch: the supervisor's record for the account. Nobody has asked. */
     background: [] as BackgroundRow[],
     /** The apps that have a line on who may read the record of what this browser sent: the supervisor's record for the account. Nobody has asked. */
@@ -236,11 +233,9 @@ export const hooksDummy = () => {
         app: (account) => watch("app", () => data.listing.find((c) => c.account === account) ?? null),
         categories: () => once("categories", () => [...data.categories]),
         settingsFile: watch("settingsFile", () => data.settingsFile),
-        isContact: (account) => watch("isContact", () => data.contacts.includes(account)),
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),
         myHosts: () => once("myHosts", () => [...data.myHosts]),
-        madeMe: (invite) => once("madeMe", () => invite === data.invite),
         addApp: (account) =>
             did("addApp", account, () => {
                 if (!data.mine.includes(account) && data.listing.some((c) => c.account === account)) data.mine.push(account);

@@ -273,9 +273,10 @@ dock) is given no word and stays covered.
 ## 9. A welcome page (an app with a question for a new account) — there
 
 The dock leads a new account through a short welcome: a list of apps, each
-shown once at the fixed path `/welcome.html?inviter=<account>&invite=<id>`
-(both are left out where the dock knows no inviter). Home's README, decision
-21, has the list and the reasons. For such a page:
+shown once at the fixed path `/welcome.html`. THE DOCK HANDS THE PAGE
+NOTHING: its address carries no inviter and no invite, and the dock holds
+neither. Home's README, decision 21, has the list and the reasons. For such
+a page:
 
 - It is an ordinary page of the app in the dock (sections 1 to 4): one
   question, its buttons, no header, Apple's sizes on a phone. It acts
@@ -286,18 +287,14 @@ shown once at the fixed path `/welcome.html?inviter=<account>&invite=<id>`
 - It works at the app's own address too: there `await dock.ready` is null,
   and done goes to the app's own page.
 - It offers nothing twice (what was already done is said, with "Continue").
-- THE INVITER'S NAME IN THE ADDRESS IS A CLAIM. Before the page names an
-  inviter it reads the invite's record (`giftInvite(id)` of the invite
-  service, asked through the page's own host: `ui/src/invited.ts`, the same
-  few lines in each app) and holds to it only if that invite was used, made
-  the signed-in account, and was paid for by the account named. (The record
-  names the account an invite made to its inviter alone; the page asks
-  whether the invite made its own account by name, `made(id, account)`.) Otherwise
-  it names nobody. Nothing is done without a press, and no figure is shown
-  that was not read from the chain.
+- EXPECT NO INVITER FROM THE DOCK. Who brought the account in is not the
+  dock's to say, and a name in an address would be a claim anybody can
+  write. A page that speaks of somebody learns who from its own app, as the
+  account, and names nobody where its app does not bear it out. Nothing is
+  done without a press, and no figure is shown that was not read from the
+  chain.
 
-Profile, Contacts and Favor are the examples (`<App>/ui/welcome.html`,
-`src/welcome.ts`).
+Profile is the example (`Profiles/ui/welcome.html`, `src/welcome.ts`).
 
 ## 10. The user's preferences, and no header of your own — there
 
@@ -563,7 +560,10 @@ const { stun, turn } = await dock.peer.iceServers();   // empty lists today
 - **Who is let through is the receiving account's dock's decision**: its contacts, and answers to what its own
   page of your app just sent that account; from anybody else three messages an hour (a "request") and no more.
   `isPresent` is `true` only from the dock of an account that has the asker in ITS contacts; otherwise `false`
-  after a few seconds, the same as for an account that is away.
+  after a few seconds, the same as for an account that is away. ON A NETWORK WHOSE DOCK IS HANDED NO CONTACT LIST
+  (the base system's own) nobody is a contact: `isPresent` is never `true`, and what your page sends an account is
+  let through only as an answer to what that account's own page of your app just sent, or as a request: three an
+  hour for each sender (twenty an hour from all senders together), the rest dropped.
 - **Seal the body yourself** for the account it is for, and declare the type `sealed`: the node passes the bytes
   on and could read them. A `clear` type is for what must be readable by somebody who has no key yet, and should
   be signed and carry no content.

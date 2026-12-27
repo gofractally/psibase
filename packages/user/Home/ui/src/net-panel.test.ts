@@ -12,9 +12,8 @@ const mark = ((app: string, name: string) => ({ tag: "mark", attrs: { of: app, l
 const MAIL: PanelApp = { app: "mail-box1", name: "Letters", about: "Letters to people on this network." };
 const FORUM: PanelApp = { app: "forum-hub2", name: "Meeting Hall", about: "Topics and replies." };
 const WALLET: PanelApp = { app: "wallet-app3", name: "Purse", about: "" };
-const WEBSITE = { label: "Lab website", href: "https://www.lab.example/" };
 
-const drawn = (panel: Partial<NetPanel> = {}) => netPanel(el, mark, { narrow: false, first: [], open: [], front: undefined, website: WEBSITE, ...panel }) as unknown as (Made | string)[];
+const drawn = (panel: Partial<NetPanel> = {}) => netPanel(el, mark, { narrow: false, first: [], open: [], front: undefined, ...panel }) as unknown as (Made | string)[];
 /** Every record under `nodes`, itself included, in the document's order. */
 const all = (nodes: (Made | string)[]): Made[] => nodes.flatMap((node) => (typeof node === "string" ? [] : [node, ...all(node.kids)]));
 const text = (node: Made | string): string => (typeof node === "string" ? node : node.kids.map(text).join(""));
@@ -68,17 +67,17 @@ for (const narrow of [false, true]) {
             expect(opens(nodes).map((node) => cls(node).includes("on") || node.attrs["aria-current"] !== undefined)).toEqual([false, false]);
             expect(home(nodes).map((node) => cls(node).includes("on"))).toEqual([true]);
         });
-        it("WITH NO APP OPEN that part is not there: Home, the store, a rule and the website, and not a word more", () => {
+        it("WITH NO APP OPEN that part is not there: Home and the store, and not a word more", () => {
             const nodes = drawn({ narrow });
-            expect(nodes.map((node) => (typeof node === "string" ? node : `${node.tag}${node.attrs.id ? `#${node.attrs.id}` : ""}.${cls(node).join(".")}`))).toEqual(["button.item.on", "button#net-store.item", "div.rule", "a#net-website.item.dim"]);
-            expect(nodes.map(text)).toEqual(["⌂Home", "＋Get more apps", "", "Lab website"]);
+            expect(nodes.map((node) => (typeof node === "string" ? node : `${node.tag}${node.attrs.id ? `#${node.attrs.id}` : ""}.${cls(node).join(".")}`))).toEqual(["button.item.on", "button#net-store.item"]);
+            expect(nodes.map(text)).toEqual(["⌂Home", "＋Get more apps"]);
             expect(all(nodes).filter((node) => node.attrs.id === "net-open" || node.tag === "p")).toEqual([]);
         });
-        it("Home, the store and the website are there with apps open too, each once, the website last", () => {
+        it("Home and the store are there with apps open too, each once, the store last", () => {
             const nodes = drawn({ narrow, open: [MAIL] });
             expect(home(nodes)).toHaveLength(1);
             expect(all(nodes).filter((node) => node.attrs["data-do"] === "net-store").map((node) => [node.tag, node.attrs.id, text(node)])).toEqual([["button", "net-store", "＋Get more apps"]]);
-            expect(nodes.at(-1)).toEqual({ tag: "a", attrs: { class: "item dim", id: "net-website", href: WEBSITE.href, target: "_top" }, kids: ["Lab website"] });
+            expect((nodes.at(-1) as Made).attrs.id).toBe("net-store");
         });
         it("the rows of the installed app come before everything else", () => {
             const offer = { tag: "button", attrs: { id: "pwa-improve" }, kids: ["Improve your experience"] } as unknown as Node;

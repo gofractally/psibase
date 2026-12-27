@@ -242,8 +242,8 @@ describe("nobody is signed in", () => {
         expect(helloTo("alice", true)).toEqual({ account: "alice", supervisor: true });
         expect(helloTo("alice", false)).toEqual({ account: "alice", supervisor: false });
     });
-    it("the bar's account control is the call to sign up or sign in, and with an account the menu", () => {
-        expect(accountControl(null)).toEqual({ is: "call", label: "Sign up / Sign in" });
+    it("with nobody signed in the bar's account control is the call to sign in, and with an account the menu", () => {
+        expect(accountControl(null)).toEqual({ is: "call", label: "Sign in" });
         expect(accountControl("alice")).toEqual({ is: "menu" });
     });
     it("until the network has answered who is signed in, nobody is known: no call to sign in, no menu, and no welcome of a visitor's", () => {
@@ -259,7 +259,7 @@ describe("nobody is signed in", () => {
     it("over an app that did not open for a visitor the dock points to that one call, by its own label", () => {
         const words = visitorWords("Wallet");
         expect(words.said).toBe("Wallet did not open here for somebody who is not signed in.");
-        expect(words.hint).toContain(SIGN_CALL);
+        expect(words.hint).toBe(`"${SIGN_CALL}", at the top, opens it as you.`);
     });
     it("while the dock takes a visitor to sign in it says so, and names no press: there is none to make", () => {
         const words = sendingWords("Wallet");

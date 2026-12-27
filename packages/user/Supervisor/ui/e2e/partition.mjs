@@ -3070,13 +3070,13 @@ const notReached = [
 // `visitorRound`). The tab is given TAKEN_MS for the round (it comes as the page learns who is there: no press is
 // waited for), and the line says where the tab stands.
 // THEN THE STEP'S OWN SUBJECT IS WALKED FROM WHERE THE TAB WAS TAKEN: what each page offers a person on the way to the
-// transaction is pressed in turn. Home's bar's call for nobody ("Sign up / Sign in": the bar's own control, by its
+// transaction is pressed in turn. Home's bar's call for nobody ("Sign in": the bar's own control, by its
 // words) is among what is pressed wherever the tab is in Home as nobody; behind the held line that is only where the
 // tab came back there, and the step's line names it where it was pressed.
 /** How long the first tab is given to be taken to the sign-in page by itself after the sign-out in the other tab. */
 const TAKEN_MS = 10000;
 /** The words of Home's bar where nobody is signed in (Home ui arrive.ts `SIGN_CALL`). */
-const BAR_CALL = "Sign up / Sign in";
+const BAR_CALL = "Sign in";
 await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs out in Home's own menu in a second tab while Home's page stands at the wallet in the first; then, in the first, what a person can press toward the transaction is pressed in turn, and the passkey is left unanswered. IN EVERY OUTCOME THE PERSON IS LEFT AT A PASSKEY QUESTION AND NO TRANSACTION LEFT THE BROWSER BEFORE IT; which road came is told as found; where it was the dock's own round with the frame's request, the vault's own page asked. Held against the rule in the step after the pair`, async () => {
     const which = "after a sign-out";
     const tab = e.page;
@@ -3118,8 +3118,8 @@ await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs
         // (Where the tab stands, in words: Home's own place, or another host's first name and its path. Never what an address asks.)
         const standsAt = stands.host === `home.${root}` ? stands.pathname : `${stands.host.split(".")[0]}${stands.pathname}`;
         told.push(`in the ${TAKEN_MS} ms after it, with nothing pressed in the first tab: ${taken ? "the tab was taken to the sign-in page" : `the tab was taken nowhere, and stands at ${standsAt}`}`);
-        // (Wrong expectation: the tab left where it stood, at the wallet's place in Home, under a bar that says "Sign
-        // up / Sign in" and over a page of the wallet's that says where to sign in and asks the dock for nothing: what
+        // (Wrong expectation: the tab left where it stood, at the wallet's place in Home, under a bar that offers only
+        // its call to sign in and over a page of the wallet's that says where to sign in and asks the dock for nothing: what
         // a person saw before gofractally/psibase#3407 was mended.)
         hold(`after a sign-out made in another tab, whether the tab at the wallet's place in Home was taken to the sign-in page with nobody's press within ${TAKEN_MS} ms (it stands at ${standsAt})`, taken, true, false);
         const did = [];
