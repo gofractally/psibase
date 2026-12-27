@@ -1,23 +1,15 @@
 //! A single-provider private network: the default token and resource billing
-//! of every booted network (the `Genesis` package, which this one brings in),
-//! and a producer set capped at 3.
+//! of every booted network (the `Genesis` package, which this one brings in).
+//!
+//! It sets no cap on the producers. The most producers a set may name is
+//! the producers' own decision (`producers.propose` of `MaxProducers`,
+//! gofractally/psibase#2484): a network that wants a cap decides it.
 //!
 //! There is one token, psi, and it is transferable: a token that cannot be
 //! passed on needs a token policy, which the token service does not have yet.
 
 #[psibase::service(name = "singleprod")]
-mod service {
-    use psibase::services::producers::Wrapper as Producers;
-    use psibase::*;
-
-    const MAX_PRODUCERS: u8 = 3;
-
-    /// Cap the producer set at 3.
-    #[action]
-    fn set_max_prods() {
-        Producers::call_as(Producers::SERVICE).setMaxProds(MAX_PRODUCERS);
-    }
-}
+mod service {}
 
 #[cfg(test)]
 mod tests;
