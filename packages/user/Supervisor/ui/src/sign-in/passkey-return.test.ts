@@ -12,7 +12,8 @@ vi.mock("../vault-client", () => ({
     warmVault: () => undefined,
     vaultRequest: async (_service: string, _account: string, request: { op: string; handle?: string }) => {
         asked.push(request);
-        return { ok: true, value: {} };
+        // (`pk/describe`: what the vault keeps under the handle, as far as this page reads it.)
+        return { ok: true, value: request.op === "pk/describe" ? { handle: request.handle, chainId: "00", guestPublicKey: "PUB", credentialId: "CRED" } : {} };
     },
 }));
 
@@ -92,6 +93,24 @@ describe("a handle in the sign-in page's address", () => {
             said.push((await takeReturn())?.error?.message);
         }
         expect(said).toEqual(["The passkey was not made.", "Something went wrong. Try again.", "Something went wrong. Try again."]);
+    });
+
+    // A FIELD IN THE FRAGMENT THAT THIS PAGE DOES NOT KNOW. The vault's passkey page of before could write one more
+    // field beside what it sealed for the frame here (`vg`: a new account's keys for an app, on a road that left; no
+    // page of this tree ever asked it to). A browser may still hold that page across an update. Nothing reads the
+    // field now, and THE RETURN IS TAKEN AS THE ONE IT IS WITHOUT IT: a log-in begun before the update is not stranded.
+    it("with the pk_state this tab left and a field in the fragment this page does not know (`vg`, as the vault's page of before wrote it): taken as the return it is without it", async () => {
+        const { takeReturn } = await import("./passkey");
+        window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "signup", name: "alice" } }));
+        at(`${PAGE}?app=tokens&pk=HANDLE-3&pk_state=s1#pkg=SEALED&vg=GRANT`);
+        const back = await takeReturn();
+        // FAULT (a return whose fragment carries a field this page does not know is refused): red here.
+        expect({ resume: back?.resume, handle: back?.unlocked?.handle, error: back?.error }).toEqual({ resume: { kind: "signup", name: "alice" }, handle: "HANDLE-3", error: undefined });
+        // FAULT (what was sealed for the frame here is lost where another field stands beside it): red here.
+        expect(asked).toEqual([
+            { op: "pk/hop-finish", handle: "HANDLE-3", sealed: "SEALED" },
+            { op: "pk/describe", handle: "HANDLE-3" },
+        ]);
     });
 
     it("an address with none of it is left as it is", async () => {

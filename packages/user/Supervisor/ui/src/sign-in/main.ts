@@ -118,7 +118,6 @@ import {
     fetchChainId,
     discardPasskey,
     fromB64Url,
-    type SealedGrant,
     makePasskey,
     chooseOtherWay,
     otherWayChosen,
@@ -678,7 +677,6 @@ const submitSession = async (
     session: GuestSession,
     visitorOnly = false,
     account?: string,
-    grant?: SealedGrant,
     entry?: { round: QuietEntry; login: Login; owed?: { signer: string } },
 ) => {
     // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
@@ -717,21 +715,6 @@ const submitSession = async (
             }
         } else {
             window.sessionStorage.removeItem(TRIED_KEY);
-        }
-        // A NEW ACCOUNT, whose passkey was made on the way here from this
-        // app's entering page: the vault's passkey page made the app's pages
-        // their keys in that visit (signup.ts, passkey.ts `makePasskey`),
-        // sealed to the request this page was opened with. The vault's own
-        // page has nothing left to do, and the last step is made now. Only
-        // for the account and the app the grant was asked for: anything
-        // else, and the visitor goes by the vault's page as ever, where the
-        // grant is made anew. (If the sealed one-time key is no longer with
-        // the node when the frame asks, the entering page sends the visitor
-        // round once more, and that round goes by the vault's page too.)
-        // (Not where the app's login is owed: the session is not posted before the login is made.)
-        if (grant && grant.account === account && grant.app === destination.app && fromEnteringPage() && !entry?.owed) {
-            await postSession(session, visitorOnly, grant.sealed);
-            return;
         }
         // THE APP'S PAGES HAVE THE ACCOUNT'S KEYS ALREADY (the app was
         // entered as it before in this browser, and that still stands):
@@ -1078,13 +1061,7 @@ let replacedShown: string | undefined;
  * account: a visitor who has only a passkey stays on this page until they
  * have one.
  */
-const enterApp = async (
-    session: GuestSession,
-    account: string | undefined,
-    signedIn = false,
-    /** A new account's keys for the app's pages, made ready by the vault with its passkey (signup.ts). */
-    grant?: SealedGrant,
-) => {
+const enterApp = async (session: GuestSession, account: string | undefined, signedIn = false) => {
     if (!account) {
         go("account");
         return;
@@ -1140,7 +1117,7 @@ const enterApp = async (
             rememberChoice(destination.app, account);
         }
     }
-    await submitSession(session, true, account, grant, { round, login, ...(owed ? { owed } : {}) });
+    await submitSession(session, true, account, { round, login, ...(owed ? { owed } : {}) });
 };
 
 /** The key the network takes for `account` now (key-again.ts): the two numbers of its key record. Nothing: no such record. */

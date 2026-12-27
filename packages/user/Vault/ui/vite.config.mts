@@ -42,8 +42,8 @@ export default defineConfig((config) => ({
             // into it, so a build in which only passkey-ops changed kept the frame's name with new contents. The
             // node serves a named file as one that never changes: a browser that had the frame from before kept
             // it, asked for a passkey-ops file the network no longer has, and the frame never answered. So, when
-            // the build is written, the frame's file is named again from its own bytes, and every file that
-            // names it (the frame's page, the lists) is given the new name.
+            // the build is written, the frame's file is named again from its own bytes, and every file of the
+            // build that names it (the frame's page among them) is given the new name.
             name: "vault-frame-is-named-for-its-contents",
             enforce: "post",
             closeBundle: {
