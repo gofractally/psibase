@@ -26,11 +26,15 @@ FILE = "claim-code.json"
 # ---------------------------------------------------------------------------------------------
 
 I32, I64, F32, F64, V128 = 0x7F, 0x7E, 0x7D, 0x7C, 0x7B
+FUNCREF, EXTERNREF = 0x70, 0x6F
 
 # The value types that code named by its id holds nowhere a value type is written.
 REFUSED_TYPES = {F32: "f32", F64: "f64", V128: "v128"}
 # The two integer types, in which the rule finds nothing wherever they are written.
 INTEGER_TYPES = {I32: "i32", I64: "i64"}
+# The two reference types, likewise: a value of either is no float, no vector and no number
+# at all, and a module may write either wherever it writes a value type.
+REFERENCE_TYPES = {FUNCREF: "funcref", EXTERNREF: "externref"}
 
 # The one-byte operators of floats: the loads, the stores, the constants, the comparisons, the
 # arithmetic, and the conversions from a float and to one (0xA7, 0xAC and 0xAD between them
@@ -179,13 +183,16 @@ def around(operator, more_before_code=b"", more_after_code=b""):
                   code_section([], UNREACHABLE + operator + UNREACHABLE), more_after_code)
 
 
-# The constant 0 of a type, as an operator.
+# The constant 0 of a type, as an operator; of a reference type, the null of the type
+# (`ref.null`, 0xD0, and the type).
 ZERO = {
     I32: b"\x41\x00",
     I64: b"\x42\x00",
     F32: b"\x43" + bytes(4),
     F64: b"\x44" + bytes(8),
     V128: b"\xfd\x0c" + bytes(16),
+    FUNCREF: bytes([0xD0, FUNCREF]),
+    EXTERNREF: bytes([0xD0, EXTERNREF]),
 }
 
 # Where a value type is written: the place, the module, and what the module holds besides the
@@ -380,11 +387,23 @@ def cases():
             case("the type %s as %s" % (INTEGER_TYPES[value_type], place), built(value_type),
                  [("type", value_type)] + besides(value_type))
 
+    # THE TWO REFERENCE TYPES IN EACH OF THE NINE PLACES: funcref and externref, each
+    # accepted wherever a value type is written. Each module is the one of a refused type
+    # in the same place with the type alone changed (and, in the global, the constant: the
+    # null of the type). A reading of the rule that let i32 and i64 alone be written would
+    # refuse every one of them.
+    for value_type in (FUNCREF, EXTERNREF):
+        for place, built, besides in PLACES:
+            case("the type %s as %s" % (REFERENCE_TYPES[value_type], place), built(value_type),
+                 [("type", value_type)] + besides(value_type))
+
     # THE RULE GOES BY WHAT A MODULE HOLDS, NOT BY WHAT IT SAYS IT MAY USE. A module whose
     # custom section `target_features` names `simd128`, and that holds no vector operator
     # and no vector type anywhere: one function of no parameter, no result, no local and no
     # operator. (A toolchain writes the name where any part it linked was built with the
-    # feature on, whether or not an instruction of it is left.) The section is not read.
+    # feature on, whether or not an instruction of it is left.) The rule takes nothing from
+    # a custom section, and of this one admission reads the name alone: the names of the
+    # features are read by nothing.
     case("a feature list that names simd128 and no vector operator or type anywhere",
          module(type_section([], []), ONE_FUNCTION, code_section([], b""),
                 features_section("simd128")),
@@ -405,8 +424,11 @@ WHAT = (
     "and under code version 0, so a refusal is this rule's. The text says the first thing found "
     "in the order a module is read (its types, its globals, the locals of every function, then "
     "the operators of every function); it is the Rust node program's and no rule between "
-    "nodes, the refusal is. A custom section is not read: what a module's `target_features` "
-    "names refuses nothing. One value, with every case on a line of its own."
+    "nodes, the refusal is. The rule takes nothing from a custom section, and of the section "
+    "`target_features` admission reads the name alone: the features that it lists refuse "
+    "nothing. (Admission does read one custom section in which a module says what it is "
+    "built for, `psizam.execution`: claims.md, section 7.) One value, with every case on a "
+    "line of its own."
 )
 
 

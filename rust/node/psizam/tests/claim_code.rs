@@ -572,11 +572,14 @@ fn vector_cases() -> Vec<Case> {
 /// prefix 0xFE; a module of integers alone, with an integer type as a
 /// parameter, a result, a local, a global and the result of a block; each
 /// of i32 and i64 in each of the other four places, accepted, so what is
-/// refused there is the type and not the place; and a module whose custom
-/// section `target_features` names `simd128` and that holds no vector
-/// operator and no vector type, which is accepted: the rule goes by what a
-/// module holds, and reads no custom section. Every case that differs is
-/// named, not the first alone.
+/// refused there is the type and not the place; each of funcref and
+/// externref in each of the nine places, accepted, so the types that code
+/// named by its id may write are not the two integer types alone; and a
+/// module whose custom section `target_features` names `simd128` and that
+/// holds no vector operator and no vector type, which is accepted: the rule
+/// goes by what a module holds and takes nothing from a custom section,
+/// and of that section admission reads the name alone. Every case that
+/// differs is named, not the first alone.
 #[test]
 fn admission_for_a_claim_follows_the_vectors() {
     let cases = vector_cases();
