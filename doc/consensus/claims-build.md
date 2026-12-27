@@ -6296,19 +6296,38 @@ step, from this text and the vector files:
   at 64, `if` at 8, `br_if` at 4, `br_table` at 8, `memory.copy` at 32, `memory.init` at
   8, `table.copy` and `table.init` at 4), so it is taken from the file as it stands and
   from no earlier copy. Tests that fail there meanwhile: none, that program has no test
-  that reads either file yet. WHAT A SIGNER STATES MOVES WITH THE WEIGHTS: a check counts
-  1.3 to 2.9 times what it did, and what each check needs was measured under the table
-  as it was. EVERY TRANSACTION SIGNED WITH A FIGURE MADE BEFORE THESE WEIGHTS THAT THE
-  CHECK NOW PASSES IS REFUSED (`a run is over the budget`), on every node that counts,
-  until the figure is measured again under them: the Rust library's four (4.1, "The
-  numbers"; two tests of the Rust node program are red until they follow,
+  that reads either file yet. WHAT A SIGNER STATES MOVES WITH THE WEIGHTS. The largest
+  count of a check by each of the four stored checkers, with its call to the node,
+  measured on the same modules under the table as it was and as it is:
+
+  | Checker | The first weights | These weights | Times |
+  |---|---|---|---|
+  | `verify-k1` | 5,877,581 | 13,214,847 | 2.25 |
+  | `verify-r1` | 11,087,278 | 27,734,226 | 2.50 |
+  | `verify-bls` | 371,345,113 | 866,949,969 | 2.33 |
+  | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
+
+  The Rust library's four figures, from which what a signer states is made (4.1, "The
+  numbers"), are older than both columns: they were measured while every operator
+  counted 1, on the modules as they were stored then (5,051,522, 9,488,520, 299,540,819
+  and 96,333,284). The first weights fitted under what a signer states from them, by
+  the 30% of the rule. These do not. A TRANSACTION SIGNED WITH A FIGURE THAT THE CHECK
+  NOW PASSES IS REFUSED (`a run is over the budget`), on every node that counts, until
+  the figure is measured again under these weights: every transaction the Rust
+  library's signers sign for `verify-k1` (they state 7,000,000; the node draws
+  13,464,847 with the page), `verify-r1` (13,000,000; 27,984,226) or `verify-bls`
+  (390,000,000; 867,199,969). For `verify-384` what they state (131,000,000) still
+  covers the module of one page that the node's tests store (128,192,902), by 2%, and
+  not a module of 17 pages (132,192,902). Two tests of the Rust node program are red
+  until the figures follow:
   `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
-  and `what_the_stored_checkers_use`), and the one figure the C++ library's signers
-  state for every check (`signatureCheck`, 50,000,000), which still covers a check by
-  `verify-k1` (13,464,847 with its page) and by `verify-r1` (27,984,226) and, as before,
-  none by `verify-384` (128,192,902 for the module of one page) or `verify-bls`
-  (867,199,969). Whoever builds the count into the other program is to expect those
-  refusals and not read them as a fault of the count;
+  and `what_the_stored_checkers_use`. The one figure that the C++ library's signers
+  and the browser's library state for every check (`signatureCheck`,
+  `SIGNATURE_CHECK_GAS`: 50,000,000) still covers a check by `verify-k1` (by the rule a
+  signer would state 18,000,000) and by `verify-r1` (36,500,000, so what that figure
+  has over R1's need falls from 37,000,000 to 13,500,000) and, as before, none by
+  `verify-384` or `verify-bls`. Whoever builds the count into the other program is to
+  expect those refusals and not read them as a fault of the count;
 - THE ORDER OF CALLS (4.4), for a claim's own code and for each code it calls, the first
   time the check enters it: (1) make the instance, with its segments and its globals,
   running nothing of the module and counting nothing; (2) give it the gas, one unit more
