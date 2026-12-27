@@ -307,8 +307,11 @@ export const runAccountStep = async (ctx: PageContext) => {
             if (/No key for this account/.test(e instanceof Error ? e.message : String(e))) {
                 // The first screen's log-in does that and comes back here
                 // goes on into the app; if the passkey does not help, it says so.
+                // (THE NOTE SAYS WHETHER THE VISITOR PRESSED THIS ACCOUNT'S BUTTON, `pressed`: the log-in that follows
+                // is then theirs, and the vault's own page is told of their choice once more. Where an address asked
+                // for the account, nobody pressed, the note says nothing, and nothing is told. switch-sent.ts.)
                 window.location.replace(
-                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name) })}`,
+                    `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name, pressed) })}`,
                 );
                 return;
             }

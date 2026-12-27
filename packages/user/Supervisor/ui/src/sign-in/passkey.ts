@@ -406,8 +406,11 @@ export type Resume =
     /**
      * `renewed`: the log-in was pressed on the screen that says the account's keys were replaced (once-more.ts). It
      * is the tab's own word, kept with the rest for the way to the vault's page and back.
+     * `pressed`: the log-in was A PERSON'S PRESS ON THIS PAGE (once-more.ts `pressedLogIn`): only after such a log-in
+     * is the vault's own page told that the account is their choice for the app. The tab's own word, kept as
+     * `renewed` is; a log-in the page asks for by itself leaves it out.
      */
-    | { kind: "signin"; name: string; renewed?: true }
+    | { kind: "signin"; name: string; renewed?: true; pressed?: true }
     | { kind: "takeover"; name: string; intent: "recover" | "import" }
     /** A first account: the name was chosen, and the passkey is made for it (signup.ts). */
     | { kind: "signup"; name: string }

@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isQuietRound } from "./quiet";
-import { TRY_AGAIN_MS, keyKeptNow, noteTryAgain, onceMore, pressedAddress, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
+import { TRY_AGAIN_MS, keyKeptNow, noteTryAgain, onceMore, pressedAddress, pressedLogIn, refusedWords, renewedLogIn, replacedWords, sentBack, takeTryAgain, tryAgainKey } from "./once-more";
 
 const storage = () => {
     const kept = new Map<string, string>();
@@ -141,6 +141,28 @@ describe("the log-in pressed on the screen that says the keys were replaced: the
     });
     it("the word is exactly `true`: anything else kept in its place is none", () => {
         for (const word of ["1", "true", 1, {}, null]) expect(renewedLogIn("alice", undefined, { kind: "signin", renewed: word }), JSON.stringify(word)).toBe(false);
+    });
+});
+
+describe("the log-in a person pressed for on this page: the only one after which the vault's own page is told that the account is their choice for the app", () => {
+    it("IN THE DOCUMENT THE PRESS WAS MADE IN: a log-in the press itself asked for", () => {
+        expect(pressedLogIn(true)).toBe(true);
+    });
+    it("NOT one the page asks for by itself (a key round, an arrival nobody pressed for)", () => {
+        expect(pressedLogIn(false)).toBe(false);
+    });
+    it("AFTER THE WAY TO THE VAULT'S PAGE AND BACK: the word the tab kept for that way, in a document nobody pressed anything in", () => {
+        expect(pressedLogIn(false, { kind: "signin", pressed: true })).toBe(true);
+    });
+    it("AND NOTHING ELSE: what the tab kept has no such word, whatever is said in this document", () => {
+        expect(pressedLogIn(true, { kind: "signin" })).toBe(false);
+    });
+    it("the word is exactly `true`: anything else kept in its place is none", () => {
+        for (const word of ["1", "true", 1, {}, [true], null]) expect(pressedLogIn(false, { kind: "signin", pressed: word }), JSON.stringify(word)).toBe(false);
+    });
+    it("it is a word of its own: the word of the replaced-keys screen (`renewed`) is not it, nor the other way about", () => {
+        expect(pressedLogIn(false, { kind: "signin", renewed: true } as { kind: string })).toBe(false);
+        expect(renewedLogIn("alice", undefined, { kind: "signin", pressed: true } as { kind: string })).toBe(false);
     });
 });
 

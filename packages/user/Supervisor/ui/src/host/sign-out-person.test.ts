@@ -700,7 +700,7 @@ describe("the chooser's row", () => {
         // sign-in/account-rows.test.ts, and the rule of a press, chooser-row.ts `pressRow`, in
         // sign-in/key-account-words.test.ts. gofractally/psibase#3409.)
         const main = readFileSync(new URL("../sign-in/main.ts", import.meta.url), "utf8");
-        expect(main).toMatch(/logIn: async \(account, other = false\) => \{\s*\/\/[^\n]*\n\s*chooseOtherWay\(other\);\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(\);/);
+        expect(main).toMatch(/logIn: async \(account, other = false\) => \{\s*\/\/[^\n]*\n\s*chooseOtherWay\(other\);\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(undefined, true\);/);
         // The mark is taken away by a log-in that opened the account, and set from the frame's note as the page starts.
         expect(main).toMatch(/setCurrent\(name\);\s*\/\/[^\n]*\n\s*markSignedOut\(name, false\);/);
         expect(main).toMatch(/takeUpLeft\(\{ entered: appsEnteredAs, leave: \(app\) => rememberChoice\(app, undefined\), mark: \(account\) => markSignedOut\(account, true\) \}\)/);
