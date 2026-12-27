@@ -21,6 +21,7 @@
 #include <services/system/Spki.hpp>
 #include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
+#include <services/user/Sites.hpp>
 #include <services/user/Tokens.hpp>
 #include "Guest.hpp"
 
@@ -2265,6 +2266,180 @@ TEST_CASE("x-signup: the operator is told what the inviting account holds and ho
    CHECK(!none.ready);
    CHECK(!none.balance.has_value());
    CHECK(!none.covers.has_value());
+}
+
+// gofractally/psibase#2673. The service signs an invite's transaction in an
+// HTTP request, at the head block; the invite service prices the invite
+// when the transaction is applied, a block or more later, at the prices of
+// that block. The fault: the transaction paid the deposit the price quoted
+// at signing, so that a price one unit higher at application left the
+// deposit short, `hostInvite` aborted, and the visitor waited out the
+// request's time for an invite that was never made.
+TEST_CASE("x-signup: an invite is made although the price rose between signing and the block")
+{
+   Fixture f{true};
+   Key     key;
+   auto    ticket = f.begun("dev").ticket;
+   auto    cost   = [&] { return f.t.from(producer).to<Invite>().getGiftCost().returnVal().value; };
+   auto    funds  = [&] { return f.t.http(XSignup::service).get<InviterFunds>("/inviter"); };
+   auto    balance = [&] { return unitsIn(funds().balance); };
+
+   const auto quoted = cost();
+   const auto held   = balance();
+   REQUIRE(quoted > 0);
+
+   // The request signs and hands the transaction to the node, and waits.
+   // What a node does with it before a block takes it (the signature, the
+   // trial at the head) is done here; no block takes it yet.
+   f.t.setAutoRun(false);
+   auto pending = f.t.asyncHttp(f.ownRequest("/invite", f.inviteBody(ticket, key)));
+   REQUIRE(!pending.poll().has_value());
+   while (f.t.runQueueItem())
+   {
+   }
+
+   // THE PRICE RISES in the block that will take it: network bandwidth is
+   // billed in smaller units, and the invite's cost has 1024 bytes of it.
+   f.nextBlock();
+   {
+      auto trace = f.t.pushTransaction(f.t.makeTransaction(
+          {transactor<VirtualServer>{producer, VirtualServer::service}.is_billing_enabled(),
+           transactor<VirtualServer>{VirtualServer::service, VirtualServer::service}.net_min_unit(
+               4)}));
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+   }
+   const auto risen = cost();
+   INFO("the invite's cost when signed: " << quoted << ", when applied: " << risen);
+   REQUIRE(risen > quoted);
+
+   // The block takes the invite's transaction.
+   auto applied = f.t.pushNextTransaction();
+   REQUIRE(applied.has_value());
+   INFO(applied->error.value_or(""));
+   CHECK(!applied->error);
+   f.t.setAutoRun(true);
+
+   // The invite exists, and the waiting request is told so.
+   f.poll();
+   auto reply = pending.poll();
+   REQUIRE(reply.has_value());
+   INFO(textOf(*reply));
+   REQUIRE(reply->status == HttpStatus::ok);
+   auto made = psio::from_ijson<Invited>(textOf(*reply));
+   auto gift = f.gift(made.id);
+   CHECK(gift.state == GiftState::open);
+   CHECK(gift.inviter == inviter);
+
+   // IT PAID WHAT IT SIGNED FOR, to the unit: what the invite gives and
+   // the cost it was quoted. Nothing stays behind in the deposit.
+   f.settle();
+   CHECK(held - balance() == gift.fuel.value + gift.gift.value + quoted);
+   CHECK(unitsIn(funds().deposit) == 0);
+
+   // BEYOND WHAT IT SIGNED FOR, NOTHING IS TAKEN. The price rises between
+   // the signing and the block by more than the half a quote has over the
+   // cost: the invite is refused in words that say so, and the inviting
+   // account's balance and deposit are as they were.
+   // (The faults: an invite made at whatever the price had become; a
+   // payment into the deposit left there by a transaction that failed.)
+   {
+      Key        other;
+      auto       next     = f.begun("dev").ticket;
+      const auto before   = balance();
+      const auto signedAt = cost();
+      f.t.setAutoRun(false);
+      auto waiting = f.t.asyncHttp(f.ownRequest("/invite", f.inviteBody(next, other)));
+      REQUIRE(!waiting.poll().has_value());
+      while (f.t.runQueueItem())
+      {
+      }
+      f.nextBlock();
+      {
+         auto trace = f.t.pushTransaction(f.t.makeTransaction(
+             {transactor<VirtualServer>{producer, VirtualServer::service}.is_billing_enabled(),
+              transactor<VirtualServer>{VirtualServer::service, VirtualServer::service}
+                  .net_min_unit(1)}));
+         INFO(trace.error.value_or(""));
+         REQUIRE(!trace.error);
+      }
+      const auto now = cost();
+      INFO("the invite's cost when signed: " << signedAt << ", when applied: " << now);
+      // (The cost without its margin is beyond the quote.)
+      REQUIRE(now - now / 3 > signedAt);
+      auto refused = f.t.pushNextTransaction();
+      f.t.setAutoRun(true);
+      REQUIRE(refused.has_value());
+      REQUIRE(refused->error.has_value());
+      CHECK(refused->error->find("is less than the transaction that creates the account") !=
+            std::string::npos);
+      f.settle();
+      CHECK(balance() == before);
+      CHECK(unitsIn(funds().deposit) == 0);
+   }
+}
+
+// The same with no parameter touched (gofractally/psibase#2673): megabytes
+// stored in a few blocks, as the installs of a new chain's apps do, and the
+// network's surge fee on disk rises block by block for a while after
+// (`vserver`: the average of the bytes taken is above its target). An
+// invite's cost has 2048 bytes of disk in it, so it is a unit or two higher
+// in each block than in the block before: higher in the block that takes an
+// invite's transaction than at the head the transaction was signed at.
+// The fault: such an invite was not made (the third here, on the day this
+// was written).
+TEST_CASE("x-signup: invites are made while the price of disk climbs after large writes")
+{
+   Fixture f{true};
+   auto    cost = [&] { return f.t.from(producer).to<Invite>().getGiftCost().returnVal().value; };
+   const auto calm = cost();
+   for (int i = 0; i < 12; ++i)
+   {
+      f.nextBlock();
+      auto stored = f.t.from(producer).to<Sites>().storeSys(
+          std::format("/big{}.bin", i), "application/octet-stream", std::nullopt,
+          std::vector<char>(300'000, static_cast<char>('a' + i)));
+      INFO(stored.trace().error.value_or(""));
+      REQUIRE(stored.succeeded());
+   }
+
+   auto last = cost();
+   int  rose = 0;
+   for (int n = 0; n < 6; ++n)
+   {
+      Key  key;
+      auto ticket = f.begun("dev").ticket;
+      // Signed at the head, and what a node does with it before a block
+      // takes it; then the next block takes it, at that block's prices.
+      f.t.setAutoRun(false);
+      auto pending = f.t.asyncHttp(f.ownRequest("/invite", f.inviteBody(ticket, key)));
+      REQUIRE(!pending.poll().has_value());
+      while (f.t.runQueueItem())
+      {
+      }
+      f.nextBlock();
+      auto       applied = f.t.pushNextTransaction();
+      const auto now     = cost();
+      f.t.setAutoRun(true);
+      INFO("invite " << n << ": its cost was " << last << " a block before and " << now
+                     << " in the block that took it");
+      REQUIRE(applied.has_value());
+      INFO(applied->error.value_or(""));
+      REQUIRE(!applied->error);
+      f.poll();
+      auto reply = pending.poll();
+      REQUIRE(reply.has_value());
+      INFO(textOf(*reply));
+      REQUIRE(reply->status == HttpStatus::ok);
+      if (now > last)
+         ++rose;
+      last = now;
+   }
+   // (What this case rests on: the price did climb while the invites were
+   // made, and some of them were taken at a higher price than the block
+   // before had.)
+   CHECK(last > calm);
+   CHECK(rose > 0);
 }
 
 TEST_CASE("x-signup: the configuration says the callback address a provider is to be given")

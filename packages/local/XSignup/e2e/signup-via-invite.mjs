@@ -423,10 +423,14 @@ await step(a, `${CAROL}, an account of the command line, makes a gift invite of 
     inviteB = crypto.randomBytes(4).readUInt32LE() || 7;
     // (The invite service's escrow type for an inviter's deposit: `Invite::kindDeposit`, the first kind a service may define.)
     const deposit = { trustee: "invite", beneficiary: CAROL, kind: Number(process.env.KIND_DEPOSIT ?? 16), tag: "0" };
+    // What the invite service quotes her for the reserve (`quote.costUnits`, which is `invite::getGiftCost`): the
+    // action names it, and the service takes it as named (gofractally/psibase#2673).
+    const quoted = (await text("invite", `{ quote(inviter: "${CAROL}") { costUnits } }`, { Authorization: `Bearer ${loginAs(CAROL)}` })).data?.quote?.costUnits;
+    check(/^[1-9]\d*$/.test(quoted ?? ""), `the invite service quoted ${CAROL} no cost: ${JSON.stringify(quoted)}`);
     push([
         { sender: CAROL, service: "invite", method: "openDeposits", data: {} },
         { sender: CAROL, service: "tokens", method: "transfer", data: { token_id: token, from: own(CAROL), to: deposit, amount: { value: 2_500_000 }, memo: "", data: "", flags: 0, terms: 0 } },
-        { sender: CAROL, service: "invite", method: "giftInvite", data: { inviteId: inviteB, payload: payload.toString("hex"), fuel: { value: 1_000_000 }, gift: { value: 500_000 } } },
+        { sender: CAROL, service: "invite", method: "giftInvite", data: { inviteId: inviteB, payload: payload.toString("hex"), fuel: { value: 1_000_000 }, gift: { value: 500_000 }, reserve: { value: Number(quoted) } } },
     ]);
     const record = await giftOf(inviteB);
     check(record?.inviter === CAROL && record.state === "open", `carol's invite: ${JSON.stringify(record)}`);
