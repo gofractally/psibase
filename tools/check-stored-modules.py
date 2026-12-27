@@ -341,13 +341,19 @@ def table_errors(top):
     return errors
 
 
-def compiler(channel, start):
-    """What the compiler that answers to a channel says of itself (`rustc -vV` with the
-    channel named, asked where the builds are started), or None."""
+def naming(channel):
+    """The tool's own environment with a channel's compiler named for rustup, and rustup
+    told to install nothing."""
     env = dict(os.environ)
     env['RUSTUP_TOOLCHAIN'] = channel
     env['RUSTUP_AUTO_INSTALL'] = '0'
-    return run(['rustc', '-vV'], start, env)
+    return env
+
+
+def compiler(channel, start):
+    """What the compiler that answers to a channel says of itself (`rustc -vV` with the
+    channel named, asked where the builds are started), or None."""
+    return run(['rustc', '-vV'], start, naming(channel))
 
 
 def release_of(said):
@@ -386,8 +392,10 @@ def toolchain(top, rows, start):
                 % (release_of(said) or '(none)', channel))
             say('                  RUSTUP_TOOLCHAIN names a compiler only where rustup starts it;')
             say('                  a "not the same" below may be this other compiler\'s doing')
+        say('  cargo found     %s (answers to %s)'
+            % (run(['cargo', '-V'], start, naming(channel)) or 'none: cargo did not answer',
+               channel))
     say('  system          %s' % (host or '(not known)'))
-    say('  cargo           %s' % (run(['cargo', '-V'], start) or '(did not answer)'))
     builder = os.path.join(top, BUILDER)
     say('  cargo-psibase   %s (%s; binaryen is compiled into it)'
         % (run([builder, '--version'], top) or '(did not answer)', BUILDER))
@@ -416,10 +424,8 @@ def build(top, row, channel, scratch, start, limit):
     name, manifest, module, variables = row
     target = os.path.join(scratch, 'target')
     product = os.path.join(target, MADE, module)
-    env = dict(os.environ)
+    env = naming(channel)
     env['CARGO_NET_OFFLINE'] = 'true'
-    env['RUSTUP_TOOLCHAIN'] = channel
-    env['RUSTUP_AUTO_INSTALL'] = '0'
     for variable, value in variables:
         env[variable] = re.sub(r'\$([A-Z0-9_]+)', lambda found: os.environ[found.group(1)], value)
     # (removed first: cargo-psibase keeps a module whose library has not changed, and a
@@ -545,7 +551,7 @@ MADE_RUSTC = r'''#!/bin/sh
 printf 'rustc %s (made here)\nrelease: %s\nhost: made\nLLVM version: 0\n' \
     "$RUSTUP_TOOLCHAIN" "${MADE_RELEASE:-$RUSTUP_TOOLCHAIN}"
 '''
-MADE_CARGO = '#!/bin/sh\n[ "$1" = -V ] && echo "cargo (made here)" || exit 1\n'
+MADE_CARGO = '#!/bin/sh\n[ "$1" = -V ] && echo "cargo $RUSTUP_TOOLCHAIN (made here)" || exit 1\n'
 
 
 def told(arguments):
@@ -688,6 +694,13 @@ def self_test_on_a_tree():
                            for line in lines):
                     wrong('nothing says that the environment\'s RUSTUP_TOOLCHAIN is not what '
                           'the builds are run with')
+                for channel in ('made-here', 'made-there'):
+                    for program in ('rustc', 'cargo'):
+                        if not any('%s found' % ('compiler' if program == 'rustc' else program)
+                                   in line and '%s %s (made here)' % (program, channel) in line
+                                   for line in lines):
+                            wrong('nothing says what the %s that answers to %s is'
+                                  % (program, channel))
                 target = os.path.join(root, scratch, 'target')
                 for name, channel, variables in (
                         ('accounts-service', 'made-here', ['', '', '']),
