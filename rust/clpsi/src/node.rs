@@ -1,6 +1,7 @@
 //! The node, as clpsi reaches it: HTTP for queries, transactions, sign-in
 //! and an app's files; the WebSocket of the event socket.
 
+use crate::driver::renewal::Shared;
 use anyhow::{anyhow, bail, Context, Result};
 use psibase::{AccountNumber, Tapos, TimePointSec, Transaction, TransactionTrace};
 use reqwest::Url;
@@ -49,31 +50,46 @@ impl reqwest::dns::Resolve for LocalhostResolver {
 /// afterwards which token it went with (a plugin's read: what the node
 /// refused is that token, whatever is held by then: [`Node::fixed`]), and a
 /// sign-in, which is made as nobody ([`Node::as_nobody`]).
+///
+/// BESIDE THE TOKEN, UNDER THE SAME LOCK, is what the quiet renewal keeps
+/// for every driver that holds this holder ([`Shared`]): the drivers of one
+/// process at one network (the home's own, the home's side of a carry)
+/// count as one for the sign-ins a renewal makes. The lock is held for a
+/// look or a write, never across a request, a vault's answer or a wait.
 #[derive(Clone, Default)]
-pub struct Held(Arc<std::sync::Mutex<Option<String>>>);
+pub struct Held(Arc<std::sync::Mutex<(Option<String>, Shared)>>);
 
 impl Held {
     /// A holder of its own, with `token`.
     pub fn of(token: Option<String>) -> Held {
-        Held(Arc::new(std::sync::Mutex::new(token)))
+        Held(Arc::new(std::sync::Mutex::new((token, Shared::default()))))
     }
 
     /// The token as it is now.
     pub fn get(&self) -> Option<String> {
-        self.0.lock().unwrap().clone()
+        self.0.lock().unwrap().0.clone()
     }
 
     /// From now on, for everything that holds this holder.
     pub fn set(&self, token: Option<String>) {
-        *self.0.lock().unwrap() = token;
+        self.0.lock().unwrap().0 = token;
     }
 
     pub fn is_some(&self) -> bool {
-        self.0.lock().unwrap().is_some()
+        self.0.lock().unwrap().0.is_some()
     }
 
     pub fn is_none(&self) -> bool {
         !self.is_some()
+    }
+
+    /// THE TOKEN AND THE RENEWAL'S STATE BESIDE IT, as one: `with` looks at
+    /// both, and may write both, under the holder's lock. (It asks nothing
+    /// of this holder itself, and waits for nothing.)
+    pub(crate) fn renewal<T>(&self, with: impl FnOnce(&mut Option<String>, &mut Shared) -> T) -> T {
+        let mut held = self.0.lock().unwrap();
+        let (token, shared) = &mut *held;
+        with(token, shared)
     }
 }
 
@@ -412,12 +428,65 @@ impl QueryRefused {
     }
 
     /// Whether the node refused BECAUSE OF THE SIGN-IN the query went
-    /// with: status 401 or 403, the two the browser's host reads so (the
-    /// Supervisor's `send`), and no other. The one place that names them:
-    /// what the plugin is told ([`QueryRefused::told_plugin`]) and whether
-    /// the host renews the sign-in (`driver/renewal.rs`) both go by it.
+    /// with ([`of_the_sign_in`]). What the plugin is told
+    /// ([`QueryRefused::told_plugin`]) and whether the host renews the
+    /// sign-in (`driver/renewal.rs`) both go by it.
     pub fn of_the_sign_in(&self) -> bool {
-        matches!(self.status.as_u16(), 401 | 403)
+        of_the_sign_in(self.status)
+    }
+}
+
+/// Whether a status says that the node refused BECAUSE OF THE SIGN-IN the
+/// request went with: 401 or 403, the two the browser's host reads so (the
+/// Supervisor's `send`), and no other. THE ONE PLACE THAT NAMES THEM, for a
+/// query ([`QueryRefused::of_the_sign_in`]) and for an app's file
+/// ([`FileRefused::of_the_sign_in`]).
+fn of_the_sign_in(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 401 | 403)
+}
+
+/// AN APP'S FILE ITS SITE ANSWERED WITH A STATUS THAT IS NO SUCCESS: which
+/// file (the service and the path), and the status. As an error it reads
+/// as it always did: "shop/cli/cli.wasm: 404 Not Found". Whether the site
+/// refused because of the sign-in is told from the status carried here,
+/// never read back out of that sentence.
+#[derive(Debug)]
+pub struct FileRefused {
+    file: String,
+    status: reqwest::StatusCode,
+}
+
+impl FileRefused {
+    /// Whether the site refused BECAUSE OF THE SIGN-IN the request went
+    /// with, as a query is told from its status ([`of_the_sign_in`]): the
+    /// host then goes the road of a refused read where it can
+    /// (`driver/renewal.rs`).
+    pub fn of_the_sign_in(&self) -> bool {
+        of_the_sign_in(self.status)
+    }
+}
+
+impl std::fmt::Display for FileRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.file, self.status)
+    }
+}
+
+impl std::error::Error for FileRefused {}
+
+/// WHETHER THE FETCH OF AN APP'S FILE GOT NO ANSWER ABOUT THE FILE: what
+/// the broker's loader marks "not now" ([`psibase_broker::not_now`]). Three
+/// cases and no other: the site refused the file for the sign-in
+/// ([`of_the_sign_in`]); the site answered 5xx; the request itself failed
+/// (the node was not reached, or the connection was lost before or while
+/// its answer came: every error of the node's client). Told by the types
+/// the error holds, never read out of a sentence. Everything else IS an
+/// answer about the file: 404 and any other status, and a file that was
+/// given and is no module.
+pub fn no_answer_about_the_file(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<FileRefused>() {
+        Some(refused) => refused.of_the_sign_in() || refused.status.is_server_error(),
+        None => error.downcast_ref::<reqwest::Error>().is_some(),
     }
 }
 
@@ -907,7 +976,7 @@ impl Node {
 
     /// An app's file with the tag its site gives it, unless it is still
     /// what `etag` names (the node's 304): then `None`, and nothing was
-    /// sent but headers.
+    /// sent but headers. A status that is no success: [`FileRefused`].
     pub async fn fetch_if_changed(
         &self,
         service: &str,
@@ -926,7 +995,11 @@ impl Node {
             return Ok(None);
         }
         if !reply.status().is_success() {
-            bail!("{service}{path}: {}", reply.status());
+            return Err(FileRefused {
+                file: format!("{service}{path}"),
+                status: reply.status(),
+            }
+            .into());
         }
         let etag = reply
             .headers()
@@ -2203,6 +2276,44 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             seen,
             whole,
         )
+    }
+
+    /// THE REQUEST THAT OPENS THE EVENT SOCKET NAMES NO PAGE: it carries
+    /// no `Origin`. That is what keeps this client outside the rule
+    /// between two apps' hosts. A node holds what a socket asks to that
+    /// rule where the request that opened the socket named an origin, and
+    /// asks nothing of a client that named none: no query of this
+    /// client's is refused by it, and no socket of its closed for it
+    /// (gofractally/psibase#3424). THE FAULT: an `Origin` written in
+    /// `connect_events`.
+    #[tokio::test]
+    async fn the_request_that_opens_the_event_socket_names_no_origin() {
+        let (sockets, mut far_ends) = tokio::sync::mpsc::unbounded_channel();
+        let play = |_: &str, _: &[u8]| ("404 Not Found", String::new(), Vec::new());
+        let (node, _, requests) = node_playing_with_sockets(play, Some(sockets)).await;
+        let _socket = node.connect_events().await.unwrap();
+        let _far_end = far_ends.recv().await;
+        let request = String::from_utf8_lossy(&requests.lock().unwrap()[0]).to_string();
+        let head: Vec<&str> = request
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .collect();
+        // The header lines of a name, as they were sent.
+        let named = |name: &str| -> Vec<&str> {
+            let is = |line: &&str| {
+                let found = line.split(':').next().unwrap_or_default();
+                found.trim().eq_ignore_ascii_case(name)
+            };
+            head.iter().skip(1).copied().filter(is).collect()
+        };
+        assert_eq!(
+            (
+                head.first().copied(),
+                named("sec-websocket-key").len(),
+                named("origin")
+            ),
+            (Some("GET /subscribe HTTP/1.1"), 1, Vec::<&str>::new())
+        );
     }
 
     /// A plugin's query goes to the door of its content type on the

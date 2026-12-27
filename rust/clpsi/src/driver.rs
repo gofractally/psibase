@@ -281,9 +281,9 @@ pub enum Msg {
         carried: Option<String>,
         result: Result<Vec<u8>>,
     },
-    /// What became of the sign-in a quiet renewal made
-    /// ([`Driver::renewed`]).
-    Renewed(renewal::Renewed),
+    /// What became of the sign-in a quiet renewal made, and that sign-in's
+    /// number at the token's holder ([`Driver::renewed`]).
+    Renewed(u64, renewal::Renewed),
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
     Verifiers {
@@ -1695,6 +1695,28 @@ pub(crate) fn session_is_over(what: &str) -> String {
 const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
 
+/// THE BROKER'S LOADER: an app's client plugin from the app's site (`apps`),
+/// started. It fetches as `apps` does, by the token the holder has, and
+/// renews nothing: a file refused for the sign-in is not the driver's road
+/// of a refused file here (`driver/renewal.rs`).
+///
+/// A FETCH THAT GOT NO ANSWER ABOUT THE FILE IS MARKED "NOT NOW"
+/// ([`crate::node::no_answer_about_the_file`], [`psibase_broker::not_now`]):
+/// the broker then knows that the app was not found to have no plugin, and
+/// asks for its fuel app's again at the next transaction. The words of the
+/// error are what they were.
+fn loads(apps: Apps) -> psibase_broker::broker::Loader {
+    Box::new(move |service| {
+        let plugin = apps.plugin(service).map_err(|error| {
+            match crate::node::no_answer_about_the_file(&error) {
+                true => psibase_broker::not_now(error),
+                false => error,
+            }
+        })?;
+        Ok(Box::new(plugin.start()?) as Box<dyn psibase_broker::ModuleIo>)
+    })
+}
+
 impl Driver {
     /// For a clpsi that somebody sits at (`open`, not `call`): takes the
     /// user's lock on this home, or learns that another has it; and notes
@@ -2260,6 +2282,8 @@ impl Driver {
     ///   looks when a key or a press of the pointer arrives.
     /// - A transaction is about to reach the key ([`Driver::push`]), in
     ///   either.
+    /// - A terminal opens and the session's key is about to be tried at
+    ///   the node ([`Driver::check_key`]), in either.
     ///
     /// `true`: another process changed the home's session since this one
     /// began. That is found once and stays ([`Driver::session_moved`]
@@ -2287,6 +2311,7 @@ impl Driver {
                 let seen = seen.clone();
                 if session.token.is_some() && self.is_sign_in_of(&seen) {
                     self.node.token.set(session.token);
+                    self.holds_another_token();
                 }
             }
             return false;
@@ -2350,10 +2375,7 @@ impl Driver {
         apps.node.token = node.token.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
-        let loader = apps.clone();
-        broker.set_loader(Box::new(move |service| {
-            Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn psibase_broker::ModuleIo>)
-        }));
+        broker.set_loader(loads(apps.clone()));
         // Who keeps a payer's fuel up: the network's resource app, unless
         // `$CLPSI_FUEL_APP` names another (empty: nobody is asked). Its
         // client plugin is asked before every transaction is signed.
@@ -2688,21 +2710,43 @@ impl Driver {
     }
 
     /// Asks the node, once, whether it still takes this client's key for
-    /// the signed-in account: a sign-in that is not kept (the same trial
-    /// the sign-in screen makes). So that a session whose key was replaced
-    /// says so when it OPENS, not at the user's first transaction. Only
-    /// where the key is unlocked already: nobody is asked a passphrase
-    /// for a check. The answer comes as a message.
-    pub fn check_key(&mut self) {
+    /// the signed-in account: a whole sign-in (the same trial the sign-in
+    /// screen makes). So that a session whose key was replaced says so
+    /// when it OPENS, not at the user's first transaction. Only where the
+    /// key is unlocked already: nobody is asked a passphrase for a check.
+    /// The answer comes as a message. THE TOKEN THE NODE GIVES IS KEPT: it
+    /// is the session's from then on ([`renewal::Trial`]), so a session
+    /// that opens with a token whose time is over signs in once, here, and
+    /// not once more at its first read.
+    ///
+    /// NOT FOR A SESSION THAT IS OVER. The home's session is looked at
+    /// first, as before a transaction reaches the key
+    /// ([`Driver::look_at_session`]): where another process ended this
+    /// session, the node is asked nothing, nothing is signed and nothing
+    /// is kept. No message comes then, and none is waited for; the
+    /// terminals are told what the home says now, at their next turn.
+    ///
+    /// NOT WHERE THE NODE ANSWERED IT WHILE THIS OPEN'S LIST WAS MADE
+    /// (`list`: [`renewal::KeyTrial`]): that sign-in was the trial, and
+    /// the open signs once. THE LOOK AT THE HOME'S SESSION IS MADE ALL THE
+    /// SAME: only the sign-in is left out.
+    ///
+    /// The trial's thread, where a trial is made: nothing waits for it
+    /// but a test.
+    pub fn check_key(&mut self, list: renewal::KeyTrial) -> Option<std::thread::JoinHandle<()>> {
         let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else {
-            return;
+            return None;
         };
         if !self.vault.is_unlocked(&key) {
-            return;
+            return None;
         }
         let Ok(user) = AccountNumber::from_exact(&self.user) else {
-            return;
+            return None;
         };
+        let trial = self.trial()?;
+        if list == renewal::KeyTrial::Answered {
+            return None;
+        }
         let (node, vault, tx, account, chain) = (
             self.node.as_nobody(),
             self.vault.clone(),
@@ -2711,7 +2755,7 @@ impl Driver {
             self.chain.clone(),
         );
         // (On a thread of its own: a broker is not sent between threads.)
-        std::thread::spawn(move || {
+        Some(std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2729,13 +2773,16 @@ impl Driver {
                     vault.sign_digest(&key, &call.digest)?,
                 ))
             }));
+            if let Ok(token) = &attempt {
+                trial.keep(token);
+            }
             // Only a refusal of the sign-in itself says the key is not the
             // account's; a node that cannot be reached says nothing.
             let refused = attempt.as_ref().err().map_or(false, |error| {
                 format!("{error:#}").contains(crate::node::KEY_REFUSED)
             });
             let _ = tx.send(Msg::KeyChecked(!refused));
-        });
+        }))
     }
 
     /// The vault, for the client's own sign-in screen.
@@ -2923,7 +2970,7 @@ impl Driver {
                 carried,
                 result,
             } => self.read_answered(call, carried, result),
-            Msg::Renewed(outcome) => self.renewed(outcome),
+            Msg::Renewed(number, outcome) => self.renewed(number, outcome),
             Msg::Verifiers { app, list } => match list {
                 Ok(list) => {
                     crate::dev_log(&format!(
@@ -2995,7 +3042,7 @@ impl Driver {
                     _ => true,
                 };
                 if wanted {
-                    let _ = self.events_socket().send(command);
+                    let _ = self.asks_the_socket(command);
                 } else if let events::Command::Subscribe { sub, .. } = &command {
                     self.subs.remove(sub);
                 }
@@ -3021,6 +3068,10 @@ impl Driver {
                 }
                 self.connection = state;
             }
+            // The node's word on a connection's token: the sign-in's
+            // matter ([`renewal`]).
+            events::Event::NotTaken { carried } => self.hello_not_taken(carried),
+            events::Event::Taken { carried } => self.hello_taken(&carried),
             events::Event::Head(head) => {
                 self.told_of = self.told_of.max(head.block);
                 self.head = Some(head);
@@ -3061,16 +3112,32 @@ impl Driver {
                 block,
                 status,
                 body,
+                carried,
             } => {
                 if status == 200 {
                     self.told_of = self.told_of.max(block);
                 }
                 let applied = self.floor(None);
+                let Some(entry) = self.subs.get(&sub) else {
+                    return;
+                };
+                let (call, command) = (entry.call, entry.command.clone());
+                // 401, BY THE STATUS ALONE: the node does not take the token
+                // the query's message named. That is the sign-in's matter
+                // and no refusal of the service's: the subscription stays,
+                // its plugin is told nothing, and the query goes the road
+                // of a refused read ([`Driver::query_not_taken`]).
+                if let (401, Some(command)) = (status, command) {
+                    return self.query_not_taken(sub, call, command, carried);
+                }
+                // (Any other answer to a query that was asked again for the
+                // sign-in: answered, the node's word on the token that ask
+                // carried.)
+                self.query_answered(call, status == 200, &carried);
                 let Some(entry) = self.subs.get_mut(&sub) else {
                     return;
                 };
                 let floor = applied.max(entry.at_least);
-                let call = entry.call;
                 if status != 200 {
                     let app = entry.app.clone();
                     self.subs.remove(&sub);
@@ -3469,6 +3536,7 @@ impl Driver {
                         time: self.head.as_ref().and_then(block_seconds),
                     };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
+                    self.asked_while_closed();
                     return Ok(());
                 }
                 if self.user.is_empty() && self.node.token.is_some() {
@@ -3571,9 +3639,7 @@ impl Driver {
                     None => Duration::ZERO,
                 };
                 if wait.is_zero() {
-                    self.events_socket()
-                        .send(command)
-                        .map_err(|_| anyhow!("the event socket is gone"))?;
+                    self.asks_the_socket(command)?;
                 } else {
                     crate::dev_log(&format!(
                         "{}: its subscription is asked for again in {} ms",
@@ -4248,7 +4314,7 @@ impl Driver {
         }
         // Another module: what the chain says of the app's package is read again.
         self.broker.forget_allowed_verifiers(app);
-        let started = self.apps.plugin(app).and_then(|code| code.start());
+        let started = self.plugin(app).and_then(|code| code.start());
         match started {
             Ok(module) => {
                 crate::dev_log(&format!(
@@ -4327,11 +4393,24 @@ impl Driver {
             .insert(app.to_string(), (failures, Instant::now()));
     }
 
+    /// A subscription's query is given the event socket, at once or when
+    /// its app's wait on the schedule is over. Where the socket is closed
+    /// for the sign-in, that is what moves it
+    /// ([`Driver::asked_while_closed`]).
+    fn asks_the_socket(&mut self, command: events::Command) -> Result<()> {
+        self.events_socket()
+            .send(command)
+            .map_err(|_| anyhow!("the event socket is gone"))?;
+        self.asked_while_closed();
+        Ok(())
+    }
+
     fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {
         if self.socket.is_none() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            let clock = events::the_runtimes_clock();
+            tokio::spawn(events::run(self.node.clone(), receiver, events_tx, clock));
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
@@ -12318,6 +12397,7 @@ pub(crate) mod tests {
             block: 46,
             status: 200,
             body: b"{}".to_vec(),
+            carried: None,
         });
         driver.settle();
         expected.push(update(46, Some(b"{}"), &[], None));
@@ -12331,6 +12411,7 @@ pub(crate) mod tests {
             block: 47,
             status: 200,
             body: b"{}".to_vec(),
+            carried: None,
         });
         driver.settle();
         expected.push(update(47, Some(b"{}"), &[], Some(DAY + 47)));
@@ -12852,6 +12933,7 @@ pub(crate) mod tests {
             block: 0,
             status: 500,
             body: aborted.into_bytes(),
+            carried: None,
         });
         driver.settle();
         let by_subscription = plugin
