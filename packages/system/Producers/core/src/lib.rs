@@ -205,6 +205,43 @@ mod tests {
         assert!(psio::from_pssz::<Change>(&over).is_err());
     }
 
+    /// THE BYTES OF A PROPOSAL OF A SET, as a sender in any language
+    /// packs the one argument of `propose`. A sender that has no
+    /// declaration of [`Change`] makes these bytes by a declaration of
+    /// its own (the C++ tester's `DefaultTestChain::setProducers` does,
+    /// until C++ declares the producers' decisions): for this set they
+    /// are these. Headers and offsets are two bytes wide because a set
+    /// names `MAX_SET` accounts at most; with no bound they would be
+    /// four.
+    #[test]
+    fn a_proposal_of_a_set_is_these_bytes() {
+        let names = [
+            account!("dana"),
+            account!("elena"),
+            account!("frank"),
+            account!("gary"),
+        ];
+        let set = Change::Set {
+            bft: true,
+            producers: BoundedList(names.to_vec()),
+        };
+        let mut expected: Vec<u8> = vec![
+            2, 0, // of the arguments, two bytes are fixed:
+            2, 0, //   where the change begins
+            2, // the kind: the whole set
+            3, 0, // of a set, three bytes are fixed:
+            1, //   BFT
+            3, 0, //   where the names begin
+        ];
+        for name in names {
+            expected.extend_from_slice(&name.value.to_le_bytes());
+        }
+        assert_eq!(psio::to_pssz(&(set,)), expected);
+        // (and an action that takes no argument, `takeKey`, is sent one
+        // byte: of no arguments, no bytes are fixed)
+        assert_eq!(psio::to_pssz(&()), vec![0]);
+    }
+
     #[test]
     fn the_largest_events_are_within_their_declared_bounds() {
         assert!(psio::to_pssz(&largest_set()).len() <= MAX_CHANGE_DATA);
