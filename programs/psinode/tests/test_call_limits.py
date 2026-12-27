@@ -16,8 +16,16 @@ CEILING = 14            # ConfigRow::callDepthCeiling
 DEEPEST = CEILING + 1   # the action traces a trace nests at most
 DEPTH = 'call depth exceeded: at most %d nested calls'
 WIDTH = 'service limit exceeded: at most %d services in one transaction'
-PEERS = 10              # nesta .. nestj
 MOST = 12               # the deepest nest(n) applied, traces on or off
+# nesta .. nestl, as many copies as MOST: nest(n, width) calls n of them,
+# so no transaction of this shape reaches more. The first nest(n) refused
+# with the limit at 16 and the first with it at 17 must both be among
+# nest(0) .. nest(PEERS), and which they are follows from how many names
+# the chain's own services take in a transaction. With 10 copies there
+# was room for both and none to spare, and the chain takes one name fewer
+# since billing keeps its price adjusters itself (gofractally/psibase#2599;
+# doc/consensus/service-count.md, "The usable number").
+PEERS = MOST
 
 def action_depth(trace):
     def of(action):

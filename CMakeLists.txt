@@ -3133,10 +3133,11 @@ psibase_package(
     DEPENDS wasm
 )
 
-# One service under eleven names: calls nested within one service and
-# spread over several (gofractally/psibase#2409, test_call_limits.py).
+# One service under thirteen names: calls nested within one service and
+# spread over several (gofractally/psibase#2409, test_call_limits.py, which
+# says why twelve copies and no more).
 set(NEST_SERVICES)
-foreach(name nest nesta nestb nestc nestd neste nestf nestg nesth nesti nestj)
+foreach(name nest nesta nestb nestc nestd neste nestf nestg nesth nesti nestj nestk nestl)
     list(APPEND NEST_SERVICES
         SERVICE ${name}
             WASM ${CMAKE_CURRENT_BINARY_DIR}/Nest.wasm
