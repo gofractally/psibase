@@ -1961,19 +1961,21 @@ const addRow = mountAddField(
         // (A name the list can hold, and that the chain's rule lets an account have: nothing is asked about another.)
         isAccount: (text) => isApp(text) && mayBeAccount(text, accountNumber),
         // WHERE THE ACCOUNT STANDS, the dock's own question of the chain through its own host (roles-hooks.ts
-        // `standingOf`): the one asking whoever else wants the answer (`standingFlights`), tried a few times where it
-        // cannot be asked, and kept where `show` keeps it (`standings`). Nothing is asked of the account's own host.
+        // `standingOf`). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
+        // next press is the "again"; no clock is set for it. A press joins an asking about the same account that is
+        // still in the air (`standingFlights`: the same question, still open); A KEPT ANSWER IS NEVER USED IN ITS
+        // PLACE. What is answered is kept where `show` keeps it (`standings`). Nothing is asked of the account's own
+        // host.
         standing: (account) => {
             const as = who;
-            let asks = 0;
             return standingFlights
-                .ask(account, () =>
-                    askTillAnswered(
-                        () => (asks++, roles.standingOf(account)),
-                        () => who === as && asks < STORE_ASKS,
-                        (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
-                    ),
-                )
+                .ask(account, async () => {
+                    try {
+                        return { answer: await roles.standingOf(account) };
+                    } catch {
+                        return undefined;
+                    }
+                })
                 .then((said) => {
                     if (who !== as || !said) return undefined;
                     standings.set(account, said.answer);

@@ -8,9 +8,11 @@
 //   - NOTHING BUT THE PERSON'S TYPING FILLS THE FIELD, and nothing but their press adds. What the mounted row hands
 //     the dock is `draw` and `clear`: there is no way to hand it a name or a press, so no address, no link and no
 //     app's message can. It listens for typing, for the form's one press and for "Try again", and sets no clock.
-//   - ONLY AN ACCOUNT THAT EXISTS IS ADDED, BY THE CHAIN'S OWN ANSWER TO THAT PRESS. Every press asks the chain: an
-//     answer from before is not used in its place. "No such account" adds nothing; "could not be asked" adds nothing
-//     and concludes nothing. A name no account can have is not asked about at all.
+//   - ONLY AN ACCOUNT THAT EXISTS IS ADDED, BY THE CHAIN'S OWN ANSWER TO THAT PRESS. Every press asks the chain, once:
+//     A KEPT ANSWER IS NEVER USED IN ITS PLACE (the dock lets a press join an asking about the same account that is
+//     still in the air: the same question, still open). "No such account" adds nothing; "could not be asked" adds
+//     nothing and concludes nothing, and the person's next press asks again. A name no account can have is not asked
+//     about at all.
 //   - WHAT IS ADDED IS THE VERY TEXT THE FIELD SHOWS: the field's text is the account's name as an account has it
 //     (`addText`), so the person reads the name before they press. An answer for a text that is no longer in the
 //     field, or that was in it before the account in use changed, adds nothing.

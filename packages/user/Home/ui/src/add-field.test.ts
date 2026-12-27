@@ -180,6 +180,15 @@ describe('"Add an app": ONLY AN ACCOUNT THAT EXISTS IS ADDED, by the chain\'s ow
         await p.asked[0].fail();
         expect([p.shows(), p.did]).toEqual([{ text: "shop", line: 'The network could not be asked about "shop" just now.', add: true, again: false }, ["standing shop"]]);
     });
+    it("\"could not be asked\" goes when the text changes: typed on and typed back to the same text, the line is empty and \"Add\" is offered", async () => {
+        const p = row();
+        p.type("shop");
+        p.press();
+        await p.asked[0].say(undefined);
+        p.type("shopx");
+        p.type("shop");
+        expect(p.shows()).toEqual({ text: "shop", line: "", add: true, again: false });
+    });
     it("A NAME NO ACCOUNT CAN HAVE: the line says so, \"Add\" is not offered, and the chain is NOT asked", () => {
         const p = row();
         p.type("9shop");
