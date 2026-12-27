@@ -25,12 +25,12 @@ default: a person adds it from the store, and it runs in the dock.
 ```
 apps/bitcoin/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            btc: addresses, deposits, withdrawals, batches       -> server/service.wasm
+  service/            btc: addresses, deposits, withdrawals, batches       -> server/btc.wasm
     src/lib.rs          `ui`: what it says as it changes (UI events), to whom it concerns
     src/tables.rs       its rows; each says whether it is history (cleaned up) or is never removed
     src/tests.rs        tests on a simulated chain, with Bitcoin (regtest) made in them
     src/tests/history.rs  history as rows: what is kept, what is cleaned up, the three reads of it
-  query/              btc+1                                                -> server/query.wasm
+  query/              btc+1                                                -> server/btc-query.wasm
     src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account;
                         one schema, served as pql only (`/pql`, `/pql-schema`)
     src/lib.rs, explorer.rs   REST reads (`/header`, `/outpoint`, `/addresses`) and the explorer's lookups, all read from the service's tables

@@ -102,7 +102,7 @@ pub const SERVICE: &str = "ethrelay";
 
 /// The relay's validator: the verify service that checks Ethereum
 /// evidence before any action of a transaction runs. It is the validator
-/// of the relay's app folder (`server/validate.wasm`, the account's
+/// of the relay's app folder (`server/ethrelay-validate.wasm`, the account's
 /// sub-account 255).
 pub const VALIDATOR: &str = "ethrelay+255";
 

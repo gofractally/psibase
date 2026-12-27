@@ -55,9 +55,9 @@ step "DEVELOPMENT CHAIN ONLY: signhash makes its host answer the daemon, which h
 # arguments from the registered one: the account registers its own.
 register_schema() {
     python3 -c 'import json,sys; print(json.dumps([{"sender":"signhash","service":"packages","method":"setSchema","data":{"schema":json.load(open(sys.argv[1]))}}]))' \
-        "$APP_DIR/signing.app/server/service.schema.json" | P push --trace error -
+        "$APP_DIR/signing.app/server/signhash.schema.json" | P push --trace error -
 }
-step "signhash registers its schema (packages.setSchema), from the folder's server/service.schema.json" register_schema
+step "signhash registers its schema (packages.setSchema), from the folder's server/signhash.schema.json" register_schema
 
 # The provider: an account with a key of its own, and a custody secret.
 accounts() {

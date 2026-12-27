@@ -1,9 +1,9 @@
 {
     "account": "ethrelay",
     "code": {
-        "server/service.wasm": "",
-        "server/query.wasm": "+1",
-        "server/validate.wasm": "+255"
+        "server/ethrelay.wasm": "",
+        "server/ethrelay-query.wasm": "+1",
+        "server/ethrelay-validate.wasm": "+255"
     },
     "dependencies": {
         "transact": {

@@ -9,9 +9,9 @@ Owner: unassigned. State: live. Not installed by default.
 ```
 apps/signing/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            signhash: keys, requests, signatures      -> server/service.wasm
+  service/            signhash: keys, requests, signatures      -> server/signhash.wasm
     src/tests.rs        tests on a simulated chain
-  query/              signhash+1: what a provider's daemon reads -> server/query.wasm
+  query/              signhash+1: what a provider's daemon reads -> server/signhash-query.wasm
   core/               key derivation and signing, shared by the service and the daemon
   offchain/daemon/    the provider's program (see "Daemon"); NOT deployed
   tests/walk.sh       the first-time walk on a real chain, from the command line

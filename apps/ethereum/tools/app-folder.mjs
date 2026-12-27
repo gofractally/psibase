@@ -2,8 +2,9 @@
 //
 //   psibase.json  profile.json  terms-of-service.md  appstore/
 //   server/                    RUNS ON THE CHAIN
-//     service.wasm             the code of the account      service.schema.json
-//     query.wasm               the code of the account +1   query.schema.json
+//     eth.wasm                 the code of the account      eth.schema.json
+//     eth-query.wasm           the code of the account +1   eth-query.schema.json
+//                              (named in psibase.json's `code`: this script reads them there)
 //   client/client-plugin.wasm.br   the client plugin, fetched as /client/client-plugin.wasm
 //   cli/cli.wasm.br                the terminal view, fetched as /cli/cli.wasm
 //   site/                      the page (site/dist as built), and its two settings (_spa, _csp)

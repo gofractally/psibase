@@ -2,7 +2,7 @@
 //! database and makes no calls. A verified claim alone grants no authority:
 //! objective consumers must match its network, anchor, facts and replay state.
 //!
-//! It is the relay's validator: `server/validate.wasm` of the app's folder,
+//! It is the relay's validator: `server/ethrelay-validate.wasm` of the app's folder,
 //! deployed as `ethrelay+255` (the name is also `ethrelay_core::VALIDATOR`).
 //! A claim can name it only once its code row has the flag `isVerify`, which
 //! only the network's own authority sets.

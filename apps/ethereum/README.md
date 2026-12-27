@@ -24,9 +24,9 @@ account. Such a chain needs a fresh boot.
 ```
 apps/ethereum/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            eth: coins, deposits, withdrawals, batches  -> server/service.wasm
+  service/            eth: coins, deposits, withdrawals, batches  -> server/eth.wasm
     src/tests.rs        tests on a simulated chain, with the relay and signing beside it
-  query/              eth+1: one GraphQL schema, served as pql     -> server/query.wasm
+  query/              eth+1: one GraphQL schema, served as pql     -> server/eth-query.wasm
   core/               the vault's four events, amounts, the EIP-712 digest, calldata
     fixtures/           vault-fixture.json: the Ethereum test evidence (see below)
   client-plugin/      the client plugin: holds the bridge, answers live queries -> client/client-plugin.wasm.br

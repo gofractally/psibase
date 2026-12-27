@@ -5,9 +5,9 @@
 //   terms-of-service.md
 //   appstore/listing.md, img/  what the store shows
 //   server/                    RUNS ON THE CHAIN
-//     service.wasm             the code of the account      service.schema.json
-//     query.wasm               the code of the account +1   query.schema.json
-//     validate.wasm            the code of the account +255 validate.schema.json
+//     ethrelay.wasm            the code of the account      ethrelay.schema.json
+//     ethrelay-query.wasm      the code of the account +1   ethrelay-query.schema.json
+//     ethrelay-validate.wasm   the code of the account +255 ethrelay-validate.schema.json
 //   client/client-plugin.wasm.br   the client plugin, fetched as /client/client-plugin.wasm
 //
 // The services and their schemas are taken OUT OF THE PACKAGE, so that the

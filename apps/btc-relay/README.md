@@ -12,10 +12,10 @@ Owner: unassigned. State: live. Not installed by default. Brought from
 ```
 apps/btc-relay/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            btcrelay: headers, the selected chain, confirmations  -> server/service.wasm
+  service/            btcrelay: headers, the selected chain, confirmations  -> server/btcrelay.wasm
     src/lib.rs          `ui`: what it says as it changes (one UI event, to everybody)
     src/tests.rs        tests on a simulated chain, with regtest headers mined in them
-  query/              btcrelay+1: the relay's state, served as pql           -> server/query.wasm
+  query/              btcrelay+1: the relay's state, served as pql           -> server/btcrelay-query.wasm
   client-plugin/      the relay's state, kept and answered live              -> client/client-plugin.wasm.br
     api/                its interface, and the schema of its live query (schema.bin, schema.graphql)
     tests/              the node played: live.rs, schema.rs
