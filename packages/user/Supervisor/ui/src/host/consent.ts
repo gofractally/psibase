@@ -124,8 +124,7 @@
 // dock alone may). The frame that read the page's ORIGIN says, as `shell`,
 // whose origin it is, where the page's channel is the view of another app.
 // ONLY THE DOCK'S MARK IS TAKEN: a `shell` that is any other name is
-// refused, whoever holds the name, and so is a claim that says `terminal`,
-// whatever it says: no page is marked as a terminal's.
+// refused, whoever holds the name.
 //
 // THE DOCK (`shell` = `home`; ./shell.ts, gofractally/psibase#2444). For a
 // page of the dock, `p` is the app whose page the dock runs in a frame and
@@ -424,8 +423,6 @@ export type Claims = {
      * the page's origin's app is `page`, as for every other page.
      */
     shell?: string;
-    /** NO PAGE IS MARKED AS A TERMINAL'S: a claim that says this, whatever it says, is refused whole. */
-    terminal?: boolean;
     /**
      * Set only by the host (./host.ts), for a transaction NO PAGE ASKED FOR: the app's own plugin sent it of its
      * own accord by `submit_under`, and `words` is what it said it is sent under (the plugin's text). With it the
@@ -742,8 +739,6 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         const shell = claims.shell;
         if (shell !== undefined && !isShell(shell)) return no("only the dock speaks for an app it names");
         if (shell !== undefined && page === shell) return no("the dock has no actions of its own");
-        // NO PAGE IS MARKED AS A TERMINAL'S: a claim that says it, whatever it says and whatever its mark, is refused.
-        if (claims.terminal !== undefined) return no("no page is marked as a terminal's");
         const session = shell ?? page;
         if (typeof confirm !== "boolean") return no("whether the user is asked is not said");
         if (under !== undefined && !isApp(under)) return no("what keeps the standing permission is not an app");
@@ -1235,8 +1230,6 @@ export type HostTransaction = {
     fuel: number;
     /** The broker's `joined`: see `Claims`. Absent: none. */
     joined?: Joined[];
-    /** See `Claims.terminal`: one that says it, whatever it says, is refused by the check. */
-    terminal?: boolean;
     /** The plugin that submitted. */
     opener: string;
     /** The broker's `evidence` (the plugin's `submit_with`). Absent: none. */
@@ -1269,8 +1262,6 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             ...(request.joined?.length ? { joined: request.joined } : {}),
             evidence: request.evidence,
             ...(shell !== undefined ? { shell } : {}),
-            // (Handed on whatever it says: the check refuses a claim that says it at all.)
-            ...(request.terminal !== undefined ? { terminal: request.terminal } : {}),
             ...(request.background !== undefined ? { background: request.background } : {}),
         },
         stores,

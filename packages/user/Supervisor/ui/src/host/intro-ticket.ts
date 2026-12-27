@@ -18,7 +18,7 @@
 import { DOCK_APP } from "./origin";
 
 export type TicketCode = "another-account" | "refused" | "unavailable";
-export type TicketChannel = { app: string; shell?: string; terminal?: boolean };
+export type TicketChannel = { app: string; shell?: string };
 export type TicketWhose = { ok: true; account: string; ticket: string; socket: string } | { ok: false; code: TicketCode; message: string };
 
 const no = (code: TicketCode, message: string): TicketWhose => ({ ok: false, code, message });
@@ -32,7 +32,7 @@ const TICKET = /^[0-9a-f]{32}$/;
  * `sibling`: an address of this network's own (rpc.ts `siblingUrl`).
  */
 export const ticketWhose = (sessionApp: string, channel: TicketChannel, user: string | undefined, request: { as: unknown; provider?: unknown }, sibling: (app: string, path: string) => string): TicketWhose => {
-    if (sessionApp !== DOCK_APP || channel.app !== DOCK_APP || channel.shell !== undefined || channel.terminal === true) return no("refused", "only the dock holds an account's connection to the introducer");
+    if (sessionApp !== DOCK_APP || channel.app !== DOCK_APP || channel.shell !== undefined) return no("refused", "only the dock holds an account's connection to the introducer");
     if (!user) return no("another-account", "nobody is signed in on this page");
     if (typeof request.as !== "string" || request.as !== user) return no("another-account", "this page is not signed in as that account");
     const ticket = new URL(sibling(INTRO_SERVICE, "/ticket"));

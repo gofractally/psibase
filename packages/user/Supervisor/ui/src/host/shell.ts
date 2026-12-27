@@ -42,10 +42,11 @@
 // own `undecided`; it is admitted here by name.
 //
 // NO OTHER NAME HAS STANDING HERE, AND NO CHANNEL IS MARKED A TERMINAL'S.
-// A mark that is not the dock's, and the word `terminal` from a page, a
-// frame or a claim, are REFUSED where they are met (frame.ts `open`,
-// remote.ts `attach`, consent.ts): not passed over, so that a page that
-// still says them is given nothing in place of what it asked.
+// A mark that is not the dock's is REFUSED where it is met (frame.ts
+// `open`, remote.ts `attach`, consent.ts), and so is the word `terminal`
+// from a page or a frame (frame.ts `open`, remote.ts `attach`): not passed
+// over, so that a page that still says them is given nothing in place of
+// what it asked.
 
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { DOCK_APP } from "./origin";

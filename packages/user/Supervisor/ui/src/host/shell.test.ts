@@ -3,12 +3,12 @@
 // what is admitted for it, and that every other origin's page is refused, the
 // held name `cli` as any other, at each place a transaction passes on its way
 // to the key (consent.ts), where a channel is made (viewOf), and where a host
-// learns of one (remote.ts). What a page that is no such page is answered for
-// the user's own files and for an app's terminal view (host.ts) is here too.
+// learns of one (remote.ts). What a plugin that asks for the user's own files
+// is answered (host.ts) is here too.
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
-import { type Claims, type ConsentStores, checkHostTransaction, checkSubmit } from "./consent";
+import { type Claims, type ConsentStores, checkHostTransaction } from "./consent";
 import { type Channel, ClientHost, type HostDeps, type Payload, UNKNOWN_METHOD } from "./host";
 import { type FromHost, type ToHost, memoryPorts, serveHost } from "./remote";
 import { isShell, viewOf } from "./shell";
@@ -85,24 +85,6 @@ describe("THE CHECK for a page that names the app it shows", () => {
         for (const shell of ["cli", "shop", "tokens", "supervisor", "www", "cli2", ""])
             expect(await check([act("tokens")], { shell }, { cli: "alice", tokens: "alice", shop: "alice", [shell]: "alice" }), shell).toMatch(/only the dock speaks for an app it names/);
     });
-    it("REFUSED: a claim that says `terminal`, with the dock's mark, with another, with none, true or false: no page is marked so", async () => {
-        const rx = /no page is marked as a terminal's/;
-        expect(await check([act("tokens", "transfer")], { shell: "home", terminal: true }, { home: "alice" })).toMatch(rx);
-        expect(await check([act("tokens")], { shell: "home", terminal: false as unknown as true }, { home: "alice" })).toMatch(rx);
-        expect(await check([act("tokens")], { terminal: true }, { tokens: "alice" })).toMatch(rx);
-        expect(await check([act("tokens")], { shell: "cli", terminal: true }, { cli: "alice" })).toMatch(/only the dock speaks for an app it names/);
-    });
-    it("REFUSED where a transaction is handed on to be signed (`checkSubmit`) too: a request that says `terminal`, true or false, though the rest of it is one that is signed", async () => {
-        const said = (terminal?: boolean) =>
-            checkSubmit({ actions: [act("tokens", "transfer")], confirm: false, under: undefined, fuel: 0, opener: "tokens", ...(terminal === undefined ? {} : { terminal }) }, "tokens", "alice", stores({ home: "alice" }), "home").then(
-                (checked) => checked.branch,
-                (e: Error) => e.message,
-            );
-        expect(await said(true)).toMatch(/no page is marked as a terminal's/);
-        expect(await said(false)).toMatch(/no page is marked as a terminal's/);
-        // (The same request without the word is signed: the two above were refused for the word alone.)
-        expect(await said()).toBe("own");
-    });
     it("without a mark the held name `cli` is an app like any other: a page of `cli` has `cli`'s own actions signed, and no other's", async () => {
         const asked: string[] = [];
         expect(await check([act("cli")], { page: "cli", opener: "cli" }, { cli: "alice" }, asked)).toBe("own");
@@ -131,15 +113,15 @@ describe("a host learns of a channel from a frame, and takes only the dock's mar
     });
 });
 
-// FILES: the user's own files, for a plugin (host.ts).
+// THE USER'S OWN FILES, for a plugin (psibase_client_plugin::host): this host has no such service (host.ts).
 const made = () => {
     const answers: { id: number; method: string; json: string }[] = [];
     const host = new ClientHost({ user: "alice", chain: "c0ffee", session: 7, now: () => 0, setTimeout: () => undefined, clearTimeout: () => undefined, log: () => undefined } as unknown as HostDeps);
     const inner = host as unknown as { channels: Set<Channel>; open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
-    const page = (app: string, shell?: string) => {
+    const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, ...(shell ? { shell } : {}), send: (payload) => void got.push(payload) };
+        const channel: Channel = { app, send: (payload) => void got.push(payload) };
         inner.channels.add(channel);
         return { channel, got };
     };
@@ -149,72 +131,28 @@ const made = () => {
         inner.hostCall({ from: stamps.app, notification: false, confirm: false, method, json: JSON.stringify(args), under: null, fuel: 0, ...stamps, id } as HostCall);
         return id;
     };
-    const turn = () => new Promise((r) => setTimeout(r, 1));
     const answerTo = (id: number) => answers.filter((a) => a.id === id).map((a) => ({ method: a.method, value: JSON.parse(a.json) }));
-    return { host, inner, page, call, answerTo, turn };
+    return { inner, page, call, answerTo };
 };
 const OPTIONS = { options: { title: "Add files", multiple: true, files: true, folders: false } };
 
 describe("the user's own files", () => {
-    it("a page's plugin is answered: no such method, and its page is asked nothing", () => {
+    it("each of the six calls of a page's plugin is answered: no such method, the one answer a plugin falls back on; and its page is asked nothing", () => {
         const h = made();
         const page = h.page("ipfs");
         h.inner.open.set(5, { channel: page.channel, id: 1 });
-        for (const method of ["pick_files", "save_file"]) {
-            const id = h.call(method, { app: "ipfs", origin: "ipfs", root: 5 }, OPTIONS);
-            expect(h.answerTo(id)).toEqual([{ method: "error", value: `${UNKNOWN_METHOD}${method}` }]);
+        const calls: [string, unknown][] = [
+            ["pick_files", OPTIONS],
+            ["save_file", { suggested_name: "notes.txt" }],
+            ["file_info", { handle: 1 }],
+            ["read_file", { handle: 1, offset: 0, length: 16 }],
+            ["write_file", { handle: 1, offset: 0, bytes: "00" }],
+            ["finish_file", { handle: 1 }],
+        ];
+        for (const [method, args] of calls) {
+            const id = h.call(method, { app: "ipfs", origin: "ipfs", root: 5 }, args);
+            expect(h.answerTo(id), method).toEqual([{ method: "error", value: `${UNKNOWN_METHOD}${method}` }]);
         }
         expect(page.got).toEqual([]);
-    });
-});
-
-// An app's terminal view and its plugin's schema (host.ts `viewModule`, `views`): no page is given them.
-describe("an app's terminal view is given to no page", () => {
-    const WASM = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
-    const host = (files: Record<string, Uint8Array | undefined | "refused">) => {
-        const asked: string[] = [];
-        const made = new ClientHost({
-            user: "alice",
-            chain: "c0ffee",
-            session: 7,
-            now: () => 0,
-            setTimeout: () => undefined,
-            clearTimeout: () => undefined,
-            log: () => undefined,
-            loadView: async (app: string) => {
-                asked.push(app);
-                const file = files[app];
-                if (file === "refused") throw new Error("refused: the node did not give it");
-                return file;
-            },
-        } as unknown as HostDeps);
-        const inner = made as unknown as { plugin(app: string): Promise<boolean>; schemas: Map<string, Uint8Array> };
-        // (No plugin is started here: one that "has" a plugin has a schema.)
-        inner.plugin = async (app) => inner.schemas.has(app);
-        const page = (app: string, shell?: string) => {
-            const got: Payload[] = [];
-            const channel: Channel = { app, ...(shell ? { shell } : {}), send: (payload) => void got.push(payload) };
-            return { channel, got };
-        };
-        return { made, inner, page, asked, turn: () => new Promise((r) => setTimeout(r, 2)) };
-    };
-
-    it("REFUSED: a page's channel, at its own address or in the dock; no file is asked for", async () => {
-        const h = host({ tokens: WASM });
-        h.inner.schemas.set("tokens", Uint8Array.of(9));
-        for (const page of [h.page("tokens"), h.page("tokens", "home")]) {
-            h.made.viewModule(page.channel, 1);
-            await h.turn();
-            expect(page.got).toEqual([{ kind: "view-module", id: 1, ok: false, message: "only the network's terminal page runs an app's terminal view" }]);
-        }
-        expect(h.asked).toEqual([]);
-    });
-    it("which apps have a view: nothing is told to a page", async () => {
-        const h = host({ tokens: WASM, www: WASM });
-        const other = h.page("tokens");
-        h.made.views(other.channel, 3, ["www", "tokens"]);
-        await h.turn();
-        expect(other.got).toEqual([{ kind: "views", id: 3, apps: [] }]);
-        expect(h.asked).toEqual([]);
     });
 });

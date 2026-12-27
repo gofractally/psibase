@@ -439,7 +439,7 @@ const settings = openSettings({
    frame for), there is no field that names one; the account is the one the
    page's host runs as, and a request for another is refused
    (`another-account`); a name is `[a-z0-9][a-z0-9._-]{0,63}`; at most
-   262,144 bytes. The terminal page is given nothing. NOBODY IS ASKED
+   262,144 bytes. NOBODY IS ASKED
    ANYTHING: a locked vault is the code `locked`, and the helper keeps the
    device's copy and tries again at the next load. Changed bytes, or bytes
    sealed for another app, account or name: `refused`.
@@ -819,31 +819,29 @@ And by who is hostile:
    without signing is a new request of the vault.)
 2. What the person had typed is gone after the round, unless your app
    keeps its own draft.
-3. The terminal page in the dock: its channel is not one the dock leads
-   for; the same answer, no word.
-4. A send in a role (the dock sends it, for the account acted as) was not
+3. A send in a role (the dock sends it, for the account acted as) was not
    read for this piece: nothing here is claimed of it.
-5. A browser that keeps the supervisor frame's storage apart from the
+4. A browser that keeps the supervisor frame's storage apart from the
    sign-in page's: the frame's note for that page may not be seen there.
    The dock's round does not need it: it says the cause in its address,
    and the sign-in page takes the account from its own record, and from
    the frame's note only where it has none
    (`Supervisor/ui/src/sign-in/key-again.ts`). An app's page in a tab of
    its own still does.
-6. An app's page at its own address still draws and acts where the app has
+5. An app's page at its own address still draws and acts where the app has
    not handed its address to Home (gofractally/psibase#2892).
-7. A LIVE QUERY that sends a transaction of its own has no one answer to
+6. A LIVE QUERY that sends a transaction of its own has no one answer to
    wait for: it ends in its plugin's words as before, and nobody is led.
-8. What the person does in the dock's OWN UI (a call the dock makes on its
+7. What the person does in the dock's OWN UI (a call the dock makes on its
    own channel with their press behind it, section 14) is answered
    `key-needed` like any call; the dock does not lead for its own.
-9. The other places that find the vault locked (sealing, an app's own
+8. The other places that find the vault locked (sealing, an app's own
    keys, a key ask, a question about a background transaction) give their
    words and no lead.
-10. The tab's list of accounts it was taken for holds 16. A tab taken for
-    a seventeenth lets the oldest go, and that account could then be taken
-    once more with nobody pressing and nothing signed: only after sixteen
-    other accounts were each signed in to and taken in the same tab.
+9. The tab's list of accounts it was taken for holds 16. A tab taken for
+   a seventeenth lets the oldest go, and that account could then be taken
+   once more with nobody pressing and nothing signed: only after sixteen
+   other accounts were each signed in to and taken in the same tab.
 
 ## Rules that do not change
 
