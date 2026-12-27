@@ -210,11 +210,21 @@ export const forgetAccountKey = async (account: string): Promise<void> => {
  * none: the vault's own storage is then closed by the first page of the vault that starts (`forgetStaleKeys`).
  *
  * NOT INSIDE `forgetAccountKey`: its other callers take away a key that is no longer the account's, and sign nobody out.
+ *
+ * EACH OF THE THREE IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
+ * does not leave the others undone: a key that could not be deleted still has its vault locked (it then signs nothing:
+ * `signWithKept`) and its grants dropped, and a vault that could not be locked still has its key deleted. The sign-out
+ * fails once all three were tried, with the first failure.
  */
 export const signedOutHere = async (account: string): Promise<void> => {
-    await forgetAccountKey(account);
-    await dropGrant(account);
-    for (const id of await store.vaultIdsOf(account)) await store.lock(id, false);
+    const failures: unknown[] = [];
+    const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
+    await tried(() => forgetAccountKey(account));
+    await tried(() => dropGrant(account));
+    await tried(async () => {
+        for (const id of await store.vaultIdsOf(account)) await store.lock(id, false);
+    });
+    if (failures.length) throw failures[0];
 };
 
 /**

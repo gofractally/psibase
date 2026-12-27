@@ -18,6 +18,10 @@
 // store over a stand-in for the browser's databases and with its modules loaded anew. They share what one host's
 // documents share: the node and the cookies. A frame shares a page's storage where it is given it.
 //
+// A STORE THAT FAILS: the stand-in can be made to fail at one operation on one kind of id (`failing`), as a browser's
+// store ends a transaction with an error and leaves the row as it was. Each of the sign-out's three steps is tried
+// whatever became of the others (the last section but one).
+//
 // HELD ELSEWHERE, and not said twice here: an open vault takes a new passkey at that passkey's first use, and a locked
 // one refuses it (portable.test.ts, "more than one passkey"); the holder's own Lock (own-keys.test.ts, "use nothing of
 // a vault that is locked").
@@ -40,6 +44,12 @@ const VAULT_DB = "psibase-vault";
 type Rows = Map<string, unknown>;
 /** What a browser keeps for the vault's host in ONE storage: each database's rows, by the database's name. */
 type Kept = Map<string, Rows>;
+/** What the browser's store is made to fail at: `op` on a row whose id begins with `id`. */
+type Failing = { op: "delete" | "put"; id: string };
+/** Where the store fails, for one test. As the browser's: the transaction ends with an error and the row is as it was. */
+let failing: Failing[];
+/** What a transaction that was made to fail ends with: it says which. */
+const storeFailed = (at: Failing) => `the store failed: ${at.op} ${at.id}`;
 /** The browser's databases over `kept`, as far as the vault uses them. (No cursor: what is swept with one before a passkey's use is held fails, and the holding goes on, passkey/held.ts.) */
 const databases = (kept: Kept) => {
     const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
@@ -51,18 +61,26 @@ const databases = (kept: Kept) => {
         createObjectStore: () => undefined,
         close: () => undefined,
         transaction: () => {
-            const tx: { oncomplete?: () => void; onerror?: () => void; objectStore: () => unknown } = {
+            /** Where the store is made to fail at this (`failing`): the transaction's error, and nothing done. */
+            const refused = (op: Failing["op"], id: string) => {
+                const at = failing.find((f) => f.op === op && id.startsWith(f.id));
+                if (!at) return undefined;
+                tx.error = new Error(storeFailed(at));
+                queueMicrotask(() => tx.onerror?.());
+                return { result: undefined };
+            };
+            const tx: { oncomplete?: () => void; onerror?: () => void; error?: Error; objectStore: () => unknown } = {
                 objectStore: () => ({
                     get: (id: string) => request(tx, rows.get(id)),
                     // (A row is kept under its own id, or under the key given beside it: what a passkey unlocked, passkey/held.ts.)
-                    put: (row: { id?: string }, key = String(row.id)) => (rows.set(key, row), request(tx, key)),
+                    put: (row: { id?: string }, key = String(row.id)) => refused("put", key) ?? (rows.set(key, row), request(tx, key)),
                     // (As the browser's: a row of that id is there already, and the transaction fails.)
                     add: (row: { id: string }) => {
                         if (!rows.has(row.id)) return rows.set(row.id, row), request(tx, row.id);
                         queueMicrotask(() => tx.onerror?.());
                         return { result: undefined };
                     },
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
+                    delete: (id: string) => refused("delete", id) ?? (rows.delete(id), request(tx, undefined)),
                     getAllKeys: () => request(tx, [...rows.keys()]),
                 }),
             };
@@ -90,6 +108,7 @@ interface Place {
     session: typeof import("./session");
     store: typeof import("./store");
     epoch: typeof import("./enter/epoch");
+    grants: typeof import("./enter/kept");
 }
 
 /** What one host's documents share: the cookies. */
@@ -127,6 +146,7 @@ const open = async (kind: "own" | "frame", kept: Kept = new Map()): Promise<Plac
     place.session = await import("./session");
     place.store = await import("./store");
     place.epoch = await import("./enter/epoch");
+    place.grants = await import("./enter/kept");
     if (kind === "own") await place.store.markOwnPage();
     return place;
 };
@@ -136,6 +156,7 @@ beforeEach(() => {
     node = CHAIN;
     offline = false;
     asked = [];
+    failing = [];
     vi.stubGlobal("document", {
         get cookie() {
             return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
@@ -329,6 +350,94 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
             expect(asked).toEqual(toldNode);
             offline = false;
             expect([await vault(own), await vault(moved)]).toEqual(["locked", "locked"]);
+        });
+    }
+});
+
+/** Every row of the vault's database in `place`'s storage, by its id. */
+const rows = (place: Place) => place.kept.get(VAULT_DB)!;
+
+describe("ONLY A VAULT IS FOUND UNDER AN ACCOUNT'S NAME (store.ts `vaultIdsOf`: a vault's id is a chain's id in hex, then the name)", () => {
+    it("a record of another kind is not named, whatever its id ends with or is, and neither sign-out changes a byte of it", async () => {
+        const own = await open("own");
+        await signIn(await open("frame", own.kept), PASSKEY);
+        // A RECORD OF ANOTHER KIND WHOSE ID ENDS WITH THE ACCOUNT'S NAME, after a word that is no chain's id. No code of
+        // the vault's keeps one of that form today (every other kind's id has more after its word, or is one word), so
+        // it is put by the store's own door. It holds what a lock takes from a vault: a lock that reached it would show.
+        const other = { id: `note:${ACCOUNT}`, cache: { iv: new Uint8Array(12).fill(1), data: new Uint8Array(4).fill(2) } };
+        await at(own).store.putRecord(structuredClone(other));
+        // AND ONE THE VAULT'S OWN CODE KEEPS: the mark its page leaves (store.ts `markOwnPage`), whose whole id is a name
+        // an account can have.
+        expect(rows(own).has("own-page"), "the page's mark is kept under that id").toBe(true);
+        const named = { underTheName: await own.store.vaultIdsOf(ACCOUNT), underTheMarksId: await own.store.vaultIdsOf("own-page") };
+        // (That record after each of the two sign-outs, one after the other.)
+        const after: unknown[] = [];
+        for (const [, out] of SIGN_OUTS) {
+            await out(await open("frame", own.kept));
+            after.push(structuredClone(rows(own).get(other.id)));
+        }
+        expect({ named, after }).toStrictEqual({ named: { underTheName: [`${bytesToHex(CHAIN)}:${ACCOUNT}`], underTheMarksId: [] }, after: [other, other] });
+    });
+});
+
+describe("A STEP OF THE SIGN-OUT THAT FAILS DOES NOT LEAVE THE OTHERS UNDONE (keystore.ts `signedOutHere`): each of the three is tried whatever became of the others, and the sign-out fails with the first failure once all three were", () => {
+    const KEY = { op: "delete", id: "key:" } as const;
+    const GRANT = { op: "delete", id: "grant:" } as const;
+    const LOCK = { op: "put", id: `${bytesToHex(CHAIN)}:` } as const;
+    /**
+     * ONE STORAGE THAT HOLDS ALL THREE THINGS OF THE ACCOUNT: its signing key and its vault (it signed in with its
+     * passkey), and a grant, kept by the code a frame of the vault's keeps one with (enter/kept.ts). `out` is told to a
+     * frame WHILE THE STORE FAILS at `where`. What the sign-out ended with (the failure's words), and what is left.
+     */
+    const signedOutWhile = async (out: (told: Place) => Promise<unknown>, where: readonly Failing[]) => {
+        const own = await open("own");
+        const under = await open("frame", own.kept);
+        await signIn(under, PASSKEY);
+        await at(under).grants.keepGrant({
+            chainId: CHAIN,
+            account: ACCOUNT,
+            app: "notes",
+            epoch: 0,
+            time: 0,
+            partitionSecret: new Uint8Array(32).fill(1),
+            signingKey: signingKey(PASSKEY),
+            serviceSecret: new Uint8Array(32).fill(2),
+            settingsKey: new Uint8Array(32).fill(3),
+            imported: {},
+            erasable: {},
+        });
+        /** What the storage holds of the account now: a signing key, a grant, and whether its vault is open. */
+        const holds = async () => {
+            const ids = [...rows(own).keys()];
+            return { key: ids.some((id) => id.startsWith("key:")), grant: ids.some((id) => id.startsWith("grant:")), vault: await vault(own) };
+        };
+        expect(await holds(), "before the sign-out").toEqual({ key: true, grant: true, vault: "unlocked" });
+        const told = await open("frame", own.kept);
+        failing = [...where];
+        const ended = await out(told).then(
+            () => "answered",
+            (e: unknown) => (e instanceof Error ? e.message : String(e)),
+        );
+        failing = [];
+        return { under, said: { ended, ...(await holds()) } };
+    };
+
+    for (const [name, out] of SIGN_OUTS) {
+        it(`${name}, THE KEY'S DELETION FAILS: the vault is locked and the grant is gone all the same, the key that could not be deleted signs nothing, and the sign-out fails with that failure`, async () => {
+            const { under, said } = await signedOutWhile(out, [KEY]);
+            expect({ ...said, signs: await signs(under, signingKey(PASSKEY)) }).toEqual({ ended: storeFailed(KEY), key: true, grant: false, vault: "locked", signs: "locked" });
+        });
+
+        it(`${name}, THE GRANT'S DELETION FAILS: the key is gone and the vault is locked all the same, and the sign-out fails with that failure`, async () => {
+            expect((await signedOutWhile(out, [GRANT])).said).toEqual({ ended: storeFailed(GRANT), key: false, grant: true, vault: "locked" });
+        });
+
+        it(`${name}, THE LOCK'S SAVE FAILS: the key and the grant are gone all the same, and the sign-out fails with that failure`, async () => {
+            expect((await signedOutWhile(out, [LOCK])).said).toEqual({ ended: storeFailed(LOCK), key: false, grant: false, vault: "unlocked" });
+        });
+
+        it(`${name}, THE KEY'S DELETION AND THE LOCK'S SAVE BOTH FAIL: the grant is gone all the same, and the sign-out fails with the FIRST of the two failures`, async () => {
+            expect((await signedOutWhile(out, [KEY, LOCK])).said).toEqual({ ended: storeFailed(KEY), key: true, grant: false, vault: "unlocked" });
         });
     }
 });
