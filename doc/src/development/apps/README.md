@@ -304,7 +304,13 @@ answer comes back as bytes, not JSON text.
 | `High` | Moving value, changing settings | Same, shown as a high-trust request |
 | `Max` | Things only this app itself should ever do | Refused unless the caller is on the whitelist |
 
-A plugin calling itself always passes, as does the app the user is on when it calls its own plugin. `whitelist = ["www", ...]` lets named apps through without a prompt. The strings in `capabilities()` are what the user reads when asked, so write them as things a person would recognise.
+A plugin calling itself always passes, as does the app the user is on when it calls its own
+plugin. `whitelist = [...]` lets the accounts it names through without a prompt. Name there only
+accounts that your plugin's own package makes, or that a package it depends on makes: such an
+account exists, and belongs to whoever installed the packages, wherever your plugin is installed.
+Any other name belongs to whoever registers it on that network, and the right to call unasked goes
+with the name. The strings in `capabilities()` are what the user reads when asked, so write them
+as things a person would recognise.
 
 **Types across the boundary.** Parameters are scalars. Account names and decimal amounts are `string`. Structured results are WIT `record`s. Do not pass JSON text as an argument or a result, with the one exception of `authorized.graphql`.
 
@@ -381,7 +387,11 @@ Suppose your app needs the user's token balances.
 2. Call it from **your plugin**: `tokens::plugin::helpers::get_user_balances()` (the signed-in user's own balances).
 3. Return what your UI needs from your own plugin function, as a typed record.
 
-The tokens plugin decides whether your app may have the answer. Its function is `authorized(High, whitelist = [...])`, so the first time, the user is asked whether your app may do this; the call is abandoned and the user repeats the action after approving. Design the screen so that repeating is natural.
+The tokens plugin decides whether your app may have the answer. Its function is
+`authorized(High, whitelist = [RESOURCE_APP])`: the one account on its list is the network's
+resource app (`vserver`), made by a package that the Tokens package depends on. Your app is not on
+that list, so the first time, the user is asked whether your app may do this; the call is abandoned
+and the user repeats the action after approving. Design the screen so that repeating is natural.
 
 When you write the function another app will call, you are deciding what that app learns. Return the least that serves the purpose: one balance, not the list; yes or no, not the amount. That decision lives in your plugin, not in your service, and no chain state records it.
 

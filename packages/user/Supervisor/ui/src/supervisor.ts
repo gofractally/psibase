@@ -29,23 +29,11 @@ import type { OwnKeys } from "./host/app-keys";
 import type { HttpRequest, HttpResponse } from "./host-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
-import {
-    KNOWS_EVERY_USER,
-    NeedsUser,
-    NotAllowed,
-    PERMISSIONS_SERVICE,
-    type PageTurn,
-    UNAUTHORIZED_CODE,
-    VIEW_INTERFACE,
-    VIEW_PLUGIN,
-    withStorageMark,
-} from "./live/home-page";
-import { loadGuestSession } from "./guest-session";
 import { type OwnEventsIdentity, ownEventsTokenIs } from "./own-events";
 import { failureWords, getPushRefusal, getRecoverableError } from "./plugin/errors";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
-import { noteFor, warm } from "./plugin/prefetch";
+import { fetchLastUsed } from "./plugin/prefetch";
 import { getServiceMap } from "./plugin/service-context";
 import { withTransactionLock } from "./transaction-lock";
 import {
@@ -67,7 +55,6 @@ import {
 } from "./plugin/plugin-host";
 import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
-import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, placedLast, signed, signedButApart, takenUpKey, vaultSaid } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
@@ -82,7 +69,6 @@ import {
     assert,
     chainIdPromise,
     isEmbedded,
-    networkName,
     networkNamePromise,
     serviceFromOrigin,
     setQueryToken,
@@ -127,17 +113,6 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("transact", "query-auth"),
     pluginId("clientdata", "plugin"),
 ];
-
-// The host named after the network serves the network's home, `www`: its
-//   plugins are those of the "www" service.
-const toHomeAlias = async <T extends { service: string }>(
-    id: T,
-): Promise<T> => {
-    const network = await networkNamePromise;
-    return network && id.service === network
-        ? { ...id, service: "www" }
-        : id;
-};
 
 // Control-flow signal thrown to unwind out of a plugin call.
 //
@@ -269,19 +244,11 @@ export class Supervisor implements AppInterface {
             "Redundant setting parent origination",
         );
 
-        const service = serviceFromOrigin(callerOrigin);
-
-        if (service === networkName) {
-            this.parentOrigination = {
-                app: "www",
-                origin: callerOrigin,
-            };
-        } else {
-            this.parentOrigination = {
-                app: service,
-                origin: callerOrigin,
-            };
-        }
+        // (The app is the first label of the page's host, for every host: the network's own name gives a page nothing.)
+        this.parentOrigination = {
+            app: serviceFromOrigin(callerOrigin),
+            origin: callerOrigin,
+        };
     }
 
     // This step loads the full plugin tree (downloading + parsing + JCO transpiling)
@@ -301,7 +268,7 @@ export class Supervisor implements AppInterface {
         try {
             // Everything this app needed last time is asked for now, in one
             // go, so the walk below finds it already here.
-            warm(this.parentOrigination?.app ?? "supervisor", getServiceMap);
+            fetchLastUsed(this.parentOrigination?.app ?? "supervisor", getServiceMap);
             await chainIdPromise;
 
             if (plugins.length === 0) {
@@ -608,7 +575,8 @@ export class Supervisor implements AppInterface {
         try {
             // ASKED ONLY OF A PLUGIN THAT EXPORTS THE HOOK, known from its own list of exports and not by trying: a
             // service whose plugin has none (or has no plugin) is said in the plain line, silently.
-            const plugin = await toHomeAlias({ service: action.service, plugin: "plugin" });
+            await networkNamePromise;
+            const plugin = { service: action.service, plugin: "plugin" };
             // (In the one queue of entries, as every call is: a load never runs beside a call.)
             const look = async () => {
                 this.setParentOrigination(callerOrigin);
@@ -638,7 +606,8 @@ export class Supervisor implements AppInterface {
         try {
             const service = await this.rolesAuthService(callerOrigin, account);
             if (!service) return undefined;
-            const plugin = await toHomeAlias({ service, plugin: "plugin" });
+            await networkNamePromise;
+            const plugin = { service, plugin: "plugin" };
             // (Asked only of a plugin that exports the hook, in the one queue of entries: as `rolesRender`.)
             const look = async () => {
                 this.setParentOrigination(callerOrigin);
@@ -1034,7 +1003,6 @@ export class Supervisor implements AppInterface {
             try {
                 progressFor(callerOrigin);
                 await networkNamePromise;
-                plugin = await toHomeAlias(plugin);
                 this.setParentOrigination(callerOrigin);
                 await this.preload([plugin]);
                 const json = this.plugins.getPlugin(plugin).plugin.getJson();
@@ -1064,7 +1032,7 @@ export class Supervisor implements AppInterface {
                 progressFor(callerOrigin);
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
-                await this.preload(await Promise.all(plugins.map(toHomeAlias)));
+                await this.preload(plugins);
             } catch (e) {
                 result = e;
             } finally {
@@ -1101,78 +1069,13 @@ export class Supervisor implements AppInterface {
     }
 
     // Calls from this tab run one at a time: the loader and the call context
-    // belong to the tab and are not re-entrant. A page's call, the feed's
-    // turns, the questions about who is signed in and a client plugin's
+    // belong to the tab and are not re-entrant. A page's call, the
+    // questions about who is signed in and a client plugin's
     // transaction (`hostSubmit`, which is one entry from its first check to
     // its end, the wait for the vault's signature included) are entries of
     // this queue. A page's preload and getJson are not, except while a
     // client plugin's transaction is open (`behindHostTransaction`).
     private entryQueue: Promise<unknown> = Promise.resolve();
-
-    // ------------------------------------------------ fetching ahead
-    //
-    // What a page asked to have fetched ahead for someone about to open
-    // other apps (warm.ts, which holds the rules).
-    async warm(callerOrigin: string, id: string, asked: unknown) {
-        const apps = namedApps(asked);
-        const reply = (report: unknown) =>
-            window.parent.postMessage(buildFunctionCallResponse(id, report), callerOrigin);
-        const no = await whyNot(callerOrigin).catch(() => "it could not be fetched");
-        if (no) return reply(refused(apps, no));
-        if (!(await this.signedIn(callerOrigin).catch(() => false)))
-            return reply(refused(apps, "nobody is signed in"));
-        // The rest takes its time, when the browser is idle, and is not
-        // waited for here: no call of the page is held up by it.
-        void warmApps(apps, (app, roots) => this.prepareFor(app, roots)).then(
-            reply,
-            () => reply(refused(apps, "it could not be fetched")),
-        );
-    }
-
-    // For warm.ts: whether an account is signed in where the request came
-    // from (the home page's own app). Asked of the accounts plugin, in a
-    // turn of its own; nothing the page says is believed.
-    private signedIn(callerOrigin: string): Promise<boolean> {
-        const run = async () => {
-            await this.seedFromVault(callerOrigin).catch(() => undefined);
-            try {
-                await networkNamePromise;
-                this.setParentOrigination(callerOrigin);
-                await this.preload([pluginId("host", "auth")]);
-                return !!this.supervisorCall(
-                    getCallArgs("host", "accounts", "api", "get-current-user", []),
-                );
-            } finally {
-                this.plugins.disposeAll();
-                this.cleanupSessionState();
-            }
-        };
-        const next = this.entryQueue.then(run, run);
-        this.entryQueue = next.catch(() => undefined);
-        return next;
-    }
-
-    // For warm.ts: fetches and prepares `roots` and everything they need
-    // (the loader's own walk: download, read, translate, compile; what it
-    // works out is kept on the device as for any call), and notes them as
-    // plugins of `app`, so that the app's page asks for all of them at
-    // once when it is opened. None of them is run, and none joins this
-    // page's own plugins: they are loaded in a set of their own, which is
-    // dropped.
-    private async prepareFor(app: string, roots: QualifiedPluginId[]): Promise<number> {
-        const seen: QualifiedPluginId[] = [];
-        const plugins = new Plugins(
-            this,
-            (id) => seen.push(id),
-            () => undefined,
-        );
-        const loader = new PluginLoader(plugins);
-        loader.trackPlugins(await Promise.all(roots.map(toHomeAlias)));
-        await loader.processPlugins();
-        await loader.awaitReady();
-        noteFor(app, seen);
-        return seen.length;
-    }
 
     // STOPGAP (#2311 phase 4), for own-events.ts only: the app the calling
     // page belongs to and the signed-in user's query token for it. It takes
@@ -1207,7 +1110,7 @@ export class Supervisor implements AppInterface {
      * UNDER THE DOCK THE APP IS ENTERED AS THE DOCK'S ACCOUNT, BY THIS FRAME, WITH NO ROUND (2026-12-10; the owner:
      * "I shouldn't have to sign in to every app with a redirect").
      *
-     * An app's page that uses this legacy frame (Favor; any page that asks `getSupervisor()`) is served here as
+     * An app's page that uses this legacy frame (any page that asks `getSupervisor()`) is served here as
      * whoever THE APP is entered as on this device: a record the sign-in page writes when the visitor chooses an
      * account for the app ("Continue as"). In the dock that was one round per app, per account. The dock's rule is
      * ONE ACCOUNT FOR EVERY APP IN IT, THE DOCK'S, and a page that uses `clientPlugin()` there already acts as it
@@ -1401,8 +1304,7 @@ export class Supervisor implements AppInterface {
         const run = async () => {
             await networkNamePromise;
             // (The app as the plugins know it: `setParentOrigination`, which the call below sets for this origin itself.)
-            const service = serviceFromOrigin(callerOrigin);
-            const app = service === networkName ? "www" : service;
+            const app = serviceFromOrigin(callerOrigin);
             if (!app) throw new Error("not an app's page");
             await this.lockedEntry(
                 window.origin,
@@ -1558,7 +1460,7 @@ export class Supervisor implements AppInterface {
               answers: Uint8Array[] | undefined;
               left: boolean;
               /**
-               * The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal); and,
+               * The app it is for and, where that is not the page's own, the page that shows it (Home); and,
                * for a transaction no page asked for (`HostTransaction.background`), that it is one, with the words its
                * host gave for it: for the log of what is sent.
                */
@@ -1790,8 +1692,8 @@ export class Supervisor implements AppInterface {
     // before `start-tx`. (When signing moves to the vault's origin this is
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
-    // `shell`: set for the network's terminal page only (host/shell.ts): then `app` is the app its channel is the
-    // view of, and the session that is checked, and asked of the key store, is the terminal page's own.
+    // `shell`: set for the dock's page only (host/shell.ts): then `app` is the app its channel is the
+    // view of, and the session that is checked, and asked of the key store, is the dock's own.
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
@@ -1942,13 +1844,13 @@ export class Supervisor implements AppInterface {
                 // nothing below reads `callerOrigin` again.
                 const originApp = this.parentOrigination?.app;
                 assertTruthy(originApp, "Not an app of this network");
-                // THE NETWORK'S TERMINAL PAGE (host/shell.ts): a transaction that names the app it is for
-                // (`view`) is taken only when the origin recorded just now is the terminal page's; then the
-                // check is made for that app with the terminal page as the session (consent.ts, `shell`).
-                // From any other origin a transaction that names a view is refused.
+                // THE DOCK (host/shell.ts): a transaction that names the app it is for (`view`) is taken
+                // only when the origin recorded just now is the dock's; then the check is made for that
+                // app with the dock as the session (consent.ts, `shell`). From any other origin a
+                // transaction that names a view is refused.
                 const { isShell } = await import("./host/shell");
                 if (transaction.view !== undefined && !isShell(originApp))
-                    throw new Error("host: only the network's terminal page speaks for an app it names");
+                    throw new Error("host: only the dock speaks for an app it names");
                 const shell = transaction.view !== undefined ? originApp : undefined;
                 const app = transaction.view ?? originApp;
                 // Refused before any plugin is loaded: an empty list, and
@@ -2180,7 +2082,7 @@ export class Supervisor implements AppInterface {
                         // (b) NOTHING RUNS BETWEEN ROUNDS. This whole
                         //     function body is one entry of `entryQueue`,
                         //     the wait below included. A legacy page's
-                        //     call, the feed's turns, the identity
+                        //     call, the identity
                         //     questions and another `hostSubmit` are
                         //     entries of that queue always. A page's
                         //     preload and getJson are not (they are on the
@@ -2329,157 +2231,6 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
-    // For live/ only (the feed of the user's installed apps; the rules are
-    // in live/home-page.ts): one turn with the plugins, made AS THE PAGE at
-    // `pageOrigin`. It takes its turn like any plugin call, and like one it
-    // ends with every plugin instance discarded.
-    //
-    // The calls are made as the app of that origin, exactly as that page's
-    // own plugin calls are, so each plugin's authorization decides what the
-    // page may read. Whether the page may have a turn at all is decided by
-    // live/grants.ts from `caller` and `user`, which this reports. `app`,
-    // if given, is the installed app whose plugin is loaded: `view` calls
-    // its `host:home/view` and no other function, and `token` is the
-    // signed-in user's query token for that same app.
-    asPage<T>(
-        pageOrigin: string,
-        app: string | undefined,
-        run: (turn: PageTurn) => T,
-    ): Promise<T> {
-        const turn = async () => {
-            // (Where this frame is kept apart from the sign-in pages: who the page's app is entered as is taken up first.)
-            await this.seedFromVault(pageOrigin).catch(() => undefined);
-            try {
-                const began = performance.now();
-                // The page that the turn is for is told of the components
-                // it brings in (the first turn of a page; later ones find
-                // them here and report nothing).
-                progressFor(pageOrigin, began);
-                await networkNamePromise;
-                this.setParentOrigination(pageOrigin);
-                const caller = this.parentOrigination?.app;
-                assertTruthy(caller, "Not an app of this network");
-                await this.preload([
-                    pluginId("host", "auth"),
-                    pluginId(PERMISSIONS_SERVICE, "plugin"),
-                    ...(app ? [pluginId(app, VIEW_PLUGIN)] : []),
-                ]);
-                await this.plugins.instantiateAll();
-                const loadMs = performance.now() - began;
-
-                return await withTransactionLock(async () => {
-                    this.context = this.getCallContext();
-                    // An empty transaction context, as every plugin call has.
-                    const emptyTx = () =>
-                        this.supervisorCall(
-                            getCallArgs("transact", "admin", "admin", "start-tx", []),
-                        );
-                    emptyTx();
-                    // Set when the user is to be asked: the stored
-                    // question must be left as it is.
-                    let asking = false;
-                    try {
-                        // Who is signed in, and the storage entries that
-                        // was read from: live/ watches those between turns.
-                        const [current, userKeys] = withStorageMark(() =>
-                            this.supervisorCall(
-                                getCallArgs("host", "accounts", "api", "get-current-user", []),
-                            ),
-                        );
-                        const user: string | undefined = current ?? undefined;
-                        // The user's token kept for an app they signed in
-                        // to on this device. A token is the user's at any
-                        // host (gofractally/psibase#2328), so which app it
-                        // was kept for only says where they signed in.
-                        const tokenKeptFor = (of: string): string | undefined =>
-                            (user &&
-                                this.supervisorCall(
-                                    getCallArgs("host", "auth", "api", "get-active-query-token", [of, user]),
-                                )) ||
-                            undefined;
-                        // The token `app`, the app named to this turn, is
-                        // queried with: the user's, if they signed in to
-                        // that app here. An app that may know every user
-                        // is asked with the token of the page that asks,
-                        // where the user is signed in.
-                        const token: string | undefined = app
-                            ? (tokenKeptFor(app) ??
-                              (KNOWS_EVERY_USER.has(app) ? tokenKeptFor(caller) : undefined))
-                            : undefined;
-                        const view = (method: string, params: unknown[]) => {
-                            assertTruthy(app, "This turn names no app");
-                            try {
-                                return this.call(
-                                    getCallArgs(app, VIEW_PLUGIN, VIEW_INTERFACE, method, params),
-                                );
-                            } catch (e) {
-                                // The plugin would ask the user (there is
-                                // nobody to ask: this is not the user's
-                                // call), or said no. Never bypassed.
-                                const refused =
-                                    typeof e === "object" &&
-                                    e !== null &&
-                                    getRecoverableError(e)?.code === UNAUTHORIZED_CODE;
-                                if (e instanceof PromptSignal || refused)
-                                    throw new NotAllowed();
-                                throw e;
-                            }
-                        };
-                        // The permission prompt plugins use, asked by the
-                        // supervisor (so it is the one asked about) on
-                        // behalf of nobody: whether `user` trusts `caller`
-                        // with what `words` say. `caller` is the page's
-                        // app as worked out above, never an argument.
-                        const askUser = (words: string): boolean => {
-                            try {
-                                return (
-                                    this.supervisorCall(
-                                        getCallArgs(PERMISSIONS_SERVICE, "plugin", "api", "is-authorized", [
-                                            caller,
-                                            "high",
-                                            ["", "", words],
-                                            "live-apps",
-                                            [],
-                                        ]),
-                                    ) === true
-                                );
-                            } catch (e) {
-                                if (!(e instanceof PromptSignal && e.kind === "prompt")) throw e;
-                                asking = true;
-                                throw new NeedsUser();
-                            }
-                        };
-                        // What the node admits the events socket with:
-                        // the guest's token, or else the user's, from the
-                        // page that asks.
-                        const admission = (): string | undefined =>
-                            loadGuestSession()?.token ?? tokenKeptFor(caller);
-                        const result = run({ caller, user, userKeys, token, admission, loadMs, view, askUser });
-                        // The instances are disposed below: nothing may
-                        // be left to run after this returns.
-                        assert(
-                            typeof (result as any)?.then !== "function",
-                            "A turn with the plugins must be synchronous",
-                        );
-                        return result;
-                    } finally {
-                        // A view only reads. There is no finish-tx here:
-                        // whatever a plugin added to the transaction is
-                        // thrown away, never signed and never sent.
-                        if (!asking) emptyTx();
-                    }
-                });
-            } finally {
-                progressOver();
-                this.plugins.disposeAll();
-                this.cleanupSessionState();
-            }
-        };
-        const next = this.entryQueue.then(turn, turn);
-        this.entryQueue = next.catch(() => undefined);
-        return next;
-    }
-
     // This is an entrypoint for apps to call into plugins.
     async entry(
         callerOrigin: string,
@@ -2540,7 +2291,6 @@ export class Supervisor implements AppInterface {
             // call, `seedFromVault`: no page asked for it and there is nobody to tell.)
             if (!id.startsWith(OWN_CALL)) progressFor(callerOrigin, since);
             await networkNamePromise;
-            args = await toHomeAlias(args);
             this.setParentOrigination(callerOrigin);
 
             // This is the time-intensive step. It includes: downloading, parsing, and transpiling the

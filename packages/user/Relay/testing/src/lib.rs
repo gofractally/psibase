@@ -861,6 +861,20 @@ impl TestChain {
         Ok(())
     }
 
+    /// THE BUDGET A TRANSACTION OF `claims` RELAY CLAIMS STATES: what the
+    /// relay's carrier states for the proofs it carries, through the same
+    /// function (`SigningHead::signature_budget`, which is behind the
+    /// `hash_tapos_for` the carrier calls): the one figure for each claim,
+    /// under this chain's pair. No check by `verify-rly` is measured, so
+    /// nothing here says the figure covers one.
+    fn carried_budget(&self, claims: usize) -> u16 {
+        self.chain
+            .signing_head()
+            .expect("the chain has no block yet for a transaction to name")
+            .signature_budget(claims)
+            .expect("the chain's limit does not cover the figure for each claim")
+    }
+
     /// PUSHES A TRANSACTION WITH THESE CLAIMS AND CLAIM PROOFS AS THEY
     /// ARE: for a test that gives a claim or a proof relay's carriers
     /// never would.
@@ -876,6 +890,7 @@ impl TestChain {
             claims,
         };
         self.chain.fill_tapos(&mut trx, 2);
+        trx.tapos.claimBudget = self.carried_budget(trx.claims.len());
         let trace = self.chain.push(&SignedTransaction {
             transaction: psio::pssz::Nested::new(&trx).unwrap(),
             proofs: proofs.into_iter().map(Into::into).collect(),
@@ -901,6 +916,7 @@ impl TestChain {
             claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
+        trx.tapos.claimBudget = self.carried_budget(trx.claims.len());
         let trace = self.chain.push(&SignedTransaction {
             transaction: psio::pssz::Nested::new(&trx).unwrap(),
             proofs: proofs
@@ -926,6 +942,7 @@ impl TestChain {
             claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
+        trx.tapos.claimBudget = self.carried_budget(trx.claims.len());
         self.chain.push(&SignedTransaction {
             transaction: psio::pssz::Nested::new(&trx).unwrap(),
             proofs: proofs

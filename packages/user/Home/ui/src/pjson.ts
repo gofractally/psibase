@@ -1,7 +1,7 @@
 // A PJSON DOCUMENT AS PLAIN VALUES. The dock reads two documents that are pjson, as every document of a psibase app
 // is: the network's profile (Branding's PROFILE.md) and the list of the desktop app's downloads (downloads-core.ts).
-// THE DECODER IS PSIO'S OWN (the source the build fetches to external/psio, as the supervisor's `live/psio.ts` takes
-// psio's pssz): no byte is read by hand here. This file only turns what it gives into objects, lists, text and numbers.
+// THE DECODER IS PSIO'S OWN (the source the build fetches to external/psio): no byte is read by hand here. This file
+// only turns what it gives into objects, lists, text and numbers.
 import { PjsonObject, PjsonRows, PjsonString, pjsonDecode } from "../../../../../external/psio/js/src/pjson";
 
 const text = new TextDecoder();

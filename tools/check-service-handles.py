@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """No Rust service or plugin has a database handle as a bare number.
 
-A handle the node gives (kvOpen, kvOpenAt, importHandles) is one of the 64 a
-service has in a transaction until it is closed (kvClose). The library holds
+A handle the node gives (kvOpen, kvOpenAt, importHandles) is one of the 62 a
+service can have open beside the two it starts with, until it is closed
+(kvClose). The library holds
 every handle in a type that closes it when it is dropped (psibase::KvHandle,
 in rust/psibase/src/native.rs), and that is the only way a service or a
 plugin has one: a bare number is closed only where somebody remembered to
@@ -21,6 +22,13 @@ Refused, in a file that is looked at:
   action), and Rust has no visibility that reaches one other crate and not
   a service: so the names are refused here. KvHandle::import is the closing
   form;
+- the two handles a service starts with, by the names the library gives
+  their numbers (STARTING_OWN and STARTING_FAMILY, constants of the raw
+  handle type; gofractally/psibase#3406). The node never closes them and
+  refuses a close of either, which ends the transaction: so a closing type
+  made of one ends it where it is dropped. A service reaches its rows
+  through its tables and psibase::KvHandle, which the library answers from
+  the two;
 - any of these names as the string of a link_name
   (`#[link_name = "kvOpen"] fn open_raw(..)`), which is the same import
   under another name.
@@ -51,7 +59,8 @@ import sys
 
 NODE_CALLS = ('kvOpen', 'kvOpenAt', 'kvClose', 'importHandles')
 BARE_FORMS = ('import_raw', 'psibase_proxy_kv_open', 'psibase_proxy_kv_open_impl')
-NAMES = NODE_CALLS + BARE_FORMS
+STARTING = ('STARTING_OWN', 'STARTING_FAMILY')
+NAMES = NODE_CALLS + BARE_FORMS + STARTING
 
 # Not looked at, and why. Every other *.rs file git tracks is.
 OUT = {
@@ -59,7 +68,8 @@ OUT = {
         'the library: where the calls are made and the closing type is',
     'rust/psibase_service/':
         "the library's handles kept during an action, bare in a fixed table "
-        '(gofractally/psibase#3345)',
+        '(gofractally/psibase#2366), and its use of the two a service starts '
+        'with (gofractally/psibase#3406)',
     'rust/psibase_macros/':
         'the service macro: it writes the stand-ins for the calls in a test '
         'built for the machine it runs on',
@@ -199,6 +209,9 @@ def self_test():
         'unsafe { KvHandle::from_raw(KvHandle::import_raw(opened)) }',
         'let bare = unsafe { psibase::native::psibase_proxy_kv_open(db, p, 0, mode) };',
         'psibase_service::psibase_proxy_kv_open_impl(db, prefix, len, mode)',
+        # the two handles a service starts with, by the library's names
+        'let own = psibase::native_raw::KvHandle::STARTING_OWN;',
+        'let family = unsafe { KvHandle::from_raw(native_raw::KvHandle::STARTING_FAMILY) };',
     ]
     good = [
         '// kvOpen directly; the handle is the same one',
@@ -219,6 +232,8 @@ def self_test():
         'export_handles(&[&handle]);',
         'let bytes = import_raw_bytes(); my_import_raw(); Box::from_raw(pointer);',
         'psibase_proxy_kv_open_impls(); my_psibase_proxy_kv_open();',
+        'const STARTING_OWNER: u32 = 0; let x = MY_STARTING_FAMILY + STARTING_OWN_ROWS;',
+        '// KvHandle::STARTING_OWN is the service\'s own rows',
         # a link_name of something else; one that is not code; the word elsewhere
         '#[link_name = "getuid"] fn uid() -> u32;',
         '#[link_name = "kvOpenAtlas"] fn atlas() -> u32;',

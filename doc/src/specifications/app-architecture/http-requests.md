@@ -17,7 +17,7 @@ flowchart TD
    sites --> E{{was site data found?}} -->|yes| 200
    E -->|no| 404
    C --> R{{root host / no subdomain?}}
-   R -->|yes| homeRedir["redirect to the front page (www)"] --> 307
+   R -->|yes| homeRedir["redirect to the front page (the dock, home)"] --> 307
    R -->|no| SR{{subdomain has HttpServer redirect?}}
    SR -->|yes| sibRedir[redirect to sibling subdomain] --> 307
    SR -->|no| G{{target begins with '/common/'?}}
@@ -39,7 +39,7 @@ Each subdomain can have a query service which provides a `serveSys` action. The 
 
 ## Redirects
 
-The root host (no subdomain) redirects to the network's front page: the `www` subdomain, unless the network chose another app with [SystemService::HttpServer::setFrontPage]. If a subdomain owner configured [SystemService::HttpServer::setRedirect], all requests to that subdomain, `/common/` paths included, are redirected to the destination subdomain (path and query preserved). Both redirects are temporary (307) and sent with `Cache-Control: no-store`: either can be changed, and the next request sees the change.
+The root host (no subdomain) redirects to the network's front page: the dock, at the `home` subdomain, unless the network chose another app with [SystemService::HttpServer::setFrontPage]. (The base system has no other front page.) If a subdomain owner configured [SystemService::HttpServer::setRedirect], all requests to that subdomain, `/common/` paths included, are redirected to the destination subdomain (path and query preserved). Both redirects are temporary (307) and sent with `Cache-Control: no-store`: either can be changed, and the next request sees the change.
 
 ## Common
 

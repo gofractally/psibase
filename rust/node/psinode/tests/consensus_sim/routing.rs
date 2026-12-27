@@ -122,12 +122,20 @@ fn a_producer_with_no_route_is_counted() {
 use psibase::Claim;
 use psinode_net::{Message, RoutingEnvelope, SignedMessage, WasmProducerMessage};
 
-/// A module that does nothing: as a verify service it takes every
-/// signature (what a key the chain's verify service accepts looks like to
-/// a node: `joint.rs` has the same module).
+/// A module that answers `true` (the one byte 01) to whatever it is
+/// asked: as a verify service it takes every signature (what a key the
+/// chain's verify service accepts looks like to a node: `joint.rs` has
+/// the same module).
 fn verify_anything() -> Vec<u8> {
     wat::parse_str(
-        r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const 1)))"#,
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1)))
+  (func (export "tag") (result i32) (i32.const 1)))"#,
     )
     .unwrap()
 }

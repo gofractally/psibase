@@ -106,8 +106,8 @@ import { loadGuestSession, rootHost } from "../guest-session";
 import { serviceFromOrigin } from "../host/origin";
 import { lifeOf } from "../token-life";
 import { accountNamePattern as ACCOUNT_NAME } from "../../../../../shared-ui/lib/account-form.ts";
-import { readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
-import { accountFor, connectedAccounts, heldAccounts, loginFor, rememberChoice, tokenFor } from "./device";
+import { readDestination, resolveAppOrigin, servedAsAsked, siblingOrigin } from "./destination";
+import { accountFor, connectedAccounts, inHere, loginFor, rememberChoice, tokenFor } from "./device";
 import { isFast, setFast } from "./fast-switch";
 import { noteSent } from "./switch-sent";
 import { vaultEnterAs, vaultSharesStorage } from "./passkey";
@@ -579,13 +579,18 @@ const start = async () => {
     // (never entered, logged out of, or an account this browser no longer
     // holds): the node would refuse a switch, and the first entry is the
     // sign-in page's.
+    // AND THE ACCOUNT ASKED FOR MUST BE IN (device.ts `inHere`; gofractally/psibase#3409): one the dock signed out is
+    // in again only by its own log-in, though the record may still say its key is held. No question is asked for it
+    // and nothing is switched: the sign-in page shows the accounts, that one with its log-in, and is not told that
+    // the visitor said yes.
     const now = accountFor(app);
-    if (!now || !heldAccounts().includes(wanted)) return toSignIn();
+    if (!now || !inHere(wanted)) return toSignIn();
     // The host that serves the app. A name that only redirects (the
     // network's bare name, a renamed app) is the sign-in page's to follow:
     // the records are kept under the name it ends at.
-    const appOrigin = await resolveAppOrigin(app);
-    if (new URL(appOrigin).host.split(".")[0] !== app) return toSignIn();
+    // (destination.ts `servedAsAsked`: the origin, only where the app is served under the name asked.)
+    const appOrigin = await servedAsAsked(app);
+    if (appOrigin === undefined) return toSignIn();
     // Already that account: there is nothing to switch.
     if (now === wanted) {
         noteUsed();

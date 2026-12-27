@@ -1,0 +1,26 @@
+# The auth-delg app, described for the build (gofractally/psibase#3422).
+# The tree's own build does not read this file yet.
+account = "auth-delg"
+
+# The service is the crate in service-rs/. (The folder also holds it in
+# C++, src/AuthDelegate.cpp, which is to be a project of its own.)
+[service]
+source = "service-rs"
+
+# The query service is one C++ file.
+[query]
+source = "src/RAuthDelegate.cpp"
+
+# The client plugin: the crate in client-plugin/.
+[plugin]
+
+[pages]
+source = "ui"
+build = "yarn build"
+output = "dist"
+
+# The two lines in which this site's policy is not the one every app's pages
+# get (site-settings/_csp says the same, whole).
+[pages.policy]
+style-src = "'self'"
+frame-src = "supervisor.{{root}}"

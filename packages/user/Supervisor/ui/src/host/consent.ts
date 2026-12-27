@@ -60,9 +60,8 @@
 //                service is `p` (or a service whose FRONT is `p`); `p` is
 //                not on the DENYLIST; the words are plain and short; nothing
 //                is published with it; and ONLY FROM A PAGE THE DOCK
-//                CARRIES (`shell` = the dock, not its terminal page), where
-//                the person is told of it: never from the app's page at its
-//                own address, never from the terminal page. See
+//                CARRIES (`shell` = the dock), where the person is told of
+//                it: never from the app's page at its own address. See
 //                SENT IN THE BACKGROUND, below. Without the mark, `under`
 //                = `p` is refused as it always was.
 //   The branches are exclusive on the broker's fields: `under` with
@@ -121,32 +120,25 @@
 // spoken for this way at all (the DENYLIST, FRONT, `JOINABLE_GUARDED`);
 // and the pinned shapes (fuel, an app's folder, the publication suffix).
 //
-// THE NETWORK'S TERMINAL PAGE (`shell`; ./shell.ts says why it alone may).
-// For a page of the account `cli`, and of no other origin, `p` is the app
-// the page's channel is the view of (the page names it; the frame that
-// read the page's ORIGIN says, as `shell`, that the origin is `cli`'s).
-// Then: the session that must be `u`'s is `cli`'s own (the key store has
-// `cli` entered as `u`; the named app need not be entered at all); and only
-// OWN is signed, narrower than for the app's own page: no `under`, no
-// evidence, and no action of a DENYLIST service (an account-control
-// service's actions stay with its own app's page). A `shell` that is any
-// other name is refused.
+// A PAGE THAT NAMES THE APP IT SPEAKS FOR (`shell`; ./shell.ts says why the
+// dock alone may). The frame that read the page's ORIGIN says, as `shell`,
+// whose origin it is, where the page's channel is the view of another app.
+// ONLY THE DOCK'S MARK IS TAKEN: a `shell` that is any other name is
+// refused, whoever holds the name.
 //
 // THE DOCK (`shell` = `home`; ./shell.ts, gofractally/psibase#2444). For a
 // page of the dock, `p` is the app whose page the dock runs in a frame and
 // names by the window it made for it; the session is the dock's own, which
-// is the ONE session for every app there. Unlike the terminal page, all
-// four branches hold as for the app's own page (the app's page is what
-// runs there): OWN, STANDING, JOINED and evidence, with every "entered as
-// `u`" read of the dock's session. AN ACCOUNT-CONTROL SERVICE'S OWN PAGE
-// THERE SENDS ITS OWN ACTIONS, as from its own address: the dock is
-// implicitly trusted by this host; it is a router that testifies who sent
-// what, and the page it names is the page that runs (the owner's ruling).
-// Only THE TERMINAL PAGE (at its own address, and run by the dock:
-// `terminal`) still sends none of a DENYLIST service's actions. THE ONE
-// EXCEPTION IN THE DOCK: a page of `key-roots` is refused there as it
-// was. Its actions are the host's own (the publication suffix, and the
-// person's remove in the dock, ./publish-roots.ts), never a page's.
+// is the ONE session for every app there. All four branches hold as for
+// the app's own page (the app's page is what runs there): OWN, STANDING,
+// JOINED and evidence, with every "entered as `u`" read of the dock's
+// session. AN ACCOUNT-CONTROL SERVICE'S OWN PAGE THERE SENDS ITS OWN
+// ACTIONS, as from its own address: the dock is implicitly trusted by this
+// host; it is a router that testifies who sent what, and the page it names
+// is the page that runs (the owner's ruling). THE ONE EXCEPTION IN THE
+// DOCK: a page of `key-roots` is refused there as it was. Its actions are
+// the host's own (the publication suffix, and the person's remove in the
+// dock, ./publish-roots.ts), never a page's.
 //
 // EVIDENCE (a claim a verify service of the chain checks against a proof
 // before any action runs; the plugin's `submit_with`) is carried by an OWN
@@ -239,9 +231,9 @@
 //     the user store).
 // THIS IS ALL THAT `under` = THE FILE STORE SIGNS: its plugin keeps no
 // standing permission of the other kind, so a transaction under it that is
-// not in this shape is refused, whatever the plugin said. Never from the
-// terminal page. The file store need NOT be entered as `u`: nothing of the
-// grant is its session's (a device that never opened Files writes too).
+// not in this shape is refused, whatever the plugin said. The file store
+// need NOT be entered as `u`: nothing of the grant is its session's (a
+// device that never opened Files writes too).
 // That the file store's own plugin built the transaction is the broker's
 // word (`under`); the check does not rest on it: whatever is signed this
 // way is these actions, whoever made them, and the worst they do is write
@@ -261,7 +253,7 @@
 //
 // DENYLIST (policy, by service): the account-control services. Their
 // actions are sent from their own apps' pages (OWN; at the app's own
-// address or in the dock, never from the terminal page): never under a
+// address or in the dock): never under a
 // standing permission, never by confirmation, and never as a joined
 // service's, WITH ONE EXCEPTION (`JOINABLE_GUARDED`, the owner's ruling:
 // "the app store asks Home to ask Accounts to setCode; the Accounts client
@@ -285,8 +277,7 @@ import { accountNumberFromString } from "../../../../CommonApi/common/packages/c
 import { checkerAccounts } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
 import type { OwnKeys } from "./app-keys";
 import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
-import { failure } from "./failure";
-import { DOCK_APP } from "./origin";
+import { type NotEntered, failure, markNotEntered } from "./failure";
 import { isShell } from "./shell";
 import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
@@ -376,7 +367,7 @@ const keyVerifier = (service: string) => KEY_VERIFIERS.includes(service);
 
 /**
  * How an app's VALIDATOR is written after the app's name (gofractally/psibase#2954): an app folder's
- * `server/validate.wasm` is the code of the app's sub-account 255, and a sub-account is its primary's name, `+` and
+ * validator (`"+255"` in its `psibase.json`) is the code of the app's sub-account 255, and a sub-account is its primary's name, `+` and
  * its number. The broker's `VALIDATOR_SUFFIX` (rust/psibase_broker/src/broker.rs), to the letter: `<app>+255` is the
  * text a plugin's piece names, and the text of the entry on the host's list (./verifiers.ts).
  */
@@ -427,17 +418,11 @@ export type Claims = {
     /** The broker's `evidence`: what the plugin's `submit_with` carries, in its order. Absent: none. */
     evidence?: Evidence[];
     /**
-     * Set only for a channel of THE NETWORK'S TERMINAL PAGE (./shell.ts): the app of the page's ORIGIN, as the
-     * frame that recorded the origin says it, where that is not `page`. Only `SHELL_APP` is accepted. Absent: the
-     * page's origin's app is `page`, as for every other page.
+     * Set only for a channel of THE DOCK'S (./shell.ts): the app of the page's ORIGIN, as the frame that recorded
+     * the origin says it, where the channel is the view of another app. Only the dock's name is accepted. Absent:
+     * the page's origin's app is `page`, as for every other page.
      */
     shell?: string;
-    /**
-     * Set only with `shell` = the dock: the page is THE NETWORK'S TERMINAL PAGE, run by the dock in a frame, and
-     * `page` is the app whose terminal view it carries. The session is the dock's; what is signed is what the
-     * terminal page has signed at its own address (the named app's own actions, the pinned fuel prefix, nothing else).
-     */
-    terminal?: boolean;
     /**
      * Set only by the host (./host.ts), for a transaction NO PAGE ASKED FOR: the app's own plugin sent it of its
      * own accord by `submit_under`, and `words` is what it said it is sent under (the plugin's text). With it the
@@ -523,7 +508,13 @@ export type Checked = {
      */
     keyIds?: readonly bigint[];
 };
-export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string };
+/**
+ * `why`: the refusal's sentence, for a person. `notEntered`: set by the THREE refusals that say an app is not entered
+ * as the account in this browser, and by no other: WHICH app's session was asked and is not the account's, WHICH
+ * account, and which of the three it was (./failure.ts `NotEntered`). The same two names stand in the sentence;
+ * nobody reads them out of it.
+ */
+export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string; notEntered?: NotEntered };
 
 /** The fuel app and the wallet: the only services a fuel prefix has actions of. */
 export const FUEL_APP = "vserver";
@@ -613,7 +604,7 @@ const verifierNumber = (name: string): bigint | undefined => {
 const anothersValidator = (service: bigint, app: string) => (service & 0xffn) !== 0n && service - (service & 0xffn) !== accountNumber(app);
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
-const no = (why: string): CheckResult => ({ ok: false, why });
+const no = (why: string, notEntered?: NotEntered): CheckResult => ({ ok: false, why, ...(notEntered ? { notEntered } : {}) });
 
 const number = (name: string) => accountNumber(name);
 /** `ownerOf` of an action as it is read from the bytes: by the service's number. */
@@ -639,7 +630,7 @@ const ownerNumber = (service: bigint) => FRONT_NUMBERS.get(service) ?? service;
 //   - an app's row is for the page's app and no other; one row, of one of the two kinds;
 //   - what the check accepts is byte for byte what the service will read.
 // The branches below read `rest`, which has neither the prefix nor the suffix: each keeps its rule as it was.
-// Refused with a suffix: nothing else in the transaction; the terminal page; `confirm` (refused for everything).
+// Refused with a suffix: nothing else in the transaction; `confirm` (refused for everything).
 // A page of `key-roots` itself has no suffix: its own actions are its own (OWN), whole.
 const KEY_ROOTS_NUMBER = accountNumber(KEY_ROOTS_APP)!;
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -744,10 +735,10 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         const sender = user ? accountNumber(user) : undefined;
         if (sender === undefined) return no("nobody is signed in");
         if (!isApp(page)) return no("the page that asked is not an app's");
-        // THE TERMINAL PAGE'S MARK: the one name or none. Whose session is checked follows from it.
+        // THE DOCK'S MARK: the one name or none (./shell.ts). Whose session is checked follows from it.
         const shell = claims.shell;
-        if (shell !== undefined && !isShell(shell)) return no("only the network's terminal page speaks for an app it names");
-        if (shell !== undefined && page === shell) return no("the terminal page has no actions of its own");
+        if (shell !== undefined && !isShell(shell)) return no("only the dock speaks for an app it names");
+        if (shell !== undefined && page === shell) return no("the dock has no actions of its own");
         const session = shell ?? page;
         if (typeof confirm !== "boolean") return no("whether the user is asked is not said");
         if (under !== undefined && !isApp(under)) return no("what keeps the standing permission is not an app");
@@ -814,29 +805,19 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // (The words are a contract with pages and tests. What they mean since gofractally/psibase#2463: an action
         // of another app is in it WITHOUT that app's plugin's word that the user allowed it. Nobody asks here.)
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
-        if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`);
-        // The terminal page: the named app's OWN actions only, and never an account-control service's.
+        // (THE THREE REFUSALS OF THIS KIND, here and in JOINED and STANDING below, say beside their sentence WHOSE
+        // SESSION WAS ASKED and for which account: `CheckResult.notEntered`. The sentences are as they were.)
+        if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`, { app: session, account: user, why: "page" });
         // THE DOCK (`home`) is where an app's page RUNS: what an app's own page may have signed, its page in
         // the dock may (a standing permission, a transaction several apps' plugins built, evidence), under the
         // dock's one session for every app; an account-control service's own page too, as from its own address.
-        // The terminal page stays narrower, and it alone sends no account-control service's action.
-        // (THE TERMINAL PAGE RUNNING IN THE DOCK, `terminal`: the dock's session, and the terminal page's narrower rule.)
-        if (claims.terminal !== undefined && (claims.terminal !== true || shell !== DOCK_APP)) return no("only the dock says that a page it runs is the terminal page");
-        const dock = shell === DOCK_APP && claims.terminal !== true;
-        if (shell !== undefined) {
-            if (!dock && under !== undefined) return no("a standing permission is not used from the terminal page");
-            if (!dock && joined.length > 0) return no("a transaction that several apps' plugins built is sent from the app's own page, not from the terminal page");
-            if (!dock && evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
-            // (`key-roots` in the dock too: its actions are this origin's own code's only, ./publish-roots.ts.)
-            if ((!dock || page === KEY_ROOTS_APP) && denied(page)) return no(`an action of ${page} is sent from its own page only, not from ${dock ? "the dock" : "the terminal page"}`);
-        }
+        // (NOT `key-roots` in the dock: its actions are this origin's own code's only, ./publish-roots.ts.)
+        if (shell !== undefined && page === KEY_ROOTS_APP && denied(page)) return no(`an action of ${page} is sent from its own page only, not from the dock`);
         // A SERVICE THAT NAMES A FRONT HAS NO PAGE: nothing is signed for one, at any address.
         if (fronted(page)) return no(`${page} has no page of its own: the plugin of ${ownerOf(page)} builds its actions, and they are sent from a page of ${ownerOf(page)}`);
-        // THE PUBLICATION SUFFIX: not from the terminal page (its rule stays the named app's own actions and the fuel
-        // prefix); otherwise the pinned shape, with the keys the user's own vault says now.
+        // THE PUBLICATION SUFFIX: the pinned shape, with the keys the user's own vault says now.
         // THE VAULT IS ASKED LAST: only for a transaction every other rule of its branch has passed (`signed`).
         if (suffix.length > 0) {
-            if (shell !== undefined && !dock) return no("a publication is not sent from the terminal page");
             if (!stores.ownKeys) return no("publication: the vault cannot be asked here which keys are the user's");
             // (More than the three that can be there: refused before the vault is asked.)
             if (suffix.length > SUFFIX_ORDER.length) return no(`publication: ${publicationShape(suffix, page, {})}`);
@@ -869,8 +850,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             }
             return read;
         };
-        /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
-        const sessionOf = (app: string) => (dock ? session : app);
+        /** Whose session says that `app` is the user's here: the app's own; in the dock (the one mark there is), the dock's one session. */
+        const sessionOf = (app: string) => (shell !== undefined ? session : app);
 
         // EVIDENCE, for the two branches that carry it: the bounds again, then whose word each verify service is.
         // Answers the checked pieces, or the words of the refusal.
@@ -941,9 +922,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // BACKGROUND: no page asked; the page's app's own plugin sent it by `submit_under` (SENT IN THE BACKGROUND,
         // above). Everything that is read from the bytes and the names first; THE SWITCH LAST, read now.
         if (background) {
-            // (From the terminal page nothing is signed with `under` at all: refused above.)
-            // ONLY FROM A PAGE THE DOCK CARRIES: the dock is where the person is told of it (host.ts `toldOf`).
-            if (!dock) return no(notTold(page));
+            // ONLY FROM A PAGE THE DOCK CARRIES (the one mark there is): the dock is where the person is told of it (host.ts `toldOf`).
+            if (shell === undefined) return no(notTold(page));
             if (denied(page)) return no(`an action of ${page} is sent from its own page with the person there, never in the background`);
             if (suffix.length > 0) return no("a publication rides a transaction the person is making, never one sent in the background");
             if (rest.some((a) => ownerNumber(a.service) !== number(page))) return no(`an action of another service is not sent in the background for ${page}`);
@@ -969,7 +949,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             }
             // (`once` or `standing`: the plugin's word either way, WHOSE THE DECISION IS. No record of this host's is read.)
             for (const j of joined)
-                if ((await stores.enteredAs(sessionOf(j.service))) !== user) return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`);
+                if ((await stores.enteredAs(sessionOf(j.service))) !== user)
+                    return no(`not-signed-in: ${j.service}, whose plugin allowed its action, is not entered as ${user} in this browser`, { app: sessionOf(j.service), account: user, why: "joined" });
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
             return signed({ branch: "joined", actions, evidence: pieces });
@@ -1001,7 +982,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         }
         // STANDING: the plugin of `under` built these actions and said its permission covers them (the broker's
         // word). The decision is that plugin's, from its own saved rows; no record of this host's is read.
-        if ((await stores.enteredAs(sessionOf(under))) !== user) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
+        if ((await stores.enteredAs(sessionOf(under))) !== user)
+            return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`, { app: sessionOf(under), account: user, why: "standing" });
         return signed({ branch: "standing", actions, evidence: [] });
     } catch (e) {
         return no(`unexpected: ${(e as Error)?.message ?? e}`);
@@ -1236,7 +1218,9 @@ export const readAutoFill = async (
  * that hands it on makes it: its actions packed as the transaction they
  * will be (the signer adds the tapos and the claims, which the check does
  * not read), with the claims the broker and the page's origin give. Rejects
- * with why it is not signed.
+ * with why it is not signed. A refusal because an app is not entered as the
+ * account carries that as a MARK on the Error (./failure.ts `notEnteredOf`),
+ * beside its sentence.
  */
 export type HostTransaction = {
     actions: { service: string; method: string; data: Uint8Array }[];
@@ -1246,15 +1230,13 @@ export type HostTransaction = {
     fuel: number;
     /** The broker's `joined`: see `Claims`. Absent: none. */
     joined?: Joined[];
-    /** See `Claims.terminal`: said by the frame that made the channel for the dock. */
-    terminal?: boolean;
     /** The plugin that submitted. */
     opener: string;
     /** The broker's `evidence` (the plugin's `submit_with`). Absent: none. */
     evidence?: Evidence[];
     /**
-     * Set only by the frame of THE NETWORK'S TERMINAL PAGE (./shell.ts), for the key store's side: the app the
-     * page's channel is the view of. Whoever takes it checks that the page's origin is the terminal page's.
+     * Set only by the frame of THE DOCK (./shell.ts), for the key store's side: the app the page's channel is
+     * the view of. Whoever takes it checks that the page's origin is the dock's.
      */
     view?: string;
     /** See `Claims.background`: set by the host for a transaction no page asked for. Absent: a page asked. */
@@ -1280,12 +1262,14 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             ...(request.joined?.length ? { joined: request.joined } : {}),
             evidence: request.evidence,
             ...(shell !== undefined ? { shell } : {}),
-            ...(request.terminal === true ? { terminal: true } : {}),
             ...(request.background !== undefined ? { background: request.background } : {}),
         },
         stores,
     );
-    if (!result.ok) throw new Error(/^[a-z-]+: /.test(result.why) ? result.why : failure("host", result.why));
+    if (!result.ok) {
+        const refusal = new Error(/^[a-z-]+: /.test(result.why) ? result.why : failure("host", result.why));
+        throw result.notEntered ? markNotEntered(refusal, result.notEntered) : refusal;
+    }
     return result.checked;
 };
 

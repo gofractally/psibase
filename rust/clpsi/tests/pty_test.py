@@ -1,4 +1,19 @@
 #!/usr/bin/env python3
+# THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
+# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
+# is turned by reading. WHY, by reading (it was not run here): every phase
+# starts from www's view (`--dev www=` for all; the bar ` clpsi  www │`; a
+# balance on the wallet's card; the signed-out page as the way to sign in),
+# and it refuses to start without www's two modules, which
+# rust/clpsi/dev-build.sh cannot make here (no www crates); and it makes
+# its accounts by wallet_test.py's `create`, whose money is
+# `genesis.release` (no package of this tree makes `genesis`). Its subject,
+# `clpsi open` on a real pseudo-terminal, is all still on this line. It is
+# turned with wallet_test.py, not before.
+# WHAT WAITS for that day: clpsi's bar and its way-back corner name an app
+# as the home screen's list does, by the name a person reads. This script
+# waits for the wallet's account's name in both (` clpsi  tokens │`,
+# `F1 back to tokens`).
 """The interactive terminal, in a real pseudo-terminal, against a real node.
 
 wallet_test.py drives `clpsi open --headless`: keys as words, the screen as

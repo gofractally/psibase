@@ -126,7 +126,7 @@ const writeStory = (ended) => {
 <div style="border:2px solid #0a7d38;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#f1faf4">
 <b>Try it yourself</b> at <a href="https://home.${esc(root)}/">https://home.${esc(root)}</a> (this machine only; the chain is up).
 <ol style="margin:6px 0 0;padding-left:22px">
-<li>Press <b>Sign in</b> (or <b>Sign up / Sign in</b> at the top right). The page <b>Log in</b> opens.</li>
+<li>Press <b>Sign in</b> (on the page, or at the top right). The page <b>Log in</b> opens.</li>
 <li>Under <b>Username</b> type one of alice, bob, carol, dave, erin, and press <b>Log in</b>.</li>
 <li><b>Checking your passkey</b> comes up. The cast have no passkey: press <b>Cancel</b> (and cancel the device's own prompt if it shows one).</li>
 <li>Back on <b>Log in</b> it now says "No passkey was used. erin needs the passkey it was created with." and under the button "Is it yours? Recover it · Sign in with a key file". Press <b>Sign in with a key file</b>.</li>

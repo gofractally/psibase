@@ -65,12 +65,12 @@ const entersHome = async (p, page, from, name, account) => {
     if (sub !== account) throw new Error(`the session at ${name}.${root} is ${sub}`);
     return `at ${at.host} as ${sub}`;
 };
-// The network's bare name is its front page, `www`, whatever the network
-// is called; the host named after the network serves the same pages.
+// The network's bare name leads to its front page, whatever the network
+// is called: on the base system that is the dock, `home`.
 const frontPage = async (page) => {
     await page.goto(`${S}://${root}/`);
-    await page.waitForURL((u) => u.host === `www.${root}`, { timeout: 60000 });
-    return "the bare name leads to www";
+    await page.waitForURL((u) => u.host === `home.${root}`, { timeout: 60000 });
+    return "the bare name leads to the dock";
 };
 // Renaming the network is the branding service acting as its own account
 // (governance, in a real network): on a network that bills it needs fuel

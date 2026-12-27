@@ -504,7 +504,7 @@ await step(`1. ${A} signs up by the host's invitation with the App Store's host 
     await page.goto(`${HOME}/`);
     const first = page;
     // (In Home: as the account, with Home's own page drawn. The welcome is not decided while the store cannot say the account's apps.)
-    page = await signUp(first, A, () => press(first, first.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out"), undefined, (p) => front(p).then((now) => now.shown, () => false));
+    page = await signUp(first, A, () => press(first, first.getByText("Sign in", { exact: true }).first(), "Home, signed out"), undefined, (p) => front(p).then((now) => now.shown, () => false));
     return `in Home as ${A}`;
 });
 

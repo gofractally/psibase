@@ -36,10 +36,9 @@ deploy`:
                                     index yet, and the real `db` service
                                     does not open 17 to 19)
 
-No index service is privileged and none names a database: each makes the
-call every service makes for its own tables (`db::open` of `service` under
-its own account, then importHandles), and the node gives it the database
-of its thread.
+No index service is privileged and none names a database: each has its
+rows through handle 0, which every service starts with, and on an index
+thread that handle is of the database of its thread. None makes a call.
 
 What it does and checks:
 

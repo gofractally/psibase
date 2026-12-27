@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes } from "./desk";
+import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, markPicture, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, welcomeEnds } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -110,6 +110,22 @@ describe("an app's own icon, as its page told the dock", () => {
     });
 });
 
+describe("which picture stands for an app in the bar (markPicture)", () => {
+    const listing = "/proxy/appstore/listing/shop/icon?v=b1";
+    const told = { shop: "data:image/png;base64,iVBORw0KGgo=", bob: "data:image/png;base64,AAAA" };
+    it("a listed app's own listing picture, in place of the icon its page told", () => {
+        expect(markPicture({ icon: listing }, told, "shop")).toBe(listing);
+    });
+    it("the icon the app's own page told only where the listing has no picture, or the app is not listed", () => {
+        expect(markPicture({}, told, "shop")).toBe(told.shop);
+        expect(markPicture(undefined, told, "shop")).toBe(told.shop);
+    });
+    it("neither: none (the letter stands in), whatever other apps told", () => {
+        expect(markPicture({}, told, "alice")).toBeUndefined();
+        expect(markPicture(undefined, {}, "shop")).toBeUndefined();
+    });
+});
+
 describe("what each app is called (`appsOf`): the one list every client reads", () => {
     it("reads an account, a name and one line from each line, in order, and leaves remarks and bad lines out", () => {
         const apps = appsOf("# a remark\n\ntokens | Wallet | Your tokens.\nipfs|Files|Keep files and folders.\nBad Name | X | y\nnoname\ntokens | Twice | again\n");
@@ -118,11 +134,11 @@ describe("what each app is called (`appsOf`): the one list every client reads", 
             { app: "ipfs", name: "Files", about: "Keep files and folders." },
         ]);
     });
-    it("the list itself: the wallet first, and the names a person reads in the dock, the Terminal and clpsi alike", () => {
+    it("the list itself: the wallet first, and the names a person reads in the dock and clpsi alike", () => {
         const apps = appsOf(names);
         expect(apps[0]).toMatchObject({ app: "tokens", name: "Wallet" });
         const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));
-        expect(called).toMatchObject({ bridge: "Token Bridge", ipfs: "Files", favor: "Favor", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
+        expect(called).toMatchObject({ bridge: "Token Bridge", relay: "Networks", ipfs: "Files", profiles: "Profile", vserver: "Resources" });
         for (const app of apps) expect(app.about.length).toBeGreaterThan(10);
     });
 });
@@ -192,51 +208,23 @@ describe("fuel as one number (`fuelPercent`): the tank's balance as a share of i
 });
 
 describe("the welcome of a new account", () => {
+    // (Apps of a network built on this one stand among the account's: none of them is a step, whatever it is called.)
     const installed = ["tokens", "favor", "contacts", "profiles", "forum"];
-    it("is Profile, Contacts, Favor, each at its welcome page with the inviter", () => {
-        expect(welcomeSteps("dan", installed, "p4w8ah")).toEqual([
-            { app: "profiles", path: "/welcome.html?inviter=dan&invite=p4w8ah" },
-            { app: "contacts", path: "/welcome.html?inviter=dan&invite=p4w8ah" },
-            { app: "favor", path: "/welcome.html?inviter=dan&invite=p4w8ah" },
-        ]);
+    it("is Profile's page and nothing else, for an account that has the app", () => {
+        expect(welcomeSteps(installed)).toEqual([{ app: "profiles", path: "/welcome.html" }]);
     });
-    it("names an inviter to no page without the invite the claim is checked by", () => {
-        expect(welcomeSteps("dan", installed)).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
-        expect(welcomeSteps("dan", installed, "NOT AN ID")).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
+    it("an account without Profiles has no step: the home screen", () => {
+        expect(welcomeSteps(["tokens", "contacts", "favor"])).toEqual([]);
     });
-    it("asks nothing about an inviter when there is none", () => {
-        expect(welcomeSteps("", installed)).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
-        expect(welcomeSteps("Not An Account", installed, "p4w8ah")).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
+    it("is asked for by the dock's own address: `welcome` in its query, at the dock's first page and nowhere else", () => {
+        expect(welcomeAsked("/", "?welcome")).toEqual({ at: 0 });
+        expect(welcomeAsked("/", "")).toBeUndefined();
+        expect(welcomeAsked("/", "?q=1")).toBeUndefined();
+        expect(welcomeAsked("/@tokens/", "?welcome")).toBeUndefined();
     });
-    it("leaves out an app the network does not have", () => {
-        expect(welcomeSteps("dan", ["profiles", "contacts"], "p4w8ah").map((s) => s.app)).toEqual(["profiles", "contacts"]);
-        expect(welcomeSteps("dan", ["tokens"], "p4w8ah")).toEqual([]);
-    });
-    it("AFTER A HOST'S SIGN-UP the welcome names nobody: Profile's step alone, no Contacts step about the host's account and no Favor step; a person's invite keeps all three", () => {
-        const asked = { inviter: "signupsvc", at: 0, invite: "p4w8ah" };
-        const host = welcomeBorneOut(asked, true);
-        expect(host).toEqual({ inviter: "", at: 0 });
-        expect(welcomeSteps(host.inviter, installed, host.invite)).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
-        const person = welcomeBorneOut({ inviter: "dan", at: 0, invite: "p4w8ah" }, false);
-        expect(welcomeSteps(person.inviter, installed, person.invite).map((s) => s.app)).toEqual(["profiles", "contacts", "favor"]);
-    });
-    it("is started by the dock's own address, and only by an account's name", () => {
-        expect(welcomeAsked("/", "?welcome=dan&invite=p4w8ah", "sat")).toEqual({ inviter: "dan", at: 0, invite: "p4w8ah" });
-        expect(welcomeAsked("/", "?welcome", "sat")).toEqual({ inviter: "", at: 0 });
-        expect(welcomeAsked("/", "?welcome=", "sat")).toEqual({ inviter: "", at: 0 });
-        expect(welcomeAsked("/", "", "sat")).toBeUndefined();
-        expect(welcomeAsked("/", "?welcome=Dan%20Larimer", "sat")).toBeUndefined();
-        expect(welcomeAsked("/", "?welcome=//evil.example", "sat")).toBeUndefined();
-        expect(welcomeAsked("/@tokens/", "?welcome=dan&invite=p4w8ah", "sat")).toBeUndefined();
-    });
-    it("takes no inviter on an address's word alone: the invite to check it by is named too", () => {
-        expect(welcomeAsked("/", "?welcome=dan", "sat")).toBeUndefined();
-        expect(welcomeAsked("/", "?welcome=dan&invite=", "sat")).toBeUndefined();
-        expect(welcomeAsked("/", "?welcome=dan&invite=../x", "sat")).toBeUndefined();
-        expect(welcomeAsked("/", "?welcome=dan&invite=zzzzzzz", "sat")).toBeUndefined();
-    });
-    it("does not make an account its own inviter", () => {
-        expect(welcomeAsked("/", "?welcome=sat&invite=p4w8ah", "sat")).toBeUndefined();
+    it("the address an invitation's sign-up writes asks for the same welcome and names nobody", () => {
+        // (What stands after `welcome`, and beside it, is not read: no inviter, no invite, and nothing is held to who is signed in.)
+        for (const search of ["?welcome=bob22&invite=1z", "?welcome=", "?welcome=carol22", "?welcome=Not%20A%20Name", "?welcome=//evil.example", "?invite=1z&welcome=sat"]) expect(welcomeAsked("/", search), search).toEqual({ at: 0 });
     });
     it("knows a welcome page's route, which is not a place to open the app at again", () => {
         expect(isWelcomeRoute("/welcome.html")).toBe(true);
@@ -245,17 +233,20 @@ describe("the welcome of a new account", () => {
         expect(isWelcomeRoute("/")).toBe(false);
         expect(isWelcomeRoute(undefined)).toBe(false);
     });
-    it("is kept with the account's desk, and only as what this file writes", () => {
+    it("is kept with the account's desk: the step it stands at, and whether it waits", () => {
         const kept = (welcome: unknown) => read(JSON.stringify({ v: 1, desks: { sat: { open: [], routes: {}, welcome } } })).desks.sat.welcome;
-        expect(kept({ inviter: "dan", at: 1, invite: "p4w8ah" })).toEqual({ inviter: "dan", at: 1, invite: "p4w8ah" });
-        expect(kept({ inviter: "dan", at: 1 })).toBeUndefined();
-        expect(kept({ inviter: "", at: 0 })).toEqual({ inviter: "", at: 0 });
-        expect(kept({ inviter: "Dan!", at: 0 })).toBeUndefined();
-        expect(kept({ inviter: "dan", at: -1 })).toBeUndefined();
-        expect(kept({ inviter: "dan", at: 99 })).toBeUndefined();
-        expect(kept({ inviter: "dan", at: "1" })).toBeUndefined();
-        expect(kept("dan")).toBeUndefined();
+        expect(kept({ at: 0 })).toEqual({ at: 0 });
+        expect(kept({ at: 0, later: true })).toEqual({ at: 0, later: true });
+        expect(kept({ at: -1 })).toBeUndefined();
+        expect(kept({ at: "1" })).toBeUndefined();
         expect(STORE_KEY).toBe("home.desk.v1");
+    });
+    it("a welcome kept on the device from before is kept only where its step is still a step", () => {
+        const kept = (welcome: unknown) => read(JSON.stringify({ v: 1, desks: { sat: { open: [], routes: {}, welcome } } })).desks.sat.welcome;
+        // (One kept when the itinerary had three steps and named an inviter: neither word of it is read.)
+        expect(kept({ inviter: "", at: 0 })).toEqual({ at: 0 });
+        expect(kept({ inviter: "carol", at: 1, invite: "p4w8ah" })).toEqual({ at: 1 });
+        expect(kept({ inviter: "carol", at: 2, invite: "p4w8ah" })).toBeUndefined();
     });
 });
 
@@ -361,9 +352,13 @@ describe("the app in front asks for the tab (`appMayLeave`)", async () => {
     const { appMayLeave } = await import("./desk");
     const where = { protocol: "https:", host: "home.example.net:8443" };
     it("goes to a page of that app's own host, and to no other host", () => {
-        expect(appMayLeave("invite", "https://invite.example.net:8443/i/abc#secret", where)).toBe(true);
-        for (const no of ["https://tokens.example.net:8443/i/abc", "https://invite.example.net/i/abc", "http://invite.example.net:8443/i/abc", "https://invite.example.net:8443.evil.example/", "javascript:alert(1)", "/i/abc", "", 7, undefined, `https://invite.example.net:8443/${"a".repeat(5000)}`])
-            expect(appMayLeave("invite", no, where)).toBe(false);
+        expect(appMayLeave("vault", "https://vault.example.net:8443/passkey.html#secret", where)).toBe(true);
+        for (const no of ["https://tokens.example.net:8443/passkey.html", "https://vault.example.net/passkey.html", "http://vault.example.net:8443/passkey.html", "https://vault.example.net:8443.evil.example/", "javascript:alert(1)", "/passkey.html", "", 7, undefined, `https://vault.example.net:8443/${"a".repeat(5000)}`])
+            expect(appMayLeave("vault", no, where)).toBe(false);
+    });
+    it("AN APP CALLED `invite` OR `www` IS AN APP LIKE ANY OTHER: a page of its own host does not get the tab", () => {
+        expect(appMayLeave("invite", "https://invite.example.net:8443/i/abc#secret", where)).toBe(false);
+        expect(appMayLeave("www", "https://www.example.net:8443/", where)).toBe(false);
     });
 });
 
@@ -538,46 +533,39 @@ describe("an app that leaves the account's list", () => {
     });
 });
 
-describe("the account panel's two ways to an account that is not listed", () => {
+describe("the account panel's ways to an account that is not listed", () => {
     // THE FAULTS: the old label back ("＋ Another account", which a person looking to MAKE an account pressed and
-    // was sent to the sign-in page's chooser); the two rows the other way round; the making not set apart by a rule;
-    // a "＋" on the row that makes nothing; a row to make an account on a network that has no Invite app.
-    it("logging in comes first, in the sign-in page's own words and with no ＋; making one stands under a rule of its own", () => {
-        expect(accountWays(true)).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
-    });
-    it("the rows that make an account under an auth service come before both, in the order handed in", () => {
+    // was sent to the sign-in page's chooser); a "＋" on the row that makes nothing; a row of the dock's own that
+    // makes an account by an app the dock names (the rows that make one are the auth services', handed in).
+    it("the rows that make an account under an auth service, in the order handed in; then logging in, in the sign-in page's own words and with no ＋; and nothing after it", () => {
         const make = [
             { way: "make" as const, id: "a", label: "＋ New account", app: "one", path: "/new.html" },
             { way: "make" as const, id: "b", label: "＋ New shared account", app: "two", path: "/new.html" },
         ];
-        expect(accountWays(true, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
-        expect(accountWays(false, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }]);
+        expect(accountWays(make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }]);
     });
-    it("a network without the Invite app: logging in, and nothing else", () => {
-        expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);
+    it("no row handed in: logging in, and nothing else", () => {
+        expect(accountWays()).toEqual([{ way: "log-in", label: "Log in to another account" }]);
     });
 });
 
 describe("the first thing painted after a new account arrives is the right one (welcomeOnStart, ownPagePaints)", () => {
-    it("AN ARRIVAL THAT ASKS FOR A WELCOME is undecided: by an invitation, or naming nobody", () => {
-        expect(welcomeOnStart("/", "?welcome=alice&invite=1z", "bob", undefined)).toBe("undecided");
-        expect(welcomeOnStart("/", "?welcome=alice&invite=1z&next=home/", "bob", undefined)).toBe("undecided");
-        expect(welcomeOnStart("/", "?welcome", "bob", undefined)).toBe("undecided");
+    it("AN ARRIVAL THAT ASKS FOR A WELCOME is undecided: as an invitation's sign-up writes it, or with the one word", () => {
+        expect(welcomeOnStart("/", "?welcome=alice&invite=1z", undefined)).toBe("undecided");
+        expect(welcomeOnStart("/", "?welcome=alice&invite=1z&next=home/", undefined)).toBe("undecided");
+        expect(welcomeOnStart("/", "?welcome", undefined)).toBe("undecided");
     });
     it("a welcome KEPT for the account (it was in the middle of one, or one waits for the dock's own page) is undecided at the dock's own page", () => {
-        expect(welcomeOnStart("/", "", "bob", { inviter: "alice", at: 1, invite: "1z" })).toBe("undecided");
-        expect(welcomeOnStart("/", "", "bob", { inviter: "", at: 0, later: true })).toBe("undecided");
+        expect(welcomeOnStart("/", "", { at: 1 })).toBe("undecided");
+        expect(welcomeOnStart("/", "", { at: 0, later: true })).toBe("undecided");
     });
     it("NOTHING ASKS FOR A WELCOME: there is nothing to decide, and nothing to wait for", () => {
-        expect(welcomeOnStart("/", "", "bob", undefined)).toBe("decided");
-        expect(welcomeOnStart("/", "?q=1", "bob", undefined)).toBe("decided");
-        // (An address that asks for none by the rules: no invite to check the inviter by; the account itself.)
-        expect(welcomeOnStart("/", "?welcome=alice", "bob", undefined)).toBe("decided");
-        expect(welcomeOnStart("/", "?welcome=bob&invite=1z", "bob", undefined)).toBe("decided");
+        expect(welcomeOnStart("/", "", undefined)).toBe("decided");
+        expect(welcomeOnStart("/", "?q=1", undefined)).toBe("decided");
     });
     it("at an app's address the app is shown: nothing to decide, whatever is kept", () => {
-        expect(welcomeOnStart("/@forum/c/x", "?welcome=alice&invite=1z", "bob", undefined)).toBe("decided");
-        expect(welcomeOnStart("/@forum/", "", "bob", { inviter: "", at: 0 })).toBe("decided");
+        expect(welcomeOnStart("/@forum/c/x", "?welcome=alice&invite=1z", undefined)).toBe("decided");
+        expect(welcomeOnStart("/@forum/", "", { at: 0 })).toBe("decided");
     });
     it("WHILE UNDECIDED THE DOCK'S OWN PAGE PAINTS ITS PLAIN GROUND: never the landing page (its tiles, its sentence) for a moment", () => {
         expect(ownPagePaints({ welcome: "undecided", storeSilent: false })).toBe("ground");
@@ -590,14 +578,14 @@ describe("the first thing painted after a new account arrives is the right one (
         expect(ownPagePaints({ welcome: "undecided", storeSilent: true })).toBe("landing");
     });
     it("an ordinary visit paints the landing page from the first: decided at once", () => {
-        expect(ownPagePaints({ welcome: welcomeOnStart("/", "", "bob", undefined), storeSilent: false })).toBe("landing");
+        expect(ownPagePaints({ welcome: welcomeOnStart("/", "", undefined), storeSilent: false })).toBe("landing");
     });
 });
 
 describe("a welcome that waits, and Settings (waitingWelcomeFires, welcomeUnderWay; gofractally/psibase#3293)", () => {
     // (The new account was on its way somewhere: its welcome waits for the dock's own first page.)
-    const waits = welcomeLater({ inviter: "", at: 0 });
-    const underWay = { inviter: "dan", at: 1, invite: "p4w8ah" };
+    const waits = welcomeLater({ at: 0 });
+    const underWay = { at: 1 };
     it("is offered at the dock's first page", () => {
         expect(waitingWelcomeFires(waits, { settings: false })).toBe(true);
     });
@@ -621,26 +609,20 @@ describe("a welcome that waits, and Settings (waitingWelcomeFires, welcomeUnderW
     });
 });
 
-describe("an arrival's welcome, once the invite's record has borne it out, at the place the person is by then (borneOutWelcomeDoes)", () => {
-    // (The dock's own first page, nothing kept, on the way nowhere, no app in front: each test changes one thing.)
-    const first = { kept: false, next: false, active: false, pathname: "/", settings: false };
-    it("STARTS at the dock's first page", () => {
-        expect(borneOutWelcomeDoes(first)).toBe("start");
+describe("a welcome the person leaves (welcomeEnds): by the bar's Home, Settings, an app of their own choosing, Back", () => {
+    const deskWith = (welcome: unknown) => read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, welcome } } })).desks.alice;
+    it("one under way is over: it says so, and nothing of it is kept for the next visit", () => {
+        const desk = deskWith({ at: 0 });
+        expect(welcomeEnds(desk)).toBe(true);
+        expect("welcome" in desk).toBe(false);
     });
-    it("WAITS where the account was on its way somewhere: it is taken there", () => {
-        expect(borneOutWelcomeDoes({ ...first, next: true })).toBe("wait");
+    it("one that WAITS for the dock's own page is not ended by where the person goes meanwhile", () => {
+        const desk = deskWith({ at: 0, later: true });
+        expect(welcomeEnds(desk)).toBe(false);
+        expect(desk.welcome).toEqual({ at: 0, later: true });
     });
-    it("WAITS AT SETTINGS: a person who opened Settings meanwhile is not shown the welcome over it (gofractally/psibase#3293)", () => {
-        expect(borneOutWelcomeDoes({ ...first, settings: true })).toBe("wait");
-    });
-    it("does nothing where the person went to an app meanwhile", () => {
-        expect(borneOutWelcomeDoes({ ...first, active: true })).toBe("nothing");
-    });
-    it("does nothing at an address that is not the dock's own", () => {
-        expect(borneOutWelcomeDoes({ ...first, pathname: "/@forum/c/dev" })).toBe("nothing");
-    });
-    it("does not take the place of a welcome that is kept already", () => {
-        expect(borneOutWelcomeDoes({ ...first, kept: true })).toBe("nothing");
+    it("none is none: nothing is ended", () => {
+        expect(welcomeEnds(deskWith(undefined))).toBe(false);
     });
 });
 

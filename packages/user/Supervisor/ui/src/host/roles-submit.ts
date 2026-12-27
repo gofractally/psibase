@@ -65,14 +65,8 @@ export type RoleDoors = {
 };
 
 /** What may be handed over as it is. Evidence and joined transactions are of the person's own send: a role's send carries neither. */
-export const whyNotHanded = (t: { evidence?: unknown[]; joined?: unknown[]; terminal?: boolean }): string | undefined =>
-    t.terminal
-        ? "the terminal page does not send in a role"
-        : t.evidence?.length
-          ? "a transaction with evidence attached cannot be sent in a role"
-          : t.joined?.length
-            ? "a joined transaction cannot be sent in a role"
-            : undefined;
+export const whyNotHanded = (t: { evidence?: unknown[]; joined?: unknown[] }): string | undefined =>
+    t.evidence?.length ? "a transaction with evidence attached cannot be sent in a role" : t.joined?.length ? "a joined transaction cannot be sent in a role" : undefined;
 
 let asked = 0;
 /**

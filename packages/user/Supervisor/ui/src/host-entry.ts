@@ -40,9 +40,8 @@ import { isDockOutsideRequest } from "./host/outside-dock";
 import { isDockBackgroundRequest } from "./host/background-dock";
 import { isDockSignedRequest } from "./host/signed-dock";
 import { ownRows } from "./host/signed-reader";
-import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
-import { forgetArrival } from "./arrived-list";
-import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
+import { endSession, endSessionAs, signOutOf } from "./host/sign-out";
+import { frameDoors } from "./host/sign-out-frame";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
@@ -155,7 +154,7 @@ const host = createClientPluginHost(
             // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
             // frame's parent at the top); or by the frame of an app's page under the dock (host/origin.ts `underDock`).
             const from = serviceFromOrigin(origin);
-            const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP && !transaction.terminal;
+            const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP;
             // (An auth service of an account on the stack acts for the person: signed as ever, and nobody is asked.)
             const app = told === null ? undefined : carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
             const { whereItGoes } = await import("./host/acting");
@@ -225,7 +224,8 @@ const host = createClientPluginHost(
         keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
-        signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), async (app, account) => endSessionAs(app, account, await legacySupervisor()), forgetLeft, (app, account) => vaultLeft(app, async (request) => (await import("./vault-client")).vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival)),
+        // (What is noted, dropped and told the vault is the same for both frames: host/sign-out-frame.ts.)
+        signOut: (origin) => signOutOf(origin, frameDoors(async (of) => endSession(of, await legacySupervisor()), async (app, account) => endSessionAs(app, account, await legacySupervisor()), async (request) => (await import("./vault-client")).vaultRequest("host", "host", request))),
     },
     chainId,
 );

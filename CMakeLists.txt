@@ -523,9 +523,9 @@ if(DEFINED WASI_SDK_PREFIX)
 
     # C++ packages
     set(SERVICES Accounts AuthDelegate AuthSig AuthAny AuthNone CommonApi
-        CpuLimit Db DynLd Events EventIndex Explorer Invite
+        CpuLimit Db DynLd Events EventIndex Explorer
         Nop Packages Producers HttpServer Sites RAccounts
-        RAuthSig RAuthDelegate RDynLd REvents RInvite RPackages
+        RAuthSig RAuthDelegate RDynLd REvents RPackages
         RHttpServer RSetCode RTransact SetCode
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
@@ -623,7 +623,6 @@ file(GLOB_RECURSE doc-cpp CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/
 file(GLOB_RECURSE doc-cmake CONFIGURE_DEPENDS doc/src/development/services/cpp-service/*/CMakeLists.txt)
 file(GLOB doc-headers CONFIGURE_DEPENDS libraries/psibase/common/include/psibase/*.hpp)
 file(GLOB doc-service-headers CONFIGURE_DEPENDS packages/*/*/include/services/*/*.hpp)
-list(FILTER doc-service-headers EXCLUDE REGEX "/packages/deprecated/")
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
@@ -717,7 +716,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi PowerPlay:powerplay ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -733,29 +732,15 @@ foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
     list(APPEND CLIENT_PLUGIN_FILES ${CLIENT_PLUGIN_FILE})
     set(ClientPlugin_FILE_${APP_CRATE} ${CLIENT_PLUGIN_FILE})
 endforeach()
-# The contacts app's terminal view, `/cli/cli.wasm`: a view has no chain
-# crate in it, so it is a plain wasm32-unknown-unknown module. It is put
-# beside the app's client plugin, where the Contacts package takes its
-# site's files from.
-set(CONTACTS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Contacts/client-plugin/dist/cli/cli.wasm)
-# The landing page's client plugin and terminal view (`www`'s
-# `/client/client-plugin.wasm` and `/cli/cli.wasm`): neither has a chain crate in
-# it, so both are plain wasm32-unknown-unknown modules. The Www package
-# takes them from Www/client-plugin/dist (gofractally/psibase#2438: the
-# page's apps section is a view of the plugin).
-set(WWW_CLIENT_DIST ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/client-plugin/dist)
-set(WWW_CLIENT_PLUGIN_FILE ${WWW_CLIENT_DIST}/client/client-plugin.wasm)
-set(WWW_CLI_VIEW_FILE ${WWW_CLIENT_DIST}/cli/cli.wasm)
 # The file store's terminal view (`/cli/cli.wasm`, packages/user/Ipfs/cli-view):
 # no chain crate in it, so no WASI. It goes beside the app's client plugin,
 # in the directory its package takes its site's files from.
 set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli/cli.wasm)
-# The terminal views of the wallet and the profile
-# (`/cli/cli.wasm` of tokens and profiles): what clpsi runs from
-# each app's site, and what the web terminal (`cli`, below) runs, the same
-# file. Each goes beside its app's client plugin
-# (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Psi:psi Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
+# The terminal views of the apps listed here (`/cli/cli.wasm` of
+# each): what clpsi, the terminal client, runs from each app's site;
+# no page of the base runs one. Each goes beside its app's client
+# plugin (gofractally/psibase#2439).
+set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Hosts:hosts ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -767,48 +752,16 @@ foreach(APP_TUPLE ${CLI_VIEW_APPS})
     list(APPEND CLI_VIEW_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/${APP_CRATE}_cli_view.wasm ${CLI_VIEW_FILE})
     list(APPEND CLI_VIEW_FILES ${CLI_VIEW_FILE})
 endforeach()
-# The web terminal's shell, `cli`'s `/cli-host.wasm` (packages/user/Cli/host):
-# clpsi's screen code and its navigation, for the page.
-set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-host.wasm)
-# The mining page's miner, `mining`'s `/miner.wasm` (packages/user/Mining/miner,
-# gofractally/psibase#2506): a module that imports nothing, which the page's
-# background threads load. It goes beside the app's client plugin.
-set(MINING_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Mining/client-plugin/dist/miner.wasm)
-# PowerPlay's page's miner, `pwp`'s `/miner.wasm` (packages/user/PowerPlay/miner):
-# it makes a round's program in the browser and runs the tries. A module that
-# imports only the round's program's two functions, which the page's background
-# thread gives it. It goes beside the app's client plugin.
-set(POWERPLAY_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/PowerPlay/client-plugin/dist/miner.wasm)
-# Key notes' terminal view (packages/user/KeyNotes/cli-view): one module,
-# the `/cli/cli.wasm` of both of its apps, notes-x and notes-y.
-set(KEY_NOTES_CLI_VIEW_FILES
-    ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-x/client-plugin/dist/cli/cli.wasm
-    ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-y/client-plugin/dist/cli/cli.wasm)
 ExternalProject_Add(ClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
     BUILD_COMMAND       ${CLIENT_PLUGIN_BUILD}
     ${CLIENT_PLUGIN_COPIES}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p contacts-cli-view
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/contacts_cli_view.wasm ${CONTACTS_CLI_VIEW_FILE}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p www-client-plugin -p www-cli-view
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${WWW_CLIENT_DIST}
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_client_plugin.wasm ${WWW_CLIENT_PLUGIN_FILE}
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_cli_view.wasm ${WWW_CLI_VIEW_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ipfs_cli_view.wasm ${IPFS_CLI_VIEW_FILE}
-    COMMAND             ${CLI_VIEW_BUILD} -p cli-host
+    COMMAND             ${CLI_VIEW_BUILD}
     ${CLI_VIEW_COPIES}
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p mining-miner
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/mining_miner.wasm ${MINING_MINER_FILE}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p powerplay-miner
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/powerplay_miner.wasm ${POWERPLAY_MINER_FILE}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p key-notes-cli-view
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-x/client-plugin/dist/cli/cli.wasm
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-y/client-plugin/dist/cli/cli.wasm
-    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${POWERPLAY_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
+    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -846,13 +799,11 @@ add_rs_component_workspace(packages/:Plugins
     auth-multi
     auth-sig
     base64
-    brotli-codec
     kdf
     kvtests
     setcode
     clientdata
     explorer
-    invite
     packages
     permissions
     sites
@@ -867,11 +818,9 @@ add_rs_component_workspace(packages/:Plugins
     host-login
     host-crypto
     host-vault
-    web-crypto
     transact
     transact-admin
     transact-query-auth
-    workshop
     config
     producers
 )
@@ -897,7 +846,7 @@ ExternalProject_Add(AuthDelegateClientPlugin
     INSTALL_COMMAND     ""
 )
 # (One cargo at a time in packages/user's target directory.)
-add_dependencies(AuthDelegateClientPlugin UnionVoteUi)
+add_dependencies(AuthDelegateClientPlugin RolesUiClientPlugins)
 
 # Build service packages
 include(libraries/psibase/sdk/pack_service.cmake)
@@ -995,17 +944,6 @@ psibase_package(
 )
 
 psibase_package(
-    OUTPUT ${SERVICE_DIR}/BrotliCodec.psi
-    NAME BrotliCodec
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Brotli compression/decompression plugin"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
-    SERVICE brotli
-        SITE ${Plugins_OUTPUT_FILE_brotli_codec} /plugin.wasm
-    DEPENDS ${Plugins_DEP}
-)
-
-psibase_package(
     OUTPUT ${SERVICE_DIR}/Kdf.psi
     NAME Kdf
     VERSION ${PSIBASE_VERSION}.0
@@ -1050,16 +988,6 @@ psibase_package(
 )
 
 psibase_package(
-    OUTPUT ${SERVICE_DIR}/WebCrypto.psi
-    NAME WebCrypto
-    DESCRIPTION "Plugin that provides a shim for browser's SubtleCrypto api"
-    VERSION ${PSIBASE_VERSION}.0
-    SERVICE webcrypto
-        SITE ${Plugins_OUTPUT_FILE_web_crypto} /plugin.wasm
-    DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
-)
-psibase_package(
     OUTPUT ${SERVICE_DIR}/Host.psi
     NAME Host
     DESCRIPTION "Plugin that acts as the bridge to the host environment"
@@ -1091,18 +1019,12 @@ psibase_package(
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Host/LoginPrompt/postinstall.json
     DEPENDS ${HostLoginPrompt_js_DEP}
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Invite(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)"
 )
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthDyn.psi
     PATH packages/system/AuthDyn
-    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/AuthRecover.psi
-    PATH packages/system/AuthRecover
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
 
@@ -1113,42 +1035,16 @@ cargo_psibase_package(
 )
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Favor.psi
-    PATH packages/user/Favor
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Favor_js_DEP} ClientPlugins
-)
-
-cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Profiles.psi
     PATH packages/user/Profiles
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Profiles_js_DEP} ClientPlugins
 )
 
-# The contacts app (gofractally/psibase#2436): its page (a view of its
-# client plugin, as packages/user/Contacts/ui/MOCK.md draws it), its client
-# plugin and its terminal view, served from the account `contacts`.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Contacts.psi
-    PATH packages/user/Contacts
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Contacts_js_DEP} ClientPlugins
-)
-
 # (Its site, kept in Files, is its client plugin and terminal view: they are built first.)
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Hosts.psi
     PATH packages/user/Hosts
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
-)
-
-# The chain's inbox and outbox. In no default set of packages yet. (Its
-# site, kept in Files, is its client plugin and terminal view.)
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Mailbox.psi
-    PATH packages/user/Mailbox
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ClientPlugins
 )
@@ -1171,13 +1067,6 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/XNotify.psi
     PATH packages/local/XNotify/service
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Evaluations.psi
-    PATH packages/user/Evaluations
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Evaluations_js_DEP}
 )
 
 cargo_psibase_package(
@@ -1233,13 +1122,6 @@ cargo_psibase_package(
     DEPENDS ${Ipfs_js_DEP} ClientPlugins
 )
 
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Forum.psi
-    PATH packages/user/Forum
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Forum_js_DEP} ClientPlugins
-)
-
 # Key roots: the `key-roots` service (each account's two extended public
 # keys), its query service and its client plugin, which is its whole site.
 cargo_psibase_package(
@@ -1247,45 +1129,6 @@ cargo_psibase_package(
     PATH packages/user/KeyRoots
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ClientPlugins
-)
-
-# Key notes: the demonstration of key roots (notes-x, notes-y), each with its
-# one page (packages/user/KeyNotes/site), client plugin and terminal view.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/KeyNotes.psi
-    PATH packages/user/KeyNotes
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
-)
-
-# Chat: the `chat` service and its query service, with its page
-# (packages/user/Chat/ui), client plugin and terminal view as its site's
-# files. In the Production and Development sets.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Chat.psi
-    PATH packages/user/Chat
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Chat_js_DEP} ClientPlugins
-)
-
-# Teams: the `teams` account, which serves the app's site and keeps nothing:
-# its pages (packages/user/Teams/site: plain files, no bundler), client
-# plugin and terminal view. In the Production and Development sets.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Teams.psi
-    PATH packages/user/Teams
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
-)
-
-# Mail: the `mail` service (one notice for a pair of accounts) and its
-# query service, with its page (packages/user/Mail/ui), client plugin and
-# terminal view as its site's files. In the Production and Development sets.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Mail.psi
-    PATH packages/user/Mail
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Mail_js_DEP} ClientPlugins
 )
 
 # The app store (gofractally/psibase#2485): the `appstore` service, its query
@@ -1297,25 +1140,6 @@ cargo_psibase_package(
     DEPENDS ${AppStore_js_DEP} ClientPlugins
 )
 
-# Merged mining of psi (gofractally/psibase#2506): the `mining` service and
-# its query service, with its page (packages/user/Mining/ui), its client
-# plugin and the page's miner as its site's files. In DevDefault and ProdDefault,
-# where its own scripts start it as a faucet of the network's token (service/Cargo.toml).
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Mining.psi
-    PATH packages/user/Mining
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Mining_js_DEP} ClientPlugins
-)
-add_dependencies(Mining_ext ClientPlugins)
-
-# The escrow demo over tokens (gofractally/psibase#2410).
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Escrow.psi
-    PATH packages/user/Escrow
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Escrow_js_DEP}
-)
 
 # The bridge between chains that run psibase (gofractally/psibase#2449): the
 # `bridge` service and its queries, with its page (packages/user/Bridge/ui),
@@ -1333,35 +1157,6 @@ cargo_psibase_package(
 # `ninja Bridge` packed whatever plugin an earlier build had left there.
 add_dependencies(Bridge_ext ClientPlugins)
 
-# psi, the network's token as its issuer runs it: the `psi` service (bond
-# pools, the daily pool for btc, the budget) and its query service, with its
-# client plugin, its terminal view, its page (a view of the plugin:
-# packages/user/Psi/ui) and its store listing as its site's files. In the
-# package index; in no default set.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Psi.psi
-    PATH packages/user/Psi
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Psi_js_DEP} ClientPlugins
-)
-# The package takes `/client/client-plugin.wasm` from Psi/client-plugin/dist
-# (as for the Bridge above).
-add_dependencies(Psi_ext ClientPlugins)
-
-# PowerPlay (gofractally/psibase#3116): mining in the browser with a program
-# that changes every round. The `pwp` service and its query service, with
-# its client plugin, the page's miner, its page (a view of the plugin:
-# packages/user/PowerPlay/ui) and its store listing as its site's files. In
-# the package index; in no default set.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/PowerPlay.psi
-    PATH packages/user/PowerPlay
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${PowerPlay_js_DEP} ClientPlugins
-)
-# The package takes `/client/client-plugin.wasm` and `/miner.wasm` from
-# PowerPlay/client-plugin/dist (as for the Bridge above).
-add_dependencies(PowerPlay_ext ClientPlugins)
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
@@ -1372,62 +1167,6 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
-# Ex, the new exchange (stage 1): the service `ex`, its query service `ex+1`
-# and its index service `ex+2`. In the package index, so `psibase install Ex`
-# finds it; in none of the default packages a chain boots with.
-#
-# Its site (in Files) is the page, the client plugin and the terminal view.
-# What they are built from is declared HERE, beside the package, and not in
-# the lists further up (CLIENT_PLUGIN_APPS, CLI_VIEW_APPS, web-apps.cmake's
-# UI_PROJECTS), whose steps these follow:
-# - the page, a yarn workspace built as every page of UI_PROJECTS is;
-# - `/client/client-plugin.wasm` (wasm32-wasip1: it packs the service's
-#   actions with the `psibase` crate) and `/cli/cli.wasm`
-#   (wasm32-unknown-unknown), two crates of packages/user's workspace, put
-#   where the package takes its site's files from, Ex/client-plugin/dist.
-set(EX_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ex)
-add_page_build(Ex_js ${EX_DIR}/ui
-    BYPRODUCTS ${EX_DIR}/ui/dist/index.html
-    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
-    COMMAND yarn build
-)
-set(Ex_js_DEP Ex_js ${EX_DIR}/ui/dist/index.html)
-set(EX_CLIENT_PLUGIN_FILE ${EX_DIR}/client-plugin/dist/client/client-plugin.wasm)
-set(EX_CLI_VIEW_FILE ${EX_DIR}/client-plugin/dist/cli/cli.wasm)
-ExternalProject_Add(ExClientPlugin
-    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
-    CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ex-client-plugin
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ex-cli-view
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${EX_DIR}/client-plugin/dist/client ${EX_DIR}/client-plugin/dist/cli
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/ex_client_plugin.wasm ${EX_CLIENT_PLUGIN_FILE}
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ex_cli_view.wasm ${EX_CLI_VIEW_FILE}
-    BUILD_BYPRODUCTS    ${EX_CLIENT_PLUGIN_FILE} ${EX_CLI_VIEW_FILE}
-    BUILD_ALWAYS        1
-    INSTALL_COMMAND     ""
-)
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Ex.psi
-    PATH packages/user/Ex
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Ex_js_DEP} ExClientPlugin
-)
-# As for Bridge above: the package takes the two modules from
-# Ex/client-plugin/dist, so it is packed after they are built.
-add_dependencies(Ex_ext ExClientPlugin)
-
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Genesis.psi
-    PATH packages/user/Genesis
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/SingleProd.psi
-    PATH packages/user/SingleProd
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Branding.psi
@@ -1490,17 +1229,6 @@ add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
 add_dependencies(MultiAuth_ext AuthMultiNew_js)
 add_dependencies(MultiAuth AuthMultiNew_js)
 
-# Union Vote (packages/user/UnionVote): built and in the package index, so that a chain can install it and
-# the App Store can list it (its postinstall and postboot: `appstore.listIfReady`). Its site's modules are
-# built by packages/system/MultiAuth/ui/roles-ui.cmake (UnionVoteUi).
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/UnionVote.psi
-    PATH packages/user/UnionVote
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS UnionVoteUi
-)
-add_dependencies(UnionVote_ext UnionVoteUi)
-
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/TestDefiner.psi
     PATH packages/system/MultiAuth/test-definer
@@ -1517,12 +1245,6 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/StagedTx.psi
     PATH packages/system/StagedTx
     TARGET_DIR  ${SYSTEM_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/WsAuth.psi
-    PATH packages/system/WsAuth
-    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
 
 # More signature key types (gofractally/psibase#2554). P-384 is an account
@@ -1576,12 +1298,6 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyMlDsa.psi
     PATH packages/system/VerifyMlDsa
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Subgroups.psi
-    PATH packages/user/Subgroups
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
 # A system service whose Rust build is the one the chain runs
@@ -2006,79 +1722,6 @@ psibase_package(
     DEPENDS wasm
 )
 
-# The network's home, served at www.<root>: the page, its client plugin and
-# its terminal view, and the account's service, which answers the one query
-# the plugin makes (which apps are installed: gofractally/psibase#2438).
-# `www` is one of the reserved names; installing this package takes the
-# account over from ReservedNames (same installer). The bare network name
-# leads here (the http service's default front page) and this package's
-# postinstall sets the network's name in Branding.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Www.psi
-    PATH packages/user/Www
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Www_js_DEP} ClientPlugins
-)
-
-# The web terminal, served at cli.<root> (gofractally/psibase#2439): clpsi
-# in a page. Static files only: the page, the terminal's library and
-# `/cli-host.wasm`. It is the network's own client, as Supervisor is, and
-# the supervisor's frame admits its origin by name
-# (packages/user/Supervisor/ui/src/host/shell.ts).
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/Cli.psi
-    NAME Cli
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "The terminal in a page: every app's terminal view, as clpsi shows it"
-    SERVICE cli
-        # The site is kept in Files (the folder `site` of cli's files; packages/user/Ipfs/SITES.md). Its
-        # policy is a file of the folder (site-settings/_csp), word for word what it was in `sites`.
-        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
-        SITE ${CLI_HOST_FILE} /cli-host.wasm
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/site-settings/_csp /_csp
-        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
-        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
-        # listing/profile.json. An install lists in the postinstall, a boot in the postboot.
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/profile.json /profile.json
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore /appstore
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postinstall.json
-        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postboot.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/img/icon.svg
-)
-
-# What this browser sent as the person, and what the network answered, served at
-# activity.<root> and drawn in Home's frame (packages/user/Activity/README.md).
-# Static files only, with no bundler: no service and no plugin. The log is the
-# supervisor's, kept in the browser, and handed to an app the person gave leave
-# (packages/user/Supervisor/ui/src/host/signed-reader.ts).
-# NOT IN A DEFAULT SET YET: the leave is given in Home's settings, and Home has
-# no row for it until its own change lands. Installed by name until then.
-set(ACTIVITY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity)
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/Activity.psi
-    NAME Activity
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "What this browser sent as you, and what the network answered"
-    SERVICE activity
-        # The site is kept in Files (packages/user/Ipfs/SITES.md); its policy is a file of the folder.
-        SITE GLOB ${ACTIVITY_DIR}/site/*  /
-        SITE ${ACTIVITY_DIR}/site-settings/_csp /_csp
-        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
-        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of listing/profile.json.
-        SITE ${ACTIVITY_DIR}/listing/profile.json /profile.json
-        SITE ${ACTIVITY_DIR}/listing/appstore /appstore
-        POSTINSTALL ${ACTIVITY_DIR}/postinstall.json
-        POSTBOOT ${ACTIVITY_DIR}/postboot.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
-    # (A folder taken whole is copied when the package is made; each of its files is named here so a change makes it again.
-    # packages/user/Activity/tests/site.test.cjs holds this list to the folder.)
-    DEPENDS ${ACTIVITY_DIR}/site/index.html ${ACTIVITY_DIR}/site/style.css ${ACTIVITY_DIR}/site/icon.svg
-            ${ACTIVITY_DIR}/site/js/ways.js ${ACTIVITY_DIR}/site/js/app.js ${ACTIVITY_DIR}/site/js/data.js
-            ${ACTIVITY_DIR}/listing/appstore/listing.md ${ACTIVITY_DIR}/listing/appstore/img/icon.svg
-)
-
 # The dock, served at home.<root> (gofractally/psibase#2444, an experiment):
 # one top-level page that carries the account and the apps and runs each
 # app's page in a frame. Static files only. Development networks only
@@ -2101,7 +1744,7 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_spa /_spa
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_routes /_routes
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Home_js_DEP} ClientPlugins
 )
 
@@ -2123,13 +1766,6 @@ psibase_package(
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/postinstall.json
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Vault_js_DEP}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Identity.psi
-    PATH packages/user/Identity
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Identity_js_DEP}
 )
 
 psibase_package(
@@ -2298,116 +1934,6 @@ psibase_package(
     PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
-# `invite+2`: the invite service's pql queries, and each invite's own address
-# (`/i/<id>`: the document a link preview reads, and its picture). It is a
-# Rust service (packages/user/Invite/query-service) beside the two C++ ones,
-# in the invite service's own package as `http+2` and `events+2` are in
-# theirs: `invite+1` hands it `/pql`, `/pql-schema` and `/i/`.
-set(INVITE_PQL_WASM ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.wasm)
-set(INVITE_PQL_SCHEMA ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.schema.json)
-# (the schema of its queries: it declares its root, `query = "Query"`)
-set(INVITE_PQL_QUERY ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.query.graphql)
-# What it is built from: every file of its own crate and of every crate it
-# depends on by path (rust/psibase, psio, ...), with their workspaces'
-# manifests and lockfiles: listed as cargo_psibase_package lists a package's
-# (cargo-package-inputs.mjs, _psibase_crate_files), so a change in the SDK
-# builds it again in a directory that already holds it.
-set(INVITE_PQL_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/Cargo.toml)
-find_program(PSIBASE_NODE node REQUIRED)
-get_property(invite-pql-metadata GLOBAL PROPERTY PSIBASE_CARGO_METADATA_FILES)
-execute_process(
-    COMMAND ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/libraries/psibase/sdk/cargo-package-inputs.mjs
-        ${INVITE_PQL_MANIFEST} ${CMAKE_CURRENT_BINARY_DIR}/cargo-packages/metadata ${invite-pql-metadata}
-    OUTPUT_VARIABLE invite-pql-listed
-    COMMAND_ERROR_IS_FATAL ANY
-)
-set(INVITE_PQL_INPUTS)
-string(REPLACE "\n" ";" invite-pql-listed "${invite-pql-listed}")
-foreach(line IN LISTS invite-pql-listed)
-    if(line MATCHES "^crate\t(.+)$")
-        set(invite-pql-crate ${CMAKE_MATCH_1})
-        _psibase_crate_files(${invite-pql-crate} invite-pql-files)
-        list(APPEND INVITE_PQL_INPUTS ${invite-pql-files})
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${invite-pql-crate}/Cargo.toml)
-    elseif(line MATCHES "^input\t(.+)$")
-        list(APPEND INVITE_PQL_INPUTS ${CMAKE_MATCH_1})
-    elseif(line MATCHES "^metadata\t(.+)$")
-        set_property(GLOBAL APPEND PROPERTY PSIBASE_CARGO_METADATA_FILES ${CMAKE_MATCH_1})
-    endif()
-endforeach()
-list(REMOVE_DUPLICATES INVITE_PQL_INPUTS)
-add_custom_command(
-    OUTPUT ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA} ${INVITE_PQL_QUERY}
-    COMMAND ${PSIBASE_CARGO_PSIBASE} build
-        --manifest-path ${INVITE_PQL_MANIFEST}
-        --target-dir ${USER_WORKSPACE_TARGET}
-        --psitest ${PSIBASE_TESTER_EXECUTABLE}
-    DEPENDS cargo-psibase ${PSIBASE_TESTER_EXECUTABLE} psibase-tester ${INVITE_PQL_INPUTS}
-    VERBATIM
-)
-add_custom_target(InvitePql DEPENDS ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA} ${INVITE_PQL_QUERY})
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/InviteService.psi
-    NAME InviteService
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    # Credentials: the service issues, reads and consumes a credential for
-    # every invite (Invite.cpp `to<Credentials>()`); without `cred-sys` no
-    # invite can be made or used.
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)"
-    SERVICE invite
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/Invite.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Invite-schema.json
-        SERVER invite+1
-        INIT
-    SERVICE invite+1
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/RInvite.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RInvite-schema.json
-    SERVICE invite+2
-        WASM ${INVITE_PQL_WASM}
-        SCHEMA ${INVITE_PQL_SCHEMA}
-        QUERY_SCHEMA ${INVITE_PQL_QUERY}
-    DEPENDS wasm InvitePql
-)
-
-# The app: its page and the accept page's script and style (ui/dist), its
-# client plugin, its terminal view, and the legacy plugin other apps'
-# plugins still import. The accept page is for somebody who is signed in to
-# nothing: the app is public (postinstall.json), and the dock may frame its
-# own page (site-settings/_csp).
-# THE SITE IS KEPT IN FILES (`SITE`: the folder `site` of `invite`'s files in
-# `ipfs`, which the service's server names, RInvite.cpp `serveSite`), as
-# Forum's is; `sites` is deprecated and nothing is put there
-# (packages/user/Ipfs/SITES.md).
-# Favor: a gift invite, the only kind the app makes, is refused on a chain
-# without `favor` (Invite.cpp `favorDNE`), and its favor is recorded there
-# when it is used. It is named here and not on InviteService, so that Favor's
-# own tests can put the invite service on a chain and deploy the `favor` of
-# their tree beside it.
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/Invite.psi
-    NAME Invite
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)" "Favor(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
-    SERVICE invite
-        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/ui/dist/* /
-        SITE ${ClientPlugin_FILE_invite} /client/client-plugin.wasm
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/client-plugin/dist/cli/cli.wasm /cli/cli.wasm
-        SITE ${Plugins_OUTPUT_FILE_invite} /plugin.wasm
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/site-settings/_csp /_csp
-        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
-        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
-        # listing/profile.json. An install lists in the postinstall, a boot in the postboot.
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/profile.json /profile.json
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore /appstore
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/postinstall.json
-        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/postboot.json
-    DEPENDS ${Invite_js_DEP} ${Plugins_DEP} ClientPlugins
-            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore/img/icon.svg
-)
-
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Supervisor.psi
     NAME Supervisor
@@ -2444,34 +1970,6 @@ psibase_package(
 )
 
 
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/Workshop.psi
-    NAME Workshop
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "A dashboard for developers to create and manage apps"
-    PACKAGE_DEPENDS 
-        "AuthDelegate(^${PSIBASE_VERSION}.0)"
-        "Host(^${PSIBASE_VERSION}.0)"
-        "HttpServer(^${PSIBASE_VERSION}.0)" 
-        "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" 
-        "Accounts(^${PSIBASE_VERSION}.0)" 
-        "CommonApi(^${PSIBASE_VERSION}.0)" 
-        "Registry(^${PSIBASE_VERSION}.0)" 
-        "StagedTx(^${PSIBASE_VERSION}.0)" 
-        "Transact(^${PSIBASE_VERSION}.0)"
-        "SetCode(^${PSIBASE_VERSION}.0)"
-        "ClientData(^${PSIBASE_VERSION}.0)"
-        "Permissions(^${PSIBASE_VERSION}.0)"
-    SERVICE workshop
-        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
-        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
-        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/ui/dist/* /
-        SITE ${Plugins_OUTPUT_FILE_workshop} /plugin.wasm
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/site-settings/_spa /_spa
-    DEPENDS ${Workshop_js_DEP}
-    DEPENDS ${Plugins_DEP}
-)
 
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Config.psi
@@ -2799,14 +2297,13 @@ psibase_package(
     # a development chain has the store from its boot. Everything the AppStore
     # package depends on (Accounts AuthDelegate AuthSig Events EventsService
     # HttpServer Ipfs Profiles Transact) is in this set already.
-    # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
+    # Roles, MultiAuth (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
-    # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
-                    Docs Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db Merkle Relay
+                    Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
+                    VerifyP384 VerifyP384Listing
 )
 
 psibase_package(
@@ -2817,21 +2314,8 @@ psibase_package(
     # KeyRoots (each account's key roots, published on the person's press
     # in the dock's account panel) keeps its site, one client-plugin file,
     # in Files: Ipfs is here for it.
-    # Home, AppStore, Favor, Contacts: a person gets an account by an invite
-    # and lands in Home, under which every app runs and which asks the store
-    # for its apps; a gift invite is refused on a chain without Favor; the
-    # welcome walks profiles, contacts, favor. Everything the four declare is
-    # in this set already (EventsService through Events). The tester boots
-    # this set and signs an account up by invite
-    # (packages/user/Favor/service/src/invite_tests.rs).
     # Roles and MultiAuth (shared accounts, gofractally/psibase#2536) are
-    # here. UnionVote, a demonstration, is not.
-    # Chat, Teams, Mail (packages/user/Mail, not the older Mailbox) and Forum
-    # (gofractally/psibase#2387): a network made by Create has the four apps
-    # from its boot, each listed in the store by its own postboot. Everything
-    # the four declare (Accounts AppStore CommonApi Contacts Home Host
-    # HttpServer Ipfs KeyRoots Profiles Supervisor Transact) is in this set
-    # already.
+    # here.
     # VerifyP384 (P-384 account keys, gofractally/psibase#2554) is named here
     # and in DevDefault and by no package: it shows how a chain takes one
     # more key type. A chain without it (Minimal, PrivDefault) has no
@@ -2840,22 +2324,105 @@ psibase_package(
     # module. Everything it declares (VerifyP384 Ipfs AppStore) is in this
     # set already.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
-                    Docs Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
+                    Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
+                    VerifyP384 VerifyP384Listing
 )
 
 psibase_package(
     OUTPUT ${SERVICE_DIR}/PrivDefault.psi
     NAME PrivDefault
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
-    # KeyRoots, and Ipfs for its site, as in ProdDefault; Home, AppStore,
-    # Favor and Contacts as in ProdDefault, and no AuthAny.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
-                    Docs Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
+    DESCRIPTION "Network initializes with production-ready apps and secure authentication, for a private network."
+    # KeyRoots, and Ipfs for its site, as in ProdDefault, and no AuthAny.
+    # The one-time setup of a single-provider private network (the default
+    # token, resource billing, a producer set capped at 3) was the package
+    # SingleProd, which is not part of the base system. Without it this set
+    # is ProdDefault less Roles, MultiAuth and the P-384 key type; a private
+    # network adds its own setup package to it.
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
+                    Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore
+)
+
+# BaseNames: THE ACCOUNTS THAT CODE OF THE BASE ANSWERS TO BY NAME. A plugin lets a caller of
+# the name through with no question to the person, or a page gives a page at the name
+# standing. The name must then be the network's on every chain, the smallest too, whether or
+# not the package that serves the account is installed: else whoever registers the name first
+# has the standing.
+# No service. As with every package, a boot makes each account on auth-delg and gives it the
+# owner root; a later install makes it the installer's. Where a package of the same set makes
+# the account too (packages and supervisor in Minimal; config, home, explorer, profiles and
+# branding in the larger sets) the two agree: the same auth service and the same owner, and
+# the second newAccount (matchExisting) changes nothing.
+# No look-alike spellings here. The index step gives ReservedNames this package's file with
+# the others, so the sets that have ReservedNames hold each of these names and its look-alikes
+# through it, and a name here needs no line in rust/reserved-names/generic-names.txt.
+# Above each name: who answers to it, as file:line.
+# NOT HERE: a name beginning `x-` (the accounts service gives that prefix to nobody who asks),
+# and `namemarket` (gofractally/psibase#3441; a line of generic-names.txt). Nor a name that
+# nothing in the tree answers to and that a network built on this one will want for an app
+# of its own (`contacts`; `www`, the name a front page of a network's own had; `cli`, the
+# name a terminal in a page had: no page of the base gives a page at that name standing):
+# that is a line of generic-names.txt too. This list stays exact, so that a finding of the
+# rule means something.
+# HELD BY tools/basesdk/check-tree.py, both ways. caller-apart: a name by which a plugin lets
+# a caller through is made by a package that the plugin's own package reaches, or is on this
+# list. held-unused: a name on this list is answered to, by a plugin or by a file that the
+# lines above it cite and that holds the name between quotes. The rule reads Rust: for a name
+# that only pages answer to (TypeScript) it checks no more than that, and the name is here by
+# hand. A line `# KEPT: why` keeps a name that nothing answers to any more, by decision.
+# held-unlisted: Minimal and the package index name this package.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/BaseNames.psi
+    NAME BaseNames
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Holds the account names that the base system answers to"
+    PACKAGE_DEPENDS Accounts AuthDelegate
+    ACCOUNTS
+        # The network's settings app. A caller of this name is let through by the plugins at
+        #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
+        #   packages/system/Producers/plugin/src/lib.rs:222
+        #   packages/system/StagedTx/plugin/src/lib.rs:118
+        #   packages/system/Transact/plugin/transact/src/lib.rs:276
+        #   packages/system/VirtualServer/plugin/src/lib.rs:61
+        #   packages/user/Branding/plugin/src/lib.rs:38
+        #   packages/user/Packages/plugin/src/lib.rs:211
+        config
+        # The dock. Let through by the plugins at
+        #   packages/system/AuthDelegate/plugin/src/logic.rs:25
+        #   packages/system/AuthSig/plugin/src/lib.rs:451
+        #   packages/system/MultiAuth/plugin/src/lib.rs:129
+        # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:245
+        home
+        # Let through by the plugins at
+        #   packages/system/SetCode/plugin/src/lib.rs:90
+        #   packages/system/VirtualServer/plugin/src/lib.rs:181
+        explorer
+        # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
+        #   packages/user/Home/ui/src/asks.ts:24
+        profiles
+        # Let through by packages/user/Sites/plugin/src/lib.rs:68
+        branding
+        # Let through by the plugins at
+        #   packages/system/SetCode/plugin/src/lib.rs:52
+        #   packages/system/Transact/plugin/transact/src/lib.rs:256
+        #   packages/user/Sites/plugin/src/lib.rs:68
+        # (made by Packages, which is in this set: none of the three packages names it)
+        packages
+        # Let through by the plugins at
+        #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29
+        #   packages/system/AuthSig/plugin/src/lib.rs:205
+        #   packages/system/Transact/plugin/admin/src/lib.rs:57
+        #   packages/system/VirtualServer/plugin/src/lib.rs:295
+        #   packages/user/Host/plugin/login/src/lib.rs:36
+        #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32
+        # (made by Supervisor, which this set reaches through two dependency lines only)
+        supervisor
+        # Pages only: the vault's page opens a channel to the page at this name,
+        #   packages/user/Vault/ui/src/passkey/invite.ts:30
+        invite
 )
 
 psibase_package(
@@ -2864,7 +2431,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Minimum packages for a functional chain"
     PACKAGE_DEPENDS Accounts AuthDelegate AuthAny AuthNone CpuLimit CommonApi Db Packages Producers HttpServer
-                    SetCode Transact VirtualServer
+                    SetCode Transact VirtualServer BaseNames
 )
 
 psibase_package(
@@ -2872,7 +2439,7 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    PACKAGE_DEPENDS AuthSig BrotliCodec BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
+    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
 )
 
 psibase_package(
@@ -2926,9 +2493,9 @@ function(write_package_index target dir reserve)
 endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
+    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2941,14 +2508,13 @@ install(
           ${SERVICE_DIR}/AuthDyn.psi
           ${SERVICE_DIR}/AuthDelegate.psi
           ${SERVICE_DIR}/AuthDelegateService.psi
-          ${SERVICE_DIR}/AuthRecover.psi
           ${SERVICE_DIR}/MultiAuth.psi
           ${SERVICE_DIR}/Roles.psi
           ${SERVICE_DIR}/AuthSig.psi
           ${SERVICE_DIR}/AuthSigService.psi
           ${SERVICE_DIR}/Base64.psi
+          ${SERVICE_DIR}/BaseNames.psi
           ${SERVICE_DIR}/Branding.psi
-          ${SERVICE_DIR}/BrotliCodec.psi
           ${SERVICE_DIR}/BrotliSvc.psi
           ${SERVICE_DIR}/ClientData.psi
           ${SERVICE_DIR}/CommonApi.psi
@@ -2962,26 +2528,16 @@ install(
           ${SERVICE_DIR}/DynLd.psi
           ${SERVICE_DIR}/Events.psi
           ${SERVICE_DIR}/EventsService.psi
-          ${SERVICE_DIR}/Evaluations.psi
-          ${SERVICE_DIR}/Ex.psi
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/AppStore.psi
-          ${SERVICE_DIR}/Escrow.psi
-          ${SERVICE_DIR}/Mining.psi
           ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HostLoginPrompt.psi
           ${SERVICE_DIR}/HttpServer.psi
-          ${SERVICE_DIR}/Www.psi
-          ${SERVICE_DIR}/Cli.psi
-          ${SERVICE_DIR}/Activity.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
-          ${SERVICE_DIR}/Identity.psi
-          ${SERVICE_DIR}/Invite.psi
-          ${SERVICE_DIR}/InviteService.psi
           ${SERVICE_DIR}/Kdf.psi
           ${SERVICE_DIR}/Kvtests.psi
           ${SERVICE_DIR}/Merkle.psi
@@ -2994,28 +2550,15 @@ install(
           ${SERVICE_DIR}/Permissions.psi
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
-          ${SERVICE_DIR}/Psi.psi
-          ${SERVICE_DIR}/PowerPlay.psi
-          ${SERVICE_DIR}/Forum.psi
-          ${SERVICE_DIR}/Chat.psi
-          ${SERVICE_DIR}/Teams.psi
-          ${SERVICE_DIR}/Mail.psi
           ${SERVICE_DIR}/KeyRoots.psi
-          ${SERVICE_DIR}/KeyNotes.psi
-          ${SERVICE_DIR}/Contacts.psi
           ${SERVICE_DIR}/Hosts.psi
-          ${SERVICE_DIR}/Mailbox.psi
           ${SERVICE_DIR}/Registry.psi
           ${SERVICE_DIR}/ReservedNames.psi
           ${SERVICE_DIR}/SetCode.psi
-          ${SERVICE_DIR}/SingleProd.psi
-          ${SERVICE_DIR}/Genesis.psi
           ${SERVICE_DIR}/Sites.psi
           ${SERVICE_DIR}/StagedTx.psi
-          ${SERVICE_DIR}/Subgroups.psi
           ${SERVICE_DIR}/Supervisor.psi
           ${SERVICE_DIR}/TestDefault.psi
-          ${SERVICE_DIR}/Favor.psi
           ${SERVICE_DIR}/TestUsers.psi
           ${SERVICE_DIR}/Transact.psi
           ${SERVICE_DIR}/TransactService.psi
@@ -3026,9 +2569,6 @@ install(
           ${SERVICE_DIR}/VerifyP384Listing.psi
           ${SERVICE_DIR}/VerifyR1.psi
           ${SERVICE_DIR}/VirtualServer.psi
-          ${SERVICE_DIR}/WebCrypto.psi
-          ${SERVICE_DIR}/Workshop.psi
-          ${SERVICE_DIR}/WsAuth.psi
           ${SERVICE_DIR}/Config.psi
           ${SERVICE_DIR}/XAdmin.psi
           ${SERVICE_DIR}/XCommonApi.psi

@@ -1,9 +1,9 @@
 //! What each app is called: the account, the name a person reads, one line
 //! saying what it is. ONE LIST (`apps.txt` beside this crate's sources),
-//! read by everything that shows an app by name: the landing page and its
-//! terminal screen, the terminal's own list, clpsi, and the dock's page
-//! (which reads the same file). A person reads the same name everywhere,
-//! and never an account's name where a name exists.
+//! read by everything that shows an app by name: the App Store's client
+//! plugin, clpsi, and the dock's page (which reads the same file). A
+//! person reads the same name everywhere, and never an account's name
+//! where a name exists.
 
 /// The list as it is written: `<account> | <name> | <one line>` on each line.
 pub const SOURCE: &str = include_str!("../apps.txt");
@@ -95,7 +95,12 @@ mod tests {
         assert_eq!(name_of("ipfs"), "Files");
         assert_eq!(name_of("relay"), "Networks");
         assert_eq!(name_of("vserver"), "Resources");
-        assert_eq!(name_of("cli"), "Terminal");
+        assert_eq!(name_of("profiles"), "Profile");
+        // The two that the smallest set gives everybody: each by the title
+        // its own terminal view has (packages/system/Accounts/cli-view,
+        // packages/system/AuthSig/cli-view), not by its account's name.
+        assert_eq!(name_of("accounts"), "Accounts");
+        assert_eq!(name_of("auth-sig"), "Sign-in & security");
     }
 
     #[test]
@@ -104,10 +109,28 @@ mod tests {
         assert_eq!(of("someapp"), None);
     }
 
+    /// The list names the apps of this tree. An app that is kept in a
+    /// repository of its own has no line here: its listing in the app store
+    /// says what it is called, and where it has none it is shown by its
+    /// account's name. The fault this catches: a line for such an app (back)
+    /// in the list, which would name it here whatever its own listing says.
+    #[test]
+    fn an_app_kept_in_a_repository_of_its_own_has_no_line() {
+        let elsewhere = [
+            "favor", "mining", "contacts", "forum", "invite", "cli", "chat", "teams", "mail",
+        ];
+        let listed: Vec<&str> = elsewhere
+            .into_iter()
+            .filter(|account| of(account).is_some())
+            .collect();
+        assert!(listed.is_empty(), "still in the list: {listed:?}");
+        assert_eq!(name_of("cli"), "cli");
+    }
+
     #[test]
     fn every_line_is_an_account_a_name_and_one_line_and_none_is_there_twice() {
         let apps: Vec<App> = all().collect();
-        assert!(apps.len() >= 10);
+        assert!(apps.len() >= 6);
         for app in &apps {
             assert!(
                 app.account

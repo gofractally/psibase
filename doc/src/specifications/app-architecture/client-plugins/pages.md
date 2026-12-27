@@ -111,34 +111,34 @@ one record is made under a Web Lock named for the record, and an app served by t
 not reach the legacy plugin for the same record. **The binding is built; that adapter is
 not.**
 
-## The terminal in a page: `cli.<network>`
+## The app a page speaks for
 
-(gofractally/psibase#2439; `packages/user/Cli`.) The network's terminal page is `clpsi` for a
-browser: the same landing screen, the same keys, and each app's screen drawn by THE SAME
-`/cli/cli.wasm` file `clpsi` loads from the app's site, byte for byte. A view is a wasm
-module in the page with the three imports of the wasm boundary and nothing else; it cannot
-reach the page, the network or another view.
+The app a page speaks for is read from the ORIGIN of the window that posted, and never from
+a message. An app's page is its author's code, and the origin is the only thing about a page
+the browser vouches for: a page that could NAME the app it speaks for could ask any app's
+plugin for the user's data and have any app's actions signed without a question.
 
-- **The shell** is `/cli-host.wasm` (`packages/user/Cli/host`): `rust/clpsi/src/screen.rs`
-  itself (included by path: clpsi's frame, bars and reserved colour), and a port of clpsi's
-  navigation and view routing (`tui.rs`'s `App`, `views.rs`). It hands the page what to
-  write to the terminal (xterm.js) and what to do.
-- **The broker is the supervisor's**, as for every page. The page opens, in the supervisor's
-  frame, a channel per app AS THAT APP'S VIEW, and carries on it what that app's view sends
-  to that app's plugin; the shell refuses anything else before it leaves. A view's packed
-  messages are converted to the frame's JSON and back by the plugin's own schema
-  (`rust/psibase_broker/src/reflect.rs`, the code the broker converts with), which the
-  host gives the page with the view's file.
-- **The one allowance.** Everywhere else the app a page speaks for is read from its origin
-  and never from a message. For the origin of the account `cli`, and for no other, a channel
-  may name the app it is the view of: `cli` is the network's own client, installed at boot
-  like the supervisor, not an app author's code. The rule it is an allowance to, why that
-  rule exists, and everything the allowance is, are written in
-  `packages/user/Supervisor/ui/src/host/shell.ts`; the [signing check](signing.md)
-  holds for such a channel with the terminal page's own session, the named app's OWN actions
-  only, no standing permission, no evidence, and never an account-control service.
-- **No key hand-off.** Who the terminal acts as is who `cli` is entered as in this browser;
-  signing in, out and switching are the browser's own rounds; a transaction is signed where
-  every page's is. `clpsi`'s sign-in screen, hand-off and vault have no part in it.
-- It asks no question of its own yet except the one before the file chooser: what would
-  need the user's confirmation is declined by the browser's host, as for every page.
+- **One page names the app a channel is the view of: the dock's** (`home.<network>`,
+  `packages/user/Home`; see [the dock](apps.md#dock)). It is the network's own client, at an
+  account no app can take. It holds one frame of the supervisor for every app it shows, and
+  opens a channel for each AS THAT APP'S VIEW, by the window it made for the app's own
+  origin: the code that asks on such a channel is the app's own page in a frame. So for the
+  [signing check](signing.md), what the app's own page may have signed its page in the dock
+  may (a page of `key-roots` excepted), under the dock's own session: who `home` is entered
+  as is the one account for every app there. What the mark is, and all of it, is written in
+  `packages/user/Supervisor/ui/src/host/shell.ts`.
+- **No other name has that standing.** A request that names a view, from any other origin, is
+  refused whole: it is not served as the origin's own app either, so that a page that tries
+  is seen to fail. A frame that joins the shared host with a mark that is not the dock's is
+  given no channel, and the signing check refuses a claim that carries one.
+- **No channel is marked a terminal's.** A page's `open` and a frame's `attach` that carry a
+  member `terminal`, whatever it says, are refused where they are met (`host/frame.ts`,
+  `host/remote.ts`): from the dock's page too.
+
+### The terminal in a page: `cli.<network>`
+
+There is none. An app's terminal view (`/cli/cli.wasm`) is drawn by `clpsi` (the
+[terminal host](terminal.md)) and by no page. The name `cli` has no standing. The base makes
+no account of that name: it is a reserved name (a line of
+`rust/reserved-names/generic-names.txt`). Whoever holds it on a network, a page served at
+that origin is an app's page like any other: it speaks for `cli` and for no other app.

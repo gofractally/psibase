@@ -32,7 +32,7 @@
 // welcomed. So the lock alone only makes the host forget the frame; the host's runner ENDS ITSELF ONLY AT A FRAME'S
 // OWN WORD (`bye`), and never while a frame went from it without one (`lastGone`).
 import { type Beside, transferOfBeside } from "./beside";
-import { type KeyNeeded, asKeyNeeded, failure, keyNeededOf, markKeyNeeded, markSent, wasSent } from "./failure";
+import { type KeyNeeded, type NotEntered, asKeyNeeded, asNotEntered, failure, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
@@ -60,14 +60,9 @@ export type ToHost =
           lock: string;
           floor?: number;
       }
-    /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
+    /** `shell`: the frame made this channel as the dock's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. Any other mark, or a member `terminal` (no frame of this tree says one): no channel is made. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
-    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean; page?: boolean }
-    /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */
-    | { t: "view-module"; ch: string; id: number }
-    | { t: "views"; ch: string; id: number; apps: string[] }
-    /** The terminal page's answer to what the host asked it on the channel `ch` (host.ts, FILES). */
-    | { t: "answer"; ch: string; id: number; ok: boolean; json: string }
+    | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean }
     | { t: "detach"; ch: string }
     /**
      * `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`).
@@ -100,8 +95,13 @@ export type ToHost =
     /**
      * `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known.
      * `keyNeeded`: the vault would not sign for the account on this device (./failure.ts `keyNeededOf`); absent: that is not why.
+     * `notEntered`: the check the frame that signs made again (or the key store's side after it) refused because an
+     * app is not entered as the account in this browser (./failure.ts `notEnteredOf`); absent: that is not why. IN A
+     * BROWSER THIS IS THE ONLY WAY THE HOST LEARNS IT: no host a browser makes is handed a reader of the key store
+     * (host.ts `stores`), so its own check never refuses so there. It changes nothing of what is signed or sent: the
+     * same two names were already in `error`, as a sentence.
      */
-    | { t: "submitted"; n: number; ok: false; error: string; sent?: true; keyNeeded?: KeyNeeded }
+    | { t: "submitted"; n: number; ok: false; error: string; sent?: true; keyNeeded?: KeyNeeded; notEntered?: NotEntered }
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
@@ -643,6 +643,9 @@ export const serveHost = (
                     // (The failure's marks, as they came over the port: its text says neither. A mark that is not one is none.)
                     const failed = message.sent === true ? markSent(new Error(message.error)) : new Error(message.error);
                     const key = asKeyNeeded(message.keyNeeded);
+                    // (Made again only in the form of one: two account names and one of the three words. Anything else is no mark.)
+                    const notEntered = asNotEntered(message.notEntered);
+                    if (notEntered) markNotEntered(failed, notEntered);
                     asked.reject(key ? markKeyNeeded(failed, key.why, key.enter) : failed);
                 }
                 return;
@@ -666,12 +669,14 @@ export const serveHost = (
             }
             if (message.t === "attach") {
                 if (frame.channels.has(message.ch)) return;
+                // ONLY THE DOCK'S MARK IS TAKEN, AND NO CHANNEL IS MARKED A TERMINAL'S (./shell.ts): an `attach` that
+                // says another mark, or says `terminal` (whatever it says), makes NO CHANNEL. It is not made without
+                // the mark either: that would be a page's own channel of the app the frame named.
+                if ((message.shell !== undefined && !isShell(message.shell)) || "terminal" in message) return;
                 const ch = message.ch;
                 const channel: Channel = {
                     app: message.app,
-                    // (Only the one mark is taken: ./shell.ts.)
-                    ...(isShell(message.shell) ? { shell: message.shell } : {}),
-                    ...(message.terminal === true ? { terminal: true } : {}),
+                    ...(message.shell !== undefined ? { shell: message.shell } : {}),
                     ...(message.page === true ? { page: true } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
@@ -727,20 +732,6 @@ export const serveHost = (
                 const go = () => (!host && !signedOut ? void held.push(run) : run());
                 if (doubt) void doubt.then(go);
                 else go();
-            } else if (message.t === "view-module" || message.t === "views") {
-                const channel = frame.channels.get(message.ch);
-                if (!channel || typeof message.id !== "number") return;
-                const m = message;
-                const run = () =>
-                    void host?.then(
-                        (h) => frame.channels.get(m.ch) === channel && (m.t === "views" ? h.views(channel, m.id, Array.isArray(m.apps) ? m.apps : []) : h.viewModule(channel, m.id)),
-                        () => undefined,
-                    );
-                if (!host && !signedOut) held.push(run);
-                else run();
-            } else if (message.t === "answer") {
-                const channel = frame.channels.get(message.ch);
-                if (channel && typeof message.id === "number") void host?.then((h) => h.answered(channel, message.id, message.ok === true, String(message.json)), () => undefined);
             } else if (message.t === "saw") {
                 const channel = frame.channels.get(message.ch);
                 // Only a block number is taken, for a page of this frame, and it only raises that page's floor.
@@ -799,7 +790,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "pageFront" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "pageFront" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -850,7 +841,17 @@ export const remoteHost = (
                     ({ id, block, floor, answers }) => port.post({ t: "submitted", n: message.n, ok: true, id, block, floor, answers }),
                     (e) => {
                         const key = keyNeededOf(e);
-                        port.post({ t: "submitted", n: message.n, ok: false, error: String((e as Error)?.message ?? e), ...(wasSent(e) ? { sent: true as const } : {}), ...(key ? { keyNeeded: key } : {}) });
+                        // (The check's mark, where the failure carries one in form: its text is posted as it always was.)
+                        const notEntered = notEnteredOf(e);
+                        port.post({
+                            t: "submitted",
+                            n: message.n,
+                            ok: false,
+                            error: String((e as Error)?.message ?? e),
+                            ...(wasSent(e) ? { sent: true as const } : {}),
+                            ...(key ? { keyNeeded: key } : {}),
+                            ...(notEntered ? { notEntered } : {}),
+                        });
                     },
                 );
             // Signed only for a page this frame still has.
@@ -868,7 +869,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}), ...(channel.page ? { page: true } : {}) });
+            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.page ? { page: true } : {}) });
         },
         detach(channel) {
             const ch = names.get(channel);
@@ -916,19 +917,6 @@ export const remoteHost = (
         backgroundAnswered(channel, ask, answer) {
             const ch = names.get(channel);
             if (ch !== undefined) port.post({ t: "background-answer", ch, ask, answer });
-        },
-        viewModule(channel, id) {
-            const ch = names.get(channel);
-            if (ch !== undefined) port.post({ t: "view-module", ch, id });
-        },
-        views(channel, id, apps) {
-            const ch = names.get(channel);
-            if (ch !== undefined) port.post({ t: "views", ch, id, apps });
-        },
-        answered(channel, id, ok, json) {
-            const ch = names.get(channel);
-            if (ch === undefined) return;
-            port.post({ t: "answer", ch, id, ok, json });
         },
         end() {
             for (const ch of channels.keys()) port.post({ t: "detach", ch });

@@ -48,8 +48,14 @@ export const presentEpoch = (account: string): number => {
     return now;
 };
 
-/** Every grant made for the account before now stops standing. */
-export const raiseEpoch = (account: string): void => {
-    if (!NAME.test(account)) return;
-    write(account, (epochs()[account] ?? 1) + 1);
+/**
+ * Every grant made for the account before now stops standing. THE ANSWER IS WHETHER IT DOES, read back from the
+ * browser as `presentEpoch` reads its own write back: a browser that did not keep the cookie leaves the epoch where it
+ * was, and every copy made before now stands on. False too for a name that is no account's.
+ */
+export const raiseEpoch = (account: string): boolean => {
+    if (!NAME.test(account)) return false;
+    const next = (epochs()[account] ?? 1) + 1;
+    write(account, next);
+    return (epochs()[account] ?? 0) >= next;
 };

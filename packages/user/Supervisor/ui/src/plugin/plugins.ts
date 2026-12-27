@@ -24,12 +24,10 @@ export class Plugins {
         return this.serviceContexts[service];
     }
 
-    // `note`: told of each plugin as it is first loaded. A page's own set
-    // notes them as what its app needs (prefetch.ts); a set that prepares
-    // another app's plugins ahead (Supervisor.prepareFor) keeps its own list.
-    // `arrived`: told when a plugin's file is here. A page's own set
-    // reports it to the page that waits (progress.ts); a set that prepares
-    // ahead, which nobody waits for, reports nothing.
+    // `note`: told of each plugin as it is first loaded. A page's set notes
+    // them as what its app needs (prefetch.ts).
+    // `arrived`: told when a plugin's file is here. A page's set reports it
+    // to the page that waits (progress.ts).
     constructor(
         supervisor: Supervisor,
         private note: (plugin: QualifiedPluginId) => void = notePlugin,

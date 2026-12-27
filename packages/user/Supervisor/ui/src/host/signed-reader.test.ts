@@ -48,9 +48,11 @@ describe("whose log a page's request is for", () => {
         expect(signedWhose("wallet", { app: "activity" }, "alice", ask())).toMatchObject({ ok: false, code: "refused" });
         expect(signedWhose("wallet", { app: "activity", shell: "home" }, "alice", ask())).toMatchObject({ ok: false, code: "refused" });
     });
-    it("the terminal page is given nothing, and nothing is read in a role", () => {
-        expect(signedWhose("shell", { app: "activity", shell: "shell" }, "alice", ask())).toMatchObject({ ok: false, code: "refused" });
-        expect(signedWhose("home", { app: "activity", shell: "home", terminal: true }, "alice", ask())).toMatchObject({ ok: false, code: "refused" });
+    it("an account named `cli` is an app like any other: its own page reads its own app's rows, and no other app's", () => {
+        expect(signedWhose("cli", { app: "cli" }, "alice", ask())).toEqual({ ok: true, account: "alice", app: "cli", query: { rows: true } });
+        expect(signedWhose("cli", { app: "activity" }, "alice", ask())).toEqual({ ok: false, code: "refused", message: "this page is not that app's" });
+    });
+    it("nothing is read in a role", () => {
         const inRole = signedWhose("activity", own, "alice", ask(), "team");
         expect(inRole).toMatchObject({ ok: false, code: "refused" });
         expect((inRole as { message: string }).message).toContain("team");

@@ -18,7 +18,7 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 //     approval page on top of another app) never share one.
 //   supervisor → page: `state`, `reply`, `event`, `network-name`, to the
 //     window the channel was opened by, at that app's origin.
-//   ALSO CARRIED, both ways, for every page but the terminal page's: `seal` and `unseal` (the vault seals or opens
+//   ALSO CARRIED, both ways, for every page: `seal` and `unseal` (the vault seals or opens
 //     THAT APP'S data for the dock's account: Supervisor host/seal.ts). The app is the dock's word as for every
 //     channel; the bytes are carried as they are and the dock keeps none. The dock says in its hello that it
 //     carries them (`CARRIES`), so that a page under a dock from before does not wait for an answer.
@@ -71,17 +71,9 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 //   - the dock also asks, on its own channel, before any app says
 //     anything (`askDevice`: the frame's own `session` answer, read fresh).
 //
-// THE TERMINAL PAGE (`cli`) IN THE DOCK. The network's terminal page runs
-// every app's text screen inside itself, and so it names the app each of
-// its channels speaks for. On its own address the supervisor allows that
-// to `cli`'s origin. In the dock, the dock passes the name on for the frame
-// it made for `cli`, and for no other frame, WITH THE MARK `terminal`: the
-// supervisor then holds that channel to the terminal page's narrower rule
-// (an app's own actions only; no approval page is put up for it), under
-// the dock's session. For that frame the dock also carries the terminal
-// page's three own requests (`view-module`: an app's screen file; `views`:
-// which apps have one; `host-answer`: what the person chose in a file
-// chooser) and hands back their answers and the host's questions.
+// NO FRAME NAMES THE APP ITS CHANNEL SPEAKS FOR. The app is the dock's own
+// word for the frame it made, for every frame: what a page says of a view
+// is not passed on, and no channel goes out with a mark of the page's.
 //
 // WHAT THE DOCK ASKS FOR ITSELF, FOR ITS BAR (the "one bar": the account's
 // fuel under its name, and in the account's panel its balance of the
@@ -189,10 +181,6 @@ export class SealError extends Error {
 export const DOCK = "home";
 /** What a page is told of a request the dock does not carry (`notCarried`). */
 export const NOT_CARRIED = "Home does not carry this app's requests now";
-/** The network's terminal page: the one app whose frame may name the app a channel speaks for. */
-export const TERMINAL_APP = "cli";
-const CARRIED_FOR_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-answer"]);
-const BACK_TO_TERMINAL: ReadonlySet<string> = new Set(["view-module", "views", "host-ask", "present"]);
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const APP = appNamePattern;
 /** A request of the vault's frame as the sign-in page takes one (`dock-key-needed`). What is not one is not passed on. */
@@ -309,7 +297,7 @@ export interface Carrier {
      * the function returned stops it.
      *   A QUESTION (`dock-background-ask`) IS TAKEN ONLY ON THE CHANNEL OF A PAGE OF THAT SAME APP THAT THE DOCK
      *   CARRIES. The app is the dock's own word for the frame it made that channel for: a question that names another
-     *   app, or comes on the terminal page's channel or on a channel that is no page's, is dropped and said in the
+     *   app, or comes on a channel that is no page's, is dropped and said in the
      *   log (`dropped`).
      *   IT IS OVER (`dock-background-over`) at the frame's word on that same channel; and, said here in the frame's
      *   place, when that channel is closed (the page is gone) or its host becomes another: the frame says nothing of
@@ -339,7 +327,7 @@ export interface Carrier {
      * returned stops it.
      *   THE QUESTION (`dock-signed-ask`: may this app read the record?) IS TAKEN ONLY ON THE CHANNEL OF A PAGE OF THAT
      *   SAME APP THAT THE DOCK CARRIES. The app is the dock's own word for the frame it made that channel for: a
-     *   question that names another app, or comes on the terminal page's channel or on a channel that is no page's,
+     *   question that names another app, or comes on a channel that is no page's,
      *   is dropped and said in the log (`dropped`).
      *   IT IS OVER (`dock-signed-over`) at the frame's word on that same channel; and, said here in the frame's place,
      *   when that channel is closed (the page is gone): the frame says nothing of a question then. (Not when the
@@ -531,7 +519,7 @@ export const carrier = (deps: {
     dropped?(why: string): void;
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
-    const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
+    const channels = new Map<string, { page: PageId; app: string; own: string }>();
     /**
      * A REQUEST OF A PAGE THE DOCK SPEAKS FOR THAT IT DOES NOT CARRY NOW IS ANSWERED, where it is one that waits for
      * an answer: the page is told at once that there is none, in that answer's own shape, and does not wait for
@@ -656,7 +644,7 @@ export const carrier = (deps: {
         }
         const asked = askedOf(payload);
         if (!asked) return deps.dropped?.("a question about background transactions that is not in its shape was dropped");
-        if (!channel || channel.terminal) return deps.dropped?.(`a question about background transactions for ${asked.app} came on a channel that is no page's of an app, and was dropped`);
+        if (!channel) return deps.dropped?.(`a question about background transactions for ${asked.app} came on a channel that is no page's of an app, and was dropped`);
         if (asked.app !== channel.app) return deps.dropped?.(`a question about background transactions for ${asked.app} came on a page of ${channel.app}, and was dropped`);
         // (Said a second time: the question that is up.)
         if (backgroundUp.has(upKey(asked))) return;
@@ -749,7 +737,7 @@ export const carrier = (deps: {
         }
         const asked = signedAskedOf(payload);
         if (!asked) return deps.dropped?.("a question about reading the record of what was sent that is not in its shape was dropped");
-        if (!channel || channel.terminal) return deps.dropped?.(`a question about reading the record of what was sent, for ${asked.app}, came on a channel that is no page's of an app, and was dropped`);
+        if (!channel) return deps.dropped?.(`a question about reading the record of what was sent, for ${asked.app}, came on a channel that is no page's of an app, and was dropped`);
         if (asked.app !== channel.app) return deps.dropped?.(`a question about reading the record of what was sent, for ${asked.app}, came on a page of ${channel.app}, and was dropped`);
         // (Said a second time: the question that is up.)
         if (signedUp.has(upKey(asked))) return;
@@ -1119,9 +1107,8 @@ export const carrier = (deps: {
             deps.post({ type: REQUEST, channel: OWN, action: "session", id: 2 });
         },
         from(page, app, data) {
-            const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown; view?: unknown; apps?: unknown; ok?: unknown; json?: unknown } | null;
+            const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown } | null;
             if (!m || m.type !== REQUEST) return false;
-            const terminal = app === TERMINAL_APP;
             if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string") return true;
             // NOTHING FOR A PAGE THE DOCK DOES NOT SPEAK FOR: not who is signed in, not a channel, not a call. (The dock
             // makes a frame only for such an app; this holds it here too, where the account's name and the calls go out.)
@@ -1143,25 +1130,16 @@ export const carrier = (deps: {
                 else answer(said);
                 return true;
             }
-            if (!CARRIED.has(m.action) && !(terminal && CARRIED_FOR_TERMINAL.has(m.action))) return true;
+            if (!CARRIED.has(m.action)) return true;
             const channel = `${app}:${page}:${m.channel}`;
             if (m.action === "open") {
                 if (channels.has(channel)) return true;
-                // THE APP IS THE DOCK'S WORD: the window this message came from is one the dock made for `app`. Only
-                // the terminal page's frame names another (the app whose text screen the channel carries), and its
-                // channels say that they are the terminal page's.
-                const view = terminal && m.view !== undefined ? m.view : app;
-                if (typeof view !== "string" || !APP.test(view)) return true;
-                channels.set(channel, { page, app, own: m.channel, terminal });
-                deps.post({ type: REQUEST, channel, action: "open", view, ...(terminal ? { terminal: true } : {}) });
+                // THE APP IS THE DOCK'S WORD, for every frame: the window this message came from is one the dock made
+                // for `app`. What the page says of a view, or of a mark, is not passed on.
+                if (!APP.test(app)) return true;
+                channels.set(channel, { page, app, own: m.channel });
+                deps.post({ type: REQUEST, channel, action: "open", view: app });
             } else if (!channels.has(channel)) return notCarried(page, m), true;
-            else if (m.action === "view-module") {
-                if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "view-module", id: m.id });
-            } else if (m.action === "views") {
-                if (typeof m.id === "number" && Array.isArray(m.apps)) deps.post({ type: REQUEST, channel, action: "views", id: m.id, apps: m.apps.filter((a): a is string => typeof a === "string").slice(0, 32) });
-            } else if (m.action === "host-answer") {
-                if (typeof m.id === "number" && typeof m.ok === "boolean" && typeof m.json === "string") deps.post({ type: REQUEST, channel, action: "host-answer", id: m.id, ok: m.ok, json: m.json });
-            }
             else if (m.action === "call") {
                 if (typeof m.id !== "number" || typeof m.method !== "string" || typeof m.args !== "string") return true;
                 // (Its byte values as they came, beside the JSON; what is not byte values is not carried, and the page is told.)
@@ -1192,9 +1170,8 @@ export const carrier = (deps: {
                 const given = Object.fromEntries((["before", "limit", "at", "name", "ask"] as const).flatMap((key) => (r[key] === undefined ? [] : [[key, r[key]]])));
                 deps.post({ type: REQUEST, channel, action: SIGNED, id: m.id, as: m.as, ...given });
             } else if (m.action === "seal" || m.action === "unseal") {
-                // (Not the terminal page's: no app's data is sealed or opened for it. The supervisor refuses it too.)
                 const s = data as { name?: unknown; data?: unknown };
-                if (terminal || typeof m.id !== "number" || typeof s.name !== "string" || s.name.length > 64 || typeof s.data !== "string" || s.data.length > SEAL_HEX || typeof m.as !== "string") return true;
+                if (typeof m.id !== "number" || typeof s.name !== "string" || s.name.length > 64 || typeof s.data !== "string" || s.data.length > SEAL_HEX || typeof m.as !== "string") return true;
                 deps.post({ type: REQUEST, channel, action: m.action, id: m.id, name: s.name, data: s.data, as: m.as });
             } else {
                 channels.delete(channel);
@@ -1239,7 +1216,7 @@ export const carrier = (deps: {
                 // records as it answers), and the state of the host the dock's own channel is attached to.
                 // `unavailable`: THE FRAME CANNOT SAY, AND THAT IS NOTHING SAID YET. It is not "nobody": the frame
                 // could not read its record (WebKit, where the key of that record is not there yet: an account that
-                // has just arrived by an invite's link), and the host it starts all the same says who it runs as a
+                // has just arrived by the link that made it), and the host it starts all the same says who it runs as a
                 // moment later, an account or nobody. Taken for "nobody", the dock set out on a round through the
                 // sign-in page that nobody needed (gofractally/psibase#3208). The wait goes on as it was (`deviceWait`).
                 const answer = m.payload as { kind?: unknown; user?: unknown; unavailable?: unknown };
@@ -1397,9 +1374,6 @@ export const carrier = (deps: {
             if (kind === "dock-present" || kind === "dock-dismiss") {
                 // Whose page: the supervisor's word (its broker's stamp). Which request: that app's own id, in the form of one.
                 if (typeof app !== "string" || !APP.test(app) || typeof request !== "string" || !ID.test(request)) return;
-                // (Never for the terminal page: a screen there that needs another app's approval is told so, and the
-                // person decides it in that app. The supervisor sends none on such a channel; one that came is dropped.)
-                if (channel.terminal) return;
                 if (kind === "dock-present") deps.present({ app, request, asker: channel.page, askerApp: channel.app, channel: m.channel });
                 else deps.dismiss(app, request);
                 return;
@@ -1407,7 +1381,7 @@ export const carrier = (deps: {
             // (For the dock alone, as those two: no page is told. A word of the supervisor's own, in the form of one.)
             if (kind === "dock-unpublished") {
                 const why = (m.payload as { why?: unknown }).why;
-                if (!channel.terminal && typeof why === "string" && /^[a-z-]{0,48}$/.test(why)) deps.unpublished(why);
+                if (typeof why === "string" && /^[a-z-]{0,48}$/.test(why)) deps.unpublished(why);
                 return;
             }
             // THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT in a call of this page, or (`why` "") signed a transaction made
@@ -1417,7 +1391,7 @@ export const carrier = (deps: {
             // only in the form of one, and only with a refusal.
             if (kind === "dock-key-needed") {
                 const { why, enter } = m.payload as { why?: unknown; enter?: unknown };
-                if (!channel.terminal && (why === "locked" || why === "no-key" || why === ""))
+                if (why === "locked" || why === "no-key" || why === "")
                     deps.keyNeeded?.({ why, app: channel.app, ...(why !== "" && typeof enter === "string" && ENTER_REQUEST.test(enter) ? { enter } : {}) });
                 return;
             }
@@ -1448,7 +1422,7 @@ export const carrier = (deps: {
                     return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "reply", id: reply.id, ok: false, source: "host", code: "unavailable", message: "what came with the answer is not its byte values (or is more than 8 MiB)" } });
                 return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload }, buffersOf(reply.beside));
             }
-            if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
+            if (BACK.has(kind)) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },
         gone: closeAll,
         roleAnswer(asked, answer) {

@@ -10,7 +10,7 @@ network, the user's keys and the terminal.
 ```sh
 clpsi -a https://psibase.example key import alice.pem --name alice   # into the vault, under a passphrase
 clpsi -a https://psibase.example login alice                         # the node gives a token; remembered
-clpsi                                                                # the landing page (the app www): sign in, your apps as cards; Enter opens one, F1 comes back
+clpsi                                                                # clpsi's own home screen: sign in, your apps that have a terminal view; Enter opens one, F1 comes back (the landing page's app, home, has no terminal view in this tree)
 clpsi apps                                                           # which apps have a client plugin, a terminal view
 clpsi tokens                                                        # the wallet, full screen
 clpsi describe tokens                                               # methods, events, tables (from the module's schema)
@@ -155,6 +155,10 @@ rust/clpsi/dev-build.sh            # clpsi + the tokens modules + the echo test 
 
 (`TARGET` chooses where cargo builds; the tree needs `external/psio`.)
 
+On this line (the base) `dev-build.sh` cannot run as it is: it builds the
+modules of `www` and `contacts`, and this tree has no such crates. Its head
+says so, and when it is turned.
+
 ## Test
 
 ```sh
@@ -168,18 +172,28 @@ rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node
 rust/clpsi/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
 ```
 
+On this line (the base) the scripts are head's and cannot run:
+`wallet_test.py` and `tests/sign_in_phase.py` (which it runs), `pty_test.py`
+and `landing_many_apps.py`. They need what this tree does not carry: the
+modules of `www` (the home screen they wait for is its view), an account
+`genesis` that funds the accounts they make, and, for the count of
+`landing_many_apps.py`, the view of `contacts`. The head of each says which;
+none was turned by reading. What follows describes them as they are on head.
+
 `wallet_test.py` boots a chain from `$CLPSI_NODE` (psinode, the `psibase`
 tool, the packages), makes and funds two accounts, and checks the runtime
 (echo plugin), the wallet's reads live, its commands, and the terminal
 wallet through the headless mode. It is not wired into ctest.
 
-`landing_many_apps.py` is the landing page (www's view) with more than nine
+`landing_many_apps.py` is a landing page's view (that of an app `www`, given
+with `--dev www=`: no package of this tree makes that app, and the landing
+page's app here, `home`, has no terminal view) with more than nine
 apps, through the headless mode, against a node that is already running and
 a scratch `$CLPSI_HOME` with a signed-in user: the apps' order (the same in
 every run, the one list's), every app opened by its number, a press on a row
 past the ninth, and at 80x24 the list scrolling with the selection while
-"o signs out" stays on the screen; and clpsi's own home screen (www without
-a view) by the same rules. See its header. Not wired into ctest.
+"o signs out" stays on the screen; and clpsi's own home screen (no view of
+the landing page's app) by the same rules. See its header. Not wired into ctest.
 
 `pty_test.py` is the only test of what a person uses: `clpsi open` on a tty. It
 runs each clpsi in a pseudo-terminal of its own (Python's `os.openpty`, `termios`,
@@ -214,7 +228,12 @@ tty each time and would not have this; it brings a dependency (`filedescriptor`)
 
 F1 (or Ctrl-G) is the way home: from any app to the landing page, and from
 the landing page back to the app you came from. It is clpsi's own key: no
-view is sent it. Esc is the view's: back one level, and at an app's top
+view is sent it. clpsi's bar names the app in front, and the corner at the
+foot the app F1 goes back to, as the home screen's list names it: by the
+name a person reads, not by its account's. So do clpsi's own notices about
+an app (that it could not be opened, that it has no view for a terminal,
+that it was updated on the network). Esc is the view's: back one
+level, and at an app's top
 level out to the landing page (a view that does nothing with Esc twice is
 left by clpsi). The pointer works too: on clpsi's bar, `clpsi` is the home
 key and the account opens the sign-in screen; in a view, what the view
@@ -464,9 +483,14 @@ request waits in the other app.
 
 `clpsi` with no app opens its home screen: the apps that have a terminal
 view (asked of each candidate's site: those named with `--dev`, and
-tokens, nft, sites; the chain keeps no list of such apps yet), and
-the accounts whose keys the vault holds. An app is opened by its row or
-its number; `F1` comes back to the home screen. Every app that was opened
+tokens, ipfs, vserver, accounts, auth-sig; the chain keeps no list of such
+apps yet), and the accounts whose keys the vault holds. Any other app is
+opened by naming it (`clpsi <app>`), or listed where it is named with
+`--dev`: that is the road meanwhile. A row reads the name a person knows
+the app by, where the one list of names has one
+(`rust/psibase_client_plugin/apps.txt`), and its account's name where it
+has none. An app is opened by its row or its number; `F1` comes back to the
+home screen. Every app that was opened
 stays live behind the one in front: its plugin keeps its tables current,
 its view keeps its place. When a plugin in the background emits the event
 `notice(text)` (the convention for "the user would want to know": the
@@ -474,7 +498,10 @@ wallet says "bob sent you 5.0000 psi"), clpsi shows it on its title bar
 until that app is in front again.
 
 `u` on the home screen signs in as the next account of the vault, `o` signs
-out. One session is one user: the session ends, and another begins with a
+out, `s` brings up the client's sign-in screen (signing in where nobody is
+signed in; as another account where somebody is). The bar at the foot names
+the keys that act, in as many words as it has room for. One session is one
+user: the session ends, and another begins with a
 new broker and new instances of every plugin and view. A view asks for the
 same with the client's services (`term::ask_client()`): `identity()` (who,
 where, who else could be), `switch_to(account)`, `sign_out()`; and
@@ -633,6 +660,9 @@ CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain CLPSI_PRIVATE=1 python3 rust/c
 
 (`pty_test.py` uses `ps -o tty=`, `ps -o stat=` and `pgrep -P`, which procps has; Python 3.9
 or later for `os.pidfd_open`.)
+
+(On this line, the base, `dev-build.sh` and the two scripts of that block cannot run: see
+"Test".)
 
 ## The broker process (stage 1 of "the terminal's host is a process of its own")
 

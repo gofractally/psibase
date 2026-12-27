@@ -238,7 +238,7 @@ const openTab = async (id) => {
 // ------------------------------------------------------------------ 1: a new person
 await step(`1. ${NAME} signs up by the host's invitation and is in Home`, async () => {
     await page.goto(`${HOME}/`);
-    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page, New here?");
     await page.waitForURL((u) => u.host === `x-signup.${root}`, { timeout: T });

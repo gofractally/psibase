@@ -154,7 +154,7 @@ session.
 | another account in front on the same browser | its own rows, with its own token |
 | a guest; nobody signed in | nothing is asked |
 | an app with leave to read the log | what each row says is proven (`proven`, `unchecked`, `withdrawn`, `unplaced`) at the time it reads. Never the proof, never the record of asking; and its reading asks no node |
-| an app without leave; a page at its own address; the terminal page | nothing |
+| an app without leave; a page at its own address | nothing |
 | anybody else | nothing. The proof is handed to no page, no plugin and no file |
 
 ### What is not handled
@@ -197,8 +197,8 @@ noteAnswered(sent, status, body);   // or noteResponse(sent, response)
 ```
 
 `app` is the app whose page the transaction is for. A page shown inside Home is its own
-app's: its row names that app, and `shell: "home"` says where it was shown (the terminal
-page: `"cli"`). The signer says which (`supervisor.ts` `sendingFor`, from the check it made
+app's: its row names that app, and `shell: "home"` says where it was shown.
+The signer says which (`supervisor.ts` `sendingFor`, from the check it made
 for the transaction); a row never says Home for what the App Store's page sent.
 
 A transaction no page asked for (an app's plugin sent it of its own accord, by the person's
@@ -234,7 +234,7 @@ named another block at that height, `named`). `final` inside `proven` is the nod
 the proven block is irreversible: it is not proven. The proof itself is handed to no page.
 
 It rejects with a code: `no-leave`, `another-account` (the page is not signed in as that
-account), `refused` (in a role; the terminal page; a malformed request), `unavailable`.
+account), `refused` (in a role; a malformed request), `unavailable`.
 
 Which app is asking is never the page's say. It is the origin's, or the app Home made the
 channel for.
@@ -352,7 +352,7 @@ No page of an app and no plugin can reach that object.
   under "What is not handled".
 - A page that shows what is proven: Activity still says every answer is the network's word.
 - THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
-  transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
+  transactions by itself, from its own origin (the invite service's own page, its `accept.ts`): the
   one that makes the account, signed with the invite's key, and the account's first, which
   takes the invite's gift and which the vault signed with the account's own key. Neither
   passes this origin, so neither has a row. The second is the person's own and belongs in the

@@ -256,6 +256,10 @@ test("the addresses of the rounds, for this page's own app", async () => {
     assert.equal(account.links.signOut(), `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F&asked=1`);
     assert.equal(account.links.manage(), `${SIGN_IN}?step=manage&app=tokens&path=${back}&asked=1`);
     assert.equal(account.links.profile(), "https://profiles.psibase.example:8443/");
+    // On the base system the network's front page is the dock: the way back and the desktop are
+    // one address. (The fault: the way back named an app, `www`, that no network of the base has.)
+    assert.equal(account.links.home(), "https://home.psibase.example:8443/");
+    assert.equal(account.links.desktop(), account.links.home());
     assert.equal(new URL(account.links.signIn("/a?b=c")).searchParams.get("path"), "/a?b=c");
     assert.equal(account.links.signOut.length, 0, "signing out takes no path");
     // No argument can name another app: what is given is one parameter's value.

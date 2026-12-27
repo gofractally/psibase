@@ -61,3 +61,6 @@ gas
 resources
 psi
 psibase
+namemarket
+contacts
+cli

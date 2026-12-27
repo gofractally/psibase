@@ -12,17 +12,16 @@
 //   reserve N MB (the quote's three parts add up to its total;
 //     afterwards the positions and the history show it, and the fuel paid
 //     what the history says)
-//   a file stored from the terminal page (cli.<network>) draws on the
-//     reservation: a Use with no tokens; unpinned, a Free at what the
-//     bytes cost and no tokens
-//   the same account's figures on the terminal's Disk screen
+//   a file stored from the Files page (ipfs.<network>), in a tab of its
+//     own, draws on the reservation: a Use with no tokens; unpinned, a
+//     Free at what the bytes cost and no tokens
 //   give back: what the page quoted is what was paid (the estimate's rule:
 //     nothing moved the curve in between, so the same to the last digit
 //     shown, and never more than the quote)
 //   EVERYTHING SHOWN IS A LIVE QUERY'S ANSWER (gofractally/psibase#2583):
 //     the page opens live queries and reads nothing with a call, over the
 //     whole run; a refill made elsewhere (the treasury) and a storage write
-//     from another tab (the terminal) show on the open page with nothing
+//     from another tab (the Files page) show on the open page with nothing
 //     pressed and no load; the network's figures say their block and are
 //     read again on a press; the plugin's file refused by the node shows
 //     the reason and "Try again", and one press recovers
@@ -33,6 +32,10 @@
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
 //   BUILD=<build dir> CHAIN=<chain dir> SHOTS=<dir> \
 //   node page.mjs <port> [account]
+//
+// NOT WALKED HERE: the same figures on the Disk screen of the app's view
+// for a terminal. No page of this tree is a terminal; the terminal client
+// draws that view.
 //
 // Run from a directory that holds this file, signin-lib.mjs (of
 // packages/user/Supervisor/ui/e2e) and node_modules/playwright-core.
@@ -48,7 +51,7 @@ process.env.APP = "vserver";
 const { S, carryOn, check, done, person, port, rand, root, shots, snap, step } = await import("./signin-lib.mjs");
 
 const PAGE = `${S}://vserver.${root}`;
-const CLI = `${S}://cli.${root}`;
+const FILES = `${S}://ipfs.${root}`;
 const NAME = process.argv[3] ?? `disk${rand()}`;
 const T = 60000;
 /** The megabytes reserved, and given back at the end. */
@@ -228,114 +231,56 @@ await step(p, `reserve ${RESERVE} MB: the three parts of the price add up to the
     return `quote ${curve} + ${network} + ${own} = ${total} ${tokenLabel}; paid ${paid}; valued at ${value} if given back; fuel ${before} → ${after}`;
 });
 
-// ---- the terminal page: the same account's figures, and a file stored and unpinned
+// ---- the Files page, in a tab of its own: a file stored and unpinned
 
-// (THE TERMINAL IS ANOTHER TAB of the same browser: the Resources page stays open in the first.)
-let term = page;
-const screen = () => term.evaluate(() => window.__cli?.text() ?? "");
-const until = async (what, why, ms = T) => {
-    const ok = (text) => (typeof what === "string" ? text.includes(what) : what instanceof RegExp ? what.test(text) : what(text));
-    const end = Date.now() + ms;
-    let text = "";
-    for (;;) {
-        text = await screen().catch(() => "");
-        if (ok(text)) return text;
-        if (Date.now() > end) throw new Error(`the terminal does not show ${why ?? what}:\n${text}`);
-        await term.waitForTimeout(150);
-    }
-};
-const key = (k) => term.keyboard.press(k);
-const pressUntil = async (k, what, why) => {
-    for (let i = 0; ; ++i) {
-        await key(k);
-        try {
-            return await until(what, why, 8000);
-        } catch (e) {
-            if (i >= 4) throw e;
-        }
-    }
-};
-const home = async () => {
-    if (!(await screen()).split("\n")[0].includes("clpsi  www")) await key("F1");
-    await until((t) => t.split("\n")[0].includes("clpsi  www") && /Your apps|Apps on this network/.test(t), "the landing page");
-};
-/** What the landing page calls each app (it lists them by their titles). */
-const TITLES = { vserver: "Resources", ipfs: "Files" };
-const open = async (app, shows) => {
-    await home();
-    const text = await screen();
-    const named = (l) => new RegExp(`^.? ?\\d+ {2}(${app}|${TITLES[app] ?? app})\\b`).test(l.trim());
-    const line = text.split("\n").find((l) => named(l) || new RegExp(`^.? ?\\d+ {2}.*\\b${app}\\b`).test(l.trim()) || new RegExp(`\\d {2}\\S.* ${app}( |$)`).test(l));
-    const n = line?.match(/(\d+) {2}/)?.[1];
-    if (!n) throw new Error(`the landing page lists no ${app}: ${text.replace(/\s*\n\s*/g, " | ").slice(0, 900)}`);
-    await key(n);
-    await until((t) => t.split("\n")[0].includes(`clpsi  ${app}`), `${app} in front`);
-    return until(shows, `${app}'s screen`);
-};
+// (THE FILES PAGE IS ANOTHER TAB of the same browser: the Resources page stays open in the first.)
+let files = page;
+const FILE = "hello.txt";
+const fileRow = () => files.locator(`[data-testid="file-row"][data-name="${FILE}"]`);
 
-await step(p, "the terminal's Disk screen shows the same account's figures as the page", async () => {
-    const onPage = { reserved: (await said("position-reserved")).match(/[\d,.]+ MB/)[0], value: await said("position-value"), spot: (await said("tile-spot")).match(/[\d,.]+/)[0] };
+await step(p, "a file stored from the Files page, in a tab of its own, draws on the reservation, and unpinning it frees the disk", async () => {
     // (In a tab of its own: the Resources page stays open, and is looked at again below without being loaded.)
-    term = await p.context.newPage();
-    await term.goto(`${CLI}/`);
-    await term.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
-    // The terminal is another app: entered from its own "Sign in" row, where the network asks one thing,
-    // "Continue as <account>" (one press; no name and no passkey).
-    if (!(await screen()).includes(`signed in as ${NAME}`)) {
-        await until((t) => t.includes("Sign in"), "the landing page");
-        await key("Enter");
-        const end = Date.now() + T;
-        for (;;) {
-            if (new URL(term.url()).host === `cli.${root}` && (await screen().catch(() => "")).includes(`signed in as ${NAME}`)) break;
-            if (Date.now() > end) throw new Error("the terminal was not entered as the account");
-            const go = term.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
-            if (await go.isVisible().catch(() => false)) await go.click();
-            await term.waitForTimeout(200);
+    files = await p.context.newPage();
+    await files.goto(`${FILES}/`);
+    // Files is another app: on the way the network asks one thing, "Continue as <account>" (one press; no name and
+    // no passkey). On a network that lets visitors in, the page opens for a visitor: its "Sign in" is pressed, once.
+    const entered = async () => new URL(files.url()).host === `ipfs.${root}` && (await files.locator('[data-testid="whoami"]').textContent({ timeout: 1000 }).catch(() => "")) === NAME;
+    let asked = false;
+    for (const end = Date.now() + T; !(await entered()); await files.waitForTimeout(200)) {
+        if (Date.now() > end) throw new Error(`the Files page was not entered as the account; the tab is at ${files.url().slice(0, 140)}`);
+        const go = files.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
+        const signIn = files.locator('[data-testid="header-sign-in"]');
+        if (await go.isVisible().catch(() => false)) await go.click().catch(() => {});
+        else if (!asked && (await signIn.isVisible().catch(() => false))) {
+            await signIn.click().catch(() => {});
+            asked = true;
         }
     }
-    await open("vserver", (t) => t.includes("Your resources") && t.includes("d   Disk"));
-    const text = await pressUntil("d", (t) => t.includes("The price of a megabyte now") && /Reserved\s+[\d,.]+ MB/.test(t) && t.includes("b   Reserve disk"), "the Disk screen");
-    check(new RegExp(`Reserved\\s+${onPage.reserved.replace(".", "\\.")}`).test(text), `the terminal's reservation is not the page's ${onPage.reserved}:\n${text}`);
-    check(text.includes(`Giving all of the reservation back pays ${onPage.value} now.`), `the terminal's value is not the page's ${onPage.value}:\n${text}`);
-    check(/Curve\s+[\d,.]+ \S+/.test(text) && /Network surge\s+[\d,.]+ \S+/.test(text) && /Your surge\s+[\d,.]+ \S+/.test(text), `the price is not in its three parts:\n${text}`);
-    check(/\d+% of [\d,.]+ (MB|GB) is allocated/.test(text), `the allocation:\n${text}`);
-    await term.screenshot({ path: path.join(shots, "terminal-disk.png"), fullPage: true }).catch(() => undefined);
-    await key("Escape");
-    return text.split("\n").filter((l) => /Reserved|Giving all|Curve|Network surge|Your surge|allocated/.test(l)).map((l) => l.trim().replace(/\s+/g, " ")).join(" | ");
+    // Upload: the page asks first, with what the file adds to the account's storage; then the file is in the list.
+    await files.setInputFiles('[data-testid="files-input"]', [{ name: FILE, mimeType: "text/plain", buffer: Buffer.from("hello from the resources test\n".repeat(20)) }]);
+    await files.waitForSelector('[data-testid="upload-dialog"]', { timeout: T });
+    await files.waitForFunction(() => !document.querySelector('[data-testid="confirm-upload"]')?.disabled, null, { timeout: T });
+    await files.click('[data-testid="confirm-upload"]');
+    await fileRow().waitFor({ state: "visible", timeout: 120000 });
+    await files.waitForFunction(() => /Uploaded 1 file/.test(document.querySelector('[data-testid="uploads-strip"]')?.textContent ?? ""), null, { timeout: 120000 });
+    await files.screenshot({ path: path.join(shots, "files-stored.png"), fullPage: true }).catch(() => undefined);
+    // Unpin, in the row's menu: asked about first; then the row is gone.
+    await files.locator('[role="menu"]').waitFor({ state: "detached", timeout: T });
+    await fileRow().locator('[data-testid="row-menu"]').click();
+    await files.locator('[role="menuitem"][data-action="unpin"]').click();
+    await files.waitForFunction(() => !document.querySelector('[data-testid="confirm-unpin"]')?.disabled, null, { timeout: T });
+    await files.click('[data-testid="confirm-unpin"]');
+    await fileRow().waitFor({ state: "detached", timeout: 120000 });
+    return `${FILE} stored, then unpinned`;
 });
 
-await step(p, "a file stored from the terminal draws on the reservation, and unpinning it frees the disk", async () => {
-    await open("ipfs", (t) => /no files yet|Your files|↑↓ Enter open/i.test(t));
-    await until((t) => /u upload/.test(t), "the view's keys on the status bar");
-    // The terminal asks in its own words before any chooser; the browser's chooser follows its answer. (A
-    // chooser the headless browser did not raise leaves "Nothing was chosen": asked again, as a person would.)
-    let chooser;
-    for (let i = 0; !chooser; ++i) {
-        await term.waitForTimeout(1000);
-        await key("u");
-        await until("ipfs asks for files of yours", "the terminal's own question", 30000);
-        [chooser] = await Promise.all([term.waitForEvent("filechooser", { timeout: 15000 }).catch(() => null), key("Enter")]);
-        if (!chooser && i >= 3) throw new Error("the browser's file chooser did not open");
-    }
-    await chooser.setFiles([{ name: "hello.txt", mimeType: "text/plain", buffer: Buffer.from("hello from the resources test\n".repeat(20)) }]);
-    await until(/hello\.txt/, "the chosen file, before it is uploaded");
-    await until(/Enter:? upload/i, "what the upload costs", 60000);
-    await key("Enter");
-    await until((t) => /hello\.txt/.test(t) && !/reading|ready /.test(t) && /stored|hello\.txt +\d/.test(t), "the file in the list", 120000);
-    await until((t) => !/Uploading 1 file/.test(t), "the upload done", 120000);
-    await pressUntil("x", "u: unpin", "what unpinning gives back");
-    await key("u");
-    await until(/"hello\.txt" left your files/, "the file gone from the list", 120000);
-    return "hello.txt stored, then unpinned";
-});
-
-await step(p, "the Resources page, open all the while in its own tab, shows what the terminal did (the use from the reservation and the unpin: a free, or no change; neither with tokens) with nothing pressed and no load", async () => {
+await step(p, "the Resources page, open all the while in its own tab, shows what was done on the Files page (the use from the reservation and the unpin: a free, or no change; neither with tokens) with nothing pressed and no load", async () => {
     // WHAT WAS DONE ELSEWHERE (a storage write from another page) IS ON THE OPEN PAGE: the service's billing
     // events said it to the plugin, and the plugin answered the page's queries again. The page was not loaded
     // again and nothing on it is pressed.
     const loaded = loads;
-    await term.close();
-    term = page;
+    await files.close();
+    files = page;
     await page.bringToFront();
     await at("history").waitFor({ timeout: T });
     // The unpin's row: a free, where it removed more billed bytes than it wrote; or, where it removed exactly as

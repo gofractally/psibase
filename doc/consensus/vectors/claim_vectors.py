@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reference for the bytes of gofractally/psibase#3275 (changes 1 to 3) and the generator of
-five vector files beside it:
+six vector files beside it:
 
     signed-transaction.json   the transaction's header, its id, what a key signs, the one byte
                               that names a block
@@ -10,12 +10,14 @@ five vector files beside it:
     stored-code.json          code as one Brotli stream, and the size its uploader states
     code-window.json          the window the tools' compressor states for a module of a length
                               (the tools' choice, no rule of the chain)
+    checkers.json             what a node answers to GET /common/checkers: the chain's key
+                              checkers and the code each holds
 
     claim_vectors.py OUTPUT_DIRECTORY
     claim_vectors.py --check [DIRECTORY]
 
-The first writes the five files into OUTPUT_DIRECTORY. The second WRITES NOTHING: it makes the
-five in memory and compares each, byte for byte, with the file of that name in DIRECTORY
+The first writes the six files into OUTPUT_DIRECTORY. The second WRITES NOTHING: it makes the
+six in memory and compares each, byte for byte, with the file of that name in DIRECTORY
 (without one: the folder this script is in, where the committed files are), names every file
 that differs or is not there, and ends with status 1 where there is one. It is what holds
 this script to the files beside it: a change to the script that changes a file, or a file
@@ -1021,6 +1023,96 @@ def code_id_file():
 
 
 # ---------------------------------------------------------------------------------------------
+# What a node answers to GET /common/checkers
+# ---------------------------------------------------------------------------------------------
+
+# Checker accounts as numbers, least significant byte first. TYPED IN, not worked out here:
+# this program packs no name.
+VERIFY_K1 = bytes.fromhex("0000fa8f55e48771")
+VERIFY_R1 = bytes.fromhex("000004cc54e48771")
+VERIFY_384 = bytes.fromhex("008011b255e48771")
+VERIFY_BR1 = bytes.fromhex("0080d37755e48771")
+VERIFY_NEW = bytes.fromhex("0048aad354e48771")       # verify-new: an account no reader knows
+
+
+def checkers_file():
+    of_k1, of_r1, of_384 = (code_id(code)
+                            for code in (EMPTY_MODULE, MODULE_1, b"another verifier"))
+
+    def packed(entries):
+        return b"".join(account + code for account, code in entries)
+
+    def accepted(name, entries):
+        return {"name": name, "packed": hx(packed(entries)), "outcome": "accepted",
+                "entries": [{"account": str(int.from_bytes(account, "little")),
+                             "codeId": hx(code)} for account, code in entries]}
+
+    def refused(name, answer, why):
+        return {"name": name, "packed": hx(answer), "outcome": "refused", "why": why}
+
+    def no_multiple(name, answer, more=""):
+        assert len(answer) % 16
+        return refused(name, answer, "%d bytes: no multiple of 16%s" % (len(answer), more))
+
+    three = [(VERIFY_K1, of_k1), (VERIFY_R1, of_r1), (VERIFY_384, of_384)]
+    whole = packed(three)
+
+    def with_second(*entries):
+        """The three, with these entries where verify-r1's is."""
+        return three[:1] + list(entries) + three[2:]
+
+    cases = [
+        accepted("the empty list", []),
+        accepted("one entry", [(VERIFY_R1, of_k1)]),
+        accepted("the default checker of each key type (verify-k1, verify-r1, verify-384) with "
+                 "the three ids", three),
+        accepted("an account the reader does not know among them (verify-new)",
+                 with_second((VERIFY_NEW, of_r1), (VERIFY_R1, of_r1))),
+        accepted("two accounts holding the same id (verify-r1 and verify-br1)",
+                 with_second((VERIFY_R1, of_r1), (VERIFY_BR1, of_r1))),
+        no_multiple("one byte short", whole[:-1]),
+        no_multiple("one byte more", whole + bytes(1)),
+        no_multiple("8 bytes more (half an entry)", whole + VERIFY_BR1,
+                    "; the last 8 are an account with no id"),
+        refused("an id of 8 zero bytes", packed(with_second((VERIFY_R1, bytes(8)))),
+                "verify-r1's id is 8 zero bytes, which names no code"),
+        refused("the same account twice",
+                packed(with_second((VERIFY_R1, of_r1), (VERIFY_R1, of_r1))),
+                "verify-r1 is listed twice (with one id: an account is listed once, whatever "
+                "the ids)"),
+        refused("the same account twice, with another id",
+                packed(with_second((VERIFY_R1, of_r1), (VERIFY_R1, of_384))),
+                "verify-r1 is listed twice (with two ids: which code it holds now cannot be "
+                "said)"),
+    ]
+    return {
+        "about": "gofractally/psibase#3275: what a node answers to GET /common/checkers, the "
+                 "network's key checkers and the code each holds now. A reader takes an answer "
+                 "whole or refuses it whole. Bytes are lower-case hex.",
+        "rule": ["Checkers = list of Checker; Checker = account (8 bytes: the account's number, "
+                 "little-endian), codeId (8 bytes: the first 8 bytes of the code's hash, in "
+                 "order)",
+                 "the bytes are pSSZ as the packer writes them: a bare list, 16 bytes for each "
+                 "entry, no size in front; there is no count in them, so none can disagree with "
+                 "them",
+                 "one entry for each checker account that holds code the chain runs, in the "
+                 "table's order",
+                 "the empty table is zero bytes: an empty body (status 200, "
+                 "application/octet-stream) is a valid answer and means this chain has no key "
+                 "checker",
+                 "refused as a whole: a length that is no multiple of 16; an id of 8 zero bytes "
+                 "(it names no code); the same account twice (with the same id or with another)",
+                 "accepted: two accounts with the same id (two checker accounts may hold one "
+                 "code); an account the reader does not know (kept as it is, never looked up)",
+                 "`packed` is the whole answer; `entries` (accepted cases) is what it says, in "
+                 "its order: `account` is the account's number as a decimal string, `codeId` 16 "
+                 "hex digits; `why` (refused cases) is for a reader and is not compared",
+                 "the ids are those of code-id.json"],
+        "cases": cases,
+    }
+
+
+# ---------------------------------------------------------------------------------------------
 # Code is one Brotli stream, and its uploader states what it inflates to
 # ---------------------------------------------------------------------------------------------
 
@@ -1542,13 +1634,14 @@ def code_window_file():
 
 
 def files():
-    """The five files, each with its name: the text that is written, and that is compared."""
+    """The six files, each with its name: the text that is written, and that is compared."""
     return [(name, json.dumps(make(), indent=1) + "\n")
             for name, make in (("signed-transaction.json", signed_transaction_file),
                                ("claim-gas.json", claim_gas_file),
                                ("code-id.json", code_id_file),
                                ("stored-code.json", stored_code_file),
-                               ("code-window.json", code_window_file))]
+                               ("code-window.json", code_window_file),
+                               ("checkers.json", checkers_file))]
 
 
 def differing(directory):
@@ -1587,7 +1680,7 @@ def main():
             sys.stderr.write("%s is not what this script writes\n" % os.path.join(beside, name))
         if names:
             sys.exit(1)
-        sys.stderr.write("the five files in %s are what this script writes\n" % beside)
+        sys.stderr.write("the six files in %s are what this script writes\n" % beside)
         return
     # (written as the bytes the check compares: no platform's line ending is put in)
     for name, text in files():

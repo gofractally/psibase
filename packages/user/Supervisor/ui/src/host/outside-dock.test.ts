@@ -222,7 +222,8 @@ describe("the dock's outside list: what a line must be", () => {
         // A channel of another origin, or one this frame did not make as the dock's.
         expect(showsApp([{ ...dock, origin: "https://chat.net.example", name: "chat:1:main", app: "chat" }], "chat", DOCK)).toBe(false);
         expect(showsApp([{ ...dock, shell: undefined, name: "chat:1:main", app: "chat" }], "chat", DOCK)).toBe(false);
-        expect(showsApp([{ ...dock, shell: "cli", name: "chat:1:main", app: "chat" }], "chat", DOCK)).toBe(false);
+        // (By the mark's value, not by there being one: a mark that is not the dock's is not the dock's channel.)
+        expect(showsApp([{ ...dock, shell: "shop", name: "chat:1:main", app: "chat" }], "chat", DOCK)).toBe(false);
         expect(showsApp([], "chat", DOCK)).toBe(false);
     });
 

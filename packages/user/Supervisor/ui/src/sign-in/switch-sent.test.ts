@@ -3,7 +3,7 @@
 // for the app and account it names, for a short while.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RELOGIN_STATE, noteSent, noteTakeover, reloginParams, takeRelogin, takeSent, takeTakeover } from "./switch-sent";
+import { RELOGIN_STATE, noteSent, noteTakeover, reloginParams, takeRelogin, takeReloginNote, takeSent, takeTakeover } from "./switch-sent";
 
 describe("a visit the switching page sent on to the sign-in page", () => {
     beforeEach(() => window.sessionStorage.clear());
@@ -121,6 +121,49 @@ describe("the note that this page sends itself to log an account in again, and t
         };
         vi.stubGlobal("sessionStorage", { getItem: no, setItem: no, removeItem: no });
         expect([reloginParams("tokens", "alice-name"), takeRelogin("tokens", "alice-name", undefined)]).toEqual([{ relogin: "alice-name" }, false]);
+    });
+
+    // WHETHER A PERSON PRESSED FOR THE LOG-IN THE NOTE IS LEFT FOR (the accounts' row "Continue as <name>", where the
+    // vault holds no key for the account: account.ts `enter`). The log-in that follows is then theirs, and only then
+    // is the vault's own page told that the account is their choice for the app (main.ts `signIn`). The word is in the
+    // note, where only this origin writes, and in no address.
+    it("THE NOTE SAYS A PRESS ONLY WHERE A PRESS WROTE IT, and the address is given nothing of it: the name and the value, as ever", () => {
+        const pressed = reloginParams("tokens", "alice-name", true);
+        expect(Object.keys(pressed)).toEqual(["relogin", "relogin_state"]);
+        expect(takeReloginNote("tokens", "alice-name", pressed[RELOGIN_STATE])).toEqual({ pressed: true });
+        const byItself = reloginParams("tokens", "alice-name");
+        expect(Object.keys(byItself)).toEqual(["relogin", "relogin_state"]);
+        expect(takeReloginNote("tokens", "alice-name", byItself[RELOGIN_STATE])).toEqual({ pressed: false });
+        const saidNot = reloginParams("tokens", "alice-name", false);
+        expect(takeReloginNote("tokens", "alice-name", saidNot[RELOGIN_STATE])).toEqual({ pressed: false });
+    });
+
+    it("THE WORD IS THE ARRIVAL'S OWN, ONCE: the same arrival a second time gets nothing; and an arrival that is not this page's own (no value, a made-up one) gets no note and no word, and the note is gone", () => {
+        const value = reloginParams("tokens", "alice-name", true)[RELOGIN_STATE];
+        expect([takeReloginNote("tokens", "alice-name", value), takeReloginNote("tokens", "alice-name", value), window.sessionStorage.getItem(KEY)]).toEqual([{ pressed: true }, undefined, null]);
+        for (const said of [undefined, "", "0".repeat(32)]) {
+            const own = reloginParams("tokens", "alice-name", true)[RELOGIN_STATE];
+            expect([takeReloginNote("tokens", "alice-name", said), takeReloginNote("tokens", "alice-name", own)], String(said)).toEqual([undefined, undefined]);
+        }
+    });
+
+    it("THE WORD OF ONE ACCOUNT DOES NOT SERVE ANOTHER, nor one app's another's: a press noted for alice in tokens says nothing of an arrival that names another account or another app, though it carries the note's own value", () => {
+        const forAccount = takeReloginNote("tokens", "bob", reloginParams("tokens", "alice-name", true)[RELOGIN_STATE]);
+        const forApp = takeReloginNote("exchange", "alice-name", reloginParams("tokens", "alice-name", true)[RELOGIN_STATE]);
+        expect([forAccount, forApp]).toEqual([undefined, undefined]);
+    });
+
+    it("THE WORD IS EXACTLY `true`: a note that holds anything else in its place is this page's own all the same, and says no press", () => {
+        const value = "a".repeat(32);
+        for (const word of ["true", "1", 1, {}, [true], null]) {
+            window.sessionStorage.setItem(KEY, JSON.stringify({ app: "tokens", account: "alice-name", value, pressed: word }));
+            expect(takeReloginNote("tokens", "alice-name", value), JSON.stringify(word)).toEqual({ pressed: false });
+        }
+    });
+
+    it("WHETHER THE ARRIVAL IS THIS PAGE'S OWN (`takeRelogin`) is said as before, whatever the note says of a press", () => {
+        expect(takeRelogin("tokens", "alice-name", reloginParams("tokens", "alice-name", true)[RELOGIN_STATE])).toBe(true);
+        expect(takeRelogin("tokens", "bob", reloginParams("tokens", "alice-name", true)[RELOGIN_STATE])).toBe(false);
     });
 });
 

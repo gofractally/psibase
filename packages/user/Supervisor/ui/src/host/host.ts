@@ -44,11 +44,10 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
-import { type KeyNeeded, MAY_ONLY_READ, keyNeededOf, wasSent } from "./failure";
+import { type KeyNeeded, MAY_ONLY_READ, type NotEntered, keyNeededOf, notEnteredOf, wasSent } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
-import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
@@ -77,13 +76,23 @@ export type HostErrorCode =
     | "another-account"
     | "unavailable"
     /** The call had to be signed and this device could not sign as the account (its vault is locked, or keeps no key the network takes): nothing was sent. `keyNeededWords`. */
-    | "key-needed";
+    | "key-needed"
+    /** The call's transaction was not signed because an app is not entered as the account in this browser: nothing was sent. Which app and which account are in the reply's `notEntered`. `notEnteredWords`. */
+    | "not-entered";
 /**
  * WHAT A PAGE IS ANSWERED where its call had to be signed and the vault would not sign for the account on this device
  * (gofractally/psibase#2905): the host's own sentence, with the code `key-needed`, whatever the plugin made of the
  * refusal. It says that nothing was sent and that it can be done again. No `needs-user:` is in it.
  */
 export const keyNeededWords = (account: string) => `Not sent. Use your passkey for ${account} on this device, then do it again.`;
+/**
+ * WHAT A PAGE IS ANSWERED where its call's transaction was refused because an app is not entered as the account in
+ * this browser (./failure.ts `NotEntered`): the host's own sentence, with the code `not-entered` and the fields,
+ * whatever the plugin made of the refusal. ONE SENTENCE, A FACT AND NO REMEDY: the host cannot promise one (where the
+ * key store's record cannot be read at all, frame.ts `stores`, signing in to that app changes nothing). The page knows
+ * where it is and writes the remedy itself, from the fields and never from these words.
+ */
+export const notEnteredWords = (said: { app: string; account: string }) => `Not sent. ${said.app} is not signed in as ${said.account} in this browser.`;
 export type Payload =
     | { kind: "state"; state: HostState }
     /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
@@ -102,6 +111,12 @@ export type Payload =
            * the request is shown and the call held).
            */
           needsUser?: { app: string; hop: string };
+          /**
+           * With the code `not-entered`, and only with it: WHICH app is not entered as WHICH account in this browser,
+           * and which of the check's three refusals it was (./failure.ts `NotEntered`). The page reads these and never
+           * the message. No hop goes with it, and nothing is told to the dock.
+           */
+          notEntered?: NotEntered;
       }
     /**
      * WHERE A TOP-LEVEL PAGE GOES NEXT, at the host's word: to `app`'s own site at `path`. Sent after the page's own
@@ -209,21 +224,7 @@ export type Payload =
     | { kind: "session-changed" }
     /** The network's name as of `block` (0: the node did not say which). */
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }
-    | { kind: "network-name"; id: number; ok: false; message: string }
-    /**
-     * THE HOST ASKS THE PAGE (see FILES in `hostCall`): sent only on a channel of the network's terminal page,
-     * which answers with a `host-answer` of the same `id`. `method` is the host's own word for what it asks
-     * and `json` its arguments; nothing in either is a plugin's text except a chooser's title.
-     */
-    | { kind: "host-ask"; id: number; method: string; json: string }
-    /**
-     * For the network's terminal page only (./shell.ts): the channel's app's terminal view file and its client
-     * plugin's packed schema; or why there is none.
-     */
-    | { kind: "view-module"; id: number; ok: true; wasm: Uint8Array; schema: Uint8Array }
-    | { kind: "view-module"; id: number; ok: false; message: string }
-    /** For the terminal page's own channel: which of the apps it named have a terminal view. */
-    | { kind: "views"; id: number; apps: string[] };
+    | { kind: "network-name"; id: number; ok: false; message: string };
 
 /**
  * The names of the host's OWN events to a page begin with this. A plugin's
@@ -251,25 +252,20 @@ export type RequestWaiting = {
 
 /** One page (or anything that stands for one) of `app`. */
 /**
- * `shell`: set only by the frame of the network's terminal page (./shell.ts): the channel is the view of `app`
- * because that page said so, and the page's own origin is `shell`'s.
- */
-/**
- * `shell`: the page is one of the network's own that names the app (./shell.ts): the terminal page (`cli`) or the
- * dock (`home`). `terminal`: a channel of THE TERMINAL PAGE RUNNING IN THE DOCK: the dock named the app for it,
- * and it is held to the terminal page's narrower rule (`isTerminal`).
+ * `shell`: set only by the frame of the dock's page (./shell.ts): the channel is the view of `app` because that
+ * page said so, and the page's own origin is `shell`'s: the dock's (`home`), the one page of the network's own
+ * that names the app. (No channel has a member `terminal`: frame.ts `open` and remote.ts `attach` refuse one that
+ * says it.)
  */
 /**
  * `page`: the channel is A PAGE OF `app` THE PERSON HAS OPEN, by the word of the frame that made it (frame.ts): the
  * app's page at its own address, or a page of the app that the dock carries. Not the dock's own channel to an app's
- * plugin (`dock/<app>`: no page of the app is behind it) and not the terminal page's. Absent: not known to be one.
+ * plugin (`dock/<app>`: no page of the app is behind it). Absent: not known to be one.
  * Only a background transaction and a wake ask it (`appPage`).
  */
-export type Channel = { app: string; shell?: string; terminal?: boolean; page?: boolean; send(payload: Payload): void };
-/** Whether `channel` is the terminal page's, at its own address or in the dock: what only the terminal page is served, it is served. */
-export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === SHELL_APP || (channel.shell === DOCK_APP && channel.terminal === true);
-/** Whether `channel` is an APP'S PAGE in the dock (not the terminal page there): another app's view is shown for its requests. */
-const isDocked = (channel: { shell?: string; terminal?: boolean }) => channel.shell === DOCK_APP && channel.terminal !== true;
+export type Channel = { app: string; shell?: string; page?: boolean; send(payload: Payload): void };
+/** Whether `channel` is an APP'S PAGE in the dock: another app's view is shown for its requests. */
+const isDocked = (channel: { shell?: string }) => channel.shell === DOCK_APP;
 
 /**
  * An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known).
@@ -385,8 +381,6 @@ export type HostDeps = {
      * for `query`. Rejects, with a failure's text, where the node could not be asked or would not say.
      */
     pluginAgain(app: string, tag: string | undefined, atLeast: number): Promise<PluginAgain>;
-    /** The app's `/cli/cli.wasm`, as the user (as its plugin is fetched); nothing if its site has none. Only asked for the terminal page. */
-    loadView?(app: string): Promise<Uint8Array | undefined>;
     /**
      * POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text.
      * `atLeast` (here and below): the block the answer should be of or later, sent as `Psibase-At-Least-Block`
@@ -483,8 +477,6 @@ const accountNumberOf = (value: unknown): bigint | undefined => {
     const number = BigInt(value);
     return number < 1n << 64n ? number : undefined;
 };
-/** The most bytes one `read_file` gives (psibase_client_plugin::host::MAX_READ). */
-export const MAX_READ = 4 << 20;
 /** `psibase_client_plugin::stamp::Stamped` as the broker reads it: the bytes in hex, the block if the node said one. */
 const stampedJson = (answer: Stamped) => ({ body: toHex(answer.body), block: answer.block > 0 ? { number: answer.block, id: answer.id ?? "" } : null });
 const GRAPHQL = "application/graphql";
@@ -714,6 +706,15 @@ export class ClientHost {
      * call wherever a call is let go. Nothing of the transaction is in it, and nothing is sent again from it.
      */
     private keyRefused = new Map<number, KeyNeeded>();
+    /**
+     * AN APP IS NOT ENTERED AS THE ACCOUNT IN THIS BROWSER: the page's call at the root of a chain → what the check's
+     * refusal said (./failure.ts `NotEntered`: the app, the account, which of the three). Noted when the call's
+     * transaction was refused so (`submit`: by this host's own check, or by the check of the frame that signs, whose
+     * failure comes back with its mark), taken when that call is answered (`carryOut`): where it ends in an error the
+     * page is answered `not-entered` in the host's own sentence, with these fields. Let go with the call wherever a
+     * call is let go. Nothing is told to the dock for it, no hop is offered, and nothing is sent again from it.
+     */
+    private notEntered = new Map<number, NotEntered>();
     /** A hop offered to a page: its token → the page, where it leads, and until when. */
     private hops = new Map<string, { channel: Channel; app: string; request: string; until: number }>();
     private subs = new Map<number, Sub>();
@@ -952,6 +953,7 @@ export class ClientHost {
                 this.open.delete(request);
                 this.refused.delete(request);
                 this.keyRefused.delete(request);
+                this.notEntered.delete(request);
             }
         for (const [token, hop] of this.hops) if (hop.channel === channel) this.hops.delete(token);
         // What the dock was showing for this page's requests is nobody's to decide any more.
@@ -959,13 +961,6 @@ export class ClientHost {
             if (asked === channel) {
                 const [app, request] = key.split("\n");
                 this.undecided(channel, app, request);
-            }
-        // What the page held of the user's files went with it, and what it was being asked is not answered.
-        for (const [handle, grant] of this.grants) if (grant.channel === channel) this.grants.delete(handle);
-        for (const [n, asked] of this.asking)
-            if (asked.channel === channel) {
-                this.asking.delete(n);
-                asked.reject(new Error(failure("host", "the page that holds the file is gone")));
             }
         // What waited for this page's calls in a question to the person is over; and an app's wake ends with its last page.
         this.asksOver();
@@ -986,7 +981,7 @@ export class ClientHost {
 
     /** A hop for `channel`'s page to `need.app`'s approval page: its token, good once, for five minutes. */
     private offer(channel: Channel, need: { app: string; request: string }): string | undefined {
-        // (Not for the dock, where the request is shown; nor for the terminal page, which has its own way.)
+        // (Not for the dock, where the request is shown.)
         if (channel.shell !== undefined) return undefined;
         const now = this.deps.now();
         for (const [token, hop] of this.hops) if (hop.until < now || hop.channel === channel) this.hops.delete(token);
@@ -1313,12 +1308,10 @@ export class ClientHost {
         const tag = source instanceof WebAssembly.Module ? undefined : source.headers.get("ETag") || undefined;
         const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
         const running = await this.withRoom(`the start of ${app}'s plugin`, () => startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now));
-        const schema = running.schema();
         const outcome = this.broker!.addPlugin(app, running, this.deps.now());
         if (outcome.error != null) throw new Error(outcome.error);
         const before = this.files.get(app);
         if (before?.runs) this.instanceOver(app);
-        this.schemas.set(app, schema);
         this.files.set(app, { runs: true, tag, asOf });
         if (before) {
             // (Not the first answer for this app: whoever asks from here on is answered by this one.)
@@ -1382,7 +1375,7 @@ export class ClientHost {
         });
     }
 
-    /** Whether an attached channel is `app`'s: a page of it, its view in the terminal, or the dock's own channel to its plugin. */
+    /** Whether an attached channel is `app`'s: a page of it, or the dock's own channel to its plugin. */
     private hasPage(app: string): boolean {
         for (const channel of this.channels) if (channel.app === app) return true;
         return false;
@@ -1437,8 +1430,6 @@ export class ClientHost {
         const stamp = blockNumber(again.block);
         this.saw(stamp);
         const asOf = stamp || seen;
-        // The app's site was asked about again: its terminal view is asked for again too, by whoever asks next.
-        this.viewFiles.delete(app);
         if (again.file === "same" || (again.file === "none" && !file.runs)) return void (file.asOf = Math.max(file.asOf, asOf));
         if (again.file === "none") return this.gone(app, asOf);
         try {
@@ -1454,15 +1445,15 @@ export class ClientHost {
      * THE PAGES OF `app` THAT WERE OPEN BEFORE ITS PLUGIN WAS REPLACED (every one but those whose connect waited for
      * the answer): each was built for the plugin before. It is told so, once, in a state that says to load the page
      * again, and from then on its calls and live queries are refused in those words (`apart`): it is NOT answered by
-     * a plugin it was not built for. Only what comes from the app's own site: its pages, and its view in the
-     * network's terminal. THE DOCK'S OWN CHANNEL to an app's plugin is the dock's code, which an app's upgrade does
+     * a plugin it was not built for. Only what comes from the app's own site: its pages.
+     * THE DOCK'S OWN CHANNEL to an app's plugin is the dock's code, which an app's upgrade does
      * not replace and loading the dock again would not change: it goes on with the plugin that runs.
      */
     private leftBehind(app: string) {
         const words = reloadWords(app);
         for (const channel of this.channels) {
             if (channel.app !== app || this.checked.has(channel) || this.apart.has(channel)) continue;
-            if (channel.page !== true && !isTerminal(channel)) continue;
+            if (channel.page !== true) continue;
             this.apart.set(channel, words);
             channel.send({ kind: "state", state: { ...this.stateFor(app, false), status: "stale", reason: words } });
         }
@@ -1478,7 +1469,6 @@ export class ClientHost {
     private gone(app: string, asOf: number) {
         this.deps.log(`${app} has no client plugin on the network any more: the one that ran is asked nothing more`);
         this.instanceOver(app);
-        this.schemas.delete(app);
         this.files.set(app, { runs: false, tag: undefined, asOf });
         this.plugins.set(app, Promise.resolve(false));
         this.leftBehind(app);
@@ -1488,6 +1478,7 @@ export class ClientHost {
             this.open.delete(request);
             this.refused.delete(request);
             this.keyRefused.delete(request);
+            this.notEntered.delete(request);
             if (open.live) {
                 this.lives.get(open.channel)?.delete(open.id);
                 open.channel.send({ kind: "live-end", id: open.id, message: words });
@@ -1681,6 +1672,11 @@ export class ClientHost {
                 const told = () => {
                     if (key) this.sayKeyNeeded(asked.channel, key);
                 };
+                // AN APP IS NOT ENTERED AS THE ACCOUNT, so this call's transaction was refused (`notEntered`, noted
+                // where it was refused). THE NOTE GOES WITH THIS ANSWER, whatever the answer is: the page's next call
+                // is not answered with it.
+                const notEntered = this.notEntered.get(message.inReplyTo);
+                this.notEntered.delete(message.inReplyTo);
                 if (message.method === "next") {
                     // A CALL IS ANSWERED ONCE. What answers more than once is opened as a live query; the plugin
                     // that began to answer this one so is told that nobody waits.
@@ -1698,6 +1694,14 @@ export class ClientHost {
                     this.refused.delete(message.inReplyTo);
                     asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "key-needed", message: keyNeededWords(this.deps.user) });
                     told();
+                } else if (message.method === "error" && notEntered) {
+                    // THE HOST'S OWN ANSWER, whatever the plugin made of the refusal: the code `not-entered`, one
+                    // sentence that states the fact, and WHICH app and WHICH account in fields of their own, so that
+                    // no page reads them out of a sentence. (After `key-needed`, which is answered as it always was
+                    // where both were noted for one call.) A plugin that answers its page as done is not overruled
+                    // (below). No hop is offered, and NOTHING IS TOLD TO THE DOCK.
+                    this.refused.delete(message.inReplyTo);
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "not-entered", message: notEnteredWords(notEntered), notEntered });
                 } else if (message.method === "error") {
                     let text: string;
                     try {
@@ -1842,8 +1846,8 @@ export class ClientHost {
     /**
      * THE DOCK IS TOLD THAT THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT (gofractally/psibase#2905), on the channel of
      * the page whose call it was and on no other; `carryOut` calls this AFTER that page was answered. Only a page the
-     * dock carries has a dock to tell (`isDocked`: a page at its own address is led by nobody, and the terminal
-     * page's channel is not one the dock leads for), and only while that page is still there. No account is named:
+     * dock carries has a dock to tell (`isDocked`: a page at its own address is led by nobody),
+     * and only while that page is still there. No account is named:
      * it can only be the dock's own. The dock leads the person to their passkey; this host does nothing more, and
      * sends nothing again.
      */
@@ -1976,7 +1980,7 @@ export class ClientHost {
                 };
                 // THE USER'S KEYS THAT WAIT TO BE PUBLISHED ride this transaction (./publications.ts): added HERE,
                 // after what the plugins built and before the first check, so that every check and the last
-                // comparison see one list. Nothing is added from the terminal page, to what is to be confirmed,
+                // comparison see one list. Nothing is added to what is to be confirmed,
                 // for `key-roots`' own page, or where the vault or the directory did not answer: the user's
                 // transaction then goes exactly as it was. And NOT WHILE THE PLUGINS ARE TOLD A ROLE (`deps.told`):
                 // that transaction is wrapped and sent as the role, and the keys are the person's; they wait for
@@ -1992,13 +1996,13 @@ export class ClientHost {
                     // (IN THE BACKGROUND: THE SWITCH FIRST, read now; nothing is asked of the node for an app that is not
                     // switched on. And nothing is published with it: a key rides what the person is doing.)
                     (background ? this.switchedOn(channel).then(() => this.reachedFloor()) : this.reachedFloor())
-                        .then(() => publications.suffix(channel.app, actions.length, !background && !isTerminal(channel) && !call.confirm && this.deps.told === undefined, channel, (call.fuel ?? 0) > 0))
+                        .then(() => publications.suffix(channel.app, actions.length, !background && !call.confirm && this.deps.told === undefined, channel, (call.fuel ?? 0) > 0))
                         .then((suffix) => {
                             added = suffix;
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
                         })
                         .then(() => {
-                            const checked = checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.stores(channel), channel.shell);
+                            const checked = checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.stores(channel), channel.shell);
                             // (What the check refuses of a background transaction is told as every refusal of one is.)
                             return background
                                 ? checked.catch((e) => {
@@ -2033,6 +2037,15 @@ export class ClientHost {
                                 if (key && root && !root.live) this.keyRefused.set(call.root, key);
                                 // (Signed and sent, and then refused by the network: it WAS signed here.)
                                 else if (!background && wasSent(e)) this.saySigned(channel);
+                                // AN APP IS NOT ENTERED AS THE ACCOUNT IN THIS BROWSER (the failure's MARK, never its
+                                // text: ./failure.ts `notEnteredOf`; put there by the check, here or in the frame that
+                                // signs, whose failure comes back with it): noted for the page's call at the root,
+                                // which is answered `not-entered` if its plugin ends it in an error (`carryOut`). As
+                                // above: a live query has no one answer, and A TRANSACTION SENT IN THE BACKGROUND has
+                                // no page's call at its root, so nothing is noted for either.
+                                const notEntered = notEnteredOf(e);
+                                const pressed = notEntered ? this.open.get(call.root) : undefined;
+                                if (notEntered && pressed && !pressed.live) this.notEntered.set(call.root, notEntered);
                                 // IT DID NOT APPLY: what it carried stays pending, and nothing is sent a second time.
                                 // Where THE CHAIN refused it, it is not added again for a day (the user's retry goes
                                 // without it); a refusal before anything was pushed (the check's, the vault's) marks
@@ -2419,70 +2432,9 @@ export class ClientHost {
                 }
                 return call.notification || this.reply(id, "ok", null);
             }
-            // FILES: THE USER'S OWN FILES (psibase_client_plugin::host `pick_files`, `save_file` and the four
-            // calls that read and write by a handle; clpsi's side is rust/clpsi/src/files.rs). A plugin has no
-            // file system and names no path: it asks, THE CLIENT shows a chooser of its own, and the plugin is
-            // given numbers. In a browser only a page can show the chooser, and only one page is the client's
-            // own: the network's terminal page (./shell.ts). So these are served only for its channels; every
-            // other page's plugin is answered as before ("no such method": the default below), and uses its own
-            // page's file input.
-            // THE RULE, as every host keeps it:
-            //   - a chooser is shown only for a request the app's OWN view started (`pageThatAsked`: a call of a
-            //     channel that is the view of the asking plugin's app, still open, at the root);
-            //   - a handle is this host's own number (`grants`), good only for the app whose plugin was given
-            //     it, while this host lasts and the page that holds the file is attached. Any other number, and
-            //     another app's, is refused in the same words: a plugin cannot tell them apart.
-            case "pick_files":
-            case "save_file": {
-                const page = pageThatAsked(this.open, call.root, call.origin);
-                if (typeof page === "string" || !isTerminal(page))
-                    return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
-                if (page.app !== call.app)
-                    return call.notification || this.fail(id, failure("host", `${call.app} is not asked for your files from ${page.app}'s view`));
-                const save = call.method === "save_file";
-                const json = save
-                    ? JSON.stringify({ app: call.app, name: String(args.suggested_name ?? "") })
-                    : JSON.stringify({ app: call.app, title: String(args.options?.title ?? ""), multiple: args.options?.multiple === true, folders: args.options?.folders === true });
-                return void this.askPage(page, call.method, json).then(
-                    (answer) => {
-                        // What the page chose: each becomes a handle of this host's own.
-                        const chosen = (Array.isArray(answer) ? answer : []).filter((f) => f && Number.isSafeInteger(f.key) && typeof f.name === "string");
-                        const picked = chosen.map((f) => {
-                            const handle = ++this.lastGrant;
-                            this.grants.set(handle, { app: call.app, channel: page, key: f.key });
-                            return { handle, name: f.name, path: typeof f.path === "string" ? f.path : f.name, size: Number.isSafeInteger(f.size) ? f.size : 0 };
-                        });
-                        this.reply(id, "ok", save ? (picked[0] ?? null) : picked);
-                    },
-                    (e) => this.fail(id, String((e as Error)?.message ?? e)),
-                );
-            }
-            case "file_info":
-            case "read_file":
-            case "write_file":
-            case "finish_file": {
-                const grant = this.grants.get(Number(args.handle));
-                // (One sentence for a number never given and for another app's.)
-                if (!grant || grant.app !== call.app || !this.channels.has(grant.channel))
-                    return call.notification || this.fail(id, failure("host", "no such file was chosen"));
-                const more =
-                    call.method === "read_file"
-                        ? { offset: Number(args.offset), length: Math.min(Number(args.length) || 0, MAX_READ) }
-                        : call.method === "write_file"
-                          ? { offset: Number(args.offset), bytes: typeof args.bytes === "string" ? args.bytes : toHex(Uint8Array.from(args.bytes ?? [])) }
-                          : {};
-                return void this.askPage(grant.channel, call.method, JSON.stringify({ key: grant.key, ...more })).then(
-                    (answer) => {
-                        if (call.method === "file_info") {
-                            const f = answer as { name?: unknown; path?: unknown; size?: unknown };
-                            return this.reply(id, "ok", { handle: Number(args.handle), name: String(f?.name ?? ""), path: String(f?.path ?? ""), size: Number(f?.size) || 0 });
-                        }
-                        // Bytes are hex text, as the broker reads them; the other two answer nothing.
-                        this.reply(id, "ok", call.method === "read_file" ? String(answer ?? "") : null);
-                    },
-                    (e) => this.fail(id, String((e as Error)?.message ?? e)),
-                );
-            }
+            // (THE USER'S OWN FILES, psibase_client_plugin::host `pick_files`, `save_file` and the four calls that
+            // read and write by a handle: this host has no such service. A plugin that asks is answered "no such
+            // method", the default below, and its page hands it a file's bytes itself.)
             case "ask":
                 // (INSIDE A CALL THAT ONLY READS nobody is asked: said first and by name, so that whoever gives this
                 // host its question finds the refusal already here.)
@@ -2510,9 +2462,9 @@ export class ClientHost {
 
     // ------------------------------------------ sending in the background
 
-    /** A page of `app` that is attached now (`Channel.page`; never the terminal page): the first there is. None: no page of the app is open in this host. */
+    /** A page of `app` that is attached now (`Channel.page`): the first there is. None: no page of the app is open in this host. */
     private appPage(app: string): Channel | undefined {
-        for (const channel of this.channels) if (channel.app === app && channel.page === true && !isTerminal(channel)) return channel;
+        for (const channel of this.channels) if (channel.app === app && channel.page === true) return channel;
         return undefined;
     }
 
@@ -2532,7 +2484,7 @@ export class ClientHost {
      *     read or anything is prepared, and the plugin is told that it needs fuel;
      *   - `permission`: the plugin's words for it, plain, at most `WORDS_MAX` characters;
      * and on what this host knows itself: no role is in use, A PAGE OF THE APP IS ATTACHED NOW (`appPage`: the
-     * dock's own channel to the app's plugin is not one, nor is the terminal page), and THE PERSON CAN BE TOLD: one
+     * dock's own channel to the app's plugin is not one), and THE PERSON CAN BE TOLD: one
      * such page is a page THE DOCK CARRIES (`dockedPage`), which is the page it is signed through and the channel
      * the dock is told on when the network has answered (`toldOf`). With the app open at its own address only, it
      * is refused (`notTold`): telling is a condition of sending.
@@ -2559,7 +2511,7 @@ export class ClientHost {
         return { page, words: call.permission as string };
     }
 
-    /** A page of `app` THAT THE DOCK CARRIES and that is attached now (`Channel.page` under the dock's mark; never the terminal page there): the first there is. */
+    /** A page of `app` THAT THE DOCK CARRIES and that is attached now (`Channel.page` under the dock's mark): the first there is. */
     private dockedPage(app: string): Channel | undefined {
         for (const channel of this.channels) if (channel.app === app && channel.page === true && isDocked(channel)) return channel;
         return undefined;
@@ -2761,83 +2713,6 @@ export class ClientHost {
         this.wakes.delete(app);
         this.deps.clearTimeout(wake.timer);
         if (!this.ended) this.fail(wake.call, failure("host", `wake_at: ${why}`));
-    }
-
-    /** Each started plugin's packed schema, as its `schema` export gave it. */
-    private schemas = new Map<string, Uint8Array>();
-    private viewFiles = new Map<string, Promise<Uint8Array | undefined>>();
-
-    /** `app`'s terminal view file, fetched once; undefined: its site has none (or what it answers is no wasm module). */
-    private viewFile(app: string): Promise<Uint8Array | undefined> {
-        if (!validApp(app) || !this.deps.loadView) return Promise.resolve(undefined);
-        let file = this.viewFiles.get(app);
-        if (!file) {
-            file = this.deps.loadView(app).then((bytes) => (bytes && bytes.length >= 8 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d ? bytes : undefined));
-            this.viewFiles.set(app, file);
-            // What could not be asked is asked again the next time.
-            file.catch(() => this.viewFiles.delete(app));
-        }
-        return file;
-    }
-
-    /**
-     * FOR THE NETWORK'S TERMINAL PAGE ONLY (./shell.ts): the terminal view of the app the channel is the view
-     * of, and that app's plugin's schema. Any other page is told there is none for it.
-     */
-    viewModule(channel: Channel, id: number) {
-        const no = (message: string) => channel.send({ kind: "view-module", id, ok: false, message });
-        if (!isTerminal(channel) || channel.app === SHELL_APP) return no("only the network's terminal page runs an app's terminal view");
-        const app = channel.app;
-        void (this.waits.get(channel) ?? Promise.resolve()).then(() => Promise.all([this.plugin(app), this.viewFile(app)])).then(
-            ([there, wasm]) => {
-                const apart = this.apart.get(channel);
-                if (apart !== undefined) return no(apart);
-                const schema = this.schemas.get(app);
-                if (!wasm) return no(`${app} has no view for a terminal`);
-                if (!there || !schema) return no(`${app} has no client plugin`);
-                channel.send({ kind: "view-module", id, ok: true, wasm, schema });
-            },
-            (e) => no(String((e as Error)?.message ?? e)),
-        );
-    }
-
-    /** FOR THE TERMINAL PAGE'S OWN CHANNEL: which of `apps` (at most 32 names) have a terminal view. No plugin is started to learn it. */
-    views(channel: Channel, id: number, apps: string[]) {
-        if (!isTerminal(channel)) return channel.send({ kind: "views", id, apps: [] });
-        const asked = apps.filter((app) => typeof app === "string" && validApp(app)).slice(0, 32);
-        void Promise.all(asked.map((app) => this.viewFile(app).then((file) => !!file, () => false))).then((has) =>
-            channel.send({ kind: "views", id, apps: asked.filter((_, i) => has[i]) }),
-        );
-    }
-
-    /** What the user chose in the terminal page's chooser, by the handle a plugin was given (see FILES). */
-    private grants = new Map<number, { app: string; channel: Channel; key: number }>();
-    /** Handles are this host's own numbers: one of another host means nothing here. (Below 2^53.) */
-    private lastGrant = Math.floor(Math.random() * 2 ** 40) + 1;
-    private asking = new Map<number, { channel: Channel; resolve(value: unknown): void; reject(e: Error): void }>();
-    private lastAsk = 0;
-
-    /** Asks the terminal page behind `channel` (a channel of its own, never another page's) and resolves with its answer. */
-    private askPage(channel: Channel, method: string, json: string): Promise<unknown> {
-        return new Promise((resolve, reject) => {
-            if (!isTerminal(channel) || !this.channels.has(channel)) return reject(new Error(failure("host", "the page that holds the file is gone")));
-            const id = ++this.lastAsk;
-            this.asking.set(id, { channel, resolve, reject });
-            channel.send({ kind: "host-ask", id, method, json });
-        });
-    }
-
-    /** The terminal page's answer to `askPage`: taken only from the channel that was asked. */
-    answered(channel: Channel, id: number, ok: boolean, json: string) {
-        const asked = this.asking.get(id);
-        if (!asked || asked.channel !== channel) return;
-        this.asking.delete(id);
-        if (!ok) return asked.reject(new Error(json.startsWith("declined") ? json : failure("host", json)));
-        try {
-            asked.resolve(JSON.parse(json));
-        } catch {
-            asked.reject(new Error(failure("host", "the page's answer cannot be read")));
-        }
     }
 
     /** The block of this session's own last applied transaction; 0: none yet. */

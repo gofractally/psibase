@@ -48,10 +48,10 @@ todo/
   appstore/listing.md the store's description
   build.sh            builds everything; ./build.sh test runs every test
   Cargo.toml          the Rust workspace, and the package description
-  service/            the service              -> server/service.wasm
+  service/            the service              -> server/todo.wasm
     src/lib.rs          the table, the three actions, the events
     src/tests.rs        tests on a simulated chain
-  query/              the query service        -> server/query.wasm
+  query/              the query service        -> server/todo-query.wasm
   client-plugin/      the client plugin        -> client/client-plugin.wasm.br
     api/src/lib.rs      its interface: what a view can ask of it
     src/lib.rs          the plugin
@@ -74,10 +74,10 @@ todo.app/
   terms-of-service.md
   appstore/listing.md
   server/                   runs on the chain
-    service.wasm            the service: the code of the account
-    service.schema.json     its schema: actions, events, tables
-    query.wasm              the query service: the code of the account +1
-    query.schema.json
+    todo.wasm               the service: the code of the account
+    todo.schema.json        its schema: actions, events, tables
+    todo-query.wasm         the query service: the code of the account +1
+    todo-query.schema.json
   client/
     client-plugin.wasm.br   runs in the browser (and under clpsi)
   cli/
@@ -139,8 +139,8 @@ You need:
 
 ## 1. Start a chain on your computer
 
-The psibase checkout has a script that starts one node, boots a development
-chain with the network's own apps on it, and turns on sign-up:
+The psibase checkout has a script that starts one node and boots a
+development chain with the network's own apps on it:
 
 ```sh
 PSIBASE_HOST=mynet.localhost PSIBASE_CA=$HOME/.psibase-dev-ca \
@@ -168,8 +168,9 @@ openssl req -x509 -new -key ca.key -days 825 -subj "/CN=psibase dev CA" -out ca.
 # then tell your system to trust ca.pem (macOS: Keychain Access; Linux: update-ca-certificates)
 ```
 
-Open `https://www.mynet.localhost:8911/`. That is the network's landing
-page. You will make your own account there in step 5.
+Open `https://home.mynet.localhost:8911/`. That is the network's front
+page (the network's bare address, `https://mynet.localhost:8911/`, leads
+there too). You will sign in there in step 5.
 
 ## 2. Choose the app's account
 
@@ -265,7 +266,7 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 
    ```
    ./todo-1: 14 files, 1422464 bytes, folder id bafybeicqxl…
-   psibase.json: an app folder of todo; code files, stored where a transaction can read them: server/service.wasm, server/query.wasm
+   psibase.json: an app folder of todo; code files, stored where a transaction can read them: server/todo.wasm, server/todo-query.wasm
    to upload (nothing is sent yet): 15 of 15 chunks (1422464 of 1422464 bytes), 1 file trees, 6 folders
    Uploaded. todo/todo-1 is now folder bafybeicqxl…
    ```
@@ -280,8 +281,8 @@ NODE="-a http://mynet.localhost/ --proxy unix:/tmp/mynet/socket"
 
    ```
    todo deployed from todo/todo-1 (folder bafybeicqxl…), in one transaction
-     code   todo: set from server/service.wasm (f9b16126…)
-     code   todo+1: set from server/query.wasm (184bccd6…)
+     code   todo: set from server/todo.wasm (f9b16126…)
+     code   todo+1: set from server/todo-query.wasm (184bccd6…)
      site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
      at     http://todo.mynet.localhost/
             (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)
@@ -320,7 +321,7 @@ What to know:
   the account's files is exactly the directory you name. (`deploy --stored
   /todo-1` deploys a folder that is already in the account's files, with no
   directory: step 8.)
-- **Each code file has its schema beside it** (`server/service.schema.json`).
+- **Each code file has its schema beside it** (`server/todo.schema.json`).
   The build takes it from what `cargo psibase` made with the service; a
   deploy refuses a code file without one.
 - **Only the app's own account can deploy it.** The account is in
@@ -342,20 +343,36 @@ What to know:
 
 ## 5. Use it in a browser
 
-1. Open `https://www.mynet.localhost:8911/` and press **Sign in**. Choose
-   the development sign-in, choose a name, and make the passkey. You come back
-   signed in.
-2. Open `https://todo.mynet.localhost:8911/`. The first time, the network
+1. Make an account to sign in as. On the chain of step 1 the command line
+   makes it, with a key that you keep (`psibase` and `$NODE` are step 4's;
+   the last command gives the account fuel, as step 4 gave the app's):
+
+   ```sh
+   psibase key generate -o /tmp/mynet/alice.key
+   psibase create -k /tmp/mynet/alice.key alice $NODE
+   PSIBASE_HOST=mynet.localhost $PSIBASE_SRC/tools/apps-demo/fuel.sh $PSIBASE_BUILD /tmp/mynet alice
+   ```
+
+2. Open `https://home.mynet.localhost:8911/` and press **Sign in**. Type the
+   account's name and press **Log in**. Your device has no passkey for this
+   account; when that is known, the page asks "Is it yours?": press **Sign
+   in with a key file**. The page asks your device for a passkey for this
+   browser (and has one made if there is none), then for the key: give it
+   the one line of `/tmp/mynet/alice.key`. The key is checked against the
+   network and kept in this browser. (**This step and the one before it
+   were written from the code of the command and of the sign-in page; they
+   were not run for this README.**)
+3. Open `https://todo.mynet.localhost:8911/`. The first time, the network
    asks which account to open the app as: press **Continue as** your name.
-3. Type something into **What needs doing?** and press **Add**.
-4. Tick an item to mark it done. Press **Remove** to remove it.
+4. Type something into **What needs doing?** and press **Add**.
+5. Tick an item to mark it done. Press **Remove** to remove it.
 
 Each change shows "Working…" and then a sentence, once it is in a block.
 Load the page again: the list is still there. It is the chain's, not the
 page's.
 
-**Privacy, seen from outside.** Make a second account in another browser
-profile and open the app: the list is empty. The chain itself refuses the
+**Privacy, seen from outside.** Make a second account the same way, sign in
+as it in another browser profile and open the app: the list is empty. The chain itself refuses the
 first account's list to the second, whatever page asks
 (`this list is private: only its owner may read it`).
 
@@ -363,11 +380,14 @@ first account's list to the second, whatever page asks
 shows the network's apps in frames beside a list. The page is written to run
 there: its content policy allows the frame, it reaches its plugin through
 the page library, and it hides its own account line (`data-dock-hide`).
-But today the home page shows only the apps of the network's own list
-(`rust/psibase_client_plugin/apps.txt` in the psibase checkout), and an app
-you deploy is not on it. For any other account it says, for example,
-`"todo" is not one of the apps here. Open todo.mynet.localhost in its own
-tab`, with a link. So today your app runs on its own host.
+Which apps are in a person's dock is the app store's to say: the apps the
+network adds for everybody, and the apps the person added from the store.
+So list the app in the store (part 4, step 6) and add it there.
+For an app that is not one of theirs the home page says so in a line (it
+ends `is not one of your apps.`), and the app still runs on its own host.
+(`rust/psibase_client_plugin/apps.txt` in the psibase checkout puts nothing
+in a dock: it only gives some of the network's own apps the name a person
+reads.)
 
 ## 6. Use it in a terminal
 
@@ -382,9 +402,9 @@ cp $PSIBASE_BUILD/rust/wasm32-unknown-unknown/release/psibase_vault.wasm $PSIBAS
 ```
 
 A terminal signs with a key it holds. This makes an account `walt` with such
-a key, gives it fuel, and signs in (`psibase` and `$NODE` are step 4's). (An account made in the browser can also
-be handed to the terminal, by `clpsi` and "Sign in" there; that way was
-**not run** for this README.)
+a key, gives it fuel, and signs in (`psibase` and `$NODE` are step 4's). (An account that is signed in
+in a browser can also be handed to the terminal, by `clpsi` and "Sign in"
+there; that way was **not run** for this README.)
 
 ```sh
 export CLPSI_HOME=/tmp/mynet-walt CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file
@@ -465,8 +485,8 @@ psibase files deploy ./todo-2 -S todo $NODE
 to upload (nothing is sent yet): 1 of 15 chunks (2142 of 1422460 bytes), 0 file trees, 2 folders
 …
 todo deployed from todo/todo-2 (folder bafybeign6c…), in one transaction
-  code   todo: unchanged, skipped (server/service.wasm)
-  code   todo+1: unchanged, skipped (server/query.wasm)
+  code   todo: unchanged, skipped (server/todo.wasm)
+  code   todo+1: unchanged, skipped (server/todo-query.wasm)
   site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
@@ -485,8 +505,8 @@ psibase files deploy ./todo-3 -S todo $NODE
 ```
 
 ```
-  code   todo: set from server/service.wasm (8ab9e8a1…)
-  code   todo+1: unchanged, skipped (server/query.wasm)
+  code   todo: set from server/todo.wasm (8ab9e8a1…)
+  code   todo+1: unchanged, skipped (server/todo-query.wasm)
   site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
@@ -515,8 +535,8 @@ todo/: 4 entries, folder id bafybeib5n7…
   folder      1423700  bafybeieqwl…  todo-3/  (app folder; kept at /site)
   …
 todo deployed from todo/todo-2 (folder bafybeign6c…), in one transaction
-  code   todo: set from server/service.wasm (f9b16126…)
-  code   todo+1: unchanged, skipped (server/query.wasm)
+  code   todo: set from server/todo.wasm (f9b16126…)
+  code   todo+1: unchanged, skipped (server/todo-query.wasm)
   site   todo/site is now this folder: its pages are under site/, the rest is served from its own place
 ```
 
@@ -642,7 +662,7 @@ an `index/` crate and `index-2.wasm` in `todo.app/`.
 | Field | Meaning |
 |---|---|
 | `account` | The account the app runs as. **The one place to change it.** |
-| `code` | Which file is the code of which account. The file's name says it, and the value must say the same: `server/service.wasm` is `""` (the account itself), `server/query.wasm` is `"+1"` (its query service). |
+| `code` | Which file is the code of which account, and the one place that says it: `server/todo.wasm` is `""` (the account itself), `server/todo-query.wasm` is `"+1"` (its query service). A code file is named for the project (`todo`), then its kind; the names stay as they are when `account` changes. `./build.sh` gives the built files these names by reading them here. |
 | `site.content-policy`, `site.single-page` | The site's settings. The settings that count are files of the pages folder: `site/_csp` holds the policy (one line), and a file `site/_spa` would turn single-page mode on. `./build.sh` writes `_csp` from this field; a deploy is refused when the two disagree. The policy here lets the network's home page show the app in a frame. |
 | `dependencies` | The accounts this app needs on the chain, and why. Nothing checks them yet. |
 
@@ -755,7 +775,9 @@ first deploy, a release that changes only a page, `files ls` and the
 roll-back with `--stored`, with every part fetched from the app's address
 (the pages, `/psibase.json`, `/profile.json`, `/terms-of-service.md`,
 `/appstore/listing.md`, `/client/client-plugin.wasm`, `/cli/cli.wasm`,
-`/server/service.wasm` and its schema). NOT run again in that layout: the
+`/server/service.wasm` and its schema, as the code files were named then;
+they are `/server/todo.wasm` and `/server/todo-query.wasm` now, and were not
+fetched again under those names). NOT run again in that layout: the
 browser (step 5), the terminal (step 6), the copy outside the repository,
 and the change of the service (step 7's second part). The outputs of steps
 4, 7 (first part) and 8 are of the new run, with ids shortened; step 7's
@@ -768,16 +790,18 @@ run:
 - Step 4, every command, for the account `todo` on one chain and, from the
   copy outside the repository, for `mytasks` on another. The outputs shown
   are those of the `todo` run, with ids shortened.
-- Step 5, by a script that drives a real browser as a new person would
-  ([`test/browser.mjs`](test/browser.mjs)): sign-up at the landing page, the
-  app on its own host, a second account, and the home page's answer for an
-  app that is not on its list.
+- Step 5 from its third line on, by a script that drives a real browser
+  ([`test/browser.mjs`](test/browser.mjs)): the app on its own host, a
+  second account, and the home page's answer for an app that is not one of
+  the account's. The two accounts of that run were made another way, which
+  this tree does not have.
 - Step 6, as written, for two accounts.
 - Steps 7 and 8, as written. The change of the page was checked through the
   terminal view (a file of the same site), not by looking at the page again.
 
 Not run: the commands that make a certificate authority (step 1); the
-hand-over of a browser account to the terminal; the app inside the home
+account and the sign-in with a key file of step 5, as they are written
+here; the hand-over of a browser account to the terminal; the app inside the home
 page's frame on this tree (it is not on the list); anything on Linux, or in
 Safari or Firefox.
 

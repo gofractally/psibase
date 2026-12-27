@@ -149,11 +149,9 @@ add_subdirectory(psibase_tests)
 
 if(DEFINED IS_WASM)
     add_sys_cargo_psibase_test(AuthDyn)
-    add_sys_cargo_psibase_test(AuthRecover)
     add_sys_cargo_psibase_test(Credentials)
     add_sys_cargo_psibase_test(StagedTx)
     add_sys_cargo_psibase_test(VirtualServer)
-    add_sys_cargo_psibase_test(WsAuth)
     # Shared accounts (gofractally/psibase#2536): the basic auth service
     # (members with levels, proposals, the unsigned send, the definer's
     # door, its queries) and the registry of roles.
@@ -174,50 +172,22 @@ if(DEFINED IS_WASM)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)
-    add_usr_cargo_psibase_test(Escrow)
-    add_usr_cargo_psibase_test(Mining)
     # The bridge on tester chains, with a stand-in for relay (its test package).
     add_usr_cargo_psibase_test(Bridge)
-    add_usr_cargo_psibase_test(Evaluations)
-    add_usr_cargo_psibase_test(Identity)
     # The file store on chain: handles against the IPFS tools' vectors,
     # reference counts, bounded release, and its query service over HTTP.
     add_usr_cargo_psibase_test(Ipfs)
     # The app store: who is listed, adding and removing, its queries over HTTP.
     add_usr_cargo_psibase_test(AppStore)
     add_usr_cargo_psibase_test(Profiles)
-    # psi, the network's token as its issuer runs it, with the real token
-    # service: every action and who may send it, the reserves-then-issue
-    # order, the events against the queries, and the package's own site and
-    # store listing.
-    add_usr_cargo_psibase_test(Psi)
-    # PowerPlay: a round's program installed and called as ordinary code and
-    # compared with its reference, wins and what refuses them, the pot shared
-    # by weight, the events against the queries, and the package's own site
-    # and store listing.
-    add_usr_cargo_psibase_test(PowerPlay)
     add_usr_cargo_psibase_test(Registry)
-    add_usr_cargo_psibase_test(Subgroups)
-    # The landing page's account: which apps it says are installed.
-    add_usr_cargo_psibase_test(Www)
     # The key roots directory: who writes an account's row, its versions,
     # what it refuses, and its queries.
     add_usr_cargo_psibase_test(KeyRoots)
-    # Chat's mailbox on chain: key rows, sealed mail, acknowledgements.
-    add_usr_cargo_psibase_test(Chat)
     # The registry of hosts (who is one, its listing, domains and key, an
     # account's own list, deposits and notices) and the mailbox's entries
     # at a host. These ran by hand only.
     add_usr_cargo_psibase_test(Hosts)
-    add_usr_cargo_psibase_test(Mailbox)
-    # Mail's notices on chain: one for a pair, who clears, who is told.
-    add_usr_cargo_psibase_test(Mail)
-    # Union Vote, the auth service whose members vote by weight
-    # (gofractally/psibase#2536) and the second service that writes to the
-    # registry of roles: a motion passes by votes held, only members propose
-    # and vote, the unsigned send, and what the registry is told. This ran
-    # by hand only: no gate or train had it.
-    add_usr_cargo_psibase_test(UnionVote)
     # x-files, the node-local file service: its crate is under local/ and
     # is a member of the user workspace, so it is built into that target
     # directory with the user suites.
@@ -232,38 +202,11 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Tokens)
     # Their own chain tests, which were run by hand only.
     add_usr_cargo_psibase_test(Nft)
-    # Sign-up funding and the network token's creation (two chain tests
-    # that no target ran).
-    add_usr_cargo_psibase_test(Genesis)
     # Merkle receipts and the range tree (gofractally/psibase#2447, #2448)
     add_usr_cargo_psibase_test(Merkle)
     # Relay between two tester chains (gofractally/psibase#2448): the tests
     # are in the crate of its test service, rly-echo.
     add_cargo_psibase_test(user Relay user/Relay/test-service/echo/Cargo.toml)
-    # Favor's chain tests, and with them a gift invite from end to end
-    # (invite_tests.rs): the account an invite makes is funded, has its
-    # inviter as recovery partner, and only the inviter is told that the
-    # invite was used (gofractally/psibase#2532). They were run by hand only.
-    # UNLIKE THE OTHERS they are given the service as the build made it, two
-    # files the tests read when they are compiled (FAVOR_TEST_SERVICE,
-    # FAVOR_TEST_QUERY_SERVICE): favor.wasm and r-favor.wasm of the user
-    # workspace's target directory, where the build of the Favor package
-    # leaves them. (One more case, the upgrade from a live chain's code, says
-    # SKIPPED without FAVOR_TEST_OLD_DIR.) The tests are compiled by the
-    # user workspace's build step, so the two are in ITS environment, below.
-    add_usr_cargo_psibase_test(Favor)
-    # Ex, the new exchange: the shared vectors played on a chain with the
-    # real token service, the direct tests (who may do what, custody, the
-    # queries) and the index service's (tape, candles, the worst record
-    # within its gas). The vector tests are listed when the crate is built
-    # (Ex/service/build.rs reads Ex/vectors).
-    add_usr_cargo_psibase_test(Ex)
-    # Four services whose chain tests had no entry (found by a count of the
-    # crates with tests and no ctest entry; they pass under the tester).
-    add_usr_cargo_psibase_test(Contacts)
-    add_usr_cargo_psibase_test(Forum)
-    add_usr_cargo_psibase_test(SingleProd)
-    add_usr_cargo_psibase_test(Teams)
 
     add_cargo_psibase_test_build(system)
     add_cargo_psibase_test_build(user
@@ -293,14 +236,11 @@ if(DEFINED IS_WASM)
     install(DIRECTORY system/VerifyK1/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/VerifyR1/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY system/VirtualServer/service/cpp/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
-    install(DIRECTORY system/WsAuth/service/cpp/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     
     install(DIRECTORY user/BrotliSvc/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/CommonApi/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/Events/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/Explorer/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
-    install(DIRECTORY user/Identity/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
-    install(DIRECTORY user/Invite/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/Nft/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/Sites/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
     install(DIRECTORY user/Tokens/include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")

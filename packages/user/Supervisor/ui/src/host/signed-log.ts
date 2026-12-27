@@ -58,7 +58,7 @@ export type Who = {
     path: SignedPath;
     /** The app whose page it was sent for, where the caller knows. A page shown inside Home is its own app's, not Home's. */
     app?: string;
-    /** The page that showed that app, where it is another's: Home ("home"), the network's terminal page. */
+    /** The page that showed that app, where it is another's: Home ("home"). */
     shell?: string;
     /** The account it is filed under, where the caller knows better than the bytes (default: the first action's sender). */
     person?: string;

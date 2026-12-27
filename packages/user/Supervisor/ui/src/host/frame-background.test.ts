@@ -144,7 +144,7 @@ const background = (channel: Channel, more: Partial<SubmitRequest> = {}): Submit
 });
 
 describe("WHICH CHANNELS ARE A PAGE OF THEIR APP (the frame's word, from the origin that opened them)", () => {
-    it("an app's page at its own address; under the dock, a page of an app the dock carries. Not the dock's own channel to an app's plugin, not the terminal page there, not the network's terminal page", async () => {
+    it("an app's page at its own address; under the dock, a page of an app the dock carries. Not the dock's own channel to an app's plugin", async () => {
         const ex = aWindow();
         const own = await opened(`https://ex.${NETWORK}`, ex.window, "c");
         expect([own.app, own.shell, own.page]).toEqual(["ex", undefined, true]);
@@ -155,10 +155,43 @@ describe("WHICH CHANNELS ARE A PAGE OF THEIR APP (the frame's word, from the ori
         expect([carried.app, carried.shell, carried.page]).toEqual(["ex", "home", true]);
         const plugin = await opened(DOCK, dock.window, "dock/ex", { view: "ex" });
         expect([plugin.app, plugin.shell, plugin.page]).toEqual(["ex", "home", undefined]);
-        const terminal = await opened(DOCK, dock.window, "ex:2:terminal", { view: "ex", terminal: true });
-        expect([terminal.app, terminal.shell, terminal.terminal, terminal.page]).toEqual(["ex", "home", true, undefined]);
-        const cli = await opened(`https://cli.${NETWORK}`, aWindow().window, "t", { view: "ex" });
-        expect([cli.app, cli.shell, cli.page]).toEqual(["ex", "cli", undefined]);
+    });
+
+    it("REFUSED WHOLE, no channel: an `open` that says `terminal`, true or false, from the dock's origin and from an app's", async () => {
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const ex = aWindow();
+            say(DOCK, dock.window, { channel: "ex:2:terminal", action: "open", view: "ex", terminal: true });
+            say(DOCK, dock.window, { channel: "ex:2:not", action: "open", view: "ex", terminal: false });
+            say(`https://ex.${NETWORK}`, ex.window, { channel: "t", action: "open", terminal: true });
+            expect(said.mock.calls.map((c) => c[0])).toEqual([
+                "client host: a page of home opened a channel marked as a terminal's: refused (no channel is marked so)",
+                "client host: a page of home opened a channel marked as a terminal's: refused (no channel is marked so)",
+                "client host: a page of ex opened a channel marked as a terminal's: refused (no channel is marked so)",
+            ]);
+            // (What each window opens next is the ONE channel made since, which `opened` holds on its own line:
+            // nothing was kept for the ones refused.)
+            const carried = await opened(DOCK, dock.window, "chat:2:main", { view: "chat" });
+            expect([carried.app, carried.shell, carried.page]).toEqual(["chat", "home", true]);
+            const own = await opened(`https://ex.${NETWORK}`, ex.window, "c2");
+            expect([own.app, own.shell, own.page]).toEqual(["ex", undefined, true]);
+        } finally {
+            said.mockRestore();
+        }
+    });
+
+    it("the reserved name `cli` is an origin like any other: its page that names a view opens nothing, and one that names none is a page of its own app", async () => {
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const held = aWindow();
+            say(`https://cli.${NETWORK}`, held.window, { channel: "t", action: "open", view: "ex" });
+            expect(said.mock.calls.map((c) => c[0])).toEqual(["client host: a page of cli named the app it is a view of: refused (only the dock does)"]);
+            // (The ONE channel made since, by `opened`'s own line: nothing was opened for the one refused.)
+            const own = await opened(`https://cli.${NETWORK}`, held.window, "c");
+            expect([own.app, own.shell, own.page]).toEqual(["cli", undefined, true]);
+        } finally {
+            said.mockRestore();
+        }
     });
 });
 

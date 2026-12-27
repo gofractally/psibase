@@ -1088,7 +1088,8 @@ impl Partition {
             let mut next = 0;
             // The block's instances: one execution of each index service,
             // made at the service's first event of the block and kept to
-            // the block's end, with the instances of what it calls. See
+            // the block's end. (An index service calls no service, so an
+            // execution holds its own instance and no other.) See
             // "Instances" in INDEX-THREADS.md.
             let mut running: BTreeMap<AccountNumber, Rc<TransactionContext>> = BTreeMap::new();
             loop {

@@ -1,0 +1,150 @@
+# The paths this branch has removed from the tree it is made from.
+#
+# This branch is the base system: the node programs, the libraries services are built with,
+# and the services every network runs. Everything else leaves, and this file is the one
+# record of what has left and where it goes. (gofractally/psibase#2599)
+#
+# Format
+#   - one tracked path per line, from the repository's top; a folder ends with "/";
+#   - explicit paths only: no wildcards;
+#   - a line that starts with "## " opens a group: "## <where it goes>: <what the group is>";
+#   - a line "#= package <Name>", "#= crate <name>" or "#= workspace <name>" states a name
+#     that left with the paths and that their own files do not state (check-tree.py reads
+#     the other names from the removed files themselves, as they were);
+#   - a line "#~ <kept file> <removed path>" says that the kept file names the removed path
+#     and that nothing breaks by it (a check that lists the folders it does not enter);
+#     check-tree.py passes over exactly those mentions and counts them;
+#   - every other line that starts with "#" is a note; empty lines are skipped.
+#
+# Where a group goes is one of
+#   retired          gone for good
+#   own repository   an app: it is developed and deployed from a repository of its own
+#   psinet           needed by a launched network beyond the base system (billing, the token
+#                    billing needs, and what those need): the psinet repository
+#
+# The tools beside this file read it:
+#   apply-removals.py   removes every listed path that is still tracked
+#   check-tree.py       fails when a kept file still names something listed here in a way
+#                       that breaks a build, a test list or a link
+#   merge-from.py       takes a later commit of the tree this branch is made from, removes
+#                       the listed paths again and runs the check
+#
+# A path is added here in the same change that removes it, with every list entry that
+# named it (cmake, cargo, package sets, test lists, workspaces, document summaries).
+
+## retired: the apps that left the build with the old tokens service
+# In no cmake list, cargo workspace, yarn workspace, package set or package index.
+packages/deprecated/
+# Three checks name the folder as one they do not enter. Not entering a folder that is
+# not there breaks nothing, and the checks are left as they are.
+#~ tools/check-rustfmt.sh packages/deprecated/
+#~ tools/check-wasm-imports.py packages/deprecated/
+#~ tools/schema-docs/test/test_schema_docs.py packages/deprecated/
+
+## own repository: the relay and bridge apps that deploy as folders
+# Each is a workspace of its own with its own lock file. signing: keys held by named
+# providers and signatures of digests, for the bridges. btc-relay, eth-relay: the other
+# chain's headers on this chain. bitcoin, ethereum: a wallet and a bridge in one app.
+apps/signing/
+apps/btc-relay/
+apps/eth-relay/
+apps/bitcoin/
+apps/ethereum/
+# A check names a file of the bitcoin app as a made-up path in its own self-test and
+# opens nothing there.
+#~ tools/check-service-handles.py apps/bitcoin/
+
+## own repository: app packages that nothing kept builds from, boots or tests
+# Workshop: the developers' dashboard (a page and a plugin).
+packages/user/Workshop/
+# Ex: the exchange (services, client plugin, terminal view, page, model, stress driver).
+packages/user/Ex/
+# Psi: the network token as its issuer runs it (bonds, the daily pool, the budget), and
+# the script that installs and starts it on a test chain.
+packages/user/Psi/
+tools/landing/psi-setup.sh
+
+## own repository: the three apps a new network had from its boot
+# Chat: sealed messages and small groups (services, client plugin, terminal view, page).
+packages/user/Chat/
+# Mail: sealed letters, one notice for a pair of accounts (services, client plugin,
+# terminal view, page).
+packages/user/Mail/
+# Teams: channels and threads for a team, kept in its members' own files (an account that
+# serves a site of plain files, a client plugin, a terminal view).
+packages/user/Teams/
+# A check names Chat's folder in its list of folders it does not look at. Not looking at
+# a folder that is not there breaks nothing, and the check is left as it is.
+#~ tools/check-no-home-paths.py packages/user/Chat/
+# Walks against a running chain that open these apps stay as they are; each runs where the
+# app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat),
+# packages/user/Config/ui/e2e/install-package.mjs (its PRESENT_APPS setting).
+
+## own repository: the demonstration auth service
+# UnionVote: an auth service whose members vote by weight, with its plugin, client plugin,
+# terminal view and pages. The shared account app (packages/system/MultiAuth) stays.
+packages/user/UnionVote/
+# A status page of the accounts app cites a file of the folder in a line of evidence, as
+# text it shows; nothing opens the path.
+#~ packages/system/Accounts/ui/src/spec-status.ts packages/user/UnionVote/
+# Walks against a running chain that open the app stay as they are; each runs where the
+# app is installed from its own repository: packages/user/Home/ui/e2e/roles.mjs,
+# tools/landing/roles-demo-walk.mjs (tools/landing/roles-demo-setup.sh leaves the union
+# out where the service is not installed), packages/user/Config/ui/e2e/install-package.mjs
+# (its INSTALL_APPS setting).
+
+## own repository: the web terminal
+# Cli: the terminal in a page, served at cli.<network>: its page, and the module that runs
+# every app's terminal view as the terminal client shows it.
+packages/user/Cli/
+# A check names the folder in its list of folders it does not look at. Not looking at a
+# folder that is not there breaks nothing, and the check is left as it is.
+#~ tools/check-no-home-paths.py packages/user/Cli/
+# Nothing of the base waits on it. No page is a terminal: the supervisor gives a page at the
+# name `cli` no standing and serves no page an app's terminal view
+# (packages/user/Supervisor/ui/src/host/shell.ts), and the page library types no request of
+# one. The name is no account of the base: it is a reserved name, a line of
+# rust/reserved-names/generic-names.txt. No walk of this tree opens a page at the name.
+
+## psinet: what a launched network adds to the smallest boot
+# The smallest boot is 40 packages: what the set Minimal needs, without billing, the token
+# service and NFTs, and with all seven signature checkers. These ten package folders
+# hold none of the 40, and no crate that stays depends on them. Those not yet sorted
+# (BrotliCodec, Identity, SimpleService, WebCrypto) go to psinet with the rest.
+# (41 packages since BaseNames joined Minimal: a package of the build list, with no folder.)
+# The last tree of next that holds them: ca1951cb05.
+packages/system/AuthRecover/
+packages/system/WsAuth/
+packages/user/BrotliCodec/
+packages/user/Genesis/
+packages/user/Identity/
+packages/user/Invite/
+packages/user/SimpleService/
+packages/user/SingleProd/
+packages/user/WebCrypto/
+packages/user/Www/
+# The page of the documents made from the invite service's C++ headers.
+doc/src/default-apps/invite.md
+# The production walk (packages/local/XAdmin/ui/e2e/production-walk.mjs) still asks for a
+# node's invites, which go through the invite service, and for the miner's pot of the mining
+# app (packages/user/Mining/, below). Its head lists the steps; they stay as written.
+
+## own repository: the apps outside the smallest boot
+# Eleven apps, each with its service, plugins and pages. None is among the 40 packages of
+# the smallest boot and no crate that stays depends on them.
+# The last tree of next that holds them: ca1951cb05.
+packages/user/Activity/
+packages/user/Contacts/
+packages/user/Escrow/
+packages/user/Evaluations/
+packages/user/Favor/
+packages/user/Forum/
+packages/user/KeyNotes/
+# What a chain needs for the KeyNotes walks, from the app's own listing folders.
+tools/landing/keynotes-setup.sh
+packages/user/Mailbox/
+packages/user/Mining/
+# The miner's proxy is built against the mining app's crates by path and goes with it.
+rust/psibase_mining_proxy/
+packages/user/PowerPlay/
+packages/user/Subgroups/

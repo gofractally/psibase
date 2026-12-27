@@ -8,6 +8,7 @@ mod errors;
 use errors::ErrorType::*;
 mod types;
 use types::*;
+mod unasked;
 
 use bindings::host::types::types as HostTypes;
 use bindings::host::types::types::{Keypair, Pem};
@@ -89,10 +90,7 @@ impl KeyVault for HostCrypto {
     }
 
     fn sign(hashed_message: Vec<u8>, public_key: Vec<u8>) -> Result<Vec<u8>, HostTypes::Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::sign,
-            vec!["transact".into(), "auth-sig".into(), "auth-rcovr".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::sign, unasked::sign())?;
 
         Supervisor::sign(&hashed_message, &public_key)
     }
@@ -107,15 +105,7 @@ impl KeyVault for HostCrypto {
     }
 
     fn import_key(private_key: Pem) -> Result<Pem, HostTypes::Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::import_key,
-            vec![
-                "x-admin".into(),
-                "invite".into(),
-                "auth-sig".into(),
-                "auth-rcovr".into(),
-            ],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::import_key, unasked::import_key())?;
 
         Supervisor::import_key(&private_key)
     }

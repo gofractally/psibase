@@ -286,6 +286,8 @@ namespace psibase
    //   12 scheduledSnapshot  the form, the key
    //   25 deltaCommit        the form, the key (the node alone writes
    //   26 deltaAttest        these; they are state as the others are)
+   //   34 code entries       the canonical form (codeEntriesRowRefusal):
+   //                         the form, the key, the account, the entries
    //   any other             refused
    //
    // Code is not admitted or compiled: a node that joined admits a

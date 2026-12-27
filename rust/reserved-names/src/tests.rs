@@ -190,6 +190,60 @@ fn the_names_a_boot_gives_the_producer_are_never_reserved() {
     assert!(generated.reserved.iter().any(|r| r == "pr0d"));
 }
 
+/// A name that no package of the tree makes and that a network built on
+/// this one will want for its market of names: `namemarket`. Nothing in
+/// the tree answers to it: the accounts service takes `preapproveAcc`
+/// from no name but its own (it took it from an account of this name
+/// until gofractally/psibase#3441, and this test keeps the name it had
+/// then). The tool's other seeds are the accounts that packages declare,
+/// so for this name the names file is the only seed. (The names that
+/// plugins and pages answer to are the accounts of the package BaseNames,
+/// whose file the build gives the tool with the others: they need no
+/// line here.)
+/// The fault this catches: the line leaving generic-names.txt, or never
+/// entering it.
+#[test]
+fn names_answered_to_without_a_package_are_reserved() {
+    // `narnemarket`: the look-alike spellings are taken with the name
+    let missing = not_reserved_by_the_names_file(&["namemarket", "narnemarket", "namernarket"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
+/// A name that nothing in this tree answers to, and that a network built
+/// on this one will want for an app of its own: `contacts`; `www`, the
+/// name a front page of a network's own had (the base's front page is the
+/// dock, `home`); and `cli`, the name a terminal in a page had (no page of
+/// the base gives a page at that name any standing: the supervisor's frame
+/// and the dock refuse a channel marked as a terminal's). No package of
+/// the tree makes the account, so the names file is its only seed, and the
+/// sets that have the reserved names hold it for the network. (The package
+/// BaseNames is not its place: that list is of names code answers to.)
+/// The fault this catches: the line leaving generic-names.txt, or never
+/// entering it.
+#[test]
+fn names_held_for_an_app_of_a_network_on_top_are_reserved() {
+    let missing =
+        not_reserved_by_the_names_file(&["contacts", "c0ntacts", "www", "vvww", "cli", "c1i"]);
+    assert!(missing.is_empty(), "not reserved: {missing:?}");
+}
+
+/// Those of `names` that the tool does not reserve when its only seeds are
+/// the names file of this tree, as the build gives it to the tool.
+fn not_reserved_by_the_names_file<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let seeds: BTreeSet<String> = include_str!("../generic-names.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let generated = generate(&seeds).unwrap();
+    names
+        .iter()
+        .copied()
+        .filter(|name| !generated.reserved.iter().any(|r| r == name))
+        .collect()
+}
+
 #[test]
 fn unique_spellings_must_also_have_unique_numbers() {
     let name = "abcdefghijklmnopqrstuvwx";

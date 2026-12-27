@@ -10,7 +10,7 @@ mod tests {
 
     // Naming the network, and naming it again, is something the branding
     // service can do with the authority it has: it tells the HTTP service
-    // which host is the home page's, and redirects the name it replaced.
+    // which host is the front page's, and redirects the name it replaced.
     #[psibase::test_case(packages("Branding"))]
     fn the_network_can_be_named_and_renamed(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push_from(&chain, Wrapper::SERVICE)
@@ -28,12 +28,16 @@ mod tests {
         Ok(())
     }
 
-    /// THE HOST OF THE NETWORK'S NAME LEADS TO THE LANDING PAGE, `www`, by
+    /// THE HOST OF THE NETWORK'S NAME LEADS TO THE NETWORK'S FRONT PAGE, by
     /// the http service's own redirect (the path and the query are kept),
-    /// and a name the network had leads to the name it has. `sites` has no
-    /// part in it: a name's account has no proxy there.
+    /// and a name the network had leads to the name it has. On the base
+    /// system the front page is the dock, `home`: where the network's bare
+    /// name leads as well (the http service's `FRONT_PAGE_DEFAULT`).
+    /// `sites` has no part in it: a name's account has no proxy there.
+    /// (The fault: the name led to an app, `www`, that no network of the
+    /// base system has.)
     #[psibase::test_case(packages("Branding"))]
-    fn the_host_of_the_networks_name_is_redirected_to_the_landing_page(
+    fn the_host_of_the_networks_name_is_redirected_to_the_front_page(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         // Where a request to `name`'s host is sent: the host and the rest.
@@ -91,25 +95,25 @@ mod tests {
             .setNetworkName("renamed1".to_string())
             .get()?;
         chain.finish_block();
-        assert_eq!(sent(&chain, "renamed1"), to("www"));
+        assert_eq!(sent(&chain, "renamed1"), to("home"));
         assert_eq!(proxy_in_sites(&chain, "renamed1"), "");
 
-        // Named again: the new name leads to www, the old name to the new.
+        // Named again: the new name leads to the dock, the old name to the new.
         Wrapper::push_from(&chain, Wrapper::SERVICE)
             .setNetworkName("renamed2".to_string())
             .get()?;
         chain.finish_block();
-        assert_eq!(sent(&chain, "renamed2"), to("www"));
+        assert_eq!(sent(&chain, "renamed2"), to("home"));
         assert_eq!(sent(&chain, "renamed1"), to("renamed2"));
         assert_eq!(proxy_in_sites(&chain, "renamed2"), "");
 
-        // Back to the name it had: that name leads to www again (not round
-        // to the other), and the other leads to it.
+        // Back to the name it had: that name leads to the dock again (not
+        // round to the other), and the other leads to it.
         Wrapper::push_from(&chain, Wrapper::SERVICE)
             .setNetworkName("renamed1".to_string())
             .get()?;
         chain.finish_block();
-        assert_eq!(sent(&chain, "renamed1"), to("www"));
+        assert_eq!(sent(&chain, "renamed1"), to("home"));
         assert_eq!(sent(&chain, "renamed2"), to("renamed1"));
         Ok(())
     }

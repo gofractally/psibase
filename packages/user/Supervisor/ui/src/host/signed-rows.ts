@@ -99,7 +99,7 @@ export type SignedRow = {
     path: SignedPath;
     /** The app whose page it was sent for ("": the sender did not say). A page shown inside Home is its own app's. */
     app: string;
-    /** The page that showed that app, where it is another's: Home ("home"), the network's terminal page. */
+    /** The page that showed that app, where it is another's: Home ("home"). (A row noted earlier keeps the name it was noted with.) */
     shell?: string;
     /** The account it is filed under ("": the bytes named none). */
     account: string;

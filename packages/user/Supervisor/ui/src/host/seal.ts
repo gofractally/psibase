@@ -9,9 +9,7 @@
 //   WHICH APP   never the page's say-so: a request has no field for one. It is the app of the ORIGIN that posted
 //               (`sessionApp`), or, on a channel this frame made as the DOCK's for an app's page in it, the app the
 //               dock named (the allowance host/shell.ts describes: the dock made that window for the app's own
-//               origin). The network's TERMINAL PAGE, at its own address or in the dock, is given nothing: its
-//               channels are views of apps it names, its code is not any app's page, and no app's data is opened
-//               for it.
+//               origin).
 //   WHICH ACCOUNT  the one this channel's host runs as, and the request says who it means (`as`): another, or
 //               nobody signed in, is refused here and the vault is not asked.
 //   WHICH NAME  a short plain name, bound by the vault into what it seals.
@@ -21,7 +19,6 @@
 // This file imports nothing of the browser: `sealWhose` and `sealAnswer` are pure.
 
 import { keysRefusal } from "./acting";
-import { SHELL_APP } from "./shell";
 import { DOCK_APP } from "./origin";
 
 /** The most data sealed in one call, in bytes: the vault's own (Vault session.ts). */
@@ -33,7 +30,7 @@ const HEX = /^(?:[0-9a-f]{2})*$/;
 
 export type SealCode = "locked" | "another-account" | "refused" | "unavailable";
 export type SealRequest = { action: "seal" | "unseal"; name: unknown; data: unknown; as: unknown };
-export type SealChannel = { app: string; shell?: string; terminal?: boolean };
+export type SealChannel = { app: string; shell?: string };
 export type SealWhose = { ok: true; op: "ks/seal" | "ks/open"; account: string; app: string; name: string; data: string } | { ok: false; code: SealCode; message: string };
 
 const no = (code: SealCode, message: string): SealWhose => ({ ok: false, code, message });
@@ -48,8 +45,6 @@ export const sealWhose = (sessionApp: string, channel: SealChannel, user: string
     // request is read: not by the request's `as` happening to name another account than the person.
     const inRole = keysRefusal("uses the person's secrets", told === undefined ? undefined : { as: told });
     if (inRole !== undefined) return no("refused", inRole);
-    // The terminal page (its own address, or the dock's terminal): no app's data.
-    if (sessionApp === SHELL_APP || channel.shell === SHELL_APP || channel.terminal === true) return no("refused", "the terminal page is given no app's sealed data");
     // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`. Anything else is not a state this frame makes.)
     if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", "this page is not that app's");
     const app = channel.shell === DOCK_APP ? channel.app : sessionApp;

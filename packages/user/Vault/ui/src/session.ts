@@ -14,14 +14,27 @@ import * as store from "./store";
 export const rootHost = () => location.host.slice(location.host.indexOf(".") + 1);
 
 let chain: Promise<Uint8Array> | undefined;
-/** The network's id, asked of this host once. */
-export const chainId = () =>
-    (chain ??= fetch("/common/chainid")
+/**
+ * The network's id, asked of this host and KEPT ONCE IT WAS ANSWERED, for the document's life. Those who ask while
+ * the question is on its way share it.
+ *
+ * A QUESTION THAT FAILED IS NOT KEPT (no network, a node that does not answer it, an answer that is no id): the next
+ * call asks again. It was kept, and a page or frame of the vault's whose first question fell into a moment without
+ * the network failed at everything that needs the id until it was loaded anew.
+ */
+export const chainId = (): Promise<Uint8Array> => {
+    if (chain) return chain;
+    const asked = fetch("/common/chainid")
         .then((r) => {
             if (!r.ok) throw new Error("The network could not be asked which it is.");
             return r.json();
         })
-        .then((hex: string) => hexToBytes(hex.toLowerCase())));
+        .then((hex: string) => hexToBytes(hex.toLowerCase()));
+    chain = asked;
+    // (Those who asked are told by `asked` itself; this only forgets it.)
+    asked.catch(() => (chain = undefined));
+    return asked;
+};
 
 export const idOf = async (account: string) => store.vaultId(bytesToHex(await chainId()), account);
 

@@ -10,7 +10,6 @@ world impl {
     include auth-sig:plugin/imports;
 
     import accounts:plugin/api;
-    import invite:plugin/redemption;
 
     export api;
     export admin;

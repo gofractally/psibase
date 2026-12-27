@@ -103,17 +103,22 @@ export const createsAccounts = (status) =>
     status.providers.some((provider) => typeof provider?.name === "string" && typeof provider.label === "string");
 
 /**
- * What the page says where it creates none: the heading, and the words
- * under it. `host` is THIS NODE'S HOST as a person knows it (never this
- * service's address on it: "x-signup.…" is plumbing), and `network` the
- * network's name. Where the page has no name for the network but the
- * host's, the host is not said twice: it is "this host" the second time.
- * (The sign-in page says the same sentence: packages/user/Supervisor/ui/
- * src/sign-in/new-here.ts, `closedWords`.)
+ * The sentence where this host is not making accounts now, whatever its
+ * reason. It says what a person can do, and nothing of how accounts are
+ * made. `network` is the network's name as the page has it. WORD FOR WORD
+ * the sign-in page's (packages/user/Supervisor/ui/src/sign-in/new-here.ts,
+ * `closedWords`): these pages import no library, so the test holds the two
+ * to the same words (test/words.test.mjs).
  */
-export const noAccountsWords = (host, network) => ({
+const closedWords = (network) => `To get an account on ${network}, ask its administrator.`;
+
+/**
+ * What the page says where it creates none: the heading, and under it the
+ * sentence that says whom to ask (`closedWords`).
+ */
+export const noAccountsWords = (network) => ({
     title: "This host does not create accounts",
-    lede: `New accounts on ${network} are made by invitation, and ${network === host ? "this host" : host} is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`,
+    lede: closedWords(network),
 });
 
 /** The line under the heading: whose sign-up service this is, by the node's host. */
@@ -131,10 +136,13 @@ export const providerErrorWords = (code) =>
 
 const PROVIDER_CODES = ["cancelled", "timeout", "refused", "has-account", "other-browser"];
 
-/** Why a sign-up could not be begun, by the status of the answer; the service's own words where it has no plain ones. */
+/**
+ * Why a sign-up could not be begun, by the status of the answer; the service's own words where it has no plain ones.
+ * 403: the host stopped making accounts after this page asked it: the same sentence as where it makes none.
+ */
 export const beginErrorWords = (status, said, network) =>
     ({
-        403: `${network} isn't giving invitations here right now. Ask someone who has an account to invite you.`,
+        403: closedWords(network),
         404: "That way of signing up is no longer offered here. Reload this page to see the ways that are.",
     })[[403, 404].includes(status) ? status : 0] ?? (typeof said === "string" && said ? said : "Something went wrong. Try again.");
 

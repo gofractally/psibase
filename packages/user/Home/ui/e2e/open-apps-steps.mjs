@@ -314,7 +314,7 @@ export const wide = async (t, start) => {
         await until(t.page, (app) => !document.querySelector(`#panel-net [data-close="${app}"]`), app);
     }
     p = await panelNow(t);
-    t.check(same(p.lines, ["⌂Home", "＋Get more apps", "—", `${t.network} website`]) && p.closes.length === 0, `with no app open the panel is Home, "Get more apps" and the website, and not a word more (${p.lines.join(" | ")})`);
+    t.check(same(p.lines, ["⌂Home", "＋Get more apps"]) && p.closes.length === 0, `with no app open the panel is Home and "Get more apps", and not a word more (${p.lines.join(" | ")})`);
     await t.picture("panel-no-app-open");
     await pressOn(t, "#net-store", `"Get more apps"`);
     t.check(await t.storeShown(), `"Get more apps" opens the store`);

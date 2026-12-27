@@ -51,11 +51,15 @@ const VALUE = /^[0-9a-f]{32}$/;
  * This page sends itself to log `account` in again, into `app`: THE NOTE IS LEFT, and what the address must carry is
  * answered: the name and the note's value. Where the tab kept nothing, the name alone: such an arrival is not this
  * page's own to anybody, and the visit ends at the accounts, which ask.
+ *
+ * `pressed`: A PERSON PRESSED FOR THIS ACCOUNT IN THIS APP, and the page sends itself on from that press (the
+ * accounts' row, where the vault holds no key for the account: account.ts `enter`). The note says so, and the
+ * address is given nothing of it. A page that sends itself by itself leaves the word out.
  */
-export const reloginParams = (app: string, account: string): Record<string, string> => {
+export const reloginParams = (app: string, account: string, pressed = false): Record<string, string> => {
     try {
         const value = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-        window.sessionStorage.setItem(RELOGIN_KEY, JSON.stringify({ app, account, value }));
+        window.sessionStorage.setItem(RELOGIN_KEY, JSON.stringify({ app, account, value, ...(pressed ? { pressed: true } : {}) }));
         return { relogin: account, [RELOGIN_STATE]: value };
     } catch {
         return { relogin: account };
@@ -63,18 +67,24 @@ export const reloginParams = (app: string, account: string): Record<string, stri
 };
 
 /**
- * Whether this arrival is the one this page sent itself to: the note is for this app and this account, and `value`
- * (what the address carries as `relogin_state`) is the note's own. The note is taken out either way.
+ * THE NOTE OF THIS ARRIVAL, where it is the one this page sent itself to: the note is for this app and this account,
+ * and `value` (what the address carries as `relogin_state`) is the note's own. `pressed`: whether the note says a
+ * person pressed for it (exactly `true`; anything else in its place is no press). Nothing where the arrival is not
+ * this page's own. The note is taken out either way.
  */
-export const takeRelogin = (app: string, account: string, value: unknown): boolean => {
+export const takeReloginNote = (app: string, account: string, value: unknown): { pressed: boolean } | undefined => {
     try {
-        const kept = JSON.parse(window.sessionStorage.getItem(RELOGIN_KEY) ?? "null") as { app?: unknown; account?: unknown; value?: unknown } | null;
+        const kept = JSON.parse(window.sessionStorage.getItem(RELOGIN_KEY) ?? "null") as { app?: unknown; account?: unknown; value?: unknown; pressed?: unknown } | null;
         window.sessionStorage.removeItem(RELOGIN_KEY);
-        return !!kept && kept.app === app && kept.account === account && typeof value === "string" && VALUE.test(value) && kept.value === value;
+        const own = !!kept && kept.app === app && kept.account === account && typeof value === "string" && VALUE.test(value) && kept.value === value;
+        return own ? { pressed: kept.pressed === true } : undefined;
     } catch {
-        return false;
+        return undefined;
     }
 };
+
+/** Whether this arrival is the one this page sent itself to (`takeReloginNote`). The note is taken out either way. */
+export const takeRelogin = (app: string, account: string, value: unknown): boolean => takeReloginNote(app, account, value) !== undefined;
 
 // THE SIGN-IN PAGE SENDING ITSELF TO GET A NAMED ACCOUNT BACK, or to change a named account's imported key to the
 // passkey (`intent=recover|import` with `account=<name>` in its own address): noted the same way, by the page that

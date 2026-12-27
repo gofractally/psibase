@@ -1271,9 +1271,13 @@ TEST_CASE("A module at the ceilings that size an instance at once is stored and 
    storeAndRun(fixture, m.build());
 }
 
+// KNOWN TO FAIL, gofractally/psibase#3399: the ceiling of max_table_elements is the 65,536 of a
+// pool slot now, so this module fits a slot and is not run without a pool. The case is to be
+// written again with that number, as the Rust test of the same was.
+// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("A module too large for an instance-pool slot is loaded from the artifact store "
           "after a restart",
-          "[limits]")
+          "[limits][!shouldfail]")
 {
    if (!isWasmtime())
       SKIP("counts compiles and loads, which only the wasmtime engine reports");

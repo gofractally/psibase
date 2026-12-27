@@ -6,7 +6,7 @@
 //
 //   WHICH APP      never the page's say-so: a request has no field for one. It is the app of the ORIGIN that
 //                  posted, or, on a channel this frame made as the DOCK's for an app's page in it, the app the dock
-//                  named (as for `seal`: ./seal.ts). The network's terminal page is given nothing.
+//                  named (as for `seal`: ./seal.ts).
 //   WHICH ACCOUNT  the one this channel's host runs as, and the request says who it means (`as`): another, or
 //                  nobody signed in, is refused. IN A ROLE nothing is read: the log is the person's, and an app that
 //                  is told it acts as another account is not handed the person's record under that name.
@@ -30,13 +30,12 @@
 // `signedWhose` is pure. `readSigned` is given the store and the fold.
 import { keysRefusal } from "./acting";
 import { DOCK_APP } from "./origin";
-import { SHELL_APP } from "./shell";
 import { type SignedProven, type SignedState, idDiffers, provenOf, stateOf } from "./signed-log";
 import type { SignedRow, SignedStore } from "./signed-rows";
 
 export type SignedCode = "another-account" | "refused" | "no-leave" | "unavailable";
 export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown; ask?: unknown };
-export type SignedChannel = { app: string; shell?: string; terminal?: boolean };
+export type SignedChannel = { app: string; shell?: string };
 export type SignedQuery = { rows: true; before?: number; limit?: number } | { rows: false; at: number; name: string };
 export type SignedWhose = { ok: true; account: string; app: string; query: SignedQuery } | { ok: false; code: SignedCode; message: string };
 
@@ -117,7 +116,6 @@ const time = (value: unknown): value is number => typeof value === "number" && N
 export const signedWhose = (sessionApp: string, channel: SignedChannel, user: string | undefined, request: SignedRequest, told?: string): SignedWhose => {
     const inRole = keysRefusal("reads the person's record", told === undefined ? undefined : { as: told });
     if (inRole !== undefined) return no("refused", `The log of what you sent is not read while acting as ${told ?? "another account"}`);
-    if (sessionApp === SHELL_APP || channel.shell === SHELL_APP || channel.terminal === true) return no("refused", "the terminal page is not given the log");
     // (A channel names another app than its origin's only as the dock's: frame.ts `viewOf`.)
     if (channel.app !== sessionApp && !(channel.shell === DOCK_APP && sessionApp === DOCK_APP)) return no("refused", "this page is not that app's");
     const app = channel.shell === DOCK_APP ? channel.app : sessionApp;

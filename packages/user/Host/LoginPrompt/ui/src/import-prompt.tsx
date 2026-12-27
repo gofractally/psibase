@@ -263,8 +263,8 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                         <DialogTitle>Cannot create account</DialogTitle>
                     </DialogHeader>
                     <DialogDescription>
-                        To create an account, you must either be logged in as an
-                        existing account or have an active invite.
+                        To create an account here, first sign in with an account
+                        you already have.
                     </DialogDescription>
                     <DialogFooter>
                         <DialogClose asChild>

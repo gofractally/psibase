@@ -16,7 +16,6 @@ import { accountNumber } from "../sign-in/account-keys";
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
 import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords, toHex } from "./host";
-import { SHELL_APP } from "./shell";
 import { memorySubscribed } from "./subscribed";
 
 const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u16, u32, u64, i64 } = psio;
@@ -90,7 +89,7 @@ const made = (user = "alice") => {
     // ------------------------------------------------------------ the node
     /** The file each app's site serves now: its version; "broken": bytes that are no module; absent: none. */
     const serves = new Map<string, number | "broken">();
-    const node = { head: 10, serves, asked: [] as string[], views: [] as string[], fails: undefined as string | undefined };
+    const node = { head: 10, serves, asked: [] as string[], fails: undefined as string | undefined };
     const tagOf = (version: number | "broken") => `"file-${version}"`;
     const fileOf = (version: number | "broken") =>
         new Response((version === "broken" ? Uint8Array.of(1, 2, 3) : pluginFile(version)) as BodyInit, { headers: { ETag: tagOf(version), "Psibase-Block": String(node.head) } });
@@ -172,7 +171,6 @@ const made = (user = "alice") => {
         subscribed: memorySubscribed([]),
         loadPlugin,
         pluginAgain,
-        loadView: async (app: string) => (node.views.push(app), pluginFile(1)),
         socket: {
             // (What is sent is kept as it was asked, and packed as ever.)
             codec: { ...socketCodec, pack: (asked: SocketRequest) => (connections.at(-1)!.sent.push(asked), socketCodec.pack(asked)) },
@@ -622,7 +620,7 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(await dock.call()).toBe('1 ok "v2"');
     });
 
-    it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), its schema, and the count of its failures", async () => {
+    it("WHAT THE HOST HELD FOR THE INSTANCE THAT ENDED is dropped: its subscriptions (the node is told), and the count of its failures", async () => {
         const { h } = await running();
         h.subscribes("shop", 41);
         await until(() => h.sent().some((r) => r.query), "the plugin's subscription is on the socket");
@@ -634,9 +632,7 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect([...inner.subs.values()].map((s) => s.app)).toEqual(["shop", "shop"]);
         const answered = h.broker.answered.length;
         upgraded(h, "shop", 12);
-        // (The terminal's view of the app is given the schema of the plugin that runs.)
-        const terminal = h.page("shop", { shell: SHELL_APP });
-        await terminal.connect();
+        await h.page("shop").connect();
         expect([...inner.subs.values()]).toEqual([]);
         expect(h.sent().at(-1)).toEqual({ unsubscribe: [accountNumber("shop")] });
         expect(inner.failedSubs.has("shop")).toBe(false);
@@ -644,10 +640,6 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         // Nothing more is said to a call of the instance that is gone: not the head that moves on either.
         h.socket.head(13);
         expect(h.broker.answered.length).toBe(answered);
-        h.host.viewModule(terminal.channel, 1);
-        await until(() => terminal.said.some((p) => p.kind === "view-module"), "the terminal is given the view");
-        const view = terminal.said.find((p) => p.kind === "view-module")!;
-        expect(view.kind === "view-module" && view.ok && view.schema.length).toBe(2);
     });
 
     it("A SUBSCRIPTION OF THE INSTANCE THAT ENDED WHICH WAS HELD (one of its came to nothing before) is dropped with it: the app's next moment asks the node for nothing of it, and nothing is answered to its call", async () => {
@@ -716,30 +708,6 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(await next.call()).toBe('1 ok "v2"');
         expect(next.states()).toEqual(["starting", "live"]);
         expect(open.states()).toEqual([`not live: ${HELD_REASON}`, `stale: ${reloadWords("shop")}`]);
-    });
-
-    it("THE APP'S VIEW IN THE NETWORK'S TERMINAL is the app's code too: it is told to load again, and is given no view file for a plugin it was not built for; the view file is asked for again once the app's file was", async () => {
-        const { h } = await running();
-        const terminal = h.page("shop", { shell: SHELL_APP });
-        await terminal.connect();
-        const views = () => terminal.said.flatMap((p) => (p.kind === "view-module" ? [p.ok ? `${p.id} schema of v${p.schema.length}` : `${p.id} ${p.message}`] : []));
-        h.host.viewModule(terminal.channel, 1);
-        await until(() => views().length === 1, "the terminal is given the view");
-        expect(h.node.views).toEqual(["shop"]);
-        upgraded(h, "shop", 12);
-        await h.page("shop").connect();
-        expect(terminal.states().at(-1)).toBe("stale: shop was updated on the network: reload this page");
-        h.host.viewModule(terminal.channel, 2);
-        await until(() => views().length === 2, "the terminal is answered");
-        // The terminal loads the view again (a new channel): the file is asked for again, and comes with the new plugin's schema.
-        const again = h.page("shop", { shell: SHELL_APP });
-        await again.connect();
-        h.host.viewModule(again.channel, 3);
-        await until(() => again.said.some((p) => p.kind === "view-module"), "the terminal is given the view again");
-        const given = again.said.find((p) => p.kind === "view-module")!;
-        expect(views()).toEqual(["1 schema of v1", "2 shop was updated on the network: reload this page"]);
-        expect(given.kind === "view-module" && given.ok && given.schema.length).toBe(2);
-        expect(h.node.views).toEqual(["shop", "shop"]);
     });
 
     it("THE NEW FILE DOES NOT START (it is no module; or the broker cannot read its schema): the page that connected is told why and is answered by neither plugin; the one that ran keeps running for the pages it has; the next page asks again", async () => {

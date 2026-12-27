@@ -19,13 +19,18 @@
 // K.  A WORKER'S OWN SCRIPT, whose end no walk is told: with its status line it is said as that, counted apart in its
 //     window's line, and not among the unanswered; which request is one (kind script, the address the tab named a
 //     worker for, a status line); the last three of a window listed.
+// L.  THE FRAME'S OWN FETCH (`askedAgain`): which requests it is asked for (unanswered, of kind script, the oldest
+//     three), with what; what each outcome is said as; the workers of the page, counted; what asking threw stays in
+//     its line.
 //
 // EVERY LINE HERE IS SEEN RED by ./request-record.plants.mjs: for each line a change to request-record.mjs that
 // turns it red (and says which lines it turns red, no more and no fewer). A line that no change there turns red
 // fails that run.
 //
 // NOT HELD HERE (they need a browser and a chain; a walk on signin-lib.mjs shows them in its lines): that
-// signin-lib.mjs feeds the record what the browser says, and that the walk's own request is made on a new connection.
+// signin-lib.mjs feeds the record what the browser says, that the walk's own request is made on a new connection, and
+// what signin-lib.mjs has a frame do for its own fetch (`frameFetches`: the fetch inside the frame, its limit, the
+// page's workers as the browser library lists them).
 //
 //       node e2e/request-record.selftest.mjs
 import { OWN_ASKS_A_TAKE, OWN_PATH, STUCK_MS, requestRecord } from "./request-record.mjs";
@@ -590,6 +595,67 @@ const NOT_TOLD = "; a worker's own script: its end is not told to the walk";
     hold("K11", "of a window's workers' own scripts the LAST three are listed, the oldest of them first", () => scripts(lines).map((line) => /^asked (\d+) ms ago .*\/(w\d)\.js — /.exec(line)?.slice(1).join(" ")), is(["300 w2", "200 w3", "100 w4"]));
     hold("K12", "and how many more there are is said", () => lines.find((line) => line.startsWith("and ")) ?? "(no such line)", is("and 2 more of a worker's own script in A's window, each asked earlier than those"));
     hold("K13", "where a step failed, the line of a worker's own script says whether it is of the window the step stood in", () => scripts(lines)[0], has("asked 300 ms ago in A's window, NOT where the step stood: GET script "));
+}
+
+// ------------------------------------------------------------------ L: the frame's own fetch
+/** The lines of `askedAgain`; where it lets something out, one line that says so. */
+const againOf = (w, again) => w.askedAgain(again).catch((e) => [`(it threw: ${e?.message ?? e})`]);
+const FETCHED = "the frame that asked, fetching it itself past the browser's cache, ";
+{
+    const t = played();
+    const a = t.record.window("A's window");
+    const S = `${VAULT}/assets/worker-x.js`;
+    // (A worker's own script, with its status line: not unanswered.)
+    a.worker(`${VAULT}/own.js`);
+    a.status(request(a, `${VAULT}/own.js`, { kind: "script" }), 200);
+    const first = request(a, `${S}?v=7#top`, { kind: "script" });
+    // (A request of another kind, unanswered as long.)
+    request(a, TAKE);
+    await t.pass(1000);
+    const second = request(a, `${VAULT}/b.js`, { kind: "script" });
+    const third = request(a, `${VAULT}/c.js`, { kind: "script" });
+    request(a, `${VAULT}/d.js`, { kind: "script" });
+    await t.pass(4000);
+    // (One asked a second ago.)
+    request(a, `${VAULT}/young.js`, { kind: "script" });
+    await t.pass(1000);
+    const names = new Map([[first, "first"], [second, "second"], [third, "third"]]);
+    const askedFor = [];
+    const lines = await againOf(a, async (key, url) => {
+        askedFor.push([names.get(key) ?? "another", url]);
+        // (The page's workers: one at the script's address, said with another fragment; one at another address; one of the page's own making.)
+        if (key === first) return { status: 200, ms: 12, workers: [`${S}?v=7#other`, `${VAULT}/own.js`, "blob:x"] };
+        if (key === second) return { none: true, ms: 10000, workers: [] };
+        throw new Error("the frame went as it was asked");
+    });
+    hold("L1", "the frame's own fetch was ANSWERED: the status, after how long, and of the page's workers how many there are and how many at that script's address (a fragment apart); of the address nothing after its \"?\"", () => lines[0], is(`GET script ${S}, unanswered for 6000 ms: ${FETCHED}was answered with status 200 after 12 ms; the browser library lists 3 worker(s) of that page, 1 of them at that script's address`));
+    hold("L2", "it was NOT ANSWERED within its limit; and a page with no worker is said to have none", () => lines[1], is(`GET script ${VAULT}/b.js, unanswered for 5000 ms: ${FETCHED}was NOT ANSWERED in 10000 ms; the browser library lists 0 worker(s) of that page`));
+    hold("L3", "what asking THREW is said in that request's line, and the list is made to its end: how many more of kind script there are, not asked", () => lines.slice(2), is([`GET script ${VAULT}/c.js, unanswered for 5000 ms: could not ask: the frame went as it was asked`, "and 1 more unanswered of kind script, each asked later than those: not asked"]));
+    hold("L4", "WHICH are asked for: the unanswered of kind script (no worker's own script, no other kind, none asked under three seconds ago), the oldest three, in turn, each by the key it was asked under and its whole address, query and all", () => askedFor, is([["first", `${S}?v=7`], ["second", `${VAULT}/b.js`], ["third", `${VAULT}/c.js`]]));
+}
+{
+    const t = played();
+    const a = t.record.window("A's window");
+    const failedOne = request(a, `${VAULT}/e.js`, { kind: "script" });
+    const goneOne = request(a, `${VAULT}/f.js`, { kind: "script" });
+    request(a, `${VAULT}/g.js`, { kind: "script" });
+    await t.pass(4000);
+    const lines = await againOf(a, async (key) => (key === failedOne ? { error: "Failed to fetch", ms: 7 } : key === goneOne ? { gone: true } : { ms: 3 }));
+    hold("L5", "the frame's own fetch FAILED: after how long, in the browser's words; and where the page's workers were not given, that is said", () => lines[0], is(`GET script ${VAULT}/e.js, unanswered for 4000 ms: ${FETCHED}FAILED after 7 ms: Failed to fetch; which workers the browser library lists for that page was not said`));
+    hold("L6", "the frame that asked is GONE: nothing was asked of it", () => lines[1], is(`GET script ${VAULT}/f.js, unanswered for 4000 ms: the frame that asked is gone, and nothing was asked of it`));
+    hold("L7", "what was given says neither a status, nor that none came, nor a failure: could not ask", () => lines[2], is(`GET script ${VAULT}/g.js, unanswered for 4000 ms: could not ask: it gave nothing that can be read`));
+}
+{
+    const t = played();
+    const a = t.record.window("A's window");
+    request(a, TAKE);
+    await t.pass(5000);
+    let asked = 0;
+    const lines = await againOf(a, async () => {
+        asked += 1;
+        return { gone: true };
+    });
+    hold("L8", "a window with no request of kind script unanswered: nothing is asked, and there is no line", () => [lines, asked], is([[], 0]));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

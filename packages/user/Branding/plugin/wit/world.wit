@@ -19,8 +19,11 @@ interface api {
     /// * Not yet exist as an account, or
     /// * Exist but be owned by the "branding" account (using auth-delegate)
     ///
-    /// The specified network name's host is redirected to `www`, the
-    /// network's home (the path and the query are kept).
+    /// The specified network name's host is redirected to the network's
+    /// front page: the dock, `home`, on the base system (the path and the
+    /// query are kept). A network that chose another front page
+    /// (`setFrontPage`) still has its name's host led to `home`: the http
+    /// service has no call that answers the choice.
     set-network-name: func(name: string);
 
     /// Sets the logo for the network, served at `/network_logo` on the branding subdomain

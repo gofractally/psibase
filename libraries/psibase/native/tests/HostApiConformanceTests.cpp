@@ -252,14 +252,10 @@ namespace
 
    // The cases of a rule this node program does not have yet
    // (doc/consensus/cpp-follows.md), by name. Each must end otherwise
-   // than recorded (see the top of the file).
-   constexpr std::string_view lacking[] = {
-       // The row of an account's code entries (`setcode`, the deployment
-       // root): this node refuses the key as one it does not know, where
-       // the vectors have the row read and its form refused. The same
-       // cause, other words.
-       "native: code entries row format",
-   };
+   // than recorded (see the top of the file). None now: the last was the
+   // row of an account's code entries (native table 34), whose case
+   // `native: code entries row format` is compared like every other.
+   const std::vector<std::string_view> lacking = {};
 }  // namespace
 
 TEST_CASE("Every script of the host API conformance service ends as the vectors record",

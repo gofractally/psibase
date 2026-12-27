@@ -10,7 +10,6 @@ import {
     isFunctionCallRequest,
     isGetJsonRequest,
     isPreLoadPluginsRequest,
-    isWarmRequest,
 } from "@psibase/common-lib/messaging";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
@@ -18,7 +17,6 @@ import { AppInterface } from "./app-interface";
 import { camelToKebab } from "./case";
 import { loadClientKey } from "./client-key";
 import { createDeviceStorage } from "./device-storage";
-import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-message";
@@ -92,11 +90,6 @@ addCallHandler(callHandlers, isPreLoadPluginsRequest, (msg) =>
         msg.data.payload.plugins,
     ),
 );
-// Fetching ahead for someone about to open other apps (warm.ts decides
-// whether anything is done: never for a visitor).
-addCallHandler(callHandlers, isWarmRequest, (msg) =>
-    supervisor.warm(msg.origin, msg.data.id, msg.data.payload?.apps),
-);
 addCallHandler(callHandlers, isGetJsonRequest, (msg) =>
     supervisor.getJson(msg.origin, msg.data.id, msg.data.payload.plugin),
 );
@@ -108,11 +101,6 @@ registerOwnEvents(
     chainMoved,
     // And what the page reads through its client plugin because of it is asked for at that block (host/floor.ts).
     (origin, block) => void clientPluginHost?.then((host) => host.sawEvent(origin, block)),
-);
-// The feed of the user's installed apps (#2311), for the home page and for
-// the apps the user granted it to. See live/home-page.ts.
-registerLiveApps(callHandlers, (origin, app, run) =>
-    supervisor.asPage(origin, app, run),
 );
 // The host of client plugins (host/): an app's `/client/client-plugin.wasm` under
 // `supervisor.wasm`, for the pages that ask for it. It is fetched when the
@@ -142,8 +130,9 @@ callHandlers.push({
                     // The app's own "Log out" (host/sign-out.ts), as the host-only frame does it.
                     // (From the dock's page it is the person's: the same part for every other app entered as that account, `endSessionAs`.)
                     signOut: async (origin) => {
-                        const [{ browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft }, { forgetLeft, noteLeft, noteSignedOut }, { forgetArrival }] = await Promise.all([import("./host/sign-out"), import("./left-list"), import("./arrived-list")]);
-                        return signOutOf(origin, browserDoors((of) => endSession(of, supervisor as Supervisor), (app, account) => endSessionAs(app, account, supervisor as Supervisor), forgetLeft, (app, account) => vaultLeft(app, (request) => vaultRequest("host", "host", request), account), notes(noteLeft, noteSignedOut), forgetArrival));
+                        // (What is noted, dropped and told the vault is the same for both frames: host/sign-out-frame.ts.)
+                        const [{ endSession, endSessionAs, signOutOf }, { frameDoors }] = await Promise.all([import("./host/sign-out"), import("./host/sign-out-frame")]);
+                        return signOutOf(origin, frameDoors((of) => endSession(of, supervisor as Supervisor), (app, account) => endSessionAs(app, account, supervisor as Supervisor), (request) => vaultRequest("host", "host", request)));
                     },
                 },
                 chainIdPromise,

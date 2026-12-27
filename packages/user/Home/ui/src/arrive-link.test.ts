@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { MAX_HIDDEN_PART, MAX_SHOWN_PATH, carriedWords, keptPlace, partsOf } from "./arrive";
-import { nextAsked, nextKept, read, welcomeLater } from "./desk";
+import { arrivalWelcome, nextAsked, nextKept, read, welcomeEnds, welcomeLater } from "./desk";
 import { FRAGMENT_KEY, FRAGMENT_MS, MAX_FRAGMENT, forgetFragment, keptPlaceOf, placeForRound, takeFragment, withoutFragment } from "./kept-fragment";
 
 const SECRET = "#invite=Zm9ydW0tc2VjcmV0LWtleS0wMTIzNDU2Nzg5";
@@ -154,17 +154,20 @@ describe("where the new account was going (the arrival's `next`)", () => {
         expect(main).toContain("const next = asked && !wanted ? (nextAsked(location.search) ?? nextKept(keptPlaceOf(tabKeeper(), Date.now()))) : undefined;");
         expect(main).toContain('const nextPath = next ? `${next.path}${next.key === undefined ? "" : takeFragment(tabKeeper(), next.key, Date.now())}` : "";');
         expect(main).toMatch(/if \(next\) show\(next\.app, nextPath, true\);\s*else if \(!wanted && location\.pathname === "\/" && \(welcomeUnderWay\(desk\.welcome\) \|\| waitingWelcomeFires\(desk\.welcome, \{ settings: !!settingsAt\(location\.pathname, location\.hash\) \}\)\)\) stepWelcome\(\);/);
-        expect(main).toContain("desk.welcome = next ? welcomeLater(asked) : asked;");
-        expect(main).toContain("desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));");
+        // (WHICH WELCOME IS KEPT, by what desk.ts `arrivalWelcome` answers: on its way somewhere it waits; going nowhere it does not.)
+        expect(arrivalWelcome({ at: 0 }, true)).toEqual({ at: 0, later: true });
+        expect(arrivalWelcome({ at: 0 }, false)).toEqual({ at: 0 });
         // (The address is cleaned of it either way: what `next` said is not left in the bar.)
         expect(main.indexOf("const next = asked && !wanted")).toBeLessThan(main.indexOf('if (asked) history.replaceState(null, "", "/");'));
     });
     it("a welcome that waits is kept with the desk, is not ended by where the person goes, and starts at the dock's own page", () => {
-        expect(welcomeLater({ inviter: "alice", at: 0, invite: "1z" })).toEqual({ inviter: "alice", at: 0, invite: "1z", later: true });
-        const stored = read(JSON.stringify({ v: 1, desks: { bob: { open: [], routes: {}, welcome: { inviter: "alice", at: 0, invite: "1z", later: true } }, carol: { open: [], routes: {}, welcome: { inviter: "", at: 0, later: "yes" } } } }));
-        expect(stored.desks.bob.welcome).toEqual({ inviter: "alice", at: 0, invite: "1z", later: true });
-        expect(stored.desks.carol.welcome).toEqual({ inviter: "", at: 0 });
-        expect(main).toContain("if (!desk.welcome || desk.welcome.later) return;");
+        expect(welcomeLater({ at: 0 })).toEqual({ at: 0, later: true });
+        const stored = read(JSON.stringify({ v: 1, desks: { bob: { open: [], routes: {}, welcome: { at: 0, later: true } }, carol: { open: [], routes: {}, welcome: { at: 0, later: "yes" } } } }));
+        expect(stored.desks.bob.welcome).toEqual({ at: 0, later: true });
+        expect(stored.desks.carol.welcome).toEqual({ at: 0 });
+        // (Not ended by where the person goes: by what the rule does to the desk, desk.ts `welcomeEnds`.)
+        expect(welcomeEnds(stored.desks.bob)).toBe(false);
+        expect(stored.desks.bob.welcome).toEqual({ at: 0, later: true });
         expect(main).toContain("const welcomeStep = () => (desk.welcome && !desk.welcome.later ? welcomeSteps(");
         expect(main).toMatch(/draw\(\);\s*(?:\/\/[^\n]*\n\s*)+if \(who && waitingWelcomeFires\(desk\.welcome, \{ settings: !!settingsAt\(location\.pathname, location\.hash\) \}\)\) stepWelcome\(\);\n\};/);
         expect(main).toMatch(/if \(desk\.welcome\.later\) \{\s*delete desk\.welcome\.later;\s*save\(\);/);

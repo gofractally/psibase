@@ -1,21 +1,28 @@
 //! An app as a folder of its account's files, and its deploy in one
 //! transaction (gofractally/psibase#2482; `packages/user/Ipfs/APP.md`).
 //!
-//! The folder is laid out by where each wasm runs:
+//! The folder is laid out by where each wasm runs (here the folder of a
+//! project named `forum`):
 //!
 //! ```text
-//! psibase.json            the manifest ([`AppManifest`])
-//! profile.json            the app's profile (not read here)
-//! appstore/               the store's listing (not read here)
-//! server/service.wasm     the account's service        + service.schema.json
-//! server/query.wasm       its query service, +1        + query.schema.json
-//! server/index1.wasm …    index services, +2 …         + index1.schema.json
-//! server/validate.wasm    a validator, +255            + validate.schema.json
-//! server/nodelocal.wasm   runs on a node; never deployed
+//! psibase.json                the manifest ([`AppManifest`])
+//! profile.json                the app's profile (not read here)
+//! appstore/                   the store's listing (not read here)
+//! server/forum.wasm           the account's service  + forum.schema.json
+//! server/forum-query.wasm     its query service, +1  + forum-query.schema.json
+//! server/forum-index1.wasm …  index services, +2 …   + forum-index1.schema.json
+//! server/forum-validate.wasm  a validator, +255      + forum-validate.schema.json
+//! server/nodelocal.wasm       runs on a node; never deployed
 //! client/client-plugin.wasm[.br]
-//! cli/cli.wasm[.br]       the terminal view
-//! site/                   pages (and the site's settings, `_spa`, `_csp`)
+//! cli/cli.wasm[.br]           the terminal view
+//! site/                       pages (and the site's settings, `_spa`, `_csp`)
 //! ```
+//!
+//! A code file is named for the PROJECT it is built from, then its kind.
+//! The project's name is the account's, unless the project says another
+//! (a second implementation of one account's service does). The names are
+//! for people: `psibase.json` alone says which file is the code of which
+//! account ([`AppManifest::code`]).
 //!
 //! The CLIENT reads the manifest; the chain is told what it says as the
 //! arguments of the Files action `deploy`, and parses no JSON.
@@ -42,41 +49,50 @@ pub const VALIDATOR_SUB: u8 = 255;
 /// The node-local service: carried by the folder, installed by a node's
 /// operator, never by a deploy.
 pub const NODE_LOCAL_FILE: &str = "server/nodelocal.wasm";
-pub const VALIDATOR_FILE: &str = "server/validate.wasm";
 /// The files of the pages folder that are the site's settings (SITES.md).
 pub const SPA_FILE: &str = "_spa";
 pub const CSP_FILE: &str = "_csp";
 
-/// THE RULE OF `server/`: the account each code file is the code of is
-/// said by its name. `service.wasm`: the app's account (0);
-/// `query.wasm`: its query service, `+1`; `index<N>.wasm` (N from 1 to
-/// 252): an index service, `+<N+1>`; `validate.wasm`: a validator, `+255`.
-/// None: the name is not a code file's (`nodelocal.wasm`, anything else).
-pub fn code_sub(path: &str) -> Option<u8> {
+/// How a code file is named, as the words of a refusal say it.
+const NAMED: &str = "server/<project>.wasm, server/<project>-query.wasm, server/<project>-index<N>.wasm, server/<project>-validate.wasm";
+
+/// THE RULE OF `server/`: a code file is a `.wasm` file directly in
+/// `server/`, and the account it is the code of is said by `psibase.json`
+/// alone ([`AppManifest::code`]), never by the file's name.
+///
+/// The name of the code file at `path` (`forum-query` of
+/// `server/forum-query.wasm`). None: the path is not a code file's place.
+fn code_name(path: &str) -> Option<&str> {
     let name = path.strip_prefix("server/")?.strip_suffix(".wasm")?;
-    match name {
-        "service" => Some(0),
-        "query" => Some(1),
-        "validate" => Some(VALIDATOR_SUB),
-        _ => {
-            let digits = name.strip_prefix("index")?;
-            if digits.is_empty()
-                || digits.starts_with('0')
-                || !digits.bytes().all(|b| b.is_ascii_digit())
-            {
-                return None;
-            }
-            digits
-                .parse::<u8>()
-                .ok()
-                .filter(|n| (1..=252).contains(n))
-                .map(|n| n + 1)
-        }
-    }
+    (!name.is_empty() && !name.contains('/')).then_some(name)
 }
 
-/// The schema of a wasm is the file beside it: `server/service.wasm` has
-/// `server/service.schema.json`. (A `.br` after `.wasm` is left out.)
+/// A kind alone is no name: `service`, `query`, `validate`, `index<N>`.
+/// A file so named does not say which project it was built from, and two
+/// projects of one account would both write it.
+fn kind_alone(name: &str) -> bool {
+    matches!(name, "service" | "query" | "validate")
+        || name
+            .strip_prefix("index")
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The sub-account a value of `code` says: `""` is the app's account (0),
+/// `"+N"` its sub-account N, from 1 to 255 and written plainly (`"+1"`,
+/// not `"+01"`). None: the value is no account of the app.
+fn sub_of(target: &str) -> Option<u8> {
+    if target.is_empty() {
+        return Some(0);
+    }
+    let number = target.strip_prefix('+')?;
+    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse::<u8>().ok()
+}
+
+/// The schema of a wasm is the file beside it: `server/forum.wasm` has
+/// `server/forum.schema.json`. (A `.br` after `.wasm` is left out.)
 pub fn schema_file(wasm: &str) -> String {
     let stem = wasm.strip_suffix(".br").unwrap_or(wasm);
     format!("{}.schema.json", stem.strip_suffix(".wasm").unwrap_or(stem))
@@ -92,8 +108,8 @@ pub struct AppDependency {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The schema of that service the app was built against: the sha-256,
-    /// in hex, of the bytes of that service's schema file
-    /// (`server/service.schema.json` of ITS folder).
+    /// in hex, of the bytes of that service's schema file (the one beside
+    /// its service's code file, in ITS folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
 }
@@ -131,9 +147,10 @@ pub struct AppManifest {
     pub account: Option<String>,
     /// The code files, by their path in the folder, and the account each
     /// is the code of: `""` the app's account, `"+1"` its query service,
-    /// and so on. What is said must be what the file's name says
-    /// ([`code_sub`]): the map is the folder's own statement of what a
-    /// deploy sets, checked against the rule and against the folder.
+    /// `"+2"` and up its index services, `"+255"` a validator. THIS MAP
+    /// ALONE says whose code a file is; the file's name does not. It is
+    /// the folder's own statement of what a deploy sets, checked against
+    /// the folder ([`AppManifest::check_folder`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub code: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,14 +158,6 @@ pub struct AppManifest {
     /// The services the app was built against, by account.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, AppDependency>,
-}
-
-fn target_of(sub: u8) -> String {
-    if sub == 0 {
-        String::new()
-    } else {
-        format!("+{sub}")
-    }
 }
 
 impl AppManifest {
@@ -164,6 +173,8 @@ impl AppManifest {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: account: the app's account is a primary account, not {account}"));
             }
         }
+        // (the file that is said to be each account's code, so far)
+        let mut said: BTreeMap<u8, &String> = BTreeMap::new();
         for (path, target) in &manifest.code {
             if path.ends_with(".wasm.br") {
                 return Err(anyhow::anyhow!(
@@ -174,13 +185,25 @@ impl AppManifest {
             if path == NODE_LOCAL_FILE {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: code: {path} runs on a node, not on the chain: a node's operator installs it, and a deploy never does. Take it out of \"code\""));
             }
-            let Some(sub) = code_sub(path) else {
+            let Some(name) = code_name(path) else {
                 return Err(anyhow::anyhow!(
-                    "{APP_MANIFEST}: code: {path:?} is not a code file's place: server/service.wasm, server/query.wasm, server/index1.wasm (and up), server/validate.wasm"
+                    "{APP_MANIFEST}: code: {path:?} is not a code file's place: a code file is a .wasm file directly in server/, named for its project ({NAMED})"
                 ));
             };
-            if *target != target_of(sub) {
-                return Err(anyhow::anyhow!("{APP_MANIFEST}: code: {path} is the code of {:?} (its name says so), not of {target:?}", target_of(sub)));
+            if kind_alone(name) {
+                return Err(anyhow::anyhow!(
+                    "{APP_MANIFEST}: code: {path} is named for its kind alone. A code file is named for its project, then its kind: {NAMED}. Which account each is the code of is said by its value here (\"\", \"+1\", ...), not by its name"
+                ));
+            }
+            let Some(sub) = sub_of(target) else {
+                return Err(anyhow::anyhow!(
+                    "{APP_MANIFEST}: code: {path} is said to be the code of {target:?}, which is no account of the app: \"\" is the app's own account, \"+N\" its sub-account N (1 to 255, written plainly: \"+1\")"
+                ));
+            };
+            if let Some(other) = said.insert(sub, path) {
+                return Err(anyhow::anyhow!(
+                    "{APP_MANIFEST}: code: {other} and {path} are both said to be the code of {target:?}: an account runs one"
+                ));
             }
         }
         if manifest.account.is_none() && !manifest.code.is_empty() {
@@ -206,11 +229,12 @@ impl AppManifest {
     /// The code files: the sub-account number (0: the account itself; 1:
     /// its query service; 2 and up: its index services; 255: a validator)
     /// and the file's path in the folder, in the order of the numbers.
+    /// The number is the one the map's VALUE says.
     pub fn code_files(&self) -> Vec<(u8, String)> {
         let mut out: Vec<(u8, String)> = self
             .code
-            .keys()
-            .filter_map(|path| Some((code_sub(path)?, path.clone())))
+            .iter()
+            .filter_map(|(path, target)| Some((sub_of(target)?, path.clone())))
             .collect();
         out.sort();
         out
@@ -254,7 +278,8 @@ impl AppManifest {
                 return Err(anyhow::anyhow!("the code file {path} has no schema beside it: the folder must hold {schema}, extracted from that wasm when it was built"));
             }
         }
-        // What is under server/ and is not said.
+        // What is under server/, could be code, and is not said. (The
+        // node-local service is nobody's code: it is carried.)
         for (name, _) in files {
             let Some(path) = name.strip_prefix('/') else {
                 continue;
@@ -268,7 +293,7 @@ impl AppManifest {
                     path.trim_end_matches(".br")
                 ));
             }
-            if code_sub(path).is_some() && !self.code.contains_key(path) {
+            if path.ends_with(".wasm") && path != NODE_LOCAL_FILE && !self.code.contains_key(path) {
                 return Err(anyhow::anyhow!("the folder holds the code file {path}, and {APP_MANIFEST} does not name it in \"code\""));
             }
         }
@@ -371,7 +396,7 @@ mod tests {
 
     const FULL: &str = r#"{
         "account": "forum",
-        "code": { "server/service.wasm": "", "server/query.wasm": "+1", "server/index1.wasm": "+2", "server/index2.wasm": "+3", "server/validate.wasm": "+255" },
+        "code": { "server/forum.wasm": "", "server/forum-query.wasm": "+1", "server/forum-index1.wasm": "+2", "server/forum-index2.wasm": "+3", "server/forum-validate.wasm": "+255" },
         "site": { "single-page": true, "content-policy": "default-src 'self';frame-ancestors 'self' home.{{root}};" },
         "dependencies": { "tokens": { "reason": "it moves tokens" }, "ipfs": {} }
     }"#;
@@ -386,51 +411,56 @@ mod tests {
         assert!(AppManifest::parse(r##"{"account":"#ozfpdizuzqoya"}"##).is_err());
     }
 
-    #[test]
-    fn the_name_of_a_file_under_server_says_which_account_it_is_the_code_of() {
-        assert_eq!(code_sub("server/service.wasm"), Some(0));
-        assert_eq!(code_sub("server/query.wasm"), Some(1));
-        assert_eq!(
-            (
-                code_sub("server/index1.wasm"),
-                code_sub("server/index2.wasm"),
-                code_sub("server/index252.wasm")
-            ),
-            (Some(2), Some(3), Some(253))
-        );
-        assert_eq!(code_sub("server/validate.wasm"), Some(255));
-        for not_code in [
-            "server/nodelocal.wasm",
-            "server/index0.wasm",
-            "server/index01.wasm",
-            "server/index253.wasm",
-            "server/index.wasm",
-            "service.wasm",
-            "client/client-plugin.wasm",
-            "server/service.wasm.br",
-            "server/sub/service.wasm",
-        ] {
-            assert_eq!(code_sub(not_code), None, "{not_code}");
-        }
-        assert_eq!(
-            schema_file("server/service.wasm"),
-            "server/service.schema.json"
-        );
-        assert_eq!(
-            schema_file("client/client-plugin.wasm.br"),
-            "client/client-plugin.schema.json"
-        );
+    fn files_of(text: &str) -> Vec<(u8, String)> {
+        AppManifest::parse(text).unwrap().code_files()
+    }
 
+    #[test]
+    fn the_manifest_alone_says_which_account_a_file_under_server_is_the_code_of() {
         let manifest = AppManifest::parse(FULL).unwrap();
         assert_eq!(
             manifest.code_files(),
             vec![
-                (0, "server/service.wasm".to_string()),
-                (1, "server/query.wasm".to_string()),
-                (2, "server/index1.wasm".to_string()),
-                (3, "server/index2.wasm".to_string()),
-                (255, "server/validate.wasm".to_string())
+                (0, "server/forum.wasm".to_string()),
+                (1, "server/forum-query.wasm".to_string()),
+                (2, "server/forum-index1.wasm".to_string()),
+                (3, "server/forum-index2.wasm".to_string()),
+                (255, "server/forum-validate.wasm".to_string())
             ]
+        );
+        // THE NAME SAYS NOTHING: the account is the one the value says,
+        // also where the name ends as another kind's does.
+        assert_eq!(
+            files_of(r#"{"account":"a","code":{"server/a-query.wasm":"","server/a.wasm":"+1"}}"#),
+            vec![
+                (0, "server/a-query.wasm".to_string()),
+                (1, "server/a.wasm".to_string())
+            ]
+        );
+        // A second project of one account has a name of its own.
+        assert_eq!(
+            files_of(r#"{"account":"auth-any","code":{"server/auth-any-cpp.wasm":""}}"#),
+            vec![(0, "server/auth-any-cpp.wasm".to_string())]
+        );
+        // Every sub-account can be said, and the files come in the order of the accounts.
+        assert_eq!(
+            files_of(
+                r#"{"account":"a","code":{"server/a-b.wasm":"+254","server/a-c.wasm":"+10","server/a-d.wasm":"+9"}}"#
+            ),
+            vec![
+                (9, "server/a-d.wasm".to_string()),
+                (10, "server/a-c.wasm".to_string()),
+                (254, "server/a-b.wasm".to_string())
+            ]
+        );
+        assert_eq!(schema_file("server/forum.wasm"), "server/forum.schema.json");
+        assert_eq!(
+            schema_file("server/forum-query.wasm"),
+            "server/forum-query.schema.json"
+        );
+        assert_eq!(
+            schema_file("client/client-plugin.wasm.br"),
+            "client/client-plugin.schema.json"
         );
         assert_eq!(code_account(account!("forum"), 1).to_string(), "forum+1");
         assert_eq!(
@@ -458,29 +488,36 @@ mod tests {
             fault(r#"{"name":"A"}"#).contains("unknown field"),
             "the name is in profile.json"
         );
-        let compressed = fault(r#"{"account":"a","code":{"server/service.wasm.br":""}}"#);
+        let compressed = fault(r#"{"account":"a","code":{"server/a.wasm.br":""}}"#);
         assert!(
-            compressed.contains(
-                "server/service.wasm.br is compressed code, which cannot be deployed yet"
-            ) && compressed.contains("as compiled, server/service.wasm"),
+            compressed
+                .contains("server/a.wasm.br is compressed code, which cannot be deployed yet")
+                && compressed.contains("as compiled, server/a.wasm"),
             "{compressed}"
         );
-        assert!(fault(r#"{"account":"a","code":{"service.wasm":""}}"#)
-            .contains("is not a code file's place"));
-        assert!(fault(r#"{"account":"a","code":{"server/a.js":""}}"#)
-            .contains("is not a code file's place"));
+        // A code file is a .wasm file directly in server/.
+        for not_a_place in [
+            "a.wasm",
+            "server/a.js",
+            "server/.wasm",
+            "server/sub/a.wasm",
+            "client/client-plugin.wasm",
+        ] {
+            let said = fault(&format!(
+                r#"{{"account":"a","code":{{"{not_a_place}":""}}}}"#
+            ));
+            assert!(
+                said.contains("is not a code file's place") && said.contains("directly in server/"),
+                "{not_a_place}: {said}"
+            );
+        }
         assert!(
             fault(r#"{"account":"a","code":{"server/nodelocal.wasm":"+9"}}"#)
                 .contains("a node's operator installs it")
         );
-        assert!(fault(r#"{"account":"a","code":{"server/query.wasm":""}}"#)
-            .contains("server/query.wasm is the code of \"+1\" (its name says so), not of \"\""));
         assert!(
-            fault(r#"{"account":"a","code":{"server/index1.wasm":"+1"}}"#)
-                .contains("is the code of \"+2\"")
+            fault(r#"{"code":{"server/a.wasm":""}}"#).contains("which account it was built for")
         );
-        assert!(fault(r#"{"code":{"server/service.wasm":""}}"#)
-            .contains("which account it was built for"));
         assert!(fault(r#"{"account":"a+1"}"#).contains("a primary account"));
         assert_eq!(
             fault(r#"{"account":"To Do"}"#),
@@ -494,6 +531,90 @@ mod tests {
             fault(r#"{"dependencies":{"tokens":"it moves tokens"}}"#).starts_with("psibase.json: ")
         );
         assert!(fault(r#"{"dependencies":{"tokens":{"schema":"xyz"}}}"#).contains("sha-256 in hex"));
+    }
+
+    #[test]
+    fn a_code_file_named_for_its_kind_alone_is_refused_in_words_that_name_the_new_form() {
+        let fault = |text: &str| AppManifest::parse(text).unwrap_err().to_string();
+        for (path, target) in [
+            ("server/service.wasm", ""),
+            ("server/query.wasm", "+1"),
+            ("server/index1.wasm", "+2"),
+            ("server/index252.wasm", "+253"),
+            ("server/validate.wasm", "+255"),
+        ] {
+            let said = fault(&format!(
+                r#"{{"account":"forum","code":{{"{path}":"{target}"}}}}"#
+            ));
+            assert!(
+                said.starts_with(&format!(
+                    "psibase.json: code: {path} is named for its kind alone"
+                )),
+                "{said}"
+            );
+            for new_form in [
+                "server/<project>.wasm",
+                "server/<project>-query.wasm",
+                "server/<project>-index<N>.wasm",
+                "server/<project>-validate.wasm",
+            ] {
+                assert!(said.contains(new_form), "{path}: {new_form}: {said}");
+            }
+        }
+        // One such file among files that are named well is refused as well.
+        assert!(fault(
+            r#"{"account":"forum","code":{"server/forum.wasm":"","server/query.wasm":"+1"}}"#
+        )
+        .contains("server/query.wasm is named for its kind alone"));
+        // A name that only BEGINS or ENDS as a kind does is a name.
+        assert_eq!(
+            files_of(
+                r#"{"account":"a","code":{"server/services.wasm":"","server/index.wasm":"+1","server/a-service.wasm":"+2","server/indexer1.wasm":"+3"}}"#
+            )
+            .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_no_account_of_the_app_is_refused() {
+        let fault = |text: &str| AppManifest::parse(text).unwrap_err().to_string();
+        for target in [
+            "1", "+", "+0", "+01", "+256", "+1x", "a+1", " ", "+-1", "++1",
+        ] {
+            let said = fault(&format!(
+                r#"{{"account":"a","code":{{"server/a.wasm":"{target}"}}}}"#
+            ));
+            assert!(
+                said.contains(&format!(
+                    "server/a.wasm is said to be the code of {target:?}, which is no account of the app"
+                )),
+                "{target:?}: {said}"
+            );
+        }
+        // The first and the last that are.
+        assert_eq!(
+            files_of(r#"{"account":"a","code":{"server/a.wasm":"+1","server/b.wasm":"+255"}}"#)
+                .iter()
+                .map(|(sub, _)| *sub)
+                .collect::<Vec<_>>(),
+            [1, 255]
+        );
+    }
+
+    #[test]
+    fn two_files_said_to_be_the_code_of_one_account_are_refused() {
+        let fault = |text: &str| AppManifest::parse(text).unwrap_err().to_string();
+        assert!(
+            fault(r#"{"account":"a","code":{"server/a.wasm":"","server/b.wasm":""}}"#)
+                .contains("server/a.wasm and server/b.wasm are both said to be the code of \"\"")
+        );
+        assert!(fault(
+            r#"{"account":"a","code":{"server/a.wasm":"","server/a-query.wasm":"+1","server/z.wasm":"+1"}}"#
+        )
+        .contains(
+            "server/a-query.wasm and server/z.wasm are both said to be the code of \"+1\""
+        ));
     }
 
     #[test]
@@ -512,7 +633,13 @@ mod tests {
                 ("/cli/cli.wasm.br".into(), b"brotli".to_vec()),
                 ("/server/nodelocal.wasm".into(), wasm.clone()),
             ];
-            for name in ["service", "query", "index1", "index2", "validate"] {
+            for name in [
+                "forum",
+                "forum-query",
+                "forum-index1",
+                "forum-index2",
+                "forum-validate",
+            ] {
                 files.push((format!("/server/{name}.wasm"), wasm.clone()));
                 files.push((format!("/server/{name}.schema.json"), b"{}".to_vec()));
             }
@@ -537,21 +664,52 @@ mod tests {
         // Code built for one account does not run as another.
         assert!(fault(account!("mytasks"), &|_| {})
             .contains("was built for the account forum, not mytasks"));
-        assert!(fault(forum, &without("/server/query.wasm"))
-            .contains("names the code file server/query.wasm, and the folder has none"));
+        assert!(fault(forum, &without("/server/forum-query.wasm"))
+            .contains("names the code file server/forum-query.wasm, and the folder has none"));
         // EACH CODE FILE HAS ITS SCHEMA BESIDE IT.
-        assert!(fault(forum, &without("/server/query.schema.json")).contains("the code file server/query.wasm has no schema beside it: the folder must hold server/query.schema.json"));
+        assert!(fault(forum, &without("/server/forum-query.schema.json")).contains("the code file server/forum-query.wasm has no schema beside it: the folder must hold server/forum-query.schema.json"));
         // A compressed module under a .wasm name is not a module; one under its own name is refused by name.
         assert!(fault(forum, &|files| files
             .iter_mut()
-            .find(|(path, _)| path == "/server/service.wasm")
+            .find(|(path, _)| path == "/server/forum.wasm")
             .unwrap()
             .1 = b"\x1b\x00brotli".to_vec())
-        .contains("the code file server/service.wasm is not a WebAssembly module as compiled"));
-        assert!(fault(forum, &with("/server/index3.wasm.br", b"x"))
-            .contains("server/index3.wasm.br is compressed code, which cannot be deployed yet"));
-        // A code file the manifest does not say.
-        assert!(fault(forum, &with("/server/index3.wasm", b"\0asm")).contains("the folder holds the code file server/index3.wasm, and psibase.json does not name it"));
+        .contains("the code file server/forum.wasm is not a WebAssembly module as compiled"));
+        assert!(
+            fault(forum, &with("/server/forum-index3.wasm.br", b"x")).contains(
+                "server/forum-index3.wasm.br is compressed code, which cannot be deployed yet"
+            )
+        );
+        // A .WASM UNDER server/ THE MANIFEST DOES NOT NAME, whatever it is
+        // called and however deep: the manifest alone says what is code, so
+        // nothing that could be code is carried unsaid.
+        for unsaid in [
+            "/server/forum-index3.wasm",
+            "/server/other.wasm",
+            "/server/service.wasm",
+            "/server/kept/forum.wasm",
+        ] {
+            let said = fault(forum, &|files| {
+                files.push((unsaid.to_string(), b"\0asm".to_vec()))
+            });
+            assert!(
+                said.contains(&format!(
+                    "the folder holds the code file {}, and psibase.json does not name it",
+                    &unsaid[1..]
+                )),
+                "{unsaid}: {said}"
+            );
+        }
+        // What is under server/ and is no .wasm is carried, and so is a
+        // .wasm that is not under server/. (The node-local service, which
+        // the folder above holds, is carried too: it is nobody's code.)
+        let mut carried = folder();
+        carried.push(("/server/notes.txt".to_string(), b"x".to_vec()));
+        carried.push(("/site/game.wasm".to_string(), b"\0asm".to_vec()));
+        manifest.check_folder(forum, &carried).unwrap();
+        assert!(carried
+            .iter()
+            .any(|(path, _)| path == "/server/nodelocal.wasm"));
         // The settings are the files.
         assert!(fault(forum, &without("/site/_spa"))
             .contains("says single-page is true, and the folder has no file site/_spa"));
@@ -597,7 +755,7 @@ mod tests {
 
     #[test]
     fn a_deploy_is_one_transaction_of_a_consent_for_each_changed_code_file_and_the_deploy() {
-        let manifest = AppManifest::parse(r#"{"account":"forum","code":{"server/service.wasm":"","server/query.wasm":"+1","server/index1.wasm":"+2","server/validate.wasm":"+255"}}"#).unwrap();
+        let manifest = AppManifest::parse(r#"{"account":"forum","code":{"server/forum.wasm":"","server/forum-query.wasm":"+1","server/forum-index1.wasm":"+2","server/forum-validate.wasm":"+255"}}"#).unwrap();
         let app = account!("forum");
         let state = |runs: [Option<Digest>; 4]| -> Vec<CodeState> {
             manifest
@@ -656,10 +814,10 @@ mod tests {
                 .map(|file| (file.sub, file.name.as_str()))
                 .collect::<Vec<_>>(),
             vec![
-                (0, "server/service.wasm"),
-                (1, "server/query.wasm"),
-                (2, "server/index1.wasm"),
-                (255, "server/validate.wasm")
+                (0, "server/forum.wasm"),
+                (1, "server/forum-query.wasm"),
+                (2, "server/forum-index1.wasm"),
+                (255, "server/forum-validate.wasm")
             ]
         );
 

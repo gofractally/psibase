@@ -37,7 +37,11 @@ transaction, in this order:
    action: the entry NAMES the folder.
 3. `ipfs.followEntry(account)`: the file store HOLDS the folder the entry
    names as the account's published one (its row `Published`), so that
-   folder stays whole whatever the account's files become.
+   folder stays whole whatever the account's files become. HERE, and
+   only here, the change of the account's site is proven and told (the
+   merkle event `SiteSet` and the UI event for everybody; APP.md): once,
+   where what the store holds becomes another folder, or none, with the
+   folder now published, or the folder of all zeros.
 
 **The rule.** The store serves an account's pages only while what it
 holds as published is what the account's entry names. Both are read when
@@ -67,6 +71,14 @@ Never the folder the store followed last, and never the folder at a path.
   `followEntry`, with no upload: that is the roll-back.
 - **Taking pages down** is one transaction too: `setEntry` with the hash
   of zeros (the entry is removed), `ipfs.unpin("/site")`, `followEntry`.
+- **What everybody is told, and when** (gofractally/psibase#3435). A
+  publish, a roll-back and a take-down are each told once, from the
+  follow: the folder now published, or the folder of all zeros where
+  the store let go. A `followEntry` that finds the store in agreement
+  with the entry tells nothing. A write to the account's files tells
+  nothing of a site, at `/site` as anywhere: the account alone hears
+  that its files changed. A boot publishes its sites after every
+  package's postinstall, so they are proven and told as any other.
 - **Who sends them.** `psibase install` and a boot
   (`SitePlan::switch_actions` in `rust/psibase/src/site_files.rs`, one
   group that no transaction splits), `psibase files deploy` and `psibase
@@ -140,7 +152,8 @@ A path decides for itself: with `/index.html` in `sites` and
 folder's.
 
 **What that means for a site a light client proves.** The proof is of the
-folder: its id is in the deploy event, and a light client makes every
+folder: its digest is in the event of the publish (`SiteSet`, emitted
+where the store takes the folder up), and a light client makes every
 reply from it. A row in `sites` is not under that id, and a browser asking
 the node is sent the row first. So an account whose site is in Files must
 have NO row in `sites`, or a browser and a light client are shown
@@ -535,14 +548,7 @@ the package, or a `sites` action in its postinstall):
   (`getProps`), asked first, or a front page in its folder `site`.
 - The supervisor: `packages/user/Supervisor/ui/src/plugin/file-cache.ts`
   asks `sites.<network>/plugin-hashes` for the plugin files still kept in
-  `sites`, and `ui/src/warm.ts` asks its `/graphql` for the version of
-  each app's `/warm.json`. NOT YET MENDED: `warm.ts` asks `sites` only,
-  so for an app whose site is in Files it is told of no list and fetches
-  nothing ahead, without an error. Supervisor, Vault and Escrow, which
-  write a `warm.json` and whose sites moved with this list, lost their
-  fetch-ahead that way (as Tokens and Www had before them). The pages
-  load as any page does; only the fetching ahead is gone until `warm.ts`
-  asks the file store.
+  `sites`.
 
 **Installers.** `rust/psibase/src/package.rs`, `rust/psibase/src/main.rs`
 (`psibase install`, `psibase upload`) and

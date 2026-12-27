@@ -38,6 +38,18 @@ const TRANSACT_WAT: &str = r#"
   (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
+/// A verify service that accepts: `called` answers `true`, the one byte
+/// 01, and the code a claim names accepts in no other way
+/// (doc/consensus/claims-build.md, 5.3, P4).
+const ACCEPTS_WAT: &str = r#"
+(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))
+"#;
+
 /// `called` counts down from half the method number: by tail calls if the
 /// number is even, by calls if it is odd. A level costs 40 bytes of the
 /// stack budget (16, the parameter, and 16 of operands).
@@ -112,7 +124,7 @@ fn native_put(key: &[u8], value: &[u8]) -> Vec<u8> {
     bytes(&mut data, &[]);
     word(&mut data, 3);
     word(&mut data, 16);
-    word(&mut data, 0);
+    word(&mut data, 2);
     bytes(&mut data, key);
     bytes(&mut data, value);
     word(&mut data, 0);
@@ -902,8 +914,8 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
         "tail-calls-verify",
         vec![
             writer(),
-            service("verifyone", CodeRow::IS_VERIFY, 1, TRANSACT_WAT),
-            service("plainone", 0, 1, TRANSACT_WAT),
+            service("verifyone", CodeRow::IS_VERIFY, 1, ACCEPTS_WAT),
+            service("plainone", 0, 1, ACCEPTS_WAT),
             service("plaintwo", 0, 2, TRANSACT_WAT),
             service("tailtwo", 0, 2, COUNTS_WAT),
         ],
@@ -911,7 +923,9 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
     .unwrap_or_else(|e| panic!("genesis: {e}"));
     let transaction = DbMode::transaction();
 
-    // BY ACCOUNT.
+    // BY ACCOUNT. (The two of version 1 answer `true`: a run in the listed
+    // mode that ends without it is a claim not accepted, whatever the
+    // version. The two of version 2 are refused before anything runs.)
     let listed = DbMode::verify_listed();
     assert_eq!(chain.run("verifyone", 0, listed), Ok(()));
     // An account that is not flagged for verify mode is refused for that,

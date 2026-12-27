@@ -36,6 +36,9 @@ VECTORS = 'doc/consensus/vectors'
 # A maker is put here once it is known to write its files again byte for byte.
 MAKERS = [
     ('code_entries_vectors.py', ['code-entries.json']),
+    ('claim_code_vectors.py', ['claim-code.json']),
+    ('claim_vectors.py', ['signed-transaction.json', 'claim-gas.json', 'code-id.json',
+                          'stored-code.json', 'code-window.json', 'checkers.json']),
 ]
 
 SECONDS = 100
