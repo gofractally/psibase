@@ -2,6 +2,7 @@
 // key in its place. These sentences are shown to both, so NEITHER NAMES A PASSKEY. An account that has none was told
 // that its keys were "all made by your passkey", and that its other devices get the new key "the next time they sign
 // in with your passkey". Nothing is asked here about which kind of account it is: the words are right for each.
+import type { WayBack } from "../opened-by";
 
 /** The line under "Your accounts". */
 export const accountsLede = (accounts: number): string => (accounts > 0 ? "Each account has its own keys." : "This browser has no accounts yet.");
@@ -29,10 +30,10 @@ export const removedHere = (name: string, fromKeyFile: boolean): string =>
     `${name} is no longer on this browser. ${fromKeyFile ? "Its key file brings it back; your passkey cannot." : "Signing in again brings it back."}`;
 
 /**
- * THE LINK UNDER "The keys of <name> were replaced on another device": it names the log-in it leads to. `fromKeyFile`:
- * the account's signing key was brought in from a key file (device.ts `wayBackHere`), and the log-in that follows opens
- * the form for one and asks for no passkey (main.ts `toKeyFile`; gofractally/psibase#3409): the link says its key
- * file. Any other account: "its passkey", word for word what the link has said. (Of an account that signs in here with
- * its secret key that word is an older one, and not this change's: the screen the link leads to names the secret key.)
+ * THE LINK UNDER "The keys of <name> were replaced on another device": it names the log-in it leads to, by the
+ * account's way back in on this browser (`by`: device.ts `wayBackHere`; gofractally/psibase#3409). `key-file`: the
+ * account's signing key was brought in from a key file, and the log-in that follows opens the form for one and asks
+ * for no passkey (main.ts `toKeyFile`). `key`: the account signs in here with its secret key, which that log-in asks
+ * for in the passkey's place. Any other account: "its passkey", word for word what the link has said.
  */
-export const logInAgainLink = (name: string, fromKeyFile: boolean): string => `Log in to ${name} with its ${fromKeyFile ? "key file" : "passkey"}`;
+export const logInAgainLink = (name: string, by: WayBack): string => `Log in to ${name} with its ${by === "key-file" ? "key file" : by === "key" ? "secret key" : "passkey"}`;

@@ -364,8 +364,8 @@ export const runManageStep = async (ctx: PageContext) => {
                         class: "si-hint",
                         text: `The keys of ${name} were replaced on another device, so this browser can no longer sign as ${name}.`,
                     }),
-                    // (The link names the log-in it leads to: the key file of an account whose key was brought in from one. manage-words.ts.)
-                    linkButton(logInAgainLink(name, wayBackHere(name) === "key-file"), () => {
+                    // (The link names the log-in it leads to, by the account's way back in here: its key file, its secret key, or its passkey. manage-words.ts.)
+                    linkButton(logInAgainLink(name, wayBackHere(name)), () => {
                         leave(
                             `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name), why: "replaced" })}`,
                         );

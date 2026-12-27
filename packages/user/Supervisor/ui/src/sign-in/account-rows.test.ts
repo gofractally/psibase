@@ -186,6 +186,51 @@ describe("A ROW DRAWN WHILE THE ACCOUNT WAS IN, AND PRESSED AFTER THE DOCK SIGNE
     });
 });
 
+/** A key file the form takes for none it can use: one protected by a password. (No key is in it.) */
+const LOCKED_FILE = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----";
+const LOCKED_SAID = "That key file is protected by a password. Remove the password first.";
+/** What the page says above the form ("" where it says nothing). */
+const said = () => {
+    const notice = document.getElementById("acct-notice")!;
+    return notice.hidden ? "" : notice.textContent;
+};
+/** The person puts `text` in the key's field (and, where given, `name` in the name's) and presses "Import": the press, to where the page says why not. */
+const offer = async (text: string, name?: string) => {
+    if (name !== undefined) (document.getElementById("import-for") as HTMLInputElement).value = name;
+    (document.getElementById("import-key") as HTMLTextAreaElement).value = text;
+    document.getElementById("import-go")?.click();
+    await vi.waitFor(() => expect(said()).not.toBe("")).catch(() => undefined);
+};
+
+describe("A KEY FILE THAT IS REFUSED: the form is back for the account it was for, the reason said above it", () => {
+    it("ON THE FORM A ROW'S PRESS OPENED: the row's name is filled in again and the key's field is ready, as after the press", async () => {
+        keep([out(PAT), out(KAY), out(KIT)]);
+        await run();
+        await press("Log in as kit with a key file");
+        await offer(LOCKED_FILE);
+        expect({ form: form(), said: said(), did, vault: seen.vault }).toEqual({
+            form: { title: "Import an account with its key", name: "kit", focus: "import-key" },
+            said: LOCKED_SAID,
+            did: [],
+            vault: [],
+        });
+    });
+
+    it("a name the person typed over the one filled in stays: the form is back with what they typed", async () => {
+        keep([KIT]);
+        await run("&intent=import&account=kit");
+        await offer(LOCKED_FILE, "kay");
+        expect({ form: form(), said: said() }).toEqual({ form: { title: "Import an account with its key", name: "kay", focus: "import-key" }, said: LOCKED_SAID });
+    });
+
+    it("with the name's field emptied, the form is back with the account the address names, as it opened", async () => {
+        keep([KIT]);
+        await run("&intent=import&account=kit");
+        await offer(LOCKED_FILE, "");
+        expect({ form: form(), said: said() }).toEqual({ form: { title: "Import an account with its key", name: "kit", focus: "import-key" }, said: "Enter the account's name." });
+    });
+});
+
 describe("AN ADDRESS'S WORD FOR AN ACCOUNT THE DOCK SIGNED OUT (`switch=<name>`, with the switching page's yes for it still noted)", () => {
     it("is nobody's press: the app is not entered and nothing is asked. The accounts are shown, the signed-out one with its log-in", async () => {
         keep([out(PAT), KAY], { apps: { tokens: "kay" } });

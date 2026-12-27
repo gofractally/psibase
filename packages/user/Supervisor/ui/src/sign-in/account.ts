@@ -906,7 +906,9 @@ export const runAccountStep = async (ctx: PageContext) => {
             }
             throw new Error(`${name} was updated but has not appeared yet. Use Recover an account in a moment.`);
         } catch (e) {
-            showImport(convert);
+            // (The form is back FOR THE ACCOUNT IT WAS FOR: the name that stood in its field, which is the row's where
+            // a row's press opened it. A field left empty: the account the address names, as the form opened.)
+            showImport(convert, name || subject);
             report(e);
         } finally {
             pasted?.secret.fill(0);
