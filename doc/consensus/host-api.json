@@ -156,7 +156,7 @@
     "i64"
    ],
    "gate": "chain",
-   "indexGas": "HOST_CALL",
+   "indexGas": "refused",
    "arguments": "(sender, service, method, args, argsLen, flags, dest, destSize)"
   },
   {

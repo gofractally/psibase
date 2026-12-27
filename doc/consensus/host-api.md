@@ -157,7 +157,9 @@ A hard-fork change (gofractally/psibase#3406).
   (the account whose last byte is `00` and its sub-accounts `01` to `FF`); read (mode 1).
 - The account is the one the instance runs as: the account of its code row.
 - On index thread `n` (1 to 3) both are of that thread's `events` database (number 16 + `n`)
-  in place of the service database. The service cannot tell.
+  in place of the service database. The service cannot tell. They are the only way to its
+  rows there: an index service's `call` is refused whatever it names (section 3), so no
+  service gives it a handle, and `importHandles` answers the empty list.
 - A VERIFY RUN HAS NEITHER (the code a claim names, code it calls, a listed verify service,
   the code a service asks with call flag 3): its table is empty, and a call that names 0 or 1
   is refused `Invalid bucket`.
@@ -194,6 +196,10 @@ A hard-fork change (gofractally/psibase#3406).
   the code makes is an answer: the caller is told as of any abort and its run goes on
   (section 4). Refused from verify code (`Can only change run mode in a transaction`) and
   on an index thread. Any other value: `Invalid call flags: N`.
+- ON AN INDEX THREAD `call` IS REFUSED WHATEVER IT NAMES, `db::open` of the caller's own rows
+  too: `an index service cannot call another service`, cause `refused`, before the call is
+  looked at and before any charge (the table's `indexGas` for `call` is `refused`). The node
+  answers no call in a service's place there.
 - Returns the size of the callee's return value, or `-size(error) - 1` if the callee aborted
   (section 4).
 

@@ -49,10 +49,10 @@ pub const RULES: &[(&str, Rule)] = &[
     ("setRetval", Rule::Charged(HOST_CALL)),
     ("writeConsole", Rule::Charged(HOST_CALL)),
     ("abortMessage", Rule::Charged(0)),
-    // Its own database: the standard database of a service, opened as
-    // every service's library opens it (a call to `db::open`, which the
-    // node answers here, then `importHandles`). No other call is answered.
-    ("call", Rule::Charged(HOST_CALL)),
+    // Its own database: the two handles it starts with, of its thread's
+    // `events` database (0 its own rows, 1 its family's rows to read),
+    // and what `kvOpenAt` opens beneath them. No call gives it a handle,
+    // so `importHandles` answers the empty list.
     ("importHandles", Rule::Charged(HOST_CALL)),
     ("kvOpenAt", Rule::Charged(HOST_CALL)),
     ("kvClose", Rule::Charged(HOST_CALL)),
@@ -68,7 +68,10 @@ pub const RULES: &[(&str, Rule)] = &[
     ("sha256", Rule::Charged(HOST_CALL)),
     // Everything else: other services, the clock, chance, this node's own
     // limits and stores, the network, and the events a transaction makes
-    // (no database by its number, whatever the service's flags)
+    // (no database by its number, whatever the service's flags). `call`
+    // is refused whatever it names: an index service is alone with its
+    // database (gofractally/psibase#3406).
+    ("call", Rule::Refused),
     ("kvOpen", Rule::Refused),
     ("exportHandles", Rule::Refused),
     ("kvGetStorageUsage", Rule::Refused),

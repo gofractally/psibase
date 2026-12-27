@@ -294,48 +294,6 @@ pub fn starting_handles(account: AccountNumber, db_mode: &DbMode) -> Vec<Bucket>
     ]
 }
 
-/// THE RULE OF THE `db` SERVICE, WRITTEN A SECOND TIME. Whether `caller`
-/// may open the prefix `prefix` of its standard database with `mode` (1
-/// read, 2 write, 3 both).
-///
-/// It is `Db::open` for `DbId::service` in
-/// `packages/system/Db/src/Db.cpp`, and must say what that says:
-///
-/// * to write, the prefix begins with the caller's account (its 8 bytes
-///   as a key);
-/// * to read only, the prefix begins with the first 7 of those bytes
-///   (the accounts that share them read each other's rows).
-///
-/// An ordinary service reaches its rows by calling `db::open`. An index
-/// service may call no service, so on an index thread the node answers
-/// that one call itself (`native_functions.rs`, `standard_open`) and
-/// needs the rule here. The vectors in
-/// `tests/data/standard-open-vectors.txt` hold both to the same answers.
-pub fn standard_open_allowed(
-    caller: AccountNumber,
-    prefix: &[u8],
-    mode: u32,
-) -> Result<(), String> {
-    let mut expected = psio::to_key(&caller);
-    match mode {
-        2 | 3 => {
-            if !prefix.starts_with(&expected) {
-                return Err(format!("{caller} cannot write to another service's prefix"));
-            }
-        }
-        1 => {
-            expected.pop();
-            if !prefix.starts_with(&expected) {
-                return Err(format!(
-                    "{caller} cannot read from another service's prefix"
-                ));
-            }
-        }
-        _ => return Err("invalid mode".to_string()),
-    }
-    Ok(())
-}
-
 /// The checks of `kvOpen(db, prefix, mode)` after "key is too big" (which
 /// needs the chain's configuration and comes first) and before a handle is
 /// allocated, in the order the C++ applies them. `mode` is the `KvMode`
@@ -484,32 +442,6 @@ mod tests {
         for mode in [DbMode::verify(), DbMode::verify_listed()] {
             assert_eq!(starting_handles(alice, &mode), Vec::new());
         }
-    }
-
-    /// `tests/data/standard-open-vectors.txt`: caller, prefix (hex), mode,
-    /// and whether `db::open` of the `service` database allows it.
-    #[test]
-    fn standard_open_vectors() {
-        let mut count = 0;
-        for line in include_str!("../tests/data/standard-open-vectors.txt").lines() {
-            if line.starts_with('#') || line.trim().is_empty() {
-                continue;
-            }
-            let fields: Vec<&str> = line.split('\t').collect();
-            let [caller, prefix, mode, allowed] = fields[..] else {
-                panic!("{line}");
-            };
-            let caller = AccountNumber::new(caller.parse().unwrap());
-            let prefix = if prefix == "-" {
-                Vec::new()
-            } else {
-                psio::hex::from_hex(prefix).unwrap()
-            };
-            let got = standard_open_allowed(caller, &prefix, mode.parse().unwrap()).is_ok();
-            assert_eq!(got, allowed == "allowed", "{line}");
-            count += 1;
-        }
-        assert_eq!(count, 25);
     }
 
     #[test]
