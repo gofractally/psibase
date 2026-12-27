@@ -339,47 +339,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "auth-recover"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "auth-recover-pkg",
- "p256",
- "psibase",
- "psibase-system-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "auth-recover-pkg"
-version = "0.29.0"
-dependencies = [
- "auth-recover",
- "auth-recover-plugin",
- "psibase-system-workspace-hack",
- "r-auth-recover",
-]
-
-[[package]]
-name = "auth-recover-plugin"
-version = "0.29.0"
-dependencies = [
- "auth-recover",
- "psibase",
- "psibase-system-workspace-hack",
- "psibase_plugin",
- "psio",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1380,12 +1339,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hex"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmac"
@@ -2564,20 +2517,6 @@ version = "0.29.0"
 dependencies = [
  "auth-multi",
  "auth-multi-core",
- "psibase",
- "psibase-system-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-auth-recover"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "auth-recover",
  "psibase",
  "psibase-system-workspace-hack",
  "psibase_service",
@@ -4621,28 +4560,6 @@ name = "writeable"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9edde0db4769d2dc68579893f2306b26c6ecfbe0ef499b013d731b7b9247e0b9"
-
-[[package]]
-name = "wsauth"
-version = "0.29.0"
-dependencies = [
- "hex",
- "psibase",
- "psibase-system-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "wsauth-pkg",
-]
-
-[[package]]
-name = "wsauth-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-system-workspace-hack",
- "wsauth",
-]
 
 [[package]]
 name = "yoke"

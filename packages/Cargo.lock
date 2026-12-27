@@ -503,16 +503,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "brotli-codec"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-plugin-workspace-hack",
- "psio",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "brotli-decompressor"
 version = "4.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1784,24 +1774,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "invite"
-version = "0.29.0"
-dependencies = [
- "chrono",
- "pem",
- "psibase",
- "psibase-plugin-workspace-hack",
- "psibase_plugin",
- "psio",
- "rand",
- "serde",
- "serde_json",
- "spki",
- "thiserror 2.0.18",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "ipnet"
 version = "2.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3029,12 +3001,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "seahash"
-version = "4.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
 name = "sec1"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4046,19 +4012,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-crypto"
-version = "0.29.0"
-dependencies = [
- "k256",
- "p256",
- "pem",
- "psibase",
- "psibase-plugin-workspace-hack",
- "seahash",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "web-sys"
 version = "0.3.82"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4519,17 +4472,6 @@ dependencies = [
  "serde_json",
  "unicode-xid",
  "wasmparser",
-]
-
-[[package]]
-name = "workshop"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-plugin-workspace-hack",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]

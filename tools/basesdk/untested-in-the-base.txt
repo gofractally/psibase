@@ -1,0 +1,89 @@
+# CODE IN THE BASE WHOSE TESTS LEFT
+#
+# Each entry is code that stays in this tree and that no test here runs any more, because
+# its test needed something that left (tools/basesdk/removed-paths.txt). It is a debt: the
+# code can change here and nothing here fails. The list is read at every later cut.
+#
+# An entry is three fields and an empty line after them:
+#
+#   path:  the code that is not tested, from the top of the tree
+#   what:  what of it no test here covers
+#   why:   what the test needed that left, and where a test is owed
+#
+# A field may run over several lines; those after the first are indented. An entry leaves
+# this file when its code leaves the tree, or when a test here covers it again.
+
+path:  packages/local/XSignup/include/services/local/XSignupAsksInvite.hpp
+what:  That what x-signup asks of an invite service is what such a service answers: three
+       calls (getGiftCost, getGift, getInvite), two constants (kindDeposit, favorMax) and
+       four types (InvPayload, InviteRecord, GiftRecord, GiftState), written there member
+       for member as the invite service's own header had them. Nothing in this tree
+       compares the two sides, and no test here makes the calls: on a chain with no invite
+       service x-signup does not make them.
+why:   The invite service's headers left with its package, Invite. Owed where the invite
+       service lives: a test that fails when either side changes a member, an order or a
+       number.
+
+path:  packages/local/XSignup/src/XSignup.cpp
+what:  Sign-up through a provider, from the ticket as far as the account: the invite the
+       node makes for a ticket and the account made with it; the operator's limits, in
+       words a page can show; what an invite gives; an invite nobody used giving back what
+       it held, and a used one deleted; the inviting account's key being the vault's, and a
+       locked vault closing sign-up in words; a ticket counting only in the browser it was
+       issued to; where the visitor was going, carried from the first request to the
+       arrival, and a destination's fragment cut off; what the operator is told the
+       inviting account holds, and how many invites that funds.
+why:   Nine cases of packages/local/XSignup/test/XSignup-test.cpp booted the packages
+       Genesis (a network's token) and Invite, which left. The eleven cases that stay run
+       on a chain with no invite service, where every request for an invite is answered
+       "not inviting". Owed where the invite service lives.
+
+path:  packages/local/XSignup/src/XSignup.cpp
+what:  The recovery partner's tie: the inviting account acting as recovery partner for a
+       user who signs in again.
+why:   One case of packages/local/XSignup/test/XSignup-test.cpp, which rests on an invite
+       having made the account (Genesis and Invite, as above). Owed where the invite
+       service lives.
+
+path:  packages/system/Credentials/service/src/lib.rs
+what:  The theft of a reserve from a credential that the invite service issued: a service
+       that holds a credential of its own names the key of an invite's credential, to have
+       an action its user cannot pay for billed to that reserve, and is refused. The case
+       that stays ("Steal resources") runs the same theft against a credential an account
+       issued for itself.
+why:   packages/system/Credentials/service/cpp/test/Credentials-test.cpp made the second
+       credential with the package Invite (createInvite), which left. Owed where the
+       invite service lives.
+
+path:  packages/system/VirtualServer/service/src/lib.rs
+what:  Billing along the road of an invite: an invite paid for out of the inviter's deposit
+       with the invite service; the transaction that creates the account, sent as the
+       credentials' account under the invite's key, paid by the invite's credential and
+       not out of that account's own fuel; the new account holding the fuel the invite held
+       for it; the disk accounting adding up after all of it.
+why:   The test `invites` of packages/system/VirtualServer/service/src/tests/chain.rs
+       booted the package Invite, which left; the test left with its helper
+       `get_invite_cost` (tests/query.rs). Owed where the invite service lives.
+
+path:  packages/local/XAdmin/ui/src/lib/miner-pot-words.ts
+what:  That every name the page asks of the mining service's query is a name the answer
+       has.
+why:   packages/local/XAdmin/ui/test/miner-pot-words.test.mjs read the query source of the
+       package Mining, which left. Owed where the mining service lives.
+
+path:  packages/local/XAdmin/ui/src/lib/signup-count.ts
+       packages/local/XAdmin/ui/src/lib/boot-opening.ts
+what:  That the amounts the page counts new people with, and the limits it sets at a boot,
+       are the services' own: the three sizes the invite service's cost is made of and the
+       half more it keeps; the most an invite gives; the token's unit, the most issued and
+       the treasury's half.
+why:   packages/local/XAdmin/ui/test/signup-count.test.mjs read the sources of the packages
+       Invite and Genesis, which left. Owed where those services live. (The most an invite
+       gives now also stands in this tree, in XSignupAsksInvite.hpp.)
+
+path:  rust/psibase/src/services/ws_auth.rs
+what:  That the Rust view of the service has the method and parameter names of the C++
+       service.
+why:   libraries/psibase/common/tests/rust_twins.cpp included the header of the package
+       WsAuth, which left; its row of the recorded names left with it. Owed where that
+       service lives, or the view leaves this library.

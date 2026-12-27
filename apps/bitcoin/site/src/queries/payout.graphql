@@ -1,3 +1,0 @@
-query($batch: Int!) {
-  payout(batch: $batch)
-}

@@ -18,6 +18,7 @@
 #include <services/local/NodeVault.hpp>
 #include <services/local/VaultSign.hpp>
 #include <services/local/XKeys.hpp>
+#include <services/local/XSignupAsksInvite.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthSig.hpp>
@@ -25,7 +26,6 @@
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
 #include <services/system/VirtualServer.hpp>
-#include <services/user/Invite.hpp>
 #include <services/user/Tokens.hpp>
 
 using namespace psibase;
@@ -35,7 +35,9 @@ using AuthSig::SubjectPublicKeyInfo;
 using UserService::Quantity;
 using UserService::Tokens;
 using UserService::TokensAddress;
-using UserService::InviteNs::Invite;
+// What is asked of the network's invite service, if it has one
+// (services/local/XSignupAsksInvite.hpp).
+using Invite = AsksInvite::InviteInterface;
 
 namespace
 {
@@ -549,7 +551,7 @@ namespace
    // The invite service's record of a gift invite, if there is one, as it is
    // told to anybody: what the invite carries and what became of it. (Which
    // account it made is its maker's to ask: madeBy.)
-   std::optional<UserService::InviteNs::GiftRecord> giftOf(std::uint32_t id)
+   std::optional<AsksInvite::GiftRecord> giftOf(std::uint32_t id)
    {
       if (!hasCode(Invite::service))
          return std::nullopt;
@@ -564,7 +566,7 @@ namespace
       if (link.account || !link.invite)
          return link;
       auto gift = giftOf(*link.invite);
-      if (!gift || gift->state != UserService::InviteNs::GiftState::used)
+      if (!gift || gift->state != AsksInvite::GiftState::used)
          return link;
       auto account = madeBy(readConfig(), *link.invite);
       if (account == AccountNumber{})
@@ -1709,7 +1711,7 @@ namespace
       if (takes > refund)
          actions.push_back(pay(inviter, terms.token, TokensAddress::own(inviter),
                                 depositOf(inviter), takes - refund));
-      auto                 packed = psio::to_pssz(UserService::InviteNs::InvPayload{fingerprint, sealed});
+      auto                 packed = psio::to_pssz(AsksInvite::InvPayload{fingerprint, sealed});
       std::vector<uint8_t> payload(packed.begin(), packed.end());
       // (`hostInvite`: the invite of a host's sign-up. It says so of itself,
       // and no favor toward the inviting account comes of it.)
@@ -1764,7 +1766,7 @@ namespace
       }
       if (due.empty())
          return;
-      using UserService::InviteNs::GiftState;
+      using AsksInvite::GiftState;
       std::vector<Action>       actions;
       std::vector<SignupInvite> later;
       for (auto& row : due)
@@ -1929,7 +1931,7 @@ namespace
       if (row.state == SignupTicket::submitted)
       {
          auto gift = row.invite ? giftOf(*row.invite) : std::nullopt;
-         if (gift && gift->state == UserService::InviteNs::GiftState::open)
+         if (gift && gift->state == AsksInvite::GiftState::open)
          {
             row.state = SignupTicket::invited;
             storeOutcome(row);
@@ -2045,7 +2047,7 @@ namespace
          // taken back since is not what the page is sent to.)
          if (standing.kind == Standing::invited)
             if (auto gift = giftOf(*row.invite);
-                gift && gift->state == UserService::InviteNs::GiftState::open &&
+                gift && gift->state == AsksInvite::GiftState::open &&
                 gift->expires > chainNow())
                return InviteOutcome{.reply = std::move(standing.reply)};
          if (standing.kind == Standing::pending)
@@ -2071,7 +2073,7 @@ namespace
       if (settled.invite)
          if (auto old = giftOf(*settled.invite);
              old && old->inviter == config.inviter &&
-             old->state == UserService::InviteNs::GiftState::open &&
+             old->state == AsksInvite::GiftState::open &&
              to<Invite>().getInvite(*settled.invite))
          {
             replaced = settled.invite;
@@ -3194,7 +3196,7 @@ namespace
    {
       if (!inviterReady(config))
          return {};
-      auto gift = askAsInviter<std::optional<UserService::InviteNs::GiftRecord>>(
+      auto gift = askAsInviter<std::optional<AsksInvite::GiftRecord>>(
           config.inviter, Invite::service, "getGift", psio::to_pssz(std::tuple{id}));
       return gift ? gift->account : AccountNumber{};
    }

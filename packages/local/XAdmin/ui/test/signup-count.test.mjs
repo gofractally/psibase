@@ -30,12 +30,9 @@ test("the page's rule is the service's, as its source has it; the amounts are ma
     // (The fuel an invitation gives where the node's setting names none, and what the invite service keeps.)
     assert.match(signup, /config\.fuel \? unitsOf\(\*config\.fuel, terms\.precision\)\s*: std::optional\{to<VirtualServer>\(\)\.std_buffer_cost\(\)\.value\}/);
     assert.match(signup, /terms\.cost = to<Invite>\(\)\.getGiftCost\(\)\.value;/);
-    const invite = source("packages/user/Invite/src/Invite.cpp");
-    const cost = invite.slice(invite.indexOf("Quantity Invite::getGiftCost()"));
-    assert.match(cost, /GIFT_NET_BYTES\s*=\s*1024;/);
-    assert.match(cost, /GIFT_CPU_NS\s*=\s*20000000;/);
-    assert.match(cost, /GIFT_DISK_BYTES\s*=\s*2048;/);
-    assert.match(cost.slice(0, cost.indexOf("return cost;")), /cost \+= cost \/ 2;/);
+    // (What the invite service keeps was read here from its source: three sizes and a half
+    // more. The invite service is the network's own package now and its source is not in this
+    // tree.)
     const buffer = source("packages/system/VirtualServer/service/src/tables/user_settings.rs");
     assert.match(buffer, /const LARGE_TX_MULTIPLIER: u8 = 10;/);
     assert.match(buffer, /pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;/);
@@ -77,15 +74,12 @@ test("the summary counts with the fuel the boot gives the sign-up account, and i
     const { choices } = signupChoices({ ...CHOICE_DEFAULTS }, true);
     assert.deepEqual(choices.covers, invitationsCovered({ held: 100_000n * PSI, fuel: OPENING_DEFAULTS.fuel * PSI, gift: 100n * PSI, terms: INVITE_TERMS }));
     assert.equal(choices.covers.count, 909n);
-    const genesis = source("packages/user/Genesis/service/src/lib.rs");
-    assert.match(genesis, /pub const PSI: u64 = 1_0000;/);
-    assert.match(genesis, /pub const MAX_ISSUED: u64 = 1_000_000_000 \* PSI;/);
-    assert.match(genesis, /pub const TREASURY: u64 = MAX_ISSUED \/ 2;/);
+    // (The chain's side of the three limits below was read here from the sources of Genesis and
+    // of the invite service: the token's unit and the most issued, half of it the treasury's;
+    // the most an invite gives. Both are the network's own packages now and their sources are
+    // not in this tree.)
     assert.equal(PRODUCER_STARTS_WITH, 1_000_000_000n / 2n);
     assert.ok(OPENING_MOST + OPENING_DEFAULTS.fuel < PRODUCER_STARTS_WITH);
-    const invite = source("packages/user/Invite/include/services/user/Invite.hpp");
-    assert.match(invite, /favorDecimals = 4;/);
-    assert.match(invite, /favorMax\s*= 9'000'000'000'000'000ull;/);
     assert.ok(GIFT_MOST <= 9_000_000_000_000_000n / 10n ** 4n);
     // (The gift the field starts with is the service's own first setting.)
     assert.match(source("packages/local/XSignup/include/services/local/XSignup.hpp"), new RegExp(`std::string gift = "${CHOICE_DEFAULTS.gift}";`));

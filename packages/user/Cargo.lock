@@ -137,19 +137,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
-name = "ammonia"
-version = "4.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17e913097e1a2124b46746c980134e8c954bc17a6a59bb3fde96f088d126dde6"
-dependencies = [
- "cssparser",
- "html5ever",
- "maplit",
- "tendril",
- "url",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,12 +259,6 @@ dependencies = [
  "psibase-user-workspace-hack",
  "r-appstore",
 ]
-
-[[package]]
-name = "arrayref"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
 
 [[package]]
 name = "ascii_utils"
@@ -518,17 +499,6 @@ name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
-
-[[package]]
-name = "average"
-version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75aacce61912644dbb732271789748142bc4bf7ce6382d67bb26850516b7a391"
-dependencies = [
- "easy-cast",
- "float-ord",
- "num-traits",
-]
 
 [[package]]
 name = "aws-lc-rs"
@@ -888,111 +858,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 
 [[package]]
-name = "chacha20"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
-dependencies = [
- "cfg-if",
- "cipher",
- "cpufeatures",
-]
-
-[[package]]
-name = "chacha20poly1305"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
-dependencies = [
- "aead",
- "chacha20",
- "cipher",
- "poly1305",
- "zeroize",
-]
-
-[[package]]
-name = "chat"
-version = "0.29.0"
-dependencies = [
- "chat-pkg",
- "chat-wire",
- "event-wire",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_client_plugin",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "chat-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "chat-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "chat-client-plugin"
-version = "0.29.0"
-dependencies = [
- "chat-client-api",
- "chat-core",
- "chat-wire",
- "contacts-client-api",
- "event-wire",
- "ipfs-client-api",
- "profiles-client-api",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "chat-core"
-version = "0.29.0"
-dependencies = [
- "aes-gcm",
- "hkdf",
- "p256",
- "psibase_client_plugin",
- "psio",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "chat-pkg"
-version = "0.29.0"
-dependencies = [
- "chat",
- "psibase-user-workspace-hack",
- "r-chat",
-]
-
-[[package]]
-name = "chat-wire"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "psio",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1013,7 +878,6 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common",
  "inout",
- "zeroize",
 ]
 
 [[package]]
@@ -1055,16 +919,6 @@ name = "clap_lex"
 version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b94f61472cee1439c0b966b47e3aca9ae07e45d070759512cd390ea2bebc6675"
-
-[[package]]
-name = "cli-host"
-version = "0.29.0"
-dependencies = [
- "anyhow",
- "psibase_client_plugin",
- "psio",
- "unicode-width 0.2.0",
-]
 
 [[package]]
 name = "client-picture"
@@ -1192,63 +1046,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "contacts"
-version = "0.29.0"
-dependencies = [
- "contacts-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "contacts-cli-view"
-version = "0.29.0"
-dependencies = [
- "contacts-client-api",
- "contacts-client-plugin",
- "psibase_client_plugin",
- "psio",
- "psio-pql-macros",
- "ratatui",
-]
-
-[[package]]
-name = "contacts-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "contacts-client-plugin"
-version = "0.29.0"
-dependencies = [
- "contacts-client-api",
- "profiles-client-api",
- "profiles-client-plugin",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "psio-pql-macros",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "contacts-pkg"
-version = "0.29.0"
-dependencies = [
- "contacts",
- "psibase-user-workspace-hack",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1281,18 +1078,6 @@ checksum = "9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "critical-section"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
-
-[[package]]
-name = "crunchy"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-bigint"
@@ -1337,29 +1122,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "750380200f47d4ff677be725b6e0d78b590e1d0343573dcd4b62147f25dc6efa"
 dependencies = [
  "libloading",
-]
-
-[[package]]
-name = "cssparser"
-version = "0.35.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e901edd733a1472f944a45116df3f846f54d37e67e68640ac8bb69689aca2aa"
-dependencies = [
- "cssparser-macros",
- "dtoa-short",
- "itoa 1.0.15",
- "phf",
- "smallvec",
-]
-
-[[package]]
-name = "cssparser-macros"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331"
-dependencies = [
- "quote",
- "syn 2.0.106",
 ]
 
 [[package]]
@@ -1507,15 +1269,6 @@ dependencies = [
 
 [[package]]
 name = "digest"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3dd60d1080a57a05ab032377049e0591415d2b31afd7028356dbf3cc6dcb066"
-dependencies = [
- "generic-array",
-]
-
-[[package]]
-name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
@@ -1544,34 +1297,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8975ffdaa0ef3661bfe02dbdcc06c9f829dfafe6a3c474de366a8d5e44276921"
 
 [[package]]
-name = "dtoa"
-version = "1.0.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
-
-[[package]]
-name = "dtoa-short"
-version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87"
-dependencies = [
- "dtoa",
-]
-
-[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
-
-[[package]]
-name = "easy-cast"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72852736692ec862655eca398c9bb1b476161b563c9f80f45f4808b9629750d6"
-dependencies = [
- "libm",
-]
 
 [[package]]
 name = "ecdsa"
@@ -1580,29 +1309,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
 dependencies = [
  "der",
- "digest 0.10.7",
+ "digest",
  "elliptic-curve",
  "rfc6979",
  "signature",
  "spki",
-]
-
-[[package]]
-name = "ecies"
-version = "0.2.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "011318cc6f4f1906c1dae015013fd381e92deac290a29ddcd9f2e0dd14786037"
-dependencies = [
- "aes-gcm",
- "getrandom 0.2.16",
- "hkdf",
- "libsecp256k1",
- "once_cell",
- "parking_lot",
- "rand_core 0.6.4",
- "sha2",
- "typenum",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1619,11 +1330,10 @@ checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
 dependencies = [
  "base16ct",
  "crypto-bigint",
- "digest 0.10.7",
+ "digest",
  "ff",
  "generic-array",
  "group",
- "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",
@@ -1664,214 +1374,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "escrow"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "escrow-core",
- "escrow-pkg",
- "event-wire",
- "fee-issuer",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "test-issuers-pkg",
- "tokens",
- "tokens-pkg",
-]
-
-[[package]]
-name = "escrow-core"
-version = "0.29.0"
-dependencies = [
- "psio",
- "tokens-core",
-]
-
-[[package]]
-name = "escrow-pkg"
-version = "0.29.0"
-dependencies = [
- "escrow",
- "escrow-plugin",
- "psibase-user-workspace-hack",
- "r-escrow",
-]
-
-[[package]]
-name = "escrow-plugin"
-version = "0.29.0"
-dependencies = [
- "escrow",
- "escrow-core",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_plugin",
- "psio",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokens-core",
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "evaluations"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "average",
- "ecies",
- "evaluations-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "rand 0.9.2",
- "serde",
- "serde-aux",
- "serde_json",
-]
-
-[[package]]
-name = "evaluations-pkg"
-version = "0.29.0"
-dependencies = [
- "evaluations",
- "evaluations-plugin",
- "psibase-user-workspace-hack",
- "r-evaluations",
-]
-
-[[package]]
-name = "evaluations-plugin"
-version = "0.29.0"
-dependencies = [
- "average",
- "ecies",
- "evaluations",
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "rand 0.9.2",
- "serde",
- "serde_json",
- "sha2",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "event-wire"
 version = "0.29.0"
-
-[[package]]
-name = "ex"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "event-wire",
- "ex-cli-view",
- "ex-client-plugin",
- "ex-mock-backends",
- "ex-model",
- "ex-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_client_plugin",
- "psibase_macros",
- "psibase_service",
- "psio",
- "r-tokens",
- "serde",
- "serde_json",
- "tokens-client-api",
-]
-
-[[package]]
-name = "ex-cli-view"
-version = "0.29.0"
-dependencies = [
- "ex-client-api",
- "ex-client-plugin",
- "ex-mock-backends",
- "ex-model",
- "psibase_client_plugin",
- "psio",
- "psio-pql-macros",
- "ratatui",
- "serde_json",
- "tokens-client-api",
-]
-
-[[package]]
-name = "ex-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "ex-client-plugin"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "ex-client-api",
- "ex-mock-backends",
- "ex-model",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "psio-pql-macros",
- "serde",
- "serde_json",
- "tokens-client-api",
-]
-
-[[package]]
-name = "ex-index"
-version = "0.29.0"
-dependencies = [
- "ex",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "ex-mock-backends"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "ex-model",
- "psibase",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "ex-model"
-version = "0.29.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
-name = "ex-pkg"
-version = "0.29.0"
-dependencies = [
- "ex",
- "ex-index",
- "psibase-user-workspace-hack",
- "r-ex",
-]
 
 [[package]]
 name = "fast_chemail"
@@ -1887,75 +1391,6 @@ name = "fastrand"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
-
-[[package]]
-name = "favor"
-version = "0.29.0"
-dependencies = [
- "chacha20poly1305",
- "favor-client-api",
- "favor-core",
- "hmac",
- "p256",
- "pem",
- "psibase",
- "psibase_client_plugin",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "favor-cli-view"
-version = "0.29.0"
-dependencies = [
- "favor-client-api",
- "favor-core",
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "favor-client-api"
-version = "0.29.0"
-dependencies = [
- "favor-core",
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "favor-client-plugin"
-version = "0.29.0"
-dependencies = [
- "favor",
- "favor-client-api",
- "favor-core",
- "profiles-client-api",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "favor-core"
-version = "0.29.0"
-dependencies = [
- "psio",
-]
-
-[[package]]
-name = "favor-pkg"
-version = "0.29.0"
-dependencies = [
- "favor",
- "r-favor",
-]
 
 [[package]]
 name = "fee-issuer"
@@ -1997,12 +1432,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "float-ord"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2024,92 +1453,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "forum"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "brotli",
- "forum-client-api",
- "forum-core",
- "forum-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_client_plugin",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "forum-cli-view"
-version = "0.29.0"
-dependencies = [
- "forum-client-api",
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "forum-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "forum-client-plugin"
-version = "0.29.0"
-dependencies = [
- "ammonia",
- "brotli",
- "event-wire",
- "forum-client-api",
- "forum-core",
- "profiles-client-api",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "pulldown-cmark",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "forum-core"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "psio",
-]
-
-[[package]]
-name = "forum-pkg"
-version = "0.29.0"
-dependencies = [
- "forum",
- "psibase-user-workspace-hack",
- "r-forum",
-]
-
-[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
-
-[[package]]
-name = "futf"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df420e2e84819663797d1ec6544b13c5be84629e7bb00dc960d6917db2987843"
-dependencies = [
- "mac",
- "new_debug_unreachable",
-]
 
 [[package]]
 name = "futures"
@@ -2215,27 +1562,6 @@ dependencies = [
  "typenum",
  "version_check",
  "zeroize",
-]
-
-[[package]]
-name = "genesis"
-version = "0.29.0"
-dependencies = [
- "genesis-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "genesis-pkg"
-version = "0.29.0"
-dependencies = [
- "genesis",
- "psibase-user-workspace-hack",
 ]
 
 [[package]]
@@ -2411,7 +1737,7 @@ version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
- "digest 0.10.7",
+ "digest",
 ]
 
 [[package]]
@@ -2486,17 +1812,6 @@ dependencies = [
  "hosts",
  "psibase-user-workspace-hack",
  "r-hosts",
-]
-
-[[package]]
-name = "html5ever"
-version = "0.35.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55d958c2f74b664487a2035fe1dadb032c48718a03b63f3ab0b8537db8549ed4"
-dependencies = [
- "log",
- "markup5ever",
- "match_token",
 ]
 
 [[package]]
@@ -2722,44 +2037,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
-name = "identity"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "identity-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "identity-pkg"
-version = "0.29.0"
-dependencies = [
- "identity",
- "identity-plugin",
- "psibase-user-workspace-hack",
-]
-
-[[package]]
-name = "identity-plugin"
-version = "0.29.0"
-dependencies = [
- "identity",
- "identity-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2850,41 +2127,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "invite-cli-view"
-version = "0.29.0"
-dependencies = [
- "aes-gcm",
- "invite-client-api",
- "p256",
- "psibase_client_plugin",
- "psio",
- "ratatui",
- "sha2",
-]
-
-[[package]]
-name = "invite-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "invite-client-plugin"
-version = "0.29.0"
-dependencies = [
- "favor-core",
- "invite-client-api",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde",
- "serde_json",
- "tokens-client-api",
 ]
 
 [[package]]
@@ -3091,7 +2333,7 @@ checksum = "6204285f77fe7d9784db3fdc449ecce1a0114927a51d5a41c4c7a292011c015f"
 dependencies = [
  "base64 0.13.1",
  "crypto-common",
- "digest 0.10.7",
+ "digest",
  "hmac",
  "serde",
  "serde_json",
@@ -3108,38 +2350,6 @@ dependencies = [
  "ecdsa",
  "elliptic-curve",
  "sha2",
-]
-
-[[package]]
-name = "key-notes-cli-view"
-version = "0.29.0"
-dependencies = [
- "key-notes-plugin-core",
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "key-notes-pkg"
-version = "0.29.0"
-dependencies = [
- "notes-x",
- "notes-y",
- "psibase-user-workspace-hack",
- "r-notes-x",
- "r-notes-y",
-]
-
-[[package]]
-name = "key-notes-plugin-core"
-version = "0.29.0"
-dependencies = [
- "key-roots-client-api",
- "psibase_app_keys",
- "psibase_client_plugin",
- "psio",
- "serde_json",
 ]
 
 [[package]]
@@ -3232,57 +2442,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libm"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de"
-
-[[package]]
-name = "libsecp256k1"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e79019718125edc905a079a70cfa5f3820bc76139fc91d6f9abc27ea2a887139"
-dependencies = [
- "arrayref",
- "base64 0.22.1",
- "digest 0.9.0",
- "libsecp256k1-core",
- "libsecp256k1-gen-ecmult",
- "libsecp256k1-gen-genmult",
- "rand 0.8.5",
- "serde",
-]
-
-[[package]]
-name = "libsecp256k1-core"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5be9b9bb642d8522a44d533eab56c16c738301965504753b03ad1de3425d5451"
-dependencies = [
- "crunchy",
- "digest 0.9.0",
- "subtle",
-]
-
-[[package]]
-name = "libsecp256k1-gen-ecmult"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3038c808c55c87e8a172643a7d87187fc6c4174468159cb3090659d55bcb4809"
-dependencies = [
- "libsecp256k1-core",
-]
-
-[[package]]
-name = "libsecp256k1-gen-genmult"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3db8d6ba2cec9eacc40e6e8ccc98931840301f1006e95647ceb2dd5c3aa06f7c"
-dependencies = [
- "libsecp256k1-core",
-]
-
-[[package]]
 name = "libz-rs-sys"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3332,153 +2491,6 @@ name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
-
-[[package]]
-name = "mac"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
-
-[[package]]
-name = "mail"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "mail-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mail-cli-view"
-version = "0.29.0"
-dependencies = [
- "mail-client-api",
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "mail-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "mail-client-plugin"
-version = "0.29.0"
-dependencies = [
- "ipfs-client-api",
- "key-roots-client-api",
- "mail",
- "mail-client-api",
- "psibase",
- "psibase_app_keys",
- "psibase_client_plugin",
- "psibase_names",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "mail-pkg"
-version = "0.29.0"
-dependencies = [
- "mail",
- "psibase-user-workspace-hack",
- "r-mail",
-]
-
-[[package]]
-name = "mailbox"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "mailbox-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mailbox-cli-view"
-version = "0.29.0"
-dependencies = [
- "mailbox-client-api",
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "mailbox-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "mailbox-client-plugin"
-version = "0.29.0"
-dependencies = [
- "mailbox",
- "mailbox-client-api",
- "psibase",
- "psibase_client_plugin",
- "psibase_names",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "mailbox-pkg"
-version = "0.29.0"
-dependencies = [
- "mailbox",
- "psibase-user-workspace-hack",
- "r-mailbox",
-]
-
-[[package]]
-name = "maplit"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
-
-[[package]]
-name = "markup5ever"
-version = "0.35.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "311fe69c934650f8f19652b3946075f0fc41ad8757dbb68f1ca14e7900ecc1c3"
-dependencies = [
- "log",
- "tendril",
- "web_atoms",
-]
-
-[[package]]
-name = "match_token"
-version = "0.35.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac84fd3f360fcc43dc5f5d186f02a94192761a080e8bc58621ad4d12296a58cf"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.106",
-]
 
 [[package]]
 name = "memchr"
@@ -3539,97 +2551,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mining"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "genesis",
- "mining-core",
- "mining-pkg",
- "mining-test-btcrelay",
- "mining-test-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "tokens",
- "tokens-pkg",
-]
-
-[[package]]
-name = "mining-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "mining-client-plugin"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "mining-client-api",
- "mining-core",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mining-core"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "mining-miner"
-version = "0.29.0"
-dependencies = [
- "mining-core",
-]
-
-[[package]]
-name = "mining-pkg"
-version = "0.29.0"
-dependencies = [
- "mining",
- "psibase-user-workspace-hack",
- "r-mining",
-]
-
-[[package]]
-name = "mining-test-btcrelay"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "mining-core",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "mining-test-pkg"
-version = "0.29.0"
-dependencies = [
- "mining-test-btcrelay",
- "psibase-user-workspace-hack",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3666,12 +2587,6 @@ dependencies = [
  "spin",
  "version_check",
 ]
-
-[[package]]
-name = "new_debug_unreachable"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nft"
@@ -3727,7 +2642,7 @@ dependencies = [
  "psibase",
  "psibase-user-workspace-hack",
  "psio",
- "rand 0.9.2",
+ "rand",
  "serde",
  "serde_json",
  "wit-bindgen-rt",
@@ -3743,56 +2658,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
-]
-
-[[package]]
-name = "notes-x"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "notes-x-client-plugin"
-version = "0.29.0"
-dependencies = [
- "key-notes-plugin-core",
- "key-roots-client-api",
- "psibase_app_keys",
- "psibase_client_plugin",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "notes-y"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "notes-y-client-plugin"
-version = "0.29.0"
-dependencies = [
- "key-notes-plugin-core",
- "key-roots-client-api",
- "psibase_app_keys",
- "psibase_client_plugin",
- "psio",
- "serde_json",
 ]
 
 [[package]]
@@ -3815,7 +2680,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
- "libm",
 ]
 
 [[package]]
@@ -3838,10 +2702,6 @@ name = "once_cell"
 version = "1.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42f5e15c9953c5e4ccceeb2e7382a716482c34515315f7b03532b8b4e8393d2d"
-dependencies = [
- "critical-section",
- "portable-atomic",
-]
 
 [[package]]
 name = "once_cell_polyfill"
@@ -4012,58 +2872,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "phf"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd6780a80ae0c52cc120a26a1a42c1ae51b247a253e4e06113d23d2c2edd078"
-dependencies = [
- "phf_macros",
- "phf_shared",
-]
-
-[[package]]
-name = "phf_codegen"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aef8048c789fa5e851558d709946d6d79a8ff88c0440c587967f8e94bfb1216a"
-dependencies = [
- "phf_generator",
- "phf_shared",
-]
-
-[[package]]
-name = "phf_generator"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c80231409c20246a13fddb31776fb942c38553c51e871f8cbd687a4cfb5843d"
-dependencies = [
- "phf_shared",
- "rand 0.8.5",
-]
-
-[[package]]
-name = "phf_macros"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f84ac04429c13a7ff43785d75ad27569f2951ce0ffd30a3321230db2fc727216"
-dependencies = [
- "phf_generator",
- "phf_shared",
- "proc-macro2",
- "quote",
- "syn 2.0.106",
-]
-
-[[package]]
-name = "phf_shared"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5"
-dependencies = [
- "siphasher",
-]
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4083,17 +2891,6 @@ checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
  "der",
  "spki",
-]
-
-[[package]]
-name = "poly1305"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
-dependencies = [
- "cpufeatures",
- "opaque-debug",
- "universal-hash",
 ]
 
 [[package]]
@@ -4124,63 +2921,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "powerplay-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "powerplay-client-plugin"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "powerplay-client-api",
- "powerplay-core",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "powerplay-core"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "powerplay-generator"
-version = "0.29.0"
-dependencies = [
- "wasm-encoder",
- "wasmparser",
-]
-
-[[package]]
-name = "powerplay-miner"
-version = "0.29.0"
-dependencies = [
- "powerplay-core",
- "powerplay-generator",
-]
-
-[[package]]
-name = "powerplay-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "pwp",
- "r-pwp",
-]
-
-[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4188,12 +2928,6 @@ checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
 ]
-
-[[package]]
-name = "precomputed-hash"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "prettyplease"
@@ -4341,82 +3075,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "psi"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "psi-core",
- "psi-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "tokens",
-]
-
-[[package]]
-name = "psi-cli-view"
-version = "0.29.0"
-dependencies = [
- "psi-client-api",
- "psi-client-plugin",
- "psi-core",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "psio-pql-macros",
- "ratatui",
- "serde_json",
- "tokens-client-api",
-]
-
-[[package]]
-name = "psi-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "psi-client-plugin"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "psi-client-api",
- "psi-core",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "psio-pql-macros",
- "serde",
- "serde_json",
- "tokens-client-api",
-]
-
-[[package]]
-name = "psi-core"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "psi-pkg"
-version = "0.29.0"
-dependencies = [
- "psi",
- "psibase-user-workspace-hack",
- "r-psi",
-]
-
-[[package]]
 name = "psibase"
 version = "0.29.0"
 dependencies = [
@@ -4527,7 +3185,7 @@ dependencies = [
  "chrono",
  "crypto-common",
  "der",
- "digest 0.10.7",
+ "digest",
  "ecdsa",
  "elliptic-curve",
  "ff",
@@ -4565,43 +3223,32 @@ dependencies = [
 name = "psibase-user-workspace-hack"
 version = "0.1.0"
 dependencies = [
- "aead",
- "aes-gcm",
  "async-graphql",
- "base16ct",
  "bitflags 2.11.0",
  "brotli-decompressor",
  "chrono",
- "cipher",
  "crypto-common",
  "der",
- "digest 0.10.7",
+ "digest",
  "ecdsa",
  "either",
  "elliptic-curve",
- "ff",
  "futures-channel",
  "futures-sink",
  "futures-util",
  "generic-array",
  "getrandom 0.2.16",
  "getrandom 0.3.3",
- "group",
  "hashbrown 0.14.5",
  "indexmap",
  "k256",
  "libc",
- "libsecp256k1-core",
  "memchr",
- "num-traits",
  "once_cell",
  "p256",
  "p384",
  "percent-encoding",
- "pkcs8",
- "portable-atomic",
  "psio",
- "rand 0.8.5",
  "rand_core 0.6.4",
  "sec1",
  "serde",
@@ -4611,11 +3258,9 @@ dependencies = [
  "signature",
  "smallvec",
  "spki",
- "subtle",
  "syn 1.0.109",
  "syn 2.0.106",
  "typenum",
- "wasm-encoder",
  "wasmparser",
  "zeroize",
 ]
@@ -4731,42 +3376,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pulldown-cmark"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
-dependencies = [
- "bitflags 2.11.0",
- "memchr",
- "pulldown-cmark-escape",
- "unicase",
-]
-
-[[package]]
-name = "pulldown-cmark-escape"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
-
-[[package]]
-name = "pwp"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "powerplay-core",
- "powerplay-generator",
- "powerplay-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "tokens",
-]
-
-[[package]]
 name = "quinn"
 version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4796,7 +3405,7 @@ dependencies = [
  "bytes",
  "getrandom 0.3.3",
  "lru-slab",
- "rand 0.9.2",
+ "rand",
  "ring",
  "rustc-hash 2.1.1",
  "rustls",
@@ -4864,101 +3473,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-chat"
-version = "0.29.0"
-dependencies = [
- "chat",
- "chat-wire",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "r-efi"
 version = "5.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
-
-[[package]]
-name = "r-escrow"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "escrow",
- "escrow-core",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "r-tokens",
- "serde",
- "serde_json",
- "tokens",
-]
-
-[[package]]
-name = "r-evaluations"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "average",
- "ecies",
- "evaluations",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde-aux",
- "serde_json",
-]
-
-[[package]]
-name = "r-ex"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "ex",
- "ex-index",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "r-tokens",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-favor"
-version = "0.29.0"
-dependencies = [
- "favor",
- "favor-core",
- "psibase",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-forum"
-version = "0.29.0"
-dependencies = [
- "forum",
- "forum-core",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "r-hosts"
@@ -4966,19 +3484,6 @@ version = "0.29.0"
 dependencies = [
  "hosts",
  "profiles",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-invite-pql"
-version = "0.29.0"
-dependencies = [
- "favor-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -5016,32 +3521,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-mail"
-version = "0.29.0"
-dependencies = [
- "mail",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-mailbox"
-version = "0.29.0"
-dependencies = [
- "mailbox",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "r-merkle"
 version = "0.29.0"
 dependencies = [
@@ -5053,21 +3532,6 @@ dependencies = [
  "psibase_service",
  "psio",
  "relay-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-mining"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "mining",
- "mining-core",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
  "serde",
  "serde_json",
 ]
@@ -5087,32 +3551,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-notes-x"
-version = "0.29.0"
-dependencies = [
- "notes-x",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-notes-y"
-version = "0.29.0"
-dependencies = [
- "notes-y",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "r-profiles"
 version = "0.29.0"
 dependencies = [
@@ -5121,34 +3559,6 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-psi"
-version = "0.29.0"
-dependencies = [
- "psi",
- "psi-core",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "tokens-terms",
-]
-
-[[package]]
-name = "r-pwp"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "pwp",
  "serde",
  "serde_json",
 ]
@@ -5211,28 +3621,6 @@ dependencies = [
  "serde_json",
  "tokens",
  "tokens-core",
-]
-
-[[package]]
-name = "r-union-vote"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "union-vote",
-]
-
-[[package]]
-name = "rand"
-version = "0.8.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34af8d1a0e25924bc5b7c43c079c942339d8f0a8b57c39049bef581b46327404"
-dependencies = [
- "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -5524,7 +3912,7 @@ version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bd124222d17ad93a644ed9d011a40f4fb64aa54275c08cc216524a9ea82fb09f"
 dependencies = [
- "digest 0.10.7",
+ "digest",
 ]
 
 [[package]]
@@ -5936,7 +4324,7 @@ checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
 dependencies = [
  "cfg-if",
  "cpufeatures",
- "digest 0.10.7",
+ "digest",
 ]
 
 [[package]]
@@ -5947,7 +4335,7 @@ checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures",
- "digest 0.10.7",
+ "digest",
 ]
 
 [[package]]
@@ -5977,7 +4365,7 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
- "digest 0.10.7",
+ "digest",
  "rand_core 0.6.4",
 ]
 
@@ -5986,33 +4374,6 @@ name = "simd-adler32"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d66dc143e6b11c1eddc06d5c423cfc97062865baf299914ab64caa38182078fe"
-
-[[package]]
-name = "single-prod"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "single-prod-pkg",
-]
-
-[[package]]
-name = "single-prod-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "single-prod",
-]
-
-[[package]]
-name = "siphasher"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "site-app"
@@ -6111,31 +4472,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7beae5182595e9a8b683fa98c4317f956c9a2dec3b9716990d20023cc60c766"
 
 [[package]]
-name = "string_cache"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf776ba3fa74f83bf4b63c3dcbbf82173db2632ed8452cb2d891d33f459de70f"
-dependencies = [
- "new_debug_unreachable",
- "parking_lot",
- "phf_shared",
- "precomputed-hash",
- "serde",
-]
-
-[[package]]
-name = "string_cache_codegen"
-version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c711928715f1fe0fe509c53b43e993a9a557babc2d0a3567d0a3006f1ac931a0"
-dependencies = [
- "phf_generator",
- "phf_shared",
- "proc-macro2",
- "quote",
-]
-
-[[package]]
 name = "strsim"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6167,27 +4503,6 @@ dependencies = [
  "quote",
  "rustversion",
  "syn 2.0.106",
-]
-
-[[package]]
-name = "subgroups"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "subgroups-pkg",
-]
-
-[[package]]
-name = "subgroups-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "subgroups",
 ]
 
 [[package]]
@@ -6272,59 +4587,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "teams"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "teams-pkg",
-]
-
-[[package]]
-name = "teams-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
- "teams-client-api",
-]
-
-[[package]]
-name = "teams-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "teams-client-plugin"
-version = "0.29.0"
-dependencies = [
- "ipfs-client-api",
- "key-roots-client-api",
- "profiles-client-api",
- "psibase_app_keys",
- "psibase_client_plugin",
- "psio",
- "teams-client-api",
-]
-
-[[package]]
-name = "teams-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "teams",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6335,17 +4597,6 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tendril"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d24a120c5fc464a3458240ee02c299ebcb9d67b5249c8848b09d639dca8d7bb0"
-dependencies = [
- "futf",
- "mac",
- "utf-8",
 ]
 
 [[package]]
@@ -6878,77 +5129,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "union-vote"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "p256",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "roles",
- "serde",
- "serde_json",
- "union-vote-pkg",
-]
-
-[[package]]
-name = "union-vote-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
- "union-vote-client-api",
-]
-
-[[package]]
-name = "union-vote-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "union-vote-client-plugin"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "psibase_broker",
- "psibase_client_plugin",
- "psibase_names",
- "psio",
- "serde_json",
- "union-vote-client-api",
- "wasmparser",
-]
-
-[[package]]
-name = "union-vote-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "r-union-vote",
- "union-vote",
-]
-
-[[package]]
-name = "union-vote-plugin"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "union-vote",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "universal-hash"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6975,12 +5155,6 @@ dependencies = [
  "percent-encoding",
  "serde",
 ]
-
-[[package]]
-name = "utf-8"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
 
 [[package]]
 name = "utf8_iter"
@@ -7273,18 +5447,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "web_atoms"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57ffde1dc01240bdf9992e3205668b235e59421fd085e8a317ed98da0178d414"
-dependencies = [
- "phf",
- "phf_codegen",
- "string_cache",
- "string_cache_codegen",
 ]
 
 [[package]]
@@ -7735,58 +5897,6 @@ name = "writeable"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea2f10b9bb0928dfb1b42b65e1f9e36f7f54dbdf08457afefb38afcdec4fa2bb"
-
-[[package]]
-name = "www"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "ipfs-core",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "www-pkg",
-]
-
-[[package]]
-name = "www-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
- "www-client-api",
-]
-
-[[package]]
-name = "www-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "www-client-plugin"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "serde_json",
- "www-client-api",
-]
-
-[[package]]
-name = "www-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "www",
-]
 
 [[package]]
 name = "x-files"

@@ -1,19 +1,12 @@
-use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
-use p256::pkcs8::DecodePrivateKey;
 use psibase::{
     account,
     services::{
-        auth_sig::SubjectPublicKeyInfo,
-        credentials,
-        invite::{self, InvPayload},
-        token_types::{Decimal, Quantity},
+        token_types::Quantity,
         tokens::Address,
         virtual_server::{fees_address, fuel_address},
     },
     *,
 };
-use rand::Rng;
-use std::str::FromStr;
 
 use crate::tables::capacity_limit_pricing::Curve;
 use crate::Wrapper;
@@ -26,8 +19,8 @@ use super::helpers::{
     reserve_row, send, system_writes, Tokens, FEES,
 };
 use super::query::{
-    get_billing_config, get_disk_state, get_invite_cost, get_network_vars, get_server_specs,
-    get_user_resources, DiskPricingState,
+    get_billing_config, get_disk_state, get_network_vars, get_server_specs, get_user_resources,
+    DiskPricingState,
 };
 
 fn consumption_details(
@@ -1366,147 +1359,6 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
         after_boot && after_isverify && after_producers,
         "disk accounting invariant violated"
     );
-
-    Ok(())
-}
-
-#[psibase::test_case(packages("VirtualServer", "StagedTx", "Invite", "Credentials"))]
-fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let invite = invite::Wrapper::SERVICE;
-    let cred_sys = credentials::CREDENTIAL_SENDER;
-    let token_prod = chain.login(PRODUCER_ACCOUNT, Wrapper::SERVICE)?;
-
-    let token = initial_setup(&chain)?;
-    setup_enable_billing(&chain, token)?;
-
-    // The default leeway isn't enough in a debug build
-    // Add some resources to the cred-sys account so we
-    // don't time out before switching over to the invite's
-    // subaccount.
-    let min_resource_buffer = get_user_resources(&chain, PRODUCER_ACCOUNT, &token_prod)?
-        .bufferCapacity
-        .quantity
-        .value;
-    buy_fuel(
-        &chain,
-        token,
-        PRODUCER_ACCOUNT,
-        cred_sys,
-        min_resource_buffer,
-    )
-    .get()?;
-
-    // Create the invite
-    let (public_key, private_key) = psibase::generate_keypair()?;
-    let invite_id: u32 = rand::rng().random();
-    let min_cost = get_invite_cost(&chain, 1, &token_prod)?;
-    let min_cost = Decimal::from_str(&min_cost).unwrap().quantity;
-    assert!(min_cost.value > 0, "Cost of an invite should be > 0");
-
-    // The inviter pays into its deposit with the invite service, which the
-    // invite draws on: part goes to the invite's credential, whose reserve
-    // pays for the transaction that creates the account, and part is held
-    // for the new account's fuel.
-    invite::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .openDeposits()
-        .get()?;
-    Tokens::push_from(&chain, PRODUCER_ACCOUNT)
-        .transfer(
-            token,
-            Address::own(PRODUCER_ACCOUNT),
-            Address::held(invite, PRODUCER_ACCOUNT, invite::KIND_DEPOSIT),
-            min_cost,
-            "".into(),
-            vec![],
-            psibase::services::tokens::TransferFlags::NONE,
-            psibase::services::tokens::Terms::NONE,
-        )
-        .get()?;
-    let inv_pubkey_der = pem::parse(public_key.trim())
-        .map_err(|e| psibase::Error::new(e))?
-        .into_contents();
-
-    let fingerprint = psibase::sha256(&inv_pubkey_der);
-    let payload = psio::to_pssz(&InvPayload {
-        fingerprint: fingerprint.to_vec(),
-        secret: "".to_string(),
-    });
-
-    invite::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .createInvite(invite_id, payload, 1, false, min_cost.into())
-        .get()?;
-
-    // Create an account using the invite
-    let (new_public_key, _new_private_key) = psibase::generate_keypair()?;
-    let new_pub_key_der = pem::parse(new_public_key.trim())
-        .map_err(|e| psibase::Error::new(e))?
-        .into_contents();
-
-    let mut trx = Transaction {
-        tapos: Default::default(),
-        actions: vec![Action {
-            sender: credentials::CREDENTIAL_SENDER,
-            service: invite,
-            method: MethodNumber::new(method_raw!("createAccount")),
-            rawData: psio::to_pssz(&(
-                account!("alicealice"),
-                SubjectPublicKeyInfo(new_pub_key_der),
-            ))
-            .into(),
-        }],
-        // The claim names the code that checks the invite's key by the id
-        // of that code, read from the chain: never the checker account's
-        // number
-        claims: vec![chain.key_claim(&inv_pubkey_der)],
-    };
-    chain.fill_tapos(&mut trx, 2);
-    // (No need goes by the id the claim names: the budget is for the
-    // verifier of the key's type.)
-    let verifier = psibase::verifier_for(&inv_pubkey_der).unwrap();
-    trx.tapos.claimBudget = chain.signature_budget(&[verifier]);
-    let tx_packed = psio::to_pssz(&trx);
-    let signing_key =
-        SigningKey::from_pkcs8_pem(&private_key).map_err(|e| psibase::Error::new(e))?;
-    // The key signs for the block the header names (the head), by its
-    // whole id (gofractally/psibase#3275)
-    let signature: Signature = signing_key
-        .sign_prehash(&chain.signed_hash(&tx_packed))
-        .map_err(|e| psibase::Error::new(e))?;
-    // The verifiers only accept the low-S form.
-    let signature = signature.normalize_s().unwrap_or(signature);
-    let strx = SignedTransaction {
-        transaction: psio::pssz::Nested::unchecked(tx_packed),
-        proofs: vec![signature.to_bytes().to_vec().into()],
-        subjectiveData: None,
-    };
-    let trace = chain.push(&strx);
-    if trace.error.is_some() {
-        println!("{}", trace.error_text().unwrap());
-        assert!(false, "Invite create acc fail");
-    }
-
-    chain.finish_block();
-    assert!(
-        check_disk_invariant("end of invites", &chain),
-        "disk accounting invariant violated"
-    );
-
-    // Verify that the resource balance of cred_sys is untouched
-
-    let cred_resources = fuel_of(&chain, cred_sys);
-    assert_eq!(cred_resources.value, min_resource_buffer);
-
-    // The new account has the fuel the invite held for it.
-    let new_fuel = fuel_of(&chain, account!("alicealice"));
-    // Nobody else is told an account's fuel (gofractally/psibase#2113).
-    assert!(
-        Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-            .get_resources(account!("alicealice"))
-            .get()
-            .is_err(),
-        "another account was told alicealice's fuel"
-    );
-    assert!(new_fuel.value > 0, "the invited account has no fuel");
 
     Ok(())
 }

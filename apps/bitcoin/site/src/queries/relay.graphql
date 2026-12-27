@@ -1,6 +1,0 @@
-{
-  relay {
-    current network height time required first paused reason
-    blocks { height id time confirmations provable }
-  }
-}
