@@ -1293,6 +1293,10 @@ foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
         COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 600 TestUiEvents.${case}
     )
 endforeach()
+# KNOWN TO FAIL, gofractally/psibase#2423: the Rust node gives a first
+# subscriber the block whole and no EventsReset (above). Take this mark out
+# in the commit that lands it: the case then passes and the mark makes it
+# fail.
 set_tests_properties(rust-node-ui-events-test_first_subscriber_reads_again_once PROPERTIES WILL_FAIL TRUE)
 # A socket's sign-in ends when its token ends (gofractally/psibase#3381):
 # the cases of that file that end a token while its socket is open (given
