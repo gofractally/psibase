@@ -153,13 +153,14 @@ beforeAll(async () => {
     Object.defineProperty(window, "indexedDB", { configurable: true, value: fakeIndexedDb().idb });
     vi.stubGlobal("BroadcastChannel", undefined);
     // (Which store a write is of: this document's `localStorage` as its own methods see it, learnt by one read.)
-    let local: unknown;
+    const learnt: Storage[] = [];
     const probe = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage) {
-        local = this;
+        learnt.push(this);
         return null;
     });
     window.localStorage.getItem("which store");
     probe.mockRestore();
+    const local = learnt[0];
     const real = { setItem: Storage.prototype.setItem, removeItem: Storage.prototype.removeItem, clear: Storage.prototype.clear };
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
         const before = this.getItem(key);

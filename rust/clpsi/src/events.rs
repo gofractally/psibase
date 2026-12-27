@@ -116,6 +116,10 @@ const BLOCK_SUB: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub block: u32,
+    /// The block's time: its header's, seconds since 1970, AS THE NODE
+    /// SAID IT WITH THE BLOCK'S EVENTS ([`EventsOfBlock`]'s `time`). A
+    /// node says a block's own event in that block's message.
+    pub time: u32,
 }
 
 /// How the connection ends when the node sends a message that cannot be
@@ -156,13 +160,14 @@ fn body_parts(body: &[u8]) -> Option<(u64, u64, &[u8])> {
 /// The head a `BlockEvent` describes: `{blockNum u32, time i64, producer
 /// u64, commitNum u32, blockId [32], previous [32]}`, 88 bytes of fixed
 /// members behind the header of an extensible record (one byte here: the
-/// record is small).
-fn head_of(data: &[u8]) -> Option<Head> {
+/// record is small). `time`: the block's time as the message said it that
+/// the event came in.
+fn head_of(data: &[u8], time: u32) -> Option<Head> {
     const FIXED: usize = 88;
     let header = data.len().checked_sub(FIXED).filter(|h| *h <= 4)?;
     let fields = &data[header..];
     let block = u32::from_le_bytes(fields.get(0..4)?.try_into().ok()?);
-    Some(Head { block })
+    Some(Head { block, time })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -454,7 +459,7 @@ async fn serve(
                         for body in &block.events {
                             if let Some((_, ty, data)) = body_parts(body) {
                                 if ty & BLOCK_EVENT_BIT != 0 {
-                                    if let Some(head) = head_of(data) {
+                                    if let Some(head) = head_of(data, block.time) {
                                         let _ = events.send(Event::Head(head));
                                     }
                                 }
@@ -507,8 +512,15 @@ pub(crate) mod tests {
         id[28..].copy_from_slice(&0xdeadbeefu32.to_le_bytes());
         data.extend(id);
         data.extend([0u8; 32]);
-        let head = head_of(&data).unwrap();
-        assert_eq!(head, Head { block: 300 });
+        // (the same block's time as its message says it: whole seconds)
+        let head = head_of(&data, 1_799_999_200).unwrap();
+        assert_eq!(
+            head,
+            Head {
+                block: 300,
+                time: 1_799_999_200
+            }
+        );
     }
 
     fn from_hex(hex: &str) -> Vec<u8> {
@@ -675,6 +687,109 @@ pub(crate) mod tests {
         assert_eq!(format!("not live: {}", ended[0].1), said[2]);
         assert!(tokio::time::timeout(wait, server).await.unwrap().unwrap());
         running.abort();
+    }
+
+    /// An event's body and the node's own event of a block, as the node
+    /// declares the two records (psibase/UiEvent.hpp): packed by the
+    /// packer, for a test that plays the node.
+    #[derive(PsszPack)]
+    struct NodesEventBody {
+        service: AccountNumber,
+        r#type: u64,
+        #[psio(max = 2048)]
+        data: Vec<u8>,
+    }
+    #[allow(non_snake_case)]
+    #[derive(PsszPack)]
+    struct NodesBlockEvent {
+        blockNum: u32,
+        /// Microseconds since 1970.
+        time: i64,
+        producer: AccountNumber,
+        commitNum: u32,
+        blockId: [u8; 32],
+        previous: [u8; 32],
+    }
+
+    /// THE HEAD IS TOLD WITH THE TIME THE NODE SAYS WITH THE BLOCK'S
+    /// EVENTS (gofractally/psibase#2659: the last member of a block's
+    /// events, seconds since 1970). A node says a block's own event, "this
+    /// block became the head", in that block's message: the head the
+    /// driver is told is the event's block at the message's time. THE
+    /// FAULT: the message's time not handed on, so that an update of the
+    /// head says another time to a plugin, or none.
+    #[tokio::test]
+    async fn the_head_is_told_with_the_time_the_node_says_with_the_blocks_events() {
+        const TIME: u32 = 1_766_102_400;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            // (the client's first words: its token and the block subscription)
+            socket.next().await.unwrap().unwrap();
+            // Block 300 became the head: `transact`'s UI event with the
+            // block event's bit, in the events of block 300.
+            let event = NodesEventBody {
+                service: psibase::services::transact::SERVICE,
+                r#type: (1 << 56) | BLOCK_EVENT_BIT,
+                data: psio::to_pssz(&NodesBlockEvent {
+                    blockNum: 300,
+                    time: i64::from(TIME) * 1_000_000,
+                    producer: AccountNumber::from_exact("prod").unwrap(),
+                    commitNum: 290,
+                    blockId: [7; 32],
+                    previous: [6; 32],
+                }),
+            };
+            let said = [
+                EventSocketMessage::Subscribed(EventsSubscribed { block: 299 }),
+                EventSocketMessage::OfBlock(EventsOfBlock {
+                    block: 300,
+                    sub: BLOCK_SUB,
+                    events: vec![psio::to_pssz(&event)],
+                    time: TIME,
+                }),
+            ];
+            for message in &said {
+                socket
+                    .send(Message::Binary(psio::to_pssz(message).into()))
+                    .await
+                    .unwrap();
+            }
+            // Until the client goes.
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let node = Node::new(
+            &format!("http://psibase.localhost:{port}/"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        // (Held to the end: a client whose commands are gone stops.)
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node, receiver, events_tx));
+        let wait = std::time::Duration::from_secs(20);
+        let head = loop {
+            let event = tokio::time::timeout(wait, events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let Event::Head(head) = event {
+                break head;
+            }
+        };
+        assert_eq!(
+            head,
+            Head {
+                block: 300,
+                time: TIME
+            }
+        );
+        running.abort();
+        server.abort();
     }
 
     /// The record as the node declares it (services/local/XEvents.hpp):
