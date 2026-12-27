@@ -35,6 +35,7 @@
 #include <psibase/NativeVM.hpp>
 #include <psizam/debug/debug.hpp>
 #include <rapidjson/document.h>
+#include <set>
 #include <thread>
 #include "HostOfATest.hpp"
 #include "TempDirectory.hpp"
@@ -904,6 +905,372 @@ TEST_CASE("A service writes and removes the row of the index settings",
    CHECK_NOTHROW(host.kvRemove(handle, key));
    CHECK(!stored(key));
    CHECK_NOTHROW(host.kvRemove(handle, key));
+}
+
+// THE FURTHER CODE ENTRIES OF ACCOUNTS (gofractally/psibase#3374): native
+// table 34, one row an account beside its code row, which a privileged
+// service writes (`setcode`) and the node holds, at every put, to the one
+// canonical form (psibase::codeEntriesRowRefusal in nativeTables.hpp).
+// The same in the Rust node (verify_code_entries_row in
+// rust/node/psinode-native/src/native_functions.rs), whose tests these
+// two follow: a_privileged_service_writes_an_accounts_code_entries and
+// a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words
+// in rust/node/psinode-native/tests/native_functions.rs.
+namespace
+{
+   // The row of an account with these entries, packed: each a kind and
+   // the byte its hash is 32 of
+   std::vector<char> packedCodeEntries(
+       psibase::AccountNumber                                       account,
+       std::initializer_list<std::pair<std::uint8_t, std::uint8_t>> entries)
+   {
+      psibase::CodeEntriesRow row{.account = account};
+      for (const auto& [kind, byte] : entries)
+      {
+         psibase::CodeEntry entry{.kind = kind};
+         entry.hash.fill(byte);
+         row.entries.push_back(entry);
+      }
+      return psio::to_pssz(row);
+   }
+}  // namespace
+
+// A privileged service puts, changes, reads and removes an account's row
+// of code entries, and each write is counted for storage as any row a
+// service writes: by the row's key and value, and by the difference when
+// a row takes the place of another. A service without the privilege
+// opens no handle to `native`.
+TEST_CASE("A privileged service writes, reads and removes an account's code entries",
+          "[code-entries][service-writes]")
+{
+   using psibase::storageCost;
+   using psibase::StorageUsage;
+   NativeService               fixture;
+   auto                        mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                           mode};
+   auto                        action = fixture.action();
+   psibase::ActionTrace        trace;
+   psibase::ActionContext      context{transaction, action, trace};
+   HostOfATest    host{{
+       fixture.block.db,
+       transaction,
+       mode,
+          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
+       &context}};
+   // (a handle the service reads through too: a put through it answers
+   // with the size of the row that was there, -1 for none)
+   auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                             static_cast<uint32_t>(psibase::KvMode::readWrite));
+   const auto keyOf = [](const auto& value)
+   {
+      auto key = psio::to_key(value);
+      return std::vector<char>(key.begin(), key.end());
+   };
+   const auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::native, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+   // What the service reads under a key: the row, into a destination
+   // with room to spare, or none
+   const auto readBack = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      const std::uint32_t room = 256;
+      host.begin();
+      const auto keyAt = host.place(key);
+      const auto at    = host.place(std::vector<char>(room));
+      const auto full  = host.kvGet(handle, keyAt, HostOfATest::size(key), at,
+                                    static_cast<std::int32_t>(room), 0);
+      if (full < 0)
+         return std::nullopt;
+      REQUIRE(full <= room);
+      return std::vector<char>(host.memory.begin() + at, host.memory.begin() + at + full);
+   };
+   const auto refusal = [&](const std::vector<char>& key, const std::vector<char>& value,
+                            std::uint32_t flags = 0) -> std::string
+   {
+      try
+      {
+         host.kvPut(handle, key, value, flags);
+      }
+      catch (std::exception& e)
+      {
+         return e.what();
+      }
+      return "";
+   };
+   // What the transaction has counted since this was last asked
+   auto       counted = transaction.storageUsage;
+   const auto since   = [&]
+   {
+      const auto         now = transaction.storageUsage;
+      const StorageUsage result{now.objectiveAdded - counted.objectiveAdded,
+                                now.objectiveRemoved - counted.objectiveRemoved,
+                                now.writeOnlyAdded - counted.writeOnlyAdded,
+                                now.writeOnlyRemoved - counted.writeOnlyRemoved};
+      counted = now;
+      return result;
+   };
+
+   const psibase::AccountNumber alice{"alice"};
+   const psibase::AccountNumber bob{"bob"};
+   const auto                   key = keyOf(psibase::codeEntriesKey(alice));
+   CHECK(key == std::vector<char>{0, 34, 0, 0x09, 0x17, '\x8f', 0, 0, 0, 0, 0});
+   // (kind 1: the folder of the account's pages)
+   const auto one = packedCodeEntries(alice, {{1, 0xab}});
+   const auto two = packedCodeEntries(alice, {{1, 0xab}, {2, 0xcd}});
+   CHECK(one.size() == 54);
+   CHECK(two.size() == 92);
+   // No account has a row
+   REQUIRE(!stored(key));
+   CHECK(!readBack(key));
+
+   // A new row: its key and its value
+   CHECK(host.kvPut(handle, key, one) == -1);
+   CHECK(stored(key) == std::optional{one});
+   CHECK(readBack(key) == std::optional{one});
+   CHECK(since() == StorageUsage{storageCost(11, 54), 0, 0, 0});
+   // One entry more: the difference
+   CHECK(host.kvPut(handle, key, two) == 54);
+   CHECK(stored(key) == std::optional{two});
+   CHECK(readBack(key) == std::optional{two});
+   CHECK(since() == StorageUsage{storageCost(11, 92) - storageCost(11, 54), 0, 0, 0});
+   // Another hash under a kind: the row is as long as it was
+   const auto other = packedCodeEntries(alice, {{1, 0xef}, {2, 0xcd}});
+   CHECK(host.kvPut(handle, key, other) == 92);
+   CHECK(stored(key) == std::optional{other});
+   CHECK(since() == StorageUsage{0, 0, 0, 0});
+   // A put that is not to be written (flag 1: only where there is no row)
+   // is held to the same check and writes nothing; one that breaks no
+   // rule answers with the size of the row there
+   CHECK(refusal(key, packedCodeEntries(alice, {{2, 0xab}, {1, 0xcd}}), 1) ==
+         "CodeEntriesRow's kinds do not strictly rise");
+   CHECK(host.kvPut(handle, key, one, 1) == 92);
+   CHECK(stored(key) == std::optional{other});
+   // A row that breaks a rule is not written over the row, and nothing
+   // is counted: what was there stays
+   auto longer = two;
+   longer.push_back(0);
+   CHECK(refusal(key, longer) == "CodeEntriesRow has invalid format");
+   CHECK(refusal(key, {}) == "CodeEntriesRow has invalid format");
+   CHECK(refusal(key, packedCodeEntries(bob, {{1, 0xab}})) == "CodeEntriesRow has incorrect key");
+   CHECK(refusal(key, packedCodeEntries(alice, {})) ==
+         "CodeEntriesRow has no entry: an account with no entry has no row");
+   CHECK(stored(key) == std::optional{other});
+   CHECK(since() == StorageUsage{0, 0, 0, 0});
+   // One entry fewer: the difference, as removed
+   CHECK(host.kvPut(handle, key, one) == 92);
+   CHECK(stored(key) == std::optional{one});
+   CHECK(since() == StorageUsage{0, storageCost(11, 92) - storageCost(11, 54), 0, 0});
+   // Another account's row is another row
+   const auto bobsKey = keyOf(psibase::codeEntriesKey(bob));
+   const auto bobs    = packedCodeEntries(bob, {{7, 1}});
+   CHECK(host.kvPut(handle, bobsKey, bobs) == -1);
+   CHECK(stored(bobsKey) == std::optional{bobs});
+   CHECK(readBack(bobsKey) == std::optional{bobs});
+   CHECK(stored(key) == std::optional{one});
+   CHECK(since() == StorageUsage{storageCost(11, 54), 0, 0, 0});
+   // The row removed: an account with no entry has no row
+   CHECK_NOTHROW(host.kvRemove(handle, key));
+   CHECK(!stored(key));
+   CHECK(!readBack(key));
+   CHECK(since() == StorageUsage{0, storageCost(11, 54), 0, 0});
+   CHECK(stored(bobsKey) == std::optional{bobs});
+   // (the removal of a key with no row asks nothing and counts nothing)
+   CHECK_NOTHROW(host.kvRemove(handle, key));
+   CHECK(since() == StorageUsage{0, 0, 0, 0});
+
+   // A service without the privilege opens no handle to `native`: it
+   // neither puts a row nor removes one
+   HostOfATest plain{{fixture.block.db,
+                      transaction,
+                      mode,
+                      {.codeNum = fixture.service, .flags = 0},
+                      &context}};
+   for (auto wanted : {psibase::KvMode::read, psibase::KvMode::write, psibase::KvMode::readWrite})
+   {
+      CHECK_THROWS_WITH(plain.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                                     static_cast<uint32_t>(wanted)),
+                        Catch::Matchers::Equals("service may not open databases"));
+   }
+   CHECK(stored(bobsKey) == std::optional{bobs});
+}
+
+// Every put of a row of table 34 is held to the canonical form, whoever
+// makes it: a row that breaks a rule is refused in that rule's own words
+// (the library's, psibase::NotCodeEntries) with the node's cause for an
+// argument, and leaves what was there. The rows are those of
+// doc/consensus/vectors/code-entries.json, each as a service's put: where
+// its key has no row, and then over a row.
+TEST_CASE("A code entries row a service puts is taken or refused as the vectors say",
+          "[code-entries][service-writes]")
+{
+   std::ifstream in(PSIBASE_CODE_ENTRIES_VECTORS, std::ios::binary);
+   REQUIRE(in.good());
+   const std::string   text{std::istreambuf_iterator<char>{in}, {}};
+   rapidjson::Document file;
+   file.Parse(text.data(), text.size());
+   REQUIRE(!file.HasParseError());
+   REQUIRE(file.HasMember("rows"));
+   REQUIRE(file["rows"].Size() >= 55);
+   // THE CAUSE of each refusal is the node's cause for an argument (8,
+   // `causes` of host-api.json; the vector file states it), never the
+   // service's own abort (0)
+   REQUIRE(file["put"]["cause"].GetUint() == 8);
+   REQUIRE(static_cast<std::uint32_t>(psibase::Cause::argument) == 8);
+
+   NativeService               fixture;
+   auto                        mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                           mode};
+   auto                        action = fixture.action();
+   psibase::ActionTrace        trace;
+   psibase::ActionContext      context{transaction, action, trace};
+   HostOfATest    host{{
+       fixture.block.db,
+       transaction,
+       mode,
+          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
+       &context}};
+   auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                             static_cast<uint32_t>(psibase::KvMode::write));
+   // (lower-case hex)
+   const auto unhex = [](const rapidjson::Value& v)
+   {
+      REQUIRE(v.IsString());
+      const auto digit = [](char c) -> unsigned { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      const std::string_view hex{v.GetString(), v.GetStringLength()};
+      std::vector<char>      out;
+      for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+         out.push_back(static_cast<char>(digit(hex[i]) << 4 | digit(hex[i + 1])));
+      return out;
+   };
+   const auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::native, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+   // What a put ends with: nothing, or the words and the node's cause
+   // (none: the failure is not the node's)
+   struct Refusal
+   {
+      std::string                   text;
+      std::optional<psibase::Cause> cause;
+   };
+   const auto put = [&](const std::vector<char>& key,
+                        const std::vector<char>& value) -> std::optional<Refusal>
+   {
+      try
+      {
+         host.kvPut(handle, key, value);
+      }
+      catch (const psibase::Failure& failure)
+      {
+         return Refusal{failure.what(), failure.cause};
+      }
+      catch (const std::exception& e)
+      {
+         return Refusal{e.what(), std::nullopt};
+      }
+      return std::nullopt;
+   };
+   // The table is the key's first two bytes, and every key of table 34
+   // reaches this check whatever follows them (another index, a longer
+   // key). A key that is not of table 34 does not: such a put ends with
+   // another table's refusal, and the case is the library's alone.
+   const auto ofTheTable = [](const std::vector<char>& key)
+   { return key.size() >= 2 && key[0] == 0 && key[1] == 34; };
+
+   // Where the key has no row: taken and stored as it is, or refused in
+   // the file's words with that cause, nothing stored
+   std::size_t           taken = 0, refused = 0, elsewhere = 0;
+   std::set<std::string> words;
+   for (const auto& c : file["rows"].GetArray())
+   {
+      INFO(c["name"].GetString());
+      const auto        key     = unhex(c["key"]);
+      const auto        value   = unhex(c["value"]);
+      const std::string outcome = c["outcome"].GetString();
+      const auto        error   = put(key, value);
+      if (!ofTheTable(key))
+      {
+         REQUIRE(error.has_value());
+         REQUIRE(c.HasMember("why"));
+         CHECK(error->text != c["why"].GetString());
+         ++elsewhere;
+         continue;
+      }
+      if (outcome == "accepted")
+      {
+         CHECK(!error);
+         CHECK(stored(key) == std::optional{value});
+         CHECK_NOTHROW(host.kvRemove(handle, key));
+         ++taken;
+      }
+      else
+      {
+         REQUIRE(outcome == "refused");
+         REQUIRE(error.has_value());
+         CHECK(error->text == c["why"].GetString());
+         CHECK(error->cause == std::optional{psibase::Cause::argument});
+         words.insert(error->text);
+         ++refused;
+      }
+      CHECK(!stored(key));
+   }
+   // (a case for each rule; 9 rows taken, 43 refused and 3 under keys of
+   // no row of this table when this was written)
+   CHECK(words.size() == 7);
+   CHECK(taken >= 9);
+   CHECK(refused >= 43);
+   CHECK(elsewhere == 3);
+
+   // Where the account has a row: a refused put leaves it as it was, and
+   // leaves no row under a key of its own
+   const psibase::AccountNumber alice{"alice"};
+   const auto                   aliceKey = psio::to_key(psibase::codeEntriesKey(alice));
+   const std::vector<char>      there(aliceKey.begin(), aliceKey.end());
+   const auto                   good = packedCodeEntries(alice, {{1, 0xab}, {2, 0xcd}});
+   CHECK(!put(there, good));
+   REQUIRE(stored(there) == std::optional{good});
+   std::size_t over = 0, wider = 0;
+   for (const auto& c : file["rows"].GetArray())
+   {
+      INFO(c["name"].GetString() << ", over a row");
+      const auto key = unhex(c["key"]);
+      if (!ofTheTable(key) || std::string{c["outcome"].GetString()} != "refused")
+         continue;
+      const auto error = put(key, unhex(c["value"]));
+      REQUIRE(error.has_value());
+      CHECK(error->text == c["why"].GetString());
+      CHECK(error->cause == std::optional{psibase::Cause::argument});
+      CHECK(stored(there) == std::optional{good});
+      if (key != there)
+      {
+         CHECK(!stored(key));
+      }
+      else
+         ++over;
+      // (a row with a member this node does not know: refused for its
+      // format, as any bytes that are not exactly a packed row)
+      if (c.HasMember("skipping"))
+      {
+         CHECK(key == there);
+         CHECK(error->text == "CodeEntriesRow has invalid format");
+         ++wider;
+      }
+   }
+   // (29 of the refused rows are under that account's key)
+   CHECK(over >= 29);
+   CHECK(wider >= 4);
+   // Only the rows were at fault: the row's removal is taken
+   CHECK_NOTHROW(host.kvRemove(handle, there));
+   CHECK(!stored(there));
 }
 
 // A service's ordinary write does not check what a row declares
