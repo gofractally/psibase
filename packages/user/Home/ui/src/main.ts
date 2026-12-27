@@ -2517,7 +2517,7 @@ const fillTop = () => {
 
     const me = $<HTMLButtonElement>("me");
     me.setAttribute("aria-expanded", String(panel === "me"));
-    // NOBODY IS SIGNED IN: this place is THE CALL TO SIGN UP OR SIGN IN, and not a menu (arrive.ts `accountControl`).
+    // NOBODY IS SIGNED IN: this place is THE CALL TO SIGN IN, and not a menu (arrive.ts `accountControl`).
     const call = accountControl(knownWho(answered, who));
     // (Not known yet who is there: no call and no menu, and no press is taken.)
     me.disabled = call.is === "wait";
@@ -3629,7 +3629,7 @@ document.addEventListener("click", (event) => {
             // (Home is the home screen: the store's list, where it was up, is put away.)
             return goHome();
         case "account":
-            // (Nobody is signed in: the control is the call to sign up or sign in, and a press makes that round,
+            // (Nobody is signed in: the control is the call to sign in, and a press makes that round,
             // back to this address. Never the account's menu: there is no account.)
             // (Not known yet who is there: the press is not taken.)
             if (!answered) return;

@@ -1,7 +1,7 @@
 // HOME'S "SIGN OUT" ENDS THE ACCOUNT'S SESSION AT EVERY APP (host/sign-out.ts), walked on a node as a person does
 // it: one browser, two people one after the other. Headless, one window size (1280x800).
 //
-//   1. ONE signs up by passkey from Home ("Sign up / Sign in").
+//   1. ONE signs up by passkey from Home (the bar's "Sign in", and "New here?" on the sign-in page).
 //   2. ONE opens the wallet and Profile AT THEIR OWN ADDRESSES, in a tab, as a bookmark or a link from outside Home
 //      opens them (an app shown inside Home takes no session of its own; one opened at its own address does). WHICH
 //      HOSTS THEN HOLD A SESSION AS ONE is read from the browser's own cookies and written down: Home's, the
@@ -455,9 +455,9 @@ const signUp = async (p, name) => {
 
 // ====================================================================== the walk
 let first;
-await step(`1. ${ONE} signs up by passkey from Home's "Sign up / Sign in": in Home as ${ONE}`, async () => {
+await step(`1. ${ONE} signs up by passkey from Home's "Sign in": in Home as ${ONE}`, async () => {
     await page.goto(`${HOME}/`);
-    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page, New here?");
     const home = await signUp(page, ONE);
@@ -476,13 +476,14 @@ await step(`1. ${ONE} signs up by passkey from Home's "Sign up / Sign in": in Ho
  * `press`: one that is not in the window as it stands (on another page of the home screen) is a RED, and an app in a
  * folder has no icon there to press; these people have few apps and arrange none. Its frame.
  *
- * HOME HAS SHOWN SOMETHING OF ITS OWN FIRST: its home screen, or an app in front. Right after a sign-up by an invite
- * Home shows neither: only its bar over its plain ground, until the invite's record has answered, and then the
- * welcome's first step comes to the front (Home's main.ts, `invitedBy` and `stepWelcome`). A person has nothing to go
- * by in that moment and presses nothing; a walk that pressed the menu's "Home" then had the welcome come to the front
- * AFTER its press, over the home screen it went on to wait for (measured: the record's answer held back 8 s in the
- * page, the press came first 3 times of 3 and the icon was never there to press). So the walk waits for what the
- * person waits for, a state and no length of time, and then does what it did.
+ * HOME HAS SHOWN SOMETHING OF ITS OWN FIRST: its home screen, or an app in front. Right after a sign-up Home shows
+ * neither: only its bar over its plain ground, until the store has said which apps are the account's, and then the
+ * welcome's first step comes to the front (Home's desk.ts `welcomeOnStart`, main.ts `stepWelcome`). A person has
+ * nothing to go by in that moment and presses nothing; a walk that pressed the menu's "Home" then had the welcome come
+ * to the front AFTER its press, over the home screen it went on to wait for (measured when Home also waited there for
+ * the record of the invite, which it reads no longer: that answer held back 8 s in the page, the press came first 3
+ * times of 3 and the icon was never there to press). So the walk waits for what the person waits for, a state and no
+ * length of time, and then does what it did.
  */
 const openInHome = async (p, app) => {
     const screen = p.locator("#launcher-root:not([hidden]) #track");
@@ -576,7 +577,7 @@ const ended = async (n, app, token) => {
         return now;
     }, { fatal: false });
 };
-const signedOutHome = async (p) => (await atHomeAs(p, null)) && ((await p.locator("#welcome:not([hidden])").isVisible().catch(() => false)) || (await p.getByText("Sign up / Sign in", { exact: true }).first().isVisible().catch(() => false)));
+const signedOutHome = async (p) => (await atHomeAs(p, null)) && ((await p.locator("#welcome:not([hidden])").isVisible().catch(() => false)) || (await p.getByText("Sign in", { exact: true }).first().isVisible().catch(() => false)));
 
 // ====================================================================== the other walk: a host that will not
 if (REFUSE) {
@@ -620,7 +621,7 @@ if (REFUSE) {
         await press(page, "#leave-go", "the sign-in page's question, Log out?");
         await until(`Home as nobody after "Log out"`, () => signedOutHome(page));
         const before = (await sessions()).some((s) => s.app === REFUSE);
-        await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+        await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
         await until(`${REFUSE}'s session cookie gone, with a sign-in page open`, async () => hostOf(page) === `supervisor.${root}` && !(await sessions()).some((s) => s.app === REFUSE), 30000);
         const left = await noted();
         check(!left.includes(REFUSE), `${REFUSE} is still noted: ${left.join(", ")}`);
@@ -701,7 +702,7 @@ for (const { app } of held.filter((s) => s.app !== "home")) {
 let second;
 await step(`5. ${TWO} signs up at Home in the same browser: in Home as ${TWO}, and nothing on the way offers to go on as ${ONE} without the passkey`, async () => {
     await page.goto(`${HOME}/`);
-    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     // (The sign-in page of a browser that lists an account: the way to a new one is a row under the accounts.)
     const fresh = page.locator('#view-welcome:not([hidden]) #start-providers button, #acct-list:not([hidden]) [data-signup="provider"]').first();
@@ -876,7 +877,7 @@ await step(`7c. the supervisor's own host: GET /common/whoami with the token the
     // account its record marks as signed out (no \`endOwn\`, or one that does not find the account the frame noted):
     // the token stays the account's at the node for as long as it lives, whoever opens the sign-in page.
     const before = await ask();
-    await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+    await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
     let now = before;
     await until(`the token given up at the node, with a sign-in page open`, async () => hostOf(page) === `supervisor.${root}` && (now = await ask()) === NOBODY, 30000).catch(() => {});
     check(now === NOBODY, `the token ${ONE}'s cookie held at the supervisor's own host is still taken with the sign-in page open (${short(page.url())}): it answers ${now}`);

@@ -199,7 +199,7 @@ const storeShows = async (app, where) => {
 };
 
 /**
- * Sign-up with the development provider, begun by the bar's own call ("Sign up / Sign in") in `tab`. The sign-up service makes an
+ * Sign-up with the development provider, begun by the bar's own call ("Sign in") in `tab`. The sign-up service makes an
  * invite; the name is chosen on the invite's own page, whose button opens the vault's window for the passkey. THE
  * PERSON GOES ON IN THAT WINDOW: it ends in Home, signed in. The invite's page (what `tab` became) is closed.
  * Returns `{ tab, landed }`: the window, with its passkeys, and the first address of Home it was at.

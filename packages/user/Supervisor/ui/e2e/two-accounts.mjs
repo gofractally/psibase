@@ -178,7 +178,7 @@ const signUp = async (name, start) => {
 await step(`${NAME} signs up by the host's sign-up, from Home: in Home as ${NAME}`, async () => {
     await page.goto(`${origin("home")}/`);
     await signUp(NAME, async () => {
-        await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
+        await press(page, page.getByText("Sign in", { exact: true }).first(), "Home, signed out");
         await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
         await press(page, "#view-welcome:not([hidden]) #start-providers button >> nth=0", "the sign-in page, New here?");
     });

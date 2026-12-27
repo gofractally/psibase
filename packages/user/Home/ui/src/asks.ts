@@ -4,7 +4,7 @@ import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/ac
 // Home's page asks other apps through its own host (its content policy lets it ask nowhere else), and it does so
 // FOR THE PERSON WHO IS SIGNED IN: their apps, the pictures of those, the network's profile, a download. With
 // nobody signed in there is nobody to ask for, and Home asks nothing: it shows its welcome, with the call to sign
-// up or sign in, and frames an app's own page as it does for anybody. What a visitor sees of an app (the store's
+// in, and frames an app's own page as it does for anybody. What a visitor sees of an app (the store's
 // list and its pictures, say) is that app's own page, asking its own host.
 //
 // THIS FILE IS THE ONE PLACE AN ADDRESS OF THAT KIND IS MADE. Every request of Home's for something of another app

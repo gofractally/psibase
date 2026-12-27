@@ -390,11 +390,12 @@ export const helloTo = (who: string | null, carrier: boolean): { account: string
 
 /**
  * THE BAR'S ACCOUNT CONTROL. With an account it is that account's menu. WITH NOBODY SIGNED IN IT IS THE CALL TO SIGN
- * UP OR SIGN IN, in the same place: one press, to the network's own round, and no menu of an account's things. It is
- * the one such call the dock has while an app is in front (the note over an app that asks for sign-in points to it).
+ * IN, in the same place: one press, to the network's own round, and no menu of an account's things. It is the one
+ * such call the dock has while an app is in front (the note over an app that asks for sign-in points to it). THE DOCK
+ * SAYS NOTHING OF HOW AN ACCOUNT IS GOT: the sign-in page the call leads to says that.
  * WHILE IT IS NOT KNOWN WHO IS THERE (`undefined`, see `knownWho`) it is neither, and takes no press.
  */
-export const SIGN_CALL = "Sign up / Sign in";
+export const SIGN_CALL = "Sign in";
 export const accountControl = (who: string | null | undefined): { is: "menu" } | { is: "call"; label: string } | { is: "wait" } =>
     who === undefined ? { is: "wait" } : who ? { is: "menu" } : { is: "call", label: SIGN_CALL };
 

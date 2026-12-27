@@ -1983,11 +1983,13 @@ down becomes the call to signup/signin".
   slot is covered ("left for another page", with Reload). Not walked, and
   not mended: it needs the node to say how a path is served to nobody.
 - **Nothing is kept** for a visitor: no place, no open apps, no settings.
-- **The bar's account control is the call "Sign up / Sign in"** while nobody
+- **The bar's account control is the call "Sign in"** while nobody
   is signed in: the same button, in the same place (the bar is laid out as
   for an account, wide and narrow), one press to the network's own sign-in
   round with the tab's address to come back to. It is not a menu and opens no
-  panel (`arrive.ts` `accountControl`). The network's button, which lists an
+  panel (`arrive.ts` `accountControl`). (Until 2026-12-27 it read "Sign up /
+  Sign in". The dock says nothing of how an account is got: the sign-in page
+  it leads to says that.) The network's button, which lists an
   account's apps, lists nothing for a visitor: with an app in front a press
   goes back to the welcome.
 - **"You were going to @app … Sign in first" is gone**: the app's address is
@@ -1998,7 +2000,7 @@ the dock frames only apps the account installed, and an address that names
 any other account's site gets a plain line and a link to a tab of its own.
 For a visitor there is no list to go by and the node is not asked, so ANY
 account that makes its host public is framed under the dock's bar at
-`home/@<account>/`, beside the bar's "Sign up / Sign in". The page is told
+`home/@<account>/`, beside the bar's "Sign in". The page is told
 nothing and can reach nothing of the dock's; what it gains is the look of
 standing inside the network's own page.
 
