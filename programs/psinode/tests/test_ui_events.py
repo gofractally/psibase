@@ -44,6 +44,10 @@ SERVICE = 'tokens'
 # How a socket is closed whose token the node does not take, or no longer
 # takes (services/local/XEvents.hpp): the close frame's code and reason
 INVALID_TOKEN = (4401, 'invalid_token')
+# How a page of one app's host is answered when it asks another app's host
+# (services/system/HttpServerRequest.hpp, betweenHostsRefusal): status 403,
+# and a body in which these words are
+REFUSED_BETWEEN_HOSTS = "a page may not ask another app's host"
 
 def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)
@@ -1244,6 +1248,193 @@ class TestUiEvents(unittest.TestCase):
         self.assertFalse(await told_of_blocks(cookie))
         self.assertFalse(await told_of_blocks({**cookie, **page_of('x-events')}))
         self.assertFalse(await told_of_blocks({**cookie, **page_of(SERVICE)}))
+
+    # WHAT A PAGE MAY ASK OVER ITS SOCKET (gofractally/psibase#3424). A
+    # query on the socket is a request to the service it names, and it is
+    # to be held to what a request of the page that opened the socket is
+    # held to. A page of one app's host that asks another app's host is
+    # refused, 403, whatever token the request carries (`betweenHosts`,
+    # services/system/HttpServerRequest.hpp): what it wants of another
+    # service it asks through its own host, and is answered there as
+    # nobody. A socket that such a page opened is to be refused the same
+    # where it asks another app's service, also where it has said a token
+    # the node takes: a token said on a socket is otherwise read as its
+    # account at every service, for a page whose own requests are refused
+    # at every app's host but its own. The page that opened a socket is
+    # known by the Origin of the opening request, which a browser writes
+    # and a page cannot. Two cases share what follows: the refusal, and
+    # what the refusal is to leave as it is.
+    def page_queries(self, t):
+        '''What the two cases ask with, on the node of `socket_owners`: one query of the
+        token service, which that service answers to alice and to nobody else, as a request
+        of its own and as a message on a socket; the row in an answer to it; a query of the
+        emitter on a socket; and what a socket was sent of the emitter's three events.'''
+        tokens, emitter = account_to_number(SERVICE), account_to_number(EMITTER)
+        # The row at alice's own address of the chain's first token, which
+        # she made and holds from the boot (TestUsers). The token service
+        # reads an address to its trustee, to its beneficiary and to an
+        # issuer that sees all, alice each time here, and refuses everybody
+        # else, nobody among them: "permission denied"
+        own_row = ('{ address(tokenId: 1, trustee: "alice", beneficiary: "alice",'
+                   ' kind: 0, tag: "0") { trustee } }')
+        def direct(headers):
+            # (status, body) of that query as a request of its own to the
+            # token service's host, with these headers, from a client that
+            # keeps no cookie
+            with t.a.new_api().post('/graphql', SERVICE, data=own_row, headers={
+                    'Content-Type': 'application/graphql', **headers}) as reply:
+                return reply.status_code, reply.text
+        async def result(ws, sub):
+            # The next message, a packed QueryResult under `sub`: (status, body)
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, got, _, status, at = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, got, at), (RESULT, 14, sub, 14))
+            return status, bytes(message[5 + at:])
+        async def of_tokens(ws, sub, token=None):
+            # ONE message: that query of the token service under `sub`, and
+            # with it the token where one is given. (status, body)
+            await ws.send(request(token=token, query=Query(sub, tokens, body=own_row)))
+            status, body = await result(ws, sub)
+            return status, body.decode(errors='replace')
+        async def of_emitter(ws, sub, token=None):
+            # The same of the emitter, for the chain's head, which this
+            # file's other cases ask of it: the status
+            await ws.send(request(token=token, query=Query(
+                sub, emitter, target='/common/tapos/head', method='GET')))
+            return (await result(ws, sub))[0]
+        def row(answer):
+            # The row in an answer to the query of the token service: the
+            # answer is 200, a GraphQL response with no error in it
+            status, body = answer
+            self.assertEqual(status, 200, body)
+            reply = json.loads(body)
+            self.assertNotIn('errors', reply, body)
+            return reply['data']['address']
+        async def told(ws):
+            # What the socket is sent of the emitter's three events (`emit`
+            # of `socket_owners`), up to the public one, which is the last
+            # and which every socket that listens to the emitter is sent:
+            # [(the number it came under, its text)]
+            got = []
+            while 'for all' not in [text for _, text in got]:
+                message = await asyncio.wait_for(ws.recv(), 15)
+                self.assertEqual(message[0], EVENTS)
+                _, _, _, sub = struct.unpack_from('<BIII', message, 0)
+                got += [(sub, data.decode()) for service, _, data in parse(message)[2]
+                        if service == emitter]
+            return got
+        return types.SimpleNamespace(direct=direct, of_tokens=of_tokens, of_emitter=of_emitter,
+                                     row=row, told=told)
+
+    @testutil.psinode_test
+    async def test_query_from_one_apps_page_to_another_apps_service_is_answered_403(
+            self, cluster):
+        # A page of the emitter's host asks the token service for what that
+        # service answers to alice alone, with a token of alice's that the
+        # node takes. As a request of its own it is refused: 403 and the
+        # words of `betweenHosts`, the token notwithstanding. The same
+        # query on a socket that the same page opened is to be refused the
+        # same, in the ordinary answer frame and under its own number:
+        # where the token was said alone, as the socket's first message
+        # (as the supervisor's one socket says it), and where it comes
+        # with the query, in one message (as a feed of many apps says each
+        # app's).
+        #
+        # RED UNTIL gofractally/psibase#3424 IS MENDED (this paragraph goes
+        # with the mend). As read in the services, the query over the
+        # socket is answered today, 200 and alice's row: x-events builds
+        # the request with no Origin, and `HttpServer::query` does not ask
+        # `betweenHosts`. The first status read from a socket is where the
+        # case fails.
+        #
+        # Not asked here, because the issue leaves both to the mend: what
+        # such a page's query is answered on a socket that has said no
+        # token, and whether a refused query leaves the socket a
+        # subscription to the events of the service it named.
+        #
+        # Fails if a query from a page of one app's host to another app's
+        # service is answered (any status but 403; today 200), if it is
+        # refused in other words than the request of its own is, and if
+        # the socket is closed for it instead (the read of the answer ends
+        # with the close).
+        t = self.socket_owners(cluster)
+        q = self.page_queries(t)
+        page = t.page_of(EMITTER)
+
+        # As a request of its own
+        status, body = q.direct({**page, **t.bearer(t.alice)})
+        self.assertEqual(status, 403, body)
+        self.assertIn(REFUSED_BETWEEN_HOSTS, body)
+
+        # On a socket that the same page opened
+        async with open_socket(t.a, t.url, page) as ws_first, \
+                   open_socket(t.a, t.url, page) as ws_with:
+            await ws_first.send(request(token=t.alice))
+            for ws, token in ((ws_first, None), (ws_with, t.alice)):
+                status, body = await q.of_tokens(ws, 5, token=token)
+                self.assertEqual(status, 403, body)
+                self.assertIn(REFUSED_BETWEEN_HOSTS, body)
+
+    @testutil.psinode_test
+    async def test_query_from_the_services_page_or_the_supervisors_is_the_account(
+            self, cluster):
+        # WHAT THE REFUSAL OF THE CASE ABOVE IS TO LEAVE AS IT IS, so that
+        # it is not made by refusing every socket that a page opened, or by
+        # reading such a socket as nobody. Three sockets, each opened by a
+        # page and each with alice's token:
+        #
+        # - a page of the token service's OWN host asks the token service
+        #   the query of the case above, and is answered alice's row. Only
+        #   the page that opened the socket differs from that case;
+        # - a page of the emitter's host asks the EMITTER, its own service:
+        #   answered, and read as alice (what the emitter emits for alice
+        #   alone comes under the query's number);
+        # - the SUPERVISOR's page, which acts for the person at every app,
+        #   says the token once, as the socket's first message, and asks
+        #   one service after another under it: the token service answers
+        #   alice's row, and the query of the emitter is read as alice.
+        #   Plugins of many apps ask their own services under that one
+        #   token, so a rule made by the opening page's host has to leave
+        #   the supervisor's host this.
+        #
+        # (That the row is alice's alone is held first: asked with no token,
+        # the token service refuses.)
+        #
+        # Fails if the refusal is made for every socket that a page opened,
+        # or for every query of the token service (the first socket is
+        # refused); if a socket that an app's page opened is read as nobody
+        # (the token service refuses the first socket, and the second is
+        # sent 'for all' alone); if the supervisor's page is held as an
+        # app's page is (its query of the token service is refused); and if
+        # a socket's token is taken at one service only (the third
+        # socket's second query is refused, or is sent 'for all' alone).
+        t = self.socket_owners(cluster)
+        q = self.page_queries(t)
+        alices = {'trustee': 'alice'}
+
+        # As a request of its own, from a client that names no page:
+        # alice's row with alice's token, a refusal by the service with none
+        self.assertEqual(q.row(q.direct(t.bearer(t.alice))), alices)
+        self.assertIn('permission denied', q.direct({})[1])
+
+        async with open_socket(t.a, t.url, t.page_of(SERVICE)) as ws_own, \
+                   open_socket(t.a, t.url, t.page_of(EMITTER)) as ws_page, \
+                   open_socket(t.a, t.url, t.page_of('supervisor')) as ws_host:
+            # The token service's own page asks the token service
+            self.assertEqual(q.row(await q.of_tokens(ws_own, 5, token=t.alice)), alices)
+            # A page of the emitter's host asks the emitter
+            self.assertEqual(await q.of_emitter(ws_page, 6, token=t.alice), 200)
+            # The supervisor's page: the token, then one service after another
+            await ws_host.send(request(token=t.alice))
+            self.assertEqual(q.row(await q.of_tokens(ws_host, 7)), alices)
+            self.assertEqual(await q.of_emitter(ws_host, 8), 200)
+
+            # The two queries of the emitter were read as alice: each of the
+            # two sockets is sent, under its query's number, what is for
+            # alice alone and what is for everybody
+            await t.emit()
+            self.assertEqual(await q.told(ws_page), [(6, 'for alice'), (6, 'for all')])
+            self.assertEqual(await q.told(ws_host), [(8, 'for alice'), (8, 'for all')])
 
     @testutil.psinode_test
     async def test_query_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
