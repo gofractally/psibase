@@ -1,0 +1,816 @@
+//! The query service on a tester chain: what a reader is answered, and
+//! who is answered.
+//!
+//! Run by `cargo-psibase --manifest-path <this crate's Cargo.toml> test`.
+//! The services the chain runs are the ones of the Producers package in
+//! the package set the tester is given, not these crates as they are
+//! being tested: the package is built from them first.
+//!
+//! A question is asked as a client asks it: psio's client fetches the
+//! schema the service publishes (`GET /pql-schema`), compiles the text
+//! against it, posts the compiled query (`POST /pql`) and writes the
+//! answer out as a GraphQL response. In that text an account is its name
+//! and bytes are hex digits; in the answer itself they are a number and
+//! bytes. Each test names in its comment the fault of the service it is
+//! there to catch.
+#![allow(non_snake_case)]
+
+use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
+use p256::pkcs8::EncodePublicKey;
+use producers_core::{Change, APPLIED, NO, REFUSED, WITHDRAWN, YES};
+use producers_service::Wrapper as Producers;
+use psibase::*;
+use psio::pssz::BoundedList;
+use serde_json::{json, Value};
+
+/// The service's own account, and the name its queries are asked at.
+const PRODUCERS: AccountNumber = account!("producers");
+
+/// The producer a tester chain is booted with: an open account with no
+/// block key, never a registered candidate.
+const A: AccountNumber = PRODUCER_ACCOUNT;
+const B: AccountNumber = account!("bob");
+const C: AccountNumber = account!("carol");
+const D: AccountNumber = account!("dave");
+const X: AccountNumber = account!("xavier");
+const Y: AccountNumber = account!("yolanda");
+const STRANGER: AccountNumber = account!("stranger");
+
+// What the service says when it refuses.
+const SIGN_IN: &str = "not authorized: sign in to read the producers";
+const FOR_PRODUCERS: &str = "not authorized: for the producers";
+
+// ---------------------------------------------------------------------
+// The chain.
+
+fn status(chain: &Chain) -> StatusRow {
+    chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .unwrap()
+}
+
+/// The producers in force.
+fn in_force(chain: &Chain) -> Vec<AccountNumber> {
+    let current = status(chain).consensus.current;
+    current.data.producers().iter().map(|p| p.name).collect()
+}
+
+/// The block being built, in which the next transaction runs: its number
+/// and its time in seconds.
+fn here(chain: &Chain) -> (u32, u32) {
+    let status = status(chain);
+    (status.current.blockNum, status.current.time.ticks())
+}
+
+/// Finishes blocks until no decided set is waiting to take over.
+fn settle(chain: &Chain) {
+    for _ in 0..20 {
+        chain.start_block();
+        if status(chain).consensus.next.is_none() {
+            return;
+        }
+    }
+    panic!("a decided set did not take over in 20 blocks");
+}
+
+// ---------------------------------------------------------------------
+// What is sent: each action in a transaction and a block of its own.
+
+fn address(account: AccountNumber) -> String {
+    format!("https://{account}.example")
+}
+
+/// `account` registers with no block key.
+fn register(chain: &Chain, account: AccountNumber) {
+    Producers::push_from(chain, account)
+        .regCandidate(address(account), Claim::default(), Vec::new())
+        .get()
+        .unwrap();
+    chain.start_block();
+}
+
+/// A new open account, registered as a candidate with no block key.
+fn candidate(chain: &Chain, account: AccountNumber) {
+    chain.new_account(account).unwrap();
+    register(chain, account);
+}
+
+fn key(n: u8) -> SigningKey {
+    SigningKey::from_bytes((&[n; 32]).into()).unwrap()
+}
+
+/// A new open account, registered as a candidate with a block key it
+/// has proven: the claim it registered.
+fn keyed_candidate(chain: &Chain, account: AccountNumber, key: &SigningKey) -> Claim {
+    let public = key
+        .verifying_key()
+        .to_public_key_der()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let claim = Claim {
+        service: verifier_for(&public).unwrap(),
+        rawData: public.into(),
+    };
+    let signature: Signature = key
+        .sign_prehash(&candidate_key_digest(account, &claim))
+        .unwrap();
+    // The verifiers only accept the low-S form.
+    let proof = signature
+        .normalize_s()
+        .unwrap_or(signature)
+        .to_bytes()
+        .to_vec();
+    chain.new_account(account).unwrap();
+    Producers::push_from(chain, account)
+        .regCandidate(address(account), claim.clone(), proof)
+        .get()
+        .unwrap();
+    chain.start_block();
+    claim
+}
+
+/// `sender` proposes `change`: the number of the decision.
+fn propose(chain: &Chain, sender: AccountNumber, change: Change) -> u32 {
+    let id = Producers::push_from(chain, sender)
+        .propose(change)
+        .get()
+        .unwrap();
+    chain.start_block();
+    id
+}
+
+fn vote(chain: &Chain, sender: AccountNumber, id: u32, vote: u8) {
+    Producers::push_from(chain, sender)
+        .vote(id, vote)
+        .get()
+        .unwrap();
+    chain.start_block();
+}
+
+fn set_of(bft: bool, producers: &[AccountNumber]) -> Change {
+    Change::Set {
+        bft,
+        producers: BoundedList(producers.to_vec()),
+    }
+}
+
+/// Makes the chain's producers `prod` and `others`, in that order, under
+/// BFT or else CFT: the others register, the one producer decides the
+/// set (decision 1), and blocks are finished until it is in force.
+fn network(chain: &Chain, others: &[AccountNumber], bft: bool) {
+    settle(chain);
+    let mut all = vec![A];
+    for account in others {
+        candidate(chain, *account);
+        all.push(*account);
+    }
+    assert_eq!(propose(chain, A, set_of(bft, &all)), 1);
+    settle(chain);
+    assert_eq!(in_force(chain), all, "the set did not take over");
+}
+
+// ---------------------------------------------------------------------
+// What is asked.
+
+/// One request of the query service's doors with `login` (empty: as
+/// nobody): the reply's bytes. `via`: the request says another app's
+/// page passed it on.
+fn door(
+    chain: &Chain,
+    login: &str,
+    via: bool,
+    post: psio::graphql::Post,
+) -> Result<Vec<u8>, String> {
+    let mut headers = Vec::new();
+    if !login.is_empty() {
+        headers.push(HttpHeader::new("Authorization", &format!("Bearer {login}")));
+    }
+    if via {
+        headers.push(HttpHeader::new("X-Psibase-Via", "another-app"));
+    }
+    let (method, target, content_type, body) = match post {
+        psio::graphql::Post::Schema => ("GET", "/pql-schema", "", Vec::new()),
+        psio::graphql::Post::Query(body) => {
+            ("POST", "/pql", "application/octet-stream", body.to_vec())
+        }
+    };
+    let reply = chain
+        .http(&HttpRequest {
+            host: format!("{PRODUCERS}.psibase.io"),
+            method: method.into(),
+            target: target.into(),
+            contentType: content_type.into(),
+            body: body.into(),
+            headers,
+        })
+        .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!(
+            "status {}: {}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        ));
+    }
+    Ok(reply.body.to_vec())
+}
+
+/// A query as `user` (nobody, for `None`): the whole reply, `data` and,
+/// for the fields that were refused, `errors`.
+fn ask_via(chain: &Chain, user: Option<AccountNumber>, via: bool, query: &str) -> Value {
+    let login = user
+        .map(|user| chain.login(user, PRODUCERS).unwrap())
+        .unwrap_or_default();
+    let handlers = psibase::schema_handlers();
+    let answer = psio::graphql::Client::plain_json()
+        .graphql::<String>(
+            query,
+            &psio::graphql::Variables::new(),
+            Some(&handlers),
+            |post| door(chain, &login, via, post),
+        )
+        .unwrap_or_else(|error| panic!("{query}: {error}"));
+    serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"))
+}
+
+fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> Value {
+    ask_via(chain, user, false, query)
+}
+
+/// The reply's data, which must have come without an error.
+#[track_caller]
+fn answer(chain: &Chain, user: Option<AccountNumber>, query: &str) -> Value {
+    let reply = ask(chain, user, query);
+    assert!(reply.get("errors").is_none(), "{query}: {reply}");
+    reply["data"].clone()
+}
+
+/// The one field of `query` was refused, in these words, and nothing of
+/// it was answered.
+#[track_caller]
+fn refused(reply: Value, words: &str) {
+    assert_eq!(reply["errors"][0]["message"], words, "{reply}");
+    assert_eq!(reply["errors"].as_array().map(Vec::len), Some(1), "{reply}");
+    let answered = reply["data"]
+        .as_object()
+        .is_some_and(|data| data.values().any(|field| !field.is_null()));
+    assert!(!answered, "{reply}");
+}
+
+fn hex(bytes: &[u8]) -> String {
+    psio::hex::to_hex_lower(bytes)
+}
+
+/// The id of a key, as an answer in text shows it: the SHA-256 of its
+/// packed claim.
+fn key_id(claim: &Claim) -> String {
+    hex(&sha256(&psio::to_pssz(claim)))
+}
+
+/// A producer's seat that has no key, as an answer in text shows it.
+fn keyless_seat(account: AccountNumber) -> Value {
+    json!({
+        "account": account.to_string(),
+        "keyService": "",
+        "keyId": key_id(&Claim::default()),
+        "key": hex(&[]),
+    })
+}
+
+const DECISION: &str = "id proposer proposed expires yes no needed change { __typename \
+    ... on Admit { account } ... on Remove { account } ... on Set { bft producers } \
+    ... on MaxProducers { most } ... on SnapshotInterval { seconds } }";
+
+fn decision(id: u32) -> String {
+    format!("{{ decision(id: {id}) {{ {DECISION} }} }}")
+}
+
+fn decisions() -> String {
+    format!("{{ decisions {{ {DECISION} }} }}")
+}
+
+fn names(accounts: &[AccountNumber]) -> Value {
+    json!(accounts
+        .iter()
+        .map(|account| account.to_string())
+        .collect::<Vec<_>>())
+}
+
+// ---------------------------------------------------------------------
+// The tests.
+
+/// Q1. THE OPEN DECISIONS ARE FOR THE PRODUCERS IN FORCE. A producer is
+/// answered the list, by number, and one decision by its number (none
+/// for a number that is not open). An account that is signed in and is
+/// no producer is refused both, in words, and so is a producer that has
+/// left; neither is told an empty list, nor whether a number is open.
+///
+/// Fault it catches: the check of the asker dropped (anybody reads who
+/// voted how on what is still open).
+#[psibase::test_case(packages("Producers"))]
+fn decisions_are_for_the_producers(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false);
+    chain.new_account(STRANGER)?;
+    let (_, at) = here(&chain);
+    let first = propose(&chain, A, Change::MaxProducers(20));
+    let second = propose(&chain, B, Change::MaxProducers(30));
+    assert_eq!((first, second), (2, 3));
+
+    let open = answer(&chain, Some(C), &decisions());
+    let expected = json!({
+        "id": first,
+        "proposer": A.to_string(),
+        "proposed": at,
+        "expires": at + 604_800,
+        "yes": names(&[A]),
+        "no": [],
+        "needed": 2,
+        "change": {"__typename": "MaxProducers", "most": 20},
+    });
+    assert_eq!(open["decisions"][0], expected);
+    assert_eq!(
+        open["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| (
+                one["id"].clone(),
+                one["proposer"].clone(),
+                one["change"]["most"].clone()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (json!(first), json!(A.to_string()), json!(20)),
+            (json!(second), json!(B.to_string()), json!(30)),
+        ]
+    );
+    assert_eq!(
+        answer(&chain, Some(B), &decision(first))["decision"],
+        expected
+    );
+    assert_eq!(
+        answer(&chain, Some(A), &decision(999))["decision"],
+        Value::Null
+    );
+
+    // Signed in, and no producer.
+    refused(ask(&chain, Some(STRANGER), &decisions()), FOR_PRODUCERS);
+    refused(ask(&chain, Some(STRANGER), &decision(first)), FOR_PRODUCERS);
+    refused(ask(&chain, Some(STRANGER), &decision(999)), FOR_PRODUCERS);
+
+    // A producer that left: C is removed by A and B.
+    answer(&chain, Some(C), &decision(second));
+    let leave = propose(&chain, A, Change::Remove(C));
+    vote(&chain, B, leave, YES);
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B]);
+    refused(ask(&chain, Some(C), &decisions()), FOR_PRODUCERS);
+    refused(ask(&chain, Some(C), &decision(second)), FOR_PRODUCERS);
+    answer(&chain, Some(B), &decision(second));
+    Ok(())
+}
+
+/// Q2. A CANDIDATE SEES THE DECISION TO ADMIT IT, with its votes, and
+/// nothing else of the producers' open decisions: not the decision to
+/// admit another, not a decision of another kind, not the list.
+///
+/// Fault it catches: every candidate answered every admission (the check
+/// asks "is the asker a candidate" where it must ask "is the asker the
+/// candidate this decision admits").
+#[psibase::test_case(packages("Producers"))]
+fn a_candidate_sees_its_own_admission(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B], false);
+    candidate(&chain, X);
+    candidate(&chain, Y);
+    let (_, at) = here(&chain);
+    let own = propose(&chain, B, Change::Admit(X));
+    let anothers = propose(&chain, B, Change::Admit(Y));
+    let other = propose(&chain, A, Change::MaxProducers(20));
+    assert_eq!(
+        answer(&chain, Some(X), &decision(own))["decision"],
+        json!({
+            "id": own,
+            "proposer": B.to_string(),
+            "proposed": at,
+            "expires": at + 604_800,
+            "yes": names(&[B]),
+            "no": [],
+            "needed": 2,
+            "change": {"__typename": "Admit", "account": X.to_string()},
+        })
+    );
+    refused(ask(&chain, Some(X), &decision(anothers)), FOR_PRODUCERS);
+    refused(ask(&chain, Some(X), &decision(other)), FOR_PRODUCERS);
+    refused(ask(&chain, Some(X), &decision(999)), FOR_PRODUCERS);
+    refused(ask(&chain, Some(X), &decisions()), FOR_PRODUCERS);
+    // (each candidate its own)
+    assert_eq!(
+        answer(&chain, Some(Y), &decision(anothers))["decision"]["change"],
+        json!({"__typename": "Admit", "account": Y.to_string()})
+    );
+    // Once it has ended there is nothing of it to see: a no of the other
+    // of two producers closes it.
+    vote(&chain, A, own, NO);
+    refused(ask(&chain, Some(X), &decision(own)), FOR_PRODUCERS);
+    Ok(())
+}
+
+/// Q3. NOBODY IS REFUSED: a request with no signed-in account is
+/// answered no field, and neither is one that another app's page passed
+/// on, whoever is signed in there. The same questions asked by an
+/// account that is signed in are answered, so the refusals are of
+/// nobody and of nothing else.
+///
+/// Fault it catches: a field answered without asking who asks (the
+/// network pays for the reads of visitors).
+#[psibase::test_case(packages("Producers"))]
+fn nobody_is_refused(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B], false);
+    chain.new_account(STRANGER)?;
+    let open = propose(&chain, A, Change::MaxProducers(20));
+    let for_anybody = [
+        "{ network { bft } }".to_string(),
+        format!("{{ candidate(account: \"{B}\") {{ account }} }}"),
+        "{ candidates { candidates { account } } }".to_string(),
+        "{ results { id } }".to_string(),
+        "{ me { producer } }".to_string(),
+    ];
+    let for_producers = [
+        format!("{{ decision(id: {open}) {{ id }} }}"),
+        "{ decisions { id } }".to_string(),
+    ];
+    for query in for_anybody.iter().chain(&for_producers) {
+        refused(ask(&chain, None, query), SIGN_IN);
+        refused(ask_via(&chain, Some(A), true, query), SIGN_IN);
+    }
+    for query in &for_anybody {
+        answer(&chain, Some(STRANGER), query);
+    }
+    for query in &for_producers {
+        answer(&chain, Some(A), query);
+    }
+    Ok(())
+}
+
+/// Q4. THE CANDIDATES ARE PAGED BY ACCOUNT: in the order of the
+/// accounts' numbers (the table's key), as many as asked for and 100 at
+/// most, with the account to continue after while there are more. Pages
+/// that follow each other answer every candidate once.
+///
+/// Fault it catches: a page that begins AT the account it was told to
+/// continue after (a reader that follows the pages has that candidate
+/// twice), or a page with no bound.
+#[psibase::test_case(packages("Producers"))]
+fn candidates_are_paged_by_account(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    // 101 candidates, registered in an order that is not their numbers'.
+    let mut all: Vec<AccountNumber> = (0..101u32)
+        .map(|n| {
+            let name = format!(
+                "c{}{}{}",
+                (b'a' + (n * 7 % 26) as u8) as char,
+                (b'a' + (n / 26) as u8) as char,
+                (b'a' + (n % 26) as u8) as char
+            );
+            name.parse::<AccountNumber>().unwrap()
+        })
+        .collect();
+    for (n, account) in all.iter().enumerate() {
+        chain.new_account(*account)?;
+        Producers::push_from(&chain, *account)
+            .regCandidate(address(*account), Claim::default(), Vec::new())
+            .get()?;
+        if n % 10 == 9 {
+            chain.start_block();
+        }
+    }
+    chain.start_block();
+    all.sort_by_key(|account| account.value);
+    assert_eq!(all.len(), 101);
+
+    let page = |arguments: &str| {
+        let query = format!("{{ candidates{arguments} {{ candidates {{ account }} next }} }}");
+        let page = answer(&chain, Some(A), &query)["candidates"].clone();
+        let accounts: Vec<String> = page["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| one["account"].as_str().unwrap().to_string())
+            .collect();
+        (accounts, page["next"].clone())
+    };
+    let named = |accounts: &[AccountNumber]| -> Vec<String> {
+        accounts.iter().map(|account| account.to_string()).collect()
+    };
+
+    // As many as asked for, and where to continue.
+    let (first, next) = page("(first: 2)");
+    assert_eq!(first, named(&all[..2]));
+    assert_eq!(next, json!(all[1].to_string()));
+    let (second, next) = page(&format!("(first: 3, after: \"{}\")", all[1]));
+    assert_eq!(second, named(&all[2..5]));
+    assert_eq!(next, json!(all[4].to_string()));
+
+    // Not asked how many: 100, and one more page with the last.
+    let (whole, next) = page("");
+    assert_eq!(whole, named(&all[..100]));
+    assert_eq!(next, json!(all[99].to_string()));
+    let (rest, next) = page(&format!("(after: \"{}\")", all[99]));
+    assert_eq!(rest, named(&all[100..]));
+    assert_eq!(next, Value::Null);
+    let (exactly, next) = page(&format!("(first: 1, after: \"{}\")", all[99]));
+    assert_eq!(exactly, named(&all[100..]));
+    assert_eq!(next, Value::Null);
+    let (none, next) = page(&format!("(after: \"{}\")", all[100]));
+    assert_eq!((none, next), (Vec::new(), Value::Null));
+
+    // More than 100 in one page is refused, not cut short.
+    refused(
+        ask(
+            &chain,
+            Some(A),
+            "{ candidates(first: 101) { candidates { account } } }",
+        ),
+        "at most 100 candidates in one query",
+    );
+    Ok(())
+}
+
+/// Q5. THE COUNTS ARE THE SERVICE'S: a decision's `yes`, `no` and
+/// `needed` are counted against the producers in force at the answer,
+/// by the function the service counts with, not read from the record. A
+/// yes of an account that has left since is in the record until the next
+/// count and is not answered; `needed` is of the set now in force; and
+/// the next vote decides exactly as the answer said it would.
+///
+/// Fault it catches: the record's lists answered as they lie (a page
+/// shows a vote that does not count, and one yes too many).
+#[psibase::test_case(packages("Producers"))]
+fn counts_equal_the_services(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C, D], false);
+    let id = propose(&chain, A, Change::MaxProducers(20));
+    vote(&chain, B, id, YES);
+    let counts = |chain: &Chain| {
+        let one = answer(chain, Some(A), &decision(id))["decision"].clone();
+        (one["yes"].clone(), one["no"].clone(), one["needed"].clone())
+    };
+    assert_eq!(counts(&chain), (names(&[A, B]), json!([]), json!(3)));
+
+    // B leaves: A, C and D decide it.
+    let leave = propose(&chain, A, Change::Remove(B));
+    vote(&chain, C, leave, YES);
+    vote(&chain, D, leave, YES);
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, C, D]);
+    // The record still holds B's yes ...
+    let row = chain
+        .kv_get_bytes(DbId::Service, &psio::to_key(&(PRODUCERS, 3u16, 0u8, id)))
+        .expect("the open decision");
+    let row: producers_service::tables::Decision = psio::from_pssz(&row).unwrap();
+    assert_eq!(row.yes, vec![A, B]);
+    // ... and the answer does not: one yes of the two that three need.
+    assert_eq!(counts(&chain), (names(&[A]), json!([]), json!(2)));
+
+    // The next yes is the second, and decides.
+    vote(&chain, C, id, YES);
+    assert_eq!(
+        answer(&chain, Some(A), &decision(id))["decision"],
+        Value::Null
+    );
+    let results = answer(&chain, Some(A), "{ results { id outcome yes no } }");
+    let ended = results["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["id"] == id);
+    assert_eq!(
+        ended,
+        Some(&json!({"id": id, "outcome": APPLIED, "yes": 2, "no": 0}))
+    );
+    Ok(())
+}
+
+/// Q6. THE NETWORK IS THE SET IN FORCE, AND THE PENDING ONE BESIDE IT.
+/// `network` answers the producers in force in their order, each with
+/// the key in force for it (its service, its id and its bytes), the form
+/// of consensus, how many yes a change needs and the most producers a
+/// set may name. A set that is
+/// decided and has not taken over is answered as `pending`, with the
+/// block it is pending from and its own form, and changes nothing of
+/// the rest until it is in force.
+///
+/// Fault it catches: the pending set answered as the one in force (a
+/// page shows producers, a form and a number needed that the service
+/// does not count by yet).
+#[psibase::test_case(packages("Producers"))]
+fn the_network_is_the_set_in_force_and_the_pending_one(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(STRANGER)?;
+    let network = |chain: &Chain| {
+        answer(
+            chain,
+            Some(STRANGER),
+            "{ network { bft needed maxProducers producers { account keyService keyId key } \
+             pending { sinceBlock bft producers { account keyService keyId key } } } }",
+        )["network"]
+            .clone()
+    };
+    assert_eq!(
+        network(&chain),
+        json!({
+            "bft": false,
+            "needed": 1,
+            "maxProducers": 13,
+            "producers": [keyless_seat(A)],
+            "pending": null,
+        })
+    );
+
+    let claim = keyed_candidate(&chain, B, &key(2));
+    candidate(&chain, C);
+    let keyed_seat = json!({
+        "account": B.to_string(),
+        "keyService": claim.service.to_string(),
+        "keyId": key_id(&claim),
+        "key": hex(&claim.rawData),
+    });
+    let (block, _) = here(&chain);
+    propose(&chain, A, set_of(true, &[A, B, C]));
+    assert_eq!(
+        network(&chain),
+        json!({
+            "bft": false,
+            "needed": 1,
+            "maxProducers": 13,
+            "producers": [keyless_seat(A)],
+            "pending": {
+                "sinceBlock": block,
+                "bft": true,
+                "producers": [keyless_seat(A), keyed_seat, keyless_seat(C)],
+            },
+        })
+    );
+
+    settle(&chain);
+    assert_eq!(
+        network(&chain),
+        json!({
+            "bft": true,
+            "needed": 3,
+            "maxProducers": 13,
+            "producers": [keyless_seat(A), keyed_seat, keyless_seat(C)],
+            "pending": null,
+        })
+    );
+
+    // The most producers, once the producers have decided it.
+    let most = propose(&chain, A, Change::MaxProducers(20));
+    vote(&chain, B, most, YES);
+    assert_eq!(network(&chain)["maxProducers"], 13);
+    vote(&chain, C, most, YES);
+    assert_eq!(network(&chain)["maxProducers"], 20);
+    Ok(())
+}
+
+/// Q7. A CANDIDATE IS ANSWERED WHOLE: its node's address, its key (the
+/// service that checks it, the key's bytes, and the id the service's
+/// events carry for it: the SHA-256 of the packed claim), whether the
+/// key is proven, whether it has a finality key, and whether it is a
+/// producer in force. An account that is not registered is none, the
+/// chain's first producer among them.
+///
+/// Fault it catches: a key's id that is not the one the events carry (a
+/// reader that holds the events cannot match the answer to them).
+#[psibase::test_case(packages("Producers"))]
+fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(STRANGER)?;
+    let claim = keyed_candidate(&chain, B, &key(2));
+    candidate(&chain, C);
+    let one = |chain: &Chain, account: AccountNumber| {
+        let query = format!(
+            "{{ candidate(account: \"{account}\") {{ account endpoint keyService keyId key \
+             proven finality producer }} }}"
+        );
+        answer(chain, Some(STRANGER), &query)["candidate"].clone()
+    };
+    let keyed = |producer: bool| {
+        json!({
+            "account": B.to_string(),
+            "endpoint": address(B),
+            "keyService": claim.service.to_string(),
+            "keyId": key_id(&claim),
+            "key": hex(&claim.rawData),
+            "proven": true,
+            "finality": false,
+            "producer": producer,
+        })
+    };
+    assert_eq!(one(&chain, B), keyed(false));
+    assert_eq!(
+        one(&chain, C),
+        json!({
+            "account": C.to_string(),
+            "endpoint": address(C),
+            "keyService": "",
+            "keyId": key_id(&Claim::default()),
+            "key": "",
+            "proven": false,
+            "finality": false,
+            "producer": false,
+        })
+    );
+    assert_eq!(one(&chain, STRANGER), Value::Null);
+    assert_eq!(one(&chain, A), Value::Null);
+
+    // Admitted: a producer once the set is in force, not before.
+    propose(&chain, A, Change::Admit(B));
+    assert_eq!(one(&chain, B), keyed(false));
+    settle(&chain);
+    assert_eq!(one(&chain, B), keyed(true));
+    Ok(())
+}
+
+/// Q8. THE RESULTS ARE ANSWERED NEWEST FIRST, to anybody who is signed
+/// in: how each of the last decisions ended, with its change, the
+/// counts, the block and the time. No account is in a result.
+///
+/// Fault it catches: the results in the order of the table (the oldest
+/// first: a page that shows the first few shows the stalest).
+#[psibase::test_case(packages("Producers"))]
+fn results_are_answered_newest_first(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(STRANGER)?;
+    candidate(&chain, B);
+    let (set_block, set_at) = here(&chain);
+    assert_eq!(propose(&chain, A, set_of(false, &[A, B])), 1);
+    settle(&chain);
+    let refused_one = propose(&chain, A, Change::MaxProducers(20));
+    let (refused_block, refused_at) = here(&chain);
+    vote(&chain, B, refused_one, NO);
+    let taken_back = propose(&chain, B, Change::MaxProducers(21));
+    let (back_block, back_at) = here(&chain);
+    Producers::push_from(&chain, B).withdraw(taken_back).get()?;
+    chain.start_block();
+
+    let results = answer(
+        &chain,
+        Some(STRANGER),
+        "{ results { id outcome yes no block at change { __typename \
+         ... on Set { bft producers } ... on MaxProducers { most } } } }",
+    );
+    assert_eq!(
+        results["results"],
+        json!([
+            {
+                "id": taken_back, "outcome": WITHDRAWN, "yes": 1, "no": 0,
+                "block": back_block, "at": back_at,
+                "change": {"__typename": "MaxProducers", "most": 21},
+            },
+            {
+                "id": refused_one, "outcome": REFUSED, "yes": 1, "no": 1,
+                "block": refused_block, "at": refused_at,
+                "change": {"__typename": "MaxProducers", "most": 20},
+            },
+            {
+                "id": 1, "outcome": APPLIED, "yes": 1, "no": 0,
+                "block": set_block, "at": set_at,
+                "change": {"__typename": "Set", "bft": false, "producers": names(&[A, B])},
+            },
+        ])
+    );
+    Ok(())
+}
+
+/// Q9. `me` IS ABOUT THE ASKER: whether the account that asks is a
+/// producer in force, and whether it is a registered candidate. The two
+/// are answered apart: the chain's first producer was never a
+/// candidate, and a candidate is no producer until a set with it is in
+/// force.
+///
+/// Fault it catches: `producer` answered from the candidates' table (a
+/// candidate is shown the producers' views, which then refuse it).
+#[psibase::test_case(packages("Producers"))]
+fn me_is_about_the_asker(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B], false);
+    candidate(&chain, X);
+    chain.new_account(STRANGER)?;
+    let me = |account: AccountNumber| {
+        let me = answer(&chain, Some(account), "{ me { producer candidate } }")["me"].clone();
+        (me["producer"].clone(), me["candidate"].clone())
+    };
+    assert_eq!(me(A), (json!(true), json!(false)));
+    assert_eq!(me(B), (json!(true), json!(true)));
+    assert_eq!(me(X), (json!(false), json!(true)));
+    assert_eq!(me(STRANGER), (json!(false), json!(false)));
+    // (admitted, and not in force yet)
+    let admit = propose(&chain, A, Change::Admit(X));
+    vote(&chain, B, admit, YES);
+    assert_eq!(me(X), (json!(false), json!(true)));
+    settle(&chain);
+    assert_eq!(me(X), (json!(true), json!(true)));
+    Ok(())
+}
