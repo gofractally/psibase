@@ -173,6 +173,18 @@
 //! terminals that come to it (its settings name which sign-in it is, never
 //! the token).
 //!
+//! THE TRIAL OF A SESSION'S KEY KEEPS ITS TOKEN. A terminal that opens
+//! asks the node whether it still takes the key
+//! ([`Driver::check_key`]): a whole sign-in, at every terminal's open.
+//! The token the node gives it is the session's from then on, kept as a
+//! renewal's is ([`Trial`]): at the holder, as the token this process was
+//! given, and in the home's file under the number it had. So a session
+//! that opens with a token whose time is over signs in once, not twice.
+//! Two things are its own: it is kept only where the holder still has the
+//! token the trial began with, and THERE IS NO "NO VERDICT YET" ON IT,
+//! for nothing is sent again with it. A read refused with it is renewed
+//! for, once, and a renewal that does not help is the stop.
+//!
 //! THE TOKEN HAS ONE HOLDER ([`crate::node::Held`]). A renewal, and a look
 //! that takes another terminal's, WRITE it there, and whatever sends the
 //! token reads it there when it sends: an app's file fetched after, the
@@ -226,13 +238,15 @@ pub(super) struct Renewal {
 /// "This process" below is those drivers together.
 #[derive(Default)]
 pub(crate) struct Shared {
-    /// The token the last sign-in of this process's was given: what tells
-    /// a token of this process's own renewal from one taken from the
-    /// home's file.
+    /// The token the last sign-in of this process's was given (a
+    /// renewal's, or the trial's of a session's key: [`Trial`]): what
+    /// tells a token of this process's own from one taken from the home's
+    /// file.
     given: Option<String>,
     /// NO VERDICT YET on that token: the node gave it at a sign-in, and
-    /// has not said since whether it takes it. Set when the token is given
-    /// ([`keep_and_tell`]). Ended by the first verdict, whichever driver hears
+    /// has not said since whether it takes it. Set when a renewal's token
+    /// is given ([`keep_and_tell`]); never for a trial's, which ends it
+    /// ([`Trial::keep`]). Ended by the first verdict, whichever driver hears
     /// it, AND A VERDICT, EITHER WAY, IS OF THE TOKEN THE SEND CARRIED: a
     /// read sent again WITH THIS TOKEN that the node REFUSES for the
     /// sign-in ([`Driver::did_not_help`]), or ANSWERS
@@ -1160,6 +1174,26 @@ impl Driver {
             && which.key.is_some()
             && which.key == self.key
     }
+
+    /// WHAT THE TRIAL OF THIS SESSION'S KEY NEEDS TO KEEP ITS TOKEN
+    /// ([`Trial`]), as things are now: taken when the trial begins.
+    ///
+    /// A SESSION ANOTHER PROCESS ENDED WRITES NOTHING TO THE HOME'S FILE
+    /// ([`Driver::look_at_session`]): what the file says by then is
+    /// somebody's new sign-in, though it be the same account's with the
+    /// same key. Its trial's token is this process's alone.
+    pub(super) fn trial(&self) -> Trial {
+        let which = match self.session_over {
+            Some(_) => None,
+            None => self.own_sign_in(),
+        };
+        Trial {
+            home: self.home.clone(),
+            which,
+            holder: self.node.token.clone(),
+            began_with: self.node.token.get(),
+        }
+    }
 }
 
 /// THE SIGN-IN ITSELF, as `clpsi login` makes it and as the trial of a
@@ -1240,6 +1274,59 @@ fn kept(home: &Home, which: Option<&WhichSignIn>, token: &str) {
         crate::dev_log(&format!(
             "the renewed token could not be written to the home's session file: {error:#}"
         ));
+    }
+}
+
+/// THE TRIAL OF A SESSION'S KEY ([`Driver::check_key`]) KEEPS THE TOKEN ITS
+/// SIGN-IN IS GIVEN. What it needs for that, as things were when the trial
+/// began ([`Driver::trial`]), handed to the trial's thread.
+pub(super) struct Trial {
+    /// The home, and the sign-in this session is: for the home's file
+    /// ([`kept`]).
+    home: Home,
+    which: Option<WhichSignIn>,
+    /// The token's holder, and the token it had when the trial began.
+    holder: Held,
+    began_with: Option<String>,
+}
+
+impl Trial {
+    /// THE NODE GAVE THE TRIAL'S SIGN-IN A TOKEN: it is the session's from
+    /// now on, as a renewal's is. The holder has it, it is the token this
+    /// process was given ([`Shared`]), and the home's session file has it
+    /// where that still says this session, under the number it had
+    /// ([`kept`]). The token it takes the place of is not ended by this.
+    ///
+    /// ONLY WHERE THE HOLDER STILL HAS THE TOKEN THE TRIAL BEGAN WITH, in
+    /// one look and write under its lock. A renewal's token that came
+    /// meanwhile, or another terminal's that a look took, stands: the
+    /// trial's is dropped, and nothing is written.
+    ///
+    /// THERE IS NO "NO VERDICT YET" ON A TRIAL'S TOKEN, and one that stood
+    /// for the token before it ends here. Nothing waits for a trial, so
+    /// nothing is sent again with its token and no verdict on it would
+    /// ever be heard: its end would be "once more, refused, the stop",
+    /// where one renewal is right. A read refused with it is renewed for,
+    /// once; sent again with it and refused, that is a renewal that did
+    /// not help ([`Driver::did_not_help`]). A stop that stands is not
+    /// touched: it is for the sign-in.
+    ///
+    /// Nobody is told, for nothing waits. (An event socket that rests
+    /// connects when its driver's look finds the file's token changed:
+    /// [`Driver::look_at_session`].)
+    pub(super) fn keep(&self, token: &str) {
+        let stood = self.holder.renewal(|held, shared| {
+            if *held != self.began_with {
+                return false;
+            }
+            *held = Some(token.to_string());
+            shared.given = Some(token.to_string());
+            shared.no_verdict = false;
+            true
+        });
+        if stood {
+            kept(&self.home, self.which.as_ref(), token);
+        }
     }
 }
 
@@ -2820,27 +2907,28 @@ mod tests {
     /// when a session opens ([`Driver::check_key`]). Each asks for the
     /// account's record once, and nothing either asks carries the
     /// session's token. THE FAULT: either made with the session's own
-    /// client, token and all.
+    /// client, token and all. (The screen's trial keeps nothing; the
+    /// trial of the session's key keeps its token, the second the node
+    /// gave, and the test waits for that: the home's file is written by
+    /// the trial's thread, and the test's home is not to go before it.)
     #[tokio::test]
     async fn the_sign_in_screen_and_the_trial_of_the_key_ask_the_node_as_nobody() {
         let takes = Takes::of(&[GIVEN]);
-        let (mut driver, _plugin, _home, played) =
+        let (mut driver, _plugin, home, played) =
             a_session_at_its_node("trials-as-nobody", false, SignIn::Gives, &takes, true).await;
         let screen = driver.try_sign_in("alice", "alice").await;
         driver.check_key();
-        let end = Instant::now() + Duration::from_secs(60);
-        while count(&played.lines, LOGIN_LINE) < 2 && Instant::now() < end {
-            driver.step(Duration::from_millis(50)).await;
-        }
+        let kept = the_home_comes_to_say(&mut driver, &home, SECOND_GIVEN).await;
         let (records, with_a_token) = what_sign_ins_asked(&played);
         assert_eq!(
             (
                 screen.map_err(|error| format!("{error:#}")),
+                kept,
                 count(&played.lines, LOGIN_LINE),
                 records,
                 with_a_token
             ),
-            (Ok(()), 2, 2, vec![])
+            (Ok(()), true, 2, 2, vec![])
         );
     }
 
@@ -6237,5 +6325,177 @@ mod tests {
         let waiting = driver.renewal.waiting.as_ref().map(Vec::len);
         let signing = holder.renewal(|_, shared| shared.signing);
         assert_eq!((waiting, signing), (Some(2), false));
+    }
+
+    /// THE DRIVER RUNS UNTIL THE HOME'S SESSION FILE HAS `token`: whether
+    /// it came to have it.
+    async fn the_home_comes_to_say(driver: &mut Driver, home: &OwnHome, token: &str) -> bool {
+        let says = || Session::load(&Home(home.0.clone())).token.as_deref() == Some(token);
+        let end = Instant::now() + Duration::from_secs(60);
+        while !says() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        says()
+    }
+
+    /// THE TRIAL OF A SESSION'S KEY KEEPS ITS TOKEN. A session opens with
+    /// a token whose time is over, and its key is open: the trial of the
+    /// key signs in, once, as it always did. THE TOKEN THE NODE GIVES IT IS
+    /// THE SESSION'S FROM THEN ON: the home's file has it, with the number
+    /// of the sign-in it had, and the session's first read carries it and
+    /// is answered. One sign-in in all (two before: the trial's token was
+    /// thrown away, and the read drew a renewal). AND NO "NO VERDICT YET"
+    /// STANDS FOR IT: when its time is over, the next read refused with it
+    /// is renewed for by one sign-in, quietly, and nobody is led. THE
+    /// FAULT: the token dropped; "no verdict yet" set for it (its end
+    /// leads to the sign-in screen where a renewal was right).
+    #[tokio::test]
+    async fn the_trial_of_a_sessions_key_keeps_its_token_and_the_first_read_carries_it() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, home, played) =
+            a_session_at_its_node("trial-kept", false, SignIn::Gives, &takes, true).await;
+        driver.check_key();
+        let kept = the_home_comes_to_say(&mut driver, &home, FIRST_GIVEN).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let first = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 1)).await;
+        let number = Session::load(&Home(home.0.clone())).sign_in;
+        let at_the_start = (count(&played.lines, LOGIN_LINE), number);
+        takes.now(&[SECOND_GIVEN]);
+        reads(&mut driver, &plugin, 2, "query");
+        let later = answered_within(&mut driver, &plugin, 2, &played.lines, (2, 3)).await;
+        let answer = psio::to_pssz(&ANSWER.to_vec());
+        assert_eq!(
+            (
+                kept,
+                first,
+                at_the_start,
+                later,
+                count(&played.lines, LOGIN_LINE),
+                the_tokens_reads_went_with(&played),
+                led_to(&driver)
+            ),
+            (
+                true,
+                Ok(answer.clone()),
+                (1, Some(4)),
+                Ok(answer),
+                2,
+                went_with(&[FIRST_GIVEN, FIRST_GIVEN, SECOND_GIVEN]),
+                (false, false, false)
+            )
+        );
+    }
+
+    /// THE TRIAL'S TOKEN IS THIS PROCESS'S OWN GIVEN ONE. The node takes no
+    /// token. A read went out with the token the session opened with, and
+    /// the node holds its answer back; the trial of the key signs in and
+    /// its token is kept; then the node refuses the read. It is sent again
+    /// with the trial's token, AS THIS PROCESS'S OWN, and the node refuses
+    /// that too: the sign-in this process made did not help. The stop, the
+    /// plugin is told, the terminal is led, and NO SECOND SIGN-IN IS MADE.
+    /// THE FAULT: the trial's token kept as one of the home's file (its
+    /// refusal draws a sign-in more).
+    #[tokio::test]
+    async fn the_trials_token_refused_on_a_send_again_is_a_renewal_that_did_not_help() {
+        let takes = Takes::of(&[]);
+        takes.the_next_reads_go(&[Then::Held]);
+        let (mut driver, plugin, home, mut played) =
+            a_session_at_its_node("trial-own", false, SignIn::Gives, &takes, true).await;
+        reads(&mut driver, &plugin, 1, "query");
+        let held = the_read_held_back(&mut driver, &mut played).await;
+        driver.check_key();
+        let kept = the_home_comes_to_say(&mut driver, &home, FIRST_GIVEN).await;
+        let_go(held, false).await;
+        let read = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        assert_eq!(
+            (
+                kept,
+                read,
+                count(&played.lines, LOGIN_LINE),
+                the_tokens_reads_went_with(&played),
+                led_to(&driver)
+            ),
+            (
+                true,
+                Err(NOT_TAKEN.to_string()),
+                1,
+                went_with(&[OLD, FIRST_GIVEN]),
+                (false, false, true)
+            )
+        );
+    }
+
+    /// THE KEEPING ITSELF ([`Trial::keep`]), with no node: what the holder
+    /// has, and what the home's file has, with the number of its sign-in.
+    /// DROPPED WHERE THE HOLDER MOVED: a trial begins, and before its
+    /// token comes another terminal's renewal is taken from the home's
+    /// file. The trial's token is dropped: the holder and the file keep
+    /// the other terminal's. KEPT WHERE IT DID NOT: a trial that begins
+    /// then keeps its token: the holder has it, and the file has it under
+    /// the number it had. NO "NO VERDICT YET" PASSES TO IT: a renewal of
+    /// this process's gave a token nothing is known of yet, and a trial
+    /// keeps another in its place: a read refused with the trial's token
+    /// comes to a sign-in, not to one more send. THE FAULT: the trial's
+    /// token kept whatever the holder has by then; the file written
+    /// though the token was dropped; the holder, or the file, left
+    /// without it; the number moved; "no verdict yet" left standing.
+    #[test]
+    fn a_trials_token_is_kept_where_the_holder_did_not_move_and_ends_no_verdict_yet() {
+        let (mut driver, home) = a_noted_session("trial-keeps");
+        let state = |driver: &Driver| {
+            let file = Session::load(&Home(home.0.clone()));
+            (driver.node.token.get(), file.token, file.sign_in)
+        };
+        let trial = driver.trial();
+        the_home_says(&home, "another-terminals", 4);
+        driver.look_at_session();
+        trial.keep(FIRST_GIVEN);
+        let dropped = state(&driver);
+        driver.trial().keep(FIRST_GIVEN);
+        let kept = state(&driver);
+        let holder = driver.node.token.clone();
+        keep_and_tell(&holder, Renewed::Token("a-renewals".to_string()));
+        driver.trial().keep(SECOND_GIVEN);
+        let (which, carried) = (driver.own_sign_in(), Some(SECOND_GIVEN.to_string()));
+        let refused = Refused {
+            driver: &driver.tx,
+            which: &which,
+            carried: &carried,
+            with_the_files: false,
+            hello: false,
+        };
+        let road = holder.renewal(|held, shared| shared.road(held, &refused, false));
+        let other = || Some("another-terminals".to_string());
+        let first = || Some(FIRST_GIVEN.to_string());
+        assert_eq!(
+            (dropped, kept, road),
+            (
+                (other(), other(), Some(4)),
+                (first(), first(), Some(4)),
+                Road::SignIn
+            )
+        );
+    }
+
+    /// A SESSION ANOTHER PROCESS ENDED WRITES NOTHING TO THE HOME'S FILE.
+    /// A person signed in again on the home, as the same account with the
+    /// same key, and a look found this session over. A trial of its key
+    /// that begins then keeps its token FOR THIS PROCESS ALONE: the holder
+    /// has it, and the home's file keeps the person's token and number.
+    /// THE FAULT: the trial's token written over the person's new sign-in
+    /// (what the file says by then taken for this session's own); the
+    /// holder left without it.
+    #[test]
+    fn a_session_another_process_ended_keeps_a_trials_token_out_of_the_homes_file() {
+        let (mut driver, home) = a_noted_session("trial-over");
+        the_home_says(&home, "a-persons-new", 5);
+        let over = driver.look_at_session();
+        driver.trial().keep(FIRST_GIVEN);
+        let held = driver.node.token.get();
+        let file = Session::load(&Home(home.0.clone()));
+        assert_eq!(
+            (over, held.as_deref(), file.token.as_deref(), file.sign_in),
+            (true, Some(FIRST_GIVEN), Some("a-persons-new"), Some(5))
+        );
     }
 }

@@ -2689,11 +2689,14 @@ impl Driver {
     }
 
     /// Asks the node, once, whether it still takes this client's key for
-    /// the signed-in account: a sign-in that is not kept (the same trial
-    /// the sign-in screen makes). So that a session whose key was replaced
-    /// says so when it OPENS, not at the user's first transaction. Only
-    /// where the key is unlocked already: nobody is asked a passphrase
-    /// for a check. The answer comes as a message.
+    /// the signed-in account: a whole sign-in (the same trial the sign-in
+    /// screen makes). So that a session whose key was replaced says so
+    /// when it OPENS, not at the user's first transaction. Only where the
+    /// key is unlocked already: nobody is asked a passphrase for a check.
+    /// The answer comes as a message. THE TOKEN THE NODE GIVES IS KEPT: it
+    /// is the session's from then on ([`renewal::Trial`]), so a session
+    /// that opens with a token whose time is over signs in once, here, and
+    /// not once more at its first read.
     pub fn check_key(&mut self) {
         let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else {
             return;
@@ -2711,6 +2714,7 @@ impl Driver {
             self.user.clone(),
             self.chain.clone(),
         );
+        let trial = self.trial();
         // (On a thread of its own: a broker is not sent between threads.)
         std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -2730,6 +2734,9 @@ impl Driver {
                     vault.sign_digest(&key, &call.digest)?,
                 ))
             }));
+            if let Ok(token) = &attempt {
+                trial.keep(token);
+            }
             // Only a refusal of the sign-in itself says the key is not the
             // account's; a node that cannot be reached says nothing.
             let refused = attempt.as_ref().err().map_or(false, |error| {
