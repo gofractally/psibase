@@ -10,13 +10,25 @@
 // own: it is not evidence of how a browser's IndexedDB behaves, only a place
 // for the code to run.
 type Row = { key: unknown; value: unknown };
-type Stores = Map<string, Map<string, Row>>;
+type Stores = Map<string, Row[]>;
 
-const name = (key: unknown) => JSON.stringify(key);
-/** IndexedDB's order for what these stores use as keys: a number before a string before an array, an array member by member. */
-const rank = (value: unknown) => (typeof value === "number" ? 0 : typeof value === "string" ? 1 : 2);
+const keyCopy = (key: unknown): unknown => {
+    if (Array.isArray(key)) return key.map(keyCopy);
+    if (ArrayBuffer.isView(key)) return new Uint8Array(key.buffer, key.byteOffset, key.byteLength).slice().buffer;
+    return key instanceof ArrayBuffer ? key.slice(0) : key;
+};
+const rank = (value: unknown) =>
+    typeof value === "number" ? 0 : typeof value === "string" ? 1 : value instanceof ArrayBuffer ? 2 : 3;
 const order = (a: unknown, b: unknown): number => {
     if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    if (a instanceof ArrayBuffer && b instanceof ArrayBuffer) {
+        const left = new Uint8Array(a);
+        const right = new Uint8Array(b);
+        for (let i = 0; i < Math.min(left.length, right.length); i++) {
+            if (left[i] !== right[i]) return left[i] - right[i];
+        }
+        return left.length - right.length;
+    }
     if (!Array.isArray(a) || !Array.isArray(b)) return a === b ? 0 : (a as number | string) < (b as number | string) ? -1 : 1;
     for (let i = 0; i < Math.min(a.length, b.length); ++i) {
         const member = order(a[i], b[i]);
@@ -26,7 +38,7 @@ const order = (a: unknown, b: unknown): number => {
 };
 type Range = { lower: unknown; upper: unknown; lowerOpen: boolean; upperOpen: boolean };
 /** What stands for `IDBKeyRange` where there is none (`vi.stubGlobal("IDBKeyRange", fakeKeyRange)`): `bound`, and no more. */
-export const fakeKeyRange = { bound: (lower: unknown, upper: unknown, lowerOpen = false, upperOpen = false): Range => ({ lower, upper, lowerOpen, upperOpen }) };
+export const fakeKeyRange = { bound: (lower: unknown, upper: unknown, lowerOpen = false, upperOpen = false): Range => ({ lower: keyCopy(lower), upper: keyCopy(upper), lowerOpen, upperOpen }) };
 const isRange = (query: unknown): query is Range => typeof query === "object" && query !== null && !Array.isArray(query) && "lower" in query && "upper" in query;
 const within = (key: unknown, range: Range | undefined) => {
     if (!range) return true;
@@ -64,23 +76,29 @@ export const fakeIndexedDb = () => {
         const writes = () => {
             if (mode !== "readwrite") throw new Error("the transaction is read-only");
         };
-        const cursor = (rows: Map<string, Row>, withValue: boolean, query?: unknown, direction?: string) => {
+        const matching = (rows: Row[], query?: unknown) => {
             const range = isRange(query) ? query : undefined;
-            const keys = [...rows.values()]
-                .map((row) => row.key)
-                .filter((key) => within(key, range))
-                .sort(order);
+            return rows.filter(({ key }) => within(key, range)).sort((a, b) => order(a.key, b.key));
+        };
+        const cursor = (rows: Row[], withValue: boolean, query?: unknown, direction?: string) => {
+            const keys = matching(rows, query).map((row) => row.key);
             if (direction === "prev") keys.reverse();
             let next = 0;
             const request: any = { result: undefined, onsuccess: null, onerror: null };
-            const step = () => {
+            const step = (target?: unknown) => {
                 pending++;
                 later(() => {
-                    while (next < keys.length && !rows.has(name(keys[next]))) next++;
-                    if (next >= keys.length) request.result = null;
-                    else {
+                    request.result = null;
+                    while (next < keys.length) {
                         const key = keys[next++];
-                        request.result = { key, primaryKey: key, ...(withValue ? { value: rows.get(name(key))!.value } : {}), continue: step };
+                        if (target !== undefined && (direction === "prev" ? order(key, target) > 0 : order(key, target) < 0)) continue;
+                        const row = rows.find((r) => order(r.key, key) === 0);
+                        if (!row) continue;
+                        request.result = {
+                            key: keyCopy(key), primaryKey: keyCopy(key), continue: step,
+                            ...(withValue ? { value: structuredClone(row.value) } : {}),
+                        };
+                        break;
                     }
                     request.onsuccess?.();
                     pending--;
@@ -93,12 +111,34 @@ export const fakeIndexedDb = () => {
         tx.objectStore = (asked_: string) => {
             if (!wanted.includes(asked_)) throw new Error(`the transaction is not on ${asked_}`);
             const rows = stores.get(asked_)!;
+            const locate = (key: unknown) => rows.findIndex((r) => order(r.key, key) === 0);
             return {
-                get: (key: unknown) => asked(() => rows.get(name(key))?.value),
-                count: (key: unknown) => asked(() => (isRange(key) ? [...rows.values()].filter((row) => within(row.key, key)).length : rows.has(name(key)) ? 1 : 0)),
-                put: (value: unknown, key: unknown) => (writes(), asked(() => (rows.set(name(key), { key, value: structuredClone(value) }), key))),
-                delete: (key: unknown) => (writes(), asked(() => void rows.delete(name(key)))),
-                clear: () => (writes(), asked(() => rows.clear())),
+                get: (key: unknown) => {
+                    const saved = keyCopy(key);
+                    return asked(() => structuredClone(rows[locate(saved)]?.value));
+                },
+                getKey: (query: unknown) => asked(() => keyCopy(matching(rows, query)[0]?.key)),
+                getAllKeys: (query?: unknown) => asked(() => matching(rows, query).map(({ key }) => keyCopy(key))),
+                getAll: (query?: unknown) => asked(() => matching(rows, query).map(({ value }) => structuredClone(value))),
+                count: (key: unknown) => asked(() => isRange(key) ? matching(rows, key).length : locate(keyCopy(key)) >= 0 ? 1 : 0),
+                put: (value: unknown, key: unknown) => {
+                    writes();
+                    const saved = { key: keyCopy(key), value: structuredClone(value) };
+                    return asked(() => {
+                        const i = locate(saved.key);
+                        rows[i < 0 ? rows.length : i] = saved;
+                        return keyCopy(saved.key);
+                    });
+                },
+                delete: (key: unknown) => {
+                    writes();
+                    const saved = keyCopy(key);
+                    return asked(() => {
+                        const i = locate(saved);
+                        if (i >= 0) rows.splice(i, 1);
+                    });
+                },
+                clear: () => (writes(), asked(() => void (rows.length = 0))),
                 openCursor: (query?: unknown, direction?: string) => cursor(rows, true, query, direction),
                 openKeyCursor: (query?: unknown, direction?: string) => cursor(rows, false, query, direction),
             };
@@ -118,7 +158,7 @@ export const fakeIndexedDb = () => {
                 const held = stores;
                 request.result = {
                     onversionchange: null,
-                    createObjectStore: (store: string) => void held.set(store, new Map()),
+                    createObjectStore: (store: string) => void held.set(store, []),
                     transaction: (on: string | string[], mode = "readonly") => transaction(held, on, mode),
                     close: () => undefined,
                 };
@@ -141,7 +181,7 @@ export const fakeIndexedDb = () => {
         /** The keys of a store as they are now, in order; none: there is no such database or store. */
         keys: (database: string, store: string): unknown[] | undefined => {
             const rows = databases.get(database)?.get(store);
-            return rows && [...rows.values()].map((row) => row.key).sort(order);
+            return rows && rows.map((row) => keyCopy(row.key)).sort(order);
         },
     };
 };
