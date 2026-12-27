@@ -1106,7 +1106,8 @@ async fn read_at_least(
 }
 
 /// Why a plugin's read of its own service came to nothing, AS THE PLUGIN IS
-/// TOLD IT. Where the node answered with a status that is no success
+/// TOLD IT. Where the node answered with a status that is no success, or
+/// with its sign that the token the read went with was passed over
 /// ([`crate::node::QueryRefused`]): a failure with its kind, in the words
 /// the browser's host and a subscription's refusal have
 /// ([`crate::node::QueryRefused::told_plugin`]), and not the node client's
@@ -3396,6 +3397,14 @@ impl Driver {
         Ok(vec![])
     }
 
+    /// THE CLIENT ONE READ OF A PLUGIN'S GOES WITH: the token as it is
+    /// now, in a holder of its own ([`Node::fixed`]); and whether nobody
+    /// is signed in ([`Node::asked_by_nobody`]): what the node answers as
+    /// nobody's is a guest's answer, and no answer for a person.
+    fn a_reads_client(&self) -> Node {
+        self.node.fixed().asked_by_nobody(self.user.is_empty())
+    }
+
     fn plugin_call(&mut self, call: HostCall) -> Result<()> {
         let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
         let id = call.id;
@@ -3408,11 +3417,11 @@ impl Driver {
             // client holds the token as it is when the read is handed on,
             // alone: what the session comes to hold while the read is at
             // the node is not the token the node refused:
-            // [`Node::fixed`].)
+            // [`Driver::a_reads_client`].)
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
                 let (node, tx, service, at_least) = (
-                    self.node.fixed(),
+                    self.a_reads_client(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
@@ -3438,7 +3447,7 @@ impl Driver {
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
                 let (node, tx, service, at_least) = (
-                    self.node.fixed(),
+                    self.a_reads_client(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
@@ -3466,7 +3475,7 @@ impl Driver {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
                 let floor = self.floor(self.whose(call.root));
                 let (node, tx, service, at_least) = (
-                    self.node.fixed(),
+                    self.a_reads_client(),
                     self.tx.clone(),
                     call.app.clone(),
                     a.at_least.max(floor),
@@ -6386,6 +6395,7 @@ pub(crate) mod tests {
                 token: Default::default(),
             },
             home: home.clone(),
+            nobody: false,
             running: Default::default(),
         };
         let mut driver = Driver::new(
@@ -12953,26 +12963,45 @@ pub(crate) mod tests {
         );
     }
 
-    /// A SINGLE QUERY THE NODE ANSWERS 401 OR 403 is told the plugin as the
-    /// browser's host tells it (Supervisor, deps.ts `send`): `not-signed-in`,
-    /// "the network no longer takes this sign-in", for exactly these two
-    /// statuses. THIS SESSION NAMES NO KEY, so there is nothing the sign-in
-    /// could be renewed with ([`renewal`] has the sessions that have one):
-    /// the kept sign-in is not dropped either, the node client holds the
-    /// token it held, and the node was asked for no sign-in. THE FAULT:
-    /// the node client's own sentence handed to the plugin ("shop: query
-    /// refused (401 Unauthorized): ..."), which a plugin takes for its own
-    /// module's failure.
+    /// A SINGLE QUERY ANSWERED WITH THE NODE'S SIGN THAT ITS TOKEN WAS
+    /// PASSED OVER (gofractally/psibase#3440) is told the plugin as the
+    /// browser's host tells it: `not-signed-in`, "the network no longer
+    /// takes this sign-in", ON WHATEVER STATUS THE SIGN COMES: a 401, a
+    /// 403, and the 200 of a node that serves everybody, whose body was
+    /// made for nobody and is not handed on. WITHOUT THE SIGN A 401 AND A
+    /// 403 ARE THE SERVICE'S OWN WORD: `refused`, with the status and the
+    /// service's words, as every other status is told. A QUERY THAT
+    /// CARRIED NO TOKEN can get no sign: its 401 is the sign-in's, as it
+    /// always was, and its 403 is the answerer's word. THIS SESSION NAMES
+    /// NO KEY, so there is nothing the sign-in could be renewed with
+    /// ([`renewal`] has the sessions that have one): the kept sign-in is
+    /// not dropped either, the node client holds the token it held, and
+    /// the node was asked for no sign-in. THE FAULT: a status read as the
+    /// sign-in's where a token went; the sign read on a refusal alone; a
+    /// 401 to a query with no token told as the service's refusal, or a
+    /// 403 to one as the sign-in's; the node client's own sentence handed
+    /// to the plugin ("shop: query refused (401 Unauthorized): ..."),
+    /// which a plugin takes for its own module's failure.
     #[tokio::test]
-    async fn a_single_query_answered_401_or_403_is_told_the_plugin_as_not_signed_in() {
-        for (name, status) in [
-            ("query-401", "401 Unauthorized"),
-            ("query-403", "403 Forbidden"),
+    async fn a_single_query_is_told_as_not_signed_in_by_the_sign_or_by_a_401_where_no_token_went() {
+        const SIGN: &str = "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n";
+        let mut found = Vec::new();
+        for (name, token, status, head) in [
+            ("query-401", true, "401 Unauthorized", ""),
+            ("query-403", true, "403 Forbidden", ""),
+            ("query-401-sign", true, "401 Unauthorized", SIGN),
+            ("query-403-sign", true, "403 Forbidden", SIGN),
+            ("query-200-sign", true, "200 OK", SIGN),
+            ("query-401-no-token", false, "401 Unauthorized", ""),
+            ("query-403-no-token", false, "403 Forbidden", ""),
         ] {
             let (mut driver, plugin, _home, lines, _) = a_driver_on(name, move |_, _| {
-                (status, String::new(), b"sign-in required".to_vec())
+                (status, head.to_string(), b"sign-in required".to_vec())
             })
             .await;
+            if !token {
+                driver.node.token.set(None);
+            }
             let told = [
                 a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await,
                 a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await,
@@ -12984,16 +13013,42 @@ pub(crate) mod tests {
                 .iter()
                 .filter(|line| line.contains("/login"))
                 .count();
-            let not_signed_in = "not-signed-in: the network no longer takes this sign-in";
-            assert_eq!(
-                (told, driver.node.token.get().as_deref(), sign_ins),
-                (
-                    [(); 3].map(|_| not_signed_in.to_string()),
-                    Some("alices-session"),
-                    0
-                ),
-                "{status}"
-            );
+            found.push((name, told, driver.node.token.get(), sign_ins));
         }
+        // Each of the three reads told the same, the token the client
+        // holds (`held`: the session's; otherwise none), and no sign-in.
+        let thrice = |told: &str, held: bool| {
+            (
+                [(); 3].map(|_| told.to_string()),
+                held.then(|| "alices-session".to_string()),
+                0,
+            )
+        };
+        let refused = |name, status: u16, held: bool| {
+            let (told, token, sign_ins) = thrice(
+                &format!("refused: the node refused the query ({status}): sign-in required"),
+                held,
+            );
+            (name, told, token, sign_ins)
+        };
+        let not_signed_in = |name, held: bool| {
+            let (told, token, sign_ins) = thrice(
+                "not-signed-in: the network no longer takes this sign-in",
+                held,
+            );
+            (name, told, token, sign_ins)
+        };
+        assert_eq!(
+            found,
+            [
+                refused("query-401", 401, true),
+                refused("query-403", 403, true),
+                not_signed_in("query-401-sign", true),
+                not_signed_in("query-403-sign", true),
+                not_signed_in("query-200-sign", true),
+                not_signed_in("query-401-no-token", false),
+                refused("query-403-no-token", 403, false)
+            ]
+        );
     }
 }

@@ -69,6 +69,9 @@ pub struct Apps {
     pub dev: HashMap<String, PathBuf>,
     pub node: NodeArgs,
     pub home: Home,
+    /// Nobody is signed in where these apps' files are asked for
+    /// ([`Apps::with`]).
+    pub nobody: bool,
     /// What was started, by (service, file): shared by every copy.
     pub running: Arc<Mutex<HashMap<(String, String), Running>>>,
 }
@@ -76,11 +79,15 @@ pub struct Apps {
 impl Apps {
     /// These apps WITH `token` IN A HOLDER OF ITS OWN: for one fetch that
     /// has to be known afterwards by the token it went with (a file its
-    /// site refuses for the sign-in: `driver/renewal.rs`). What was
-    /// started is still every copy's.
-    pub fn with(&self, token: Option<String>) -> Apps {
+    /// site refuses for the sign-in: `driver/renewal.rs`). `nobody`:
+    /// nobody is signed in where the file is asked for, and a file that
+    /// came with the node's sign is the asker's
+    /// ([`Node::asked_by_nobody`]). What was started is still every
+    /// copy's.
+    pub fn with(&self, token: Option<String>, nobody: bool) -> Apps {
         let mut apps = self.clone();
         apps.node.token = crate::node::Held::of(token);
+        apps.nobody = nobody;
         apps
     }
 
@@ -110,12 +117,14 @@ impl Apps {
             return Ok(Some((bytes, None)));
         }
         let (args, service, path) = (self.node.clone(), service.to_string(), format!("/{file}"));
+        let nobody = self.nobody;
         let fetched = std::thread::spawn(move || -> Result<Option<(Vec<u8>, Option<String>)>> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
             runtime.block_on(async {
                 args.node()?
+                    .asked_by_nobody(nobody)
                     .fetch_if_changed(&service, &path, etag.as_deref())
                     .await
             })
