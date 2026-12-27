@@ -216,20 +216,40 @@ fn refused_words(url: &str, status: &str, body: &str) -> String {
     }
 }
 
-fn unauthorized_words(url: &str, body: &str) -> String {
-    let sign_in = serde_json::from_str::<serde_json::Value>(body)
+/// Whether `body` is the refusal of a node that answers only someone it
+/// knows (`{"error":"sign-in required"}`).
+fn wants_a_sign_in(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
-        .is_some_and(|e| e == "sign-in required");
-    if sign_in {
+        .is_some_and(|e| e == "sign-in required")
+}
+
+/// What a node said with a 401, and no more: the address, the status and
+/// its reason.
+fn unauthorized_said(url: &str, body: &str) -> String {
+    if wants_a_sign_in(body) {
+        format!("{url}: 401 Unauthorized: sign-in required")
+    } else {
+        format!("{url}: 401 Unauthorized: {}", refusal_words(body))
+    }
+}
+
+/// The same and, where the node answers only someone it knows, how this
+/// tool says who it is: by a sign-in by key. Not what the reading of the
+/// stored keys says ([`ReadFor`]): a sign-in by key begins with that
+/// reading, so there the advice sends a person in a circle.
+fn unauthorized_words(url: &str, body: &str) -> String {
+    let said = unauthorized_said(url, body);
+    if wants_a_sign_in(body) {
         format!(
-            "{url}: 401 Unauthorized: sign-in required\n\
+            "{said}\n\
              This node answers only someone it knows. Sign in with \
              `psibase login <ACCOUNT> --sign <KEY>` and give what it prints \
              as --token, or in PSIBASE_TOKEN."
         )
     } else {
-        format!("{url}: 401 Unauthorized: {}", refusal_words(body))
+        said
     }
 }
 
@@ -459,7 +479,8 @@ enum KeysReply {
     Answered(Vec<u8>),
     /// 401: the node answers only someone it knows, and whoever asked is
     /// nobody to it. The request is asked once more, as a guest. With it,
-    /// what the node said: the failure, where it was a guest who asked.
+    /// what the node said and no more ([`unauthorized_said`]): the
+    /// failure, where it was a guest who asked.
     AskAsGuest(anyhow::Error),
 }
 
@@ -479,11 +500,71 @@ fn stored_keys_reply(
     let words = String::from_utf8_lossy(body);
     let of_what_was_sent = speaks_of_what_was_sent(status);
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        let said = answered(unauthorized_words(url, &words), of_what_was_sent);
+        let said = answered(unauthorized_said(url, &words), of_what_was_sent);
         return Ok(KeysReply::AskAsGuest(said));
     }
     let words = refused_words(url, &status.to_string(), &words);
     Err(answered(words, of_what_was_sent))
+}
+
+/// [`stored_keys_reply`] of a response, as it arrives.
+async fn keys_reply(response: reqwest::Response) -> Result<KeysReply, anyhow::Error> {
+    let (url, status) = (response.url().clone(), response.status());
+    let body = if status.is_success() {
+        response.bytes().await?.to_vec()
+    } else {
+        response.text().await.unwrap_or_default().into_bytes()
+    };
+    stored_keys_reply(url.as_str(), status, &body)
+}
+
+/// What the stored keys are read for. It decides what a person is told
+/// where the node wants a sign-in for the reading and no guest reads it
+/// either ([`KeysReading::answer`]): what the node refused, and what they
+/// can do that is not what they are doing.
+///
+/// On no road is that the advice of a 401 elsewhere, to sign in with
+/// `psibase login --sign` ([`unauthorized_words`]): a sign-in by key
+/// begins with this reading and stops where this one stopped. What does
+/// read it is a token the node gave an account and still takes; who has
+/// none can only go to whoever runs the node, with the node's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFor {
+    /// A login the `psibase` tool then signs and posts
+    /// ([`login_at_head`]). Whoever reads the words is signing in by key.
+    Login,
+    /// A transaction the tool then signs and pushes ([`push_at_head`]).
+    Push,
+    /// A program that signs and sends itself ([`get_checked_keys`],
+    /// [`get_key_claims`], [`get_stored_keys`]). It may have no option to
+    /// be given a token by, so none is named.
+    Program,
+}
+
+impl ReadFor {
+    /// What a person is told under what the node refused.
+    fn where_no_guest_reads(self) -> String {
+        const AT_THE_TOOL: &str = "\
+            The sign-in the node asks for is a token it gave an account and still takes, \
+            any account's: if you hold one, give it as --token or in PSIBASE_TOKEN. \
+            If not, take what the node said, which follows, to whoever runs it.";
+        match self {
+            ReadFor::Login => format!(
+                "The login stopped before it was signed: a sign-in by key begins with that \
+                 reading, so another try stops here too.\n{AT_THE_TOOL}"
+            ),
+            ReadFor::Push => format!(
+                "The push stopped before it was signed. `psibase login --sign` begins with \
+                 the same reading and stops here too.\n{AT_THE_TOOL}"
+            ),
+            ReadFor::Program => "\
+                `psibase login --sign` begins with the same reading and stops here too.\n\
+                The sign-in the node asks for is a token it gave an account and still takes, \
+                any account's: if this program can be given one to send, give it that. \
+                If not, take what the node said, which follows, to whoever runs the node."
+                .to_string(),
+        }
+    }
 }
 
 /// How long a guest's proof is good for after it is made, in seconds. The
@@ -538,7 +619,8 @@ fn guest_login_body(
 /// here for this one login and dropped: it is nobody's, and no key a
 /// person signs with has a part in it.
 ///
-/// For the reading of the stored keys alone ([`KeysReading`]). Not public:
+/// For the readings of the stored keys alone ([`KeysReading`], which has
+/// the process hold the token for a minute: [`HeldGuests`]). Not public:
 /// a guest's token is no sign-in, and no caller is handed one.
 async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String, anyhow::Error> {
     #[derive(Deserialize)]
@@ -552,64 +634,209 @@ async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String,
     };
     let key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
     let exp = chrono::Utc::now().timestamp() + GUEST_LOGIN_SECONDS;
-    let given: Given = as_json(
-        client
-            .post(transact::SERVICE.url(base_url)?.join("/guest-login")?)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .body(guest_login_body(&key, root_host, exp)?),
-    )
-    .await?;
+    let response = client
+        .post(transact::SERVICE.url(base_url)?.join("/guest-login")?)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body(guest_login_body(&key, root_host, exp)?)
+        .send()
+        .await?;
+    // Read as a request of the reading is: what the node said of a login
+    // it did not take, and no advice to sign in under a 401
+    let given: Given = match keys_reply(response).await? {
+        KeysReply::Answered(body) => serde_json::from_slice(&body)?,
+        KeysReply::AskAsGuest(said) => return Err(said),
+    };
     Ok(given.access_token)
 }
 
-/// One reading of the stored keys, and as whom it asks: as whoever the
-/// client is to the node (nobody, or the one whose token the client
-/// sends), until the node answers a request 401; from then on as a guest.
+/// How long this process holds a guest's token after the guest login
+/// that gave it: as long as the proof that got it was good for.
+const GUEST_HELD_FOR: std::time::Duration =
+    std::time::Duration::from_secs(GUEST_LOGIN_SECONDS as u64);
+
+/// A guest's token as this process holds it.
+struct HeldGuest {
+    token: String,
+    /// When the guest login that gave it was made.
+    since: std::time::Instant,
+}
+
+/// The guests' tokens this process holds, each for the node that gave it,
+/// so that the readings of the stored keys that follow one another in a
+/// process ask as one guest (gofractally/psibase#3391).
+///
+/// WHY ONE IS HELD. A reading that makes its own guest login costs a node
+/// that wants a sign-in a 401 and a guest login each time, and several
+/// roads make many readings in one process with no sign-in of an account:
+/// - the `psibase` tool with `--sign` and no token: a reading for each
+///   transaction it pushes, and a command may push many (an install, an
+///   upload, a list of action groups; a push that is signed again);
+/// - the load tools (`psibase-load`, `psibase-bank`, `burst-transfer`): a
+///   reading a second, or one for each batch;
+/// - the mining proxy and the relay carrier: a reading for each thing
+///   they push.
+///
+/// WHAT HOLDING IS:
+/// - in this process's memory and nowhere else: never written anywhere,
+///   and gone with the process;
+/// - for [`GUEST_HELD_FOR`] after its guest login and no longer: a
+///   reading that begins later asks as whoever the client is, and a token
+///   that old is dropped at the next look, whichever node's. (The node
+///   itself would take the token for thirty days: the minute is this
+///   library's);
+/// - for the node that gave it, which is a scheme, a host and a port:
+///   never sent to another;
+/// - dropped at once when the node answers it 401;
+/// - sent with the requests of a reading of the stored keys and with
+///   nothing else ([`KeysReading`]): not the reading of the head, not a
+///   login, not a push. No caller is handed it.
+struct HeldGuests(std::collections::BTreeMap<String, HeldGuest>);
+
+impl HeldGuests {
+    const fn none() -> Self {
+        Self(std::collections::BTreeMap::new())
+    }
+
+    /// The name a node's token is held under: its scheme, host and port.
+    /// None for an address that has no such thing: nothing is held for
+    /// it.
+    fn name(node: &Url) -> Option<String> {
+        let origin = node.origin();
+        origin.is_tuple().then(|| origin.ascii_serialization())
+    }
+
+    /// The token held for `node`, where the guest login that gave it was
+    /// made less than [`GUEST_HELD_FOR`] before `now`. Whatever is older
+    /// is dropped, whichever node's.
+    fn held(&mut self, node: &Url, now: std::time::Instant) -> Option<String> {
+        self.0
+            .retain(|_, guest| now.saturating_duration_since(guest.since) < GUEST_HELD_FOR);
+        let guest = self.0.get(&Self::name(node)?)?;
+        Some(guest.token.clone())
+    }
+
+    /// Holds `token` for `node`, in the place of any other: a guest login
+    /// made at `since` gave it.
+    fn hold(&mut self, node: &Url, token: String, since: std::time::Instant) {
+        if let Some(name) = Self::name(node) {
+            self.0.insert(name, HeldGuest { token, since });
+        }
+    }
+
+    /// Drops `token`, where it is what is held for `node`: the node
+    /// answered it 401. Another that has taken its place stays.
+    fn forget(&mut self, node: &Url, token: &str) {
+        let Some(name) = Self::name(node) else { return };
+        if self.0.get(&name).is_some_and(|guest| guest.token == token) {
+            self.0.remove(&name);
+        }
+    }
+}
+
+/// What this process holds ([`HeldGuests`]).
+static GUESTS: std::sync::Mutex<HeldGuests> = std::sync::Mutex::new(HeldGuests::none());
+
+/// [`GUESTS`], to look at or to change. Not kept over a wait.
+fn guests() -> std::sync::MutexGuard<'static, HeldGuests> {
+    GUESTS.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// One reading of the stored keys, and as whom it asks: as the guest the
+/// process holds a token of for the node when the reading begins
+/// ([`HeldGuests`]), or else as whoever the client is to the node
+/// (nobody, or the one whose token the client sends); and, once the node
+/// answers a request 401, as the guest of the reading's own guest login.
 struct KeysReading<'a> {
     base_url: &'a Url,
     client: &'a reqwest::Client,
-    /// A guest's token, once the node has wanted to know who asks. It is
-    /// this reading's: sent with its requests alone, and dropped with it.
+    /// What the keys are read for: what a person is told where no guest
+    /// reads them either.
+    read_for: ReadFor,
+    /// The guest's token the reading asks with now, if it asks as a
+    /// guest. Sent with its requests and nothing else.
     guest: Option<String>,
+    /// Whether the reading has made its guest login. It makes one at
+    /// most.
+    logged_in: bool,
 }
 
-impl KeysReading<'_> {
+impl<'a> KeysReading<'a> {
+    /// A reading that begins now.
+    fn begin(base_url: &'a Url, client: &'a reqwest::Client, read_for: ReadFor) -> Self {
+        Self {
+            base_url,
+            client,
+            read_for,
+            guest: guests().held(base_url, std::time::Instant::now()),
+            logged_in: false,
+        }
+    }
+
     /// The body of the node's answer to the request `request` builds.
     ///
-    /// Where the node answers it 401 and this reading has not asked as a
-    /// guest yet, ONE guest login is made ([`guest_login`]) and the same
-    /// request is asked again with the guest's token, as every later
-    /// request of the reading is. A node that makes its visitors sign in
-    /// answers a guest this reading (gofractally/psibase#3391).
+    /// Where the node answers it 401 and this reading has made no guest
+    /// login yet, ONE is made ([`guest_login`]) and the same request is
+    /// asked again with the guest's token, as every later request of the
+    /// reading is; and the process holds the token for the readings that
+    /// begin within its minute ([`HeldGuests`]). A node that makes its
+    /// visitors sign in answers a guest this reading
+    /// (gofractally/psibase#3391). A token the node answers 401 is asked
+    /// with no more, by this reading or a later one.
     ///
-    /// The failure of the reading: a guest that is answered 401 too (no
-    /// second guest login is made, and nothing is asked a third time), a
-    /// guest login the node refuses, and any other refusal or failure at
-    /// either asking ([`stored_keys_reply`]).
+    /// The failure of the reading: the guest of its own guest login
+    /// answered 401 too (no second guest login is made, and nothing is
+    /// asked a third time), a guest login the node refuses, and any other
+    /// refusal or failure at either asking ([`stored_keys_reply`]). The
+    /// first two say what the node refused and, under it, what the person
+    /// the keys are read for can do ([`ReadFor`]); the node's own words
+    /// follow as it said them.
     async fn answer<B>(&mut self, request: B) -> Result<Vec<u8>, anyhow::Error>
     where
         B: Fn() -> reqwest::RequestBuilder,
     {
         const A_GUEST_TOO: &str =
-            "The node wants a sign-in for that reading, and answered a guest the same";
+            "The node wants a sign-in for that reading, and answered a guest the same.";
         const NO_GUEST: &str =
-            "The node wants a sign-in for that reading, and gave no guest login to read as";
+            "The node wants a sign-in for that reading, and gave no guest login to read as.";
         let said = match self.reply(request()).await? {
             KeysReply::Answered(body) => return Ok(body),
             KeysReply::AskAsGuest(said) => said,
         };
-        if self.guest.is_some() {
-            return Err(said.context(A_GUEST_TOO));
+        self.drop_guest();
+        if self.logged_in {
+            return Err(said.context(self.told(A_GUEST_TOO)));
         }
+        self.logged_in = true;
+        // The minute counts from before the guest login is sent: the
+        // token is held no longer than its proof was good for
+        let since = std::time::Instant::now();
         let token = guest_login(self.base_url, self.client)
             .await
-            .context(NO_GUEST)?;
+            .with_context(|| self.told(NO_GUEST))?;
+        guests().hold(self.base_url, token.clone(), since);
         self.guest = Some(token);
         match self.reply(request()).await? {
             KeysReply::Answered(body) => Ok(body),
-            KeysReply::AskAsGuest(said) => Err(said.context(A_GUEST_TOO)),
+            KeysReply::AskAsGuest(said) => {
+                self.drop_guest();
+                Err(said.context(self.told(A_GUEST_TOO)))
+            }
         }
+    }
+
+    /// The node answered the guest this reading asks as 401: that token
+    /// is asked with no more, and the process holds it no more.
+    fn drop_guest(&mut self) {
+        if let Some(refused) = self.guest.take() {
+            guests().forget(self.base_url, &refused);
+        }
+    }
+
+    /// `refused`, what the node refused, and under it what the person the
+    /// keys are read for can do.
+    fn told(&self, refused: &str) -> String {
+        format!("{refused}\n{}", self.read_for.where_no_guest_reads())
     }
 
     /// `request`, sent as this reading asks now, and what its reply says.
@@ -618,14 +845,7 @@ impl KeysReading<'_> {
             Some(token) => request.bearer_auth(token),
             None => request,
         };
-        let response = request.send().await?;
-        let (url, status) = (response.url().clone(), response.status());
-        let body = if status.is_success() {
-            response.bytes().await?.to_vec()
-        } else {
-            response.text().await.unwrap_or_default().into_bytes()
-        };
-        stored_keys_reply(url.as_str(), status, &body)
+        keys_reply(request.send().await?).await
     }
 }
 
@@ -637,11 +857,24 @@ impl KeysReading<'_> {
 /// Asked as whoever `client` is to the node. A node that makes its
 /// visitors sign in answers nobody 401 there, and a key holder who is
 /// about to sign in is nobody: the reading is then asked as a guest
-/// ([`KeysReading`]: one guest login for the whole reading, at most). The
-/// record is read either way, and decides the same. A reading the node
-/// refuses a guest too, or fails in any other way, is the error: no id is
-/// taken from anywhere else for a key whose record could not be read.
+/// ([`KeysReading`]: one guest login for the whole reading, at most, and
+/// none for a reading that begins within a minute of one this process
+/// made at the node, which asks as that guest from the start:
+/// [`HeldGuests`]). The record is read either way, and decides the same.
+/// A reading the node refuses a guest too, or fails in any other way, is
+/// the error: no id is taken from anywhere else for a key whose record
+/// could not be read.
 pub async fn get_stored_keys(
+    base_url: &Url,
+    client: &reqwest::Client,
+    accounts: &[AccountNumber],
+) -> Result<Vec<StoredKeys>, anyhow::Error> {
+    stored_keys_for(ReadFor::Program, base_url, client, accounts).await
+}
+
+/// [`get_stored_keys`], read for `read_for`.
+async fn stored_keys_for(
+    read_for: ReadFor,
     base_url: &Url,
     client: &reqwest::Client,
     accounts: &[AccountNumber],
@@ -652,11 +885,7 @@ pub async fn get_stored_keys(
     }
     let service = auth_sig::SERVICE.url(base_url)?;
     let (schema, pql) = (service.join("pql-schema")?, service.join("pql")?);
-    let mut reading = KeysReading {
-        base_url,
-        client,
-        guest: None,
-    };
+    let mut reading = KeysReading::begin(base_url, client, read_for);
     let published = reading
         .answer(|| client.get(schema.clone()))
         .await
@@ -698,6 +927,8 @@ trait Readings: Sync {
 struct Node<'a> {
     base_url: &'a Url,
     client: &'a reqwest::Client,
+    /// What its stored keys are read for.
+    read_for: ReadFor,
 }
 
 #[async_trait]
@@ -706,7 +937,7 @@ impl Readings for Node<'_> {
         &self,
         accounts: &[AccountNumber],
     ) -> Result<Vec<StoredKeys>, anyhow::Error> {
-        get_stored_keys(self.base_url, self.client, accounts).await
+        stored_keys_for(self.read_for, self.base_url, self.client, accounts).await
     }
     async fn checkers(&self) -> Result<Checkers, anyhow::Error> {
         get_checkers(self.base_url, self.client.clone()).await
@@ -733,7 +964,12 @@ pub async fn get_checked_keys(
     keys: &[AnyPrivateKey],
     signs_for: &SignsFor,
 ) -> Result<Vec<CheckedKey>, anyhow::Error> {
-    checked_keys(&Node { base_url, client }, keys, signs_for).await
+    let node = Node {
+        base_url,
+        client,
+        read_for: ReadFor::Program,
+    };
+    checked_keys(&node, keys, signs_for).await
 }
 
 async fn checked_keys<R: Readings>(
@@ -754,7 +990,12 @@ pub async fn get_key_claims(
     keys: &[Vec<u8>],
     signs_for: &SignsFor,
 ) -> Result<Vec<Claim>, anyhow::Error> {
-    let ids = claim_ids(&Node { base_url, client }, keys, signs_for).await?;
+    let node = Node {
+        base_url,
+        client,
+        read_for: ReadFor::Program,
+    };
+    let ids = claim_ids(&node, keys, signs_for).await?;
     keys.iter()
         .map(|key| Ok(key_claim(ids.checker_of(key)?, key)))
         .collect()
@@ -1019,7 +1260,11 @@ where
         PUSH_LEVEL_FINAL
     };
     sign_and_send(
-        &Node { base_url, client },
+        &Node {
+            base_url,
+            client,
+            read_for: ReadFor::Push,
+        },
         keys,
         signs_for,
         make,
@@ -1097,7 +1342,12 @@ where
     S: FnOnce(Vec<u8>) -> Fut,
     Fut: std::future::Future<Output = Result<T, anyhow::Error>>,
 {
-    sign_login_and_send(&Node { base_url, client }, keys, signs_for, login, send).await
+    let node = Node {
+        base_url,
+        client,
+        read_for: ReadFor::Login,
+    };
+    sign_login_and_send(&node, keys, signs_for, login, send).await
 }
 
 /// [`login_at_head`], with the node's readings given: the ids, then the
@@ -3335,8 +3585,14 @@ mod claim_id_tests {
             .resolve("transact.node.test", address)
             .build()
             .unwrap();
-        let url = format!("http://node.test:{}/", address.port());
-        (Url::parse(&url).unwrap(), client, received)
+        let url = Url::parse(&format!("http://node.test:{}/", address.port())).unwrap();
+        // A port is given out again once its listener is gone: what the
+        // process holds for the node that had this one is not this node's
+        let mut guests = GUESTS.lock().unwrap();
+        if let Some(token) = guests.held(&url, std::time::Instant::now()) {
+            guests.forget(&url, &token);
+        }
+        (url, client, received)
     }
 
     /// `alice` signs in with `key` at the chain `respond` plays, as
@@ -3592,7 +3848,7 @@ mod claim_id_tests {
     }
 
     #[tokio::test]
-    async fn one_guest_login_serves_one_reading_of_a_pushed_transaction_and_is_not_kept() {
+    async fn a_guests_token_is_held_for_the_next_reading_and_goes_with_the_readings_alone() {
         let (alices, prods) = (a_key(), a_key());
         let node = a_node_holding(&[holds("alice", &alices, OLD), holds("prod", &prods, NEW)]);
         // This node gives the schema to anybody and wants a sign-in for
@@ -3615,6 +3871,7 @@ mod claim_id_tests {
             &Node {
                 base_url: &url,
                 client: &client,
+                read_for: ReadFor::Push,
             },
             &[alices, prods],
             &signs_for,
@@ -3640,28 +3897,583 @@ mod claim_id_tests {
         .await;
         signed.unwrap_or_else(|stopped| panic!("nothing was pushed: {stopped:?}"));
         // One guest login for a reading, not one for an account; what was
-        // answered to nobody is not asked again; and the next reading
-        // begins as nobody: the guest's token was the first reading's.
-        let one_reading = [
-            "auth-sig.node.test: GET /pql-schema, as nobody",
-            "auth-sig.node.test: POST /pql, as nobody",
-            "transact.node.test: POST /guest-login, as nobody",
-            "auth-sig.node.test: POST /pql, as a guest",
-            "auth-sig.node.test: POST /pql, as a guest",
-            "node.test: GET /common/tapos/head, as nobody",
-        ];
+        // answered to nobody is not asked again. The next reading of the
+        // process, made within the minute, asks as that guest from its
+        // first request: no 401, and no second guest login. The head is
+        // asked as nobody each time: the token goes with the readings of
+        // the stored keys and with nothing else.
         let received = received.lock().unwrap().clone();
         assert_eq!(
             what_was_asked(&received),
-            [one_reading, one_reading].concat()
+            [
+                "auth-sig.node.test: GET /pql-schema, as nobody",
+                "auth-sig.node.test: POST /pql, as nobody",
+                "transact.node.test: POST /guest-login, as nobody",
+                "auth-sig.node.test: POST /pql, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+                "node.test: GET /common/tapos/head, as nobody",
+                "auth-sig.node.test: GET /pql-schema, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+                "node.test: GET /common/tapos/head, as nobody",
+            ]
         );
         // Each claim names the id stored with its key
         assert_eq!(pushed_ids(&pushed), [[OLD, NEW], [OLD, NEW]]);
-        // A guest's key is made for one guest login: the two differ
-        let key_of = |guest_login: &Received| {
-            let sent: serde_json::Value = serde_json::from_slice(&guest_login.body).unwrap();
-            sent["key"].as_str().unwrap().to_string()
+    }
+
+    /// How a node that wants a sign-in for the reading leaves a signer
+    /// without it: it answers a guest 401 as well, at once or after it
+    /// gave the guest the schema; it refuses the guest login, here in
+    /// RTransact's words for a proof made by a clock that is not the
+    /// node's; it wants a sign-in for the guest login too.
+    #[derive(Clone, Copy, Debug)]
+    enum NoGuestReads {
+        AGuestIsAnsweredTheSame,
+        AGuestIsRefusedTheQuestion,
+        TheGuestLoginIsRefused,
+        TheGuestLoginWantsASignIn,
+    }
+
+    const EVERY_WAY: [NoGuestReads; 4] = [
+        NoGuestReads::AGuestIsAnsweredTheSame,
+        NoGuestReads::AGuestIsRefusedTheQuestion,
+        NoGuestReads::TheGuestLoginIsRefused,
+        NoGuestReads::TheGuestLoginWantsASignIn,
+    ];
+
+    /// Such a node, on a chain where `auth-sig` holds `records`.
+    async fn a_chain_no_guest_reads(
+        how: NoGuestReads,
+        records: &[StoredKeys],
+    ) -> (Url, reqwest::Client) {
+        const ANOTHER_CLOCK: &[u8] = b"Guest login proof expired or too far in the future";
+        let node = a_node_holding(records);
+        let (url, client, _) = a_chain_played_by(move |request| {
+            let a_guest_login = request.line == A_GUEST_LOGIN;
+            match how {
+                NoGuestReads::AGuestIsRefusedTheQuestion
+                    if request.line == THE_SCHEMA && as_a_guest(request) =>
+                {
+                    node(request)
+                }
+                _ if of_the_reading(request) => sign_in_required(),
+                NoGuestReads::TheGuestLoginIsRefused if a_guest_login => {
+                    Some((400, "text/html", ANOTHER_CLOCK.to_vec()))
+                }
+                NoGuestReads::TheGuestLoginWantsASignIn if a_guest_login => sign_in_required(),
+                _ => node(request),
+            }
+        })
+        .await;
+        (url, client)
+    }
+
+    /// What a person reads, cause under cause, where such a node stopped
+    /// a signing: today's sentence; what the node refused, with
+    /// `what_to_do` under it, the words of the road the signing came by;
+    /// and the node's own words, with nothing added to them.
+    fn told(how: NoGuestReads, node: &Url, what_to_do: &str) -> Vec<String> {
+        const A_GUEST_TOO: &str =
+            "The node wants a sign-in for that reading, and answered a guest the same.";
+        const NO_GUEST: &str =
+            "The node wants a sign-in for that reading, and gave no guest login to read as.";
+        let port = node.port().unwrap();
+        let (refused, said) = match how {
+            NoGuestReads::AGuestIsAnsweredTheSame => (
+                A_GUEST_TOO,
+                format!(
+                    "http://auth-sig.node.test:{port}/pql-schema: \
+                     401 Unauthorized: sign-in required"
+                ),
+            ),
+            NoGuestReads::AGuestIsRefusedTheQuestion => (
+                A_GUEST_TOO,
+                format!("http://auth-sig.node.test:{port}/pql: 401 Unauthorized: sign-in required"),
+            ),
+            NoGuestReads::TheGuestLoginIsRefused => (
+                NO_GUEST,
+                format!(
+                    "http://transact.node.test:{port}/guest-login: 400 Bad Request: \
+                     Guest login proof expired or too far in the future"
+                ),
+            ),
+            NoGuestReads::TheGuestLoginWantsASignIn => (
+                NO_GUEST,
+                format!(
+                    "http://transact.node.test:{port}/guest-login: \
+                     401 Unauthorized: sign-in required"
+                ),
+            ),
         };
-        assert_ne!(key_of(&received[2]), key_of(&received[8]));
+        vec![
+            KEYS_NOT_READ.to_string(),
+            format!("{refused}\n{what_to_do}"),
+            said,
+        ]
+    }
+
+    /// A failure as a person reads it, cause under cause.
+    fn causes(failure: &anyhow::Error) -> Vec<String> {
+        failure.chain().map(|cause| cause.to_string()).collect()
+    }
+
+    /// What someone who signs in by key is told there: not to sign in.
+    const A_LOGIN_IS_TOLD: &str = "\
+        The login stopped before it was signed: a sign-in by key begins with that reading, \
+        so another try stops here too.\n\
+        The sign-in the node asks for is a token it gave an account and still takes, \
+        any account's: if you hold one, give it as --token or in PSIBASE_TOKEN. \
+        If not, take what the node said, which follows, to whoever runs it.";
+
+    /// What someone who pushes with a key is told there: that the sign-in
+    /// by key they might turn to makes the same reading.
+    const A_PUSH_IS_TOLD: &str = "\
+        The push stopped before it was signed. `psibase login --sign` begins with the same \
+        reading and stops here too.\n\
+        The sign-in the node asks for is a token it gave an account and still takes, \
+        any account's: if you hold one, give it as --token or in PSIBASE_TOKEN. \
+        If not, take what the node said, which follows, to whoever runs it.";
+
+    /// What a program that signs and sends itself is told there: nothing
+    /// of an option, which it may not have.
+    const A_PROGRAM_IS_TOLD: &str = "\
+        `psibase login --sign` begins with the same reading and stops here too.\n\
+        The sign-in the node asks for is a token it gave an account and still takes, \
+        any account's: if this program can be given one to send, give it that. \
+        If not, take what the node said, which follows, to whoever runs the node.";
+
+    #[tokio::test]
+    async fn a_sign_in_by_key_no_guest_reads_for_is_not_told_to_sign_in_by_key() {
+        let alices = a_key();
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            // `psibase login <ACCOUNT> --sign <KEY>`
+            let stopped = login_at_head(
+                &url,
+                &client,
+                std::slice::from_ref(&alices),
+                &alice_logs_in(),
+                a_login(),
+                |_| async { Ok::<(), anyhow::Error>(()) },
+            )
+            .await
+            .expect_err("a login was signed");
+            assert_eq!(
+                causes(&stopped),
+                told(how, &url, A_LOGIN_IS_TOLD),
+                "{how:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_no_guest_reads_for_is_told_that_a_sign_in_by_key_stops_there_too() {
+        let alices = a_key();
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            // `psibase <a command that pushes> --sign <KEY>`
+            let actions = vec![sent_by("alice")];
+            let afmt = ActionFormatter::new(crate::NullSchemaFetcher);
+            let stopped = push_at_head(
+                &url,
+                &client,
+                std::slice::from_ref(&alices),
+                &SignsFor::of_actions(&actions, &[]).with_key_of(),
+                |head, keys| {
+                    Ok(sign_transaction(
+                        head.transaction(ReplayMode::Hash, actions.clone()),
+                        head,
+                        keys,
+                    )?)
+                },
+                false,
+                TraceFormat::Error,
+                false,
+                None,
+                &afmt,
+            )
+            .await
+            .expect_err("a transaction was pushed");
+            assert_eq!(causes(&stopped), told(how, &url, A_PUSH_IS_TOLD), "{how:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_whose_keys_no_guest_reads_for_is_told_of_a_token_and_of_no_option() {
+        let alices = a_key();
+        let signs_for = SignsFor::of_actions(&[sent_by("alice")], &[]);
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            let keys = std::slice::from_ref(&alices);
+            let stopped = get_checked_keys(&url, &client, keys, &signs_for)
+                .await
+                .err()
+                .expect("the keys were given ids");
+            assert_eq!(
+                causes(&stopped),
+                told(how, &url, A_PROGRAM_IS_TOLD),
+                "{how:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_whose_claims_no_guest_reads_for_is_told_the_same() {
+        let alices = a_key();
+        let signs_for = SignsFor::of_actions(&[sent_by("alice")], &[]);
+        for how in EVERY_WAY {
+            let records = [holds("alice", &alices, OLD)];
+            let (url, client) = a_chain_no_guest_reads(how, &records).await;
+            let stopped = get_key_claims(&url, &client, &[alices.public_key()], &signs_for)
+                .await
+                .err()
+                .expect("the keys were given claims");
+            assert_eq!(
+                causes(&stopped),
+                told(how, &url, A_PROGRAM_IS_TOLD),
+                "{how:?}"
+            );
+        }
+    }
+
+    /// A node that wants a sign-in for the reading and answers a guest it,
+    /// on a chain where `auth-sig` holds `records`.
+    fn a_node_that_answers_a_guest(
+        records: &[StoredKeys],
+    ) -> impl Fn(&Received) -> Reply + Send + 'static {
+        let node = a_node_holding(records);
+        move |request| {
+            if of_the_reading(request) && !as_a_guest(request) {
+                sign_in_required()
+            } else {
+                node(request)
+            }
+        }
+    }
+
+    /// The ids the claims of `key` name after one reading of the stored
+    /// keys at the node at `url`, as a program that signs itself reads
+    /// them ([`get_key_claims`]).
+    async fn read_ids(
+        url: &Url,
+        client: &reqwest::Client,
+        key: &AnyPrivateKey,
+    ) -> Result<Vec<CodeId>, anyhow::Error> {
+        let signs_for = SignsFor::of_actions(&[sent_by("alice")], &[]);
+        let claims = get_key_claims(url, client, &[key.public_key()], &signs_for).await?;
+        Ok(claims.iter().map(claimed_code_id).collect())
+    }
+
+    /// What a played node has been asked since `seen` requests, which is
+    /// moved on to now.
+    fn asked_since(seen: &mut usize, received: &Mutex<Vec<Received>>) -> Vec<String> {
+        let received = received.lock().unwrap();
+        let asked = what_was_asked(&received[*seen..]);
+        *seen = received.len();
+        asked
+    }
+
+    /// The key a guest login proves.
+    fn guests_key(guest_login: &Received) -> String {
+        let sent: serde_json::Value = serde_json::from_slice(&guest_login.body).unwrap();
+        sent["key"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_guests_token_is_held_for_the_minute_its_proof_was_good_for_and_no_longer() {
+        use std::time::{Duration, Instant};
+        let node = Url::parse("http://node.test:8080/").unwrap();
+        let made = Instant::now();
+        let after = |seconds: f64| made + Duration::from_secs_f64(seconds);
+        let mut guests = HeldGuests::none();
+        // Nothing is held before a guest login
+        assert_eq!(guests.held(&node, made), None);
+        guests.hold(&node, "a-token".into(), made);
+        for seconds in [0.0, 1.0, 59.0, 59.999] {
+            let held = guests.held(&node, after(seconds));
+            assert_eq!(held.as_deref(), Some("a-token"), "after {seconds} s");
+        }
+        // From the sixtieth second it is given to no reading
+        for seconds in [60.0, 60.001, 3600.0] {
+            let mut guests = HeldGuests::none();
+            guests.hold(&node, "a-token".into(), made);
+            assert_eq!(
+                guests.held(&node, after(seconds)),
+                None,
+                "after {seconds} s"
+            );
+        }
+        // What is that old is dropped, not passed over, and at a look for
+        // any node: the token a look for another node found too old is
+        // not there for a look that says it is earlier
+        let another = Url::parse("http://another.test:8080/").unwrap();
+        guests.hold(&another, "anothers-token".into(), after(30.0));
+        let held = guests.held(&another, after(60.0));
+        assert_eq!(held.as_deref(), Some("anothers-token"));
+        assert_eq!(guests.held(&node, after(1.0)), None);
+    }
+
+    #[test]
+    fn a_guests_token_is_held_for_the_node_that_gave_it_and_is_forgotten_by_its_name() {
+        use std::time::{Duration, Instant};
+        let made = Instant::now();
+        let node = Url::parse("http://node.test:8080/").unwrap();
+        let mut guests = HeldGuests::none();
+        guests.hold(&node, "a-token".into(), made);
+        // The same node, whatever of it is asked: one token
+        let its_service = Url::parse("http://node.test:8080/common/tapos/head").unwrap();
+        assert_eq!(guests.held(&its_service, made).as_deref(), Some("a-token"));
+        // Another port, another name or another scheme is another node
+        for other in [
+            "http://node.test:8081/",
+            "http://other.test:8080/",
+            "https://node.test:8080/",
+        ] {
+            let other = Url::parse(other).unwrap();
+            assert_eq!(guests.held(&other, made), None, "{other}");
+            guests.hold(&other, format!("the token of {other}"), made);
+        }
+        assert_eq!(guests.held(&node, made).as_deref(), Some("a-token"));
+        // A later guest login at a node takes the place of the earlier
+        let later = made + Duration::from_secs(10);
+        guests.hold(&node, "a-later-token".into(), later);
+        let held = guests.held(&node, later);
+        assert_eq!(held.as_deref(), Some("a-later-token"));
+        // Forgetting names the token: one that took its place stays
+        guests.forget(&node, "a-token");
+        let held = guests.held(&node, later);
+        assert_eq!(held.as_deref(), Some("a-later-token"));
+        guests.forget(&node, "a-later-token");
+        assert_eq!(guests.held(&node, later), None);
+        // and the other nodes' are theirs still
+        let other = Url::parse("http://node.test:8081/").unwrap();
+        let held = guests.held(&other, later);
+        assert_eq!(held.as_deref(), Some("the token of http://node.test:8081/"));
+        // The minute of the one that took the place counts from its own
+        // guest login
+        guests.hold(&node, "a-token".into(), made);
+        guests.hold(&node, "a-later-token".into(), later);
+        let held = guests.held(&node, made + Duration::from_secs(69));
+        assert_eq!(held.as_deref(), Some("a-later-token"));
+        assert_eq!(guests.held(&node, made + Duration::from_secs(70)), None);
+    }
+
+    #[tokio::test]
+    async fn a_reading_begins_as_a_held_guest_only_within_the_minute_of_the_guest_login() {
+        use std::time::{Duration, Instant};
+        let alices = a_key();
+        let records = [holds("alice", &alices, OLD)];
+        let ago = |seconds| {
+            Instant::now()
+                .checked_sub(Duration::from_secs(seconds))
+                .unwrap()
+        };
+
+        // Half a minute after a guest login of this process at the node,
+        // a reading asks as that guest: no 401, and no guest login
+        let (url, client, received) =
+            a_chain_played_by(a_node_that_answers_a_guest(&records)).await;
+        let held = |since| {
+            let mut guests = GUESTS.lock().unwrap();
+            guests.hold(&url, "a-guests-token".into(), since);
+        };
+        held(ago(30));
+        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(
+            asked_since(&mut 0, &received),
+            [
+                "auth-sig.node.test: GET /pql-schema, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+            ]
+        );
+
+        // A minute after it, the token is not sent: the reading begins as
+        // whoever the client is, and makes its own guest login on the 401
+        let (url, client, received) =
+            a_chain_played_by(a_node_that_answers_a_guest(&records)).await;
+        let held = |since| {
+            let mut guests = GUESTS.lock().unwrap();
+            guests.hold(&url, "a-guests-token".into(), since);
+        };
+        held(ago(60));
+        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(
+            asked_since(&mut 0, &received),
+            [
+                "auth-sig.node.test: GET /pql-schema, as nobody",
+                "transact.node.test: POST /guest-login, as nobody",
+                "auth-sig.node.test: GET /pql-schema, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_token_the_node_takes_no_more_gives_way_to_one_new_guest_login() {
+        let alices = a_key();
+        let node = a_node_holding(&[holds("alice", &alices, OLD)]);
+        // This node answers the reading to the guest it gave a token last,
+        // and gives each guest login a token of its own
+        let taken = Arc::new(Mutex::new(None::<String>));
+        let its_guest = taken.clone();
+        let (url, client, received) = a_chain_played_by(move |request| {
+            let mut its_guest = its_guest.lock().unwrap();
+            if request.line == A_GUEST_LOGIN && a_guest_login_the_node_takes(request) {
+                let token = match *its_guest {
+                    None => "a-guests-token",
+                    Some(_) => "a-second-guests-token",
+                };
+                *its_guest = Some(format!("bearer {token}"));
+                let given = format!(r#"{{"access_token":"{token}","token_type":"bearer"}}"#);
+                return Some((200, JSON, given.into_bytes()));
+            }
+            let who = header(request, "authorization");
+            if of_the_reading(request) && (who.is_none() || who != its_guest.as_deref()) {
+                return sign_in_required();
+            }
+            node(request)
+        })
+        .await;
+        let mut seen = 0;
+
+        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(
+            asked_since(&mut seen, &received),
+            [
+                "auth-sig.node.test: GET /pql-schema, as nobody",
+                "transact.node.test: POST /guest-login, as nobody",
+                "auth-sig.node.test: GET /pql-schema, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+            ]
+        );
+
+        // The node takes that token no more (as one started again with
+        // another key for its tokens does not), and no other yet
+        *taken.lock().unwrap() = Some("bearer a-second-guests-token".into());
+        // The next reading begins as the guest it holds, is answered 401,
+        // and makes ONE guest login for a new one
+        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(
+            asked_since(&mut seen, &received),
+            [
+                "auth-sig.node.test: GET /pql-schema, as a guest",
+                "transact.node.test: POST /guest-login, as nobody",
+                "auth-sig.node.test: GET /pql-schema, as bearer a-second-guests-token",
+                "auth-sig.node.test: POST /pql, as bearer a-second-guests-token",
+            ]
+        );
+        // It is the new one that is held from then on
+        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(
+            asked_since(&mut seen, &received),
+            [
+                "auth-sig.node.test: GET /pql-schema, as bearer a-second-guests-token",
+                "auth-sig.node.test: POST /pql, as bearer a-second-guests-token",
+            ]
+        );
+        // A guest's key is made for one guest login: the two differ
+        let received = received.lock().unwrap();
+        assert_ne!(guests_key(&received[1]), guests_key(&received[5]));
+    }
+
+    #[tokio::test]
+    async fn a_guests_token_goes_to_the_node_that_gave_it_and_to_no_other() {
+        let alices = a_key();
+        let records = [holds("alice", &alices, OLD)];
+        let a_first_reading = [
+            "auth-sig.node.test: GET /pql-schema, as nobody",
+            "transact.node.test: POST /guest-login, as nobody",
+            "auth-sig.node.test: GET /pql-schema, as a guest",
+            "auth-sig.node.test: POST /pql, as a guest",
+        ];
+        let a_later_reading = [
+            "auth-sig.node.test: GET /pql-schema, as a guest",
+            "auth-sig.node.test: POST /pql, as a guest",
+        ];
+        // Two nodes under one name, at two ports. What one gave a guest
+        // is not shown to the other: each is first asked as nobody, and
+        // gives its own guest login.
+        let (one, client_of_one, one_received) =
+            a_chain_played_by(a_node_that_answers_a_guest(&records)).await;
+        let (other, client_of_other, other_received) =
+            a_chain_played_by(a_node_that_answers_a_guest(&records)).await;
+        let (mut seen_by_one, mut seen_by_other) = (0, 0);
+        assert_eq!(
+            read_ids(&one, &client_of_one, &alices).await.unwrap(),
+            [OLD]
+        );
+        assert_eq!(
+            read_ids(&other, &client_of_other, &alices).await.unwrap(),
+            [OLD]
+        );
+        assert_eq!(
+            asked_since(&mut seen_by_one, &one_received),
+            a_first_reading
+        );
+        assert_eq!(
+            asked_since(&mut seen_by_other, &other_received),
+            a_first_reading
+        );
+        // Each is then held for its own node, the first not put out by
+        // the second
+        assert_eq!(
+            read_ids(&one, &client_of_one, &alices).await.unwrap(),
+            [OLD]
+        );
+        assert_eq!(
+            read_ids(&other, &client_of_other, &alices).await.unwrap(),
+            [OLD]
+        );
+        assert_eq!(
+            asked_since(&mut seen_by_one, &one_received),
+            a_later_reading
+        );
+        assert_eq!(
+            asked_since(&mut seen_by_other, &other_received),
+            a_later_reading
+        );
+        let (one_received, other_received) =
+            (one_received.lock().unwrap(), other_received.lock().unwrap());
+        assert_ne!(guests_key(&one_received[1]), guests_key(&other_received[1]));
+    }
+
+    #[tokio::test]
+    async fn a_guests_token_the_node_refused_is_held_no_more() {
+        let alices = a_key();
+        let node = a_node_holding(&[holds("alice", &alices, OLD)]);
+        // This node gives a guest the schema and wants a sign-in of it for
+        // the question
+        let (url, client, received) = a_chain_played_by(move |request| {
+            let open = request.line == THE_SCHEMA && as_a_guest(request);
+            if of_the_reading(request) && !open {
+                sign_in_required()
+            } else {
+                node(request)
+            }
+        })
+        .await;
+        let a_reading_that_stops = [
+            "auth-sig.node.test: GET /pql-schema, as nobody",
+            "transact.node.test: POST /guest-login, as nobody",
+            "auth-sig.node.test: GET /pql-schema, as a guest",
+            "auth-sig.node.test: POST /pql, as a guest",
+        ];
+        let mut seen = 0;
+        // The reading stops at the question. The reading after it does not
+        // begin as the guest that was refused: it asks as whoever the
+        // client is, and makes its own guest login.
+        for reading in ["the first", "the next"] {
+            let stopped = read_ids(&url, &client, &alices).await.unwrap_err();
+            assert!(format!("{stopped:?}").contains(KEYS_NOT_READ), "{reading}");
+            assert_eq!(
+                asked_since(&mut seen, &received),
+                a_reading_that_stops,
+                "{reading}"
+            );
+        }
     }
 }

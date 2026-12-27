@@ -229,6 +229,60 @@ account where a claim now names code, so the Rust tester answers "the claim name
 chain does not hold". The C++ declaration of `setcode` lacks `authEntry`, `holdCode`,
 `releaseCode` and `setEntry`, so the two `psio_twins` tests are red. Tracked in #3374.
 
+**The second merge (26 December, evening).** THE TWO TIPS BEFORE THIS ONE, `f980c4e351` AND
+`81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them
+stopped on two Rust compile errors; all the C++ that had never met a compiler compiled, with
+no error and no warning. Both node programs, the `psibase` tool and the services build from
+those tips; the terminal tool `clpsi` and the plugins do not, so no package set of them exists.
+This tip mends both, mends a third red found beside them, and adds no rule of consensus:
+- `clpsi` read a head's time that this branch's `Head` no longer has: the merge of the main
+  branch had taken one file of the crate from each side, clean by text. `Head` holds the
+  block's time again, taken from the events message's own `time` (the node sends a block's
+  own event in that block's message, with the block's time), not read out of the event's
+  bytes.
+- The login plugin handed a plain text where the key service's plugin asks a named text
+  type. It hands a `String` now, which the bindings of both versions take. This error does
+  not show on macOS: the tree names cargo-component 0.15.0, the Linux build machine has it,
+  and a Mac with 0.21.1 is given looser bindings, under which the same source compiles. A
+  plugin is proven to compile only by a build with the tree's version.
+- One test file of the Supervisor's pages, for a lint rule.
+- The broker's list of the plugin lines that say "the user allowed an action" gains the
+  Accounts client plugin's `add_entry_for_app`, which came with `set_entry` (#3374). The test
+  that holds the list was RED on the two tips before (two cases); the list alone changes.
+- `psibase files ls` notes an app folder as "kept at /site", where it said "live": what an
+  address shows is what the account published, which the listing does not read.
+- The command-line reading as a guest (#3391): where no guest reads the stored keys either,
+  each road is told what is true for it; and a guest's token is held in the process for one
+  minute, for the node that gave it, so a command that pushes many transactions makes one
+  guest sign-in.
+- Four node tests of the deployment tree: a node joined by state deltas, by a delta set and
+  by a snapshot has the tree and ends the next blocks with its root; a node that leaves a
+  fork has the tree of the fork it is on. Tests alone; each was shown red by a planted fault.
+- The exchange plugin's tests of `login`. Two of them were RED on the two tips before: they
+  played another app sending `login`, a road the plugin library closed (#3385).
+- Tests of a transaction that never ends: with a limit set the node cuts it at the limit and
+  the block goes on; on a chain with no billing service, or with billing not enabled, nothing
+  of the node ends it. Those two cases are in the tree ignored, under #3401.
+
+What was run before this tip went out, on 26 December. On macOS, at the last two merges
+under this paragraph's commit: `cargo check --workspace --all-targets` of `rust/` (every crate
+but the test crates that are built for wasm alone); the workspace-hack check; `clpsi`'s unit
+tests (460 passed, 1 ignored) and its command tests (13); every test program of
+`psibase_broker` (117, 3, 13, 13, 13, 1; none failed); the formatting check and the tree's
+other quick checks. At the merges before those: the `psibase` tool's tests of the guest
+reading and of deploying an app (42); the exchange plugin's and its mock's tests (304, none
+failed); on an x86_64 Linux machine the node's `system_services` (23) and `deployment_root`
+(64 passed, 4 ignored) test programs. The snapshot test was run by its writer on the same
+machine, on the file as it is here. NOT run on this tip when this was written: the whole build
+and every C++ test (ordered on the Linux build machine with this tip), a plugin compiled with
+the tree's version of the bindings, `clpsi`'s test with the real vault process (it wants the
+vault module built beside it), a chain, a browser.
+
+Red on the C++ side on this tip, and known: the host conformance test's case "native: code
+entries row format" (the node program written in C++ does not have `setcode`'s entries row
+yet, so it refuses the key where the Rust one refuses the row's form; the same cause number,
+other words). It was red on the two tips before as well and was not named there.
+
 **Where this tip stands.** This tip joins, on `c52474eb5e`: the main branch with the set being
 landed on it (`5d9197d5bc`: thirteen pull requests on `c90480d72f`); the file store's side of
 the deployment root and the node's mends of the rule; three mends of the C++ consensus and
@@ -443,7 +497,7 @@ For the agent that owns the branches `codex/pside-next` and `codex/pside-tix31-g
 26 December from a reading of both trees by commit, first at `99a1c33035`. Nothing below was
 built or run. Read again the same day at your later tips, `bc434d22e1` (`codex/pside-next`, 48
 commits of its own) and `aa4856120b` (`codex/pside-tix31-git`, 86): both part from this branch
-at `c0c72ffa6f`, and this branch is 533 commits past that point.
+at `c0c72ffa6f`, and this branch is 1,284 commits past that point at `f980c4e351`.
 
 **Added at the tip that carries the deployment root (26 December).** The root that the branch
 `codex/pside-tix31-git` introduced (read at `19d3af604f`, its consensus part only) is on this
@@ -454,18 +508,24 @@ has a leaf (account, site, code, vm); the proof addresses `/native/deployments`,
 environment has `PSIBASE_DEPLOYMENT_PROOFS=1`. Changed: a leaf is made from the account's code
 row and its row of code entries (native table 34), which only `setcode` writes (`setEntry`);
 the node program never reads the file store's tables; every chain has the rule from its first
-block, and no setting outside the chain chooses it. Not yet on this branch: the file store
-serving by the entry, and the entries written at boot. So a page published today changes no
-leaf, and the `site` of every leaf is 32 zero bytes. The rule text is
+block, and no setting outside the chain chooses it. Since `f980c4e351` the file store serves
+by the entry and boot writes the entries (the section on the deployment root above): a page
+is published by the path's change, `setcode.setEntry` for the account and
+`ipfs.followEntry(account)` in one transaction, the follow last, and the `site` of the
+account's leaf is then the digest of the folder's id. The rule text is
 `doc/consensus/deployment-directory.md`.
 
-**A merge of this tip into `bc434d22e1` has five files in conflict by text** (a trial merge,
-nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's `host/remote.ts`,
-`rust/clpsi/src/node.rs` and `rust/psibase/src/main.rs`. Into `aa4856120b` it has 28: four
-of those five (not `node.rs`), 19 files of the deployment rule (the rule is here in its
-changed form: take this branch's side for the rule, and carry over by hand whatever else
-your branch changed in the same files), two of the billing service and three more of the
-Supervisor's sign-in pages.
+**A merge of `f980c4e351` into `bc434d22e1` has six files in conflict by text** (a trial
+merge, nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's
+`host/remote.ts`, `rust/clpsi/src/node.rs`, `rust/psibase/src/main.rs`, and the file store's
+service, `packages/user/Ipfs/service/src/lib.rs`. Into `aa4856120b` it has 29: five of those
+six (not `node.rs`), 19 files of the deployment rule (the rule is here in its changed form:
+take this branch's side for the rule, and carry over by hand whatever else your branch
+changed in the same files), two of the billing service and three more of the Supervisor's
+sign-in pages. In the file store's service your branches' one change is the action
+`releaseSite` (49 lines added, 3 changed); this branch has rewritten that file around the
+published folder and has no such action: take this branch's side and bring `releaseSite`
+over by hand, to the rule under "Deploy" below.
 At your earlier tip `99a1c33035` no file was in conflict by text. Twelve files had changed
 on both sides; each was read for its meaning and none was found wrong: Home's `README.md`,
 `desk.ts`, `desk.test.ts`, `main.ts`; the Supervisor's `host-entry.ts`; the Vault's
@@ -480,9 +540,18 @@ To follow now, for what is on this branch today:
   `rust/node/psibrowser/Cargo.lock` does not have it, and the Rust node program is built with
   `--locked` (top `CMakeLists.txt`), so that build is expected to refuse. Add it to
   both. Run `sh tools/check-workspace-hack.sh` too: you added 19 workspace members.
-- **Deploy: nothing to change.** Your path stores files and has the App Store release a folder;
-  it sends no code, so `inflatedSize` (code stored as one Brotli stream with a stated size)
-  does not reach it.
+- **Deploy: it changes.** Your path stores files and has the App Store release a folder
+  (`releaseSite`), which makes a folder of the owner's files the owner's site through the
+  store's own `deploy`. On this tip a folder put at the account's `/site` serves nothing
+  new by that alone: an address serves the folder the account's code entry of kind 1 names,
+  and only while the file store holds that folder as published. A deploy has to end, in the
+  same transaction, with `setcode.setEntry(account, 1, <digest of the folder's id>)` and then
+  `ipfs.followEntry(account)`; without them the address goes on serving what was published
+  before. `setEntry` is taken from the account itself, or from another sender when the
+  account has sent `setcode.authEntry` for exactly that account, kind and digest earlier in
+  the transaction (`packages/system/SetCode/service-rs/src/lib.rs`); `followEntry` anyone may
+  send. It still sends no code, so `inflatedSize` (code stored as one Brotli stream with a
+  stated size) does not reach it.
 - **Signing: nothing of yours forms or signs a transaction.** But `ide/source-setup.json` pins
   a built `bin/clpsi`: build it again. The terminal client now takes a stored key's checker
   from the account's record.

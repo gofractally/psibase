@@ -136,6 +136,23 @@ impl Upload {
     }
 }
 
+/// What a listing of an account's files says of an app folder beside its
+/// name: that it is one, and, where its id is the id of the folder kept
+/// at `/site`, that it is kept there too (the same folder under another
+/// name). `path`: the folder's own path; `id`: its id; `site`: the id of
+/// the folder kept at `/site`, if one is. Of `/site` itself no more is
+/// said: it is that folder. The note is of the path alone and says
+/// nothing of what the account's address serves, which is what its code
+/// entry names and the file store holds as published: a listing reads
+/// neither.
+pub fn app_folder_notes(path: &str, id: &str, site: Option<&str>) -> Vec<&'static str> {
+    let mut notes = vec!["app folder"];
+    if path != SITE_PATH && site == Some(id) {
+        notes.push("kept at /site");
+    }
+    notes
+}
+
 /// What stores `plan` in `account`'s files at `path` (`/my-app`).
 /// `have`: what the chain holds already, in the tier it must be in
 /// ([SitePlan::stored_in_tier]). `at_path`: the id of the folder that is
@@ -608,6 +625,33 @@ mod tests {
         let same = upload(&app.plan, me, &have, "/site/img", Some(&id));
         assert!(same.last.is_empty());
         assert_eq!(same.not_published(me), None);
+    }
+
+    /// A LISTING SAYS WHERE A FOLDER IS KEPT, NOT WHAT IS SERVED. An app
+    /// folder whose id is the id of the folder kept at `/site` is noted as
+    /// kept there, under whatever other name it is listed; a folder of
+    /// another id is not, nor is `/site` itself, nor any folder where
+    /// nothing is kept at `/site`. The word is of the path: the listing
+    /// reads neither the account's code entry nor what the file store
+    /// holds as published.
+    // FAULT: the note is given whatever the folder's id, or to `/site`
+    // itself; or its word says the folder is what the address serves.
+    #[test]
+    fn a_listing_notes_an_app_folder_kept_at_site_by_its_id() {
+        let (kept, other) = ("bafy-kept", "bafy-other");
+        const KEPT: [&str; 2] = ["app folder", "kept at /site"];
+        const PLAIN: [&str; 1] = ["app folder"];
+
+        // The same folder under another name, at the top or further in.
+        for path in ["/todo-2", "/releases/site"] {
+            assert_eq!(app_folder_notes(path, kept, Some(kept)), KEPT, "{path}");
+        }
+        // A folder of another id.
+        assert_eq!(app_folder_notes("/todo-1", other, Some(kept)), PLAIN);
+        // `/site` itself.
+        assert_eq!(app_folder_notes("/site", kept, Some(kept)), PLAIN);
+        // Nothing is kept at `/site`.
+        assert_eq!(app_folder_notes("/todo-2", kept, None), PLAIN);
     }
 
     #[test]
