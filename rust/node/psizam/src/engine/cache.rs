@@ -510,10 +510,21 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
     }
 
     /// Creates the instance of a service (`ExecutionContextImpl::init`, up
-    /// to where the instance exists): from the pool, or, if no slot is free
-    /// or the module does not fit one, from the engine without a pool, which
-    /// creates the same instance or reports why none can be created. `host`
-    /// makes the object the store holds; it is called once for each attempt.
+    /// to where the instance exists): from the pool, or, if the pool is full
+    /// or the module does not fit a slot of it, from the engine without a
+    /// pool, which creates the same instance or reports why none can be
+    /// created. `host` makes the object the store holds; it is called once
+    /// for each attempt.
+    ///
+    /// THE ENGINE WITHOUT A POOL STANDS IN FOR A FULL POOL AND FOR NOTHING
+    /// ELSE (gofractally/psibase#3420). A module that fits no slot is known
+    /// where it is compiled ([`Compiled::poolless`]). A pool that has no
+    /// free slot says so ([`CallError::PoolFull`]). Any other reason a pool
+    /// gives for making no instance of code that admission admitted is the
+    /// node's own failure and is handed on as it is: the other engine is
+    /// not asked, so the failure is seen and not gone round. A mapping or a
+    /// change of protection that the system refuses ends the process, from
+    /// a pool as from the engine without one ([`node_failure`]).
     pub fn instantiate(
         &self,
         key: &CodeKey,
@@ -531,13 +542,13 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
             return node_failure(unpooled.instantiate(&compiled.module, host(), limits));
         }
         match pooled.instantiate(&compiled.module, host(), limits) {
-            Err(CallError::Instantiation(message)) => {
+            Err(CallError::PoolFull(message)) => {
                 let Some(module) = self.unpooled(key, unpooled, &compiled.module) else {
-                    return Err(CallError::Instantiation(message));
+                    return Err(CallError::PoolFull(message));
                 };
                 node_failure(unpooled.instantiate(&module, host(), limits))
             }
-            other => other,
+            other => node_failure(other),
         }
     }
 }
@@ -550,7 +561,9 @@ pub fn is_reservation_failure(message: &str) -> bool {
     message.contains("mmap failed") || message.contains("mprotect failed")
 }
 
-/// The engine without a pool maps a memory for each instance. If the system
+/// The engine without a pool maps a memory for each instance, and a pool
+/// asks the system for a mapping or a change of protection where it puts an
+/// instance into a slot. If the system
 /// refuses the mapping the node has failed, not the service, and it is never
 /// an outcome of what was running: every limit a node accepts into chain
 /// state is one it must be able to honour

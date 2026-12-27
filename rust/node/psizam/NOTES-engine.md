@@ -215,6 +215,8 @@ Per store (shim:702-750; `Runtime::instantiate`): `StoreLimits` with
 that interrupts if the store's flag is raised and otherwise continues one tick.
 
 Per module (`EngineHandle::compile_metered`; shim:427-453, `stack_meter.rs`):
+every custom section the module's author wrote left out, but `psizam.execution`
+(not in the shim: section 5, "What the compiler is handed"); then
 the costs appended as `psizam.stack-costs`, then an empty `psizam.defer-start`;
 `CodeBuilder` with an optional `CompileCancel`; the four entry points looked
 up and their signatures checked (shim:391-411).
@@ -281,10 +283,70 @@ this crate.
 |---|---|
 | `Trap { kind }`, 13 kinds | `wt::trap` with `trap_kind` |
 | `Host(HostError)` | the exception the host function threw, rethrown at the top (`store_state::pending`) |
-| `Instantiation` | `wt::instantiation_error`: nothing ran; the engine without a pool may still do it |
+| `PoolFull` | a `wt::instantiation_error` of a pool with no instance, no memory or no table left: nothing ran, and the engine without a pool makes the same instance. The C++ has no class of its own for it |
+| `Instantiation` | every other `wt::instantiation_error`: nothing ran |
 | `NoExport` | `wt::error`, "no callable export named …" |
 | `Engine` | any other `wt::error` |
 | `CompileError::{Cancelled, Refused}` | `wt::compile_cancelled`, `wt::error` |
+
+**The engine without a pool stands in for a full pool and for nothing else**
+(`ModuleCache::instantiate`; gofractally/psibase#3420). The C++ goes to its engine
+without a pool for every `wt::instantiation_error` of the pool (`init` of
+`ExecutionContextWasmtime.cpp`), and so did this crate. That hid a module the pool
+never holds: one with an `externref` global asks the pool for a heap of the
+collector, the node's pools have none, and such a module ran on the engine without
+a pool every time, with no word of it. Here admission now refuses the type (the
+admission notes, 3.3), and the cache goes to the other engine for `PoolFull` alone.
+Any other reason a pool gives for making no instance of admitted code is handed on
+as `Instantiation`, which the node reports as its own failure. One of those reasons
+ends the process, as it does from the engine without a pool: a mapping or a change
+of protection that the system refuses (`node_failure`). Before, such a refusal by a
+pool was first tried again on the engine without one, and ended the process only if
+that was refused too.
+
+A full pool is told in ONE PLACE (`pool_is_full`, `error.rs`). The pinned engine
+gives every limit of a pool on how many of a thing are live at once one type of
+error (`PoolConcurrencyLimitError`), and says which limit in the error's words
+alone, `maximum concurrent limit of <limit> for <kind> reached`: the type has no
+member to ask. So the type is asked first, and the kind is then read out of the
+words: `core instances`, `tables` and `memory stripe <n>` are a full pool, and the
+engine's other kinds are not (`GC heaps`, of which a node's pool has none; nothing
+of a node asks a pool for a component instance or a fiber). The unit test
+`a_full_pool_is_told_by_the_engines_error_and_its_words` makes each of the three
+full on the pinned engine and holds the words, so an engine that words one anew
+fails the test, where it would otherwise end a node's run for want of a slot.
+
+**What the compiler is handed** (`stack_meter::with_costs`;
+gofractally/psibase#3420; `doc/consensus/claims.md`, section 7). The engine's
+compiler reads custom sections by their names (the fork's
+`crates/environ/src/compile/module_environ.rs`): it refuses a module with a
+`webidl-bindings` or a `wasm-interface-types`; it holds every
+`psizam.stack-costs` to one cost for each function and takes the last; it takes
+`psizam.defer-start` and `psizam.execution`; it reads `name` always, the
+`.debug_` sections where an engine makes debugging information, and
+`metadata.code.branch_hint` where an engine is set to (the node's are not:
+`wasm_branch_hinting(false)`). Admission judges none of that but
+`psizam.execution`. So the module is handed on WITHOUT ITS AUTHOR'S CUSTOM
+SECTIONS, but for that one: every section of id 0 is left out, whatever its
+name, and the node's own two are put after everything the module holds. The C++
+hands its compiler the module as its author wrote it, with the two after it;
+this crate did so too. ONE PLACE does it, which every road to the compiler
+passes, a claim's code and a service's alike: `with_costs`, under
+`EngineHandle::compile_metered`. The test
+`no_road_to_the_compiler_goes_round_the_one_place` reads the sources of the four
+crates of the node for every way the engine has of taking a module to compile,
+and holds them to the four that are known: that one; the module of the node's
+own bytes with which it finds the memories of a pool (`ranges.rs`), through
+`with_costs` too; a unit test's own modules (`error.rs`); and the tester
+program's own test module (`psitest/src/engine.rs`, `stack_meter::unmetered`),
+which is neither a claim's code nor a service's and keeps what its author wrote,
+the names of its functions among it, for the developer whose test it is. A
+service inside the tester is compiled by the node's own cache. Whether an engine
+reads branch hints is thereby no question: a section that is not handed on is
+read under no setting. No engine of this node, and none of the tester's
+services, is made for the debugging of services (the C++ has such engines, which
+read names and debugging information from these sections: under this rule they
+would be handed none).
 
 A host error keeps its type across any depth of wasm and host frames
 (`HostError::downcast`); the failure of a nested call is the failure of the
@@ -307,6 +369,12 @@ the module's start function (shim:1101-1119).
 | Refused code, 1,024 keys | `ModuleCache::refused` | `VmEngine.hpp:36-52` |
 | Artifacts: record `artifact ‖ key ‖ SHA-256(artifact ‖ key)`, returned only if intact and under its own key | `ArtifactCache`, `ArtifactStore` | `NativeAotCache.hpp:102-140` |
 | Artifact key | `artifact_key`: SHA-256 over the tag `psinode-rs-wasmtime-artifact-v1`, code hash, the 28 limits, version, features, profile, the debugging options, `build_identity()` | ECW:213-229 (`psibase-wasmtime-artifact-v5`, `pzwt_identity`) |
+
+A key is of the code as it is stored (its hash), so what the compiler is handed
+changes no key: two modules that differ in a custom section alone are two codes,
+compiled once each, to the same code. `ARTIFACT_REVISION`, part of the build's
+identity, moves where what is admitted or what the compiler is handed changes:
+it is 4.
 
 The two implementations' keys cannot coincide (different tag, different
 identity string), so neither loads the other's artifacts even from a shared
@@ -449,6 +517,64 @@ returns -1. Host functions check an empty span's start for these modules and
 not for others. All identical in both implementations (`host` group). Whether
 memory16 is meant to be available to chain services is the owner's question;
 nothing here turns it off because the C++ does not.
+
+**Since then (gofractally/psibase#3420): the profile stays allowed, for a
+claim's code as for a service's, and how such code is run is a rule that is
+written down:** `doc/consensus/claims.md`, section 7, with run cases in
+`doc/consensus/vectors/claim-code-run.json` (54 modules; the node's test
+`a_claims_code_is_run_as_the_run_vectors_say`). In short: the address of a load
+or a store is the address from the stack in its low 16 bits plus the operator's
+offset, which is not cut; the instance's memory is 131,086 bytes (65,535 +
+65,535 + 16), of which the 65,550 above the page are reached by loads and
+stores and by nothing else; bulk operators, data segments and calls to the node
+hold an address, whole, to the page's 65,536 bytes; `memory.grow` answers -1
+for a page or more and 1 for none; a span of no bytes handed to the node above
+65,536 fails the call for such a module alone.
+
+What a service's code meets and a claim's does not, since a claim's code holds
+no vector and no atomic operator
+(`a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
+of `tests/sections_the_engine_reads.rs`, on the engine of a service's run):
+
+- an access of 16 bytes at the address 65,535 with the offset 65,535 writes the
+  bytes 131,070 to 131,085, the last of the instance's memory, and reads them
+  back. A claim's code reaches the byte 131,077 at the most;
+- an atomic access asks no alignment: an atomic load at the address 1 reads the
+  bytes 1 to 4, where the same code without the section ends its run
+  (misaligned);
+- `memory.atomic.notify` answers 0 at an address past the page, where the same
+  code without the section ends its run (out of bounds); a wait ends the run
+  both ways. By reading of the pinned engine and run for no more than that: a
+  read-and-write and an exchange are made as a plain load and a plain store,
+  the memory being shared with no one.
+
+**An offset above 65,535 in such code is admission's to refuse, for every
+operator that is written with one**
+(`an_offset_above_65535_in_code_of_the_profile_is_refused_by_admission_whatever_the_operator`):
+fifteen operators (a load and a store of integers, seven vector operators, six
+atomic ones), each admitted with the offset 65,535 and refused with 65,536.
+The engine's compiler refuses such a module too, in words of its own, and it
+is admission's refusal that keeps those words from being a node's answer.
+
+**The engine's own document of the profile** (`docs/memory16.md` of psizam's
+source) says the same of all of it: the address rule; the 131,086 bytes, the
+padding "private writable state" whose stores "are observable by later scalar,
+SIMD or atomic accesses"; bulk operations, active data segments and validated
+host pointers that "retain explicit logical-memory bounds of 65536 bytes" and
+"do not wrap or expose padding"; "Empty ranges at the end are valid";
+"`memory.grow(0)` returns 1; positive growth returns -1"; unaligned atomic
+accesses with "the same byte semantics across backends", and waits that trap.
+Nothing that was run here differs from it. What it does not say and the code
+does: the node takes a span of no bytes at ANY address for a module without
+the section (the node's own rule for a span, not the profile's). The two forms
+of the profile are run alike here, the pointer's width being the toolchain's
+matter, which is how the document reads too; the engine's corpus compares the
+two node programs for the form with pointers of 32 bits alone
+(`tests/corpus/host-memory16.wat`), so for the form with pointers of 16 bits
+the other program's side of a call to the node is not compared by anything
+yet. This tree does not carry the document, and the revision of psizam that
+this tree pins could not be read where this was written, with no network: the
+copy read is of other revisions, and is the same text in each of them.
 
 ### 8.3 Admitted by psizam, refused by the engine
 

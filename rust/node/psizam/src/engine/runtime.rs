@@ -8,7 +8,9 @@
 //! caller's store, through which it reads memory and may re-enter.
 
 use crate::engine::config::{claim_draws, Costs, EngineHandle, EngineOptions};
-use crate::engine::error::{call_error, message, CallError, HostFailure, HostMemoryError};
+use crate::engine::error::{
+    call_error, message, pool_is_full, CallError, HostFailure, HostMemoryError,
+};
 use crate::engine::host::Import;
 use crate::engine::native_stack::on_native_stack;
 use crate::engine::stack_meter;
@@ -657,9 +659,11 @@ impl<T: 'static> Runtime<T> {
     /// segments are applied. The module's start function has not run:
     /// [`Instance::init`] runs it once a stack budget is set.
     ///
-    /// [`CallError::Instantiation`] means that nothing ran and that an
-    /// engine without a pool may still create the instance. A trap (a
-    /// segment out of bounds) is the module's own failure.
+    /// [`CallError::PoolFull`] means that nothing ran and that this
+    /// engine's pool has no free slot: an engine without a pool creates the
+    /// same instance. [`CallError::Instantiation`] means that nothing ran,
+    /// for any other reason. A trap (a segment out of bounds) is the
+    /// module's own failure.
     pub fn instantiate(
         &self,
         module: &Module,
@@ -752,11 +756,15 @@ impl<T: 'static> Runtime<T> {
                     initialized: false,
                 })
             }
-            Err(e) => Err(match call_error(e) {
-                // Not a trap and not a host failure: no instance, no wasm ran.
-                CallError::Engine(message) => CallError::Instantiation(message),
-                other => other,
-            }),
+            Err(e) => {
+                let full = pool_is_full(&e);
+                Err(match call_error(e) {
+                    // Not a trap and not a host failure: no instance, no wasm ran.
+                    CallError::Engine(message) if full => CallError::PoolFull(message),
+                    CallError::Engine(message) => CallError::Instantiation(message),
+                    other => other,
+                })
+            }
         }
     }
 }
