@@ -180,7 +180,10 @@
 //! driver on the holder that the node ever refused something
 //! ([`keep_and_tell`]), by whatever made the sign-in, which may outlive the
 //! driver that began it; each driver sends again what waits with it FOR
-//! THAT SIGN-IN, and an event socket of its own that rests connects. EACH
+//! THAT SIGN-IN, and an event socket of its own that rests connects.
+//! WHATEVER MAKES A SIGN-IN OWES THAT ANSWER ([`Owed`]): where it ends
+//! without one (its thread panicked, its task was dropped), "could not be
+//! made" is told in its place, and nothing waits for good. EACH
 //! SIGN-IN AT A HOLDER HAS A NUMBER, which its answer carries, and each
 //! thing that waits keeps the number it waits for: what waits for another
 //! sign-in is left for that one's answer. (A driver may have begun its
@@ -307,7 +310,8 @@ pub(crate) struct Shared {
     /// A SIGN-IN IS BEING MADE for this holder, begun by one of its
     /// drivers: whatever else is refused meanwhile, of any driver, waits
     /// for that one ([`Shared::road`], step 5). Over when the sign-in has
-    /// its answer ([`keep_and_tell`]).
+    /// its answer ([`keep_and_tell`]), which whatever makes it owes
+    /// ([`Owed`]).
     signing: bool,
     /// How many sign-ins were begun here: EACH HAS ITS NUMBER, from 1, and
     /// the one being made is the last begun. What waits for a sign-in
@@ -451,6 +455,53 @@ fn keep_and_tell(holder: &Held, number: u64, outcome: Renewed) {
             .drivers
             .retain(|driver| driver.send(Msg::Renewed(number, outcome.clone())).is_ok());
     })
+}
+
+/// THE ANSWER A SIGN-IN'S MAKER OWES THE HOLDER, in the maker's hands: made
+/// when the sign-in is begun, BEFORE its thread or its task is
+/// ([`Driver::renew`]), and told once, with what became of the sign-in
+/// ([`keep_and_tell`]). DROPPED UNTOLD, IT TELLS "COULD NOT BE MADE"
+/// ITSELF: the maker's thread ended by a panic, its task was dropped with
+/// its runtime before it told, or the thread was never made. So no
+/// sign-in stays "being made" at the holder with nothing making it, and
+/// what waits for it, a driver's own thread among it
+/// ([`Driver::file_told`]), is told as for any sign-in that could not be
+/// made ([`Driver::renewed`]).
+struct Owed {
+    holder: Held,
+    /// The sign-in's number at the holder.
+    number: u64,
+    told: bool,
+}
+
+/// What is told of a sign-in whose maker ended without its answer
+/// ([`Owed`]), for whoever develops.
+const ENDED_UNTOLD: &str = "whatever made the sign-in ended without its answer";
+
+impl Owed {
+    /// For the sign-in `number` that was just begun at `holder`.
+    fn of(holder: Held, number: u64) -> Owed {
+        Owed {
+            holder,
+            number,
+            told: false,
+        }
+    }
+
+    /// The sign-in has its answer: kept and told.
+    fn tell(mut self, outcome: Renewed) {
+        self.told = true;
+        keep_and_tell(&self.holder, self.number, outcome)
+    }
+}
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        if !self.told {
+            let not_made = Renewed::NotMade(ENDED_UNTOLD.to_string());
+            keep_and_tell(&self.holder, self.number, not_made)
+        }
+    }
 }
 
 /// WHAT THE NODE REFUSED FOR THE SIGN-IN, kept as it was sent, to be sent
@@ -808,8 +859,8 @@ impl Driver {
 
     /// THE SIGN-IN IS MADE (step 8 of [`Driver::not_taken`]): begun here,
     /// and its answer is kept at the holder and told to every driver on it
-    /// by whatever makes it ([`keep_and_tell`]). `which`: the sign-in this
-    /// session is, for the home's file ([`kept`]). `number`: this
+    /// by whatever makes it, which owes it ([`Owed`]). `which`: the sign-in
+    /// this session is, for the home's file ([`kept`]). `number`: this
     /// sign-in's at the holder, as the look that began it said.
     ///
     /// WITH THE ACCOUNT'S KEY: on a thread of its own.
@@ -825,7 +876,9 @@ impl Driver {
         // (The sign-in is made as nobody: the token the node no longer
         // takes is not sent with it, and the session's holder is as it is
         // until the node gives another.)
-        let (node, holder) = (self.node.as_nobody(), self.node.token.clone());
+        let node = self.node.as_nobody();
+        // (Before the task or the thread is made: [`Owed`].)
+        let owed = Owed::of(self.node.token.clone(), number);
         let (key, user) = match by {
             By::TheKey(key, user) => (key, user),
             By::AGuest => {
@@ -834,7 +887,7 @@ impl Driver {
                         Ok(token) => Renewed::Token(token),
                         Err(error) => Renewed::NotMade(format!("{error:#}")),
                     };
-                    keep_and_tell(&holder, number, outcome);
+                    owed.tell(outcome);
                 });
                 return;
             }
@@ -854,7 +907,7 @@ impl Driver {
             if let Renewed::Token(token) = &outcome {
                 kept(&home, which.as_ref(), token);
             }
-            keep_and_tell(&holder, number, outcome);
+            owed.tell(outcome);
         });
     }
 
@@ -7431,6 +7484,219 @@ mod tests {
                 true,
                 went_with(&[OLD, "another-drivers"]),
                 0
+            )
+        );
+    }
+
+    /// THE ROAD OF A REFUSAL AT `holder`, for a driver whose channel is
+    /// `driver`, refused with the token held ([`Shared::road`]). `begins`:
+    /// where it comes to a sign-in, that one is being made from here on.
+    fn the_road(
+        holder: &Held,
+        driver: &tokio::sync::mpsc::UnboundedSender<Msg>,
+        begins: bool,
+    ) -> Road {
+        let (which, carried) = (None, holder.get());
+        let refused = Refused {
+            driver,
+            which: &which,
+            carried: &carried,
+            with_the_files: false,
+            hello: false,
+        };
+        holder.renewal(|held, shared| shared.road(held, &refused, begins))
+    }
+
+    /// What a driver on a holder's list was told of sign-ins, in the order
+    /// told: each answer under its sign-in's number. `why`: a "not made"
+    /// with its reason.
+    fn told_of_sign_ins(
+        hears: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>,
+        why: bool,
+    ) -> Vec<String> {
+        let mut told = Vec::new();
+        while let Ok(message) = hears.try_recv() {
+            told.push(match message {
+                Msg::Renewed(number, Renewed::Token(token)) => {
+                    format!("{number}: the token {token}")
+                }
+                Msg::Renewed(number, Renewed::Refused) => format!("{number}: refused"),
+                Msg::Renewed(number, Renewed::NotMade(reason)) if why => {
+                    format!("{number}: not made: {reason}")
+                }
+                Msg::Renewed(number, Renewed::NotMade(_)) => format!("{number}: not made"),
+                _ => "something else".to_string(),
+            });
+        }
+        told
+    }
+
+    /// WHATEVER MAKES A SIGN-IN OWES THE HOLDER ITS ANSWER, AND ONE THAT
+    /// ENDS WITHOUT TELLING IS TOLD AS "COULD NOT BE MADE". A sign-in is
+    /// begun at a holder: it is being made. What its maker was handed is
+    /// dropped untold, as at the end of a thread that panicked. The driver
+    /// on the holder's list is told ONCE, under the sign-in's number, that
+    /// it was not made, and why; nothing is being made after, the token
+    /// held is as it was, and the next refusal comes to a sign-in of its
+    /// own, the second. THE FAULT: nothing told at the maker's end: the
+    /// sign-in stays "being made" for good, and whatever is refused from
+    /// then on waits for it.
+    #[test]
+    fn a_sign_in_whose_maker_ends_untold_is_told_as_not_made_and_none_is_being_made_after() {
+        let holder = Held::default();
+        holder.set(Some(OLD.to_string()));
+        let (driver, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let begun = the_road(&holder, &driver, true);
+        let owed = Owed::of(holder.clone(), 1);
+        let being_made = holder.renewal(|_, shared| shared.signing);
+        drop(owed);
+        let after = holder.renewal(|held, shared| (shared.signing, held.clone()));
+        assert_eq!(
+            (
+                begun,
+                being_made,
+                told_of_sign_ins(&mut hears, true),
+                after,
+                the_road(&holder, &driver, false)
+            ),
+            (
+                Road::SignIn(1),
+                true,
+                vec!["1: not made: whatever made the sign-in ended without its answer".to_string()],
+                (false, Some(OLD.to_string())),
+                Road::SignIn(2)
+            )
+        );
+    }
+
+    /// A SIGN-IN'S ANSWER IS TOLD ONCE. Its maker tells the token the node
+    /// gave, and ends. The driver on the holder's list heard one answer,
+    /// the token; the holder has it, and nothing is being made. THE FAULT:
+    /// "could not be made" told at the maker's end after its answer: a
+    /// second word, which would end "being made" for a sign-in begun in
+    /// between.
+    #[test]
+    fn a_sign_ins_answer_is_told_once_and_its_makers_end_says_nothing_more() {
+        let holder = Held::default();
+        holder.set(Some(OLD.to_string()));
+        let (driver, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let begun = the_road(&holder, &driver, true);
+        Owed::of(holder.clone(), 1).tell(Renewed::Token(FIRST_GIVEN.to_string()));
+        assert_eq!(
+            (
+                begun,
+                told_of_sign_ins(&mut hears, false),
+                holder.renewal(|held, shared| (shared.signing, held.clone()))
+            ),
+            (
+                Road::SignIn(1),
+                vec![format!("1: the token {FIRST_GIVEN}")],
+                (false, Some(FIRST_GIVEN.to_string()))
+            )
+        );
+    }
+
+    /// A FETCH THAT WAITS FOR A SIGN-IN WHOSE MAKER ENDS BY A PANIC COMES
+    /// BACK. Another driver on the holder began a sign-in, which is being
+    /// made, when shop's file is refused: the fetch waits for it, and this
+    /// driver's own thread with it. THE MAKER'S THREAD PANICS, the answer
+    /// it owes in its hands (a thread of the test's own, once the fetch
+    /// waits, which the holder's list shows). The fetch comes back: its
+    /// person reads that the network no longer takes the sign-in, the file
+    /// went out once, no sign-in was asked of the node and nobody is led.
+    /// (THE TEST'S OWN WORD AFTER THE PANIC, "refused" under the same
+    /// number, is there so that the fault is a red and not a wait for
+    /// ever: a fetch that heard nothing at the maker's end hears that.)
+    /// THE FAULT: nothing told at the maker's end: the driver's own thread
+    /// waits for good; here it reads that the key was replaced.
+    #[test]
+    fn an_apps_file_that_waits_for_a_sign_in_whose_maker_panics_comes_back_told() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, _home, played, _apart) =
+            a_session_that_fetches("f-untold", false, SignIn::Gives, &takes);
+        let holder = driver.node.token.clone();
+        let (other, _others) = tokio::sync::mpsc::unbounded_channel();
+        let begun = the_road(&holder, &other, true);
+        let owed = Owed::of(holder.clone(), 1);
+        let came_back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ends = {
+            let (holder, came_back) = (holder.clone(), came_back.clone());
+            std::thread::spawn(move || loop {
+                if holder.renewal(|_, shared| shared.drivers.len()) > 1 {
+                    let maker = std::thread::spawn(move || {
+                        let _owed = owed;
+                        panic!("a sign-in's maker ends by a panic: a test's own");
+                    });
+                    let panicked = maker.join().is_err();
+                    keep_and_tell(&holder, 1, Renewed::Refused);
+                    return panicked;
+                }
+                if came_back.load(Ordering::SeqCst) {
+                    return false;
+                }
+                std::thread::yield_now();
+            })
+        };
+        let why = why_shop_has_no_view(&mut driver);
+        came_back.store(true, Ordering::SeqCst);
+        let waited = ends.join().unwrap_or(false);
+        assert_eq!(
+            (
+                begun,
+                waited,
+                why.as_str(),
+                the_views_tokens(&played),
+                sign_ins(&played),
+                led_to(&driver)
+            ),
+            (
+                Road::SignIn(1),
+                true,
+                THE_SIGN_IN_IS_NOT_TAKEN,
+                went_with(&[OLD]),
+                0,
+                (false, false, false)
+            )
+        );
+    }
+
+    /// A GUEST'S SIGN-IN IS A TASK ON ITS DRIVER'S RUNTIME, AND ITS ANSWER
+    /// IS OWED FROM BEFORE THE TASK RUNS. A guest's sign-in is begun at the
+    /// holder and made ([`Driver::renew`]): it is being made. The runtime
+    /// ends before the task ever ran, and drops it. The driver on the
+    /// holder's list is told that the sign-in was not made, and nothing is
+    /// being made after. THE FAULT: what is owed made by the task itself,
+    /// when it first runs: a task dropped before that leaves the sign-in
+    /// "being made" for good.
+    #[test]
+    fn a_guests_sign_in_whose_task_is_dropped_before_it_ran_is_told_as_not_made() {
+        let (mut driver, _plugin, _home) = a_driver("renewal-g-dropped", false);
+        let holder = driver.node.token.clone();
+        holder.set(Some(A_GUESTS.to_string()));
+        let (list, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let begun = the_road(&holder, &list, true);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        {
+            let _within = runtime.enter();
+            driver.renew(By::AGuest, None, 1);
+        }
+        let being_made = holder.renewal(|_, shared| shared.signing);
+        drop(runtime);
+        assert_eq!(
+            (
+                begun,
+                being_made,
+                told_of_sign_ins(&mut hears, false),
+                holder.renewal(|_, shared| shared.signing)
+            ),
+            (
+                Road::SignIn(1),
+                true,
+                vec!["1: not made".to_string()],
+                false
             )
         );
     }
