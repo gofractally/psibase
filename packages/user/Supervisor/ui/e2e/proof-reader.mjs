@@ -22,11 +22,17 @@
 //             the block has one transaction);
 //   block id  SHA-256(header) with the block's number, high byte first, over its first four bytes.
 //
+// WHAT IT IS: THE FOLD, HELD TO THE BLOCK ID THE NODE NAMES. From the transaction's id and the proof's members it
+// comes to the id of a block; whether that is the id the node named is the caller's comparison.
+//
 // WHAT IT DOES NOT DO, and the supervisor's check does (its unit tests hold that): it does not unpack the header.
 // `previous`, `blockNum` and `trxHash` are read WHERE THEY LIE in the header's fixed part, which is before every
 // optional member, so it neither refuses a header that is not exactly its own packing nor one that has `authCode`.
-// Held to the block id the node names, as the walk holds it, such a header is refused all the same: its bytes are
-// other bytes, and so its id is another.
+// WHERE THE ID THAT IS NAMED IS THE ID OF SUCH A HEADER'S OWN BYTES, THIS READER TAKES THE PROOF (the vector file's
+// last refused case is one: a claim of the header's consensus record in the longer form, every hash holding;
+// proof-reader.test.mjs names it). WHETHER THE HEADER IS EXACTLY A HEADER'S PACKING is the supervisor's check
+// (src/host/inclusion-proof.ts refuses at `header`), and WHETHER THE ID IS A BLOCK OF THE CHAIN is the chain's:
+// neither is said here.
 //
 // WHOM A PROOF IS FOR: the sender of the transaction, as their own assurance that the block of that id holds it. This
 // reader is a test's second opinion of the same thing, and nothing more.
