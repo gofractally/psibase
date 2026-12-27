@@ -13,6 +13,7 @@
 // records are read and neither is written; putting them right is the
 // sign-in pages'. The answer stays the sealed record's.
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { DOCK_APP } from "./origin";
 import type { SessionRead } from "./session-reader";
 
 /**
@@ -38,6 +39,23 @@ export const enteredAs = (device: (app: string) => string | undefined, log: (lin
         return sealed;
     };
 };
+
+/**
+ * WHOSE STANDING NOTE "THIS ASKER OF THE SIGN-IN PROBE WAS LEFT" IS DROPPED WHERE A PAGE IS ENTERED (../left-list.ts
+ * `forgetAskerLeft`; gofractally/psibase#3405): THE DOCK'S, WHERE THE DOCK'S OWN PAGE IS ENTERED AS AN ACCOUNT, and
+ * nobody's anywhere else. The note says the dock was left; a frame that finds the dock entered as an account again
+ * knows that it no longer was, by whichever road the person came back (a round of the sign-in page, an arrival, a
+ * sign-in taken up from the vault's frame): every one of them passes the frame's entry before a person sees the dock
+ * signed in.
+ *
+ * `sessionApp`: the app of the origin of the window that opened the channel, as the browser gave it (frame.ts
+ * `handle`), whose session the page is entered by. `shell`: what the channel names as its shell (./shell.ts `viewOf`):
+ * none for a page's own channel; the dock's name on every other channel the dock opens (an app's plugin, a page it
+ * carries). `as`: who the page's app is entered as, "" nobody. THE DOCK'S OWN PAGE is the dock's origin with no shell.
+ * An app's own page says nothing of the dock, whoever it is entered as.
+ */
+export const askerEntered = (sessionApp: string, shell: string | undefined, as: string): string | undefined =>
+    sessionApp === DOCK_APP && shell === undefined && as !== "" ? DOCK_APP : undefined;
 
 /**
  * WHETHER THE KEY STORE'S RECORD IS BEHIND THE SIGN-IN PAGES': the device's record names an account for the app, and

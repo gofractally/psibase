@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Asking, AskingPages, Live, TrustedApp, TrustedPages } from "./hooks";
+import type { Asking, AskingPages, Live, TrustedApp, TrustedPages, Waiting } from "./hooks";
 import { noPagesNote, noPagesQuestion, pagesAlways, pagesNote, pagesQuestion } from "./hooks-dummy";
 
 type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
@@ -36,7 +36,7 @@ vi.mock("@psibase/common-lib", () => ({
     }),
 }));
 
-import { watchPageRequests, watchRequests, watchTrusted, watchTrustedPages } from "./plugin-live";
+import { watchPageRequests, watchRequest, watchRequests, watchTrusted, watchTrustedPages } from "./plugin-live";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const setState = (state: State, session = false) => {
@@ -175,5 +175,77 @@ describe("the page's live queries of the accounts plugin", () => {
         expect(lib.opened[2].stopped).toBe(true);
         setState({ status: "live", user: "carol", reason: "" });
         expect(lib.opened.length).toBe(3);
+    });
+});
+
+// (The bytes of these are kept by the plugin's test of the same query text, with the id "p1":
+// client-plugin/tests/live.rs, `the_approval_pages_query_of_one_request_by_its_id_is_the_answers_its_tests_read`.)
+describe("the approval page's one live query: a request by its id", () => {
+    const FOLDER_ID = "bafybeiarceirceirceirceirceirceirceirceirceirceirceirceirce";
+
+    it("asks in the plugin's own bytes, the id in them as the query's value", () => {
+        watchRequest("p1", () => {});
+        expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("request.request")]]);
+    });
+
+    it("a request to publish pages is read from the plugin's answer as one about pages: its words, the folder's id, when it was asked", () => {
+        const { items, onItem } = heard<Waiting | null>();
+        watchRequest("p1", onItem);
+        lib.opened[0].onItem(item("request.pages.answer"));
+        expect(items).toEqual([
+            {
+                pending: false,
+                followed: true,
+                data: {
+                    about: "pages",
+                    request: {
+                        id: "p1",
+                        app: "workshop",
+                        account: "alice",
+                        question: "Allow workshop to publish the pages of alice?",
+                        note: "Everyone who opens alice gets these pages.",
+                        always: "Always trust workshop to publish the pages of alice",
+                        folderId: FOLDER_ID,
+                        askedAt: 1_750_000_030,
+                    },
+                },
+            },
+        ]);
+    });
+
+    it("a request to take pages down is one about pages too, with neither a box nor a folder", () => {
+        const { items, onItem } = heard<Waiting | null>();
+        watchRequest("p2", onItem);
+        lib.opened[0].onItem(item("request.take-down.answer"));
+        expect(items).toEqual([
+            { pending: false, followed: true, data: { about: "pages", request: { id: "p2", app: "shop", account: "alice", question: "Allow shop to take down the pages of alice?", note: "alice will have no pages.", always: "", folderId: "", askedAt: 1_750_000_090 } } },
+        ]);
+    });
+
+    it("a request about a program is read as one about a program: the hash and the size stated", () => {
+        const { items, onItem } = heard<Waiting | null>();
+        watchRequest("r2", onItem);
+        lib.opened[0].onItem(item("request.program.answer"));
+        expect(items).toEqual([
+            {
+                pending: false,
+                followed: true,
+                data: { about: "program", request: { id: "r2", app: "shop", account: "alice", codeHash: "ab12".repeat(16), size: 48231, question: "Allow shop to replace the program of alice?", always: "Always trust shop for this", askedAt: 1_750_000_060 } },
+            },
+        ]);
+    });
+
+    it("no request under the id is an answer, not an error: nothing waits", () => {
+        const { items, onItem } = heard<Waiting | null>();
+        watchRequest("gone", onItem);
+        lib.opened[0].onItem(item("request.none.answer"));
+        expect(items).toEqual([{ pending: false, followed: true, data: null }]);
+    });
+
+    it("an answer that failed says why, in words, and is not 'nothing waits'", () => {
+        const { items, onItem } = heard<Waiting | null>();
+        watchRequest("p1", onItem);
+        lib.opened[0].onItem(item("request.nobody.answer"));
+        expect(items).toEqual([{ pending: false, followed: true, error: "Sign in first." }]);
     });
 });

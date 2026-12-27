@@ -12,14 +12,19 @@ const jwt = (claims: unknown) => `${part('{"typ":"JWT"}')}.${part(JSON.stringify
 
 /** The vault's frame under this one: an account arrived for the app, with its sign-in; its keys are under this app's pages. */
 /** (`apart`: the browser keeps the vault's frame apart from the vault's own pages, and the frame says so.) */
-const vault = vi.hoisted(() => ({ asked: [] as { op: string; app: string }[], apart: false }));
+/** (`guest`: the vault's page signed the guest's login for the supervisor too, and the frame hands it on. `accounts`: whose keys the frame says are under this app's pages.) */
+const vault = vi.hoisted(() => ({ asked: [] as { op: string; app: string }[], apart: false, guest: false, accounts: ["alice"] }));
 /** When the vault's frame says the account's keys were placed for the app. */
 const PLACED = vi.hoisted(() => 1797774710212);
 vi.mock("./vault-client", () => ({
     vaultRequest: async (_service: string, _account: string, request: { op: string; app: string }) => {
         vault.asked.push(request);
-        if (request.op === "ks/arrived") return { ok: true, value: { account: "alice", login: part("the sign-in the vault's page signed") } };
-        if (request.op === "ks/held") return { ok: true, value: { partition: vault.apart, accounts: ["alice"], at: PLACED } };
+        if (request.op === "ks/arrived")
+            return {
+                ok: true,
+                value: { account: "alice", login: part("the sign-in the vault's page signed"), ...(vault.guest ? { guest: { key: "3036", sig: "00", exp: Math.floor(Date.now() / 1000) + 110 } } : {}) },
+            };
+        if (request.op === "ks/held") return { ok: true, value: { partition: vault.apart, accounts: vault.accounts, at: PLACED } };
         return { ok: false, code: "unavailable" };
     },
 }));
@@ -35,8 +40,8 @@ vi.mock("./legacy-start", () => ({
     }),
 }));
 
-/** The node: the session it answers the sign-in with, and every request it was sent. */
-const node = { token: "", seen: [] as { url: string; init: RequestInit }[] };
+/** The node: the session it answers the sign-in with, whether it takes a guest's login (`guest`), and every request it was sent. */
+const node = { token: "", guest: false, seen: [] as { url: string; init: RequestInit }[] };
 /** What the node was asked to set as the app host's cookie, in order. */
 const cookies = () => node.seen.filter((s) => s.url === `${APP_ORIGIN}/common/set-host-cookie`).map((s) => JSON.parse(s.init.body as string) as unknown);
 
@@ -64,6 +69,7 @@ beforeAll(async () => {
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
         node.seen.push({ url, init });
         if (url === `https://transact.${NETWORK}/login`) return { ok: true, json: async () => ({ access_token: node.token }) };
+        if (url === `https://transact.${NETWORK}/guest-login`) return node.guest ? { ok: true, json: async () => ({ access_token: "the guest's session", guest: "g", exp: SECONDS + 3600 }) } : { ok: false };
         return { ok: url === `${APP_ORIGIN}/common/set-host-cookie` };
     });
     await import("./arrive");
@@ -74,8 +80,11 @@ beforeEach(() => {
     vi.setSystemTime(NOW);
     window.localStorage.clear();
     node.seen.length = 0;
+    node.guest = false;
     vault.asked.length = 0;
     vault.apart = false;
+    vault.guest = false;
+    vault.accounts = ["alice"];
     entered.length = 0;
     handed.length = 0;
 });
@@ -163,6 +172,49 @@ describe("AN ARRIVING ACCOUNT'S SESSION: the app host's cookie is set for as lon
         }
         expect(node.seen.map((s) => s.url)).toEqual(Object.keys(tokens).map(() => `https://transact.${NETWORK}/login`));
         expect(cookies()).toEqual([]);
+        expect(entered).toEqual([]);
+    });
+});
+
+// (gofractally/psibase#3413. The sign-in pages keep their own session only if one of them is opened while the guest's
+// login is still good, two minutes; where this frame's storage is kept apart nothing else brings the person to one.)
+describe("A NEW ACCOUNT WHERE THIS FRAME'S STORAGE IS KEPT APART GOES ROUND BY THE SIGN-IN PAGE ONCE, AT ONCE (gofractally/psibase#3413)", () => {
+    /** One arrival: whether the vault's frame says it is kept apart, and whether a guest's login came with the arrival and the node takes it. Answers what the page heard. */
+    const arrive = async (id: string, how: { apart: boolean; signed: boolean; taken: boolean }) => {
+        vault.apart = how.apart;
+        vault.guest = how.signed;
+        node.guest = how.taken;
+        node.token = jwt({ sub: "alice", exp: SECONDS + 3600 });
+        return (await finish(id)).type;
+    };
+    /** What is noted for the sign-in pages, taken up as one of them takes it up (arrived-list.ts `settleArrivals`). */
+    const noted = async () => (await (await import("./arrived-list")).settleArrivals(`https://transact.${NETWORK}/guest-login`)).map((a) => `${a.account} at ${a.app}, ${a.proof ? "with" : "without"} the guest's login`);
+    beforeEach(async () => (await import("./arrived-list")).forgetArrivals());
+
+    it("kept apart, and the node took the guest's login from this frame a moment ago: the page hears `arrive/nothing`, on which it sends the person round by the sign-in page with the vault's request. All of the arrival was done first: the host has its session, the plugins were told who arrived, and the arrival is noted for the sign-in pages with the guest's login", async () => {
+        // FAULT (the frame answers `done` where it is kept apart, as before #3413: no sign-in page is passed, and one opened two minutes later has no login left to exchange): red here.
+        expect(await arrive("apart, guest", { apart: true, signed: true, taken: true })).toBe("arrive/nothing");
+        expect(cookies()).toEqual([{ name: "SESSION", value: node.token, maxAge: 3600, httpOnly: true }]);
+        // FAULT (the page is answered before the plugins are told, as for an arrival whose keys are not under the app's pages): red here.
+        expect(entered).toEqual([[APP_ORIGIN, "alice"]]);
+        expect(await noted()).toEqual(["alice at shop, with the guest's login"]);
+    });
+
+    it("NOT kept apart: `arrive/done`, as ever. This frame's storage is the sign-in pages' own: the guest's session is kept there at once, and no page has a login left to exchange", async () => {
+        // FAULT (every arrival with a guest's login is sent round by the sign-in page, whatever the storage): red here.
+        expect(await arrive("shared, guest", { apart: false, signed: true, taken: true })).toBe("arrive/done");
+        expect(entered).toEqual([[APP_ORIGIN, "alice"]]);
+    });
+
+    it("kept apart, and NO guest's login was taken here (the vault's page signed none; or it signed one and the node refused it): `arrive/done`, as before. A sign-in page would have nothing to make its session from, and would show its first screen at the end of a sign-up", async () => {
+        // FAULT (kept apart alone sends the person round, guest's login or none): red here.
+        expect([await arrive("apart, none signed", { apart: true, signed: false, taken: true }), await arrive("apart, refused", { apart: true, signed: true, taken: false })]).toEqual(["arrive/done", "arrive/done"]);
+    });
+
+    it("AN ARRIVAL WHOSE KEYS ARE NOT UNDER THIS APP'S PAGES is as it was: `arrive/nothing`, BEFORE the plugins are told, with a guest's login or without one", async () => {
+        vault.accounts = [];
+        expect([await arrive("no keys, guest", { apart: true, signed: true, taken: true }), await arrive("no keys, none", { apart: true, signed: false, taken: false })]).toEqual(["arrive/nothing", "arrive/nothing"]);
+        // FAULT (an arrival without keys is told to the plugins before the page is answered, as one with keys now is): red here.
         expect(entered).toEqual([]);
     });
 });

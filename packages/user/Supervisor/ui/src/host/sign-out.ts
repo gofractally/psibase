@@ -27,6 +27,12 @@
 // True only when all were done. Anything else: false, and the page visits
 // the sign-in page, which asks the visitor and does it there.
 //
+// WHERE STEP 1 FAILS NOTHING MORE IS DONE: the app's session stands, and nothing may say that it does not.
+// WHERE STEP 2 FAILS (the vault's frame did not say it was done) STEPS 3 AND 4 AND ALL THAT FOLLOWS BELOW ARE DONE ALL
+// THE SAME, and the answer is false (gofractally/psibase#3400). By then the key store's part is done and the app's
+// session is over. Once the sign-out stopped there: the record went on saying the app is entered, nothing was noted,
+// and, from the dock, every other app's session stood.
+//
 // THE DOCK'S "SIGN OUT" IS THE PERSON'S (`home.<network>`, under whose page every other app's runs): the account
 // that leaves is told to the vault with step 2, which then forgets that account's signing key in this browser and
 // makes every copy of it kept elsewhere stop standing (Vault keystore.ts `ks/left` with `account`, frame.ts). Nobody
@@ -41,8 +47,8 @@
 // standing, the node went on answering that host's pages as the account that left, at the app's own address and
 // in the dock's frame for whoever signed in next; and the token kept in the key store entered the app as that
 // account again with no key (Host auth `set-logged-in-user` uses a token it holds before it asks for a signature).
-// So, AFTER the four steps above (the key is forgotten and the record written first: nothing here delays them, and
-// a failure of them leaves the other apps as they were), EVERY OTHER APP THE SIGN-IN PAGES' RECORD SAID IS ENTERED
+// So, AFTER the four steps above (the key is forgotten and the record written first: nothing here delays them; a
+// failure of the key store's part leaves the other apps as they were), EVERY OTHER APP THE SIGN-IN PAGES' RECORD SAID IS ENTERED
 // AS THE ACCOUNT THAT LEAVES is taken through what its own "Log out" does (`end`): its token retired at the node
 // and forgotten, its host told to drop its session cookie, the key store's record of it removed. The record says
 // of none of them any more that it is entered as that account (`leftIn`, step 3), and no note of an arrival of
@@ -101,6 +107,24 @@
 //     sign-in pages' own key store holds is not retired from here. THEY retire it: a sign-in page, as it starts,
 //     logs this host out where its key store has it entered as an account its record marks as signed out
 //     (../left-list.ts `endOwn`).
+//   - THE VAULT DID NOT SAY IT FORGOT THE ACCOUNT'S KEY (step 2 failed; gofractally/psibase#3400): all of the above
+//     is done all the same, and THE ACCOUNT IS NAMED AS ONE WHOSE KEY STANDS, in two places, as its sign-out is: in
+//     the record this frame writes, in the list `keyStands` beside `accounts` (names, not a mark on an entry: the
+//     list stands whatever becomes of the entry), and in a note of this host (`keyStands`; ../left-list.ts),
+//     whatever this frame finds under the record's name. WITH THE OTHER NOTES, BEFORE ANY OTHER APP'S SESSION IS
+//     ENDED: the vault's frame may take long to fail, the page waits only so long, and a frame that is gone while
+//     the sessions are being ended has named the account already. A sign-out of the dock whose vault step WAS done
+//     takes the account's name out of both. Nothing here reads either: they are for the sign-in pages. Nobody named
+//     as leaving the dock: there is no account to name, and the answer is false all the same.
+//   - THAT THE DOCK WAS LEFT IS SAID FOR THE SIGN-IN PROBE TOO (gofractally/psibase#3405). The dock's page, told
+//     nobody by the node, asks the signed-in page whether this browser is signed in, and a yes sends it through the
+//     sign-in page by itself (sign-in/probe.ts). That the dock was left is read there from the record written in
+//     step 3. Kept apart under the dock's page that record is this frame's own copy, and it is gone when the frame's
+//     storage is (the installed app, ended and started again): the person who signed out was taken to the sign-in
+//     page at the next start. So the dock's sign-out says it in a note of this host as well, WHICH STANDS until the
+//     frame finds the dock entered as an account again (../left-list.ts `noteAskerLeft`; frame.ts `enter`): whoever
+//     is named as leaving, or nobody; with a record here or without one; and where the vault's step failed. Not
+//     where step 1 failed: the dock's session stands, and the person is still entered.
 import { appNamePattern, isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 
 import { DOCK_APP, originOfApp, serviceFromOrigin, SUPERVISOR_APP } from "./origin";
@@ -125,6 +149,10 @@ export type SignOutDoors = {
     note(app: string, account?: string): void;
     /** Drops what is noted of an arrival at the app, and (the dock only) of the account that signed out (arrived-list.ts). */
     arrived(app: string, account?: string): void;
+    /** THE DOCK ONLY, for the account that leaves: `stands`, the vault did not say it forgot the account's key, and the account is noted as one whose key stands; not `stands`, it did, and an older such note of the account is dropped (left-list.ts; `keyNotes`). */
+    keyStands(account: string, stands: boolean): void;
+    /** THE DOCK ONLY: `app` (the dock) is noted as left for the sign-in probe, a note that stands (left-list.ts `noteAskerLeft`). */
+    asker(app: string): void;
 };
 
 // AN ACCOUNT'S NAME AND AN APP'S NAME ARE WHAT THE ONE SHARED RULE SAYS (shared-ui account-form.ts: `isAccountName`,
@@ -137,10 +165,14 @@ export type SignOutDoors = {
  * `account` (the dock's sign-out, the person's), that account's entry marked as signed out (it stays listed; nothing
  * else of it changes, and no other account's entry is touched) AND EVERY APP THE RECORD SAYS IS ENTERED AS THAT
  * ACCOUNT MARKED AS LEFT TOO: an app entered as another account, or as nobody, stays as it is. Undefined: not a record.
+ *
+ * `keyStands`, given with `account`: what the vault's step came to for that account. True: it is named in the record's
+ * list of the accounts whose key the vault did not say it forgot (`keyStandsWith`); false: it is taken out of it. Not
+ * given, or no account: the list is as it was.
  */
-export const leftIn = (record: string, app: string, account?: string): string | undefined => {
+export const leftIn = (record: string, app: string, account?: string, keyStands?: boolean): string | undefined => {
     try {
-        const device = JSON.parse(record) as { apps?: Record<string, unknown>; accounts?: unknown } | null;
+        const device = JSON.parse(record) as { apps?: Record<string, unknown>; accounts?: unknown; keyStands?: unknown } | null;
         if (typeof device !== "object" || device === null || Array.isArray(device)) return undefined;
         const accounts =
             account !== undefined && Array.isArray(device.accounts)
@@ -148,10 +180,25 @@ export const leftIn = (record: string, app: string, account?: string): string | 
                 : {};
         const apps = typeof device.apps === "object" && device.apps !== null ? device.apps : {};
         const theirs = account === undefined ? {} : Object.fromEntries(Object.keys(apps).filter((each) => apps[each] === account).map((each) => [each, ""]));
-        return JSON.stringify({ ...device, ...accounts, apps: { ...apps, ...theirs, [app]: "" } });
+        const { keyStands: was, ...rest } = device;
+        const stands = account === undefined || keyStands === undefined ? was : keyStandsWith(was, account, keyStands);
+        return JSON.stringify({ ...rest, ...accounts, apps: { ...apps, ...theirs, [app]: "" }, ...(stands === undefined ? {} : { keyStands: stands }) });
     } catch {
         return undefined;
     }
+};
+
+/**
+ * THE RECORD'S LIST OF THE ACCOUNTS WHOSE KEY THE VAULT DID NOT SAY IT FORGOT (`keyStands`, beside `accounts`), with
+ * `account` named in it, last (`stands`), or taken out of it. NAMES, NOT A MARK ON AN ENTRY: an entry is made anew
+ * from the chain's facts and dropped by roads that ask the vault nothing (sign-in/device.ts), and the key stands
+ * whatever became of the entry. An account's names only, each once; what is found there that is no list counts as
+ * none. Undefined: nobody is named, and no list is kept.
+ */
+export const keyStandsWith = (found: unknown, account: string, stands: boolean): string[] | undefined => {
+    const others = (Array.isArray(found) ? found : []).filter((name): name is string => typeof name === "string" && isAccountName(name) && name !== account);
+    const names = [...new Set(stands ? [...others, account] : others)];
+    return names.length ? names : undefined;
 };
 
 /** Who the record says `app` is entered as; nothing where it says nobody, or is not a record. */
@@ -190,9 +237,17 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         const said = await doors.logout(origin);
         // THE ACCOUNT THAT LEAVES, for the dock and no other app: the key store's word, else the sign-in pages'.
         const account = app === DOCK_APP ? (typeof said === "string" && isAccountName(said) ? said : recorded) : undefined;
-        await doors.left(app, account);
+        // THE VAULT'S STEP, AND WHATEVER COMES OF IT THE REST IS DONE (the header says why; gofractally/psibase#3400):
+        // one that failed is taken as a session that could not be ended is, below. Said in the answer, at the end.
+        let vaultDone = true;
+        try {
+            await doors.left(app, account);
+        } catch (e) {
+            console.warn("client host: the vault did not say that what it keeps for the app was deleted:", e);
+            vaultDone = false;
+        }
         const record = doors.record();
-        const left = record === null ? undefined : leftIn(record, app, account);
+        const left = record === null ? undefined : leftIn(record, app, account, !vaultDone);
         // THE PERSON'S: the other apps the record says are entered as the account that leaves (the header says
         // which, by whose word, and what becomes of one whose session is not ended). Each is noted until it is,
         // BEFORE the record forgets which they are.
@@ -203,9 +258,20 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         for (const other of others) doors.note(other);
         // (Never a record made here where there is none.)
         if (left !== undefined) doors.write(left);
+        // THE DOCK WAS LEFT, FOR THE SIGN-IN PROBE (gofractally/psibase#3405; the header says why a note): whoever is
+        // named as leaving, or nobody, and with a record here or without one. HERE AND NO EARLIER: a page of the dock
+        // that is entered while this runs is still told the account until the record above says the dock was left
+        // (./entered-as.ts: the record answers where the key store's cannot be read), and the frame drops this note
+        // where it finds the dock entered as an account (frame.ts `enter`). AND NO LATER: before the other apps'
+        // sessions are ended, as the other notes are.
+        if (app === DOCK_APP) doors.asker(app);
         // NOTED FOR THE SIGN-IN PAGES where no record was written, AND ALWAYS FOR THE DOCK'S SIGN-OUT: the record
         // written here may be this frame's own copy, which the sign-in pages never read (the header says how).
         if (left === undefined || account !== undefined) doors.note(app, account);
+        // AND WHAT BECAME OF THE ACCOUNT'S KEY, the same way and for the same reason: noted where the vault did not say
+        // it forgot it, an older note of the account dropped where it did. HERE, before the other apps' sessions are
+        // ended: a frame that is gone while they are has said it (the header).
+        if (account !== undefined) doors.keyStands(account, !vaultDone);
         doors.arrived(app, account);
         // Each is tried, whatever came of the one before it.
         const standing: string[] = [];
@@ -221,7 +287,7 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
             }
         // (Noted again, last: the note drops its oldest names for new ones.)
         for (const other of standing) doors.note(other);
-        return standing.length === 0;
+        return vaultDone && standing.length === 0;
     } catch (e) {
         console.warn("client host: the app was not logged out here:", e);
         return false;
@@ -236,6 +302,8 @@ export const browserDoors = (
     left: (app: string, account?: string) => Promise<void>,
     note: (app: string, account?: string) => void,
     arrived: (app: string, account?: string) => void,
+    keyStands: (account: string, stands: boolean) => void,
+    asker: (app: string) => void,
 ): SignOutDoors => ({
     logout,
     end,
@@ -245,6 +313,8 @@ export const browserDoors = (
     write: (record) => window.localStorage.setItem(DEVICE_RECORD, record),
     note,
     arrived,
+    keyStands,
+    asker,
 });
 
 /**
@@ -302,6 +372,16 @@ export const vaultLeft = async (app: string, vault: (request: { op: "ks/left"; a
 export const notes = (left: (app: string) => void, signedOut: (account: string) => void) => (app: string, account?: string): void => {
     if (account !== undefined) signedOut(account);
     else left(app);
+};
+
+/**
+ * What is noted for the sign-in pages of the account's key after the vault's step of the dock's sign-out
+ * (`SignOutDoors.keyStands`): THE ACCOUNT, where the vault did not say it forgot the key (`stands`); where it did, an
+ * older note of that account is dropped (`gone`).
+ */
+export const keyNotes = (stands: (account: string) => void, gone: (account: string) => void) => (account: string, standing: boolean): void => {
+    if (standing) stands(account);
+    else gone(account);
 };
 
 /** The app host at `origin` is told to drop its session cookie. Rejects if it kept it. */

@@ -15,7 +15,9 @@
 // signature, good for two minutes, for a session that names no account (the
 // same guest a sign-in page's passkey step logs in). A sign-in page that is
 // opened in that time exchanges it (`settleArrivals`); after that it is
-// worth nothing. NO SESSION TOKEN IS EVER PUT IN THIS COOKIE: where the
+// worth nothing. (So the arriving frame sends the person round by one at
+// once where its storage is kept apart: arrive.ts, gofractally/psibase#3413.)
+// NO SESSION TOKEN IS EVER PUT IN THIS COOKIE: where the
 // arriving frame's storage is the sign-in pages' own, the session it
 // exchanged is kept where they keep theirs (`recordArrival`), and no cookie
 // is written. The cookie is this host's only (`__Host-`, SameSite=Strict),
@@ -269,6 +271,9 @@ export const settleArrivals = async (address: string, first?: () => Promise<void
  * Whether `account` arrived at `app` among `settled` (what `settleArrivals` answered on this load): the arriving frame
  * set that host's session as the account a moment ago, so a sign-in page that is asked to enter the app as that very
  * account has no sign-in to make for it, and asks for no key and no passkey: it only has the app's pages given their
- * keys (the vault's own page, which made the account and holds them).
+ * keys (the vault's own page, which made the account and holds them). AND THAT LOAD'S ROUND, where it came with the
+ * vault's request, leaves the vault the sign-in page's note (sign-in/quiet-entry.ts rule 6; gofractally/psibase#3413):
+ * the vault's own page then gives again, unasked, the grant it made at the sign-up. Only that load's: what was noted is
+ * emptied as it is taken up, so the next load is answered nothing here.
  */
 export const arrivedAt = (settled: Arrival[], app: string, account: string): boolean => settled.some((a) => a.app === app && a.account === account);

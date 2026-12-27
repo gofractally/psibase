@@ -231,7 +231,7 @@ const stop = async (title: string, detail: string, retry?: { label: string; run:
  * Whether the account's signing key kept here stands AT THIS MOMENT, by the account's epoch as it reads now. One that
  * does not is forgotten and its vault locked, as every page of the vault does as it starts (keystore.ts `forgetStaleKeys`).
  */
-const stillStands = async (): Promise<boolean> => !(await forgetStaleKeys(epochs())).includes(account) && (await keepsAccountKey(account));
+const stillStands = async (): Promise<boolean> => !(await forgetStaleKeys(epochs())).includes(account) && (await keepsAccountKey(account, epochs()));
 
 const safeKeyId = (key: string): string | undefined => {
     try {
@@ -278,7 +278,7 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
     const chain = await readRecord(account).catch(() => undefined);
     const keptId = await accountKeyPublicId(account);
     if (chain && keptId !== undefined && keptId !== safeKeyId(chain.active.key)) await forgetAccountKey(account);
-    if (record && v && (await keepsAccountKey(account))) {
+    if (record && v && (await keepsAccountKey(account, epochs()))) {
         // A vault made with a new account's passkey, whose keys went to the
         // app the account was made for in that same visit (passkey/page.ts):
         // this page was not come by then. The chain names the key kept
