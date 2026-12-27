@@ -8594,9 +8594,12 @@ That it posts a claim's check through `verify` is the second reading's.)
 
 THE SERVICES THE PACKAGE SET BUILDS FROM C++, AND WHAT EACH DOES WITH A CLAIM. READ on 27
 December 2026, in the build list and in each source named; NOTHING OF IT IS EDITED OR
-BUILT, and no line below was run. Only the Rust side is built now, and whether these
-services are edited with the whole hash is the owner's to say. The table is what either
-answer starts from.
+BUILT, and no line below was run. DECIDED on 27 December 2026: of the node programs only
+the Rust one is built now; a service may be written in C++ or in Rust, and a service
+written in C++ follows this change in C++, in this set. So the edits of the table are this
+set's, made after the Rust node program: written by reading, and first compiled by the
+Linux build. What stays outside is the node program written in C++ with its tester, its
+tools and the tests written in C++ (`doc/consensus/cpp-follows.md`).
 
 Of the 68 service modules that the `psibase_package` blocks of the build list name
 (`CMakeLists.txt`), six come from a Rust crate: `auth-sig`, `verify-k1`, `verify-r1`,

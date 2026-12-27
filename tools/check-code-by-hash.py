@@ -50,15 +50,16 @@ THE LIST. LISTED has every file that may still hold any of it, each with:
 
   - its KEEPER: this set, which takes a claim to the whole hash; the
     browser side, by the file's folder (BROWSER_SIDE); or FOLLOWS IN C++,
-    for every file written in C++ that is to be mended. Only the Rust
-    side is built now, so no file written in C++ is this set's to mend:
-    each has its row in doc/consensus/cpp-follows.md, and its entry says
-    which of two groups it is of (CPP_GROUPS): the node program written
-    in C++ with its tools and the tests written in C++, which follow and
-    for which nothing waits; or a service that the package set builds
-    from C++ and a chain of the Rust node program runs, of which the
-    builders' text has the table (doc/consensus/claims-build.md, H.5);
-  - the STEP that mends it (for what follows in C++, its group);
+    for a file written in C++ that is to be mended and is the node
+    program's, by its folder (follows_in_cpp): the node program written
+    in C++ with its tools, and every test written in C++. Of the node
+    programs only the Rust one is built now, so these are not this
+    set's to mend: they follow, nothing waits for them, and each has
+    its row in doc/consensus/cpp-follows.md. A SERVICE written in C++,
+    and the service library it is built against, are this set's as a
+    service in any language is: a chain of the Rust node program runs
+    them (doc/consensus/claims-build.md, H.5, has the table);
+  - the STEP that mends it (for what follows in C++, CPP_FOLLOWS);
   - its KIND. It FORMS OR SIGNS a claim: code of the file makes, signs,
     checks or carries a claim or the name of a claim's code, or is the
     test, the vector or the script of code that does; every file whose
@@ -312,10 +313,24 @@ def found_in(path, lines, every_line=False):
 SET = 'this set'
 BROWSER = 'the browser side'
 CPP = 'follows in C++'
-# The two groups of what follows in C++: an entry's step is one of them.
+# The step of what follows in C++: it says what follows.
 CPP_FOLLOWS = 'the node program written in C++, its tools and the tests written in C++'
-CPP_ON_A_RUST_CHAIN = 'a service the package set builds from C++, on a chain of the Rust node program'
-CPP_GROUPS = (CPP_FOLLOWS, CPP_ON_A_RUST_CHAIN)
+# What follows in C++, by folder: the node program written in C++, the
+# tester and the tools built with it, and the test services.
+CPP_NODE_SIDE = (
+    'doc/verify-sig/',
+    'libraries/net/',
+    'libraries/psibase/native/',
+    'libraries/psibase/tester/',
+    'packages/psibase_tests/',
+    'programs/',
+)
+# A folder of tests, wherever it is: a test written in C++ runs under the
+# tester of the node program written in C++.
+CPP_TEST_FOLDERS = ('/test/', '/tests/')
+# The C++ form of a service that the package set builds from its Rust
+# form: no chain runs it.
+CPP_FORM_NOT_PACKAGED = ('packages/system/Producers/src/Producers.cpp',)
 # What the browser side keeps, by folder: the browser's hosts and the pages
 # that show a key's checker, the pages' shared library, and the terminal's
 # signer with the two crates beside it. Every other folder is this set's.
@@ -341,12 +356,20 @@ FORMS, SHOWS, TEXT, STAYS = 'forms or signs a claim', 'shows a claim', 'a text',
 KINDS = (FORMS, SHOWS, TEXT, STAYS)
 
 
+def follows_in_cpp(path):
+    """Whether a file written in C++ is the node program's, a tool's or a
+    test's: what is not is a service or the service library."""
+    return (path.startswith(CPP_NODE_SIDE) or path in CPP_FORM_NOT_PACKAGED
+            or any(folder in path for folder in CPP_TEST_FOLDERS))
+
+
 def keeper_of(path, kind=None):
     """Who keeps a file's entry of this kind: its folder's keeper, but for
-    a file written in C++ that is to be mended, which follows in C++."""
+    a file written in C++ that is to be mended and is no service's, which
+    follows in C++."""
     if path.startswith(BROWSER_SIDE):
         return BROWSER
-    if kind != STAYS and kind_of(path) in CPP_KINDS:
+    if kind != STAYS and kind_of(path) in CPP_KINDS and follows_in_cpp(path):
         return CPP
     return SET
 
@@ -357,7 +380,7 @@ def listed(keeper, step, kind, paths, why=None):
     the number of its lines, as `pattern=lines`, divided by two spaces."""
     assert kind in KINDS, kind
     assert (kind == STAYS) == (why is not None), 'an entry that may stay gives its reason, and no other does'
-    assert (keeper == CPP) == (step in CPP_GROUPS), 'what follows in C++ says its group, and nothing else does'
+    assert (keeper == CPP) == (step == CPP_FOLLOWS), 'what follows in C++ says so as its step, and nothing else does'
     entries = {}
     for line in paths.strip().splitlines():
         parts = [part.strip() for part in line.strip().split('  ') if part.strip()]
@@ -632,7 +655,7 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
     ''', why=MODULE_OF),
-    listed(CPP, CPP_ON_A_RUST_CHAIN, FORMS, '''
+    listed(SET, 'Hc', FORMS, '''
         libraries/psibase/common/include/psibase/block.hpp
         libraries/psibase/common/include/psibase/checker.hpp
         libraries/psibase/common/include/psibase/claims.hpp
@@ -645,7 +668,7 @@ LISTED = together(
         packages/system/AuthSig/src/RAuthSig.cpp
         packages/system/Transact/src/RTransact.cpp
     '''),
-    listed(CPP, CPP_ON_A_RUST_CHAIN, TEXT, '''
+    listed(SET, 'Hc', TEXT, '''
         libraries/psibase/common/include/psibase/nativeTables.hpp
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
@@ -1044,25 +1067,42 @@ def self_test():
     judged({'a.ts': {'codeId': 1}}, listed(SET, 'Hc', SHOWS, 'a.ts'), 1,
            'the landing: a file of this set that shows a claim', landing=True)
 
-    # What is written in C++ and to be mended follows in C++, in one of
-    # its two groups, and the landing passes over it whatever its kind.
-    cpp = {'lib/claim.hpp': {DECLARED: 1}}
-    for group in CPP_GROUPS:
-        follows = listed(CPP, group, FORMS, 'lib/claim.hpp')
-        judged(cpp, follows, 0, 'a file written in C++ that follows in C++')
-        judged(cpp, follows, 0, 'the landing: a file written in C++ that forms a claim', landing=True)
-        judged({'lib/words.cpp': {'code id': 1}}, listed(CPP, group, TEXT, 'lib/words.cpp'), 0,
-               'the landing: a text written in C++', landing=True)
-        judged({}, follows, 1, 'a file written in C++ that holds nothing any more')
-        judged({}, follows, 1, 'the landing: a file written in C++ that holds nothing any more', landing=True)
-    judged(cpp, listed(SET, 'Hc', FORMS, 'lib/claim.hpp'), 1, "a file written in C++ listed as this set's to mend")
-    judged(cpp, {}, 1, 'a file written in C++ that is not listed')
-    judged({'lib/setcode.cpp': {'code id': 1}},
-           listed(SET, 'none', STAYS, 'lib/setcode.cpp  code id=1', why='a staged upload'), 0,
-           'a file written in C++ that may stay keeps its keeper')
+    # What is written in C++, is to be mended and is the node program's, a
+    # tool's or a test's follows in C++, and the landing passes over it
+    # whatever its kind. A service written in C++ and the service library
+    # are this set's, and the landing asks them mended.
+    for path in ('libraries/psibase/native/src/Claim.cpp', 'programs/snapshot/Claim.hpp',
+                 'packages/system/Some/test/Some-test.cpp', 'libraries/psibase/common/tests/claim.cpp',
+                 'packages/system/Producers/src/Producers.cpp'):
+        cpp = {path: {DECLARED: 1}}
+        follows = listed(CPP, CPP_FOLLOWS, FORMS, path)
+        judged(cpp, follows, 0, 'a file written in C++ that follows in C++: ' + path)
+        judged(cpp, follows, 0, 'the landing: a file that follows in C++ and forms a claim: ' + path, landing=True)
+        judged({path: {'code id': 1}}, listed(CPP, CPP_FOLLOWS, TEXT, path), 0,
+               'the landing: a text that follows in C++: ' + path, landing=True)
+        judged({}, follows, 1, 'a file that follows in C++ and holds nothing any more: ' + path)
+        judged({}, follows, 1, 'the landing: a file that follows in C++ and holds nothing any more: ' + path,
+               landing=True)
+        judged(cpp, listed(SET, 'Hc', FORMS, path), 1, "a file that follows in C++ listed as this set's: " + path)
+        judged(cpp, {}, 1, 'a file that follows in C++ and is not listed: ' + path)
+    for path in ('libraries/psibase/common/include/psibase/claim.hpp', 'libraries/psibase/service/src/claim.cpp',
+                 'packages/system/Some/src/Some.cpp', 'packages/local/Some/include/services/local/Some.hpp'):
+        cpp = {path: {DECLARED: 1}}
+        ours = listed(SET, 'Hc', FORMS, path)
+        judged(cpp, ours, 0, "a service written in C++ is this set's: " + path)
+        judged(cpp, ours, 1, 'the landing: a service written in C++ that forms a claim: ' + path, landing=True)
+        judged({path: {'code id': 1}}, listed(SET, 'Hc', TEXT, path), 1,
+               'the landing: a text of a service written in C++: ' + path, landing=True)
+        judged(cpp, listed(CPP, CPP_FOLLOWS, FORMS, path), 1,
+               'a service written in C++ listed as following in C++: ' + path)
+        judged(cpp, listed(CPP, CPP_FOLLOWS, FORMS, path), 1,
+               'the landing: a service written in C++ listed as following in C++: ' + path, landing=True)
+    judged({'libraries/psibase/native/src/setcode.cpp': {'code id': 1}},
+           listed(SET, 'none', STAYS, 'libraries/psibase/native/src/setcode.cpp  code id=1', why='a staged upload'),
+           0, 'a file written in C++ that may stay keeps its keeper')
     judged({'node/run.rs': {'code_id': 1}}, listed(CPP, CPP_FOLLOWS, FORMS, 'node/run.rs'), 1,
            'a file not written in C++ listed as following in C++')
-    for keeper, step in ((CPP, 'Hc'), (SET, CPP_FOLLOWS), (BROWSER, CPP_ON_A_RUST_CHAIN)):
+    for keeper, step in ((CPP, 'Hc'), (CPP, 'none'), (SET, CPP_FOLLOWS), (BROWSER, CPP_FOLLOWS)):
         try:
             listed(keeper, step, FORMS, 'lib/claim.hpp')
             failed.append('an entry of %s with the step %r was taken' % (keeper, step))
@@ -1143,9 +1183,6 @@ def main(argv):
         if kinds:
             summary += '; %s %d (%s)' % (keeper, len(kinds), ', '.join(
                 '%d: %s' % (kinds.count(kind), kind) for kind in KINDS if kind in kinds))
-    groups = [entry[1] for entry in LISTED.values() if entry[0] == CPP]
-    for group in CPP_GROUPS:
-        summary += '; %d: %s' % (groups.count(group), group)
     if wrong:
         print()
         print('check-code-by-hash: %d wrong. %s.' % (len(wrong), summary))
