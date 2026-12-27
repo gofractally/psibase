@@ -111,6 +111,9 @@ impl Drop for Chain {
 // can see that these functions exist; otherwise, tests show linter errors for valid calls.
 #[cfg(not(target_family = "wasm"))]
 impl Chain {
+    pub fn cut_runs(&self, _on: bool) {
+        unimplemented!();
+    }
     pub fn unlock_vault(&self) {
         unimplemented!();
     }
@@ -139,6 +142,20 @@ impl Chain {
 
 #[cfg(target_family = "wasm")]
 impl Chain {
+    /// Whether this chain ends a run at the limit a service armed for it,
+    /// as a node that produces does (`transaction timed out`): the
+    /// default run limit of `transact`, 200 ms unless the chain set
+    /// another, and the limit of a billing service.
+    ///
+    /// A NEW CHAIN ENDS NO RUN AT SUCH A LIMIT. The limit is on the
+    /// clock, so with it a test would fail whenever its machine is busy
+    /// enough. A test of the cut itself asks for it, for its own chain
+    /// (a fork starts without it), and is then on the clock by its own
+    /// choice. psitest-rs only.
+    pub fn cut_runs(&self, on: bool) {
+        unsafe { tester_raw::testerCutRuns(self.chain_handle, on as u32) }
+    }
+
     /// Makes this chain's node vault (the first time) and unlocks it
     /// with the tester's fixed secret, so that a node-local service that
     /// keeps its keys in the vault can be tested. A new chain has no

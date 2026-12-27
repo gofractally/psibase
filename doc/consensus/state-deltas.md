@@ -271,7 +271,11 @@ block N and the header of block N + 1.
    are exactly a packing of the row (the strict reader) and the key is
    the row's. 8 (notify): nothing, as in a block. Any other table is
    refused; a remove record's key must be of one of these tables, and
-   not of 30, 31 or 32, whose rows are never removed. A part
+   not of 30, 31 or 32, whose rows are never removed, nor the status
+   row's own key (1): the node writes that row where every block ends
+   and no service removes it in a block, so the delta of no block has
+   its removal (`claims-build.md`, 4.3; test
+   `a_delta_does_not_remove_the_status_row`). A part
    record is held to this with the row as it is after the change. The
    refusal is `state delta: native table N: ` and the write check's own
    text, for example `state delta: native table 7: ConfigRow has invalid

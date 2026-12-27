@@ -34,7 +34,6 @@ import { useServerSpecs } from "../hooks/use-server-specs";
 import { useChainReady } from "../hooks/use-statuses";
 import { Logger } from "../log/logger";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
-import { MinerPotContent } from "./miner-pot";
 import { NodeAdminsContent } from "./node-admins";
 import { ProducerAccountContent } from "./producer-account";
 import { ServiceSecretsContent } from "./service-secrets";
@@ -507,7 +506,6 @@ export const ConfigurationForm = ({
                                     setSelectedTab("secrets")
                                 }
                             />
-                            <MinerPotContent />
                             <ProducerAccountContent />
                         </TabsContent>
 

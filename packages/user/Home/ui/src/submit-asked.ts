@@ -41,8 +41,8 @@ export type SubmitAt = {
     acting(): string | null;
 };
 
-/** The question, where the stack is to answer it: what was asked, as it came, and the way to answer. */
-export type SubmitQuestion = { id: string; app: string; user?: unknown; as?: unknown; actions?: unknown; back(more: object): void };
+/** The question, where the stack is to answer it: what was asked, as it came, and the way to answer. (`joined`: a send other apps' plugins added to, in its own place; what is read of either: submit-read.ts.) */
+export type SubmitQuestion = { id: string; app: string; user?: unknown; as?: unknown; actions?: unknown; joined?: unknown; back(more: object): void };
 
 /** What a send of the dock's own page, for an app that has no frame, is refused with while a role is in use. */
 export const notAsYourself = (name: string): string => `Nothing was sent: you are acting as ${name}, and this can only be done as yourself`;
@@ -54,7 +54,7 @@ export const notAsYourself = (name: string): string => `Nothing was sent: you ar
  * question of an app that has a frame, while a role is in use: the stack answers it.
  */
 export const submitAsked = (event: Heard, at: SubmitAt): SubmitQuestion | undefined => {
-    const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; as?: unknown; actions?: unknown } | null;
+    const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; as?: unknown; actions?: unknown; joined?: unknown } | null;
     if (!m || m.type !== ROLES_SUBMIT || typeof m.id !== "string" || event.origin !== at.supervisor() || !event.source) return undefined;
     const source = event.source as { parent?: unknown; postMessage(message: unknown, origin: string): void };
     const id = m.id;
@@ -86,5 +86,5 @@ export const submitAsked = (event: Heard, at: SubmitAt): SubmitQuestion | undefi
         refuse(notAsYourself(acting));
         return undefined;
     }
-    return { id, app, user: m.user, as: m.as, actions: m.actions, back };
+    return { id, app, user: m.user, as: m.as, actions: m.actions, ...(m.joined === undefined ? {} : { joined: m.joined }), back };
 };

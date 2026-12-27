@@ -121,9 +121,13 @@ if (!ownSourcesOnly) {
 // is built once more than it needed when the pin moves.)
 const implied = psioListed ? [] : [{ mark: 'external/psio/js', source: psioSources }];
 
-const { skip, inputs, record } = checkBuild(projectDir, buildDirs, implied);
+const { skip, inputs, record, forget } = checkBuild(projectDir, buildDirs, implied);
 
 if (!skip) {
+    // The record of the last build goes before this one starts: if this one
+    // is stopped midway, what it left in the output is not taken as whole
+    // by a later run whose sources are again those of that record.
+    forget();
     // Execute the build command
     const { execSync } = await import('child_process');
     try {

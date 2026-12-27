@@ -258,6 +258,38 @@ TEST_CASE("SetCode: code that is not admissible fails the transaction that store
           "admitted and running");
 }
 
+// A DEFAULT CHAIN IS HANDED TO A TEST WITH NO CHANGE OF CONSENSUS WAITING
+// (gofractally/psibase#3472). The boot asks for its producers in one of its
+// own transactions, and a change of consensus is in office two blocks after
+// the block that asks. FAULT: where that was the boot's last transaction
+// (which one it is depended on the bytes of the packages that follow it) the
+// change was still waiting in a test's first block. There setcode refuses a
+// change of the verify services, and one block later the boot's change took
+// office among the test's own blocks, where a test that reads the headers
+// counted it as its own.
+TEST_CASE("A default chain is handed over with no change of consensus waiting")
+{
+   DefaultTestChain t;
+   auto             status = t.kvGet<StatusRow>(StatusRow::db, statusKey());
+   REQUIRE(status.has_value());
+   CHECK(!status->consensus.next.has_value());
+
+   // So a verify service can be added in a test's first block
+   constexpr auto      added = AccountNumber{"verify-new"};
+   transactor<SetCode> asAccount{added, SetCode::service};
+   transactor<SetCode> asSetCode{SetCode::service, SetCode::service};
+   const auto          stated = notCompressed(readWholeFile(verifierWasm));
+   t.addAccount(added);
+   CHECK(TraceResult{t.pushTransaction(t.makeTransaction(
+                         {asAccount.setCode(added, 0, 0, stated.inflatedSize, stated.code),
+                          asSetCode.setFlags(added, Verifier::serviceFlags)}))}
+             .succeeded());
+   // (the first block: none was started since the chain was handed over)
+   auto after = t.kvGet<StatusRow>(StatusRow::db, statusKey());
+   REQUIRE(after.has_value());
+   CHECK(after->current.blockNum == status->current.blockNum);
+}
+
 TEST_CASE("Verify service tracking")
 {
    DefaultTestChain t;

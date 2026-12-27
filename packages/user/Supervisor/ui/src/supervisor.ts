@@ -889,29 +889,6 @@ export class Supervisor implements AppInterface {
         // transaction plugin a reader reaches its token (`auth`) and a query made with it (`authorized`), and
         // nothing else: whatever else it has, now or later, is refused here, before the plugin is called.
         if (this.ownReads && service === "transact" && plugin === "plugin" && intf !== "auth" && intf !== "authorized") throw new Error(`host: ${MAY_ONLY_READ}`);
-        // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
-        // it after the check. The legacy `finish-tx` asks the legacy
-        // resource plugin to add a refill of fuel; for these transactions
-        // the fuel was added before the check, by the host's broker (its
-        // prefix), so this is answered "nothing to add" and the plugin is
-        // not called. ONLY for these: `hostTx` is set from just before
-        // `start-tx` of a `hostSubmit` to its end and at no other time, so
-        // a legacy page's transaction is refilled exactly as before
-        // (host-submit.test.ts). (Whatever else were added is caught where the
-        // transaction leaves: `checkOutgoing`.)
-        //
-        // THE NAME. The legacy `transact` plugin imports
-        // `virtual-server:plugin/transact`; the SERVICE such a call names
-        // is what that namespace maps to on this network (the account
-        // whose site holds the plugin: `vserver`), not the namespace. The
-        // first form of this line compared with the namespace and never
-        // matched on a real chain: the refill was appended, and only the
-        // comparison where the transaction leaves stopped it (every
-        // transaction of an account with a refill due was refused). Both
-        // names are answered, and e2e/client-host.mjs holds it to a billed
-        // chain.
-        if ((this.hostTx || this.roleCapture) && (service === "vserver" || service === "virtual-server") && intf === "transact" && method === "auto-fill-gas-tank")
-            return undefined;
         // (IN A ROLE, `roleCapture`: an action a plugin adds is noted, as its own service's. It is still added, so that
         // the plugins go on as ever up to the signature, which is where it ends.)
         if (this.roleCapture && service === "transact" && method === "add-action-to-transaction") {
@@ -1784,8 +1761,7 @@ export class Supervisor implements AppInterface {
     // then THE CHECK (`checkHostSubmit`) before `start-tx`; and when the
     // transaction is pushed, that it has exactly the checked actions
     // (`checkOutgoing`) and exactly the checked evidence after the key
-    // store's own claim and proof: nothing is added after the check. The
-    // legacy refill of fuel is switched off for it (see `call`).
+    // store's own claim and proof: nothing is added after the check.
     //
     // THE SIGNATURE, AND ROUNDS. `transact` asks for the signature when the
     // transaction is complete and nothing has been sent; the vault can only
@@ -1863,11 +1839,11 @@ export class Supervisor implements AppInterface {
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 // From here until this submit is over, every round of it
-                // and the wait for the vault between them: the legacy refill
-                // is off, and what is pushed is compared with what the
-                // round that pushes it was allowed (`checked`: nothing
-                // passes before a round's check has answered). Cleared in
-                // the outer `finally` and nowhere else.
+                // and the wait for the vault between them: what is pushed
+                // is compared with what the round that pushes it was
+                // allowed (`checked`: nothing passes before a round's
+                // check has answered). Cleared in the outer `finally` and
+                // nowhere else.
                 let checked: Checked | undefined;
                 const guard = (this.hostTx = {
                     seen: 0,
@@ -2073,8 +2049,7 @@ export class Supervisor implements AppInterface {
                         //     set before the first round's check and is
                         //     cleared only in the `finally` at the end of
                         //     this function. So while the vault is asked
-                        //     the legacy refill stays off and the door
-                        //     (`checkOutgoing`) stays armed; `seen` and
+                        //     the door (`checkOutgoing`) stays armed; `seen` and
                         //     `passed` count over all rounds. A round that
                         //     is cut off has pushed nothing (checked just
                         //     above), so "exactly one push, and it passed"

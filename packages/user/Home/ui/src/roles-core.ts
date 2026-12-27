@@ -237,8 +237,14 @@ export const relayAnswerAsked = async (relay: Relay, workingOn: (account: string
  * page was shown, that page was the asking, and there is no second one. Not in a role: never.
  *   `shown`: the layers whose page was shown and went on; `pageUp`: the layer in turn answered from its page;
  *   `approved`: the person already approved this send on the dock's sheet.
+ *
+ * WHERE ANOTHER APP'S PLUGIN ADDED AN ACTION to what the app asked for (`Action.added`), THE DOCK'S SHEET IS ALWAYS
+ * DUE, whatever page a layer showed: a layer's page is its service's own and need not show whose action each is, and
+ * that the person allowed the added action is the adding plugin's word alone. The press on the dock's sheet, which
+ * lists every action and says who added which, is the person's OK.
  */
-export const mustApprove = (relay: Relay, seen: { shown: readonly number[]; pageUp: boolean; approved: boolean }): boolean => relay.order.length > 1 && !seen.approved && !seen.pageUp && seen.shown.length === 0;
+export const mustApprove = (relay: Relay, seen: { shown: readonly number[]; pageUp: boolean; approved: boolean }): boolean =>
+    relay.order.length > 1 && !seen.approved && ((relay.handed[0] ?? []).some((action) => action.added !== undefined) || (!seen.pageUp && seen.shown.length === 0));
 
 /** How much of an argument the sheet's "Details" shows: its size always, and this many bytes of it. */
 export const MAX_SHOWN_BYTES = 256;
@@ -249,8 +255,8 @@ export interface ApprovalSheet {
     says: string;
     /** The dock's own line over the list: whose naming the lines under it are. */
     named: string;
-    /** EVERY action the app asked for, in order. */
-    actions: { line: string; details: string }[];
+    /** EVERY action the app asked for, in order. `added`: the dock's own line under one that another app's plugin added, "Added by <that app>"; an action of the app's own has none. */
+    actions: { line: string; details: string; added?: string }[];
     approve: string;
     cancel: string;
 }
@@ -260,8 +266,13 @@ export interface ApprovalSheet {
  * ASKED FOR, never what a layer made of it), in order, each as "<service> · <method>", its argument behind
  * "Details": the size, and the bytes up to a bound. A line is the app's own naming (the method is any text it
  * chose): it is drawn set apart as the app's, under the dock's line that says so (approvals.ts `approvalBody`).
+ *
+ * UNDER AN ACTION ANOTHER APP'S PLUGIN ADDED (`Action.added`): "Added by <that app>", the dock's own words and
+ * NOTHING MORE. The dock says what it knows; that the person allowed the action is the adding plugin's word, which
+ * no host can check, and the sheet never vouches for it. `appNamed`: an app as the dock's sentences name one
+ * (arrive.ts `namedApp`).
  */
-export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
+export const approvalOf = (relay: Relay, nameOf: (account: string) => string, appNamed: (app: string) => string = (app) => `@${app}`): ApprovalSheet => ({
     title: `As ${nameOf(relay.order[0])}`,
     says: `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
     named: "What the app asked to send, as it named it:",
@@ -271,6 +282,7 @@ export const approvalOf = (relay: Relay, nameOf: (account: string) => string): A
         return {
             line: `${action.service} · ${action.method.slice(0, 64)}`,
             details: hex === undefined ? "Its contents cannot be shown" : bytes === 0 ? "Nothing more is sent with it" : `${bytes} ${bytes === 1 ? "byte" : "bytes"}: ${hex.slice(0, 2 * MAX_SHOWN_BYTES)}${bytes > MAX_SHOWN_BYTES ? "…" : ""}`,
+            ...(action.added === undefined ? {} : { added: `Added by ${appNamed(action.added)}` }),
         };
     }),
     approve: "Approve",

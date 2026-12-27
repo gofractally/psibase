@@ -72,10 +72,10 @@ describe("a client plugin's transaction while a role is in use", () => {
         t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: true, done: true, ok: true, result: "whatever" });
         expect(await p).toMatchObject({ role: true, ok: false });
     });
-    it("evidence and joined transactions are not handed over", () => {
+    // (A transaction other apps' plugins added to IS handed over, held to the door's answer: roles-submit-joined.test.ts.)
+    it("evidence is not handed over", () => {
         expect(whyNotHanded({})).toBeUndefined();
         expect(whyNotHanded({ evidence: [{}] })).toMatch(/evidence/);
-        expect(whyNotHanded({ joined: [{}] })).toMatch(/joined/);
     });
 });
 

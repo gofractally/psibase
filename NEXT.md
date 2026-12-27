@@ -26,6 +26,29 @@ carries `deploymentRoot`" below), where the text says that none has been run on 
 node program written in C++ lacks is listed whole, line by line against the tree, in
 `doc/consensus/cpp-follows.md`.
 
+**The node program written in C++ is not built by default any more** (27 December, issue
+#3469). One CMake option, `PSIBASE_BUILD_CPP_NODE`, default `OFF`, holds the node program
+written in C++, the tester written in C++, the snapshot tools, the native build of
+`libraries/psibase` with its tests, `libraries/net` and `libraries/psibase_http`. With it off
+none of them is configured, and these test entries do not exist: the 34 `psinode_test_...`,
+every native C++ test, the eleven `rust-node-live-...` phases that put both node programs in
+one network, and the three entries that compare the Rust tester, admission check and engine
+with the C++ ones. `-DPSIBASE_TESTER=cpp` with the option off stops the configure. Services
+written in C++, the C++ service library and its wasm tests are built either way. Every
+sentence below about a run of `psinode_test_...`, of the tester written in C++ or of a native
+C++ test describes a build with the option on; no such build has been made since the option
+came, and the tree has not been configured with it on. Two losses to know: the native tests
+in which the C++ service library reads the shared vectors run nowhere with the option off
+(issue #3477), and nothing compares a new build's own modules with the C++ engine any more.
+
+**Which `psinode-rs` is installed** (27 December, issue #3469). The `psinode-rs` in the build
+directory is the test build, with three switches that the environment of the process arms
+(`PSINODE_RS_CRASH_AFTER`, `PSINODE_RS_RUN_FAULT`, `PSINODE_RS_STORE_FAULT`). Installing
+component `ServerBin` builds the node again without them (target `rust-node-for-install`, not
+part of the default build) and installs that program with its six tools. The price: `make
+install` and `cpack` build the node a second time. The target has not been built anywhere
+yet; the first Linux build of this line does it and compares the two programs' bytes.
+
 ## What a builder assumes
 
 `doc/consensus/claims.md`: what a transaction and a claim look like, how verify code is named
@@ -272,9 +295,13 @@ chain does not hold". The C++ declaration of `setcode` lacks `authEntry`, `holdC
 Two database handles open from the start (gofractally/psibase#3406). Rust side: the node,
 the library. The C++ side lacks: the two entries in an instance's table and the refusal to
 close them (`BucketSet`, the two places an instance is made); `call` refused on an index
-thread whatever it names, with `standardOpen` and `standardOpenRefusal` removed; the
-library's use of the two for a service's own tables
-(`libraries/psibase/service/src/Table.cpp`). Meanwhile it gives a service's first handle the
+thread whatever it names, with `standardOpen` and `standardOpenRefusal` removed. (The C++
+service library does use the two for a service's own tables since 27 December, issue #3406:
+`startingHandle` in `libraries/psibase/common/include/psibase/Table.hpp`, used in
+`libraries/psibase/service/src/Table.cpp`. It was written by reading and has been compiled
+nowhere yet; the stored C++ half of the conformance pair, `sdkconform-cpp.wasm`, is still of
+the library as it was until a build makes it again.) Meanwhile that program gives a service's
+first handle the
 number 0, answers a service's 63rd and 64th own handle where the Rust node program refuses
 them, does not refuse `kvClose` of 0 or 1 in the rule's words, and cannot follow a chain
 whose services use handle 0 or 1; on an index thread it still answers `db::open` of a
@@ -300,7 +327,10 @@ the two testers, in which a Rust-built service opens a table of its own (the tok
 has a Rust build only). None of it was run, and which entries reach such an open was not
 established one by one. A build with the Rust tester and the Rust node program, which is
 what every build runs, is not touched. WHAT BRINGS IT BACK IS STEP 1 ON THE C++ SIDE ALONE:
-the two entries in an instance's table. The C++ service library need not change for it.
+the two entries in an instance's table. The C++ service library needed no change for it.
+It has since been changed to open a service's own tables from the two handles as the Rust
+library does, so a service built from either library stops on that program until step 1 is
+there.
 The rows are in `doc/consensus/cpp-follows.md`.
 
 Found beside it, and older than this change: the two node programs do not refuse alike a

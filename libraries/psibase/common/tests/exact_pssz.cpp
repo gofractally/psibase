@@ -13,6 +13,10 @@
 // And what only this node needs shown: its guard walks the bytes where
 // they lie, and the Rust node's reads, packs and compares. The last test
 // holds the first to the second on every object the node guards.
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There
+// a refusal ends the program instead of throwing, so the lines that expect
+// one are the native build's alone (#ifndef COMPILING_WASM).
 
 #include <psibase/block.hpp>
 #include <psibase/blockStore.hpp>
@@ -271,6 +275,7 @@ TEST_CASE("exact bytes: bytes that are not exactly a packed header are refused",
       // The header it was made from is one
       REQUIRE(isExactPssz<BlockHeader>(of));
       CHECK(psio::to_pssz(exactPssz<BlockHeader>(of)) == of);
+#ifndef COMPILING_WASM
       CHECK_NOTHROW(headerWithoutAuthCode(of));
       // The form is not: no bytes to hash, no id, no header. With the
       // text the Rust node gives.
@@ -278,8 +283,13 @@ TEST_CASE("exact bytes: bytes that are not exactly a packed header are refused",
       CHECK_THROWS_WITH(headerWithoutAuthCode(bytes), Equals(why));
       CHECK_THROWS_WITH(packedHeaderBlockId(bytes), Equals(why));
       CHECK_THROWS_WITH(BlockInfo::fromPacked(bytes), Equals(why));
+#else
+      (void)headerWithoutAuthCode(of);
+#endif
       CHECK(!isExactPssz<BlockHeader>(bytes));
+#ifndef COMPILING_WASM
       CHECK_THROWS(exactPssz<BlockHeader>(bytes));
+#endif
       // What makes it dangerous: a reader that skips reads the same
       // header from other bytes, whose hash is another. (The file says
       // which forms such a reader takes: psio's is one in both languages.)
@@ -290,12 +300,16 @@ TEST_CASE("exact bytes: bytes that are not exactly a packed header are refused",
          ++skipped;
          CHECK(psio::to_pssz(psio::from_pssz<BlockHeader>(std::span<const char>{bytes})) == of);
          CHECK(hashOf(bytes) != hashOf(of));
+#ifndef COMPILING_WASM
          CHECK_THROWS_WITH(exactPssz<BlockHeader>(bytes), Equals(std::string(notExactPssz)));
+#endif
       }
+#ifndef COMPILING_WASM
       else
       {
          CHECK_THROWS(psio::from_pssz<BlockHeader>(std::span<const char>{bytes}));
       }
+#endif
    }
    // The forms with a sixth place, which nobody knows, are the ones a
    // plain reader takes. A fifth place is that of deploymentRoot: such a
@@ -358,14 +372,18 @@ TEST_CASE("exact bytes: an id is of the bytes received", "[block][header-v2][exa
       setLe32(row, 1, bytes.size());
 
       // The guard: refused at each place
+#ifndef COMPILING_WASM
       CHECK_THROWS(packedHeaderBlockId(bytes));
       CHECK_THROWS(BlockInfo::fromPacked(bytes));
+#endif
       CHECK(!isExactPssz<SignedBlock>(signedBytes));
+#ifndef COMPILING_WASM
       CHECK_THROWS(exactPssz<SignedBlock>(signedBytes));
       CHECK_THROWS(packedHeaderBlockId(packedSignedBlockHeaderBytes(signedBytes)));
       CHECK_THROWS(storedBlockId(row));
       CHECK_THROWS(storedHeader(row));
       CHECK_THROWS(fromStored(row));
+#endif
       // (and of a packed block this program holds, which is how the node
       // has the block when it is given to ForkDb::insert)
       {
@@ -392,8 +410,10 @@ TEST_CASE("exact bytes: an id is of the bytes received", "[block][header-v2][exa
          CHECK(isExactPssz(held));
          CHECK(packedHeaderBlockId(packedSignedBlockHeaderBytes(psio::bytes(held))) == received);
       }
+#ifndef COMPILING_WASM
       // (and the guard is on again)
       CHECK_THROWS(packedHeaderBlockId(bytes));
+#endif
    }
    CHECK(shown == 10);
 
@@ -423,11 +443,13 @@ TEST_CASE("exact bytes: an id is of the bytes received", "[block][header-v2][exa
       CHECK((hashed.data() == packed.data()) == !c["hasAuthCode"].GetBool());
       CHECK(std::vector<char>(hashed.begin(), hashed.end()) == unhex(c["hashed"]));
    }
+#ifndef COMPILING_WASM
    // Bytes that have no member where a block's header would lie
    CHECK_THROWS(packedBlockHeaderBytes(std::vector<char>{}));
    CHECK_THROWS(packedBlockHeaderBytes(std::vector<char>{8, 0, 0, 0, 9, 0, 0, 0, 8, 0, 0, 0}));
    CHECK_THROWS(
        packedSignedBlockHeaderBytes(std::vector<char>{8, 0, 0, 0, 8, 0, 0, 0, 99, 0, 0, 0}));
+#endif
 }
 
 // L3 around the header: a block and a signed block with a place no node
@@ -454,7 +476,9 @@ TEST_CASE("exact bytes: a block and a signed block with a place nobody knows are
    std::vector<std::size_t> signedOffsets;
    for (std::size_t at = 0; at < le32(packedSigned, 0); at += 4)
       signedOffsets.push_back(at);
+#ifndef COMPILING_WASM
    const std::string notExact{notExactPssz};
+#endif
    for (const auto& [name, tail] : tails)
    {
       INFO("a place that holds " << name);
@@ -463,14 +487,18 @@ TEST_CASE("exact bytes: a block and a signed block with a place nobody knows are
       REQUIRE(psio::validate_pssz<Block>(std::span<const char>{bytes}).ok());
       CHECK(psio::to_pssz(psio::from_pssz<Block>(std::span<const char>{bytes})) == packedBlock);
       CHECK(!isExactPssz<Block>(bytes));
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(exactPssz<Block>(bytes), Equals(notExact));
+#endif
       // a SignedBlock
       auto outer = withAPlace(packedSigned, signedOffsets, tail);
       REQUIRE(psio::validate_pssz<SignedBlock>(std::span<const char>{outer}).ok());
       CHECK(psio::to_pssz(psio::from_pssz<SignedBlock>(std::span<const char>{outer})) ==
             packedSigned);
       CHECK(!isExactPssz<SignedBlock>(outer));
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(exactPssz<SignedBlock>(outer), Equals(notExact));
+#endif
       psio::shared_pssz<SignedBlock> held{std::span<const char>{outer}};
       CHECK(!isExactPssz(held));
       // a SignedBlock whose Block has the place: the block's bytes put
@@ -487,7 +515,9 @@ TEST_CASE("exact bytes: a block and a signed block with a place nobody knows are
          CHECK(psio::to_pssz(psio::from_pssz<SignedBlock>(std::span<const char>{inner})) ==
                packedSigned);
          CHECK(!isExactPssz<SignedBlock>(inner));
+#ifndef COMPILING_WASM
          CHECK_THROWS_WITH(exactPssz<SignedBlock>(inner), Equals(notExact));
+#endif
       }
    }
 }

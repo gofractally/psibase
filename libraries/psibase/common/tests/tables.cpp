@@ -10,9 +10,12 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace tables_test
@@ -532,4 +535,166 @@ TEST_CASE("tables: GraphQL connection and edge names", "[tables]")
    CHECK(gql::type_name<gql::connection<psibase::WithBlockContext<Row>>>::value ==
          "RowConnection");
    CHECK(gql::type_name<gql::edge<psibase::WithBlockContext<Row>>>::value == "RowEdge");
+}
+
+// The two handles a service starts with (gofractally/psibase#3406): which
+// opens the service library answers from them, and that it leaves every
+// other to the db service. These are the cases of the Rust library's test
+// of the same rule (rust/psibase_service/src/lib.rs,
+// which_opens_the_two_starting_handles_answer), under its rule numbers.
+TEST_CASE("tables: which opens the two starting handles answer", "[tables]")
+{
+   using psibase::DbId;
+   using psibase::KvMode;
+   using Answer = std::optional<psibase::StartingHandle>;
+
+   // An account; a table of its own (its 8 bytes as a key, then 00 01)
+   const psibase::AccountNumber own{0x09178f0000000040ull};
+   const auto                   table = psibase::tablePrefix(own, 1);
+   REQUIRE(psio::to_hex(std::span<const char>{table}) == "09178F00000000400001");
+   const std::vector<char> ownKey(table.begin(), table.begin() + 8);
+   const std::vector<char> family(table.begin(), table.begin() + 7);
+   const std::vector<char> six(table.begin(), table.begin() + 6);
+   // (the account beside it: the same but for the last byte)
+   auto beside = table;
+   beside[7]   = 0x41;
+   // (another account's)
+   auto other = table;
+   other[0] ^= 1;
+
+   auto answer = [&](DbId db, int mode, std::span<const char> prefix) -> Answer
+   {
+      return psibase::startingHandle(own, db, static_cast<KvMode>(static_cast<std::uint8_t>(mode)),
+                                     prefix);
+   };
+   // The two are the numbers 0 and 1; each holds 8 or 7 bytes of a prefix.
+   CHECK(static_cast<std::uint32_t>(psibase::startingOwnHandle) == 0);
+   CHECK(static_cast<std::uint32_t>(psibase::startingFamilyHandle) == 1);
+   const Answer handle0 = psibase::StartingHandle{psibase::startingOwnHandle, 8};
+   const Answer handle1 = psibase::StartingHandle{psibase::startingFamilyHandle, 7};
+   const Answer neither;
+
+   // RULE 16: under the service's own 8 bytes, in every mode: handle 0,
+   // which holds those 8.
+   for (int mode : {1, 2, 3})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, table) == handle0);
+      CHECK(answer(DbId::service, mode, ownKey) == handle0);
+   }
+
+   // RULE 17: to read, under the 7 bytes and not under the 8: handle 1,
+   // which holds those 7.
+   CHECK(answer(DbId::service, 1, beside) == handle1);
+   CHECK(answer(DbId::service, 1, family) == handle1);
+
+   // RULE 18: every other open is the db service's to grant or to refuse.
+   // A write under the 7 bytes:
+   for (int mode : {2, 3})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, beside) == neither);
+      CHECK(answer(DbId::service, mode, family) == neither);
+   }
+   // A number that is no mode to open in:
+   for (int mode : {0, 4})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, table) == neither);
+      CHECK(answer(DbId::service, mode, beside) == neither);
+   }
+   // A prefix under neither: too short, or another account's.
+   for (int mode : {1, 2, 3})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, six) == neither);
+      CHECK(answer(DbId::service, mode, std::span<const char>{}) == neither);
+      CHECK(answer(DbId::service, mode, other) == neither);
+   }
+   // Another database, though the prefix is the service's own:
+   for (DbId db : {DbId::writeOnly, DbId::native, DbId::blockLog, DbId::events1, DbId::subjective,
+                   DbId::session, DbId::temporary})
+   {
+      for (int mode : {1, 2, 3})
+      {
+         INFO("database " << static_cast<std::uint32_t>(db) << ", mode " << mode);
+         CHECK(answer(db, mode, table) == neither);
+         CHECK(answer(db, mode, beside) == neither);
+      }
+   }
+
+   // Three inputs the cases above do not have (the Rust library's tests
+   // a_prefix_that_leaves_the_account_at_its_seventh_byte_is_under_neither,
+   // a_number_above_four_is_no_mode_to_open_in and
+   // each_byte_of_the_account_is_compared_at_its_place).
+
+   // A prefix that leaves the account only at its 7th byte is under
+   // neither handle. (A rule that asked for 7 bytes and compared 6 of
+   // them for handle 1 passes every case above: `beside` differs at the
+   // 8th byte, `other` at the 1st, and `six` is not 7 bytes long.)
+   {
+      auto seventh = table;
+      seventh[6] ^= 1;
+      const std::vector<char> seventh8(seventh.begin(), seventh.begin() + 8);
+      const std::vector<char> seventh7(seventh.begin(), seventh.begin() + 7);
+      for (int mode : {1, 2, 3})
+      {
+         INFO("mode " << mode);
+         CHECK(answer(DbId::service, mode, seventh) == neither);
+         CHECK(answer(DbId::service, mode, seventh8) == neither);
+         CHECK(answer(DbId::service, mode, seventh7) == neither);
+      }
+   }
+
+   // A number above 4 is no mode to open in. (A rule that looked at the
+   // two low bits of the number would take 5 for 1, and 7 and 255 for 3.)
+   for (int mode : {5, 7, 255})
+   {
+      INFO("mode " << mode);
+      CHECK(answer(DbId::service, mode, table) == neither);
+      CHECK(answer(DbId::service, mode, beside) == neither);
+   }
+
+   // Each byte of the account is compared at its own place: an account of
+   // eight different bytes (`own` has four bytes of zero, and a rule that
+   // took those in another order would not be seen with it), a prefix
+   // with one of them changed, and a prefix with two of them in each
+   // other's place.
+   {
+      const psibase::AccountNumber different{0x0123456789abcdefull};
+      const auto                   differentTable = psibase::tablePrefix(different, 1);
+      REQUIRE(psio::to_hex(std::span<const char>{differentTable}) == "0123456789ABCDEF0001");
+      auto answerOf = [&](int mode, std::span<const char> prefix) -> Answer
+      {
+         return psibase::startingHandle(different, DbId::service,
+                                        static_cast<KvMode>(static_cast<std::uint8_t>(mode)),
+                                        prefix);
+      };
+      for (int mode : {1, 2, 3})
+      {
+         INFO("mode " << mode);
+         CHECK(answerOf(mode, differentTable) == handle0);
+      }
+      const std::vector<char> differentFamily(differentTable.begin(), differentTable.begin() + 7);
+      CHECK(answerOf(1, differentFamily) == handle1);
+      for (std::size_t byte = 0; byte < 8; ++byte)
+      {
+         INFO("byte " << byte);
+         auto changed = differentTable;
+         changed[byte] ^= 1;
+         // (the 8th byte changed is the account beside it: read by handle
+         // 1; any of the first 7 is under neither)
+         CHECK(answerOf(1, changed) == (byte == 7 ? handle1 : neither));
+         CHECK(answerOf(2, changed) == neither);
+         CHECK(answerOf(3, changed) == neither);
+      }
+      for (std::size_t first = 0; first < 7; ++first)
+      {
+         INFO("bytes " << first << " and " << first + 1);
+         auto swapped = differentTable;
+         std::swap(swapped[first], swapped[first + 1]);
+         for (int mode : {1, 2, 3})
+            CHECK(answerOf(mode, swapped) == neither);
+      }
+   }
 }

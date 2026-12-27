@@ -142,8 +142,10 @@ mod tx_cache;
 /// token is distributed by other means (e.g. proof of work, proof of stake, etc.).
 ///
 /// To use:
-/// 1 - Call `init`: Initialize the service. This will derive the network specs using the
-///     default server specs.
+/// 1 - The account `transact` names this service as the one that bills
+///     (`transact::setBillingService`). Transact then makes the first call,
+///     `startBilling`: it counts what the chain stores and derives the network specs
+///     using the default server specs.
 /// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
 ///     `tokens` service) that resources are billed in. The specified `fee_receiver`
 ///     will receive all of the fees paid in it for resources by users.
@@ -167,7 +169,7 @@ mod tx_cache;
 /// THE NODE'S OWN ROWS: rows the node writes on its own in the objective
 /// native database, by their native table.
 ///
-/// The rule: "consumed" (the prealloc measured at init, then what `Transact`
+/// The rule: "consumed" (the prealloc measured at the start, then what `Transact`
 /// says each transaction stored) covers the rows that transactions write and
 /// the node reports. A row the node writes by itself, outside every
 /// transaction's count, is outside it: it is left out of the prealloc here and
@@ -346,12 +348,13 @@ mod service {
     /// "consumed" (`NODE_OWN_NATIVE_TABLES` has the rule).
     ///
     /// So that list is part of what the service records, not only of what
-    /// the tests scan: `init` keeps this figure as the chain's prealloc and
-    /// puts it on the curve as bytes nobody paid for. A table that joins
-    /// the list lowers both, on a chain whose `init` runs afterwards, by
-    /// what its rows that are there at `init` are counted as (54 for each
-    /// row of table 30, 73 for each of table 31): the node's own rows are
-    /// in neither the prealloc nor what is counted after it.
+    /// the tests scan: `startBilling` keeps this figure as the chain's
+    /// prealloc and puts it on the curve as bytes nobody paid for. A table
+    /// that joins the list lowers both, on a chain whose start runs
+    /// afterwards, by what its rows that are there at the start are counted
+    /// as (54 for each row of table 30, 73 for each of table 31): the
+    /// node's own rows are in neither the prealloc nor what is counted
+    /// after it.
     fn get_prealloc() -> u64 {
         let native = db_used_bytes(DbId::Native, |key| !crate::is_node_own_row(key));
         let service = db_used_bytes(DbId::Service, |_| true);
@@ -370,9 +373,10 @@ mod service {
         )
     }
 
-    #[action]
-    fn init() {
-        if InitRow::is_init() {
+    /// The settings that need no exact point, made once: the first prices
+    /// of bandwidth and CPU, and the index of the billing events.
+    fn first_settings() {
+        if RateLimitPricing::get(Net).is_some() {
             return;
         }
 
@@ -389,14 +393,68 @@ mod service {
             psibase::claim_gas::DEFAULT_PICOSECONDS_A_UNIT,
         );
 
-        Transact::call().resMonitoring(false);
+        // Event indexes
+        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("billed"), 0);
+    }
 
-        // `InitRow`, `NetworkSpecs`, and `CapacityPricing` are necessarily written
-        // after the db scan, and before resMonitoring is enabled (from where on
-        // `Transact` tells what this transaction stores, at its settlement).
-        // Therefore we must explicitly add what they are billed as into the
-        // prealloc. Everything is counted as the node counts a row: its cost,
-        // not its key and value (gofractally/psibase#2509).
+    /// The settings that need no exact point (`first_settings`). Anybody
+    /// may send it, at any time; it is done once.
+    ///
+    /// IT MAKES NO CALL OF `Transact` AND DOES NOT START THE SERVICE
+    /// (gofractally/psibase#3467): `startBilling` does, which `Transact`
+    /// calls when the account `transact` names this service, and which
+    /// makes these settings too where they are not made. So this package's
+    /// postinstall does not send `init`, and where somebody sends it
+    /// before the service is named, nothing is lost: the count is taken in
+    /// the start action, which finds these rows there.
+    #[action]
+    fn init() {
+        first_settings();
+    }
+
+    /// THE START ACTION of the billing interface (the list is at the head
+    /// of `psibase::services::virtual_server`): the first call `Transact`
+    /// makes of the service it is told bills, from inside
+    /// `transact::setBillingService`, after it has written the row that
+    /// names this service.
+    ///
+    /// THE COUNT IS TAKEN HERE. `Transact` reads what the execution has
+    /// stored when this action has returned and tells this service of what
+    /// is stored after that reading only. So everything stored when this
+    /// action returns has to be in the count: written before the db scan,
+    /// or added by hand after it. Nothing of what this action stores is
+    /// told to it.
+    ///
+    /// Refused from any sender but `Transact`; refused where `Transact`
+    /// does not name this service as the one that bills, so nobody sends
+    /// it by hand; refused a second time, because the count is taken once
+    /// (a service that was set to none and is named again would have
+    /// missed what was stored in between).
+    #[action]
+    fn startBilling() {
+        assert_eq!(
+            get_sender(),
+            Transact::SERVICE,
+            "[startBilling] Unauthorized"
+        );
+        if Transact::call().getBillingService() != SERVICE {
+            abort_message(
+                "[startBilling] transact has not named this service as the one that bills",
+            );
+        }
+        if InitRow::is_init() {
+            abort_message("[startBilling] billing was started before");
+        }
+
+        // Written before the scan, which counts them (where `init` has
+        // not written them already).
+        first_settings();
+
+        // `InitRow`, `NetworkSpecs`, `CapacityPricing` and the index's first
+        // point (`DiskSurge::initialize`) are necessarily written after the
+        // db scan. Therefore we must explicitly add what they are billed as
+        // into the prealloc. Everything is counted as the node counts a row:
+        // its cost, not its key and value (gofractally/psibase#2509).
         // (A checked sum, as `get_prealloc`'s own is, failing in the same
         // words, `disk accounting overflow`: the count of what a chain
         // stores has no bound of its own that this code could state.)
@@ -410,6 +468,12 @@ mod service {
             row_size(
                 &crate::db::write::<CapacityPricingTable, _>(),
                 &CapacityPricing::default(),
+            ),
+            row_size(
+                &crate::db::write::<IndexPointsTable, _>(),
+                &IndexPoints {
+                    points: vec![IndexPoint::default()],
+                },
             ),
         ]
         .into_iter()
@@ -439,19 +503,18 @@ mod service {
             disk_params.give_back_fee_ppm,
         );
 
-        Transact::call().resMonitoring(true);
-
-        // Event indexes
-        events::Wrapper::call().addIndex(EventDb::HistoryEvent, SERVICE, method!("billed"), 0);
-
-        // What is there already: bytes nobody paid for.
+        // What is there already: bytes nobody paid for. (The row is there
+        // and keeps its size, here and when the surge figures are put in
+        // it: these writes add nothing to the count.)
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.account(prealloc as i128);
         pricing.put();
+        // (the surge figures in that row, and the index's first point:
+        // the row added by hand above)
         DiskSurge::initialize(&disk_params, crate::db::current_block());
     }
 
-    #[pre_action(exclude(init))]
+    #[pre_action(exclude(init, startBilling))]
     fn check_init() {
         InitRow::check_init();
     }
@@ -899,8 +962,8 @@ mod service {
     fn cpu_min_unit(ns: u64) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         let mut pricing = RateLimitPricing::get_assert(Cpu);
-        // (The capacity is there wherever the pricing row is: `init`
-        // writes both.)
+        // (Both are there once the service has started: `startBilling`
+        // writes the capacity, and the pricing row where `init` has not.)
         NetworkSpecs::check_cpu_unit(ns, NetworkSpecs::get_assert().cpu_ns);
         pricing.set_billable_unit(ns);
     }
@@ -911,7 +974,7 @@ mod service {
     /// settings of CPU pricing.
     ///
     /// Until it is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`,
-    /// which `init` writes.
+    /// which the first settings write (`init`, `startBilling`).
     #[action]
     fn cpu_proof_rate(ps_per_unit: u64) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");

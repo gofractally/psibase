@@ -26,7 +26,6 @@ use types::SequenceMemory;
 
 use host::db::store as Store;
 use host::types::types::{self as HostTypes, BodyTypes};
-use virtual_server::plugin::transact as VirtualServer;
 
 use exports::transact::admin::admin::{self as AdminTypes, Guest as Admin};
 
@@ -130,7 +129,7 @@ fn finish() -> Result<(), Failure> {
     {
         assert_authorized_with_whitelist(FunctionName::finish_tx, vec!["supervisor".into()])?;
 
-        let mut actions = take_open_actions()?;
+        let actions = take_open_actions()?;
 
         if actions.is_empty() {
             Store::flush_transactional_data();
@@ -139,11 +138,9 @@ fn finish() -> Result<(), Failure> {
         OpenTx::check_connection(host::accounts::api::get_current_user())
             .map_err(ConnectionChanged)?;
 
-        // This will automatically add the actions into the tx to
-        // refill the user's gas tank if it is below some threshold
-        // and the user is configured for auto-filling.
-        VirtualServer::auto_fill_gas_tank(&actions[0].sender.to_string())?;
-        actions.extend(take_open_actions()?);
+        // (No plugin is asked here to add a refill: the base has no
+        // billing, and a network that bills keeps the payer's fuel up in
+        // its own client plugin.)
         OpenTx::validate_connection(host::accounts::api::get_current_user())
             .map_err(ConnectionChanged)?;
 

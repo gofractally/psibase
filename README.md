@@ -91,6 +91,8 @@ make install
 
 The built product lives in `CMAKE_INSTALL_PREFIX` (`$CMAKE_BINARY_DIR/psidk` in the above example).
 
+`make install` builds the node program once more before it installs it (the target `rust-node-for-install`, which `make` alone leaves out). The `psinode-rs` in the build directory is the test build: it holds three switches that the tests of the node arm through its environment (`PSINODE_RS_CRASH_AFTER`, `PSINODE_RS_RUN_FAULT`, `PSINODE_RS_STORE_FAULT`). The installed `psinode-rs` and the tools beside it are built without them.
+
 Rust is formatted with `tools/check-rustfmt.sh --write` before a commit; the landing call checks it (`rs-test-fmt`).
 
 #### Build flags
@@ -103,6 +105,8 @@ The following are some of the common/useful build flags you can use to configure
 | CMAKE_BUILD_TYPE              | `Debug`,`Release` | Determines level of optimization for the native programs                                             |
 | CMAKE_EXPORT_COMPILE_COMMANDS | `yes`,`no`        | Tell CMake to generate compile_commands.json, used by various tools (e.g. clang format intellisense) |
 | CMAKE_INSTALL_PREFIX          | `psidk`           | Binary install location.                                                                             |
+
+The node program written in C++ (`programs/psinode`), its tester and its snapshot tools are built only with `-DPSIBASE_BUILD_CPP_NODE=ON` (the default is `OFF`); on this branch they are not maintained and may not compile.
 
 ## Running psibase infrastructure 🚀
 

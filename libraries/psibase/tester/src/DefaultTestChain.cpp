@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -348,6 +349,32 @@ void TestChain::boot(const std::vector<std::string>& names, bool installUI)
    }
    setAutoBlockStart(true);
    startBlock();
+   // THE BOOT ENDS WITH ITS OWN CHANGE OF CONSENSUS IN OFFICE
+   // (gofractally/psibase#3472). The producers are asked for by one of the
+   // boot's transactions (getInitialActions), and a change of consensus is
+   // in office two blocks after the block that asks. This wait replaces a
+   // dependence on bytes: whether a chain was handed over with the change
+   // still waiting was decided by what follows `setProducers`. Where that
+   // fits into the same transaction (groupActions) it is the boot's last
+   // block that asks, and in the block after it, a test's first, setcode
+   // refused a verify service and the change took office one block into
+   // the test.
+   //
+   // The bound is not reached on a right node. A block made here names the
+   // block before it as committed (startBlock), so a change asked for in
+   // the boot's last block B is waiting in B+1, the block open at this
+   // line, and is in office in B+2: one more block at most. The bound is
+   // more than one so that a node on which a change stays waiting ends the
+   // boot here, in these words, and is not waited for.
+   constexpr int maxBlocksUntilInOffice = 4;
+   for (int waited = 0; status && status->consensus.next; ++waited)
+   {
+      if (waited == maxBlocksUntilInOffice)
+         abortMessage("Failed to boot: the change of consensus asked for in block " +
+                      std::to_string(status->consensus.next->blockNum) + " is still waiting " +
+                      std::to_string(maxBlocksUntilInOffice) + " blocks after the boot's last");
+      startBlock();
+   }
 }
 
 void TestChain::install(const PackagedService& package, bool installUI)

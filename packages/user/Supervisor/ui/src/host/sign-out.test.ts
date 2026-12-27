@@ -49,10 +49,10 @@ describe("the frame's sign-out", () => {
         expect(await signOutOf("https://home.net.test", d, MINE)).toBe(true);
         expect(done.arrived).toEqual(["home:alice@logout>left"]);
     });
-    it("nothing is dropped where the sign-out was not done", async () => {
+    it("IT IS DROPPED ALSO WHERE THE KEY STORE'S PART FAILED, at once (sign-out-arrival-note.test.ts has the rest)", async () => {
         const { done, doors: d } = doors(null, async () => Promise.reject(new Error("no")));
         expect(await signOutOf(NET, d, MINE)).toBe(false);
-        expect(done.arrived).toEqual([]);
+        expect(done.arrived).toEqual(["tokens:@logout"]);
     });
     it("is for the app of the origin that asked: the key store's part, then the sign-in pages' record that the app was left", async () => {
         const { done, doors: d } = doors(JSON.stringify({ current: "alice", accounts: [{ name: "alice" }], apps: { tokens: "alice", btcwallet: "alice" } }));

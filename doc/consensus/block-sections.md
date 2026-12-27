@@ -97,13 +97,16 @@ of the tree is built on that id (section 2).
 All of a transaction's subjective data is needed to compute the state. An
 item is the value a subjective call returned to the transaction when the
 producer ran it (`TransactionContext::callSubjective`). Today a signed
-transaction has two: what `transact` asks of `cpu-limit` around it, the
-8 bytes of CPU time it is then billed for (`getCpuTime`) and the empty
-result of `setCpuLimit`. A node that executes the block does not make the
-call: the call returns the recorded item, and a transaction that has not
-read every item, or wants one more, fails. Nothing in the section can be
-left off for a node that executes blocks: an item that holds no bytes still
-says that a call was made there.
+transaction has none where the chain names no billing service. Where one
+is named it has what is asked of `cpu-limit` for it: the empty result of
+each `setCpuLimit` the billing service makes, and the 8 bytes of CPU time
+the transaction is then billed for (`getCpuTime`, which `transact` asks).
+(The default run limit that `transact` arms for every transaction is no
+such call: gofractally/psibase#3471.) A node that executes the block does
+not make the call: the call returns the recorded item, and a transaction
+that has not read every item, or wants one more, fails. Nothing in the
+section can be left off for a node that executes blocks: an item that holds
+no bytes still says that a call was made there.
 
 A proof is not read by the execution of a transaction. It is given to the
 claim's verify service, in a context of its own, before the transaction

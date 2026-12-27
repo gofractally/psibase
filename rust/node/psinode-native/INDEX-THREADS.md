@@ -1411,6 +1411,37 @@ sent it was dropped, for a failure that was the node's.) Test:
 places `signature-arrival` and `signature-settle` with the kinds
 `!engine`, `!timeout`, `!deferred`, and `signature-arrival!full`).
 
+**A block the node finishes** (`ForkDb::finish_block`;
+[issue 3434](https://github.com/gofractally/psibase/issues/3434)).
+What can fail for the block itself comes before the store's head
+moves: the block's end, the state of its header (the producers and the
+verify services in force after it, which every node that is sent the
+block makes of it too), and the read of its proof. A block that fails at
+one of them is this node's head nowhere: the fork database stays on the
+block before, and so does the store, which is what a node that is
+started again reads. What the node then does is what it does for any
+failure under the block it is making (above); nothing of that changes.
+After the move nothing leaves `finish_block` by an error. One step that
+can fail is inside the move (`SharedDatabase::set_head`): the store
+commits the head's row with the block's entry and then writes its copy
+of the head's state (the head cache), and the second can fail with the
+row moved. `finish_block` then gives no block, the fork database stays
+on the block before, and the store's head row is the block. That is
+left as it is: the block is whole and valid by then; the failure is the
+store's own and has its type (`Error::Storage`, noted in `store_failed`,
+and the node's loop ends; a full store is `Error::StorageFull`, and the
+store itself tells the node's full-store watch at the write that found
+no room), so the node stops; and a node started again has a valid block
+as its head that nobody was sent, as after a stop between the head's
+move and the block's sending. No order makes the two publications one.
+(The store's head used to move before the header's state was made: a
+block that failed there was the head of the store and not of the fork
+database, and a node started again on that store took it for its head.)
+Tests: `psinode-native/tests/store_head.rs` (feature `test-faults`; the
+fault places `produce-state`, before the header's state, and
+`produce-proof`, before the proof's read, each as `!full` and as the
+store's other failure).
+
 **Under the check of a block's consensus data** (the `BlockConfirm` a
 block arrives with, and the row stored under a block's id;
 `psinode/SNAPSHOT-AND-BLOCKLOG.md`, "The consensus data stored under a
@@ -1631,7 +1662,7 @@ transaction service pulls it:
 
 1. In `Transact`'s `processTransaction`, after the actions and the
    `onTransaction` callbacks (`packages/system/Transact/src/Transact.cpp`,
-   the block under `resMonitoringEnabled()`), it calls
+   the block under `billingService()`), it calls
    `CpuLimit::getCpuTime()`.
 2. `CpuLimit` calls the host function `clockTimeGet` with the CPU clock
    (2 or 3). The node answers with `TransactionContext::get_billable_time`

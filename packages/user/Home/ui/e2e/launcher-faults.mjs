@@ -124,6 +124,9 @@ const FAULTS = [
     { name: "an icon's name has the ground's colour", file: CSS, find: "border: 0; border-radius: 16px; background: none; color: var(--text);", put: "border: 0; border-radius: 16px; background: none; color: var(--bg);" },
     { name: "the page is dark whatever the device is set to", file: DOCK, find: "@media (prefers-color-scheme: light) {", put: "@media (prefers-color-scheme: light) and (min-width: 99999px) {" },
     { name: "the page is light whatever the device is set to", file: DOCK, find: "@media (prefers-color-scheme: light) {", put: "@media all {" },
+    // ---- what a cell is moved by (gofractally/psibase#3408) ----
+    { name: "a cell is moved by a transform", file: TSX, find: "style={at ? { left: `${at.x}px`, top: `${at.y}px` } : undefined}", put: "style={at ? { transform: `translate3d(${at.x}px, ${at.y}px, 0)` } : undefined}" },
+    { name: "a cell jumps to its new place", file: CSS, find: " transition: left .24s cubic-bezier(.2, .7, .2, 1), top .24s cubic-bezier(.2, .7, .2, 1); }", put: " }" },
     // ---- the dummy-hooks page's own, around the launcher ----
     { name: "the page's way back from an app leaves the app open", file: MOCK, find: `if (target.closest("#store-back, #mock-app-back")) return home();`, put: `if (target.closest("#store-back")) return home();` },
     { name: "the page's bar does not say Home where the launcher is in front", file: MOCK, find: `el("b", {}, "Home")];`, put: `el("b", {}, "Apps")];` },

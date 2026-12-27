@@ -332,15 +332,72 @@ mod service {
         unimplemented!()
     }
 
-    /// Enable/disable resource monitoring
+    /// Names the service that bills, or none (gofractally/psibase#3467).
+    ///
+    /// While one is named, this service tells it of every block
+    /// (`notifyBlock`) and of every transaction (`prestartTx`,
+    /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
+    /// `sysStored`: the interface of `services::virtual_server`, sent to
+    /// the account named here), and takes `systemWrite` from it alone.
+    /// While none is named it makes none of these calls and stores
+    /// nothing for them: a chain that never sends this has no billing.
+    ///
+    /// The sender must be `transact` itself. No service turns itself on.
+    ///
+    /// THE FIRST CALL. A service that is named is called here, once, in
+    /// this action, after the row is written: `startBilling`, the start
+    /// action of the billing interface. What a billing service is called
+    /// with, and what it must hold its start to, is listed in one place:
+    /// the head of `services::virtual_server`. If the start action aborts
+    /// the set fails with it. What the transaction stored up to the
+    /// return of the start action is not told at its settlement; what it
+    /// stores after is.
+    ///
+    /// None calls nobody. A set from one service to another calls the new
+    /// one only. A set that names the service that is set already changes
+    /// nothing and calls nobody.
+    ///
+    /// THE NULL ACCOUNT SAYS NONE, and is the one form of it, here and in
+    /// what `getBillingService` answers: it takes the row away, and no
+    /// row is kept that names nobody.
     #[action]
-    fn resMonitoring(enable: bool) {
+    fn setBillingService(service: AccountNumber) {
         unimplemented!()
     }
 
-    /// Returns true if resource monitoring is enabled
+    /// The service that bills, or the null account where none is named
     #[action]
-    fn isResMonitoring() -> bool {
+    fn getBillingService() -> AccountNumber {
+        unimplemented!()
+    }
+
+    /// Sets the default run limit, in nanoseconds
+    /// (gofractally/psibase#3471).
+    ///
+    /// THE DEFAULT RUN LIMIT is the time the run of a transaction is
+    /// given. This service arms it (the host call `setMaxCpuTime`, which
+    /// costs a block nothing) for every transaction whose authority it
+    /// checks, before that check, with or without a billing service: not
+    /// for the transactions of a chain's first block, nor for the node's
+    /// own transaction at the start of a block. A billing service that is
+    /// named (`setBillingService`) may set another limit for the
+    /// transaction it is asked about (`cpu-limit::setCpuLimit`), longer or
+    /// shorter; the limit set last holds.
+    ///
+    /// It is 200,000,000 (200 ms) until this is sent. The sender must be
+    /// `transact` itself. A limit under 50,000,000 (50 ms) is refused:
+    /// the transaction that sets it again runs under it too.
+    ///
+    /// The limit acts only where a block is being produced and is no rule
+    /// of blocks: a node that applies a block applies none.
+    #[action]
+    fn setRunLimit(nanoseconds: u64) {
+        unimplemented!()
+    }
+
+    /// The default run limit, in nanoseconds
+    #[action]
+    fn getRunLimit() -> u64 {
         unimplemented!()
     }
 
@@ -348,7 +405,8 @@ mod service {
     /// transaction's payer's (`enable`), until it is called again with
     /// `false` or the transaction's last action returns
     /// (gofractally/psibase#2437): accounted on the capacity curve and
-    /// charged to nobody. Callable only by the VirtualServer service.
+    /// charged to nobody. Callable only by the service that bills
+    /// (`setBillingService`); by nobody where none is set.
     #[action]
     fn systemWrite(enable: bool) {
         unimplemented!()
