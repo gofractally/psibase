@@ -1,6 +1,8 @@
 // How the page says things: addresses, sizes, kinds of file, and why
 // something did not happen. Words a person sees: files, folder, site,
 // upload, download, unpin, storage, refund (../../MOCK.md).
+import type { NotEntered } from "@psibase/common-lib";
+
 import { accountNumberFromString } from "@shared/lib/account-codec";
 
 import type { Cost, Entry } from "./plugin";
@@ -311,25 +313,12 @@ export const askedOf = (error: unknown): Asked | null => {
  */
 export type SiteNote = { text: string; asked?: Asked };
 
-/**
- * THE HOST DID NOT SIGN A TRANSACTION ANOTHER APP'S PLUGIN ADDED AN ACTION TO (a publish: the Accounts app adds the
- * account's entry): that app is not signed in as the person in this browser, which at a page's own address every
- * app is by itself. The host's words name the app and the account (the Supervisor's `host/consent.ts`):
- * `not-signed-in: <app>, whose plugin allowed its action, is not entered as <account> in this browser`. They are
- * said as a person's: what is so, that nothing was sent, and what to do.
- */
-const OTHER_APP_NOT_SIGNED_IN =
-    /^not-signed-in: (\S+), whose plugin allowed its action, is not entered as (\S+) in this browser$/;
-
 /** A failure in plain words. */
 export const why = (error: unknown): string => {
     const e = error as { message?: string; source?: string; code?: string };
     if (e?.source === "host" && e.code && HOST[e.code]) return HOST[e.code];
     // (`declined: `: the person said no where an app asked. What follows is that app's own sentence.)
     let text = (e?.message ?? String(error)).trim().replace(/^declined: /, "");
-    const other = OTHER_APP_NOT_SIGNED_IN.exec(text);
-    if (other)
-        return `This browser is not signed in to ${other[1]} as ${other[2]}, so nothing was sent. Sign in to ${other[1]} as ${other[2]}, then try again.`;
     // (The resource service's words, inside Transact's run of the transaction: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
     if (/insufficient resource balance|not enough fuel/i.test(text))
         return "Your account does not have enough fuel to pay for this.";
@@ -341,3 +330,26 @@ export const why = (error: unknown): string => {
     text = text.charAt(0).toUpperCase() + text.slice(1);
     return /[.!?]$/.test(text) ? text : `${text}.`;
 };
+
+/** The Accounts app, as the host names an app: by its account. */
+const ACCOUNTS = "accounts";
+
+/**
+ * WHY A PRESS OF PUBLISH DID NOT PUBLISH, in plain words.
+ *
+ * ONE FAILURE HAS A LINE OF ITS OWN: the Accounts app is not signed in as the account in this browser. The publish
+ * is one transaction the Accounts app's plugin adds the account's entry to, and the host signs it only where
+ * Accounts too is signed in as the person here. At the page's own address every app is signed in by itself; inside
+ * Home one sign-in is every app's. The host says WHICH app and WHICH account in fields of its reply, and those are
+ * what is read: `not` is what the library's `notEntered(error)` gives (the hook asks it where the failure is
+ * caught; null: the failure is not this one). No name is read out of the reply's sentence, and a failure without
+ * the fields is not this one.
+ *
+ * The line names Accounts and what to do there, so it is said only where Accounts is the app. Which of the host's
+ * three checks refused is not read: the line is the same for each. Every other failure, "not entered" of another
+ * app among them, is said as `why` says it.
+ */
+export const whyNotPublished = (error: unknown, not: NotEntered | null): string =>
+    not && not.app === ACCOUNTS
+        ? `Not sent: this browser is not signed in to Accounts as ${not.account}. Sign in to Accounts as ${not.account} and publish again, or publish from Files inside Home.`
+        : why(error);

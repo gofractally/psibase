@@ -108,8 +108,9 @@
 //   twice left Home signed out at its host, the tab at the page's "did not accept the sign-in" screen, or asked for
 //   the passkey. The page now asks whether a key is kept BEFORE it ends anything (sign-in/once-more.ts).
 //   7.13 Safari ends; THE SIGN-IN PAGE'S ADDRESS FOR HOME AS A ROUND NOBODY PRESSED FOR (`quiet=1`) IS LOADED IN B'S
-//        TAB TWICE, the second time as soon as the tab is back at Home. The page took the second visit for a visitor
-//        Home sent straight back (its own mark of that try, read afterwards: without it the line shows nothing), AND
+//        TAB TWICE, the second time as soon as the tab is back at Home. The second visit came inside the few seconds
+//        after the first was posted into Home, and the page let it through as the one round nobody pressed for (its
+//        own note of that, read afterwards: without it the line shows nothing; gofractally/psibase#3394), AND
 //        THE NODE WAS ASKED TO END NO LOGIN; Home acts as B, its host takes the browser for B, and nothing was
 //        pressed or asked.
 //   7.14 The same with the address of a round a person pressed for (`asked=1`, which anybody can write): no login is
@@ -1682,14 +1683,16 @@ try {
         return whose;
     };
     /**
-     * WHEN THE SIGN-IN PAGE IN `tab` LAST TOOK ITS VISITOR FOR ONE THAT HOME SENT STRAIGHT BACK: the mark it keeps,
-     * for the tab, of the one try it makes by itself (sign-in/main.ts: a time; 0: it has not). Read in a file of its
-     * host that runs no script.
+     * WHEN THE SIGN-IN PAGE IN `tab` LAST FOUND ITS VISITOR BACK INSIDE THE FEW SECONDS AFTER IT POSTED A SESSION INTO
+     * HOME, and did by itself what it does then: the note it keeps of that for the tab (sign-in/arrival-does.ts: a
+     * time; 0: it has not). For an address that says no cause, the one try it makes (the visitor is taken for one Home
+     * sent straight back); for a round nobody pressed for (`quiet`), the one such round it lets through
+     * (gofractally/psibase#3394). Read in a file of its host that runs no script.
      */
-    const takenForSentBack = async (tab) => {
+    const takenForSentBack = async (tab, quiet) => {
         await tab.goto(`${originOf("supervisor")}/common/whoami`).catch(() => {});
         check(hostOf(tab) === AT.signIn, `the tab could not be taken to the sign-in pages' host: it is at ${hostOf(tab)}`);
-        return tab.evaluate(() => Number(window.sessionStorage.getItem("psibase.sign-in.retried.home") ?? 0));
+        return tab.evaluate((name) => Number(window.sessionStorage.getItem(name) ?? 0), quiet ? "psibase.sign-in.let-through.home" : "psibase.sign-in.retried.home");
     };
     /** What `loginsHeard` heard, in words: how often the node was asked to end a login and to make one, and under whose page. */
     const askedOfTheNode = (asked) => {
@@ -1721,9 +1724,10 @@ try {
      * THE SIGN-IN PAGE'S ADDRESS FOR HOME, LOADED IN B'S TAB TWICE, by nobody's press: an address somebody wrote, as
      * any page of any site can send a tab to it. SAFARI WAS STARTED AGAIN BEFORE: the vault's frame in the sign-in
      * page keeps no key of B, so no login can be made anew there without the passkey. THE SECOND TIME AS SOON AS THE
-     * TAB IS BACK AT HOME FROM THE FIRST, which is inside the few seconds in which the sign-in page takes a visitor
-     * for one the app sent straight back; THE LINE HOLDS THAT IT WAS (the page's own mark of that, read afterwards),
-     * or it showed nothing. Then: THE NODE WAS ASKED TO END NO LOGIN in the second visit; Home acts as B; its host
+     * TAB IS BACK AT HOME FROM THE FIRST, which is inside the few seconds after the page posted the session into Home:
+     * in them it takes a visitor whose address says no cause for one the app sent straight back, and lets a round
+     * nobody pressed for (`quiet`) through, once; THE LINE HOLDS THAT THE VISIT CAME INSIDE THEM (the page's own note
+     * of what it did then, read afterwards), or it showed nothing. Then: THE NODE WAS ASKED TO END NO LOGIN in the second visit; Home acts as B; its host
      * takes the browser for B; and nothing was pressed or asked of the passkey (each of these said where it does not
      * hold: one does not hide another). `unasked`: the vault's own page asked nothing either, in the second visit (a
      * round nobody pressed for).
@@ -1761,10 +1765,12 @@ try {
         }
         const way = went.way.join(" > ");
         const whose = await whoseAtHomesHost();
-        const taken = await takenForSentBack(tabOfB);
+        const taken = await takenForSentBack(tabOfB, quiet);
+        // (What the page did by itself with the second visit, in words: an address with no cause is taken for a visitor Home sent straight back; a round nobody pressed for is let through as that, once.)
+        const did = quiet ? "let the visit through as the one round nobody pressed for" : "took the visitor for one Home sent straight back";
         const ended2 = heard.asked.filter((one) => one.what === "logout");
         const facts = `the first time: ${first}; the second time the tab went ${way}, on the way: ${second.met.join("; ") || "nothing was met"}; ${askedOfTheNode(heard.asked)}; ${second.presses} press(es); the passkey was asked ${second.asked.join(", ") || "nothing"}; the vault's own page asked ${second.questions.join(", ") || "nothing"}`;
-        check(taken >= began, `THE SECOND VISIT WAS NOT TAKEN FOR A VISITOR SENT STRAIGHT BACK (the sign-in page keeps ${taken ? "an older mark of such a try" : "no mark of such a try"} for the tab): it came too late, and this line showed nothing of what the page ends then. ${facts}`);
+        check(taken >= began, `THE SECOND VISIT DID NOT COME INSIDE THE FEW SECONDS AFTER THE FIRST WAS POSTED INTO HOME (the sign-in page keeps ${taken ? "an older note of what it does then" : "no note of what it does then"} for the tab): it came too late, and this line showed nothing of what the page ends then. ${facts}`);
         // WHAT THE LINE HOLDS, each thing said where it does not hold: one does not hide another.
         const wrong = [];
         if (ended2.length !== 0) wrong.push(`THE NODE WAS ASKED TO END A LOGIN ${ended2.length} TIME(S) (under a page of ${[...new Set(ended2.map((one) => one.under))].join(", ")}): an address nobody pressed at ended ${B.name}'s session`);
@@ -1773,7 +1779,7 @@ try {
         if (second.presses !== 0 || second.asked.length !== 0) wrong.push(`IT TOOK ${second.presses} PRESS(ES) AND ASKED THE PASSKEY ${second.asked.join(", ") || "nothing"}`);
         check(wrong.length === 0, `THE ADDRESS, LOADED A SECOND TIME, COST ${B.name} THE SIGN-IN. ${wrong.join(". ")}. ${facts}`);
         if (quiet) unasked(B, second);
-        return `${ended}; ${first}; LOADED AGAIN AT ONCE, the sign-in page took the visitor for one Home sent straight back (its mark for the tab, ${taken - began} ms after the load began) AND ENDED NOTHING: ${askedOfTheNode(heard.asked)}; Home acts as ${B.name} and its host takes the browser for ${whose}; the tab went ${way}; ${second.presses} press(es); the passkey was asked ${second.asked.join(", ") || "nothing"}; the vault's own page asked ${second.questions.join(", ") || "nothing"}`;
+        return `${ended}; ${first}; LOADED AGAIN AT ONCE, the sign-in page ${did} (its note for the tab, ${taken - began} ms after the load began) AND ENDED NOTHING: ${askedOfTheNode(heard.asked)}; Home acts as ${B.name} and its host takes the browser for ${whose}; the tab went ${way}; ${second.presses} press(es); the passkey was asked ${second.asked.join(", ") || "nothing"}; the vault's own page asked ${second.questions.join(", ") || "nothing"}`;
     };
     await walked(
         "7.13",

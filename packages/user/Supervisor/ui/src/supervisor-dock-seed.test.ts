@@ -4,7 +4,9 @@
 // at the top, the dock's; only for the page that embeds this frame; only when the app is not already entered as
 // the dock's account; once), and AS WHOM (who `home` is entered as, by the plugins' own word, never a message's).
 import { createTestSupervisor } from "@/test/supervisor-test-harness";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { markSigned, signed } from "./signed-mark";
 
 vi.mock("./plugin/plugin-loader", () => ({
     PluginLoader: class {
@@ -36,8 +38,19 @@ vi.mock("./utils", () => ({
     wasmFromUrl: vi.fn(),
 }));
 
+// THE RECORD'S REAL WRITER, LISTENED TO (gofractally/psibase#3415): what it is asked is kept for the cases below, and it
+// writes as it does in a browser. No stand-in answers for the line that deleted the browser's mark.
 const remembered: [string, string][] = [];
-vi.mock("./sign-in/device", () => ({ rememberChoice: (app: string, account: string) => void remembered.push([app, account]) }));
+vi.mock("./sign-in/device", async (importOriginal) => {
+    const real = await importOriginal<typeof import("./sign-in/device")>();
+    return {
+        ...real,
+        rememberChoice: (app: string, account: string) => {
+            remembered.push([app, account]);
+            real.rememberChoice(app, account);
+        },
+    };
+});
 
 const SUPERVISOR = "https://supervisor.psibase.example";
 const HOME = "https://home.psibase.example";
@@ -68,7 +81,11 @@ const frame = (above: string[] | undefined, entered: Record<string, string | und
 
 describe("the legacy frame under the dock enters the app as the dock's account (`seedFromDock`)", () => {
     beforeEach(() => void (remembered.length = 0));
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+        vi.restoreAllMocks();
+        // (What the record's writer kept, in this test document's storage.)
+        window.localStorage.clear();
+    });
 
     it("an app that is entered as nobody: entered as who `home` is, as this origin's own call, and the device's record follows", async () => {
         const { supervisor, logins } = frame([FAVOR, HOME], { home: "alice" });
@@ -119,5 +136,50 @@ describe("the legacy frame under the dock enters the app as the dock's account (
         const { supervisor } = frame([FAVOR, HOME], { home: "alice" }, { loginFails: true });
         await expect(supervisor.seedFromDock(FAVOR)).rejects.toThrow("No key");
         expect(remembered).toEqual([]);
+    });
+});
+
+// THE SAME ENTRY, AND THE BROWSER'S MARK (gofractally/psibase#3415; signed-mark.ts). In a browser that keeps a framed
+// origin's storage apart, the frame under the dock's page has a copy of the record of its own, which lists no account
+// after a return. The record's writer deleted the mark by that copy. This test is one browser, as in
+// signed-mark.test.ts: "a frame" is this window with another window at the top, and the cookies are kept by a jar of
+// this file's (a name written with `Max-Age=0` is removed at once).
+describe("an app the dock shows after a return, in a frame kept apart from the sign-in pages (`seedFromDock` with the record's real writer)", () => {
+    const top = Object.getOwnPropertyDescriptor(window, "top");
+    const jar = new Map<string, string>();
+    beforeAll(() => {
+        Object.defineProperty(document, "cookie", {
+            configurable: true,
+            get: () => [...jar].map(([name, value]) => `${name}=${value}`).join("; "),
+            set: (line: string) => {
+                const [pair, ...attributes] = line.split("; ");
+                const at = pair.indexOf("=");
+                if (attributes.includes("Max-Age=0")) jar.delete(pair.slice(0, at));
+                else jar.set(pair.slice(0, at), pair.slice(at + 1));
+            },
+        });
+    });
+    afterAll(() => void delete (document as unknown as { cookie?: string }).cookie);
+    beforeEach(() => {
+        remembered.length = 0;
+        jar.clear();
+        window.localStorage.clear();
+    });
+    afterEach(() => {
+        vi.restoreAllMocks();
+        window.localStorage.clear();
+        if (top) Object.defineProperty(window, "top", top);
+        else delete (window as unknown as { top?: unknown }).top;
+    });
+
+    it("THE CHOICE GOES INTO THIS FRAME'S OWN COPY OF THE RECORD, AND THE BROWSER'S MARK STANDS", async () => {
+        // (A page of this origin signed the browser in. This frame's storage is another: nothing of the page's is in it.)
+        markSigned(true);
+        window.localStorage.clear();
+        Object.defineProperty(window, "top", { configurable: true, value: { name: "the dock's page" } });
+        const { supervisor } = frame([FAVOR, HOME], { home: "alice" });
+        await supervisor.seedFromDock(FAVOR);
+        expect(JSON.parse(window.localStorage.getItem("psibase.accounts.v1") ?? "null")).toEqual({ accounts: [], apps: { favor: "alice" } });
+        expect(signed()).toBe(true);
     });
 });

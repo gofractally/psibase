@@ -23,7 +23,22 @@
 //   frame -> arrive/done { }      the host has its session
 //   frame -> arrive/nothing       nothing waited, or it was not accepted: sign in the usual way;
 //                                 or the host has its session and this app's pages have no keys
-//                                 of the account (`keyless`): the same round places them
+//                                 of the account (`keyless`): the same round places them;
+//                                 or the host has its session, the plugins are told, and this
+//                                 frame's storage is kept apart from the sign-in pages': the same
+//                                 round has a sign-in page take the arrival up (see below)
+//
+// WHERE THIS FRAME'S STORAGE IS KEPT APART, THE PERSON GOES ROUND BY A SIGN-IN PAGE ONCE, AT ONCE
+// (gofractally/psibase#3413). The sign-in pages make their own session from the guest's login, which is good for
+// two minutes (arrived-list.ts). Where this frame's storage is theirs, that is done here. Where it is kept apart
+// (Safari, and an app installed from it), only a sign-in page that is a page of its own can do it, and nothing
+// brought a new person to one: whoever opened the app again later than two minutes after signing up was asked to
+// sign in again, by the dock's note. So the page is answered `nothing`, AFTER all of the arrival is done, and sends
+// the person round as for any sign-in. The sign-in page takes the arrival up, makes no second sign-in, and leaves
+// the vault its note for that visit (sign-in/quiet-entry.ts rule 6), on which the vault's own page gives this app's
+// pages again, unasked, the keys it made for them at the sign-up. ONLY WHERE THE NODE TOOK THE GUEST'S LOGIN FROM
+// THIS FRAME A MOMENT AGO: with none to exchange, a sign-in page would have no session to make and would show its
+// first screen at the end of a sign-up; there the answer is `done`, as it was.
 //
 // Every message carries `v: 1` and the page's `id`.
 //
@@ -113,6 +128,8 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         }).catch(() => undefined);
     }
 
+    // (Whether the page sends the person round by a sign-in page although all was done here: the header, #3413.)
+    let round = false;
     // Who the app is entered as, for the plugins; and the account, for the sign-in pages (arrived-list.ts).
     try {
         const held = await vaultRequest("host", "host", { op: "ks/held", app });
@@ -130,6 +147,9 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         // vault's frame, as for any sign-in: that page takes the arrival up, makes no second sign-in, and has the
         // vault's own page give this app's pages their keys (arrived-list.ts `arrivedAt`). No passkey is asked for.
         if (held.ok && keyless(held.value, account)) return "nothing";
+        // KEPT APART, AND THE NODE TOOK THE GUEST'S LOGIN HERE A MOMENT AGO (so the note holds one a sign-in page can
+        // still exchange): the page is answered `nothing` below, once the plugins are told, whatever comes of the telling.
+        round = apart && guest !== undefined;
         const { startLegacySupervisor } = await import("./legacy-start");
         // (With what the vault's frame answered: the telling is noted as this storage's taking up, supervisor.ts `arrivedAs`.)
         await (await startLegacySupervisor()).arrivedAs(appOrigin, account, held.ok ? held.value : undefined);
@@ -137,7 +157,7 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         // The host has its session all the same; the app's own frame asks the vault's who it is entered as.
         console.warn(`arrive: the account was not recorded for the plugins (${(e as Error)?.message ?? e})`);
     }
-    return "done";
+    return round ? "nothing" : "done";
 };
 
 /**

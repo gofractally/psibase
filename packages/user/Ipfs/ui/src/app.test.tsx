@@ -7,6 +7,8 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ClientPluginError } from "@psibase/common-lib";
+
 import { ROW } from "@/lib/drop";
 import { FakePlugin, fileOf } from "@/test/fake-plugin";
 
@@ -496,10 +498,64 @@ describe("the account's website: what its address shows, and Publish", () => {
         expect(publishButton()!.textContent).toBe("Publish");
     });
 
-    // At the page's own address every app is signed in by itself: where the Accounts app, whose plugin added the
-    // entry, is not signed in as the person in this browser, the host signs nothing (the Supervisor's
-    // `host/consent.ts`; its sentence as the plugin passes it on).
-    it("says in plain words that another app is not signed in as the person in this browser, and publishes nothing", async () => {
+    // THE HOST SAYS IN FIELDS that an app is not signed in as the account in this browser (the library's `notEntered`:
+    // which app, which account, which of its three checks). The publish is one transaction the Accounts app's plugin
+    // adds the account's entry to, and it is signed only where Accounts too is signed in as the person here: at the
+    // page's own address every app is signed in by itself. The page reads the fields, never the failure's sentence.
+    it("says that Accounts is not signed in as the account in this browser, with the account from the reply's field", async () => {
+        const plugin = alice();
+        // (The reply as the library hands it to a page. Its sentence is for a person and is not read: here it names
+        // another account than the field does, which no host's does, so that reading it would show.)
+        plugin.failing.set(
+            "publish_site",
+            new ClientPluginError("host", "Not sent. accounts is not signed in as somebody in this browser.", "not-entered", undefined, {
+                app: "accounts",
+                account: "alice",
+                why: "joined",
+            }),
+        );
+        await show(plugin, "/@alice/site/");
+        await press(publishButton());
+        // (The page reads the app and the account. It does not read which check refused: where the app is Accounts
+        // the line is the same for each of the three, so there is this one test and not three.)
+        expect(said("publish-refused")).toBe(
+            "Not sent: this browser is not signed in to Accounts as alice. Sign in to Accounts as alice and publish again, or publish from Files inside Home.",
+        );
+        // One plain line: no question of another app's, and no button to its page.
+        expect(said("publish-asked")).toBeNull();
+        expect(document.querySelector('[data-testid="publish-continue"]')).toBeNull();
+        expect(plugin.proceeded).toEqual([]);
+        // Nothing is published, and Publish is there to be pressed again.
+        expect(plugin.published.size).toBe(0);
+        expect(state()).toBe("none");
+        expect(publishButton()!.disabled).toBe(false);
+        expect(publishButton()!.textContent).toBe("Publish");
+    });
+
+    // The line names Accounts, so it is said only where Accounts is the app that is not signed in. Of any other (this
+    // page's own app; inside Home, Home's one sign-in for every app) the page says the host's own sentence, as it
+    // says any other failure: it would be untrue to send the person to Accounts.
+    it("says the host's own sentence where another app than Accounts is not signed in", async () => {
+        const plugin = alice();
+        plugin.failing.set(
+            "publish_site",
+            new ClientPluginError("host", "Not sent. ipfs is not signed in as alice in this browser.", "not-entered", undefined, {
+                app: "ipfs",
+                account: "alice",
+                why: "page",
+            }),
+        );
+        await show(plugin, "/@alice/site/");
+        await press(publishButton());
+        expect(said("publish-refused")).toBe("Not sent. ipfs is not signed in as alice in this browser.");
+        expect(plugin.published.size).toBe(0);
+        expect(publishButton()!.textContent).toBe("Publish");
+    });
+
+    // NO SECOND WAY TO READ IT. A failure that says so in a sentence only, with no fields beside it (what a host said
+    // before it had them), is no "not entered" to the page: no names are read out of it, and it is shown as any
+    // other failure, by its own message.
+    it("reads no names out of a sentence: a failure without the fields is shown by its own message", async () => {
         const plugin = alice();
         plugin.failing.set(
             "publish_site",
@@ -507,19 +563,10 @@ describe("the account's website: what its address shows, and Publish", () => {
         );
         await show(plugin, "/@alice/site/");
         await press(publishButton());
-        // One plain line: what is so, that nothing was sent, what to do. Neither the kind of failure nor the host's own words.
         expect(said("publish-refused")).toBe(
-            "This browser is not signed in to accounts as alice, so nothing was sent. Sign in to accounts as alice, then try again.",
+            "Not-signed-in: accounts, whose plugin allowed its action, is not entered as alice in this browser.",
         );
-        // No question of another app's, and no button to its page.
-        expect(said("publish-asked")).toBeNull();
-        expect(document.querySelector('[data-testid="publish-continue"]')).toBeNull();
-        expect(plugin.proceeded).toEqual([]);
-        // Nothing is published, and the banner says so as before.
         expect(plugin.published.size).toBe(0);
-        expect(state()).toBe("none");
-        // The button is there to be pressed again.
-        expect(publishButton()!.disabled).toBe(false);
         expect(publishButton()!.textContent).toBe("Publish");
     });
 

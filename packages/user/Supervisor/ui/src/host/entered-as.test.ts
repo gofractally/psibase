@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { accountFor } from "../sign-in/device";
-import { behind, enteredAs, takeUpFor } from "./entered-as";
+import { askerEntered, behind, enteredAs, takeUpFor } from "./entered-as";
 import { stores, text, writer } from "./reader-test-stores";
 import { type SessionRead, readSession } from "./session-reader";
 
@@ -336,5 +336,28 @@ describe("kept apart: whether anything is left to take up (the short path)", () 
 
     it.each(PEOPLE)("AN ORIGIN THAT IS NO APP'S (a page of another network; $kind name): nothing is looked at, neither the note nor the vault's frame, though everything would agree for the wallet; the legacy path is told as before", async (who) => {
         expect(await taken({ mark: note(who.name), read: sealed(who.name), held: vault([who.name]), noApp: true })).toEqual({ legacy: LEGACY, vaultAsked: [], marksRead: 0 });
+    });
+});
+
+// gofractally/psibase#3405. THE STANDING NOTE THAT THE DOCK WAS LEFT (../left-list.ts) IS DROPPED WHERE THE FRAME FINDS
+// THE DOCK ENTERED AS AN ACCOUNT AGAIN, and this is the rule of where that is: the session app of the page (the app of
+// the origin that opened the channel), the shell its channel names (./shell.ts `viewOf`: none for a page's own channel)
+// and who the page's app is entered as. Answers the name whose note is dropped, or none. (The one line that asks it,
+// frame.ts `enter`: frame-asker-left.test.ts.)
+describe("whose standing note is dropped where a page is entered (`askerEntered`)", () => {
+    it("THE DOCK'S OWN PAGE, ENTERED AS AN ACCOUNT: the dock's", () => {
+        expect(askerEntered("home", undefined, "alice")).toBe("home");
+    });
+
+    it("the dock's own page entered as NOBODY: none", () => {
+        expect(askerEntered("home", undefined, "")).toBeUndefined();
+    });
+
+    it("a channel of the dock's that names a shell (an app's plugin for the dock, a page the dock carries): none, though the dock is entered as an account", () => {
+        expect(askerEntered("home", "home", "alice")).toBeUndefined();
+    });
+
+    it("AN APP'S OWN PAGE, entered as an account at its own address: none. It says nothing of the dock", () => {
+        expect(askerEntered("chat", undefined, "alice")).toBeUndefined();
     });
 });

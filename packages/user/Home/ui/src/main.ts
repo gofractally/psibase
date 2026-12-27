@@ -48,7 +48,8 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
+import { askWaits } from "./ask-waits";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -214,7 +215,7 @@ let appsRead = false;
 let dockRead = false;
 /** Every app the store has named to the dock since it started as the account (cards of its list, featured, the account's own): they may be opened, in the dock or not. */
 const storeKnown = new Map<string, App>();
-/** The accounts the store was asked about by name, for an address that names an app outside the dock (`show`). */
+/** The accounts the store was asked about by name, for an address that names an app outside the dock (`show`), or for an approval page of one (`asks`). */
 const storeAskedOf = new Set<string>();
 /** The requests that wait for the store's answer about an app it was asked of by name (arrive.ts `askedOnce`): the newest per app. */
 const storeAsking = askedOnce<{ path: string | undefined; push: boolean; how?: Carried["how"] } & AskedFrom>();
@@ -271,11 +272,21 @@ let stray: { app: string; path: string; kind: StrayKind; again?: true } | undefi
  * there is such an account (arrive.ts `StrayKind`), and whether the producers speak for it (arrive.ts
  * `isNetworksOwn`: then its page is framed); and the requests that wait for that answer.
  * (And each app the store lists that a row of the dock's own menu offers a page of: arrive.ts `asksStandingFirst`.)
+ * ASKED WHEN A PAGE OF THE ACCOUNT IS OPENED (`show`), AND WHEN ANOTHER APP'S PAGE NEEDS ITS APPROVAL PAGE (`asks`):
+ * the order in which the person does the two decides nothing (gofractally/psibase#3417).
  */
 const standings = new Map<string, Standing>();
 /** One of the network's own pages whose frame was made and whose page never came up, while its frame is being taken away (`slotIs`). */
 const silentOwn = new Set<string>();
 const accountAsking = askedOnce<{ path: string; push: boolean; asker?: string; how?: Carried["how"] }>();
+/**
+ * THE TWO ASKINGS THEMSELVES, one in flight per app whoever wants the answer (arrive.ts `sharedAsking`): whether the
+ * store lists an app, asked of it by name, and where an account stands on the chain. `show` wants them for a page
+ * and `asks` for an approval page (ask-waits.ts); each does its own part with the one answer. Undefined: it could
+ * not be asked.
+ */
+const storeFlights = sharedAsking<{ answer: StoreCard | null } | undefined>();
+const standingFlights = sharedAsking<{ answer: Standing } | undefined>();
 /** What the address asked for before the network's apps were known. */
 let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
 /** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
@@ -918,11 +929,9 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
             // start, or its answer failed) that is NOT "the store does not list it": NOTHING IS KEPT of the asking
             // (the next request asks anew), the dock's line says that the store cannot be reached, and its one
             // press asks again. Nothing asks again by itself.
-            return void asked(hooks.app(app))
-                .then(
-                    (answer) => ({ answer }),
-                    () => undefined,
-                )
+            // (ONE ASKING, whoever else wants the answer meanwhile: `storeFlights`.)
+            return void storeFlights
+                .ask(app, () => asked(hooks.app(app)).then((answer) => ({ answer }), () => undefined))
                 .then((said) => {
                     if (who !== as) return;
                     if (said) {
@@ -974,11 +983,12 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
             draw();
             const as = who;
             let asks = 0;
-            return void askTillAnswered(
+            // (ONE ASKING, whoever else wants the answer meanwhile: `standingFlights`.)
+            return void standingFlights.ask(app, () => askTillAnswered(
                 () => (asks++, roles.standingOf(app)),
                 () => who === as && accountAsking.waits(app) && asks < STORE_ASKS,
                 (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
-            ).then((said) => {
+            )).then((said) => {
                 if (who !== as) return;
                 const wanted = accountAsking.take(app);
                 if (said) standings.set(app, said.answer);
@@ -4604,21 +4614,15 @@ const ask = (asked: Asked) => {
     // the one WHOSE PAGE ASKS (`askerApp`, the dock's own frame), not the one whose page would answer. Its word is
     // read from the settings as they are NOW, at every request: "Allow again" holds from the next request, with
     // nothing loaded again.
-    const at = Date.now();
-    const now = { asking: !!asking, active, loaded: (app: string) => frames.has(app), mayShow, mayAsk: (app: string) => mayAsk({ asks: asksNow() }, app), last: askedAt.get(asked.askerApp), at };
-    const ruling = askRuling(asked, now);
-    if (ruling.does === "blocked") return void carry?.undecided(asked);
-    if (ruling.does !== "no") askedAt.set(asked.askerApp, at);
-    // IT ASKED AGAIN AT ONCE: the dock's own small bar offers to block it (`drawBar`). The request itself is treated
-    // as any other is.
-    if (ruling.offer) offer = { askerApp: asked.askerApp };
-    if (ruling.does !== "show") {
-        // THE PERSON IS TOLD where the one reason is that the app is not installed (`refused`, drawn by `drawBar`): the
-        // asking app's call fails with the owning app's refusal, and without a word they would not know why.
-        if (refusedForNotInstalled(asked, now)) refused = { app: asked.app, askerApp: asked.askerApp };
-        if (refused || ruling.offer) draw();
-        return void carry?.undecided(asked);
-    }
+    //
+    // THE RULING ITSELF IS `asks`' (ask-waits.ts `askWaits`, below): the page goes up (`putUp`), or the request is
+    // refused, or, where the one reason against the page is that the dock has not yet asked the store and the chain
+    // about the owning app's account, it WAITS while the dock asks, and is ruled on again with the answers.
+    asks.take(asked);
+};
+/** THE OWNING APP'S APPROVAL PAGE GOES UP in the dock's window, over the app in front: the request was ruled "show" (`asks`). */
+const putUp = (asked: Asked) => {
+    if (!who) return;
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
     frame.title = wordsOfAsking(asked).title;
@@ -4689,6 +4693,55 @@ const ask = (asked: Asked) => {
     draw();
     underAsking(true);
 };
+/**
+ * WHAT THE DOCK DOES WITH A REQUEST FOR AN APPROVAL, with everything it reads and does handed over (ask-waits.ts
+ * `askWaits`, where it is tested without a page): things as they are at each asking, the two askings `show` puts
+ * for a page of an account (`storeFlights`, `standingFlights`: the same askings, kept the same way), and what
+ * the dock then does. THE CHAIN IS ASKED AS FOR A PAGE: a few times where it cannot be asked (`STORE_ASKS`), and
+ * not on for another account.
+ */
+const asks = askWaits<Asked, StoreCard | null, Standing>({
+    state: () => ({
+        asking: !!asking,
+        active,
+        loaded: (app) => frames.has(app),
+        mayShow,
+        mayAsk: (app) => mayAsk({ asks: asksNow() }, app),
+        last: (app) => askedAt.get(app),
+        at: Date.now(),
+        listRead: appsRead && dockRead,
+        account: (app) => mayBeAccount(app, accountNumber),
+        storeNamed: (app) => storeKnown.has(app),
+        storeAsked: (app) => storeAskedOf.has(app),
+        storeAsking: (app) => storeFlights.flies(app),
+        offered: menuOffers,
+        standing: (app) => standings.get(app),
+    }),
+    where: (asked) => ({ who, inUse: who ? inUse(who, rolePath) : undefined, frame: pages.get(asked.asker)?.frame, front: active, roleLeft: !!roleLeft }),
+    askStore: (app) => storeFlights.ask(app, () => asked(hooks.app(app)).then((answer) => ({ answer }), () => undefined)),
+    keepStore: (app, answer) => {
+        storeAskedOf.add(app);
+        if (answer) noteCards([answer]);
+    },
+    askChain: (app) =>
+        standingFlights.ask(app, () => {
+            const as = who;
+            let asks = 0;
+            return askTillAnswered(
+                () => (asks++, roles.standingOf(app)),
+                () => who === as && asks < STORE_ASKS,
+                (asked) => new Promise((go) => window.setTimeout(go, nextWait(asked - 1))),
+            );
+        }),
+    keepChain: (app, answer) => void standings.set(app, answer),
+    show: putUp,
+    // (Drawn by `drawBar`: `refused`, `offer`.)
+    refused: (asked, why) => void (refused = { app: asked.app, askerApp: asked.askerApp, ...(why === "unchecked" ? { unchecked: true as const } : {}) }),
+    offer: (askerApp) => void (offer = { askerApp }),
+    noted: (askerApp, at) => void askedAt.set(askerApp, at),
+    undecided: (asked) => void carry?.undecided(asked),
+    draw: () => draw(),
+});
 
 /**
  * WHAT IS UNDER THE WINDOW TAKES NO PRESS AND NO KEY while it is up: everything in the stage but the window itself is
@@ -4855,15 +4908,20 @@ const drawBackground = () => {
  * said in the dock's bar over the app that asked, in the dock's own words (arrive.ts `refusedWords`), until the
  * person says OK, goes elsewhere, or adds the app. Which app, and which asked: the supervisor's word and the dock's
  * own frame, as for the approval page itself.
+ * `unchecked`: OR THE DOCK COULD NOT CHECK whether that app's page may be shown (the store or the chain could not be
+ * asked: ask-waits.ts). The bar then says only that, and has no press to the store.
  */
-let refused: { app: string; askerApp: string } | undefined;
+let refused: { app: string; askerApp: string; unchecked?: true } | undefined;
 /**
  * AN APP THAT ASKED AGAIN AT ONCE (arrive.ts `askRuling`, `ASK_AGAIN_MS`): the dock offers, in its own bar, to block
  * its requests. Only the ASKING app is kept here: the app whose page would have answered has no part in it. Until
  * the person presses Block or "Not now", goes to another app, or the app leaves the account's list.
  */
 let offer: { askerApp: string } | undefined;
-/** When each app's page last had an approval put up, ended or refused because one was up: this page's memory only. */
+/**
+ * When each app's page last had an approval put up, ended or refused because one was up: this page's memory only.
+ * (And when a request of its page that WAITED for the dock's own asking ended, whichever way: arrive.ts `waitedRuling`.)
+ */
 const askedAt = new Map<string, number>();
 /**
  * A BLOCK DOES NOT OUTLIVE THE APP'S REMOVAL, AND DROPPING IT SIGNS NOTHING. When the account's list was read and a
@@ -4947,11 +5005,11 @@ const fillBar = () => {
             narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
         );
     } else if (refused) {
-        const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" } });
+        const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" }, listed: storeKnown.has(refused.app), ...(refused.unchecked ? { unchecked: true } : {}) });
         bar.replaceChildren(
             el("span", { class: "grow", id: "refused" }, el("b", {}, words.said), " ", words.then),
             // (The person's own press: the store's page of the app, where they may add it. `show`, "pressed".)
-            ...(storeKnown.has(refused.app) ? [el("button", { class: "press", type: "button", "data-open": STORE_APP, "data-path": storePage(refused.app) }, words.store)] : []),
+            ...(words.store ? [el("button", { class: "press", type: "button", "data-open": STORE_APP, "data-path": storePage(refused.app) }, words.store)] : []),
             el("button", { class: "press quiet", type: "button", "data-do": "refused-ok" }, words.ok),
         );
     } else bar.replaceChildren();
@@ -5201,6 +5259,10 @@ const start = (account_: string | null) => {
     storeAsking.clear();
     standings.clear();
     accountAsking.clear();
+    // (An asking of the account before's is nobody's any more, and no request waits for one: ask-waits.ts.)
+    storeFlights.clear();
+    standingFlights.clear();
+    asks.clear();
     refused = undefined;
     offer = undefined;
     featured = [];
@@ -5291,6 +5353,8 @@ const start = (account_: string | null) => {
         // (This device could not sign for the account in a call of that app's page, or signed: key-round.ts.)
         keyNeeded: (said) => keys.heard(said),
         dismiss: (app, request) => {
+            // (Decided while the request still waited for the dock's own asking: nobody waits, and its page does not go up when the answer comes.)
+            asks.dismissed(app, request);
             if (asking && asking.app === app && asking.request === request) endAsking(false);
         },
         // (Not for any app while this device's supervisor is not entered as the dock's account. Who an app's own

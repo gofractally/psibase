@@ -44,7 +44,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
-import { type KeyNeeded, MAY_ONLY_READ, keyNeededOf, wasSent } from "./failure";
+import { type KeyNeeded, MAY_ONLY_READ, type NotEntered, keyNeededOf, notEnteredOf, wasSent } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
@@ -77,13 +77,23 @@ export type HostErrorCode =
     | "another-account"
     | "unavailable"
     /** The call had to be signed and this device could not sign as the account (its vault is locked, or keeps no key the network takes): nothing was sent. `keyNeededWords`. */
-    | "key-needed";
+    | "key-needed"
+    /** The call's transaction was not signed because an app is not entered as the account in this browser: nothing was sent. Which app and which account are in the reply's `notEntered`. `notEnteredWords`. */
+    | "not-entered";
 /**
  * WHAT A PAGE IS ANSWERED where its call had to be signed and the vault would not sign for the account on this device
  * (gofractally/psibase#2905): the host's own sentence, with the code `key-needed`, whatever the plugin made of the
  * refusal. It says that nothing was sent and that it can be done again. No `needs-user:` is in it.
  */
 export const keyNeededWords = (account: string) => `Not sent. Use your passkey for ${account} on this device, then do it again.`;
+/**
+ * WHAT A PAGE IS ANSWERED where its call's transaction was refused because an app is not entered as the account in
+ * this browser (./failure.ts `NotEntered`): the host's own sentence, with the code `not-entered` and the fields,
+ * whatever the plugin made of the refusal. ONE SENTENCE, A FACT AND NO REMEDY: the host cannot promise one (where the
+ * key store's record cannot be read at all, frame.ts `stores`, signing in to that app changes nothing). The page knows
+ * where it is and writes the remedy itself, from the fields and never from these words.
+ */
+export const notEnteredWords = (said: { app: string; account: string }) => `Not sent. ${said.app} is not signed in as ${said.account} in this browser.`;
 export type Payload =
     | { kind: "state"; state: HostState }
     /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
@@ -102,6 +112,12 @@ export type Payload =
            * the request is shown and the call held).
            */
           needsUser?: { app: string; hop: string };
+          /**
+           * With the code `not-entered`, and only with it: WHICH app is not entered as WHICH account in this browser,
+           * and which of the check's three refusals it was (./failure.ts `NotEntered`). The page reads these and never
+           * the message. No hop goes with it, and nothing is told to the dock.
+           */
+          notEntered?: NotEntered;
       }
     /**
      * WHERE A TOP-LEVEL PAGE GOES NEXT, at the host's word: to `app`'s own site at `path`. Sent after the page's own
@@ -714,6 +730,15 @@ export class ClientHost {
      * call wherever a call is let go. Nothing of the transaction is in it, and nothing is sent again from it.
      */
     private keyRefused = new Map<number, KeyNeeded>();
+    /**
+     * AN APP IS NOT ENTERED AS THE ACCOUNT IN THIS BROWSER: the page's call at the root of a chain → what the check's
+     * refusal said (./failure.ts `NotEntered`: the app, the account, which of the three). Noted when the call's
+     * transaction was refused so (`submit`: by this host's own check, or by the check of the frame that signs, whose
+     * failure comes back with its mark), taken when that call is answered (`carryOut`): where it ends in an error the
+     * page is answered `not-entered` in the host's own sentence, with these fields. Let go with the call wherever a
+     * call is let go. Nothing is told to the dock for it, no hop is offered, and nothing is sent again from it.
+     */
+    private notEntered = new Map<number, NotEntered>();
     /** A hop offered to a page: its token → the page, where it leads, and until when. */
     private hops = new Map<string, { channel: Channel; app: string; request: string; until: number }>();
     private subs = new Map<number, Sub>();
@@ -952,6 +977,7 @@ export class ClientHost {
                 this.open.delete(request);
                 this.refused.delete(request);
                 this.keyRefused.delete(request);
+                this.notEntered.delete(request);
             }
         for (const [token, hop] of this.hops) if (hop.channel === channel) this.hops.delete(token);
         // What the dock was showing for this page's requests is nobody's to decide any more.
@@ -1488,6 +1514,7 @@ export class ClientHost {
             this.open.delete(request);
             this.refused.delete(request);
             this.keyRefused.delete(request);
+            this.notEntered.delete(request);
             if (open.live) {
                 this.lives.get(open.channel)?.delete(open.id);
                 open.channel.send({ kind: "live-end", id: open.id, message: words });
@@ -1681,6 +1708,11 @@ export class ClientHost {
                 const told = () => {
                     if (key) this.sayKeyNeeded(asked.channel, key);
                 };
+                // AN APP IS NOT ENTERED AS THE ACCOUNT, so this call's transaction was refused (`notEntered`, noted
+                // where it was refused). THE NOTE GOES WITH THIS ANSWER, whatever the answer is: the page's next call
+                // is not answered with it.
+                const notEntered = this.notEntered.get(message.inReplyTo);
+                this.notEntered.delete(message.inReplyTo);
                 if (message.method === "next") {
                     // A CALL IS ANSWERED ONCE. What answers more than once is opened as a live query; the plugin
                     // that began to answer this one so is told that nobody waits.
@@ -1698,6 +1730,14 @@ export class ClientHost {
                     this.refused.delete(message.inReplyTo);
                     asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "key-needed", message: keyNeededWords(this.deps.user) });
                     told();
+                } else if (message.method === "error" && notEntered) {
+                    // THE HOST'S OWN ANSWER, whatever the plugin made of the refusal: the code `not-entered`, one
+                    // sentence that states the fact, and WHICH app and WHICH account in fields of their own, so that
+                    // no page reads them out of a sentence. (After `key-needed`, which is answered as it always was
+                    // where both were noted for one call.) A plugin that answers its page as done is not overruled
+                    // (below). No hop is offered, and NOTHING IS TOLD TO THE DOCK.
+                    this.refused.delete(message.inReplyTo);
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "not-entered", message: notEnteredWords(notEntered), notEntered });
                 } else if (message.method === "error") {
                     let text: string;
                     try {
@@ -2033,6 +2073,15 @@ export class ClientHost {
                                 if (key && root && !root.live) this.keyRefused.set(call.root, key);
                                 // (Signed and sent, and then refused by the network: it WAS signed here.)
                                 else if (!background && wasSent(e)) this.saySigned(channel);
+                                // AN APP IS NOT ENTERED AS THE ACCOUNT IN THIS BROWSER (the failure's MARK, never its
+                                // text: ./failure.ts `notEnteredOf`; put there by the check, here or in the frame that
+                                // signs, whose failure comes back with it): noted for the page's call at the root,
+                                // which is answered `not-entered` if its plugin ends it in an error (`carryOut`). As
+                                // above: a live query has no one answer, and A TRANSACTION SENT IN THE BACKGROUND has
+                                // no page's call at its root, so nothing is noted for either.
+                                const notEntered = notEnteredOf(e);
+                                const pressed = notEntered ? this.open.get(call.root) : undefined;
+                                if (notEntered && pressed && !pressed.live) this.notEntered.set(call.root, notEntered);
                                 // IT DID NOT APPLY: what it carried stays pending, and nothing is sent a second time.
                                 // Where THE CHAIN refused it, it is not added again for a day (the user's retry goes
                                 // without it); a refusal before anything was pushed (the check's, the vault's) marks

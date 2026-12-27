@@ -1,6 +1,6 @@
 // AFTER "SIGN OUT" IN HOME NO APP'S HOST ANSWERS AS THE PERSON WHO LEFT, and whoever signs in next is shown none of
 // their figures (host/sign-out.ts). The frame's sign-out as it is wired in a document of the supervisor's origin
-// (`browserDoors`, `endSession`, `endSessionAs`, the sign-in pages' own record), over a browser and a node that are
+// (sign-out-frame.ts `frameDoors`, `endSession`, `endSessionAs`, the sign-in pages' own record), over a browser and a node that are
 // modelled here as far as a session goes:
 //   - A HOST'S SESSION is a cookie of that host holding a token; the node answers a personal query at the host as
 //     the account of a token it still takes, and refuses any other.
@@ -21,10 +21,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { recordArrival } from "../arrived-list";
-import { endLeft, endOwn, forgetLeft, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "../left-list";
+import { endLeft, endOwn, noteSignedOut, takeKeyStands, takeLeft, takeSignedOut, takeUpLeft } from "../left-list";
 import { accountFor, appsEnteredAs, markSignedOut, rememberChoice, signedOutAccounts, signedOutHere } from "../sign-in/device";
 import { serviceFromOrigin } from "./origin";
-import { browserDoors, dropHostSession, endSession, endSessionAs, notes, signOutOf } from "./sign-out";
+import { dropHostSession, endSession, endSessionAs, signOutOf } from "./sign-out";
+import { frameDoors } from "./sign-out-frame";
 
 const MINE = "https://supervisor.net.test";
 const originOf = (app: string) => `https://${app}.net.test`;
@@ -47,6 +48,8 @@ const world = (same?: Same) => {
     const down = same?.down ?? new Set<string>();
     /** An app at which the key store's part never comes back: where the frame is when its tab is closed. */
     const stuck = { at: undefined as string | undefined };
+    /** The vault's frame under the page: `unreached`, it answers nothing it is asked (its host does not answer). */
+    const vault = { unreached: false };
     const count = same?.count ?? { made: 0 };
     const logout = (app: string) => {
         const user = entered.get(app);
@@ -67,6 +70,7 @@ const world = (same?: Same) => {
         tokens,
         down,
         stuck,
+        vault,
         /** A sign-in page's round, or this frame's for an app the dock shows: `app` is entered as `account`, and the record says so. */
         enter: (app: string, account: string) => {
             let token = tokens.get(`${account} ${app}`);
@@ -152,18 +156,24 @@ const world = (same?: Same) => {
     };
 };
 
-/** The frame's sign-out for the page at `origin`, with the doors a document of the supervisor's origin has (host-entry.ts, main.ts). */
+/**
+ * The frame's sign-out for the page at `origin`, with the doors a document of the supervisor's origin has: THE ONE
+ * WIRING OF BOTH FRAMES (sign-out-frame.ts `frameDoors`; host-entry.ts and main.ts give it their three own), over the
+ * modelled key store and a modelled vault's frame.
+ */
 const signOut = (w: ReturnType<typeof world>, origin: string) =>
     signOutOf(
         origin,
-        browserDoors(
+        frameDoors(
             (of) => endSession(of, w.supervisor),
             (app, account) => endSessionAs(app, account, w.supervisor, undefined, MINE),
-            forgetLeft,
-            // (The vault forgets the account's key: Vault keystore.ts `ks/left` with the account.)
-            async (_app, account) => void (account && w.keys.delete(account)),
-            notes(noteLeft, noteSignedOut),
-            () => undefined,
+            // (The vault forgets the account's key and says so: Vault keystore.ts `ks/left` with the account. One that
+            // is not reached answers nothing, and keeps the key.)
+            async (request) => {
+                if (w.vault.unreached) throw new Error("the vault did not answer");
+                if (request.account) w.keys.delete(request.account);
+                return { ok: true, value: { dropped: 0, ...(request.account ? { forgot: request.account } : {}) } };
+            },
         ),
         MINE,
     );
@@ -188,6 +198,7 @@ describe("after Sign out in Home", () => {
         window.localStorage.clear();
         takeLeft();
         takeSignedOut();
+        takeKeyStands();
         w = world();
         vi.stubGlobal("fetch", w.fetch);
         // ALICE is signed in at Home and has opened three apps; BOB, another account of this browser, is in a fourth.
@@ -439,6 +450,48 @@ describe("after Sign out in Home", () => {
         expect(takeLeft()).toEqual([]);
         // (Bob's app, which none of this was about, is as it was.)
         expect(w.personal("tokens")).toBe("7 AURUM");
+    });
+
+    // gofractally/psibase#3400. Once the sign-out ended where the vault's step failed: the dock's own session was over,
+    // and every other app the person had open went on answering as them, with nothing noted for anybody.
+    it("THE VAULT'S FRAME DOES NOT ANSWER: not done, AND NO APP'S HOST ANSWERS AS THE PERSON ALL THE SAME; what was not done is the key, which the vault keeps, and the account is named as one whose key stands: in the record, and for the sign-in pages", async () => {
+        // (The vault's frame is not reached, and keeps the key: that is the model's, and what is said here.)
+        w.vault.unreached = true;
+        expect(await signOut(w, originOf("home"))).toBe(false);
+        for (const app of ["home", "ex", "chat", "files", "supervisor"]) expect(w.personal(app), app).toBe("sign-in required");
+        expect(JSON.parse(window.localStorage.getItem(RECORD)!).keyStands).toEqual(["alice"]);
+        expect(takeKeyStands()).toEqual(["alice"]);
+        // (Every app was ended here: none is left noted.)
+        expect(takeLeft()).toEqual([]);
+    });
+
+    it("THE SAME WHERE THIS FRAME SEES NO RECORD (kept apart): the dock's session and this host's are ended, and the notes alone name the account", async () => {
+        window.localStorage.removeItem(RECORD);
+        w.vault.unreached = true;
+        expect(await signOut(w, originOf("home"))).toBe(false);
+        for (const app of ["home", "supervisor"]) expect(w.personal(app), app).toBe("sign-in required");
+        expect(takeKeyStands()).toEqual(["alice"]);
+        expect(takeSignedOut()).toEqual(["alice"]);
+    });
+
+    it("A LATER SIGN-OUT AS THAT ACCOUNT, THE VAULT'S FRAME ANSWERING, TAKES THE NAME BACK: done, the key is forgotten, and neither the record's list nor the note names the account any more", async () => {
+        w.vault.unreached = true;
+        await signOut(w, originOf("home"));
+        expect(JSON.parse(window.localStorage.getItem(RECORD)!).keyStands).toEqual(["alice"]);
+        // The person is back in Home (the key the vault kept signs for a new token), and signs out again.
+        w.enter("home", "alice");
+        w.vault.unreached = false;
+        expect(await signOut(w, originOf("home"))).toBe(true);
+        expect(w.keys.has("alice")).toBe(false);
+        expect(JSON.parse(window.localStorage.getItem(RECORD)!).keyStands).toBeUndefined();
+        expect(takeKeyStands()).toEqual([]);
+    });
+
+    it("AN APP'S OWN \"Log out\" WITH THE VAULT'S FRAME NOT ANSWERING: not done, the record says the app was left, and the dock and the other apps answer as the person still", async () => {
+        w.vault.unreached = true;
+        expect(await signOut(w, originOf("chat"))).toBe(false);
+        expect(accountFor("chat") || undefined).toBeUndefined();
+        for (const app of ["home", "ex", "files"]) expect(w.personal(app), app).toBe("1,000 AURUM");
     });
 
     it("THE TAB IS CLOSED WHILE IT IS AT WORK: the key is forgotten and nobody is entered anywhere by the record already; the apps it had not reached answer as the person until a sign-in page is opened, which ends them before anybody signs in", async () => {

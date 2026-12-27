@@ -144,6 +144,41 @@ export const owesLogin = (round: { quiet: boolean; apart: boolean; keyFile: bool
  */
 export const finishedByThePage = (kept: { keyAsked?: unknown; loginOwed?: unknown }): boolean => kept.keyAsked === true || kept.loginOwed === true;
 
+/**
+ * BACK FROM THE VAULT'S OWN PAGE AS AN ACCOUNT THE DOCK HAS SIGNED OUT SINCE THE TAB LEFT (gofractally/psibase#3409):
+ * WHAT THE RETURN IS READ AS. An account the dock signed out is in again only by its own log-in on the sign-in page.
+ * Not by what the vault's page carries back: this page cannot tell whether the account's passkey was asked for there
+ * (where the vault's own storage still keeps a key of the account, nothing is asked), and the app's login made with
+ * the key it sealed, and the session posted after it, would let the account in on the vault's word.
+ *
+ * So such a return is read as ONE THAT BROUGHT NO KEY, WITH THE APP'S LOGIN OWED: the address without its fragment
+ * (nothing sealed for the vault's frame here, and no grant for the app's pages), and the tab's record with
+ * `loginOwed`. main.ts `resumeHandOver` is handed that before it reads either, and its own "no key came" branch does
+ * the rest, as for any return that brought none: the frame's waiting request is dropped (`requestOnReturn`), nothing
+ * is handed to the frame, no login is made, NOTHING IS POSTED, and the first screen's log-in for that name follows.
+ *
+ * Nothing (the return is read as it stands) where the record is not this tab's own for this very address
+ * (`returnsTo`), or cannot be read, or names nobody; where the vault's page reports a refusal (that return posts
+ * nothing, and is the refusal's branch to end); and where the round's account is not signed out (`out`: sign-in/
+ * device.ts `signedOutHere`, asked of the record's own account and of nothing an address says).
+ *
+ * `tab`: the page's address as it came, its record of the round as kept (the text; null: none), and the time.
+ */
+export const refusedReturn = (tab: { href: string; kept: string | null; now: number }, out: (account: string) => boolean): { href: string; kept: string } | undefined => {
+    let kept: { back?: unknown; at?: unknown; app?: unknown; action?: unknown; account?: unknown } | null;
+    try {
+        kept = JSON.parse(tab.kept ?? "null") as typeof kept;
+    } catch {
+        return undefined;
+    }
+    const { here, error } = readReturn(tab.href);
+    if (!kept || !returnsTo(kept, here, tab.now) || error) return undefined;
+    if (typeof kept.account !== "string" || kept.account === "" || !out(kept.account)) return undefined;
+    const read = new URL(tab.href);
+    read.hash = "";
+    return { href: read.href, kept: JSON.stringify({ ...kept, loginOwed: true }) };
+};
+
 /** Whether this page was opened from an app's entering page. */
 export const fromEnteringPage = (): boolean => query.has("enter");
 /** And for the second time. */
