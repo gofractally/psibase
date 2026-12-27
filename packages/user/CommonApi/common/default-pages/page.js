@@ -12,7 +12,9 @@ const siblingUrl = (subdomain, path = "/") =>
 const filesUrl = siblingUrl("ipfs", `/@${account}/site/`);
 
 const links = {
-    home: siblingUrl("www"),
+    // The network's front page: on the base system the dock, `home`, the
+    // address the page library gives as the way back.
+    home: siblingUrl("home"),
     docs: siblingUrl("docs", "/development/"),
 };
 
