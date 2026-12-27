@@ -398,10 +398,12 @@ TEST_CASE("how deep a service's own calls go is a number")
 //
 // THE TRANSACTION ASKS FOR 33 NAMES, ONE MORE THAN THE DEFAULT ALLOWS: the
 // 27 services of the test (`nest` and its 26 copies), the 5 the default
-// test chain counts before a transaction's actions (transact, vserver,
-// accounts, cpu-limit, auth-any) and the 1 it first calls after them
+// test chain counts before a transaction's actions (transact, db,
+// vserver, accounts, auth-any) and the 1 it first calls after them
 // (events). service-count.json pins those names (`chain`: its `pre` of 6
-// has the first action's own service in it). So the actions fit to the
+// has the first action's own service in it; `cpu-limit`, which a trace
+// shows among them, is asked in another run mode and is not counted: its
+// `otherModeOnly`). So the actions fit to the
 // last, and the refusal is at the chain's own call after them: where it
 // was when 26 services of the test made 33, the chain counting 6 names
 // before the actions while billing called another service for its prices
