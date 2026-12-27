@@ -513,16 +513,24 @@ over every corpus and the 209,860 mutations.
   native stack). A configuration with any other member above its ceiling,
   were one in a state all the same, is refused by no node where code is
   loaded. The kinds of node are alike there only in that none asks.
-  Three of the ceilings are limits of the engine's own, a name of 100,000
-  bytes (`max_symbol_bytes`; the validator's `MAX_WASM_STRING_SIZE`), a
-  function body of 7,654,321 bytes (`max_code_bytes`; the validator's
-  `MAX_WASM_FUNCTION_SIZE`) and a branch table of 65,520 labels beside its
-  default (`max_br_table_elements`; the compiler's `MAX_BR_TABLE_TARGETS`),
-  so under limits above one of them admission would admit code that the
-  compiler then refuses (by reading: nothing was run under such limits), and
-  what keeps such limits from a state is the rule of the write, asked on
-  each way that passage lists, with no second rule where code is loaded,
-  which would be the first rule written twice.
+  Of the ceilings not asked again there, nine are limits of the engine's
+  own, a name of 100,000 bytes (`max_symbol_bytes`; the validator's
+  `MAX_WASM_STRING_SIZE`), a function body of 7,654,321 bytes
+  (`max_code_bytes`; the validator's `MAX_WASM_FUNCTION_SIZE`), a branch
+  table of 65,520 labels beside its default (`max_br_table_elements`; the
+  compiler's `MAX_BR_TABLE_TARGETS`) and six more by the validator's numbers
+  (`max_function_locals`, `MAX_WASM_FUNCTION_LOCALS`; `max_function_params`,
+  `MAX_WASM_FUNCTION_PARAMS`; `max_element_section_elements`,
+  `MAX_WASM_ELEMENT_SEGMENTS`; `max_data_section_elements`,
+  `MAX_WASM_DATA_SEGMENTS`; `max_element_segment_elements`,
+  `MAX_WASM_TABLE_ENTRIES`; `max_type_size`, one under `MAX_WASM_TYPE_SIZE`,
+  which is asked with less-than), and the rest are under the validator's
+  number where it has one, so under limits above one of the nine admission
+  would admit code that the compiler then refuses (by reading, with what
+  each side measures compared for the first three alone: nothing was run
+  under such limits), and what keeps such limits from a state is the rule
+  of the write, asked on each way that passage lists, with no second rule
+  where code is loaded, which would be the first rule written twice.
 - A module with a `psizam.execution` section (memory16) is admitted by the
   chain rule if its memory is 1 page fixed. Whether the node's wasmtime
   configuration is meant to run such modules I did not check. (Since
