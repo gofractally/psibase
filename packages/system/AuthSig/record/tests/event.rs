@@ -68,7 +68,6 @@ fn data(account: u64) -> Vec<u8> {
 /// the service write them); one that takes the service from elsewhere than
 /// the body.
 #[test]
-#[ignore = "needs the cases' bytes from the Linux run"]
 fn the_event_is_read_as_auth_sigs_own_vector_has_it() {
     let file: Value = serde_json::from_str(VECTOR).expect("the vector file is JSON");
     let cases = member(&file, "cases").as_array().expect("`cases`");

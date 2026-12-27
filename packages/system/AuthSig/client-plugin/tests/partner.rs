@@ -476,7 +476,6 @@ fn with_nobody_signed_in_nothing_is_sent() {
 /// account as its text), which the chain refuses or, worse, reads as
 /// another account.
 #[test]
-#[ignore = "needs the cases' bytes from the Linux run"]
 fn each_action_is_the_bytes_of_auth_sigs_own_vector() {
     let file: Value = serde_json::from_str(ACTIONS).expect("the vector file is JSON");
     let cases = member(&file, "cases").as_array().expect("`cases`");

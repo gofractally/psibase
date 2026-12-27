@@ -394,7 +394,6 @@ const PENDING: &str = "grace";
 /// the record with the ids of its sets: the three cases above have no
 /// change pending.
 #[test]
-#[ignore = "needs the case's bytes from the Linux run"]
 fn an_accounts_status_tells_a_pending_change_as_the_vectors_answer_says() {
     let grace = case(PENDING);
     let answer = unhex(text(&grace, "answer"));
