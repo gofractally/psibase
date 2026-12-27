@@ -118,8 +118,8 @@ export const fakeIndexedDb = () => {
                     return asked(() => structuredClone(rows[locate(saved)]?.value));
                 },
                 getKey: (query: unknown) => asked(() => keyCopy(matching(rows, query)[0]?.key)),
-                getAllKeys: (query?: unknown) => asked(() => matching(rows, query).map(({ key }) => keyCopy(key))),
-                getAll: (query?: unknown) => asked(() => matching(rows, query).map(({ value }) => structuredClone(value))),
+                getAllKeys: (query?: unknown, count?: number) => asked(() => matching(rows, query).slice(0, count).map(({ key }) => keyCopy(key))),
+                getAll: (query?: unknown, count?: number) => asked(() => matching(rows, query).slice(0, count).map(({ value }) => structuredClone(value))),
                 count: (key: unknown) => asked(() => isRange(key) ? matching(rows, key).length : locate(keyCopy(key)) >= 0 ? 1 : 0),
                 put: (value: unknown, key: unknown) => {
                     writes();

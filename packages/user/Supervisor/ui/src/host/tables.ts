@@ -27,6 +27,7 @@
 // app's page would find them empty), and the lock excludes only hosts under
 // the same app's pages. The default store is therefore not yet the one
 // store for every app's page that the design asks for.
+import { firstKey, rowKey, tableReads, type TableReads } from "./idb-table-reads";
 import { HOST_TABLES_DB } from "./storage-keys";
 
 export type Page = { first: number | null; after: Uint8Array | null; last: number | null; before: Uint8Array | null };
@@ -314,10 +315,6 @@ export const memoryBackend = () => {
 };
 
 const ROWS = "rows";
-// IndexedDB orders binary keys after strings and before arrays. A binary lower bound
-// excludes unrelated string keys, even when the first key is zero bytes long.
-const firstKey = new ArrayBuffer(0);
-const rowKey = (key: IDBValidKey) => new Uint8Array((key as IDBValidKey[])[4] as ArrayBuffer);
 
 // Structured cloning a subarray would retain every byte of the backing buffer.
 const exact = (value: Uint8Array) =>
@@ -368,7 +365,10 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
-    type Read = { issue(store: OrderedStore): () => void; reject(error: unknown): void };
+    type Read = {
+        issue(store: OrderedStore, plan: TableReads): () => void;
+        reject(error: unknown): void;
+    };
     type ReadGroup = { app: string; reads: Read[] };
     let pending: ReadGroup | undefined;
     const startReads = (group: ReadGroup) => {
@@ -381,19 +381,21 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             const tx = database.transaction(ROWS, "readonly");
             const store = tx.objectStore(ROWS) as OrderedStore;
             tx.onabort = () => fail(tx.error ?? new Error("table read aborted"));
-            const finish = group.reads.map((read) => read.issue(store));
+            const plan = tableReads(store, chain, user, group.app, compareBytes);
+            const finish = group.reads.map((read) => read.issue(store, plan));
+            plan.flush();
             tx.oncomplete = () => finish.forEach((complete) => complete());
         }).catch(fail);
     };
-    const read = <T>(app: string, issue: (store: OrderedStore) => () => T) =>
+    const read = <T>(app: string, issue: (store: OrderedStore, plan: TableReads) => () => T) =>
         new Promise<T>((resolve, reject) => {
             if (!pending || pending.app !== app || pending.reads.length >= 64) {
                 pending = { app, reads: [] };
                 startReads(pending);
             }
             pending.reads.push({
-                issue(store) {
-                    const result = issue(store);
+                issue(store, plan) {
+                    const result = issue(store, plan);
                     return () => {
                         try {
                             resolve(result());
@@ -453,36 +455,41 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             const key = (k: ArrayBuffer | []) => [chain, user, app, table, k];
             const low = key(firstKey);
             const high = key([]);
-            const start = after ? key(exact(after).buffer as ArrayBuffer) : low;
-            const end = before ? key(exact(before).buffer as ArrayBuffer) : high;
+            const lower = after && copy(after);
+            const upper = before && copy(before);
+            const start = lower ? key(lower.buffer as ArrayBuffer) : low;
+            const end = upper ? key(upper.buffer as ArrayBuffer) : high;
             // Nothing precedes the empty key. IndexedDB rejects equal bounds with an open end.
-            const bounds = before?.length === 0 ? undefined : IDBKeyRange.bound(start, end, !!after, !!before);
-            const probe = forward ? after && IDBKeyRange.bound(low, start) : before && IDBKeyRange.bound(end, high);
-            return read(app, (store) => {
-                // Probe one key on the other side of the window in the same snapshot.
-                const other = probe && store.getKey(probe);
+            const bounds = upper?.length === 0 ? undefined : IDBKeyRange.bound(start, end, !!lower, !!upper);
+            return read(app, (store, plan) => {
+                const cursor = forward ? lower : upper;
+                const other = cursor && plan.boundary(table, forward, cursor);
                 const edges: Edge[] = [];
                 let more = false;
-                const append = (item: { key: IDBValidKey; value: Uint8Array }) => {
+                const accept = (cursor: Uint8Array, node: Uint8Array) => {
                     if (edges.length === size) more = true;
-                    else edges.push({ node: item.value, cursor: rowKey(item.key) });
+                    else edges.push({ node, cursor });
                 };
                 const direction = forward ? "next" : "prev";
-                if (bounds && store.getAllRecords) {
-                    // A single request avoids one browser round trip per row.
-                    const request = store.getAllRecords({ query: bounds, count: size + 1, direction });
-                    request.onsuccess = () => request.result.forEach(append);
-                } else if (bounds) {
-                    const request = store.openCursor(bounds, direction);
-                    request.onsuccess = () => {
-                        const cursor = request.result;
-                        if (!cursor) return;
-                        append(cursor);
-                        if (!more) cursor.continue();
-                    };
-                }
+                const single = () => {
+                    if (bounds && store.getAllRecords) {
+                        const request = store.getAllRecords({ query: bounds, count: size + 1, direction });
+                        request.onsuccess = () => request.result.forEach((r) => accept(rowKey(r.key), r.value));
+                    } else if (bounds) {
+                        const request = store.openCursor(bounds, direction);
+                        request.onsuccess = () => {
+                            const row = request.result;
+                            if (!row) return;
+                            accept(rowKey(row.key), row.value);
+                            if (!more) row.continue();
+                        };
+                    }
+                };
+                if (forward && lower && upper && bounds) {
+                    plan.add(table, { lower, upper, point: false, limit: size + 1, accept, single });
+                } else single();
                 return () => {
-                    const adjacent = !!other && other.result !== undefined;
+                    const adjacent = other?.() ?? false;
                     if (!forward) edges.reverse();
                     return connection(edges, forward ? adjacent : more, forward ? more : adjacent);
                 };
@@ -495,10 +502,21 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             return keys.map((k, i) => [rowKey(k), values[i] as Uint8Array]);
         },
         get: async (key) => {
-            const k = copy(key).buffer;
-            return read(app, (store) => {
-                const request = store.get([chain, user, app, table, k]);
-                return () => (request.result as Uint8Array | undefined) ?? null;
+            const k = copy(key);
+            return read(app, (store, plan) => {
+                let value: Uint8Array | null = null;
+                plan.add(table, {
+                    lower: k,
+                    upper: k,
+                    point: true,
+                    limit: 1,
+                    accept: (_, row) => { value = row; },
+                    single() {
+                        const request = store.get([chain, user, app, table, k.buffer]);
+                        request.onsuccess = () => { value = request.result ?? null; };
+                    },
+                });
+                return () => value;
             });
         },
         put: async (changes) => {

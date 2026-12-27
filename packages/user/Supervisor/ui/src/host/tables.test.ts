@@ -168,15 +168,137 @@ describe("IndexedDB binary tables", () => {
         return { backend, fake, store: createTableStore("alice", backend) };
     };
 
-    const observeReads = async () => {
+    const observeReads = async (data = rows(3)) => {
         const context = device();
         const open = vi.spyOn(context.fake.idb, "open");
-        await context.backend("app", "T").put(rows(3));
+        await context.backend("app", "T").put(data);
         const db = (open.mock.results[0].value as IDBOpenDBRequest).result;
         open.mockRestore();
         const transact = db.transaction.bind(db);
         return { ...context, transact, transactions: vi.spyOn(db, "transaction") };
     };
+
+    const countReads = async (data: [Uint8Array, Uint8Array][]) => {
+        const { store, transact, transactions } = await observeReads(data);
+        const counts: { method: string; calls(): number }[] = [];
+        transactions.mockImplementation((...args) => {
+            const tx = transact(...args);
+            const table = tx.objectStore("rows");
+            vi.spyOn(tx, "objectStore").mockReturnValue(table);
+            for (const method of ["get", "getKey", "getAll", "getAllKeys", "openCursor", "openKeyCursor"] as const) {
+                const spy = vi.spyOn(table, method);
+                counts.push({ method, calls: () => spy.mock.calls.length });
+            }
+            return tx;
+        });
+        const count = (method?: string) =>
+            counts.reduce((n, entry) => n + (!method || entry.method === method ? entry.calls() : 0), 0);
+        return { store, count };
+    };
+
+    const valuesRead = async <T>(run: () => Promise<T>) => {
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        try {
+            const result = await run();
+            const values = clone.mock.calls.flatMap(([v]) => v instanceof Uint8Array ? [v[0]] : []);
+            return { result, values: new Set(values) };
+        } finally {
+            clone.mockRestore();
+        }
+    };
+
+    it("shares a forward boundary probe without sharing flags or buffers across overlapping pages", async () => {
+        const data = rows(8);
+        const { store, count } = await countReads(data);
+        const pages = [
+            first(2, bytes(2)), first(2, bytes()), first(2, bytes(2)), first(0, bytes(5)),
+            { ...first(3, bytes(1)), before: bytes(3) }, first(1, bytes(9)), first(2, bytes(5)),
+        ];
+        const results = await Promise.all(pages.map((p) => store.range("app", "T", p)));
+        expect(results).toEqual(pages.map((p) => pageOf(data, p)));
+        expect(count("getKey")).toBeLessThanOrEqual(1);
+        results[0].edges[0].node.fill(0);
+        results[0].edges[0].cursor.fill(0);
+        expect(results[2]).toEqual(pageOf(data, pages[2]));
+    });
+
+    it("compares each reverse cursor to the last key of its own table", async () => {
+        const data = rows(6);
+        const { store, count } = await countReads(data);
+        const pages = [last(3, bytes(5)), last(1, bytes(9)), last(0, bytes(1)), last(2, bytes())];
+        const results = await Promise.all([
+            ...pages.map((p) => store.range("app", "T", p)),
+            store.range("app", "empty", pages[0]),
+        ]);
+        expect(results).toEqual([...pages.map((p) => pageOf(data, p)), pageOf([], pages[0])]);
+        expect(count("openKeyCursor")).toBe(2);
+    });
+
+    it("separates page lookahead from nearby point reads and retains original cursor bytes", async () => {
+        const data = rows(24);
+        const { store, count } = await countReads(data);
+        const window = { ...first(2, bytes(2)), before: bytes(6) };
+        const other = { ...first(1, bytes(7)), before: bytes(10) };
+        const pending = Promise.all([
+            store.get("app", "T", bytes(11)),
+            store.range("app", "T", window),
+            store.get("app", "T", bytes(1)),
+            store.range("app", "T", other),
+        ]);
+        const expected = [bytes(111), pageOf(data, window), bytes(101), pageOf(data, other)];
+        window.after!.fill(255);
+        other.before.fill(0);
+        expect(await pending).toEqual(expected);
+        expect(count("getAllKeys")).toBe(1);
+    });
+
+    it("keeps the point at an exclusive page boundary", async () => {
+        const data = rows(12);
+        const { store } = await observeReads(data);
+        const page = { ...first(3, bytes(6)), before: bytes(10) };
+        expect(await Promise.all([
+            store.get("app", "T", bytes(10)),
+            store.get("app", "T", bytes(0)),
+            store.range("app", "T", page),
+            store.get("app", "T", bytes(3)),
+        ])).toEqual([bytes(110), bytes(100), pageOf(data, page), bytes(103)]);
+    });
+
+    it("reads shuffled contiguous keys in fewer requests and preserves an empty key", async () => {
+        const data: [Uint8Array, Uint8Array][] = keys.map((k, i) => [k, bytes(i)]);
+        const { store, count } = await countReads(data);
+        const order = [5, 1, 0, 7, 8, 4, 3, 2, 6];
+        expect(await Promise.all(order.map((i) => store.get("app", "T", keys[i])))).toEqual(order.map((i) => bytes(i)));
+        expect(count()).toBeLessThan(order.length);
+    });
+
+    it("keeps sparse, missing and repeated lookups off unrelated row values", async () => {
+        const { store, count } = await countReads(rows(50));
+        const order = [41, 2, 9, 0, 35, 18, 23, 47, 55];
+        const { result, values } = await valuesRead(() => Promise.all(order.map((i) => store.get("app", "T", bytes(i)))));
+        expect(result).toEqual(order.map((i) => i >= 50 ? null : bytes(i + 100)));
+        expect(values).toEqual(new Set(order.filter((i) => i < 50).map((i) => i + 100)));
+        expect(count("getAllKeys")).toBe(1);
+        expect(count("get")).toBe(order.length);
+        const repeated = await Promise.all([1, 2, 3, 3, 4, 5, 6].map((i) => store.get("app", "T", bytes(i))));
+        repeated[2]!.fill(0);
+        expect(repeated[3]).toEqual(bytes(103));
+    });
+
+    it.each([false, true])("batches bounded pages without fetching values from gaps (gaps present: %s)", async (gaps) => {
+        const data: [Uint8Array, Uint8Array][] = [];
+        const pages = Array.from({ length: 8 }, (_, i) => {
+            data.push([bytes(i, 1), bytes(i * 2)], [bytes(i, 2), bytes(i * 2 + 1)]);
+            if (gaps) data.push([bytes(i, 3), bytes(255)]);
+            return { ...first(2, bytes(i)), before: bytes(i, 3) };
+        });
+        const { store, count } = await countReads(data);
+        const { result, values } = await valuesRead(() => Promise.all(pages.map((p) => store.range("app", "T", p))));
+        expect(result).toEqual(pages.map((p) => pageOf(data, p)));
+        expect(count("getKey")).toBeLessThanOrEqual(1);
+        if (!gaps) expect(count()).toBeLessThan(pages.length);
+        expect(values).toEqual(new Set(Array.from({ length: 16 }, (_, i) => i)));
+    });
 
     it("shares a transaction across point reads and independent forward and reverse cursors", async () => {
         const { store, transactions } = await observeReads();
