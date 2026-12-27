@@ -168,6 +168,74 @@ describe("IndexedDB binary tables", () => {
         return { backend, fake, store: createTableStore("alice", backend) };
     };
 
+    const observeReads = async () => {
+        const context = device();
+        const open = vi.spyOn(context.fake.idb, "open");
+        await context.backend("app", "T").put(rows(3));
+        const db = (open.mock.results[0].value as IDBOpenDBRequest).result;
+        open.mockRestore();
+        const transact = db.transaction.bind(db);
+        return { ...context, transact, transactions: vi.spyOn(db, "transaction") };
+    };
+
+    it("shares a transaction across point reads and independent forward and reverse cursors", async () => {
+        const { store, transactions } = await observeReads();
+        const key = bytes(1);
+        const reads = Promise.all([
+            store.get("app", "T", key),
+            store.range("app", "T", first(1, key)),
+            store.range("app", "T", last(1, key)),
+            store.get("app", "U", key),
+        ]);
+        key.fill(0);
+        expect(await reads).toEqual([
+            bytes(101), pageOf(rows(3), first(1, bytes(1))), pageOf(rows(3), last(1, bytes(1))), null,
+        ]);
+        expect(transactions).toHaveBeenCalledTimes(1);
+    });
+
+    it("starts another transaction after 64 reads and keeps each app, account and chain separate", async () => {
+        const { backend, fake, transactions } = await observeReads();
+        const carol = indexedDbBackend("chain", "carol", fake.idb);
+        const elsewhere = indexedDbBackend("other", "alice", fake.idb);
+        const t = backend("app", "T");
+        const reads = await Promise.all([
+            ...Array.from({ length: 65 }, (_, i) => t.get(bytes(i % 3))),
+            backend("other", "T").get(bytes(0)),
+            carol("app", "T").get(bytes(0)),
+            elsewhere("app", "T").get(bytes(0)),
+        ]);
+        expect(reads.slice(0, 65)).toEqual(Array.from({ length: 65 }, (_, i) => bytes(100 + i % 3)));
+        expect(reads.slice(65)).toEqual([null, null, null]);
+        expect(transactions).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps reads on opposite sides of a write in separate snapshots", async () => {
+        const { backend, transactions } = await observeReads();
+        const t = backend("app", "T");
+        expect(await Promise.all([
+            t.get(bytes(0)), t.put([[bytes(0), bytes(9)]]), t.get(bytes(0)),
+        ])).toEqual([bytes(100), undefined, bytes(9)]);
+        expect(transactions.mock.calls.map(([, mode]) => mode ?? "readonly"))
+            .toEqual(["readonly", "readwrite", "readonly"]);
+    });
+
+    it("rejects every read on a late abort and opens a fresh transaction for the next read", async () => {
+        const { store, transact, transactions } = await observeReads();
+        transactions.mockImplementationOnce((...args) => {
+            const tx = transact(...args);
+            queueMicrotask(() => { tx.oncomplete = tx.onabort; });
+            return tx;
+        });
+        const outcomes = await Promise.allSettled([
+            store.get("app", "T", bytes(1)),
+            store.range("app", "T", first(1)),
+        ]);
+        expect(outcomes.map((o) => o.status)).toEqual(["rejected", "rejected"]);
+        expect(await store.get("app", "T", bytes(1))).toEqual(bytes(101));
+        expect(transactions).toHaveBeenCalledTimes(2);
+    });
+
     it("uses binary primary keys and stores only the row's own bytes", async () => {
         const { backend, fake } = device();
         const row = bytes(7, 8, 9, 10);

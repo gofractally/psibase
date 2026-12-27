@@ -368,7 +368,45 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
+    type Read = { issue(store: OrderedStore): () => void; reject(error: unknown): void };
+    type ReadGroup = { app: string; reads: Read[] };
+    let pending: ReadGroup | undefined;
+    const startReads = (group: ReadGroup) => {
+        const fail = (error: unknown) => group.reads.forEach((read) => read.reject(error));
+        const clear = () => {
+            if (pending === group) pending = undefined;
+        };
+        queueMicrotask(clear);
+        void db().then((database) => {
+            const tx = database.transaction(ROWS, "readonly");
+            const store = tx.objectStore(ROWS) as OrderedStore;
+            tx.onabort = () => fail(tx.error ?? new Error("table read aborted"));
+            const finish = group.reads.map((read) => read.issue(store));
+            tx.oncomplete = () => finish.forEach((complete) => complete());
+        }).catch(fail);
+    };
+    const read = <T>(app: string, issue: (store: OrderedStore) => () => T) =>
+        new Promise<T>((resolve, reject) => {
+            if (!pending || pending.app !== app || pending.reads.length >= 64) {
+                pending = { app, reads: [] };
+                startReads(pending);
+            }
+            pending.reads.push({
+                issue(store) {
+                    const result = issue(store);
+                    return () => {
+                        try {
+                            resolve(result());
+                        } catch (error) {
+                            reject(error);
+                        }
+                    };
+                },
+                reject,
+            });
+        });
     const applyBatch = async (app: string, changes: Write[], owned = false): Promise<boolean> => {
+        pending = undefined;
         const writes = owned ? changes : changes.map(snapshotWrite);
         const database = await db();
         return new Promise((resolve, reject) => {
@@ -420,10 +458,7 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             // Nothing precedes the empty key. IndexedDB rejects equal bounds with an open end.
             const bounds = before?.length === 0 ? undefined : IDBKeyRange.bound(start, end, !!after, !!before);
             const probe = forward ? after && IDBKeyRange.bound(low, start) : before && IDBKeyRange.bound(end, high);
-            const database = await db();
-            return new Promise<Connection>((resolve, reject) => {
-                const tx = database.transaction(ROWS, "readonly");
-                const store = tx.objectStore(ROWS) as OrderedStore;
+            return read(app, (store) => {
                 // Probe one key on the other side of the window in the same snapshot.
                 const other = probe && store.getKey(probe);
                 const edges: Edge[] = [];
@@ -446,11 +481,10 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
                         if (!more) cursor.continue();
                     };
                 }
-                tx.onabort = () => reject(tx.error ?? new Error("table read aborted"));
-                tx.oncomplete = () => {
+                return () => {
                     const adjacent = !!other && other.result !== undefined;
                     if (!forward) edges.reverse();
-                    resolve(connection(edges, forward ? adjacent : more, forward ? more : adjacent));
+                    return connection(edges, forward ? adjacent : more, forward ? more : adjacent);
                 };
             });
         },
@@ -462,8 +496,10 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
         },
         get: async (key) => {
             const k = copy(key).buffer;
-            const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
-            return ((await done(store.get([chain, user, app, table, k]))) as Uint8Array | undefined) ?? null;
+            return read(app, (store) => {
+                const request = store.get([chain, user, app, table, k]);
+                return () => (request.result as Uint8Array | undefined) ?? null;
+            });
         },
         put: async (changes) => {
             await applyBatch(app, changes.map(([key, value]) => ({ table, key, value, check: false, expect: null })));

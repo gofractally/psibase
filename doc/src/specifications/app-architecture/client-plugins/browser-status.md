@@ -156,6 +156,8 @@ Build `supervisor.wasm` and the browser host together. The Wasm broker returns a
 
 The public plugin page API has opaque string cursors. The broker translates those at the plugin boundary, including the API convention that an empty string means no bound. Inside Supervisor the cursor is a key. A zero-length byte key is distinct from a missing bound. Keys sort by unsigned byte order, with shorter prefixes first. The database key is `[chain, user, app, table, binary key]`. The value is the exact row bytes. Shared stamps are packed separately. Empty rows exist and a missing value deletes the row. Conditional batches check and write in one IndexedDB transaction.
 
+A plugin can start independent table reads together before awaiting the first reply. Within one browser backend, up to 64 consecutive point and range reads for the same app in one synchronous turn share a read-only IndexedDB transaction. The backend already fixes the chain and user. The host copies keys and bounds before yielding, issues the reads together and waits for completion before delivering any result. An abort rejects the whole group. A write starts a separate transaction. Await a write before starting any read that depends on its result. Separate groups can see different versions. Plugins must still check permissions and versions across awaits. There is no change to broker messages, custom table adapters or native storage.
+
 This development format leaves string-keyed rows out of binary reads and scans. Existing erasure controls still cover the database. There is no old-record reader. This transport adds no encryption. The independent Vault and page protocols keep their existing contracts.
 
 ### Reproduce the measurements
