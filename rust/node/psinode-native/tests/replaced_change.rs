@@ -2189,6 +2189,18 @@ fn a_first_blocks_put_with_no_change_is_taken_and_the_node_makes_the_change() {
 /// SERVICE WRITES ARE TAKEN: the root of events, which the block's
 /// header then carries, and a change of the producers, which the block
 /// announces.
+///
+/// A SERVICE BUILT BEFORE THE ROW GAINED A MEMBER is refused too. Such a
+/// service reads every member it knows and packs the row back without
+/// the one it does not: its put is the row before WITHOUT a trailing
+/// member the row before has, and nothing else is changed. SEEN BY A RUN
+/// before this line was written: the bare `transact` the consensus
+/// simulation boots with, stored when the header had no deployment root,
+/// put the row back without the root of the head's header at every
+/// change it asked for. Before the rule that put was taken, and the
+/// state's row lost a member that is the node's; with the rule it is
+/// refused, and such a service is built again. The row is written here
+/// as that service wrote it; no module of an older form is kept for it.
 #[test]
 fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
     const REST_NOT_WRITTEN: &str = "a service writes only the pending change and the root of \
@@ -2275,6 +2287,29 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
         );
         assert_eq!(Producing::status_bytes(bc), bytes, "{block}");
 
+        // The row as a service built before the header had its last
+        // member packs it: the head's header without the deployment
+        // root, a trailing optional, so the bytes are those of the
+        // header as it was before the member; nothing else changed.
+        // (A chain's first block has no head in the row yet.)
+        let has_head = begun.head.is_some();
+        if let Some(head) = &begun.head {
+            assert!(
+                head.header.deploymentRoot.is_some(),
+                "{block}: the head's header has a deployment root"
+            );
+            let mut row = begun.clone();
+            row.head.as_mut().unwrap().header.deploymentRoot = None;
+            let as_it_is = bytes.as_ref().expect("a status row");
+            assert!(psio::to_pssz(&row).len() < as_it_is.len(), "{block}");
+            assert_eq!(
+                node.try_put(bc, &[Put::Status(row)]),
+                refused,
+                "{block}: the head's header without its last member"
+            );
+            assert_eq!(Producing::status_bytes(bc), bytes, "{block}");
+        }
+
         // The two a service writes: each alone, then both.
         let mut row = begun.clone();
         row.current.eventMerkleRoot = other;
@@ -2287,6 +2322,7 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
         row.current.eventMerkleRoot = root;
         node.put(bc, &[Put::Status(row.clone())]);
         assert_eq!(status_of(bc), row, "{block}: both");
+        has_head
     };
 
     let mut node = Producing::with_first_block("status-row-rest", |node, bc| {
@@ -2303,7 +2339,10 @@ fn a_service_writes_only_the_change_and_the_event_root_of_the_status_row() {
 
     let bc = node.start();
     let asked = Producing::set_producers(&bc);
-    tried(&mut node, &bc, "block 3", &asked);
+    assert!(
+        tried(&mut node, &bc, "block 3", &asked),
+        "block 3: the row has a head, so the put of an older form was tried"
+    );
     let (header3, state3) = node.finish(bc);
     assert!(state3.is_some(), "block 3 is made");
     assert_eq!(header3.eventMerkleRoot, root);
