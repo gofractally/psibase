@@ -4411,7 +4411,11 @@ fn a_first_block_names_two_producers_and_the_next_block_is_signed_under_them() {
         debug: None,
         memo: String::new(),
         services: vec![
-            service(TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, TRANSACT_WASM),
+            service(
+                TRANSACTION_SERVICE,
+                CodeRow::IS_PRIVILEGED,
+                &transact_wasm(),
+            ),
             service(account("db"), CodeRow::IS_PRIVILEGED, DB_WASM),
             service(account("accounts"), 0, ACCOUNTS_WASM),
             service(account("setcode"), CodeRow::IS_PRIVILEGED, SETCODE_WASM),
@@ -4421,7 +4425,7 @@ fn a_first_block_names_two_producers_and_the_next_block_is_signed_under_them() {
             service(
                 account("cpu-limit"),
                 CodeRow::IS_PRIVILEGED | CodeRow::ALLOW_SUBJECTIVE_MODE,
-                CPU_LIMIT_WASM,
+                &cpu_limit_wasm(),
             ),
             service(account("verify-k1"), CodeRow::IS_VERIFY, VERIFY_K1_WASM),
         ],
