@@ -1196,6 +1196,30 @@ fn the_parameters_are_the_services_to_set(chain: Chain) -> Result<(), psibase::E
             .set_disk_params(bad);
         assert!(refused.trace.error.is_some(), "{bad:?}");
     }
+    // AT MOST 255 BLOCKS FOR THE SURGE'S AVERAGE (gofractally/psibase#3478):
+    // what bringing the figures up to a block costs is bounded by it
+    // (`roll::MOST_SINGLE_STEPS`). 255 is taken; 256 is refused, in words.
+    set_params(
+        &chain,
+        DiskParams {
+            surge_blocks_avg: 255,
+            ..changed
+        },
+    );
+    assert_error(
+        chain
+            .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+            .set_disk_params(DiskParams {
+                surge_blocks_avg: 256,
+                ..changed
+            }),
+        crate::tables::disk::SURGE_BLOCKS_AVG_TOO_MANY,
+    );
+    assert_eq!(
+        ask::<DiskParams>(&chain, Wrapper::pack_from(ALICE).get_disk_params()).surge_blocks_avg,
+        255
+    );
+    set_params(&chain, changed);
     // The changed fee is what a give-back uses.
     let n = row(3000);
     let paid = run(&chain, vec![put(ALICE, 1, 3000)]).disk() as u64;

@@ -1,6 +1,7 @@
 use crate::adjuster::Adjuster;
 use crate::math_utils::*;
 use crate::resource_type::ResourceType;
+use crate::roll::Rate;
 use crate::tables::tables::*;
 use psibase::*;
 
@@ -92,45 +93,9 @@ fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec
     .unwrap_or_else(|words| abort_message(words))
 }
 
-// Updates avg_usage with an exponentially-weighted average, then zeroes out current_usage.
-// Counts the average usage, in PPM of total capacity, into the adjuster, as of `now`.
-fn update_average_usage(
-    avg_usage: &mut u64,
-    last_block_usage: &mut u64,
-    num_blocks_to_average: u8,
-    capacity: u64,
-    adjuster: &mut Adjuster,
-    now: TimePointSec,
-) -> (u32, u64) {
-    let n = num_blocks_to_average as u128;
-
-    // Exponential moving average (https://en.wikipedia.org/wiki/Exponential_smoothing):
-    //   avg = α * sample + (1 − α) * avg_prev
-    // Setting α = 1/N and multiplying through by N to keep everything in integer arithmetic:
-    //   avg = (sample + (N − 1) * avg_prev) / N
-    // (In 128 bits, and nothing is dropped where it is narrowed: `n` is at
-    // least 1, the setters and `init` giving no 0, and at most 255, so the
-    // sum is under 2^72 and the quotient is at most the larger of the two
-    // 64-bit figures it is the mean of.)
-    *avg_usage = ((*last_block_usage as u128 + (n - 1) * *avg_usage as u128) / n) as u64;
-
-    let ppm = ratio_to_ppm(*avg_usage, capacity);
-
-    // We need to clamp this to fit in u32, which is what the adjuster counts use in.
-    // This clamps it at u32 max, which means that if the usage is more than 4,294x over capacity,
-    //   then we lose the real multiple.
-    let ppm = ppm.min(u32::MAX as u128) as u32;
-
-    // (The adjuster answers its value before it takes this figure in:
-    // the price the block before was charged at.)
-    let price = adjuster.increment(ppm, now);
-
-    *last_block_usage = 0;
-
-    (ppm, price)
-}
-
-fn capacity(resource: ResourceType) -> u64 {
+/// A block's capacity of a rate-limited resource: one read of the
+/// network's specs.
+pub(crate) fn capacity(resource: ResourceType) -> u64 {
     let specs = NetworkSpecs::get_assert();
     match resource {
         ResourceType::Net => specs.net_bps,
@@ -168,6 +133,13 @@ impl RateLimitPricing {
     /// `get_assert`) and is changed in place, so that a change costs one
     /// read and one write, not a second read of the same row.
     ///
+    /// THE FIGURES OF A BLOCK ARE STORED AT THE BLOCK THIS RUN IS IN
+    /// FIRST (`figures::bring_up`, which does nothing where they are):
+    /// the caller's row has them so, `get`, and with the other rows left
+    /// at an earlier block the next roll would take this one over the
+    /// same blocks again. Every call `transact` makes of this service
+    /// has done it already; this is for a write in any other run.
+    ///
     /// WARNING: between the caller's read and this write, nothing may change
     /// the row in the database, because this writes the whole row as the
     /// caller holds it. So in that span: no call to another service that
@@ -175,10 +147,11 @@ impl RateLimitPricing {
     /// write of this service's whose size changes (the node reports such a
     /// write through `useDiskSys`, which updates pricing rows: that nested
     /// update would be overwritten here).
-    /// (`consume`, `new_block` and the setters call no service in that
+    /// (`consume`, the roll and the setters call no service in that
     /// span: the price's adjuster is in the row, and the block's time is
     /// read from the node.)
-    fn save(&self) {
+    pub(crate) fn save(&self) {
+        crate::figures::bring_up();
         crate::db::write::<RateLimitPricingTable, _>()
             .put(self)
             .unwrap();
@@ -188,11 +161,41 @@ impl RateLimitPricing {
         Self::get(resource).expect(&format!("resource {} not initialized", resource.name()))
     }
 
-    pub fn get(resource: ResourceType) -> Option<Self> {
+    /// The row AS IT IS STORED: its figures are of the block the disk
+    /// pricing row names (`DiskSurge::block`), which may be an earlier
+    /// one than this run is in. For the roll, and for whoever wants the
+    /// use counted since they were written (`can_push_tx`).
+    pub(crate) fn stored(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
         crate::db::read::<RateLimitPricingTable, _>()
             .get_index_pk()
             .get(&id)
+    }
+
+    /// The row, ITS FIGURES AT THE BLOCK THIS RUN IS IN: as it is stored
+    /// where they are of that block, and else brought up to it in memory
+    /// (`figures::rate_now`). Stores nothing.
+    pub fn get(resource: ResourceType) -> Option<Self> {
+        Self::stored(resource).map(crate::figures::rate_now)
+    }
+
+    /// The figures the roll moves (`roll::Rate`), with a block's
+    /// capacity: one read of the network's specs.
+    pub(crate) fn rate(&self) -> Rate {
+        Rate {
+            blocks: self.num_blocks_to_average,
+            capacity: capacity(self.resource()),
+            avg_usage: self.avg_usage,
+            current_usage: self.current_usage,
+            adjuster: self.adjuster.clone(),
+        }
+    }
+
+    /// Takes them back as the roll left them.
+    pub(crate) fn keep(&mut self, rate: Rate) {
+        self.avg_usage = rate.avg_usage;
+        self.current_usage = rate.current_usage;
+        self.adjuster = rate.adjuster;
     }
 
     fn resource(&self) -> ResourceType {
@@ -228,25 +231,6 @@ impl RateLimitPricing {
         amount_units
             .checked_mul(price)
             .expect(&format!("{} usage overflow", resource.name()))
-    }
-
-    /// Once a block, at its start; `now` is the block's time. Returns the
-    /// block before's use, in parts per million of the capacity, and the
-    /// price it was charged at.
-    pub fn new_block(&mut self, now: TimePointSec) -> (u32, u64) {
-        let resource = self.resource();
-
-        let last_block = update_average_usage(
-            &mut self.avg_usage,
-            &mut self.current_usage,
-            self.num_blocks_to_average,
-            capacity(resource),
-            &mut self.adjuster,
-            now,
-        );
-        self.save();
-
-        last_block
     }
 
     /// The price of a billable unit now: the adjuster's value at the time

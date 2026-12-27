@@ -2,6 +2,7 @@
 
 pub mod adjuster;
 pub mod resource_type;
+pub mod roll;
 pub mod rpc;
 pub mod tables;
 pub use crate::tables::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;
@@ -9,6 +10,7 @@ pub use crate::tables::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;
 mod billing;
 mod db;
 mod events;
+mod figures;
 mod fuel;
 mod math_utils;
 mod tx_cache;
@@ -312,7 +314,7 @@ mod service {
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
         virtual_server::{
-            Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel, StorageCost, Summary,
+            Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel, StorageCost,
             BILLING_HISTORY, BILLING_QUIET,
         },
     };
@@ -663,7 +665,8 @@ mod service {
     /// * a share of the second for the system (`per_block_sys_cpu_ns`)
     ///   that leaves a block less than 1 ns of CPU after the division by
     ///   the replay factor (`per_block_sys_cpu_ns leaves the network no
-    ///   CPU time`): every block's start divides by that capacity;
+    ///   CPU time`): the first call of the service in every block
+    ///   divides by that capacity;
     /// * a share, or a replay factor, that leaves a block a CPU capacity
     ///   under the least, 50 ms (`Block CPU capacity must be at least
     ///   50000000 ns`): with billing on no transaction's time limit is
@@ -1125,6 +1128,7 @@ mod service {
     #[action]
     fn useNetSys(user: AccountNumber, amount_bytes: u64) {
         assert_eq!(get_sender(), Transact::SERVICE, "[useNetSys] Unauthorized");
+        crate::figures::bring_up();
 
         let amount_bits = amount_bytes.checked_mul(8).expect("network usage overflow");
         let sub = tx_cache::billable::get_sub(user);
@@ -1166,6 +1170,7 @@ mod service {
     #[action]
     fn useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64) {
         assert_eq!(get_sender(), Transact::SERVICE, "[useCpuSys] Unauthorized");
+        crate::figures::bring_up();
 
         let sub = tx_cache::billable::get_sub(user);
         let mut pricing = RateLimitPricing::get_assert(Cpu);
@@ -1203,6 +1208,7 @@ mod service {
     #[action]
     fn finishTx(storage: Vec<StorageUsage>, system: StorageUsage) {
         assert_eq!(get_sender(), Transact::SERVICE, "[finishTx] Unauthorized");
+        crate::figures::bring_up();
 
         billing::settle_storage(&storage, &system);
         billing::reconcile();
@@ -1217,6 +1223,7 @@ mod service {
     #[action]
     fn sysStored(storage: StorageUsage) {
         assert_eq!(get_sender(), Transact::SERVICE, "[sysStored] Unauthorized");
+        crate::figures::bring_up();
 
         billing::account_system_storage(billing::objective_net(&storage));
     }
@@ -1239,98 +1246,23 @@ mod service {
         }
     }
 
-    /// Whether the current block can hold another transaction
+    /// Whether the current block can hold another transaction: whether
+    /// the bandwidth used in it is under a block's capacity.
+    ///
+    /// BY THE ROW AS IT IS STORED, and it stores nothing. The use counted
+    /// there is of the block the figures are of (`figures.rs`); where
+    /// that is an earlier block than this run is in, nothing has been
+    /// used in this one yet. Two reads beside the row's: the node's
+    /// status row and the disk pricing row, which names the block.
     #[action]
     fn can_push_tx() -> bool {
-        RateLimitPricing::get(Net).map_or(true, |n| !n.is_full())
-    }
-
-    /// Called by `Transact` at the start of each block. (What the block's
-    /// start stores and frees, the records of expired transactions for
-    /// one, is settled like any transaction's: the block's start is a
-    /// transaction of the node's own, without a payer.)
-    #[action]
-    fn notifyBlock(block_num: BlockNum) {
-        assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
-
-        // THE BLOCK'S TIME, READ ONCE (the node's status row; no call):
-        // the three price adjusters are moved by it, and the figures of
-        // the block's start carry it.
-        let now = crate::db::block_time();
-        let mut net = RateLimitPricing::get_assert(Net);
-        let (net_usage, net_price) = net.new_block(now);
-        let mut cpu = RateLimitPricing::get_assert(Cpu);
-        let (cpu_usage, cpu_price) = cpu.new_block(now);
-        let Some(mut pricing) = CapacityPricing::get(Disk) else {
-            return;
+        let Some(mut net) = RateLimitPricing::stored(Net) else {
+            return true;
         };
-        // Disk: the block before enters the network's rate of taking
-        // disk, and the spot price joins the index's running sum. (The
-        // surge figures and the pool are in the pricing row: one write.)
-        let spot = pricing.spot();
-        let index = DiskSurge::new_block(&mut pricing, block_num, spot, now);
-        pricing.put();
-        let surge = &pricing.surge;
-
-        // THE FIGURES OF THIS BLOCK'S START, once: for the open bars, for
-        // everybody who is looking (a UI event, stored nowhere), and
-        // every 10 blocks for the history. `cpu_price` and `net_price`
-        // are what the block before was charged at.
-        let pool_bytes = pricing.pool.bytes;
-        let summary = Summary {
-            block_num,
-            // (A block's time is 32 bits of seconds, here widened to
-            // 64 for the adjusters: nothing is dropped going back.)
-            time_sec: now.ticks() as u32,
-            spot_price: spot,
-            surge_fee: disk::network_surge(spot, surge.multiplier),
-            surge_ppm: disk::network_surge_ppm(surge.multiplier),
-            disk_used: pricing.used(),
-            disk_reserved: pricing.reserved.saturating_sub(pool_bytes),
-            disk_pool: pool_bytes,
-            disk_unpaid: pricing.unpaid.min(pricing.used()),
-            disk_capacity: pricing.max_capacity,
-            disk_index: index.index,
-            cpu_price,
-            net_price,
-        };
-        crate::tables::candles::record(&crate::tables::candles::Sample {
-            time_sec: summary.time_sec,
-            spot: summary.spot_price,
-            surge: summary.surge_fee,
-            cpu: cpu_price,
-            net: net_price,
-            used: summary.disk_used,
-            reserved: summary.disk_reserved,
-            pool: summary.disk_pool,
-            unpaid: summary.disk_unpaid,
-            capacity: summary.disk_capacity,
-            index: summary.disk_index,
-        });
-        if crate::events::EMIT_BLOCK_SUMMARY {
-            crate::events::summary(&summary);
+        if crate::figures::behind_the_block() {
+            net.current_usage = 0;
         }
-
-        if block_num % 10 == 0 {
-            Wrapper::emit().history().block_summary(
-                block_num,
-                summary.time_sec,
-                net_usage,
-                cpu_usage,
-                pricing.utilization_ppm(),
-                cpu_price,
-                net_price,
-                summary.disk_used,
-                summary.disk_reserved,
-                summary.disk_pool,
-                summary.disk_unpaid,
-                summary.disk_capacity,
-                spot,
-                summary.surge_fee,
-                summary.surge_ppm,
-                summary.disk_index,
-            );
-        }
+        !net.is_full()
     }
 
     // Gets the CPU limit (in ns) for the specified account
@@ -1424,7 +1356,24 @@ mod service {
     /// A notification called before the start of a transaction that specifies the primary
     /// actor responsible for the transaction.
     ///
-    /// Nothing is done here: the actor's credit is read, and its escrow
+    /// THE FIGURES OF A BLOCK ARE BROUGHT UP TO THE BLOCK BEING BUILT
+    /// HERE, in the first call a billed transaction makes
+    /// (`figures::bring_up`; the five other calls of the interface begin
+    /// with the same, which then finds nothing to do). Nobody reports a
+    /// block's start to this service (gofractally/psibase#3478).
+    ///
+    /// WHAT IT COSTS. Two reads, of the node's status row and of the disk
+    /// pricing row; no write and no call when the figures are of the
+    /// block. The first billed transaction after a block's start pays
+    /// the roll and its writes, which `transact` tells as the system's
+    /// (`system` of `finishTx`): they are nobody's charge. The roll is
+    /// bounded whatever the number of blocks passed: at most 10,028
+    /// single steps and one closed step for each of the three figures
+    /// (`roll::MOST_SINGLE_STEPS`). Its time is part of the transaction's
+    /// and runs under `transact`'s default run limit: no payer's limit
+    /// is set yet.
+    ///
+    /// Nothing is done for the actor: its credit is read, and its escrow
     /// taken if the credit is low, when it is named the billable account
     /// (`setBillableAcc`), from where on what that writes is accounted like
     /// the rest of the transaction.
@@ -1432,6 +1381,7 @@ mod service {
     #[allow(unused_variables)]
     fn prestartTx(actor: AccountNumber) {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
+        crate::figures::bring_up();
     }
 
     /// This action specifies which `account` is primarily responsible for paying the
@@ -1442,6 +1392,7 @@ mod service {
     #[action]
     fn setBillableAcc(account: AccountNumber) {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
+        crate::figures::bring_up();
 
         tx_cache::billable::set_billable_account(account);
 
@@ -1596,9 +1547,15 @@ mod service {
     ) {
     }
 
-    /// The state of the network's resources, every 10 blocks. Disk
-    /// figures are billed bytes; prices are in the billing token's
-    /// smallest unit per MB (1,000,000 bytes).
+    /// The state of the network's resources at the start of a block
+    /// whose number is a multiple of 10. Disk figures are billed bytes;
+    /// prices are in the billing token's smallest unit per MB (1,000,000
+    /// bytes).
+    ///
+    /// OF EVERY SUCH BLOCK while a transaction is billed in every block.
+    /// Where blocks pass without one, the transaction that ends the
+    /// stretch emits ONE, for the newest such block passed, with that
+    /// block's figures; the others passed have none (`figures.rs`).
     #[event(history)]
     fn block_summary(
         block_num: u32,

@@ -26,21 +26,19 @@
 use crate::adjuster::Adjuster;
 use crate::math_utils::{add_or_fail, sub_or_fail, PPM};
 use crate::resource_type::ResourceType;
+use crate::roll::{Surge, MOST_BLOCKS_AVERAGED};
 use crate::tables::capacity_limit_pricing::mul_div;
 use crate::tables::rate_limit_pricing::{time_to_rate_ppm, too_long};
 use crate::tables::tables::*;
 use crate::tx_cache::account;
 use crate::tx_cache::balance_cache;
 use psibase::services::virtual_server::{DiskAccount, DiskIndex, DiskParams, SURGE_FLOOR};
-use psibase::{abort_message, AccountNumber, StorageUsage, Table, TimePointSec};
+use psibase::{abort_message, AccountNumber, StorageUsage, Table};
 use std::cell::Cell;
 
 // ---------------------------------------------------------------------
 // Arithmetic
 // ---------------------------------------------------------------------
-
-/// How many points of the index's running sum are kept across its window.
-pub const INDEX_POINTS: u32 = 16;
 
 /// `average * (1 - 1/window)^blocks`, rounded down: an account's average
 /// of bytes taken, `blocks` blocks after it was last brought up to date.
@@ -333,6 +331,9 @@ impl DiskSurge {
         .unwrap_or_else(|words| abort_message(words));
         let mut row = DiskSurge {
             block,
+            // (The time of that block: `block` is the block this run is
+            // in, wherever this is called from.)
+            time_us: crate::db::block_and_time_us().1,
             taken: 0,
             avg_taken: 0,
             multiplier: SURGE_FLOOR,
@@ -360,7 +361,12 @@ impl DiskSurge {
     /// 64-bit amount until `init_billing` names the token, and the price
     /// before that is some tens of thousands of times the price after;
     /// averaged in, it would be the index for a whole window.
+    ///
+    /// (The figures are stored at the block this run is in first, so
+    /// that the point set is of that block and no later roll makes
+    /// points of the blocks before it.)
     pub fn restart_index() {
+        crate::figures::bring_up();
         let Some(row) = Self::get() else {
             return;
         };
@@ -387,98 +393,39 @@ impl DiskSurge {
         self.index_window_blocks = params.index_window_blocks;
     }
 
-    /// Once a block, at its start (`now` is the block's time): the block
-    /// before enters the average, the average is given to the controller,
-    /// and the spot price joins the index's running sum. Returns the row
-    /// as written.
-    ///
-    /// The multiplier kept is what the controller answers BEFORE it takes
-    /// this block's figure in: a rush in block N is averaged at the start
-    /// of N + 1 and shows in the fee from N + 2.
-    /// Returns the index as of this block. THE CALLER WRITES the
-    /// pricing row, once.
-    pub fn new_block(
-        pricing: &mut CapacityPricing,
-        block: u32,
-        spot: u64,
-        now: TimePointSec,
-    ) -> DiskIndex {
-        let row = &mut pricing.surge;
-        let n = row.blocks_avg.max(1) as u128;
-        let sample = row.taken.max(0) as u128;
-        row.avg_taken = ((sample + (n - 1) * row.avg_taken as u128) / n) as u64;
-        let ppm = if row.target_rate == 0 {
-            0
-        } else {
-            mul_div(row.avg_taken as u128, PPM, row.target_rate as u128).min(u32::MAX as u128)
-                as u32
-        };
-        row.multiplier = row.adjuster.increment(ppm, now).max(SURGE_FLOOR);
-        row.taken = 0;
-        let blocks = block.saturating_sub(row.block).max(1);
-        row.cumulative = row
-            .cumulative
-            .wrapping_add((spot as u64).wrapping_mul(blocks as u64));
-        row.block = block;
-        let points = row.keep_index_point();
-        row.index_of(&points, spot)
+    /// The figures the roll moves (`roll::Surge`).
+    pub(crate) fn rate(&self) -> Surge {
+        Surge {
+            blocks_avg: self.blocks_avg,
+            target_rate: self.target_rate,
+            taken: self.taken,
+            avg_taken: self.avg_taken,
+            multiplier: self.multiplier,
+            adjuster: self.adjuster.clone(),
+        }
     }
 
-    /// Adds a point of the running sum every sixteenth of the window and
-    /// drops those the window has left behind (one is kept at or beyond
-    /// its far end, so that the window is always covered).
-    /// Returns the points as they then are.
-    fn keep_index_point(&self) -> IndexPoints {
-        let table = crate::db::write::<IndexPointsTable, _>();
-        let mut row = table.get_index_pk().get(&()).unwrap_or_default();
-        let step = (self.index_window_blocks / INDEX_POINTS).max(1);
-        let due = row
-            .points
-            .last()
-            .is_none_or(|last| self.block.saturating_sub(last.block) >= step);
-        if !due {
-            return row;
-        }
-        row.points.push(IndexPoint {
-            block: self.block,
-            cumulative: self.cumulative,
-        });
-        let far = self.block.saturating_sub(self.index_window_blocks);
-        while row.points.len() > 1 && row.points[1].block <= far {
-            row.points.remove(0);
-        }
-        table.put(&row).unwrap();
-        row
+    /// Takes them back as the roll left them.
+    pub(crate) fn keep(&mut self, surge: Surge) {
+        self.taken = surge.taken;
+        self.avg_taken = surge.avg_taken;
+        self.multiplier = surge.multiplier;
+        self.adjuster = surge.adjuster;
     }
 
     /// The index: the spot price averaged over the trailing window, from
     /// the oldest point kept that the window still holds (on a chain, or
     /// an index, younger than the window: from its first point, over the
     /// blocks there are; with no block yet: the spot price).
+    ///
+    /// OF THE BLOCK THESE FIGURES ARE OF, which for figures read by
+    /// `get` is the block this run is in: the points are brought up to
+    /// that block the same way (`figures::points_now`), and the
+    /// arithmetic is the roll's (`roll::Index::average`).
     pub fn index(&self, spot: u64) -> DiskIndex {
-        let points = crate::db::read::<IndexPointsTable, _>()
-            .get_index_pk()
-            .get(&())
-            .unwrap_or_default();
-        self.index_of(&points, spot)
-    }
-
-    fn index_of(&self, points: &IndexPoints, spot: u64) -> DiskIndex {
-        let far = self.block.saturating_sub(self.index_window_blocks);
-        let from = points
-            .points
-            .iter()
-            .find(|p| p.block >= far)
-            .or(points.points.last())
-            .copied();
-        let index = match from {
-            Some(p) if self.block > p.block => {
-                self.cumulative.wrapping_sub(p.cumulative) / (self.block - p.block) as u64
-            }
-            _ => spot,
-        };
+        let points = crate::figures::points_now();
         DiskIndex {
-            index,
+            index: crate::figures::index_of(self, &points).average(spot),
             spot,
             cumulative: self.cumulative,
             block: self.block,
@@ -506,6 +453,10 @@ pub fn params() -> DiskParams {
     }
 }
 
+/// What the setter refuses a `surge_blocks_avg` over
+/// `roll::MOST_BLOCKS_AVERAGED` with.
+pub const SURGE_BLOCKS_AVG_TOO_MANY: &str = "surge_blocks_avg must be at most 255";
+
 pub fn check_params(params: &DiskParams) {
     let ppm = PPM as u32;
     let check = |ok: bool, message: &str| {
@@ -520,6 +471,14 @@ pub fn check_params(params: &DiskParams) {
     check(
         params.surge_blocks_avg > 0,
         "surge_blocks_avg must be greater than 0",
+    );
+    // (The bound on what bringing the figures up to a block costs rests
+    // on it: an average over more blocks takes more steps to fall to 0,
+    // `roll::MOST_SINGLE_STEPS`. Bandwidth and CPU keep their count in 8
+    // bits.)
+    check(
+        params.surge_blocks_avg <= MOST_BLOCKS_AVERAGED,
+        SURGE_BLOCKS_AVG_TOO_MANY,
     );
     check(
         params.surge_idle_ppm < params.surge_congested_ppm,

@@ -51,8 +51,8 @@ impl NetworkSpecs {
     /// does the setter of the variables, before it keeps the share and
     /// the factor it is handed (`NetworkVariables::set`).
     /// WHAT IS NOT: a capacity already stored. Where it is read
-    /// (`cpu_limit`, a block's start) it is taken as it is: no chain
-    /// exists whose capacity was stored before the least.
+    /// (`cpu_limit`, the figures of a block's start) it is taken as it
+    /// is: no chain exists whose capacity was stored before the least.
     ///
     /// THE FIGURE is to be many times what the transaction that sets the
     /// variables takes (one of the service's own account, staged), on a
@@ -118,11 +118,11 @@ impl NetworkSpecs {
 
     /// A block's CPU capacity. NEVER WRAPPED, NEVER 0, NEVER UNDER THE
     /// LEAST (`MIN_BLOCK_CPU_NS`) AND NEVER UNDER THE CPU BILLABLE UNIT
-    /// (`check_cpu_unit`): every block's start divides the use of the
-    /// block before by it (`RateLimitPricing::new_block`), so at 0 no
-    /// block after this one would start, and no transaction could mend
-    /// it; and under the least, or under the unit, no billed
-    /// transaction could. The setter of the variables refuses a share
+    /// (`check_cpu_unit`): the first call of this service in every
+    /// block divides the use of the block before by it
+    /// (`roll::Rate::step`), so at 0 no billed transaction after this
+    /// block would run, and none could mend it; and under the least, or
+    /// under the unit, no billed transaction could. The setter of the variables refuses a share
     /// or a replay factor that leaves less (`NetworkVariables::set`);
     /// the four checks here hold for a stored row no setter wrote.
     fn derive_cpu(vars: &NetworkVariables) -> u64 {

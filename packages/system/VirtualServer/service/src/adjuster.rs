@@ -7,8 +7,9 @@
 //! rows of `RateLimitPricing`), and the surge multiplier of disk
 //! (`DiskSurge`, in the row of `CapacityPricing`). The record is kept IN
 //! THE ROW THAT IS PRICED BY IT, so that a price is read with the row
-//! every charge reads anyway and written with the row a block's start
-//! writes anyway: no row, no read and no write is the adjuster's own.
+//! every charge reads anyway and written with the row the first billed
+//! transaction of a block writes anyway (`figures::bring_up`): no row,
+//! no read and no write is the adjuster's own.
 //!
 //! THE ARITHMETIC IS THE `diff-adj` SERVICE'S, LINE FOR LINE (it stood
 //! in `packages/user/DiffAdjust/service/src/lib.rs`; the package left
@@ -202,13 +203,15 @@ impl Adjuster {
     /// ROUNDS AT MOST. (Under 1,000,000 a round at that factor takes
     /// exactly 1 off: the last 999,999 of them.)
     ///
-    /// WHERE IT RUNS TODAY: the record is written at every block's
-    /// start (`notifyBlock`: the node's own transaction, with no payer
-    /// and no payer's limit on its time), so `times` there is the
-    /// seconds since the block before, and a read between two writes
-    /// (`value`, in a billed transaction or a query) repeats at most
-    /// those. The millions need both a value that high and that many
-    /// seconds in which no block was made.
+    /// WHERE IT RUNS TODAY: the record is written by the first call
+    /// `transact` makes of this service in a block (`figures::bring_up`,
+    /// in `prestartTx`: under `transact`'s default run limit, before any
+    /// payer's limit on its time is set, and its time is part of the
+    /// transaction's), so `times` there is the seconds since a
+    /// transaction was last billed, and a read between two writes
+    /// (`value`, in a query or a trial run) repeats at most those. The
+    /// millions need both a value that high and that many seconds in
+    /// which no transaction was billed.
     pub(crate) fn apply_decrease(
         mut difficulty: u64,
         factor: f64,

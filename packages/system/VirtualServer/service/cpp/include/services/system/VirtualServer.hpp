@@ -443,6 +443,7 @@ namespace SystemService
       };
 
       /// The parameters of disk reservations, the surge fee and the index.
+      /// (`surge_blocks_avg` is 1 to 255.)
       struct DiskParams
       {
          uint32_t give_back_fee_ppm    = 100'000;
@@ -589,8 +590,8 @@ namespace SystemService
       };
 
       /// One bar of the network's resources: prices at the bucket's open,
-      /// high, low and close, taken once a block, and how disk was allocated
-      /// at its close. `interval` is the bucket's length in seconds (7200,
+      /// high, low and close, taken once in a block a transaction is billed
+      /// in, and how disk was allocated at its close. `interval` is the bucket's length in seconds (7200,
       /// 28800, 86400 or 345600) and `bucket` the second it starts at.
       struct Candle
       {
@@ -648,10 +649,10 @@ namespace SystemService
       /// Whether the current block can hold another transaction
       bool can_push_tx();
 
-      void notifyBlock(psibase::BlockNum block_num);
-
       /// A notification called before the start of a transaction that specifies the primary
       /// actor responsible for the transaction. Used for any pre-tx initialization.
+      /// (The service brings its figures of a block up to the block being
+      /// built here: nobody reports a block's start to it.)
       void prestartTx(psibase::AccountNumber actor);
 
       /// This action specifies which account is primarily responsible for
@@ -797,7 +798,6 @@ namespace SystemService
                 method(sysStored, storage),
                 method(get_resources, user),
                 method(can_push_tx),
-                method(notifyBlock, block_num),
                 method(prestartTx, actor),
                 method(setBillableAcc, account),
                 method(set_billing_params, history_price, quiet_discount_ppm),

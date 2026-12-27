@@ -55,6 +55,15 @@
 //! built in the first call a block makes of it, which is 2, and its rows
 //! are nobody's charge.)
 //!
+//! WHAT THAT COSTS IN `vserver`. In 2, the first call of every billed
+//! transaction: two reads, of the node's status row and of its disk
+//! pricing row; no write and no call when its figures are of the block.
+//! The first billed transaction after a block's start pays the roll and
+//! its writes, told as the system's. The roll is bounded whatever the
+//! number of blocks passed: at most 10,028 single steps and one closed
+//! step for each of its three figures (the use of bandwidth, of CPU,
+//! and the rate of taking disk). Its time is part of the transaction's.
+//!
 //! # Two transactions call no billing service
 //!
 //! A call that aborts fails the transaction it is made in, and a billing
@@ -668,7 +677,8 @@ mod service {
 
     /// The disk price index: the spot price of disk averaged over a
     /// trailing window, with the running sum it is taken from. For any
-    /// service.
+    /// service. Of the block the call runs in, whether or not a
+    /// transaction has been billed in it.
     #[action]
     fn get_disk_index() -> DiskIndex {
         unimplemented!()
@@ -759,13 +769,10 @@ mod service {
         unimplemented!()
     }
 
-    #[action]
-    fn notifyBlock(block_num: BlockNum) {
-        unimplemented!()
-    }
-
     /// A notification called before the start of a transaction that specifies the primary
     /// actor responsible for the transaction. Used for any pre-tx initialization.
+    /// (The service brings its figures of a block up to the block being
+    /// built here: nobody reports a block's start to it.)
     #[action]
     fn prestartTx(actor: AccountNumber) {
         unimplemented!()
@@ -863,9 +870,12 @@ mod service {
     ) {
     }
 
-    /// The state of the network's resources, every 10 blocks. Disk
-    /// figures are billed bytes; prices are in the billing token's
-    /// smallest unit per MB (1,000,000 bytes).
+    /// The state of the network's resources at the start of a block
+    /// whose number is a multiple of 10. Disk figures are billed bytes;
+    /// prices are in the billing token's smallest unit per MB (1,000,000
+    /// bytes). Of every such block while a transaction is billed in
+    /// every block; where blocks pass without one, of the newest such
+    /// block passed alone.
     ///
     /// * `cpu_price`, `net_price`: the price of one billable unit of CPU
     ///   time and of network, in the billing token's smallest unit;
@@ -1100,7 +1110,7 @@ pub struct DiskParams {
     /// The target rate: the bytes a block the network means to let be
     /// taken from the market, net of what is given back.
     pub surge_target_rate: u64,
-    /// The blocks the network's rate is averaged over.
+    /// The blocks the network's rate is averaged over: 1 to 255.
     pub surge_blocks_avg: u32,
     /// The network surge falls while the average rate is under this, in
     /// parts per million of the target rate.
@@ -1376,7 +1386,8 @@ fn a_billing_event_is_these_bytes() {
 }
 
 /// THE NETWORK'S RESOURCES NOW: the data of the UI event this service
-/// emits to everybody once a block, at the block's start
+/// emits to everybody once in a block a transaction is billed in, with
+/// the figures of the block's start
 /// (gofractally/psibase#2445). It is stored nowhere and nothing on chain
 /// depends on it: a page that is open follows the figures from it without
 /// asking again. Disk figures are billed bytes; prices of disk are the
@@ -1556,8 +1567,8 @@ pub const CANDLE_INTERVALS: [u32; 4] = [7_200, 28_800, 86_400, 345_600];
 pub const CANDLE_MOST: u32 = 100;
 
 /// One bar of the network's resources (gofractally/psibase#2445): prices
-/// at the bucket's open, high, low and close, taken once a block, and how
-/// disk was allocated at its close. Prices of disk are the billing token's
+/// at the bucket's open, high, low and close, taken once in a block a
+/// transaction is billed in, and how disk was allocated at its close. Prices of disk are the billing token's
 /// smallest unit per MB; `cpu_*` and `net_*` are the price of one billable
 /// unit. The bar that is open is a row of the service; a bar that has
 /// closed is a history event (`candle2h`, `candle8h`, `candle1d`,

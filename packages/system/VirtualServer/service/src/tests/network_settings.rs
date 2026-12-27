@@ -24,11 +24,11 @@
 //! disk's parameters) are not this file's.
 //!
 //! WHY. A block's capacities are derived from the variables
-//! (`NetworkSpecs::update`), and every block's start divides the use of the
-//! block before by them (`RateLimitPricing::new_block`). The packages'
-//! release build does not check arithmetic: a difference below zero wraps
-//! to a huge capacity, and a capacity of 0 is a division by zero in the
-//! start of every block from then on, which no transaction could mend.
+//! (`NetworkSpecs::update`), and the first call of the service in every
+//! block divides the use of the block before by them (`roll::Rate::step`).
+//! The packages' release build does not check arithmetic: a difference
+//! below zero wraps to a huge capacity, and a capacity of 0 is a division
+//! by zero in every billed transaction from then on, which none could mend.
 //! And with billing on no transaction's time limit is more than the
 //! block's CPU capacity: under a capacity less than a transaction takes,
 //! none runs on a node that makes blocks.

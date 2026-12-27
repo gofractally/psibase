@@ -6634,9 +6634,9 @@ more cases:
   the first is what moves the surge multiplier at a block's start, and at the cap of the
   second an account pays the most surge there is); the bytes accrued to an account from
   the pool (no more is ever redeemed than its bytes paid for); a transaction's storage in
-  all and the count of unpaid bytes (figures to show, and the count runs at every block's
-  start); and the two surge fees where they are worked out (no fee so held is charged:
-  its total fails);
+  all and the count of unpaid bytes (figures to show, and the count runs wherever the
+  figures of a block's start are made); and the two surge fees where they are worked out
+  (no fee so held is charged: its total fails);
 - `Billable unit must be greater than 0` (NEW): `cpu_min_unit` and `net_min_unit`, which
   the service's own account sends as it sends its other prices, refuse 0. Use is divided
   by the unit. Before the refusal a unit of 0 for bandwidth was taken, and every
@@ -6676,8 +6676,8 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
   checks it; `init`, `set_specs` and `set_network_variables` call that function. And
   `NetworkVariables::set`, which `set_network_variables` calls first, checks the share
   and the factor it is handed before it keeps them. Where the capacity is read
-  (`cpu_limit`, a block's start) it is taken as it is stored: no chain exists whose
-  capacity was stored before the least, so no code holds a stored one to it.
+  (`cpu_limit`, the figures of a block's start) it is taken as it is stored: no chain
+  exists whose capacity was stored before the least, so no code holds a stored one to it.
   WHY 50 ms. The figure is to be many times what the transaction that sets the variables
   takes, on a slow producer too. The tree's own notes record a billed transaction
   stopped by the clock at a limit a few milliseconds over 5 ms, on a busy machine
@@ -6747,9 +6747,9 @@ capacities by a division by zero, in no words of the service, and keep nothing o
 One is a stored replay factor of 0 that no setter wrote, just above. The other is
 `setMaxProds` of the producers' service, which takes 0 (read in its Rust build): a
 block's bandwidth is divided by the most producers there may be, so with 0 there
-`set_specs` and `set_network_variables` fail until it is set again. Neither stops a
-block's start or any other transaction: the capacities a block's start divides by are
-the stored ones.
+`set_specs` and `set_network_variables` fail until it is set again. Neither stops
+any other transaction: the capacities the figures of a block's start are divided by are
+the stored ones. (No block's start calls the service: gofractally/psibase#3478.)
 
 The rate is set as that service's other prices are, by the service's own account: the
 action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it

@@ -248,6 +248,87 @@ write-only database is told to nobody.
 This is state, written by both forms of `transact` at the same points with
 the same bytes.
 
+### What the billing service of the package set does instead
+
+`vserver` had an action `notifyBlock(block_num)`, which `transact` called at
+every block's start: it moved the figures the service keeps of a block (the
+use of bandwidth and of CPU, averaged, with the adjuster of each price; the
+network's rate of taking disk, averaged, with the surge multiplier and its
+controller; the running sum of the disk index and its points; the open
+bars). THE ACTION IS GONE (gofractally/psibase#3478). The service keeps the
+figures with the block and the time they are of, and brings them up to a
+later block itself. This is state every node computes the same, so the rule
+is given whole.
+
+- THE MARKER is two fields of the surge figures in the disk pricing row:
+  `block` (u32), and `time_us` (i64, NEW: the row is 8 bytes longer), the
+  time of that block in microseconds since 1970. `startBilling` sets them to
+  the block it runs in.
+- WHERE. At the top of each of the six calls `transact` makes in a
+  transaction (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
+  `finishTx`, `sysStored`), and before any other write of one of the rows
+  named above: the status row is read, and where its block `B` is later than
+  the marker's block `M`, the figures are rolled and stored, with the marker
+  at `B` and `B`'s time. For a billed transaction that is in `prestartTx`,
+  and what is stored there is the system's own (the section before this
+  one).
+- THE BLOCKS PASSED are `n = B - M`, numbered `j = 1 .. n`. With `T` the
+  microseconds from `time_us` to `B`'s time (0 where that is not later),
+  `each = T / n` and `rest = T % n` in whole numbers, block `j` is taken to
+  be at `time_us + rest + each * j` microseconds, and an adjuster is handed
+  that time cut down to the whole second. (A block's time is whole seconds.
+  For blocks at an even pace of whole seconds these are the blocks' own
+  times.)
+- EACH BLOCK PASSED does what the call at its start did, in the same lines:
+  the use counted enters the average over the last blocks, `(use + (N - 1)
+  * average) / N`, the average as parts per million of the capacity (of the
+  target rate, for disk) is counted into the adjuster at the block's time,
+  and the use counted is set to 0. Block 1 takes in the use counted since
+  the figures were written; every later one a use of 0.
+- AT ONCE, WITH THE SAME RESULT. A figure is stepped block by block while
+  its average is above 0 or a use is counted. From there on each step is a
+  use of 0 counted into the adjuster, and all the blocks left are two
+  operations of the adjuster: one at the first of them whose time is a
+  window or more after the adjuster's last update (none where there is no
+  such block), and one at the last. The index's running sum grows by `n`
+  times the spot price, modulo 2^64. A point of it is due at the first block
+  passed that is `max(index_window_blocks / 16, 1)` blocks or more after the
+  last point kept, and every that many blocks from there; the points the
+  window of the last point made has left behind are dropped but one, and of
+  the points due only those are made that this keeps.
+- THE BOUND. `N` is at most 255: 8 bits for bandwidth and CPU, and
+  `set_disk_params` refuses a `surge_blocks_avg` over 255 (NEW: `surge_blocks_avg
+  must be at most 255`). The largest 64-bit average over 255 blocks is at 0
+  after 10,027 steps of a use of 0. So a roll takes at most 10,028 single
+  steps and then one closed step for each of the three figures, whatever
+  `n` is, and makes at most 32 points.
+- ONCE A ROLL, NOT ONCE A BLOCK: the history event `block_summary` is
+  emitted for the newest block passed whose number is a multiple of 10,
+  with the figures as that block's start left them (the roll is taken in
+  two parts there); the open bars take one sample, of block `B`, and a bar
+  whose bucket that sample is not in is emitted as closed.
+- A READ STORES NOTHING and is answered with the figures rolled in memory to
+  the block it runs in, by the same arithmetic: a query, a quote, the index
+  (`get_disk_index`), a price. `can_push_tx` answers by the stored row of
+  bandwidth, with a use of 0 where the marker is of an earlier block.
+
+WHAT CHANGES IN STATE against a call at every block's start. The rows named
+are written by the first billed transaction of a block and not by the
+block's start: after a block with no billed transaction they are as the
+last billed transaction left them. What the roll stores is in the system's
+bytes of the transaction it runs in, and no longer among what blocks'
+starts stored. Where the blocks passed were not at an even pace of whole
+seconds, an adjuster may take a window in a block earlier or later than
+it did by the blocks' own times; the time passed in all is the same. The
+history has `block_summary` for one tenth block of a stretch without a
+billed transaction, not for each; the bars have one sample for it.
+
+The arithmetic is one file with no state (`service/src/roll.rs` of the
+package), and its tests step the old lines block by block against it, at 1,
+2, the window, the window + 1, ten windows and 3,000 blocks passed, and
+count the steps from the largest figures over 4,000,000,000 blocks
+(`service/src/tests/roll.rs`).
+
 ## What is gone
 
 Under the rule before this one (gofractally/psibase#2437) a row cost

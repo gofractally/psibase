@@ -49,9 +49,9 @@ impl NetworkVariables {
         // THE SYSTEM'S SHARE OF THE SECOND LEAVES A BLOCK AT LEAST 1 NS OF
         // CPU. A block's CPU capacity is what is left of the second after
         // the share, divided by the replay factor
-        // (`NetworkSpecs::derive_cpu`), and every block's start divides by
-        // it: at 0 no block after this one would start, and no
-        // transaction could set the share back. The quotient is at least
+        // (`NetworkSpecs::derive_cpu`), and the first call of the service
+        // in every block divides by it: at 0 no billed transaction after
+        // this block would run, and none could set the share back. The quotient is at least
         // 1 exactly when what is left is at least the divisor; a share
         // above the second leaves nothing.
         assert!(
