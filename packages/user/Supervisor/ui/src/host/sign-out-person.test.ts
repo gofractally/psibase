@@ -701,7 +701,7 @@ describe("the chooser's row", () => {
         expect(main).toMatch(/logIn: async \(account, other = false\) => \{\s*\/\/[^\n]*\n\s*chooseOtherWay\(other\);\s*renderWelcome\(\);\s*\$<HTMLInputElement>\("start-name"\)\.value = account;\s*await signIn\(\);/);
         // The mark is taken away by a log-in that opened the account, and set from the frame's note as the page starts.
         expect(main).toMatch(/setCurrent\(name\);\s*\/\/[^\n]*\n\s*markSignedOut\(name, false\);/);
-        expect(main).toMatch(/takeUpLeft\(\{ entered: appsEnteredAs, leave: \(app\) => rememberChoice\(app, undefined\), mark: \(account\) => markSignedOut\(account, true\) \}\)/);
+        expect(main).toMatch(/takeUpLeft\(\{ entered: appsEnteredAs, leave: \(app\) => rememberChoice\(app, undefined\), mark: \(account\) => markSignedOut\(account, true\), stands: \(account\) => markKeyStands\(account, true\) \}\)/);
         // And the session of each app taken up so is ended from the page's side: its key store's part where it has a session to call by, and the app's own host's cookie.
         expect(main).toMatch(/const leftElsewhere = window\.top === window \? takeUpLeft\(/);
         expect(main).toMatch(/await endLeft\(leftElsewhere, \{ logout: session \? logoutFor : undefined, drop: async \(app\) => dropHostSession\(await resolveAppOrigin\(app\)\) \}\);/);

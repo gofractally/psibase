@@ -20,6 +20,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { adopting, bringing, loggingIn } from "./adopt-tries";
 import { DEVICE_KEY, markedSignedOut } from "./device-mark";
 import { bytesToHex, hexToBytes } from "./key-format";
+import { forgets } from "./key-stands";
 import { type RemoveDoors } from "./remove-here";
 import {
     type ListedAccount,
@@ -36,6 +37,7 @@ import {
     adoptInVault,
     chooseOtherWay,
     dropBroughtInVault,
+    forgetVaultKey,
     keepBroughtInVault,
     leaveWayToVault,
     noteFor,
@@ -780,6 +782,18 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
 });
 
 /**
+ * THE FORGETS THIS PAGE ASKS OF THE VAULT FOR AN ACCOUNT, AND WHAT WAITS FOR THEM (key-stands.ts; gofractally/
+ * psibase#3400): ONE for the document, so that a key stored through either door below waits for a forget of that
+ * account asked anywhere on the page (the start's own retry, "Try again", "Sign out of this browser"), and names the
+ * account no longer once it is stored.
+ */
+export const keyForgets = forgets({
+    forget: (account) => forgetVaultKey(account),
+    unmark: (account) => markKeyStands(account, false),
+    warn: (...said) => console.warn(...said),
+});
+
+/**
  * Signs an account in to `app` with a key the visitor brought as a key
  * file (imported-key.ts). The key is theirs and was pasted into this page;
  * the vault keeps it from then on and signs with it.
@@ -788,30 +802,40 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
  * gofractally/psibase#3409). `host:crypto` hands the vault the same key once the plugins have checked the name and
  * the key, and names nobody: kept by that alone, the key was nobody's to the vault, and stayed when the account was
  * signed out of this browser. Where the plugins refuse the account, the vault takes the name off again.
+ *
+ * ONE OF THE TWO DOORS BY WHICH THESE PAGES STORE AN ACCOUNT'S KEY (`keyForgets.storing`; gofractally/psibase#3400):
+ * begun only once no forget of the account asked on this page is on its way; stored, the account is no longer named
+ * as one whose key the vault did not say it forgot. A store that fails leaves the name.
  */
 export const adoptFor = (app: string, account: string, activePem: string) =>
-    bringing({
-        keep: () => keepBroughtInVault(account, activePem),
-        adopt: () => adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true),
-        drop: (publicKey) => dropBroughtInVault(account, publicKey),
-        warn: (e) => console.warn(`sign-in: the vault did not take ${account}'s name off the key the plugins refused:`, e),
-    });
+    keyForgets.storing(account, () =>
+        bringing({
+            keep: () => keepBroughtInVault(account, activePem),
+            adopt: () => adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)), true),
+            drop: (publicKey) => dropBroughtInVault(account, publicKey),
+            warn: (e) => console.warn(`sign-in: the vault did not take ${account}'s name off the key the plugins refused:`, e),
+        }),
+    );
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
  * account's active key and keeps it in its own key store (passkey.ts
  * `adoptInVault`); the plugins are told the account is to be used here,
  * and sign its login with that key, in the vault.
+ *
+ * THE OTHER DOOR (`keyForgets.storing`, as `adoptFor`): a log-in with the passkey, a recovery, a new account, the
+ * passkey's list and a signing key replaced all store here.
  */
-export const adoptFromVault = async (
+export const adoptFromVault = (
     app: string,
     unlocked: Unlocked,
     account: string,
     keys: Pick<AccountKeys, "owner" | "active">,
-) => {
-    await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
-    await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)), true);
-};
+): Promise<void> =>
+    keyForgets.storing(account, async () => {
+        await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
+        await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)), true);
+    });
 
 /**
  * Logs an account in to `app`. One this browser lists that the plugins here have not met is told to them on the
