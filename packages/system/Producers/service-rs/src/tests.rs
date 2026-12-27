@@ -2469,6 +2469,17 @@ fn with_a_producer_whose_auth_fails(
 ) -> Result<(), psibase::Error> {
     network(chain, &[B, C], false)?;
     chain.new_account(X)?;
+    // A release of one account `root` owns, published by anybody.
+    let wren = account!("wren");
+    owned_by_root(chain, wren)?;
+    let code = marked(&module_of(chain, PRODUCERS), b"wren 1");
+    let tree = app_folder(wren, &[(SERVICE_FILE, &code)], "<p>wren 1</p>");
+    let out = publish(chain, X, "/release-1", &tree);
+    let release = release_of(
+        &out,
+        "1",
+        vec![of_account(&out, wren, &[(0, SERVICE_FILE, &code)])],
+    );
     // An account on `auth-sig` with no key record: that service ends
     // every transaction that asks it about this account. (Made while
     // the three producers are open accounts: the accounts service's own
@@ -2528,12 +2539,15 @@ fn with_a_producer_whose_auth_fails(
 
     // (3) A decision of each road is carried by the two, with the
     // failing producer in force: one the service makes by its own
-    // write, and those it makes through `root` (as Transact, as the
+    // write, and those it makes through `root` (as Transact; as an
+    // account of a release, with the file store and SetCode; as the
     // accounts service).
+    let named = NamedAs(by(0, naming(good[0], &release))).get()?;
     let roads = [
         Change::MaxProducers(20),
         Change::SnapshotInterval(3_600),
         Change::MaxBlockSize(1 << 20),
+        Change::Upgrade { release: named },
         Change::Freeze(X),
     ];
     for change in &roads {
@@ -2544,6 +2558,8 @@ fn with_a_producer_whose_auth_fails(
     assert_eq!(most(chain), Some(20));
     assert_eq!(snapshot_interval(chain), Some(3_600));
     assert_eq!(limits(chain).maxBlockSize, 1 << 20);
+    assert_eq!(code_of(chain, wren), Some(deployed(&code)));
+    assert_eq!(pages_of(chain, wren), Some(out.of(wren)));
     assert!(frozen(chain, X).is_some());
     assert_eq!(in_force(chain), vec![A, B, C]);
 
