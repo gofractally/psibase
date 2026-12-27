@@ -8,7 +8,9 @@
   "refused as a whole: a length that is no multiple of 40; a hash of 32 zero bytes (it names no code); the same account twice (with the same hash or with another)",
   "accepted: two accounts with the same hash (two checker accounts may hold one code); an account the reader does not know (kept as it is, never looked up); a hash of which a part is zero bytes (no part of a hash is read by itself)",
   "`packed` is the whole answer; `entries` (accepted cases) is what it says, in its order: `account` is the account's number as a decimal string, `codeHash` 64 hex digits; `why` (refused cases) is for a reader and is not compared",
-  "the hashes are those of code-hash.json"
+  "`account` is a whole number of 64 bits, written as decimal text because a number of 53 bits does not hold it; in `packed` it is least significant byte first",
+  "the hashes are those of `codes` in code-hash.json, which are of bytes that are not compressed; on a chain a hash in this answer is of the compressed bytes (code-hash.json, `rule`)",
+  "ONE HASH IS MADE UP: the one whose first eight bytes are zero is verify-r1's with those bytes set to zero, and is another than the made-up hash of code-hash.json's own such case"
  ],
  "cases": [
   {

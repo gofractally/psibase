@@ -1,10 +1,15 @@
 {
  "about": "gofractally/psibase#3275: verify code is named by the hash of its bytes, all 32 of them, and by nothing shorter. Bytes are lower-case hex.",
  "rule": [
-  "codeHash = SHA-256(the code's bytes as they are stored: the compressed module); the hash does not look inside the bytes, and the `code` of the cases below is not compressed",
+  "codeHash = SHA-256(the code's bytes as they are stored); the hash does not look inside the bytes",
+  "ON A CHAIN the bytes that are stored are the module COMPRESSED, one Brotli stream (stored-code.json): a chain's codeHash is the hash of that stream and never of the bare module. A reader that hashes a bare module gets a hash no node knows",
+  "IN THIS FILE the `code` of each case is NOT compressed, and its codeHash is of those bare bytes as they stand. A reader that compresses them first gets other hashes here",
   "a claim names the code that checks it by the 32 bytes of codeHash; no part of them stands for the whole, and nothing finds code by fewer",
-  "32 zero bytes name no code",
-  "an action that names code, and no account, is entered with sender 0, service 0 and the hash as the first 32 bytes of its data (`entry`)"
+  "32 zero bytes name no code, and nothing else names none: a hash whose first eight bytes are zero is a hash like any other (the third case of `entry`)",
+  "an action that names code, and no account, is entered with sender 0, service 0 and the hash as the first 32 bytes of its data (`entry`)",
+  "`entry` gives ONE action as TWO values, on purpose: `action` is what a trace shows (the hash in front of the data), `handed` is what the code receives (the same without the 32 bytes). A reader of traces wants the first",
+  "an offset counts from the start of the fixed part it stands in, the byte after that part's 4-byte size: what follows a fixed part of 40 (`args`) or of 28 (an action) stands at that same number (signed-transaction.json, `rule`)",
+  "the numbers of accounts and of methods are packed bytes, least significant first, typed into the program that wrote this file. Names with their numbers are in account-names.json beside this file (some accounts) and in doc/method-names/names.csv (methods: `id`, most significant digit first)"
  ],
  "codes": [
   {

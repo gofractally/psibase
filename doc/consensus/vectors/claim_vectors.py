@@ -504,7 +504,22 @@ def signed_transaction_file():
                  "refBlockIndex under 128 names the newest block whose number has those low 7 "
                  "bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has "
                  "those low 7 bits; the first block of a chain is 2, and it stands for the multiple "
-                 "0 until block 1,048,576 takes that slot; a slot never written names nothing"],
+                 "0 until block 1,048,576 takes that slot; a slot never written names nothing",
+                 "a claim = 24000000 | codeHash | 24000000 | rawData: 36 as a u32 (the size of "
+                 "its fixed part: the 32 bytes and one offset), the 32 bytes of the hash of the "
+                 "code that checks the claim, 36 again (where rawData begins), then rawData to "
+                 "the end of the claim",
+                 "a claim whose fixed part is 12, the form before the whole hash, is REFUSED "
+                 "where a transaction is read: it is never read as a shorter claim",
+                 "every size and every offset is a u32, least significant byte first. A record "
+                 "begins with the size of its fixed part, and an offset in that part counts "
+                 "from the START OF THE FIXED PART, which is the byte after the size: so what "
+                 "follows a fixed part of 36 (a claim), of 28 (an action) or of 8 (the record "
+                 "that is pushed) stands at that same number. In a list of records each offset "
+                 "counts from the start of the list",
+                 "the hashes in the claims of this file are of two of the `codes` of "
+                 "code-hash.json, bytes that are not compressed: they name no code that a "
+                 "chain stores, and nothing in this file needs them to. Do not look them up"],
         "header": header_cases,
         "signingHead": heads,
         "headNamed": head_named_cases,
@@ -921,14 +936,31 @@ def code_hash_file():
     return {
         "about": "gofractally/psibase#3275: verify code is named by the hash of its bytes, all "
                  "32 of them, and by nothing shorter. Bytes are lower-case hex.",
-        "rule": ["codeHash = SHA-256(the code's bytes as they are stored: the compressed module); "
-                 "the hash does not look inside the bytes, and the `code` of the cases below is "
-                 "not compressed",
+        "rule": ["codeHash = SHA-256(the code's bytes as they are stored); the hash does not look "
+                 "inside the bytes",
+                 "ON A CHAIN the bytes that are stored are the module COMPRESSED, one Brotli "
+                 "stream (stored-code.json): a chain's codeHash is the hash of that stream and "
+                 "never of the bare module. A reader that hashes a bare module gets a hash no "
+                 "node knows",
+                 "IN THIS FILE the `code` of each case is NOT compressed, and its codeHash is of "
+                 "those bare bytes as they stand. A reader that compresses them first gets other "
+                 "hashes here",
                  "a claim names the code that checks it by the 32 bytes of codeHash; no part of "
                  "them stands for the whole, and nothing finds code by fewer",
-                 "32 zero bytes name no code",
+                 "32 zero bytes name no code, and nothing else names none: a hash whose first "
+                 "eight bytes are zero is a hash like any other (the third case of `entry`)",
                  "an action that names code, and no account, is entered with sender 0, service 0 "
-                 "and the hash as the first 32 bytes of its data (`entry`)"],
+                 "and the hash as the first 32 bytes of its data (`entry`)",
+                 "`entry` gives ONE action as TWO values, on purpose: `action` is what a trace "
+                 "shows (the hash in front of the data), `handed` is what the code receives "
+                 "(the same without the 32 bytes). A reader of traces wants the first",
+                 "an offset counts from the start of the fixed part it stands in, the byte "
+                 "after that part's 4-byte size: what follows a fixed part of 40 (`args`) or of "
+                 "28 (an action) stands at that same number (signed-transaction.json, `rule`)",
+                 "the numbers of accounts and of methods are packed bytes, least significant "
+                 "first, typed into the program that wrote this file. Names with their numbers "
+                 "are in account-names.json beside this file (some accounts) and in "
+                 "doc/method-names/names.csv (methods: `id`, most significant digit first)"],
         "codes": [{"name": name, "code": hx(code), "codeHash": hx(code_hash(code))}
                   for name, code in codes],
         "entry": {"note": "how a node enters the code a claim names, to check one proof: ONE "
@@ -1036,7 +1068,15 @@ def checkers_file():
                  "`packed` is the whole answer; `entries` (accepted cases) is what it says, in "
                  "its order: `account` is the account's number as a decimal string, `codeHash` "
                  "64 hex digits; `why` (refused cases) is for a reader and is not compared",
-                 "the hashes are those of code-hash.json"],
+                 "`account` is a whole number of 64 bits, written as decimal text because a "
+                 "number of 53 bits does not hold it; in `packed` it is least significant byte "
+                 "first",
+                 "the hashes are those of `codes` in code-hash.json, which are of bytes that are "
+                 "not compressed; on a chain a hash in this answer is of the compressed bytes "
+                 "(code-hash.json, `rule`)",
+                 "ONE HASH IS MADE UP: the one whose first eight bytes are zero is verify-r1's "
+                 "with those bytes set to zero, and is another than the made-up hash of "
+                 "code-hash.json's own such case"],
         "cases": cases,
     }
 
