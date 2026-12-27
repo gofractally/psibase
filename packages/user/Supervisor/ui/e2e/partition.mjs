@@ -3695,6 +3695,7 @@ await step(h, `ITS KEY WENT ONCE MORE, IN A TAB THAT NEVER USED THE PASSKEY: ${H
     return `${H}'s key was replaced on the other browser once more, and the press was made in a new tab of this one. ${round.line}`;
 });
 
+// NOT RUN YET: written by reading; the first take that walks this step takes this line and the label's mark out.
 // AFTER A SIGN-OUT, WHAT A PASSKEY UNLOCKED BEFORE IT OPENS NOTHING (gofractally/psibase#3451). What a passkey unlocks
 // is held by the vault for ten minutes under a handle, which the sign-in page keeps for the tab and hands to the
 // vault's own page in that page's address. Signing out did not end it: for the rest of the ten minutes whoever sat
@@ -3755,7 +3756,7 @@ const loggedInAgainIntoHome = async (p, name, password) => {
 /** THE COOKIES OF THE VAULT'S HOST THAT HOLD A HOLD'S SECRET, BY NAME: the walk reads no value of one. */
 const holdSecretNames = async (p) => (await p.context.cookies(VAULT)).map((cookie) => cookie.name).filter((name) => name.startsWith("__Host-VH-"));
 const namesSaid = (names) => (names.length ? `${names.length} (${names.join(", ")})` : "none");
-await step(h, `AFTER A SIGN-OUT, WHAT A PASSKEY UNLOCKED BEFORE IT OPENS NOTHING: ${H} signs out in Home's own menu and logs in again on the sign-in page (the passkey, once), so that this tab keeps a handle that is seconds old; then ${H} signs out in Home's own menu once more, and the vault's own page is opened for Home as ${H} BY AN ADDRESS ALONE that carries the tab's own handle and the numbers of the account's keys, with a request for an app's pages and one for the sign-in pages' own copy, as any page can write them: IT ASKS FIRST; declined, nothing is handed over and no passkey is used; TOLD YES, THE PASSKEY IS ASKED FOR, ONCE, and then the keys are handed over. TOLD, NOT HELD: the account's epoch, and the cookies of the vault's host that hold a hold's secret (by name and number, never a value), before and after that sign-out. What comes is told here as it is found, and is held against the rule in the step after this one`, async () => {
+await step(h, `(NOT RUN YET, written by reading) AFTER A SIGN-OUT, WHAT A PASSKEY UNLOCKED BEFORE IT OPENS NOTHING: ${H} signs out in Home's own menu and logs in again on the sign-in page (the passkey, once), so that this tab keeps a handle that is seconds old; then ${H} signs out in Home's own menu once more, and the vault's own page is opened for Home as ${H} BY AN ADDRESS ALONE that carries the tab's own handle and the numbers of the account's keys, with a request for an app's pages and one for the sign-in pages' own copy, as any page can write them: IT ASKS FIRST; declined, nothing is handed over and no passkey is used; TOLD YES, THE PASSKEY IS ASKED FOR, ONCE, and then the keys are handed over. TOLD, NOT HELD: the account's epoch, and the cookies of the vault's host that hold a hold's secret (by name and number, never a value), before and after that sign-out. What comes is told here as it is found, and is held against the rule in the step after this one`, async () => {
     const which = "what a passkey unlocked before a sign-out";
     const told = [];
     let not;
