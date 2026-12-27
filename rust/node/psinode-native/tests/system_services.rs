@@ -5290,6 +5290,22 @@ fn chain_with_two_billers(name: &str, billing: Option<&str>) -> Chain {
 /// [`chain_with_two_billers`] with these services beside the usual ones
 /// (name, flags, code).
 fn chain_with_billers(name: &str, more: Vec<(&str, u64, Vec<u8>)>, billing: Option<&str>) -> Chain {
+    chain_with_billers_and_transact_on(name, more, billing, None)
+}
+
+/// [`chain_with_billers`], whose boot puts the account `transact` on this
+/// auth service, where one is given: on `auth-any`, a transaction that
+/// `transact` sends passes the check of its authority; on `auth-none` it
+/// does not. (On a chain of the packages `transact` answers to `root`, and
+/// `root` to the producers' strong threshold: the boot's test
+/// `transact_answers_to_root_and_root_to_the_producers_strong_threshold`
+/// holds that. Here only whether the check passes matters.)
+fn chain_with_billers_and_transact_on(
+    name: &str,
+    more: Vec<(&str, u64, Vec<u8>)>,
+    billing: Option<&str>,
+    transact_on: Option<&str>,
+) -> Chain {
     Chain::with_services(name, transact_wasm(), true, more, |bc| {
         let boot = Tapos {
             expiration: TimePointSec::from_ticks(3),
@@ -5308,6 +5324,14 @@ fn chain_with_billers(name: &str, more: Vec<(&str, u64, Vec<u8>)>, billing: Opti
                 )),
             ),
         ];
+        if let Some(auth) = transact_on {
+            actions.push(action(
+                "transact",
+                "accounts",
+                "setAuthServ",
+                psio::to_pssz(&(account(auth),)),
+            ));
+        }
         if billing.is_some() {
             actions.push(action(
                 "transact",
@@ -5326,6 +5350,15 @@ fn chain_with_billers(name: &str, more: Vec<(&str, u64, Vec<u8>)>, billing: Opti
 fn a_block_and_a_transaction(
     chain: &mut Chain,
 ) -> (psibase::TransactionTrace, psibase::TransactionTrace) {
+    a_block_and_a_transaction_expiring(chain, 5)
+}
+
+/// [`a_block_and_a_transaction`], the transaction expiring `ahead` seconds
+/// after the block's time (10 is the furthest a transaction may).
+fn a_block_and_a_transaction_expiring(
+    chain: &mut Chain,
+    ahead: i64,
+) -> (psibase::TransactionTrace, psibase::TransactionTrace) {
     let bc = chain.block();
     let start = bc.call_start_block().unwrap();
     let asks = action(
@@ -5334,7 +5367,8 @@ fn a_block_and_a_transaction(
         "getAuthOf",
         psio::to_pssz(&(account("alice"),)),
     );
-    let (trace, result) = bc.push_transaction(signed(tapos_of(chain, 5), vec![asks]), true, true);
+    let (trace, result) =
+        bc.push_transaction(signed(tapos_of(chain, ahead), vec![asks]), true, true);
     result
         .map_err(|e| e.what())
         .expect("the transaction is applied");
@@ -5384,14 +5418,16 @@ fn a_chain_that_set_no_billing_service_calls_none() {
 // reading action tells the account; set to the null account, it tells the
 // null account again, no row is left, and NOTHING IS CALLED FOR BILLING
 // ANY MORE: not at a block's start, not in a transaction, and no limit and
-// no clock is asked of `cpu-limit`. (While it was named all three were:
-// shown first, so that what is looked for is seen where it is.)
+// no clock is asked of `cpu-limit`. (While it was named a transaction's
+// calls were made and the clock was read: shown first, so that what is
+// looked for is seen where it is. A block's start calls no billing
+// service, named or not.)
 // And the door of before is closed: `resMonitoring`, which the service
 // took from the account `vserver`, turns nothing on.
 // FAULTS this fails from: the action taken from the service that is to
 // bill, or from the name `vserver`; `resMonitoring` still taken; the row
 // kept, with a mark for "off" or with the null account in it, where none
-// was set; the service that billed still told of a block's start, or the
+// was set; the service that billed still told of a transaction, or the
 // clock still read for it, after its name was taken away.
 #[test]
 fn only_the_account_transact_sets_the_billing_service() {
@@ -5436,13 +5472,10 @@ fn only_the_account_transact_sets_the_billing_service() {
         billing_answer(&mut chain),
         account("biller").value.to_le_bytes()
     );
-    // (named, it is told of a block's start and of a transaction, and the
-    // clock is read for it)
+    // (named, it is told of a transaction, and the clock is read for it;
+    // a block's start calls no billing service: gofractally/psibase#3478)
     let (start, trace) = a_block_and_a_transaction(&mut chain);
-    assert_eq!(
-        calls_of(&start, "biller"),
-        methods(&["notifyBlock", "finishTx"])
-    );
+    assert_eq!(calls_of(&start, "biller"), Vec::new());
     assert_eq!(calls_of(&trace, "biller").len(), 5);
     assert_eq!(calls_of(&trace, "cpu-limit"), methods(&["getCpuTime"]));
     // THE ROW'S FORM, which both builds of the service write and the
@@ -5486,10 +5519,12 @@ fn only_the_account_transact_sets_the_billing_service() {
 }
 
 // THE CALLS GO TO THE ACCOUNT THE ROW NAMES, which is not `vserver` here:
-// the same calls as before, in the same order, at the start of a block and
-// in a transaction, and none to `vserver`, which stands beside it.
+// the same calls as before, in the same order, in a transaction, and none
+// to `vserver`, which stands beside it. At the start of a block no billing
+// service is called, whatever its name (gofractally/psibase#3478).
 // FAULTS this fails from: a call still made to the account `vserver`; a
-// call left out for a service of another name; the block's start not told.
+// call left out for a service of another name; a call made at a block's
+// start.
 #[test]
 fn the_calls_of_billing_go_to_the_service_that_is_set() {
     let mut chain = chain_with_two_billers("billing-by-name", Some("biller"));
@@ -5497,8 +5532,8 @@ fn the_calls_of_billing_go_to_the_service_that_is_set() {
     let (start, trace) = a_block_and_a_transaction(&mut chain);
     assert_eq!(
         calls_of(&start, "biller"),
-        methods(&["notifyBlock", "finishTx"]),
-        "at the start of a block"
+        Vec::new(),
+        "at the start of a block: no billing service is called there"
     );
     assert_eq!(
         calls_of(&trace, "biller"),
@@ -5725,12 +5760,9 @@ fn the_set_makes_the_first_call_to_the_service_it_names() {
     assert_eq!(calls_of(&trace, "vserver"), Vec::new());
     assert_eq!(billing_service(&mut chain), Some(account("biller")));
 
-    // From the next block on it is told as a billing service is.
+    // From the next transaction on it is told as a billing service is.
     let (start, trace) = a_block_and_a_transaction(&mut chain);
-    assert_eq!(
-        calls_of(&start, "biller"),
-        methods(&["notifyBlock", "finishTx"])
-    );
+    assert_eq!(calls_of(&start, "biller"), Vec::new());
     assert_eq!(calls_of(&trace, "biller").len(), 5);
 }
 
@@ -5878,6 +5910,570 @@ fn what_is_stored_up_to_the_return_of_the_start_is_not_told() {
         "an account made after the set is told: {:?}",
         by_action[1]
     );
+}
+
+// A FAULTY BILLING SERVICE CANNOT STOP THE CHAIN (gofractally/psibase#3478).
+// A billing service is a network's own code, and Transact called it for
+// every transaction and at every block's start. If the service the row
+// names failed in one of those calls, every transaction failed with it,
+// the one that would name another service or none among them, and where
+// it failed at a block's start no block was made at all. Two rules:
+//
+// 1. THE ONE TRANSACTION. A transaction of exactly one action,
+//    `transact::setBillingService` sent by the account `transact`, makes
+//    NONE of the calls of a transaction to a billing service: not to the
+//    one that is named, not to the one it names. It is known by its form
+//    alone. Everything else is as for every transaction: its authority is
+//    checked, the default run limit is armed for it, it is recorded as
+//    applied, and a service it names is started (`startBilling`).
+// 2. A BLOCK'S START CALLS NO BILLING SERVICE: not for the block's number
+//    (`notifyBlock`, which is no call of the interface any more) and not
+//    to settle the node's own transaction (`finishTx`, `sysStored`). What
+//    that transaction stored is not lost to the service's count: see
+//    "THE BYTES OF A BLOCK'S START" below.
+//
+// What these tests show and what they do not: the Transact is the Rust
+// build, on the node's own test chains, with stand-in billing services.
+// The queue service, which is not to ask a billing service before it
+// hands such a transaction out, has a C++ build only and is on none of
+// these chains.
+
+/// THE ONE TRANSACTION, pushed in `bc` as a producer pushes a transaction:
+/// one action, `transact::setBillingService(service)`, sent by `transact`.
+/// Its trace, and whether it was applied.
+fn names_billing(
+    chain: &Chain,
+    bc: &Rc<BlockContext>,
+    service: Option<&str>,
+) -> (psibase::TransactionTrace, Result<(), String>) {
+    let sets = action(
+        "transact",
+        "transact",
+        "setBillingService",
+        billing_of(service),
+    );
+    let (trace, result) = bc.push_transaction(signed(tapos_of(chain, 5), vec![sets]), true, true);
+    (trace, result.map_err(|e| e.what()))
+}
+
+/// A transaction of alice's that asks the accounts service one thing.
+fn alice_asks() -> Action {
+    action(
+        "alice",
+        "accounts",
+        "getAuthOf",
+        psio::to_pssz(&(account("alice"),)),
+    )
+}
+
+// THE ONE TRANSACTION MAKES NO BILLING CALL, AND IS A TRANSACTION IN
+// EVERYTHING ELSE. With `biller` named, the transaction that names
+// `vserver` calls `biller` not at all and `vserver` once, to start it; no
+// clock is read (nobody is billed); its authority is checked; the default
+// run limit is armed; it is recorded, so it is refused a second time.
+// From the next transaction on `vserver` is told as a billing service is.
+// KNOWN BY ITS FORM: the same action beside another one, the same action
+// from another sender, and another action of `transact` from `transact`
+// are ordinary transactions, with every call.
+// FAULTS this fails from: a call made to the service that is named, or one
+// of a transaction's calls to the service being named, in the one
+// transaction; no start of the service it names; the run limit or the
+// record left out with the calls; a transaction that only holds the action
+// among others, or sends it as another account, let through without the
+// calls.
+#[test]
+fn the_transaction_that_names_the_billing_service_makes_no_billing_call() {
+    let more = vec![("vserver", 0, answers(None)), ("biller", 0, answers(None))];
+    let mut chain = chain_with_billers_and_transact_on(
+        "billing-one-transaction",
+        more,
+        Some("biller"),
+        Some("auth-any"),
+    );
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert_eq!(armed(&bc), None, "the start of the block");
+    let sets = signed(
+        tapos_of(&chain, 5),
+        vec![action(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("vserver")),
+        )],
+    );
+    let (trace, result) = bc.push_transaction(sets.clone(), true, true);
+    assert_eq!(result.map_err(|e| e.what()), Ok(()));
+    assert_eq!(
+        armed(&bc),
+        Some(DEFAULT_RUN_LIMIT),
+        "the run limit is armed as for every transaction"
+    );
+    assert_eq!(
+        calls_of(&trace, "biller"),
+        Vec::new(),
+        "the service that was named"
+    );
+    assert_eq!(
+        calls_of(&trace, "vserver"),
+        methods(&["startBilling"]),
+        "the service it names: started, and nothing else"
+    );
+    assert_eq!(
+        calls_of(&trace, "cpu-limit"),
+        Vec::new(),
+        "no clock is read where nobody is billed"
+    );
+    assert_eq!(
+        calls_of(&trace, "auth-any"),
+        methods(&["checkAuthSys"]),
+        "its authority is checked"
+    );
+    // (recorded as applied: the same transaction again is refused)
+    let (_, again) = bc.push_transaction(sets, true, true);
+    assert_eq!(
+        again.map_err(|e| e.what()),
+        Err("duplicate transaction".to_string())
+    );
+    chain.finish(bc);
+    assert_eq!(billing_service(&mut chain), Some(account("vserver")));
+    let (_, next) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(calls_of(&next, "vserver").len(), 5);
+    assert_eq!(calls_of(&next, "biller"), Vec::new());
+
+    // NOT OF THE FORM: the action beside another one. `vserver`, which is
+    // named, is called as for every transaction up to the action that
+    // names `biller`, and `biller` from its start on.
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let two = vec![
+        action(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("biller")),
+        ),
+        alice_asks(),
+    ];
+    let (trace, result) = bc.push_transaction(signed(tapos_of(&chain, 5), two), true, true);
+    assert_eq!(result.map_err(|e| e.what()), Ok(()));
+    chain.finish(bc);
+    assert_eq!(
+        calls_of(&trace, "vserver"),
+        methods(&["prestartTx", "setBillableAcc", "useNetSys"]),
+        "two actions"
+    );
+    assert_eq!(
+        calls_of(&trace, "biller"),
+        methods(&["startBilling", "useCpuSys", "finishTx"]),
+        "two actions"
+    );
+
+    // NOT OF THE FORM: the action alone, from another sender. It is an
+    // ordinary transaction, whose action is then refused.
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let alone = vec![action(
+        "alice",
+        "transact",
+        "setBillingService",
+        billing_of(None),
+    )];
+    let (trace, result) = bc.push_transaction(signed(tapos_of(&chain, 5), alone), true, true);
+    assert_eq!(
+        result.map_err(|e| e.what()),
+        Err("Wrong sender".to_string())
+    );
+    assert_eq!(
+        calls_of(&trace, "biller"),
+        methods(&["prestartTx", "setBillableAcc", "useNetSys"]),
+        "another sender"
+    );
+    // NOT OF THE FORM: another action of `transact`, from `transact`.
+    let other = vec![action(
+        "transact",
+        "transact",
+        "setRunLimit",
+        run_limit_of(DEFAULT_RUN_LIMIT),
+    )];
+    let (trace, result) = bc.push_transaction(signed(tapos_of(&chain, 5), other), true, true);
+    assert_eq!(result.map_err(|e| e.what()), Ok(()));
+    chain.finish(bc);
+    assert_eq!(calls_of(&trace, "biller").len(), 5, "another action");
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+}
+
+// ITS AUTHORITY IS CHECKED AS ALWAYS: on a chain whose account `transact`
+// is on an auth service that refuses, the one transaction is refused, with
+// the authority's words, and the service that is named stays named. The
+// service that is named is not called on the way to that check either.
+// FAULTS this fails from: the transaction of this form applied whoever
+// signed it, which would hand the choice of the billing service to
+// anybody; a billing call made before the check.
+#[test]
+fn the_transaction_that_names_the_billing_service_is_held_to_its_authority() {
+    let more = vec![("vserver", 0, answers(None)), ("biller", 0, answers(None))];
+    let mut chain = chain_with_billers_and_transact_on(
+        "billing-one-transaction-authority",
+        more,
+        Some("biller"),
+        Some("auth-none"),
+    );
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let (trace, result) = names_billing(&chain, &bc, None);
+    chain.finish(bc);
+    assert_eq!(
+        result,
+        Err("Authorization for transact -> transact::setbillingservice failed".to_string())
+    );
+    assert_eq!(calls_of(&trace, "auth-none"), methods(&["checkAuthSys"]));
+    assert_eq!(calls_of(&trace, "biller"), Vec::new());
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+}
+
+const FAULTY: &str = "this billing service is faulty";
+
+/// A BILLING SERVICE THAT IS FAULTY IN ONE CALL: called `call`, it ends in
+/// an abort with [`FAULTY`]. Every other call, its start among them,
+/// returns nothing.
+fn faulty_in(call: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{FAULTY}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    (if (i64.eq (local.get $method) (i64.const {call}))
+      (then (call $abort (i32.const 0) (i32.const {size}))))))"#,
+        call = MethodNumber::from(call).value as i64,
+        size = FAULTY.len(),
+    ))
+    .unwrap()
+}
+
+/// A chain whose billing service is faulty in `call`, from the service's
+/// naming to its removal:
+///
+/// * BLOCKS GO ON: a block starts, and the next ones do;
+/// * where `stops_a_transaction`, an ordinary transaction is refused with
+///   the service's own abort (the fault is there), and else it is applied
+///   (nobody makes that call);
+/// * THE ONE TRANSACTION takes the service away, and calls it nowhere;
+/// * TRANSACTIONS ARE TAKEN AGAIN, and nothing is called for billing.
+fn a_billing_service_faulty_in(call: &str, stops_a_transaction: bool) {
+    let name = format!("billing-faulty-{call}");
+    let more = vec![("biller", 0, faulty_in(call))];
+    let mut chain = chain_with_billers_and_transact_on(&name, more, None, Some("auth-any"));
+    // Named after the boot, by the account `transact`, in an action by
+    // itself (which is no transaction, so none of its calls is made).
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("biller"))
+        ),
+        Ok(Vec::new())
+    );
+
+    let bc = chain.block();
+    let start = bc.call_start_block().map_err(|e| e.what());
+    assert_eq!(start.err(), None, "{call}: a block starts");
+    let (_, result) =
+        bc.push_transaction(signed(tapos_of(&chain, 5), vec![alice_asks()]), true, true);
+    let result = result.map_err(|e| e.what());
+    if stops_a_transaction {
+        assert_eq!(result, Err(FAULTY.to_string()), "{call}: the fault");
+    } else {
+        assert_eq!(result, Ok(()), "{call}: nobody makes that call");
+    }
+    chain.finish(bc);
+
+    let bc = chain.block();
+    let start = bc.call_start_block().map_err(|e| e.what());
+    assert_eq!(start.err(), None, "{call}: the next block starts");
+    let (trace, result) = names_billing(&chain, &bc, None);
+    assert_eq!(result, Ok(()), "{call}: the one transaction");
+    assert_eq!(calls_of(&trace, "biller"), Vec::new(), "{call}");
+    chain.finish(bc);
+    assert_eq!(billing_row(&chain), None, "{call}");
+
+    let (start, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(calls_of(&start, "biller"), Vec::new(), "{call}");
+    assert_eq!(calls_of(&trace, "biller"), Vec::new(), "{call}");
+}
+
+// A BILLING SERVICE THAT FAILS IN ONE OF ITS CALLS, EACH IN TURN: blocks go
+// on, the one transaction takes it away, and transactions are taken again.
+// (`notifyBlock` was the call at a block's start: nobody makes it any
+// more, so a service that would fail in it stops nothing.)
+// FAULTS each fails from: the one transaction met by the call that fails,
+// so that the faulty service could never be taken away; for `finishTx` and
+// `notifyBlock`, the call made at a block's start, where its failure gives
+// the block up.
+#[test]
+fn a_billing_service_faulty_in_prestart_tx_is_taken_away() {
+    a_billing_service_faulty_in("prestartTx", true);
+}
+
+#[test]
+fn a_billing_service_faulty_in_set_billable_acc_is_taken_away() {
+    a_billing_service_faulty_in("setBillableAcc", true);
+}
+
+#[test]
+fn a_billing_service_faulty_in_use_net_sys_is_taken_away() {
+    a_billing_service_faulty_in("useNetSys", true);
+}
+
+#[test]
+fn a_billing_service_faulty_in_use_cpu_sys_is_taken_away() {
+    a_billing_service_faulty_in("useCpuSys", true);
+}
+
+#[test]
+fn a_billing_service_faulty_in_finish_tx_is_taken_away() {
+    a_billing_service_faulty_in("finishTx", true);
+}
+
+#[test]
+fn a_billing_service_faulty_in_notify_block_stops_nothing() {
+    a_billing_service_faulty_in("notifyBlock", false);
+}
+
+// THE BYTES OF A BLOCK'S START (gofractally/psibase#3478). A block's
+// start is a transaction of the node's own, and what it stores is told to
+// nobody when it ends: no billing service is called there. So that a
+// billing service's measure of what the chain holds does not drift,
+// Transact keeps what the node's own transaction stored, added less
+// removed, in ONE ROW OF ITS OWN (its table 8), and hands it on with the
+// settlement of the next transaction that is settled (in `finishTx`'s
+// `system`), taking the row away:
+//
+// * only while a billing service is named: a chain that names none writes
+//   no such row, and a service set back to none, or another one named,
+//   leaves none behind;
+// * only where a block's start stored something net: most starts store
+//   nothing and write nothing;
+// * added to what the row holds, where no transaction was settled since;
+// * the row's own bytes are in what it holds, from when it is made, and
+//   its removal is in the settlement that takes it: so what is told is
+//   what the starts stored, to the byte.
+
+/// The row in which Transact keeps what blocks' starts stored (the one
+/// row of its table 8), if it is there: the row as it lies, and what it
+/// holds, added and removed.
+fn start_bytes(chain: &Chain) -> Option<(Vec<u8>, u64, u64)> {
+    let bc = chain.block();
+    let row = bc
+        .db
+        .kv_get_raw(DbId::Service, &start_bytes_key())
+        .unwrap()?
+        .to_vec();
+    let (added, removed): (u64, u64) = psio::from_pssz(&row).expect("two counts");
+    Some((row, added, removed))
+}
+
+fn start_bytes_key() -> Vec<u8> {
+    psio::to_key(&(psibase::TRANSACTION_SERVICE, 8u16, 0u8))
+}
+
+/// [`start_bytes`] as one number: added less removed, 0 where no row is.
+fn start_bytes_net(chain: &Chain) -> i128 {
+    start_bytes(chain).map_or(0, |(_, added, removed)| added as i128 - removed as i128)
+}
+
+/// A block of `chain` in which nothing but its start runs: the start's
+/// trace.
+fn a_block_of_its_start_alone(chain: &mut Chain) -> psibase::TransactionTrace {
+    let bc = chain.block();
+    let start = bc.call_start_block().unwrap();
+    chain.finish(bc);
+    start
+}
+
+/// A block of `chain` with one transaction of alice's in it, which is
+/// applied: what its one settlement told `service` of the system's bytes,
+/// added less removed, and what its root action stored. (The transaction
+/// expires as late as one may, 10 seconds after its block: the record of
+/// it is not removed by a transaction of the ten blocks after it.)
+fn settled_in_a_block(chain: &mut Chain, service: &str) -> (i128, psibase::StorageUsage) {
+    let (start, trace) = a_block_and_a_transaction_expiring(chain, 10);
+    assert_eq!(calls_of(&start, service), Vec::new(), "at a block's start");
+    let mut settled = settled_with(&trace, service);
+    assert_eq!(settled.len(), 1, "one settlement");
+    let (by_action, system) = settled.remove(0);
+    assert_eq!(by_action.len(), 1, "one root action");
+    (
+        system.objectiveAdded as i128 - system.objectiveRemoved as i128,
+        by_action[0],
+    )
+}
+
+/// The snapshot interval of `chain` is set, by the account `transact`: 1
+/// second makes every block's start store a row (the snapshot it
+/// schedules), 0 none.
+fn snapshots_every(chain: &mut Chain, seconds: u32) {
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setSnapTime",
+            psio::to_pssz(&(seconds,))
+        ),
+        Ok(Vec::new())
+    );
+}
+
+// WHAT BLOCKS' STARTS STORED IS HANDED ON WITH THE NEXT SETTLEMENT, TO THE
+// BYTE. With a snapshot scheduled at every block's start, each start
+// stores one row of the same size (C). After one start the row holds C and
+// its own bytes (R); after two and three, C more each time and nothing
+// more of its own; no start calls the billing service. The transaction
+// after four starts is settled with four of them in the system's bytes,
+// beyond what a transaction's own settlement holds, and the row is gone;
+// the one after a single start with one. So the service is told 4 C and
+// then C: neither R more nor R less.
+// FAULTS this fails from: the start's bytes dropped (the service's measure
+// then drifts by every block's start); told again and again (the row not
+// taken away); a start's bytes replacing the row's instead of joining
+// them; the row's own bytes told as if the start had stored them, or their
+// removal told with nothing to match it; a call still made at the start.
+#[test]
+fn what_blocks_starts_stored_is_handed_on_with_the_next_settlement() {
+    let mut chain = chain_with_two_billers("billing-start-bytes", Some("biller"));
+    // (to a time at which the records of the boot's transactions have
+    // expired: a transaction removes up to two records that have, so the
+    // first ones here remove those, and no record expires again in the
+    // nine blocks below)
+    let bc = chain.block_at(100);
+    bc.call_start_block().unwrap();
+    chain.finish(bc);
+    settled_in_a_block(&mut chain, "biller");
+    settled_in_a_block(&mut chain, "biller");
+    // A TRANSACTION'S OWN: what its settlement holds of the system's
+    // bytes where no start stored anything (the record of the
+    // transaction), the same each time
+    assert_eq!(start_bytes(&chain), None);
+    let (before, _) = settled_in_a_block(&mut chain, "biller");
+    let (own, user) = settled_in_a_block(&mut chain, "biller");
+    assert_eq!(own, before, "no record is removed any more");
+    assert!(own > 0, "a transaction's record");
+    assert_eq!(user, psibase::StorageUsage::default());
+    assert_eq!(start_bytes(&chain), None);
+
+    snapshots_every(&mut chain, 1);
+    assert_eq!(
+        start_bytes(&chain),
+        None,
+        "the interval was set after the start"
+    );
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let start = a_block_of_its_start_alone(&mut chain);
+        assert_eq!(calls_of(&start, "biller"), Vec::new());
+        held.push(start_bytes_net(&chain));
+    }
+    let scheduled = held[1] - held[0];
+    assert!(
+        scheduled > 0,
+        "a start stores the row of a snapshot: {held:?}"
+    );
+    assert_eq!(held[2] - held[1], scheduled, "{held:?}");
+    // THE ROW'S OWN BYTES, once: what a row of its key and size counts for
+    let (row, _, _) = start_bytes(&chain).expect("the row");
+    let own_row = psibase::storage_cost(start_bytes_key().len() as u64, row.len() as u64) as i128;
+    assert_eq!(held[0], scheduled + own_row, "{held:?}");
+    // THE ROW'S FORM, which both builds of the service write: a record of
+    // two members, added and removed (one byte that says 16, then the two
+    // numbers).
+    assert_eq!(row.len(), 17);
+    assert_eq!(row[0], 16);
+
+    // The fourth start, and a transaction: four starts are told, exactly
+    let (told, user) = settled_in_a_block(&mut chain, "biller");
+    assert_eq!(user, psibase::StorageUsage::default());
+    assert_eq!(told - own, 4 * scheduled);
+    assert_eq!(start_bytes(&chain), None, "handed on, the row is gone");
+    // One start, and a transaction: one
+    let (told, _) = settled_in_a_block(&mut chain, "biller");
+    assert_eq!(told - own, scheduled);
+    assert_eq!(start_bytes(&chain), None);
+}
+
+// NO BILLING SERVICE, NO ROW: a chain that names none keeps nothing of its
+// blocks' starts, whatever they store. And a row that is there when the
+// service is taken away, or another one named, goes with it: the service
+// that comes counts what the chain holds at its own start.
+// FAULTS this fails from: the row written on every chain; a row left
+// behind by a service that no longer bills, which the next service named
+// would be told of as if it had happened in its time.
+#[test]
+fn a_chain_with_no_billing_service_keeps_nothing_of_its_blocks_starts() {
+    let more = vec![("vserver", 0, answers(None)), ("biller", 0, answers(None))];
+    let mut chain = chain_with_billers_and_transact_on(
+        "billing-start-bytes-none",
+        more,
+        None,
+        Some("auth-any"),
+    );
+    snapshots_every(&mut chain, 1);
+    for _ in 0..2 {
+        a_block_of_its_start_alone(&mut chain);
+        assert_eq!(start_bytes(&chain), None, "no service is named");
+    }
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(calls_of(&trace, "biller"), Vec::new());
+    assert_eq!(start_bytes(&chain), None);
+
+    // Named: the row is there after a start ...
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("biller"))
+        ),
+        Ok(Vec::new())
+    );
+    assert_eq!(start_bytes(&chain), None, "named after the block's start");
+    a_block_of_its_start_alone(&mut chain);
+    assert!(start_bytes(&chain).is_some());
+    // ... and ANOTHER SERVICE NAMED takes it away, by the one transaction
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert!(start_bytes_in(&bc).is_some());
+    let (_, result) = names_billing(&chain, &bc, Some("vserver"));
+    assert_eq!(result, Ok(()));
+    assert_eq!(start_bytes_in(&bc), None, "another service is named");
+    chain.finish(bc);
+    // ... and SET BACK TO NONE, the same, in an action by itself
+    a_block_of_its_start_alone(&mut chain);
+    assert!(start_bytes(&chain).is_some());
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(None)
+        ),
+        Ok(Vec::new())
+    );
+    assert_eq!(start_bytes(&chain), None, "set back to none");
+    assert_eq!(billing_row(&chain), None);
+    a_block_of_its_start_alone(&mut chain);
+    assert_eq!(start_bytes(&chain), None);
+}
+
+/// [`start_bytes`] as the block being built has it.
+fn start_bytes_in(bc: &BlockContext) -> Option<Vec<u8>> {
+    bc.db
+        .kv_get_raw(DbId::Service, &start_bytes_key())
+        .unwrap()
+        .map(|row| row.to_vec())
 }
 
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
