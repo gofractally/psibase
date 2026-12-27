@@ -2325,6 +2325,13 @@ psibase_package(
 # Above each name: who answers to it, as file:line.
 # NOT HERE: a name beginning `x-` (the accounts service gives that prefix to nobody who asks),
 # and `namemarket` (gofractally/psibase#3441; a line of generic-names.txt).
+# HELD BY tools/basesdk/check-tree.py, both ways. caller-apart: a name by which a plugin lets
+# a caller through is made by a package that the plugin's own package reaches, or is on this
+# list. held-unused: a name on this list is answered to, by a plugin or by a file that the
+# lines above it cite and that holds the name between quotes. The rule reads Rust: for a name
+# that only pages answer to (TypeScript) it checks no more than that, and the name is here by
+# hand. A line `# KEPT: why` keeps a name that nothing answers to any more, by decision.
+# held-unlisted: Minimal and the package index name this package.
 psibase_package(
     OUTPUT ${SERVICE_DIR}/BaseNames.psi
     NAME BaseNames
@@ -2391,6 +2398,8 @@ psibase_package(
         # view of.
         #   packages/user/Home/ui/src/carry.ts:193
         #   packages/user/Supervisor/ui/src/host/shell.ts:54
+        # KEPT: by decision, the name stays the network's also when the pages stop answering
+        # to it.
         cli
 )
 

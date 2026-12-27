@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fails when a kept file still names something tools/basesdk/removed-paths.txt removed,
 in a way that breaks a build, a test list or a link; and when a plugin lets a caller
-through by the name of an account that no package of the tree makes.
+through by the name of an account that no package of the tree makes, or that a chain with
+the plugin may be without.
 
 One line for each finding: file:line: [rule] what is named. Exit 1 if there is any.
 
@@ -39,8 +40,14 @@ What is looked at, and the rule each finding carries:
                                     README.md under doc/ or docs/, and in the top README.md
   tests, scripts,   package-asked   a package handed by name to a chain's boot or install
   walks                             list, which no build list declares
-  plugins           caller-unmade   an account's name in a plugin's list of callers (who
-                                    is let through by name) that no package makes
+  plugins           caller-unmade   an account's name by which a plugin lets a caller
+                                    through (a list of callers, a comparison with who
+                                    calls) and that no package makes
+                    caller-apart    such a name that is made, but by no package the
+                                    plugin's own package reaches, and that the package
+                                    BaseNames does not hold
+  the held names    held-unused     a name of the package BaseNames that nothing answers to
+                    held-unlisted   BaseNames, not named by Minimal or by the package index
   everything else   script-path     a tool, a script or a test that names a removed path
                     source-path     source code that does (an include, a file read)
                     data-path       a data file a tool reads that does
@@ -111,6 +118,9 @@ client-plugin, but for its tests folders, in these forms (caller-unmade):
   the list handed to a plugin's own helper: assert_caller and check_caller (the first
   argument), get_assert_top_level_app (the second)
   a constant list of names whose own name ends in CALLERS
+  a comparison of who calls with one fixed name (`get_sender() != "home"`,
+  `calling_app()? != card::LANDING`); the name is read as a list's constant is, or from
+  the file of that module's name in the client plugin runtime
 
 A name is what is quoted in the list. A constant written there is read where the file or
 its crate defines it, and so is a function without arguments that the file defines; a list
@@ -125,16 +135,34 @@ that only a removed package makes is not made. NOT READ: a list built while the 
 runs, or kept in another crate; the hosts (the broker, the terminal client, the
 supervisor's TypeScript); services, which the chain tells who calls.
 
---callers prints those findings alone (it reads the build lists, the manifests and the
-plugins only, and knows no removed package), and after them two REPORTS that are no
-findings. (caller-apart): a name whose account is made, but by a package that the plugin's
-own package does not name, itself or through what it names, so that a chain may hold the
-plugin without the account; with the sets (a package block that is only a list) that do.
-The plugin's package is the one whose block or manifest carries the plugin's crate, else
-the package of its folder. (caller-compared): each place a plugin compares who calls with
-one fixed name (`get_sender() != "home"`, `calling_app()? != card::LANDING`), with the
-name, read as a list's constant is or from the file of that module's name in the client
-plugin runtime, and whether a package makes it.
+A name that is made must also be THERE on a chain that has the plugin (caller-apart): made
+by a package that the plugin's own package names, itself or through what it names, or held
+by the package BaseNames, which the smallest set names. The plugin's package is the one
+whose block or manifest carries the plugin's crate, else the package of its folder, else the
+package that the nearest manifest above states (it reaches what that manifest names). A
+plugin in no package passes with held names only. A name beginning `x-` is passed: accounts
+gives that prefix to nobody who asks, and its package is a node's own, which no package of a
+chain names.
+
+BaseNames is the package of THE HELD NAMES: accounts without a service that the smallest set
+makes, so that a name code answers to is the network's on every chain. Its list is held both
+ways. A name on it must be answered to (held-unused): by a plugin, in one of the forms
+above, or by a file that the comment lines above the name in its block cite (a path; a
+`:line` after it is for the reader) and that holds the name between quotes. THAT IS THE
+LIMIT FOR PAGES: TypeScript is not read, so a name that only pages answer to is on the list
+by hand, and the rule checks no more than that a cited file still holds the name. A line
+`# KEPT: <why>` among those lines keeps a name that nothing answers to, by decision. And
+the package must be named by Minimal and by the list the package index is made from
+(held-unlisted): the sets with ReservedNames hold these names, and their look-alike
+spellings, only because that tool is given every package file on that list.
+
+--callers prints the findings of these four rules alone (it reads the build lists, the
+manifests and the plugins only, and knows no removed package), and after them REPORTS that
+are no findings. (held), (prefix): each place that passes by BaseNames or by `x-` alone,
+with the sets (a package block that is only a list) that have the plugin and no other maker
+of the account. (caller-compared): a comparison whose name is not read. (held-cited): a
+cited file that does not hold the name, while another answers to it. (held-kept): a name
+kept by decision that nothing answers to.
 
 A cmake TARGET is a removed name too, when a kept cmake file declared it by a plain name
 (ExternalProject_Add, add_custom_target, add_executable, add_library) in lines that named
@@ -151,7 +179,7 @@ data file can be passed over that way, never an entry of a build list.
 Not looked at: comments; prose and recorded evidence (*.md but for the document rule,
 doc/, docs/, *.csv, *.html); lock files, except with --locks. A name in CODE (a link in a
 page, an account a page shows) is not a finding of this check: it breaks no build. The one
-exception is a plugin's list of callers (caller-unmade).
+exception is a name by which a plugin lets a caller through, and the list of the held names.
 
 The whole tree is read with `git ls-files` and `git grep` only.
 
@@ -169,8 +197,8 @@ usage: check-tree.py [--pending-ok | --as-if-removed] [--locks] [--list FILE]
   --sets            reads the build lists and the manifests only: for each named package
                     (a set), every package it names and those name in turn, and whether
                     each is declared. Exit 1 when one is not.
-  --callers         the caller rule alone, and its two reports (above). Exit 1 when a
-                    list of callers names an account no package makes.
+  --callers         the caller rules and those of the held names alone, and their reports
+                    (above). Exit 1 on a finding.
   --self-test       every rule on a small made-up input that must fail, and on its mended
                     form, which must pass
 
@@ -1001,6 +1029,12 @@ CALLER_COMPARED = re.compile(r'(?:%s\s*[=!]=\s*%s|%s\s*[=!]=\s*%s)'
                              % (CALLER_ASKED, CALLER_FIXED, CALLER_FIXED, CALLER_ASKED))
 SERVICE_MACRO = re.compile(r'#\s*\[\s*(?:psibase\s*::\s*)?service\b\s*(\(|\])')
 RUNTIME = 'rust/psibase_client_plugin/src/'
+HELD = 'BaseNames'                 # the package of the names the base's code answers to
+HELD_IN = 'Minimal'                # the set that must name it: the smallest
+INDEXED = 'write_package_index'    # the list the index and the reserved names are made from
+CITED = re.compile(r'(?<![A-Za-z0-9_.@+/-])((?:[A-Za-z0-9_.@+-]+/)+[A-Za-z0-9_.@+-]+'
+                   r'\.[A-Za-z0-9]+)')
+KEPT = re.compile(r'#\s*KEPT:\s*\S')     # above a held name: kept by decision, and why
 
 
 def rust_code(text):
@@ -1434,14 +1468,33 @@ def length_of(name):
                                   if len(name) >= 8 else 'under the 8 that anybody may take')
 
 
-def check_callers(lists, accounts, removed=()):
-    """caller-unmade: a fixed name in a plugin's list of callers that no package of the
-    tree makes an account of. Said once for each place the name is written."""
+def standing_of(lists, compared=()):
+    """Every fixed name a plugin gives standing to, by the place the name is written:
+    {(file, line, name): [(the plugin's file, line, what is written there)]}. From the
+    lists of callers, and from the comparisons of who calls with one name that is read."""
     written = {}
     for path, line, what, names in lists:
         for name, at, number in names:
             if ACCOUNT.match(name):
                 written.setdefault((at, number, name), []).append((path, line, what))
+    for path, line, name, text in compared:
+        if name is not None and ACCOUNT.match(name):
+            written.setdefault((path, line, name), []).append(
+                (path, line, 'the comparison %s' % text))
+    return written
+
+
+def said_at(uses, at):
+    """Where a name is given standing, for a finding in the file `at`."""
+    path, line, what = uses[0]
+    where = '%s at %s' % (what, 'line %d' % line if path == at else '%s:%d' % (path, line))
+    return '%d places, the first %s' % (len(uses), where) if len(uses) > 1 else where
+
+
+def check_callers(written, accounts, removed=()):
+    """caller-unmade: a fixed name a plugin gives standing to (`written`: standing_of)
+    that no package of the tree makes an account of. Said once for each place the name
+    is written."""
     found = []
     for (at, number, name), uses in sorted(written.items()):
         if accounts.makers(name, removed):
@@ -1449,21 +1502,41 @@ def check_callers(lists, accounts, removed=()):
         gone = accounts.makers(name)
         why = 'made only by %s, which is removed' % ', '.join(gone) if gone \
             else 'no package of the tree makes the account'
-        path, line, what = uses[0]
-        where = '%s at %s' % (what, 'line %d' % line if path == at else '%s:%d' % (path, line))
-        if len(uses) > 1:
-            where = '%d lists, the first %s' % (len(uses), where)
         found.append(Finding(at, number, 'caller-unmade',
                              '%s, a caller let through by name in %s (%s): %s'
-                             % (name, where, length_of(name), why)))
+                             % (name, said_at(uses, at), length_of(name), why)))
     return found
 
 
-def callers_undepended(lists, accounts, graph, crate_names):
-    """For a report (caller-apart): a name in a list of callers whose account is made,
+def held_names(accounts):
+    """{a name the package of the held names makes: where its block says it}."""
+    held = {}
+    for name, places in accounts.made.items():
+        for package, where in places:
+            if package == HELD:
+                held.setdefault(name, where)
+    return held
+
+
+def packages_at(manifests):
+    """{a folder: the package its Cargo.toml names}, for the manifests that name one."""
+    stated = {}
+    for path, text in manifests.items():
+        if text is not None and not path.startswith(NOT_DECLARING):
+            package = manifest_package(text)[0]
+            if package:
+                stated[folder_of(path)] = package
+    return stated
+
+
+def callers_apart(written, accounts, graph, crate_names, stated=None, removed=()):
+    """A name a plugin gives standing to (`written`: standing_of) whose account is made,
     but by no package that the plugin's own package names, itself or through what it
-    names. The plugin's package is the one whose block or manifest carries the plugin's
-    crate; where none says so, the package of the folder. `crate_names`: {a crate's
+    names: a chain may hold the plugin without the account. The makers counted are those
+    other than the package of the held names. The plugin's package is the one whose block
+    or manifest carries the plugin's crate; where none says so, the package of the
+    folder; else the package that the nearest manifest above states (`stated`:
+    packages_at), which reaches what that manifest names. `crate_names`: {a crate's
     folder: its name}. Returns [(path, line, name, the makers, the plugin's packages
     that do not reach one (None: its package is not known), the sets that hold such a
     package and no maker)]."""
@@ -1471,18 +1544,21 @@ def callers_undepended(lists, accounts, graph, crate_names):
 
     def reached(package):
         if package not in reach:
-            reach[package] = set(closure_of(graph, package)[0])
+            seen = set(closure_of(graph, package)[0])
+            if package not in graph.declared:          # only a manifest states it
+                for own, name, _, _ in graph.named:
+                    if own == package and name and '$' not in name:
+                        seen |= set(closure_of(graph, name)[0])
+            reach[package] = seen
         return reach[package]
-    written = {}
-    for path, line, what, names in lists:
-        for name, at, number in names:
-            if ACCOUNT.match(name) and accounts.makers(name):
-                written.setdefault((at, number, name), set()).add(path)
     found = []
-    for (at, number, name), paths in sorted(written.items()):
-        makers = accounts.makers(name)
+    for (at, number, name), uses in sorted(written.items()):
+        every = accounts.makers(name, removed)
+        if not every:
+            continue                                   # caller-unmade says that one
+        makers = [maker for maker in every if maker != HELD]
         carriers = set()
-        for path in paths:
+        for path in sorted(set(use[0] for use in uses)):
             folder = path
             while folder and folder not in crate_names:
                 folder = folder_of(folder)
@@ -1491,6 +1567,11 @@ def callers_undepended(lists, accounts, graph, crate_names):
             if not carried and len(parts) > 3 and '/'.join(parts[:2]) in PACKAGE_FOLDERS \
                     and parts[2] in graph.declared:
                 carried = [parts[2]]
+            folder = folder_of(path)
+            while not carried and folder:
+                if folder in (stated or {}):
+                    carried = [stated[folder]]
+                folder = folder_of(folder)
             carriers |= set(carried)
         lacking = sorted(c for c in carriers if not set(makers) & reached(c))
         if not carriers or lacking:
@@ -1501,8 +1582,96 @@ def callers_undepended(lists, accounts, graph, crate_names):
     return found
 
 
+def check_apart(written, accounts, graph, crate_names, stated=None, removed=()):
+    """caller-apart: a fixed name a plugin gives standing to whose account no package
+    that the plugin's own package reaches makes (callers_apart), and that the package of
+    the held names does not hold. A name beginning `x-` is passed: the accounts service
+    gives that prefix to nobody who asks, and the package that makes such an account is
+    a node's own, which no package of a chain names."""
+    held = held_names(accounts)
+    found = []
+    for at, number, name, makers, lacking, _ in callers_apart(written, accounts, graph,
+                                                              crate_names, stated, removed):
+        if name in held or name.startswith('x-'):
+            continue
+        if lacking is None:
+            why = 'made by %s, and the plugin is in no package, so that nothing says a ' \
+                'chain with the plugin has the account' % ', '.join(makers)
+        else:
+            why = 'made by %s, which %s does not name, itself or through what it names' \
+                % (', '.join(makers), ', '.join(lacking))
+        found.append(Finding(at, number, 'caller-apart',
+                             '%s, a caller let through by name in %s (%s): %s; and %s does '
+                             'not hold the name'
+                             % (name, said_at(written[(at, number, name)], at),
+                                length_of(name), why, HELD)))
+    return found
+
+
+def check_held(accounts, graph, cmake, written, text_of):
+    """held-unused: a name of the package of the held names that nothing read answers to:
+    no plugin gives it standing (`written`: standing_of), and no file named in the comment
+    lines above the name in its block holds the name between quotes; a line `# KEPT: why`
+    among them keeps such a name, by decision. held-unlisted: that package, declared, and
+    not named by the smallest set or by the list the package index is made from. `cmake`:
+    [(path, text)]; `text_of(path)`: a tracked file's text or None. Returns (the findings,
+    and for a report [(file, line, name, a file its lines cite that does not hold the
+    name; None for a name kept by decision that nothing answers to)])."""
+    found, stale = [], []
+    answered = set(name for _, _, name in written)
+    texts = dict(cmake)
+    for name, where in sorted(held_names(accounts).items()):
+        path, _, number = where.rpartition(':')
+        if not number.isdigit():
+            continue
+        lines = (texts.get(path) or '').split('\n')
+        at = int(number) - 2
+        cited, kept = [], False
+        while 0 <= at < len(lines) and lines[at].lstrip().startswith('#'):
+            cited += CITED.findall(lines[at])
+            kept = kept or bool(KEPT.match(lines[at].lstrip()))
+            at -= 1
+        quoted = re.compile('["\'`]%s["\'`]' % re.escape(name))
+        holding = [c for c in cited if quoted.search(text_of(c) or '')]
+        reading = set(use[0] for (_, _, other), uses in written.items() if other == name
+                      for use in uses)             # a plugin's file may name it by a constant
+        stale += [(path, int(number), name, c)
+                  for c in sorted(set(cited) - set(holding) - reading)]
+        if name in answered or holding:
+            continue
+        if kept:
+            stale.append((path, int(number), name, None))
+            continue
+        why ='none of the files the lines above it name holds "%s" (%s)' \
+            % (name, ', '.join(sorted(set(cited)))) if cited \
+            else 'the lines above it name no file that does'
+        found.append(Finding(path, int(number), 'held-unused',
+                             '%s, a name %s holds: nothing read answers to it: no plugin '
+                             'lets a caller of that name through, and %s' % (name, HELD, why)))
+    if HELD in graph.declared:
+        path, _, number = graph.declared[HELD].rpartition(':')
+        number = int(number) if number.isdigit() else 1
+        if HELD_IN in graph.declared and not any(
+                own == HELD_IN and name == HELD for own, name, _, _ in graph.named):
+            found.append(Finding(path, number, 'held-unlisted',
+                                 '%s is not named by %s (PACKAGE_DEPENDS): a chain of the '
+                                 'smallest set would be without the names' % (HELD, HELD_IN)))
+        indexed = False
+        for _, text in cmake:
+            for command, _, arguments in cmake_commands(text or ''):
+                if command.lower() == INDEXED and HELD in [a[0] for a in arguments]:
+                    indexed = True
+        if not indexed:
+            found.append(Finding(path, number, 'held-unlisted',
+                                 '%s is not on the list the package index is made from (%s): '
+                                 'no set could install it, and the reserved names would be '
+                                 'made without its names' % (HELD, INDEXED)))
+    return found, stale
+
+
 def show_callers(top):
-    """Prints the caller rule's findings, then the two reports that are not findings."""
+    """Prints the findings of the caller rules and of the held names, then the reports
+    that are not findings."""
     tracked = [name for name in removedlist.git(top, 'ls-files', '-z').split('\0') if name]
     known = set(tracked)
     texts = {}
@@ -1520,37 +1689,51 @@ def show_callers(top):
     runtime = [(name, text_of(name)) for name in tracked
                if name.startswith(RUNTIME) and name.endswith('.rs')]
     lists, compared = callers_of(plugins, crate_finder(manifests), runtime)
-    findings = check_callers(lists, accounts)
-    for finding in findings:
-        print(finding)
-    named = set(name for _, _, _, names in lists for name, _, _ in names if ACCOUNT.match(name))
-    print('check-tree: callers: %d findings; %d lists of callers in %d files of plugins name '
-          '%d accounts; the build lists and manifests make %d accounts'
-          % (len(findings), len(lists), len(set(path for path, _, _, _ in lists)), len(named),
-             len(accounts.made)))
+    written = standing_of(lists, compared)
     crate_names = dict((folder_of(name), manifest_names(text)[0])
                        for name, text in manifests.items() if text is not None)
-    apart = callers_undepended(lists, accounts, graph, crate_names)
-    print("check-tree: callers: REPORTED, no finding: %d names whose account is made by a "
-          "package that the plugin's own package does not name, itself or through what it "
-          "names (sets read: %s)" % (len(apart), ', '.join(accounts.sets) or 'none'))
-    for path, line, name, makers, lacking, without in apart:
-        print('%s:%d: (caller-apart) %s (%s) is made by %s, which %s; sets with the plugin '
-              'and without the account: %s'
-              % (path, line, name, length_of(name), ', '.join(makers),
-                 '%s does not name' % ', '.join(lacking) if lacking
-                 else "may not be named by the plugin's package, which is not known",
+    stated = packages_at(manifests)
+    unlisted, stale = check_held(accounts, graph, cmake, written, text_of)
+    findings = check_callers(written, accounts) \
+        + check_apart(written, accounts, graph, crate_names, stated) + unlisted
+    for finding in sorted(findings, key=Finding.key):
+        print(finding)
+    held = held_names(accounts)
+    print('check-tree: callers: %d findings; %d lists of callers and %d comparisons of who '
+          'calls, in %d files of plugins, name %d accounts; the build lists and manifests '
+          'make %d accounts; %s holds %d'
+          % (len(findings), len(lists), len(compared),
+             len(set(path for uses in written.values() for path, _, _ in uses)),
+             len(set(name for _, _, name in written)), len(accounts.made), HELD, len(held)))
+    passed = [row for row in callers_apart(written, accounts, graph, crate_names, stated)
+              if row[2] in held or row[2].startswith('x-')]
+    print("check-tree: callers: REPORTED, no finding: %d places that pass by %s or by the "
+          "prefix x- alone: no package that the plugin's own package names, itself or "
+          "through what it names, makes the account (sets read: %s)"
+          % (len(passed), HELD, ', '.join(accounts.sets) or 'none'))
+    for path, line, name, makers, lacking, without in passed:
+        print('%s:%d: (%s) %s (%s) is made %s; sets with the plugin and without that: %s'
+              % (path, line, 'held' if name in held else 'prefix', name, length_of(name),
+                 'by no other package' if not makers
+                 else 'by %s, which %s' % (', '.join(makers),
+                                           '%s does not name' % ', '.join(lacking) if lacking
+                                           else "the plugin's package, not known, may not name"),
                  ', '.join(without) or 'none'))
-    print('check-tree: callers: REPORTED, no finding: %d places a plugin compares who calls '
-          'with one fixed name' % len(compared))
-    for path, line, name, written in compared:
-        if name is None:
-            said = 'the name is not read'
-        elif accounts.makers(name):
-            said = '%s, made by %s' % (name, ', '.join(accounts.makers(name)))
+    unread = [(path, line, text) for path, line, name, text in compared if name is None]
+    print('check-tree: callers: REPORTED, no finding: %d comparisons of who calls whose '
+          'name is not read' % len(unread))
+    for path, line, text in unread:
+        print('%s:%d: (caller-compared) %s: the name is not read' % (path, line, text))
+    print('check-tree: callers: REPORTED, no finding: %d notes on the held names: a file that '
+          'the lines above a name cite and that does not hold it; a name kept by decision '
+          'that nothing answers to' % len(stale))
+    for path, line, name, cited in stale:
+        if cited:
+            print('%s:%d: (held-cited) %s: %s does not hold "%s"'
+                  % (path, line, name, cited, name))
         else:
-            said = '%s (%s), WHICH NO PACKAGE OF THE TREE MAKES' % (name, length_of(name))
-        print('%s:%d: (caller-compared) %s: %s' % (path, line, written, said))
+            print('%s:%d: (held-kept) %s: nothing read answers to it; kept by decision (KEPT)'
+                  % (path, line, name))
     return 1 if findings else 0
 
 
@@ -1964,8 +2147,17 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
                            dict((name, text_of(name)) for name in cargo),
                            lambda name: read(top, name) if name in known else None)
     plugins = dict((name, read(top, name)) for name in kept if is_plugin_source(name))
-    findings += check_callers(callers_of(plugins, crate_finder(cargo))[0], accounts,
-                              ctx.packages)
+    runtime = [(name, read(top, name)) for name in kept
+               if name.startswith(RUNTIME) and name.endswith('.rs')]
+    manifests = dict((name, text_of(name)) for name in cargo)
+    written = standing_of(*callers_of(plugins, crate_finder(cargo), runtime))
+    crate_names = dict((folder_of(name), manifest_names(text)[0])
+                       for name, text in manifests.items() if text is not None)
+    findings += check_callers(written, accounts, ctx.packages)
+    findings += check_apart(written, accounts, graph, crate_names, packages_at(manifests),
+                            ctx.packages)
+    findings += check_held(accounts, graph, [(name, text_of(name)) for name in cmake], written,
+                           lambda name: read(top, name) if name in known else None)[0]
     for name in kept:
         base = posixpath.basename(name)
         if name == 'APPS.toml':
@@ -2266,6 +2458,57 @@ SELF_CASES = [
     ('caller-unmade', 'packages/user/Kept/plugin/src/removed.rs',
      'assert_authorized_with_whitelist(FunctionName::set, vec!["gone-svc".into()])?;\n',
      'assert_authorized_with_whitelist(FunctionName::set, vec!["made-acct".into()])?;\n'),
+    # A comparison of who calls with one name gives the name the same standing as a list.
+    ('caller-unmade', 'packages/user/Kept/plugin/src/compared.rs',
+     'fn open() {\n    if Client::get_sender() != "gone-app" {}\n}\n',
+     'fn open() {\n    if Client::get_sender() != "kept" {}\n}\n'),
+    # A name whose account is made, but by a package the plugin's own does not reach
+    # (Kept names Other and Made, not Apart): in a list and in a comparison. Passed: a
+    # name the package BaseNames holds (`held`), and a name beginning `x-`.
+    ('caller-apart', 'packages/user/Kept/plugin/src/apart.rs',
+     'fn set() -> Result<(), Error> {\n'
+     '    assert_authorized_with_whitelist(FunctionName::set, vec!["apart".into()])?;\n'
+     '    if Client::get_sender() != "apart" {}\n}\n',
+     'fn set() -> Result<(), Error> {\n    assert_authorized_with_whitelist(\n'
+     '        FunctionName::set,\n'
+     '        vec!["other".into(), "made".into(), "held".into(), "x-local".into()],\n    )?;\n'
+     '    if Client::get_sender() != "other" {}\n}\n'),
+    # A plugin in no package: nothing says which accounts a chain with it has, so only a
+    # held name passes.
+    ('caller-apart', 'examples/loose/client-plugin/src/lib.rs',
+     'fn add() {\n    if host::sender() == "other" {}\n}\n',
+     'fn add() {\n    if host::sender() == "held" {}\n}\n'),
+    # A plugin of a package that only a manifest states (Stated, which names Kept): what
+    # that manifest names is what the package reaches.
+    ('caller-apart', 'examples/stated/client-plugin/src/lib.rs',
+     'fn add() {\n    if host::sender() == "apart" {}\n}\n',
+     'fn add() {\n    if host::sender() == "other" {}\n}\n'),
+    # A name the package BaseNames holds that nothing answers to: no plugin names it, and
+    # the file its lines name does not hold it (`paged` is held by a page, `held` by a
+    # plugin of the made-up tree). Passed: such a name under a line that says it is kept
+    # by decision (`stays`).
+    ('held-unused', 'CMakeLists.txt',
+     'psibase_package(\n    NAME BaseNames\n    PACKAGE_DEPENDS Kept\n    ACCOUNTS\n'
+     '        # Let through by a plugin\n        held\n'
+     '        # Pages only: packages/user/Kept/ui/src/page.ts:1\n        paged\n'
+     '        # A page named it once: packages/user/Kept/ui/src/page.ts:1\n        unused\n)\n'
+     'psibase_package(\n    NAME Minimal\n    PACKAGE_DEPENDS Kept BaseNames\n)\n'
+     'write_package_index(package-index ${SERVICE_DIR} 1 Kept BaseNames Minimal)\n',
+     'psibase_package(\n    NAME BaseNames\n    PACKAGE_DEPENDS Kept\n    ACCOUNTS\n'
+     '        # Let through by a plugin\n        held\n'
+     '        # Pages only: packages/user/Kept/ui/src/page.ts:1\n        paged\n'
+     '        # A page named it once: packages/user/Kept/ui/src/page.ts:1\n'
+     '        # KEPT: the name stays the network\'s though the page is gone\n        stays\n)\n'
+     'psibase_package(\n    NAME Minimal\n    PACKAGE_DEPENDS Kept BaseNames\n)\n'
+     'write_package_index(package-index ${SERVICE_DIR} 1 Kept BaseNames Minimal)\n'),
+    # The package of the held names, named neither by the smallest set nor by the index.
+    ('held-unlisted', 'CMakeLists.txt',
+     'psibase_package(\n    NAME BaseNames\n    PACKAGE_DEPENDS Kept\n    ACCOUNTS held\n)\n'
+     'psibase_package(\n    NAME Minimal\n    PACKAGE_DEPENDS Kept\n)\n'
+     'write_package_index(package-index ${SERVICE_DIR} 1 Kept Minimal)\n',
+     'psibase_package(\n    NAME BaseNames\n    PACKAGE_DEPENDS Kept\n    ACCOUNTS held\n)\n'
+     'psibase_package(\n    NAME Minimal\n    PACKAGE_DEPENDS Kept BaseNames\n)\n'
+     'write_package_index(package-index ${SERVICE_DIR} 1 Kept BaseNames Minimal)\n'),
 ]
 
 # For target-gone: a kept cmake file as it stood with the removed app, and as it is now.
@@ -2341,19 +2584,27 @@ SELF_SETS_MANIFEST = (
 # service crate `made` states no name (the plugin beside it has the crate's name too, and
 # is no service), its query service states `made+1` after a comment and a description of
 # another's service; `made-spare` and `made-acct` are its plain accounts. Apart makes
-# `apart` and GoneService, a removed package, `gone-svc`. DevDefault and TestDefault are
-# sets: only lists.
+# `apart` and GoneService, a removed package, `gone-svc`; XLocal, a node's own package,
+# `x-local`. BaseNames holds `held`, which a plugin of the tree lets through (held.rs), and
+# `paged`, which only a page names (page.ts). Minimal, DevDefault and TestDefault are sets:
+# only lists. Stated is a package that only a manifest states; it names Kept.
 SELF_CALLER_LISTS = (
     'psibase_package(\n    NAME Kept\n    ACCOUNTS spare # a plain account\n'
     '    SERVICE kept\n        SERVER r-kept\n'
     '        DATA ${Plugins_OUTPUT_FILE_kept_plugin} /plugin.wasm\n    SERVICE r-kept\n'
     '    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Kept/postinstall.json\n'
-    '    PACKAGE_DEPENDS "Other(^0.29.0)"\n)\n'
+    '    PACKAGE_DEPENDS "Other(^0.29.0)" Made\n)\n'
     'psibase_package(\n    NAME Other\n    SERVICE other\n)\n'
     'psibase_package(\n    NAME Apart\n    SERVICE apart\n)\n'
     'psibase_package(\n    NAME GoneService\n    SERVICE gone-svc\n)\n'
+    'psibase_package(\n    NAME XLocal\n    LOCAL\n    SERVICE x-local\n)\n'
     'cargo_psibase_package(\n    OUTPUT ${SERVICE_DIR}/Made.psi\n'
     '    PATH packages/user/Made\n)\n'
+    'psibase_package(\n    NAME BaseNames\n    PACKAGE_DEPENDS Kept\n    ACCOUNTS\n'
+    '        # Let through by a plugin\n        held\n'
+    '        # Pages only: packages/user/Kept/ui/src/page.ts:1\n        paged\n)\n'
+    'psibase_package(\n    NAME Minimal\n    PACKAGE_DEPENDS Kept BaseNames\n)\n'
+    'write_package_index(package-index ${SERVICE_DIR} 1 Kept Other BaseNames Minimal)\n'
     'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept Made\n)\n'
     'psibase_package(\n    NAME TestDefault\n    PACKAGE_DEPENDS Kept Apart\n)\n')
 SELF_CALLER_FILES = {
@@ -2362,6 +2613,14 @@ SELF_CALLER_FILES = {
         '  "data": {"name": "kept-acct", "authService": "auth-any"}},\n'
         ' {"sender": "kept", "service": "kept", "method": "init", "data": {"name": "no"}}]\n',
     'packages/user/Kept/plugin/Cargo.toml': '[package]\nname = "kept-plugin"\n',
+    'packages/user/Kept/plugin/src/held.rs':
+        'assert_authorized_with_whitelist(FunctionName::set, vec!["held".into()])?;\n',
+    'packages/user/Kept/ui/src/page.ts': 'export const PAGED_APP = "paged";\n',
+    'examples/stated/Cargo.toml':
+        '[package]\nname = "stated-pkg"\n\n[package.metadata.psibase]\n'
+        'package-name = "Stated"\n\n[package.metadata.psibase.dependencies]\n'
+        'Kept = "0.29.0"\n',
+    'examples/stated/client-plugin/Cargo.toml': '[package]\nname = "stated-plugin"\n',
     'packages/user/Made/Cargo.toml':
         '[package]\nname = "made-pkg"\n\n[package.metadata.psibase]\npackage-name = "Made"\n'
         'services = ["made"]\naccounts = [\n    "made-spare",\n]\n',
@@ -2379,8 +2638,8 @@ SELF_CALLER_FILES = {
         '#[psibase::service(name = "other", dispatch = false)]\nmod other {}\n'
         '#[psibase::service(\n    name = "made+1",\n    query = "Query"\n)]\nmod service {}\n',
 }
-# For the two reports: `other` is made by a package Kept names, `apart` and `made` by
-# packages it does not; and three comparisons of who calls with a fixed name: a quoted
+# For the reports: `other` and `made` are made by packages Kept names, `apart` by one
+# it does not; and three comparisons of who calls with a fixed name: a quoted
 # one, a constant of the runtime's that no package makes, and one that is not read.
 SELF_CALLER_REPORTS = (
     'fn set() -> Result<(), Error> {\n    assert_authorized_with_whitelist(\n'
@@ -2391,14 +2650,40 @@ SELF_CALLER_REPORTS = (
     '    if calling_app()? != logic::ELSEWHERE {}\n}\n')
 
 
-def self_callers(path, text, ctx):
-    """The caller rule on one plugin file of a case, beside the made-up rest of a tree."""
+def self_standing(path=None, text=None):
+    """(the manifests of the made-up tree, what its plugins give standing to), with one
+    more plugin file when a case gives it."""
     manifests = dict((name, body) for name, body in SELF_CALLER_FILES.items()
                      if name.endswith('Cargo.toml'))
-    accounts = accounts_of([('CMakeLists.txt', SELF_CALLER_LISTS)], manifests,
-                           SELF_CALLER_FILES.get)
-    lists, _ = callers_of({path: text}, crate_finder(manifests))
-    return check_callers(lists, accounts, ctx.packages)
+    plugins = dict((name, body) for name, body in SELF_CALLER_FILES.items()
+                   if is_plugin_source(name))
+    if path:
+        plugins[path] = text
+    return manifests, standing_of(*callers_of(plugins, crate_finder(manifests)))
+
+
+def self_callers(path, text, ctx):
+    """The caller rules on one plugin file of a case, beside the made-up rest of a tree."""
+    manifests, written = self_standing(path, text)
+    cmake = [('CMakeLists.txt', SELF_CALLER_LISTS)]
+    accounts = accounts_of(cmake, manifests, SELF_CALLER_FILES.get)
+    graph = packages_of(cmake, manifests)
+    crate_names = dict((folder_of(name), manifest_names(body)[0])
+                       for name, body in manifests.items())
+    return check_callers(written, accounts, ctx.packages) \
+        + check_apart(written, accounts, graph, crate_names, packages_at(manifests),
+                      ctx.packages) \
+        + check_held(accounts, graph, cmake, written, SELF_CALLER_FILES.get)[0]
+
+
+def self_held(path, text):
+    """The rules of the held names on one build list of a case, beside the made-up files
+    and plugins of a tree."""
+    manifests, written = self_standing()
+    cmake = [(path, text)]
+    return check_held(accounts_of(cmake, manifests, SELF_CALLER_FILES.get),
+                      packages_of(cmake, manifests), cmake, written,
+                      SELF_CALLER_FILES.get)[0]
 
 
 def self_packages(path, text, ctx):
@@ -2415,7 +2700,8 @@ def self_packages(path, text, ctx):
 def self_check(path, text, ctx):
     base = posixpath.basename(path)
     if is_cmake(path):
-        return check_cmake(path, text, ctx) + self_packages(path, text, ctx)
+        return check_cmake(path, text, ctx) + self_packages(path, text, ctx) \
+            + self_held(path, text)
     if base == 'Cargo.toml':
         return check_cargo(path, text, ctx) + self_packages(path, text, ctx)
     if path == 'APPS.toml':
@@ -2504,12 +2790,13 @@ def self_test():
     fine = made == {
         'spare': ['Kept'], 'kept': ['Kept'], 'r-kept': ['Kept'], 'kept-acct': ['Kept'],
         'other': ['Other'], 'apart': ['Apart'], 'gone-svc': ['GoneService'],
-        'made': ['Made'], 'made+1': ['Made'], 'made-spare': ['Made'], 'made-acct': ['Made']} \
+        'made': ['Made'], 'made+1': ['Made'], 'made-spare': ['Made'], 'made-acct': ['Made'],
+        'x-local': ['XLocal'], 'held': ['BaseNames'], 'paged': ['BaseNames']} \
         and accounts.makers('gone-svc', {'GoneService'}) == [] \
         and accounts.carried.get('kept-plugin') == ['Kept'] \
-        and accounts.sets == ['DevDefault', 'TestDefault']
+        and accounts.sets == ['Minimal', 'DevDefault', 'TestDefault']
     wrong += not fine
-    print('%s %-15s %-45s 11 accounts of 5 packages, by a block, a manifest, a service '
+    print('%s %-15s %-45s 14 accounts of 7 packages, by a block, a manifest, a service '
           'macro and newAccount: %d read' % ('ok   ' if fine else 'WRONG', 'the accounts',
                                              'what the packages of a tree make', len(made)))
     plugin = 'packages/user/Kept/plugin/src/lib.rs'
@@ -2518,12 +2805,12 @@ def self_test():
         [('rust/psibase_client_plugin/src/card.rs', 'pub const LANDING: &str = "gone-app";\n')])
     crate_names = dict((folder_of(name), manifest_names(body)[0])
                        for name, body in manifests.items())
-    apart = callers_undepended(lists, accounts, packages_of(lists_of, manifests), crate_names)
-    fine = apart == [(plugin, 4, 'apart', ['Apart'], ['Kept'], ['DevDefault']),
-                     (plugin, 4, 'made', ['Made'], ['Kept'], ['TestDefault'])] \
-        and not check_callers(lists, accounts)
+    apart = callers_apart(standing_of(lists), accounts, packages_of(lists_of, manifests),
+                          crate_names)
+    fine = apart == [(plugin, 4, 'apart', ['Apart'], ['Kept'], ['DevDefault', 'Minimal'])] \
+        and not check_callers(standing_of(lists), accounts)
     wrong += not fine
-    print('%s %-15s %-45s of 3 made accounts in a list, 2 are of packages the plugin\'s own '
+    print('%s %-15s %-45s of 3 made accounts in a list, 1 is of a package the plugin\'s own '
           'does not name: %s' % ('ok   ' if fine else 'WRONG', '--callers', plugin,
                                  ', '.join(row[2] for row in apart) or 'none'))
     fine = [(line, name) for _, line, name, _ in compared] == [(6, 'apart'), (7, 'gone-app'),
@@ -2588,7 +2875,8 @@ RULES = ('still-tracked', 'cmake-subdir', 'cmake-path', 'cmake-test', 'cmake-tar
          'package-dep', 'package-unknown', 'package-index', 'package-file', 'cargo-member',
          'cargo-path', 'cargo-dep',
          'cargo-profile', 'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'package-asked',
-         'caller-unmade', 'script-path', 'source-path', 'data-path', 'yarn-lock')
+         'caller-unmade', 'caller-apart', 'held-unused', 'held-unlisted', 'script-path',
+         'source-path', 'data-path', 'yarn-lock')
 
 
 def main(argv):
