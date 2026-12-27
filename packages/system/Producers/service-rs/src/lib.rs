@@ -1482,14 +1482,15 @@ pub mod service {
         }
     }
 
-    // Who is sent an open decision and its votes: the producers in force,
-    // and the account it is about (the candidate it would admit, the
-    // account it would freeze or unfreeze).
+    // Who is sent an open decision and its votes: the producers in force
+    // and the candidate it would admit, and nobody else. The account a
+    // `Freeze` or an `Unfreeze` names is not told before the vote
+    // carries; the end of every decision is said to anybody.
     fn readers(change: &Change, now: &InForce) -> Vec<AccountNumber> {
         let mut readers = now.names.clone();
-        if let Change::Admit(about) | Change::Freeze(about) | Change::Unfreeze(about) = change {
-            if !readers.contains(about) {
-                readers.push(*about);
+        if let Change::Admit(candidate) = change {
+            if !readers.contains(candidate) {
+                readers.push(*candidate);
             }
         }
         readers
