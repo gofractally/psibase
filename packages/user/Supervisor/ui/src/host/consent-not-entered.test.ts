@@ -4,8 +4,7 @@
 // the three it was. So that nobody reads the two names out of a sentence.
 //
 //   - `app` is the app WHOSE SESSION WAS ASKED and is not the account's: at the page's own address the page's app,
-//     the joined service, the app that keeps the permission; IN THE DOCK the dock's one session for every app; at the
-//     terminal page the terminal page's own.
+//     the joined service, the app that keeps the permission; IN THE DOCK the dock's one session for every app.
 //   - THE THREE SENTENCES ARE WORD FOR WORD WHAT THEY WERE: pages and tests read them.
 //   - every other refusal carries no such field, and a yes carries none;
 //   - `checkSubmit` puts the field on the Error it throws as a MARK (./failure.ts `notEnteredOf`).
@@ -56,14 +55,10 @@ describe("THE PAGE'S OWN SESSION is not the account's (`why` \"page\")", () => {
             expect(no.why).toBe("not-signed-in: shop is not entered as alice in this browser");
         }
     });
-    it("IN THE DOCK it is the dock's one session that was asked, and at the terminal page the terminal page's own: THAT app is named, not the app the page shows", async () => {
+    it("IN THE DOCK it is the dock's one session that was asked: THAT app is named, not the app the page shows", async () => {
         const dock = await refused([act("shop")], { shell: "home" }, { shop: "alice" });
-        const terminal = await refused([act("shop")], { shell: "cli" }, { shop: "alice", home: "alice" });
-        expect([dock.notEntered, terminal.notEntered]).toEqual([
-            { app: "home", account: "alice", why: "page" },
-            { app: "cli", account: "alice", why: "page" },
-        ]);
-        expect([dock.why, terminal.why]).toEqual(["not-signed-in: home is not entered as alice in this browser", "not-signed-in: cli is not entered as alice in this browser"]);
+        expect(dock.notEntered).toEqual({ app: "home", account: "alice", why: "page" });
+        expect(dock.why).toBe("not-signed-in: home is not entered as alice in this browser");
     });
 });
 

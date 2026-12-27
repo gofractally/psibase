@@ -150,7 +150,7 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
         expect(await check(refilled)).toMatch(/another service is not sent in the background/);
     });
 
-    it("ONLY FROM A PAGE THE DOCK CARRIES, under the dock's session: the person is told there. From the app's page at its own address, never, though the app is entered there and its switch is on; from the terminal page, at its own address or in the dock, never", async () => {
+    it("ONLY FROM A PAGE THE DOCK CARRIES, under the dock's session: the person is told there. From the app's page at its own address, never, though the app is entered there and its switch is on", async () => {
         expect(await check(cancel, { shell: "home" }, { entered: { home: "alice" } })).toBe("background");
         expect(await check(cancel, { shell: "home" }, { entered: { ex: "alice" } })).toMatch(/^not-signed-in: home is not entered as alice/);
         // AT ITS OWN ADDRESS there is no dock above the page to tell the person: refused, and the switch is not read for it.
@@ -158,8 +158,6 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
         const own = await checkHostTransaction(packed(cancel), claims({ shell: undefined }), stores);
         expect(!own.ok && own.why).toBe(NOT_TOLD);
         expect(asked).toEqual([]);
-        expect(await check(cancel, { shell: "cli" })).toMatch(/not used from the terminal page/);
-        expect(await check(cancel, { shell: "home", terminal: true })).toMatch(/not used from the terminal page/);
     });
 });
 

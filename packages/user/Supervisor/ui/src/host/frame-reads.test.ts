@@ -2,7 +2,7 @@
 // The dock's page asks an app's plugin for itself on a channel of its own (`dock/<app>`: the dock's, and no page of
 // the app). THERE A CALL ONLY READS UNLESS THE DOCK SAYS A PRESS OF THE PERSON IS BEHIND IT (`intent: true`), and a
 // live query only reads whatever is said: so a caller that says nothing opens nothing. Everywhere else (a page of an
-// app, at its own address or carried by the dock; the dock's own page with its own plugin; the terminal page) a call
+// app, at its own address or carried by the dock; the dock's own page with its own plugin) a call
 // is the page's own, as it was, whatever the message says. The frame decides, where the channel is known; the host
 // is handed the word (`reads`) and keeps it with the open call (host-reads-only.test.ts).
 // (The host here is a stand-in that records what it was handed.)
@@ -135,14 +135,36 @@ describe("everywhere else a call is the page's own, as it was, whatever the mess
         expect((await page.live({ reads: true })).reads).toBeUndefined();
     });
 
-    it("the terminal page, in the dock and at its own address: what the person types there is theirs, under that page's own narrower rule", async () => {
-        const inDock = opened("home", "9/t", { view: "shop", terminal: true });
-        const call = await inDock.call();
-        expect({ app: call.channel.app, shell: call.channel.shell, terminal: call.channel.terminal, page: call.channel.page }).toEqual({ app: "shop", shell: "home", terminal: true, page: undefined });
+    it("a page at the held name `cli` that names no view: a page of its own app, as any other", async () => {
+        const page = opened("cli", "c");
+        const call = await page.call();
+        expect({ app: call.channel.app, shell: call.channel.shell, page: call.channel.page }).toEqual({ app: "cli", shell: undefined, page: true });
         expect(call.reads).toBeUndefined();
-        const own = opened("cli", "t", { view: "shop" });
-        const typed = await own.call();
-        expect({ app: typed.channel.app, shell: typed.channel.shell }).toEqual({ app: "shop", shell: "cli" });
-        expect(typed.reads).toBeUndefined();
+    });
+});
+
+describe("a channel that was refused at its `open` is no channel: a call on it reaches no host", () => {
+    it("the dock's `open` that says `terminal`; a page at the held name `cli` that names a view", async () => {
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            opened("home", "9/t", { view: "shop", terminal: true });
+            opened("cli", "t", { view: "shop" });
+            expect(said.mock.calls.map((c) => c[0])).toEqual([
+                "client host: a page of home opened a channel marked as a terminal's: refused (no channel is marked so)",
+                "client host: a page of cli named the app it is a view of: refused (only the dock does)",
+            ]);
+            const refused = [++nextId, ++nextId];
+            const call = (origin: string, channel: string, id: number) =>
+                handle({ data: { type: CLIENT_PLUGIN_REQUEST, channel, action: "call", id, method: "m", args: "{}" }, origin: `https://${origin}.${NETWORK}`, source: windows.get(origin) } as unknown as MessageEvent);
+            call("home", "9/t", refused[0]);
+            call("cli", "t", refused[1]);
+            // (The call each window makes next, on a channel that is open, is handed over: the two before it were not.)
+            const carried = await opened("home", "9/c", { view: "shop" }).call();
+            expect({ app: carried.channel.app, shell: carried.channel.shell, page: carried.channel.page }).toEqual({ app: "shop", shell: "home", page: true });
+            await opened("cli", "c2").call();
+            expect(callsOf().filter((c) => refused.includes(c.id))).toEqual([]);
+        } finally {
+            said.mockRestore();
+        }
     });
 });

@@ -23,10 +23,9 @@ describe("who an app's plugin is told it runs as, while a role is in use", () =>
         // THE FAULT THIS HOLDS: an auth plugin of another account told the person.
         expect(toldAs(acting, "alice", carried("union-vote"))).toBe("larimerllc");
     });
-    it("the dock's own plugin, the terminal page and a page outside the dock are told the person", () => {
+    it("the dock's own plugin and a page outside the dock are told the person", () => {
         expect(toldAs(acting, "alice", { app: "home" })).toBeUndefined();
         expect(toldAs(acting, "alice", carried("home"))).toBeUndefined();
-        expect(toldAs(acting, "alice", { app: "tokens", shell: "home", terminal: true })).toBeUndefined();
         expect(toldAs(acting, "alice", { app: "tokens" })).toBeUndefined();
         expect(toldAs(acting, "alice", { app: "tokens", shell: "x-term" })).toBeUndefined();
     });

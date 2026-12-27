@@ -148,6 +148,18 @@ export const welcomeLater = (welcome: Welcome): Welcome => ({ ...welcome, later:
 export const welcomeUnderWay = (welcome: Welcome | undefined): boolean => welcome !== undefined && welcome.later !== true;
 
 /**
+ * THE PERSON LEFT THE WELCOME, or it is done (the bar's Home, Settings, an app of their own choosing, Back; the last
+ * step): one that is under way is OVER, and nothing of it is kept on the desk. One that only WAITS (`later`) is not
+ * ended by where the person goes meanwhile. Says whether one ended: the caller then takes every app off its welcome
+ * page (main.ts `endWelcome`).
+ */
+export const welcomeEnds = (desk: Desk): boolean => {
+    if (!desk.welcome || desk.welcome.later) return false;
+    delete desk.welcome;
+    return true;
+};
+
+/**
  * WHETHER THE WELCOME THAT WAITS IS OFFERED AT THIS PLACE (`later`: it waits for the next time the person is at the
  * dock's own page). THAT PAGE IS THE DOCK'S FIRST PAGE, AND SETTINGS IS NOT IT. Settings stands at the dock's own
  * address with a fragment (settings-core.ts `settingsAt`; `place.settings`: the address is that), with no app in
@@ -335,6 +347,13 @@ export const readIcons = (text: string | null): Record<string, string> => {
     }
     return icons;
 };
+
+/**
+ * WHICH PICTURE STANDS FOR AN APP, in the bar and wherever the dock draws its mark: the listing's own, where the app
+ * has one in the store (`listed.icon`); only where it has none, the icon the app's own page told the dock (`told`,
+ * by the app's name). Neither: undefined, and the first letter of its name stands in.
+ */
+export const markPicture = (listed: { icon?: string } | undefined, told: Readonly<Record<string, string>>, app: string): string | undefined => listed?.icon ?? told[app];
 
 /**
  * The two layouts of the bar: narrow (a phone: the network's icon, the open app centred, the account's picture; a

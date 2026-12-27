@@ -128,16 +128,15 @@ describe("OWN: a page's own app's actions, unasked", () => {
         expect(await check([act("auth-sig", "setKey")], { page: "auth-sig" })).toBe("own");
         expect(await check([act("accounts", "setAuthServ")], { page: "accounts" })).toBe("own");
     });
-    it("THE DOCK: an account-control service's own page there sends its own actions, under the dock's session; THE TERMINAL PAGE still sends none", async () => {
+    it("THE DOCK: an account-control service's own page there sends its own actions, under the dock's session; under a mark that is not the dock's none is sent", async () => {
         const at = { page: "accounts", opener: "accounts" };
         const mine = [act("accounts", "setAuthServ")];
         expect(await check(mine, { ...at, shell: "home" }, { entered: { home: "alice" } })).toBe("own");
         expect(await check([act("auth-sig", "setKey")], { page: "auth-sig", opener: "auth-sig", shell: "home" }, { entered: { home: "alice" } })).toBe("own");
         // Its own actions, no more than at its own address.
         expect(await check([...mine, act("tokens", "transfer")], { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(/an action of another service is not signed for a page of accounts unasked/);
-        // The terminal page, at its own address and run by the dock: refused as it was.
-        expect(await check(mine, { ...at, shell: "cli" }, { entered: { cli: "alice" } })).toBe("an action of accounts is sent from its own page only, not from the terminal page");
-        expect(await check(mine, { ...at, shell: "home", terminal: true }, { entered: { home: "alice" } })).toBe("an action of accounts is sent from its own page only, not from the terminal page");
+        // No other mark sends them: one that is not the dock's is refused as a mark, whoever holds the name.
+        expect(await check(mine, { ...at, shell: "cli" }, { entered: { cli: "alice" } })).toBe("only the dock speaks for an app it names");
     });
 });
 
@@ -172,9 +171,8 @@ describe("A FRONT: a service that names a front has no client plugin and no page
             expect(await check([deploy], { page, opener: page }), page).toMatch(rx);
             expect(await check([act(page), deploy], { page, opener: page }), page).toMatch(rx);
         }
-        // And the terminal page for the front or for another app: as it was.
-        expect(await check([deploy], { page: "accounts", shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/not from the terminal page/);
-        expect(await check([deploy], { page: "forum", shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/an action of another service is not signed for a page of forum unasked/);
+        // And under a mark that is not the dock's, for the front or for another app: refused as a mark.
+        for (const page of ["accounts", "forum"]) expect(await check([deploy], { page, shell: "cli" }, { entered: { cli: "alice" } }), page).toBe("only the dock speaks for an app it names");
     });
     it("refused under a standing permission: of setcode, of accounts, and setcode's action under another service's", async () => {
         expect(await check([deploy], { under: "setcode" })).toBe("an action of setcode is never signed under a standing permission");
@@ -283,9 +281,8 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
         const other = await checkHostTransaction(packed([put()], "bob"), claims([], under), stores);
         expect(!other.ok && other.why).toMatch(/an action sent by another account/);
     });
-    it("never from the terminal page; in the dock it is the app's page's, under the dock's session", async () => {
-        expect(await check([put()], { ...under, shell: "cli" })).toMatch(/a standing permission is not used from the terminal page/);
-        expect(await check([put()], { ...under, shell: "home", terminal: true })).toMatch(/a standing permission is not used from the terminal page/);
+    it("in the dock it is the app's page's, under the dock's session; under a mark that is not the dock's it is refused as a mark", async () => {
+        expect(await check([put()], { ...under, shell: "cli" })).toBe("only the dock speaks for an app it names");
         expect(await check([chunk, put()], { ...under, shell: "home" }, { entered: { home: "alice" } })).toBe("app-folder");
         expect(await check([chunk, put("home")], { ...under, shell: "home" }, { entered: { home: "alice" } })).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's$/);
     });
@@ -316,9 +313,8 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
         expect(await check([act("ipfs", "setAppPathIf", Uint8Array.of(1, 2, 3))], under)).toMatch(rx);
         expect(setAppPathIfOf(good)).toEqual({ app: n("shop"), path: "a", id: ID, was: ID });
         expect(setAppPathIfOf(packSetAppPathIf({ app: n("shop"), path: "a", id: ID, was: null }))).toEqual({ app: n("shop"), path: "a", id: ID, was: null });
-        // Not under the file store, and never from the terminal page: as the other form.
+        // Not under the file store: as the other form.
         expect(await check([putIf()], {})).toMatch(/an action of another service is not signed for a page of shop unasked/);
-        expect(await check([putIf()], { ...under, shell: "cli" })).toMatch(/a standing permission is not used from the terminal page/);
         // The page's app entered as nobody.
         expect(await check([putIf()], under, { entered: { ipfs: "alice" } })).toMatch(/not-signed-in: shop/);
     });
@@ -432,8 +428,6 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
             expect(await check([deploy], { ...at, under: "accounts" })).toBe("an action of accounts is never signed under a standing permission");
             expect(await check([act("accounts", "newAccount")], { ...at, under: "accounts" })).toBe("an action of accounts is never signed under a standing permission");
             expect(await check([deploy], { ...at, confirm: true })).toMatch(/^declined: this needs your confirmation/);
-            // And never from the terminal page.
-            expect(await check([deploy], { ...at, joined: once, shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/not from the terminal page/);
         });
     });
     it("refused: the joined service is not entered as the user in this browser (nobody, or another account)", async () => {
@@ -607,7 +601,6 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
             [[...own, act("tokens", "transfer"), pubKey()], {}],
             [[act("symbol", "buy"), pubKey()], { under: "tokens", opener: "tokens" }],
             [[act("shop", "order"), act("symbol", "buy"), pubKey()], { joined: [{ service: "tokens", how: "once" }] }],
-            [[...own, pubKey()], { shell: "cli" }],
             [[...own, pubKey()], { confirm: true }],
         ];
         for (const [actions, change] of refusedFirst) {
@@ -638,10 +631,8 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([pubAccount()])).toMatch(rx);
         expect(await check([...fuel(), pubAccount(), pubKey()], { fuel: 2 })).toMatch(rx);
     });
-    it("refused: to be confirmed (as everything is), and from the terminal page; from the dock it is the app's page's", async () => {
+    it("refused: to be confirmed (as everything is); from the dock it is the app's page's", async () => {
         expect(await check([...own, pubKey()], { confirm: true })).toMatch(/^declined: this needs your confirmation/);
-        expect(await check([...own, pubKey()], { shell: "cli" })).toMatch(/a publication is not sent from the terminal page/);
-        expect(await check([...own, pubKey()], { shell: "home", terminal: true })).toMatch(/a publication is not sent from the terminal page/);
         expect(await check([...own, pubAccount(), pubKey()], { shell: "home" }, { entered: { home: "alice" } })).toBe("own");
     });
     it("refused: ANOTHER APP'S ROW. The key is the page's app's, in the action's `app` and in the key itself", async () => {
@@ -734,11 +725,10 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(sameActions(packed([...own, pubAccount()]), result.checked)).toBe(false);
         expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual(["ownKeys alice shop"]);
     });
-    it("`set` refused: ALONE, to be confirmed, from the terminal page, twice, NOT FIRST in the suffix", async () => {
+    it("`set` refused: ALONE, to be confirmed, twice, NOT FIRST in the suffix", async () => {
         expect(await check([pubRoots()])).toMatch(/a publication rides a transaction the user is making: it is not sent alone/);
         expect(await check([...fuel(), pubRoots()], { fuel: 2 })).toMatch(/it is not sent alone/);
         expect(await check([...own, pubRoots()], { confirm: true })).toMatch(/^declined: /);
-        expect(await check([...own, pubRoots()], { shell: "cli" })).toMatch(/a publication is not sent from the terminal page/);
         expect(await check([...own, pubRoots(), pubRoots()])).toMatch(/^publication: a publication names a key once/);
         const order = /^publication: a publication is the account's older key roots, then its first-contact key, then an app's key/;
         expect(await check([...own, pubAccount(), pubRoots()])).toMatch(order);
@@ -835,11 +825,9 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
         expect(publicationSuffix(actionsOf(packed(alone)), "key-roots")).toBe(0);
         expect(await check([act("key-roots", "removeAppKey", Uint8Array.of(1)), pubAccount(), pubKey("key-roots")], at)).toBe("own");
-        // From the dock or the terminal page a page of key-roots is refused, as it was: the one account-control
-        // service whose own page the dock does not send for (./publish-roots.ts: its actions are the host's own).
+        // From the dock a page of key-roots is refused, as it was: the one account-control service whose own
+        // page the dock does not send for (./publish-roots.ts: its actions are the host's own).
         expect(await check(alone, { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the dock/);
-        expect(await check(alone, { ...at, shell: "cli" }, { entered: { cli: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the terminal page/);
-        expect(await check(alone, { ...at, shell: "home", terminal: true }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the terminal page/);
     });
     it("refused: THE VAULT COULD NOT SAY (locked, not here), and a place that has no vault to ask; never signed on the sender's word", async () => {
         // ONLY A LOCKED VAULT sends the person to open it.

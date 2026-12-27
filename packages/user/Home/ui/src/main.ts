@@ -84,7 +84,7 @@ import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, key
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { keyNote, keyRound } from "./key-round";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, arrivalWelcome, welcomeUnderWay, waitingWelcomeFires, nextAsked, nextKept, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, comesBack, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, arrivalWelcome, welcomeUnderWay, welcomeEnds, waitingWelcomeFires, nextAsked, nextKept, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, markPicture, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysBack, keysElsewhere, keysLine, keysMayGo, keysPage, parted, partedNote, noteLines, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { stageUnderPanel } from "./panel-stage";
@@ -1129,8 +1129,8 @@ const icons = readIcons(localStorage.getItem(ICONS_KEY));
 
 /** An app's own icon where its page told one; otherwise the first letter of its name on a colour made from its account. */
 const mark = (name: string, label: string, cls = "mark") => {
-    // (The listing's own picture, where the app has one in the store; else what its page told the dock.)
-    const icon = cls.startsWith("mark") ? (appOf(name) as App | undefined)?.icon ?? icons[name] : undefined;
+    // (The listing's own picture, where the app has one in the store; else what its page told the dock: desk.ts `markPicture`.)
+    const icon = cls.startsWith("mark") ? markPicture(appOf(name) as App | undefined, icons, name) : undefined;
     const letter = () => {
         let hue = 0;
         for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
@@ -1962,9 +1962,8 @@ const tryAgain = (app: string) => {
 
 /** The itinerary is over (done, or left): nothing of it is kept, and no app stays at its welcome page. */
 const endWelcome = () => {
-    // (One that waits for the dock's own page, desk.ts `later`, is not ended by where the person goes meanwhile.)
-    if (!desk.welcome || desk.welcome.later) return;
-    delete desk.welcome;
+    // (One that waits for the dock's own page, desk.ts `later`, is not ended by where the person goes meanwhile: `welcomeEnds`.)
+    if (!welcomeEnds(desk)) return;
     for (const app of Object.keys(desk.routes)) if (app !== active) dropWelcomePage(app);
     save();
 };

@@ -324,12 +324,10 @@ describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was"
         }
         expect([h.queries.length, h.vaultAsked.length]).toEqual([1, vault]);
     });
-    it("from the terminal page, for a transaction to be confirmed, and for key-roots' own page: nothing, and no vault is asked", async () => {
+    it("for a transaction to be confirmed, and for key-roots' own page: nothing, and no vault is asked", async () => {
         const h = made();
         await h.publish("shop", KEY_PLAIN);
         const asked = h.vaultAsked.length;
-        expect((await h.submit("shop", 1, {}, { shell: "cli" })).methods).toEqual(["shop.act"]);
-        expect((await h.submit("shop", 1, {}, { shell: "home", terminal: true })).methods).toEqual(["shop.act"]);
         // (To be confirmed: refused by the check as ever, and nothing was added to it first.)
         const confirm = await h.submit("shop", 1, { confirm: true });
         expect(confirm.answer?.method).toBe("error");
@@ -801,9 +799,8 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         expect((await h.submit("chat")).methods).toEqual(["chat.act", "key-roots.set"]);
     });
-    it("WHERE NOTHING IS ADDED: the terminal page, a transaction to be confirmed, key-roots' own page, a vault that does not say, the edge of fuel", async () => {
+    it("WHERE NOTHING IS ADDED: a transaction to be confirmed, key-roots' own page, a vault that does not say, the edge of fuel", async () => {
         const h = made({ roots: true });
-        expect((await h.submit("shop", 1, {}, { shell: "cli" })).methods).toEqual(["shop.act"]);
         expect((await h.submit("shop", 1, { confirm: true })).sent).toBeUndefined();
         expect((await h.submit("key-roots")).methods).toEqual(["key-roots.act"]);
         expect(h.vaultAsked).toEqual([]);

@@ -171,9 +171,9 @@ type Page = {
     channel: Channel;
     /**
      * The app of the page's ORIGIN: whose session the page has. It is the
-     * channel's app for every page but the network's terminal page, whose
-     * channels are each the view of an app it names (./shell.ts) while its
-     * session stays its own.
+     * channel's app for every page but the dock's, whose channels are each
+     * the view of an app it names (./shell.ts) while its session stays its
+     * own.
      */
     sessionApp: string;
     origin: string;
@@ -204,8 +204,7 @@ type Page = {
  *     but `true` says nothing. So what forgets the word, or is asked of an app the dock never named in its code
  *     (a badge of every added app), opens nothing: its plugin is refused in the host's words the first time it tries.
  *   - EVERYWHERE ELSE the call is the page's own, as ever, whatever the message says: a page of an app (at its own
- *     address, or carried by the dock), the dock's own page with its own plugin (`dock/home`: a page of `home`),
- *     and the terminal page, which has its own narrower rule (./shell.ts).
+ *     address, or carried by the dock) and the dock's own page with its own plugin (`dock/home`: a page of `home`).
  * What comes back is the host's word for the call: `true`, or none.
  */
 const onlyReads = (channel: Channel, request: { action: string }): true | undefined => {
@@ -265,11 +264,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const app = serviceFromOrigin(origin);
         if (!app) throw new Error(failure("host", "the page that asked is not an app's"));
         // THE PAGE'S APP FOR THE CHECK: the origin's, as the browser gave it. Only for a channel of the
-        // network's terminal page (./shell.ts: this frame made that channel so because the ORIGIN was the
-        // terminal page's, and for no other origin) it is the app that channel is the view of, and the
-        // origin's app is said beside it (`shell`): the check then holds the session to the origin's app.
+        // dock's (./shell.ts: this frame made that channel so because the ORIGIN was the dock's, and for
+        // no other origin) it is the app that channel is the view of, and the origin's app is said
+        // beside it (`shell`): the check then holds the session to the origin's app.
         const shell = request.channel.shell;
-        if (shell !== undefined && shell !== app) throw new Error(failure("host", "the page that asked is not the network's terminal page"));
+        if (shell !== undefined && shell !== app) throw new Error(failure("host", "the page that asked is not the dock's"));
         const page = shell !== undefined ? request.channel.app : app;
         const transaction: HostTransaction = {
             actions: request.actions,
@@ -638,23 +637,29 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         };
         if (request.action === "open") {
             if (pages.has(key)) return;
-            // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the network's terminal page ONLY,
-            // the app it names (./shell.ts, which says why that one origin may). A request that names a view
-            // from any other origin is refused whole: nothing is opened for it.
+            // NO CHANNEL IS MARKED A TERMINAL'S (./shell.ts): an `open` that says `terminal`, whatever it says and
+            // whichever origin posted it, is REFUSED WHOLE. It is not opened without the mark either: a page of the
+            // dock that still says it does so for a frame whose page names the app it speaks for, and the channel
+            // would then be a page's of that app.
+            if ("terminal" in request) {
+                console.error(`client host: a page of ${app} opened a channel marked as a terminal's: refused (no channel is marked so)`);
+                return;
+            }
+            // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the dock's page ONLY, the app it
+            // names (./shell.ts, which says why that one origin may). A request that names a view from any other
+            // origin is refused whole: nothing is opened for it.
             const viewed = viewOf(app, request.view);
             if (!viewed) {
-                console.error(`client host: a page of ${app} named the app it is a view of: refused (only the network's terminal page does)`);
+                console.error(`client host: a page of ${app} named the app it is a view of: refused (only the dock does)`);
                 return;
             }
             // A PAGE OF THE APP (host.ts `Channel.page`): the app's page at its own address; or, under the dock, a
             // page of the app that the dock carries. Not the dock's own channels to apps' plugins (`dock/<app>`: the
-            // names the dock gives its own and no page's, outside-dock.ts `showsApp`), nor the terminal page.
-            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.terminal !== true && request.channel !== "dock" && !request.channel.startsWith("dock/"));
+            // names the dock gives its own and no page's, outside-dock.ts `showsApp`).
+            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.channel !== "dock" && !request.channel.startsWith("dock/"));
             const page: Page = {
                 key,
-                // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
-                // which it did because the ORIGIN that posted is the dock's.)
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), ...(isPage ? { page: true } : {}), send: post },
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(isPage ? { page: true } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,

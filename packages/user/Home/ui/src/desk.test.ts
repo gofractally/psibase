@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires } from "./desk";
+import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, markPicture, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, welcomeEnds } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -107,6 +107,22 @@ describe("an app's own icon, as its page told the dock", () => {
         expect(readIcons(kept)).toEqual({ tokens: svg });
         expect(readIcons("not json")).toEqual({});
         expect(readIcons(null)).toEqual({});
+    });
+});
+
+describe("which picture stands for an app in the bar (markPicture)", () => {
+    const listing = "/proxy/appstore/listing/shop/icon?v=b1";
+    const told = { shop: "data:image/png;base64,iVBORw0KGgo=", bob: "data:image/png;base64,AAAA" };
+    it("a listed app's own listing picture, in place of the icon its page told", () => {
+        expect(markPicture({ icon: listing }, told, "shop")).toBe(listing);
+    });
+    it("the icon the app's own page told only where the listing has no picture, or the app is not listed", () => {
+        expect(markPicture({}, told, "shop")).toBe(told.shop);
+        expect(markPicture(undefined, told, "shop")).toBe(told.shop);
+    });
+    it("neither: none (the letter stands in), whatever other apps told", () => {
+        expect(markPicture({}, told, "alice")).toBeUndefined();
+        expect(markPicture(undefined, {}, "shop")).toBeUndefined();
     });
 });
 
@@ -590,6 +606,23 @@ describe("a welcome that waits, and Settings (waitingWelcomeFires, welcomeUnderW
     });
     it("no welcome is none under way", () => {
         expect(welcomeUnderWay(undefined)).toBe(false);
+    });
+});
+
+describe("a welcome the person leaves (welcomeEnds): by the bar's Home, Settings, an app of their own choosing, Back", () => {
+    const deskWith = (welcome: unknown) => read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, welcome } } })).desks.alice;
+    it("one under way is over: it says so, and nothing of it is kept for the next visit", () => {
+        const desk = deskWith({ at: 0 });
+        expect(welcomeEnds(desk)).toBe(true);
+        expect("welcome" in desk).toBe(false);
+    });
+    it("one that WAITS for the dock's own page is not ended by where the person goes meanwhile", () => {
+        const desk = deskWith({ at: 0, later: true });
+        expect(welcomeEnds(desk)).toBe(false);
+        expect(desk.welcome).toEqual({ at: 0, later: true });
+    });
+    it("none is none: nothing is ended", () => {
+        expect(welcomeEnds(deskWith(undefined))).toBe(false);
     });
 });
 
