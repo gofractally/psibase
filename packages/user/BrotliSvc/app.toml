@@ -1,0 +1,7 @@
+# The brotli-svc app, described for the build (gofractally/psibase#3422).
+# The tree's own build does not read this file yet.
+account = "brotli-svc"
+
+# The crate in service/. Its outside crates (brotli, base64, anyhow) are in
+# service/Cargo.toml and are not repeated here.
+[service]
