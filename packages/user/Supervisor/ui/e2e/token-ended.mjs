@@ -26,9 +26,19 @@
 //       WHAT THE PLAIN REQUEST IS ANSWERED, as this walk first found it on a node: with a token that has ended,
 //       `/common/whoami` is answered 200, NAMING NOBODY, with the challenge `Bearer error="invalid_token"`. The name
 //       and the challenge are held; the status is told and held by nothing.
+//       A SECOND SOCKET OF THE INSTRUMENT'S SPEAKS AS A HOST DOES, in the shapes host/events.ts sends and in no
+//       other: the first request of every connection (the token, and the filter of the node's block event, which a
+//       host always listens to), then ONE QUERY as a host sends one: a message of its own, under a number, with NO
+//       TOKEN in it (the account's signing key, asked of `auth-sig`'s `/graphql`: the query this walk asks by a
+//       plain request too). Before the keys change that socket is LEFT OPEN; after they changed, one more query is
+//       asked on it: what a host's live socket is told at its next query. The same records pack it (host/codec.ts
+//       declares them once more, for the worker).
 //       NOT WALKED: the 401 the events service gives a refused QUERY, as the status of that query's result under
-//       its number (packages/local/XEvents XEvents.hpp). The instrument says the token alone and asks nothing with
-//       it, so no query is refused here and no 401 is seen.
+//       its number (packages/local/XEvents XEvents.hpp). BY READING (XEvents.cpp `refuseTokenNotTaken`) the node
+//       answers so only a message that carries the refused token AND a query. A host sends no such message: its
+//       token goes in the first request, which has no query, and its queries carry none. So on a host's roads the
+//       node's answer is the close, 4401. The message with both is the home page's feed's (src/live/socket.ts),
+//       which this walk does not speak.
 //   (b) WHAT THE PERSON'S PAGE IS TOLD AND SHOWS. The supervisor's frame under Home tells Home its state in words
 //       (a `state`, posted to Home's window). The walk listens beside Home (a listener of its own for the same
 //       messages; it sends nothing). A sign-in the node no longer takes has words of its own (host/failure.ts
@@ -64,13 +74,18 @@
 // expectation) AND WHAT IT ONLY TELLS:
 //   1  the account signs up in a first browser and stands in Home at the wallet's address, the frame live as the
 //      account. HELD, before the keys change, by the instrument: the node names the account for the token, sends no
-//      challenge, and does not close the socket that said it (one bounded look, SOCKET_LOOK_MS).
+//      challenge, and does not close the socket that said it (one bounded look, SOCKET_LOOK_MS); and the socket
+//      that speaks as a host does is told it is subscribed, has its query answered 200 under its number, and is not
+//      closed.
 //   2  in the second browser "Sign out other devices" changes the keys. HELD: the chain has another signing key.
 //   3  THE FIRST BROWSER, NOTHING PRESSED: ONE look of QUIET_LOOK_MS. A WAIT FOR SOMETHING THAT, BY READING, DOES NOT
 //      COME (the node closes no socket by its own clock, and a filter the socket has goes on: XEvents.hpp). TOLD.
 //   4  the instrument again, with the same token. HELD: the socket is closed with 4401 `invalid_token`; the plain
 //      request's answer carries `WWW-Authenticate: Bearer error="invalid_token"`; the node no longer names the
-//      account. TOLD: the status of that answer.
+//      account; a NEW socket that speaks as a host does is closed with 4401. TOLD: the status of that answer; what
+//      that new socket was told before its close; and, of THE SOCKET LEFT OPEN SINCE STEP 1, whether it is still
+//      open, what it was sent since the keys changed, and what the node does with one query alone on it (the ground
+//      of gofractally/psibase#3381: nothing of it is held, and step 5 says why).
 //   5  WHAT THE LIVE PAGE IS STILL SENT (gofractally/psibase#3381), ALL TOLD, NOTHING HELD. A third person signs up
 //      in a third browser and sends the account 1 of the network's token from the wallet's Send form, with a memo
 //      of the walk's own. The first browser is not touched. One look of FEED_LOOK_MS at it: the frames the node
@@ -135,6 +150,8 @@ import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// (An account's number, by the tree's own coder: the one the pages use, as Tokens ui e2e names.mjs loads it.)
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { holdLines } from "./hold-lines.mjs";
 import { openLines } from "./open-lines.mjs";
 import { S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, goesOnIn, held, numberText, openOn, person, readableName, root, signUp, spelled, step, visible, wallet, welcome } from "./signin-lib.mjs";
@@ -160,8 +177,8 @@ const AFTER_LOOK_MS = 60000;
 const TOLD_MOST = 60;
 /** The instrument: how long its own socket is watched for a close after it said the token. */
 const SOCKET_LOOK_MS = 8000;
-/** How many hold lines a whole walk makes: 3 in step 1, 1 in step 2, 4 in step 4, 1 and the open line's two wrong lists in step 6, 2 in step 7. */
-const HOLDS_WHOLE = 13;
+/** How many hold lines a whole walk makes: 6 in step 1, 1 in step 2, 5 in step 4, 1 and the open line's two wrong lists in step 6, 2 in step 7. */
+const HOLDS_WHOLE = 17;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HOME = `${S}://home.${root}`;
@@ -178,8 +195,25 @@ if (!psioDir || !fs.existsSync(path.join(psioDir, "dist/index.js"))) {
     process.exit(2);
 }
 const records = `${stripTypeScriptTypes(fs.readFileSync(path.join(here, "../src/live/psio.ts"), "utf8"))}\nexport { declare };`;
-const { declare } = await import(`data:text/javascript;base64,${Buffer.from(records).toString("base64")}`);
+const { declare, BLOCK_EVENT_BIT, KIND_UI } = await import(`data:text/javascript;base64,${Buffer.from(records).toString("base64")}`);
 const codec = declare(await import(pathToFileURL(path.join(psioDir, "dist/index.js")).href));
+
+// WHAT A HOST SAYS ON ITS SOCKET, IN THE SHAPES host/events.ts SENDS AND NO OTHER (the instrument's second socket):
+//   - EVERY CONNECTION'S FIRST REQUEST (`opened`): who everything after is read as, and one filter for each service
+//     the host listens to. A host with no listener registered has the one it always has: the node's block event (the
+//     transaction service's, the block event's bit, of the kind `ui`).
+//   - A QUERY, as `sendQuery` packs one that has no door: a number of its own, the service's number, the target
+//     `/graphql` and the query's text. It carries NO TOKEN: a host says its token once, in the first request.
+// The query is the one this walk asks by a plain request already (`signingKey`: the account's signing key, of the
+// service `auth-sig`); it goes to another door the day that service answers no GraphQL.
+const TRANSACT = "transact";
+const KEY_SERVICE = "auth-sig";
+const keyQuery = (name) => `{ account(name: "${name}") { active { key seq } } }`;
+/** The numbers the instrument's queries go under: the one asked at a socket's opening, and the one asked later on the socket that was kept. */
+const SUB_FIRST = 1;
+const SUB_LATER = 2;
+const hostFirst = (token) => Array.from(codec.pack({ token, subscribe: [{ service: accountNumber(TRANSACT), mask: BLOCK_EVENT_BIT, kinds: KIND_UI }] }));
+const hostQuery = (sub, name) => Array.from(codec.pack({ query: { sub, service: accountNumber(KEY_SERVICE), target: "/graphql", body: keyQuery(name) } }));
 
 const lines = holdLines({ whole: HOLDS_WHOLE });
 const { hold } = lines;
@@ -334,8 +368,23 @@ const tokenOf = async (p, name, since = 0) => {
 };
 /** The walk's own window: of no person. Made at the first asking. */
 let tool;
-/** THE NODE'S OWN ANSWER for `token`: the plain request, and the socket that says the token alone. */
-const nodeSays = async (token) => {
+/** One message a socket of the instrument's was sent, as the walk reads it: its type; of a `result` its status and its number; of `events` their number. */
+const readOf = (m) => {
+    try {
+        const one = codec.unpack(Uint8Array.from(m.bytes ?? []).buffer);
+        if (one.type === "result") return { at: m.at, type: one.type, answer: `${one.status} under ${one.sub}`, line: `result ${one.status} under ${one.sub} (${one.body.length} bytes)` };
+        return { at: m.at, type: one.type, line: one.type === "events" || one.type === "gap" ? `${one.type} under ${one.sub}` : one.type };
+    } catch {
+        return { at: m.at, type: "a message that is not the socket's record", line: "a message that is not the socket's record" };
+    }
+};
+/**
+ * THE NODE'S OWN ANSWER for `token`: the plain request; the socket that says the token alone; and A SOCKET THAT
+ * SPEAKS AS A HOST DOES (`hostFirst`, then `hostQuery` under `SUB_FIRST`: two messages, sent at its opening as
+ * host/events.ts `opened` sends them). `keep`: that last socket is LEFT OPEN in the walk's window when the look is
+ * over, for `keptSays`.
+ */
+const nodeSays = async (token, keep = false) => {
     if (!tool) {
         tool = await (await browser.newContext()).newPage();
         const answer = await tool.goto(`${SUPERVISOR}/common/chainid`);
@@ -343,38 +392,45 @@ const nodeSays = async (token) => {
     }
     const bytes = Array.from(codec.pack({ token }));
     const said = await tool.evaluate(
-        async ({ token, bytes, events, look }) => {
+        async ({ token, bytes, host, keep, events, look }) => {
             const who = await fetch("/common/whoami", { headers: { Authorization: `Bearer ${token}` }, credentials: "omit", cache: "no-store" }).then(
                 async (r) => ({ status: r.status, challenge: r.headers.get("www-authenticate"), body: (await r.text()).slice(0, 200) }),
                 (e) => ({ error: String(e) }),
             );
-            const socket = await new Promise((resolve) => {
-                const got = { opened: false, sent: 0, messages: [], closed: null };
-                let ws;
-                try {
-                    ws = new WebSocket(events);
-                } catch (e) {
-                    return resolve({ ...got, error: String(e) });
-                }
-                ws.binaryType = "arraybuffer";
-                const over = setTimeout(() => {
-                    resolve({ ...got, messages: [...got.messages] });
-                    ws.close();
-                }, look);
-                ws.onopen = () => {
-                    got.opened = true;
-                    ws.send(new Uint8Array(bytes));
-                    got.sent = bytes.length;
-                };
-                ws.onmessage = (m) => got.messages.push(m.data instanceof ArrayBuffer ? Array.from(new Uint8Array(m.data)) : "text");
-                ws.onclose = (e) => {
-                    clearTimeout(over);
-                    resolve({ ...got, closed: { code: e.code, reason: e.reason } });
-                };
-            });
-            return { who, socket };
+            /** A socket that sends `first` at its opening, each as one message, and is looked at until it closes, `look` at most. */
+            const socketThatSays = (first, kept) =>
+                new Promise((resolve) => {
+                    const got = { opened: false, sent: [], messages: [], closed: null };
+                    let ws;
+                    try {
+                        ws = new WebSocket(events);
+                    } catch (e) {
+                        return resolve({ ...got, error: String(e) });
+                    }
+                    ws.binaryType = "arraybuffer";
+                    if (kept) window.__tokenEndedKept = { ws, got };
+                    const over = setTimeout(() => {
+                        resolve({ ...got, messages: [...got.messages] });
+                        if (!kept) ws.close();
+                    }, look);
+                    ws.onopen = () => {
+                        got.opened = true;
+                        for (const one of first) {
+                            ws.send(new Uint8Array(one));
+                            got.sent.push(one.length);
+                        }
+                    };
+                    ws.onmessage = (m) => got.messages.push({ at: Date.now(), bytes: m.data instanceof ArrayBuffer ? Array.from(new Uint8Array(m.data)) : null });
+                    ws.onclose = (e) => {
+                        clearTimeout(over);
+                        got.closed = { code: e.code, reason: e.reason, at: Date.now() };
+                        resolve({ ...got, messages: [...got.messages] });
+                    };
+                });
+            const [socket, asHost] = await Promise.all([socketThatSays([bytes], false), socketThatSays(host, keep)]);
+            return { who, socket, asHost };
         },
-        { token, bytes, events: EVENTS, look: SOCKET_LOOK_MS },
+        { token, bytes, host: [hostFirst(token), hostQuery(SUB_FIRST, C)], keep, events: EVENTS, look: SOCKET_LOOK_MS },
     );
     let named;
     try {
@@ -382,26 +438,69 @@ const nodeSays = async (token) => {
     } catch {
         named = undefined;
     }
-    const messages = (said.socket.messages ?? []).map((m) => {
-        try {
-            return codec.unpack(Uint8Array.from(m).buffer).type;
-        } catch {
-            return "a message that is not the socket's record";
-        }
-    });
+    const of = (socket) => {
+        const messages = (socket.messages ?? []).map(readOf);
+        return {
+            opened: socket.opened,
+            sent: socket.sent ?? [],
+            messages,
+            subscribed: messages.some((m) => m.type === "subscribed"),
+            answers: messages.filter((m) => m.type === "result").map((m) => m.answer),
+            close: socket.closed ? socket.closed.code : "not closed",
+            reason: socket.closed ? socket.closed.reason : null,
+        };
+    };
     return {
         status: said.who.status ?? `no answer (${said.who.error})`,
         challenge: said.who.challenge ?? null,
         names: typeof named === "string" && named ? spelled(named) : "nobody",
-        opened: said.socket.opened,
-        sent: said.socket.sent,
-        messages,
-        close: said.socket.closed ? said.socket.closed.code : "not closed",
-        reason: said.socket.closed ? said.socket.closed.reason : null,
+        ...of(said.socket),
+        host: of(said.asHost),
     };
 };
-const socketLine = (n) => `its own socket ${n.opened ? `opened, SENT the token alone (${n.sent} bytes packed)` : "DID NOT OPEN"}, was told ${n.messages.length ? n.messages.join(", ") : "nothing"}, and ${n.close === "not closed" ? `was not closed in ${SOCKET_LOOK_MS / 1000} s` : `was closed with ${n.close} "${n.reason}"`}`;
-const nodeLine = (n) => `the node answered the plain request ${n.status}, naming ${n.names}, with WWW-Authenticate ${JSON.stringify(n.challenge)}; ${socketLine(n)}`;
+/**
+ * THE SOCKET `nodeSays` LEFT OPEN (it spoke as a host does, with a token that was a session then): what came on it
+ * since `from`, whether it is still open, and WHAT THE NODE DOES WITH ONE QUERY ALONE ON IT NOW (`hostQuery` under
+ * `SUB_LATER`; no token in it, as a host sends a query). One look of SOCKET_LOOK_MS at most; then it is closed.
+ */
+const keptSays = async (from) => {
+    const said = await tool.evaluate(
+        async ({ query, look }) => {
+            const kept = window.__tokenEndedKept;
+            if (!kept) return undefined;
+            const { ws, got } = kept;
+            const before = { at: Date.now(), open: ws.readyState === 1, closed: got.closed };
+            if (before.open) ws.send(new Uint8Array(query));
+            await new Promise((resolve) => {
+                if (got.closed) return resolve();
+                const over = setTimeout(resolve, look);
+                ws.addEventListener("close", () => {
+                    clearTimeout(over);
+                    resolve();
+                });
+            });
+            const out = { before, messages: [...got.messages], closed: got.closed };
+            if (!got.closed) ws.close();
+            return out;
+        },
+        { query: hostQuery(SUB_LATER, C), look: SOCKET_LOOK_MS },
+    );
+    if (!said) return { line: "THE INSTRUMENT KEPT NO SOCKET" };
+    const messages = said.messages.map(readOf).filter((m) => m.at >= from);
+    const until = messages.filter((m) => m.at < said.before.at);
+    const after = messages.filter((m) => m.at >= said.before.at);
+    const closeLine = (closed, zero) => `closed with ${closed.code} "${closed.reason}" ${since(closed.at, zero)}`;
+    const line = !said.before.open
+        ? `it was NO LONGER OPEN when the query was to be asked (${said.before.closed ? closeLine(said.before.closed, said.before.at) : "the browser says it is not open, and told no close"}), so nothing was asked on it; before that it had been sent ${until.length} message(s) [${tally(until.map((m) => m.line))}]`
+        : `it was STILL OPEN ${Math.round((said.before.at - from) / 1000)} s on, and had been sent ${until.length} message(s) in that time [${tally(until.map((m) => m.line))}]; then ONE QUERY ALONE was asked on it (number ${SUB_LATER}, no token in the message): it was sent ${after.length ? most(after.map((m) => `${m.line} ${since(m.at, said.before.at)}`)) : "nothing"}, and ${said.closed ? `was ${closeLine(said.closed, said.before.at)}` : `was not closed in ${SOCKET_LOOK_MS / 1000} s`}`;
+    return { open: said.before.open, close: said.closed ? said.closed.code : "not closed", answers: after.filter((m) => m.type === "result").map((m) => m.answer), line };
+};
+const closeOf = (n) => (n.close === "not closed" ? `was not closed in ${SOCKET_LOOK_MS / 1000} s` : `was closed with ${n.close} "${n.reason}"`);
+const socketLine = (n) => `its own socket ${n.opened ? `opened, SENT the token alone (${n.sent[0]} bytes packed)` : "DID NOT OPEN"}, was told ${n.messages.length ? n.messages.map((m) => m.line).join(", ") : "nothing"}, and ${closeOf(n)}`;
+/** The socket that spoke as a host does: what it sent (lengths only: the first request carries the token), what it was told, how it ended. */
+const hostLine = (n) =>
+    `ITS SOCKET THAT SPOKE AS A HOST DOES ${n.opened ? `opened, SENT the host's first request (the token and the block event's filter, ${n.sent[0]} bytes packed) and then one query with no token (number ${SUB_FIRST}, ${n.sent[1]} bytes)` : "DID NOT OPEN"}, was told ${n.messages.length ? tally(n.messages.map((m) => m.line)) : "nothing"}, and ${closeOf(n)}`;
+const nodeLine = (n) => `the node answered the plain request ${n.status}, naming ${n.names}, with WWW-Authenticate ${JSON.stringify(n.challenge)}; ${socketLine(n)}; ${hostLine(n.host)}`;
 
 // ------------------------------------------------------------------ (b) what the frame tells Home
 /** Every `state` the supervisor's frame told Home's window, as the walk gathered them, in order. */
@@ -731,7 +830,7 @@ const withPassword = async (p, password, over) => {
     }
 };
 const signingKey = async (p, name) => {
-    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, { headers: { "Content-Type": "application/graphql" }, data: `{ account(name: "${name}") { active { key seq } } }` });
+    const r = await p.context.request.post(`${S}://${KEY_SERVICE}.${root}/graphql`, { headers: { "Content-Type": "application/graphql" }, data: keyQuery(name) });
     return (await r.json()).data.account.active;
 };
 
@@ -769,11 +868,15 @@ await step(c, `${C} signs up in a first browser and stands in Home at the wallet
     stood = placeOf(c.page);
     ended = await tokenOf(c, C);
     check(ended, `no token of ${C} was read in the first browser: no request of it carried one, and it keeps no session cookie for Home's host`);
-    const node = await nodeSays(ended.value);
+    // (The socket that speaks as a host does is LEFT OPEN here: step 4 asks one more query on it once the keys have changed.)
+    const node = await nodeSays(ended.value, true);
     told(`the token (${ended.value.length} characters, not printed) was read from ${ended.from}; ${nodeLine(node)}`);
     hold(`BEFORE the keys change, the plain request with the token: whom the node names`, node.names, C, "nobody");
     hold(`BEFORE the keys change, the plain request with the token: the challenge on its answer`, node.challenge, null, CHALLENGE);
     hold(`BEFORE the keys change, the socket that said the token alone: its close`, node.close, "not closed", 4401);
+    hold(`BEFORE the keys change, the socket that spoke as a host does: whether the node said it is subscribed`, node.host.subscribed, true, false);
+    hold(`BEFORE the keys change, the socket that spoke as a host does: the answers to its query, each as its status under its number`, node.host.answers, [`200 under ${SUB_FIRST}`], [`401 under ${SUB_FIRST}`]);
+    hold(`BEFORE the keys change, the socket that spoke as a host does: its close`, node.host.close, "not closed", 4401);
     return `${await seenAt(c.page)}; the frame said ${wordsSince(mark).join("; ")}; signing key #${keyBefore.seq} on the chain. TOLD, THE SOCKETS OF THE FIRST BROWSER'S WORKERS since the walk began (times since then): ${wireSaid(began, Infinity, began)}`;
 });
 
@@ -811,7 +914,18 @@ await step(c, `BY THE INSTRUMENT, the same token after the keys changed: the nod
     hold(`AFTER the keys changed, the socket that said the token alone: the reason of its close`, node.reason, "invalid_token", "");
     hold(`AFTER the keys changed, the plain request with the token: the challenge on its answer`, node.challenge, CHALLENGE, null);
     hold(`AFTER the keys changed, the plain request with the token: whether the node still names ${C}`, node.names === C, false, true);
-    return `${socketLine(node)}; TOLD: the plain request was answered ${node.status}, naming ${node.names}, with WWW-Authenticate ${JSON.stringify(node.challenge)}`;
+    // A NEW SOCKET THAT SPEAKS AS A HOST DOES, with the ended token: its first request has a token and no query, so
+    // the node closes it (XEvents.cpp `refuseTokenNotTaken`). The code is held. WHAT IT WAS TOLD BEFORE THE CLOSE IS
+    // TOLD AND HELD BY NOTHING: the query that follows the first request is a message of its own with no token in it.
+    hold(`AFTER the keys changed, a NEW socket that spoke as a host does with the token: the code of its close`, node.host.close, 4401, "not closed");
+    // THE SOCKET LEFT OPEN SINCE STEP 1, which the node took the token on while it was a session: TOLD, HELD BY
+    // NOTHING. Today the node looks at such a socket's token when the socket next asks for something (XEvents.cpp,
+    // where a message has a subscribe or a query and no token), so it stays open, is sent what it subscribed to, and
+    // is closed at the query. The mend of gofractally/psibase#3381 that is decided has the node close it when the
+    // keys change: the line then says it was no longer open, and with what the node closed it.
+    const kept = await keptSays(changedAt);
+    told(`THE INSTRUMENT'S SOCKET THAT SPOKE AS A HOST DOES BEFORE THE KEYS CHANGED AND WAS LEFT OPEN, since the keys changed: ${kept.line}`);
+    return `${socketLine(node)}; ${hostLine(node.host)}; TOLD: the plain request was answered ${node.status}, naming ${node.names}, with WWW-Authenticate ${JSON.stringify(node.challenge)}`;
 });
 
 await step(c, `WHAT THE LIVE PAGE IS STILL SENT (gofractally/psibase#3381), TOLD AND HELD BY NOTHING (the mend that is decided, the node closing the socket when the keys change, will turn what is told here to NOT RECEIVED): a THIRD person signs up in a third browser and sends ${C} 1 of the network's token from the wallet's Send form, after ${C}'s keys changed; the first browser, NOTHING PRESSED, is looked at for ${FEED_LOOK_MS / 1000} s after the wallet said "Sent"`, async () => {
