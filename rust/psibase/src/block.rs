@@ -1216,6 +1216,15 @@ mod listed_tests {
         other
     }
 
+    /// A hash that BEGINS WITH EIGHT ZERO BYTES and names code all the
+    /// same: its other 24 bytes are `rest`, which is not 0. Only all 32
+    /// zero bytes name no code, and a reader that asked the first eight
+    /// would take this hash for none.
+    fn eight_zeros_then(rest: u8) -> Checksum256 {
+        assert_ne!(rest, 0);
+        std::array::from_fn(|i| if i < 8 { 0 } else { rest })
+    }
+
     /// doc/consensus/claims-build.md, 5.10, test 1.
     #[test]
     fn listed_finds_an_entry_by_its_hash() {
@@ -1234,10 +1243,12 @@ mod listed_tests {
             entry("verify-two", both_vms, 0),
             // 32 zero bytes name no code, though an entry has them
             entry("verify-zero", [0; 32], 0),
+            // A hash that begins with eight zero bytes names code
+            entry("verify-lead0", eight_zeros_then(0x11), 0),
         ];
         let first_8 = sharing(&k1, 8);
         let first_31 = sharing(&k1, 31);
-        let cases: [(&str, Checksum256, Option<usize>); 8] = [
+        let cases: [(&str, Checksum256, Option<usize>); 10] = [
             ("the first entry's hash", k1, Some(0)),
             ("the second entry's hash", r1, Some(1)),
             ("a hash no entry has", [9; 32], None),
@@ -1246,6 +1257,16 @@ mod listed_tests {
             ("32 zero bytes", [0; 32], None),
             ("the hash of an entry of another vmType", other_vm, None),
             ("a hash under both kinds of machine", both_vms, Some(4)),
+            (
+                "an entry's hash that begins with eight zero bytes",
+                eight_zeros_then(0x11),
+                Some(6),
+            ),
+            (
+                "eight zero bytes, then others than that entry's",
+                eight_zeros_then(0x12),
+                None,
+            ),
         ];
         let record = Consensus {
             services: services.clone(),
@@ -1291,10 +1312,13 @@ mod listed_tests {
         let bls: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
         let other_vm: Checksum256 = [5; 32];
         let unlisted: Checksum256 = [9; 32];
+        let lead0 = eight_zeros_then(0x11);
+        let lead0_unlisted = eight_zeros_then(0x12);
         let services = vec![
             entry("verify-k1", k1, 0),
             entry("verify-bls", bls, 0),
             entry("verify-vm1", other_vm, 1),
+            entry("verify-lead0", lead0, 0),
         ];
         type Case = (
             &'static str,
@@ -1357,6 +1381,25 @@ mod listed_tests {
                 vec![producer("alice", sharing(&k1, 31), None)],
                 None,
                 vec![sharing(&k1, 31)],
+                false,
+            ),
+            // A hash that begins with eight zero bytes is a claim's code
+            // as any other: named, and held to the list.
+            (
+                "claims name listed code whose hash begins with eight zero bytes",
+                vec![producer("alice", lead0, Some(lead0))],
+                Some(lead0),
+                vec![lead0],
+                true,
+            ),
+            (
+                "a claim names code the list lacks whose hash begins with eight zero bytes",
+                vec![
+                    producer("alice", k1, None),
+                    producer("bob", lead0_unlisted, None),
+                ],
+                None,
+                vec![k1, lead0_unlisted],
                 false,
             ),
         ];
