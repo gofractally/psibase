@@ -71,7 +71,15 @@ library (`starting_handle` in `rust/psibase_service/src/lib.rs`). The node progr
 in C++ lacks the whole rule. An instance's table starts empty there
 (`libraries/psibase/native/src/BucketSet.cpp`), so the first handle a service opens has the
 number 0, a service has 64 handles of its own where the rule leaves it 62, and `kvClose` of
-0 or 1 is not refused in the rule's words. The C++ service library asks the service `db`
+0 or 1 is not refused in the rule's words. On an index thread it still answers one call
+itself, `db::open` of a service's own rows (`standardOpen` in
+`libraries/psibase/native/src/NativeFunctions.cpp`, with the rule of `db` written a second
+time, `standardOpenRefusal` in `libraries/psibase/common/src/indexRequests.cpp`), and its
+table of index gas charges for `call` (`libraries/psibase/native/include/psibase/indexGas.hpp`);
+the Rust node program refuses every call of an index service, and
+`doc/consensus/host-api.json` says `refused` for it. The list of cases
+`rust/node/psinode-native/tests/data/standard-open-vectors.txt` stays for that program's
+test of the second writing and goes with it. The C++ service library asks the service `db`
 for every open (`libraries/psibase/service/src/Table.cpp`). That program cannot follow a
 chain on which a service uses handle 0 or 1 as the two it starts with, which a service
 built with the Rust library does for its own tables. The tests of the C++ side that end

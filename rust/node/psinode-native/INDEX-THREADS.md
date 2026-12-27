@@ -23,8 +23,8 @@ silent, or where I chose.
 Code: `src/index_threads.rs` (the log, the record, the threads, the join),
 `src/block_context.rs` (`start`, `exec`, `emit_index_event`,
 `write_revision`), `src/db.rs` and `src/db_mode.rs` (the databases and who
-may read and write them), `src/native_functions.rs` (`index_event`,
-`index_set_root`, `standard_open`), `src/index_gas.rs` (what an index
+may read and write them, `starting_handles`), `src/native_functions.rs`
+(`index_event`, `index_set_root`), `src/index_gas.rs` (what an index
 service may call), `src/event_indexer.rs` (`index_stream`). Tests:
 `tests/index_threads.rs`, `tests/index_vectors.rs` (the vector files), the
 tests in `src/index_threads.rs`,
@@ -258,8 +258,8 @@ event to event and from transaction to transaction of the block.
 **What an index service may touch.** Its own thread's `events` database, to
 read and to write. Nothing else of the chain: not `service`, not `native`,
 not another thread's database, no node-local database, no sockets. It
-cannot call another service ([rule 4](#the-rules)): the one call it makes
-is the standard open, which the node answers itself. It cannot emit events,
+cannot call another service ([rule 4](#the-rules)): every call it makes is
+refused, whatever it names. It cannot emit events,
 make index requests, or change the run mode. The code of the service is
 loaded by the node from the parent block's state, so a service installed in
 block B indexes from block B + 1.
@@ -282,37 +282,39 @@ between emit thread and database number".
 **Inside an index thread.**
 
 - An index service is an ordinary service. It has no flag for it and needs
-  no privilege. It reaches its rows the way every service reaches its
-  tables: its library calls the service `db`, action
-  `open(db: service, prefix, mode)`, and then `importHandles`.
-- On an index thread the node answers that one call itself
-  (`standard_open` in `src/native_functions.rs`). No `db` service runs
-  there. The handle it gives is on the thread's `events` database, under
-  the prefix asked for. The service cannot tell.
-- The node applies the rule the `db` service applies to the `service`
-  database (`packages/system/Db/src/Db.cpp`). To write: the prefix begins
-  with the caller's account, 8 bytes. To read only: the prefix begins with
-  the first 7 of those bytes. The rule is in one function,
-  `standard_open_allowed` in `src/db_mode.rs`.
-- **The rule is written twice**, in `Db.cpp` and in each node. A list
-  of 25 cases holds them to the same answers:
-  `tests/data/standard-open-vectors.txt` (caller, prefix, mode, allowed or
-  refused). The Rust test `standard_open_vectors` reads it. psibase-ea can
-  run the same lines against `Db::open`.
-- **Two handles are there from the start** (gofractally/psibase#3406;
-  `doc/consensus/host-api.md`, "The two handles a service starts with").
-  An index service's instance, like every service's, starts with handle 0
-  (its own rows, read and write) and handle 1 (its family's rows, read
-  only). On an index thread both are of the thread's `events` database.
-  No call is made for them and no gas is paid. A sibling's rows are read
+  no privilege. It reaches its rows the way every service reaches its own
+  tables: through the two handles its instance starts with
+  (gofractally/psibase#3406; `doc/consensus/host-api.md`, "The two handles
+  a service starts with"). Handle 0 is its own rows, read and write.
+  Handle 1 is its family's rows, read only. A table is opened beneath one
+  of them with `kvOpenAt`.
+- On an index thread both are of the thread's `events` database
+  (`starting_handles` in `src/db_mode.rs`). The service cannot tell. No
+  call is made for them and no gas is paid. A sibling's rows are read
   through handle 1 only where the sibling is indexed on the same thread.
-  They count against the limit of 64 handles, and a handle the standard
-  open gives has a number from 2.
+  The two count against the limit of 64 handles.
+- **It makes no call.** Every `call` of an index service is refused,
+  whatever it names: "an index service cannot call another service". No
+  `db` service runs on an index thread, and the node answers nothing in
+  its place.
+- **What was there before.** A service's library called the service `db`,
+  action `open(db: service, prefix, mode)`, for its own tables, and then
+  `importHandles`. On an index thread the node answered that one call
+  itself, with the prefix rule of `db` written a second time in the node.
+  Both are gone from this node. The rule of `db` is in `db` only. A
+  service built with a library from before the two handles still makes
+  the call, and its events fail on an index thread.
+- `tests/data/standard-open-vectors.txt`, the 25 cases that held the two
+  writings of the rule to the same answers, stays for now: the test of
+  the node program written in C++ reads it, and that program still
+  answers the call until it follows (`doc/consensus/cpp-follows.md`).
+  No Rust test reads it.
 - The service never names a thread or a database number. Which thread it
   is on is decided by the `thread` of the `indexEvent` that asked for it.
 - **One account, two stores.** The same account running in a transaction
-  gets the `service` database from the same call. Its rows there and its
-  rows in the `events` database are different rows under the same keys.
+  has the `service` database through the same two handles. Its rows there
+  and its rows in the `events` database are different rows under the same
+  keys.
   If requests for one service name two threads, it has a store on each.
 - The trusted merkle service on thread 1 follows the same mapping. Nothing
   is special about thread 1 here.
@@ -324,9 +326,9 @@ answered from the code):
   `kvGreaterEqual`, `kvLessThan` and `kvMax` return the row's key with the
   prefix of the handle removed, and `getKey` copies that. A handle derived
   with `kvOpenAt` removes its own, longer prefix. It is the same code for
-  every handle on every database (`Bucket::trim_result`): the handle of
-  the standard open differs from an ordinary service's handle on `service`
-  only in the database it names. So the calls return the same thing.
+  every handle on every database (`Bucket::trim_result`): handle 0 on an
+  index thread differs from handle 0 in a transaction only in the
+  database it names. So the calls return the same thing.
 - **Nothing in the node needs tables declared.** To the node an `events`
   database is keys and values. A service may keep raw keys under its
   account, as merkle does. The only rules on a key are the prefix rule
@@ -340,15 +342,16 @@ answered from the code):
 
 | The service does | |
 |---|---|
-| `db::open` with `native`, the block log or `writeOnly` | Refused: "... cannot open db N: an index service has its standard database only" |
-| `db::open` with 17, 18 or 19, its own thread's too | Refused, the same |
-| `db::open` of `service` with a prefix that is not its own | Refused by the prefix rule. It cannot reach another service's rows (accounts that share 7 bytes can read each other's, as in `service`) |
-| `db::open` of the 8 zero bytes of account 0 | Refused by the prefix rule. That is where the node's table of failed events is |
-| Any other action of `db`, any other service, a call with flags, a sender that is not itself | Refused: "an index service cannot call another service" |
+| `call`, whatever it names: `db::open` of its own rows, another service, itself | Refused: "an index service cannot call another service", before the call is looked at and before any charge |
+| A put, a remove or a range removal that finds a row, through handle 1 | Refused by the handle's mode: "Cannot write to this db handle db=N prefix=... mode=1" |
 | `kvOpen` with any number | Refused for everyone, with the privileged flag or not (coordinator, 2026-12-09: "no service names an events database number from inside, privileged or not (merkle too)") |
 | `exportHandles` | Refused |
 
-`call`, `importHandles`, `kvOpenAt` and `kvClose` cost `HOST_CALL` (500
+No handle it has names another service's rows: handle 0 is under its own
+account, and handle 1 under the 7 bytes it shares with its family, to
+read. The node's table of failed events is under account 0.
+
+`importHandles`, `kvOpenAt` and `kvClose` cost `HOST_CALL` (500
 gas) and a gas a byte
 ([Host calls](#host-calls-what-an-index-service-may-call-and-what-it-costs)).
 
@@ -378,17 +381,19 @@ gas) and a gas a byte
 `index` with the arguments the node sends. Nothing in it knows of index
 threads.
 
-- It works as an index service **unchanged**, and the library needed no
-  change. Its wasm imports nine host functions (`call`, `importHandles`,
-  `kvOpenAt`, `kvClose`, `kvGet`, `kvPut`, `getResult`,
-  `getCurrentAction`, `abortMessage`), all allowed.
+- It works as an index service **unchanged**. With the library of the
+  two handles its own tables open from handle 0 (`kvOpenAt`), and it
+  makes no call on an index thread. Its wasm still imports `call` and
+  `importHandles`, which the library has for the other databases: an
+  import that is not called is not refused.
 - Test: `a_service_built_with_the_library_is_an_index_service` (ignored by
   default, because the node's workspace does not build wasm services; the
   test's comment has the two commands). Its two tables are in `events3`
   under its account, nothing of it is in `service`, and a node that
   follows on the chain thread reaches the same blocks and rows.
 - Live: 40 events, none failed, 38,494 gas an event, 17.7 us an event at
-  load average 8.3 (not a clean number).
+  load average 8.3 (not a clean number; measured when its tables opened
+  by the call to `db`, and not measured again).
 - Building it needs `cargo psibase build` and a `psitest` for the schema
   step. The wasm itself is written before that step.
 - The wrappers for `indexEvent`, `indexSetRoot` and `indexGasStated`, the
@@ -397,14 +402,16 @@ threads.
   [The service library](#the-service-library-the-native-layer-built).
 
 Tests: `an_ordinary_service_is_an_index_service_with_its_standard_database`
-(no flag; rows under its account in the thread's database; nothing in
-`service`; another service's prefix, a database number through the
-standard call, and `kvOpen` by a privileged service all fail the event),
-`a_service_cannot_write_the_table_of_failed_events`,
-`an_index_service_cannot_call_another_service`, `standard_open_vectors`.
-**Every test index service and every live one uses the standard call,
-and none has the privileged flag** (but the one that is there to be
-refused).
+(no flag; rows under its account in the thread's database, through
+handle 0; nothing in `service`; `kvOpen` by a privileged service fails
+the event),
+`an_index_services_starting_handles_are_of_its_threads_database` (handle
+1 reads the account beside it on the same thread and does not write),
+`an_index_service_cannot_call_another_service` (another service, and
+`db::open` of its own rows).
+**Every test index service and every one of the live run uses handle 0
+and makes no call, and none has the privileged flag** (but the one that
+is there to be refused).
 
 ## Instances
 
@@ -1000,7 +1007,7 @@ writes the service macros on top.
 | `indexGasStated() -> u64` | Wasm type `() -> i64`. In a transaction, by a privileged service. The gas the transaction's `indexEvent` calls have stated so far |
 | `sha256(data: ptr, len: u32, out: ptr)` | Wasm type `(i32 i32 i32) -> ()`. In every kind of run, by any service. The SHA-256 of the input, 32 bytes at `out` ([The sha256 host call](#the-sha256-host-call-built)) |
 | `kvOpen(17 \| 18 \| 19, prefix, read)` | Outside an index thread, by a privileged service, anywhere but a proof. `16 + thread`. A write mode is refused. On an index thread `kvOpen` is refused for everyone |
-| `call` of `db::open(service, prefix, mode)`, then `importHandles` | On an index thread: answered by the node with the thread's `events` database ([The standard database](#the-standard-database-of-an-index-service-built)) |
+| Handles 0 and 1, which every service starts with | On an index thread: of the thread's `events` database ([The standard database](#the-standard-database-of-an-index-service-built)). `call` is refused there |
 | Action `endBlock(blockNum, blockTime)` on the root service | Sender 0, every block |
 | `IndexConfigRow` | Native database, table 24: the two limits of thread 1 and the root service ([the row](#the-cannot-fail-thread), rule 5) |
 | Action `index` on the index service | Arguments above. Sender 0 |
@@ -1020,10 +1027,10 @@ node differ. Paths are under `rust/node/`.
 | File | What it pins | Test (and how it is written again) |
 |---|---|---|
 | `psizam/tests/engine-data/gas-vectors.txt` | The engine's gas: one gas an operator, one a byte of `memory.fill` and `memory.copy`, `memory.grow` granted and refused, `call_indirect`, nested calls, a loop; where the engine looks at the gas left (every amount within 24 of what a call uses); one module for each kind of trap, a recursion without end among them. **The stack:** for a function with a small frame and one with a large frame, the deepest recursion that ends on a stack of 1,048,576 bytes and the first that fails (37,448 and 37,449; 11,396 and 11,397), with ample gas: these lines pin how many bytes of stack a frame counts. 326 lines, 19 modules. A line: name, module, export (one i32 parameter), argument, gas given, `ends` or `fails`, gas left | `gas_vectors` in `psizam/src/engine/config.rs` (`cargo test -p psizam --features engine --lib gas_vectors`; `PSIZAM_WRITE_GAS_VECTORS=1`) |
-| `psinode-native/tests/data/index-event-vectors.txt` | Index events as an index thread runs them: a case is the events of one block for one service. For each event: thread, the code under the service's account, key, value, gas stated, `ends` / `fails` / `node`, gas used. 202 lines: the gas of each allowed host function with its bytes; the least gas each case ends with and one less; who pays for `start`; data segments; every way an event fails ([the closed list](#how-an-event-fails-the-closed-list)); thread 1, where nothing is counted. Its head says what is fixed (accounts, block number, block time, empty databases) | `index_event_vectors` in `psinode-native/tests/index_vectors.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`) |
+| `psinode-native/tests/data/index-event-vectors.txt` | Index events as an index thread runs them: a case is the events of one block for one service. For each event: thread, the code under the service's account, key, value, gas stated, `ends` / `fails` / `node`, gas used. 185 lines: the gas of each allowed host function with its bytes; the least gas each case ends with and one less; who pays for `start`; data segments; every way an event fails ([the closed list](#how-an-event-fails-the-closed-list)); thread 1, where nothing is counted. Its head says what is fixed (accounts, block number, block time, empty databases) | `index_event_vectors` in `psinode-native/tests/index_vectors.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`) |
 | `psinode-native/tests/data/index-bytes-vectors.txt` | Bytes. `record`: the block's record for (count, failed set), with none, one, all but one, all, every other, and 65,535 events; `record-refused`: 15 records a node refuses. `failed-key`, `failed-row` (with a value, an empty value, a tombstone). `index-config-key`, `index-config` (the default row first). `state-checksum` (member absent and present), `state-checksum-refused`, `events-root` (the root of a small fixed set of rows, and of none). `method`, `index-action`, `end-block-action` (the packed actions the node makes). `sha256`, `sha256-repeat`: known answers of the host function `sha256` (13 inputs). Its head gives each line's fields | `index_bytes_vectors`, the same file and variable |
 | `psinode-native/tests/data/index-block-vectors.txt` | **A chain of five whole blocks with index requests.** For each block: its id and its bytes (`psibase::Block`, packed); the header's time, `previous`, `trxHash` and `eventMerkleRoot`; the record (count, failed events); every row of databases 17, 18 and 19 after it; the packed state checksum after it. Block 2 is the genesis block and carries every service's code, so a node that starts empty and applies the five blocks needs nothing else. Block 3: three transactions, twelve requests, three fail; the first transaction names the root service. Block 4: the header has the root service's root. Block 5: no transaction, the root service still ends the block. Block 6: 61 minutes later; the five rows of failed events of blocks 3 and 4 are erased and the block removes them, and adds its own. The services are the test's (hand-written modules; `transact` is the test's own and does only this), not the chain's packages. Its head says the rest | `recorded_blocks_vectors` in `psinode-native/tests/index_threads.rs` (`PSINODE_WRITE_INDEX_VECTORS=1`). It produces the blocks, compares them with the file, then applies the file's own bytes to a node on threads and a node on the chain thread and compares every line |
-| `psinode-native/tests/data/standard-open-vectors.txt` | The rule of the standard open: caller, prefix, mode, allowed or refused. 25 cases. The same lines hold `Db::open` in `packages/` | `standard_open_vectors` in `psinode-native/src/db_mode.rs` (written by hand) |
+| `psinode-native/tests/data/standard-open-vectors.txt` | The prefix rule of `Db::open` for the `service` database: caller, prefix, mode, allowed or refused. 25 cases. This node answers no `db::open` since the two handles, and no test of it reads the file | None here (written by hand). It stays for the test of the node program written in C++, which answers the call until it follows |
 | `psinode-native/tests/data/index-refusal-vectors.txt` | **Which `indexEvent` calls are refused.** 147 calls, 74 refused. A `call` line is one call and what the block holds, 15 fields: `call`; the thread; the flags of the target's `CodeRow` in the parent block's state (`-`: no row; bit 4, 16, is `indexCannotFail`); the gas; the key's length; the value's length; the call's flags argument; the index requests the block holds before the call, and how many of them this transaction made; the same two counts for thread 1; `maxCannotFailEventsPerTransaction` and `maxCannotFailEventsPerBlock` in force; `accept` or `refuse` on a node that executes the transaction (**consensus**); `accept`, `refuse` or `postpone` on a node that builds the block (not consensus). After `#`: the Rust node's error, which is not consensus, as the order of the checks is not. Sections: the thread (0, 4 and up refused); thread 1 takes the services with the flag and threads 2 and 3 the others; gas 0 on thread 1, any on 2 and 3; a key of 64 bytes; a value of 2,591 bytes, 1,024 on thread 1, held for a tombstone too; the flags argument; 65,535 requests a block; 7 a transaction to thread 1 and other configured numbers; 1,000 a block and other configured numbers; a transaction over the block's limit alone. A `code` line is the flag itself: `row` (flags, the packed `CodeRow`: the row keeps the bit, and the node refuses no row for a flag), `running` (the mask of the flags a chain or a local service's code runs with: the bit is in neither), `name` (the flag's name in a package). The file's head has all of this and what is not in it (a call outside a transaction is always refused). `index-block-vectors.txt` has the accepting side in whole blocks and no refused call | `index_refusal_vectors` in `psinode-native/tests/index_threads.rs`. The cases and their outcomes are written by hand and the test holds the node to them; `PSINODE_WRITE_INDEX_VECTORS=1` writes only the error texts and the rows' bytes |
 
 What no file pins, and where it is instead:
@@ -1131,7 +1138,7 @@ Words in quotation marks are the owner's.
 | 2 | An event fails only by what it does: an abort, a trap, or out of its gas. "All events must fail objectively, not subjectively - producers cannot unilaterally alter consensus within a transaction." "index threads must run through until gas runs out.. correct." | **BUILT**: no clock stops an event on any node. See [What is built](#what-is-built-steps-a-and-b) |
 | 2a | The block's record of failed events stays. "Producer always logs the failed index (either fail list, bitset, or success list depending on size)". Every node runs every event and compares | **BUILT** as a check in both directions. The form: **BUILT** as one coder with two meanings, and no record when nothing failed, see [The record's form](#the-records-form) |
 | 3 | "the producers wall clock stop still remains, it cancels the active transaction and any events it emitted, indexers cannot see any events until a transaction is committed." | **BUILT** and tested: a transaction that the producer's clock stops after it made three index requests leaves nothing on any index thread |
-| 4 | "event processing threads cannot call other services, and can only read/write their own database." | **BUILT**: a call out of an index service fails the event ("an index service cannot call another service"). Tested |
+| 4 | "event processing threads cannot call other services, and can only read/write their own database." | **BUILT**: every call of an index service fails the event, the one to `db` too ("an index service cannot call another service"). Tested |
 | 5 | "the virtual server needs to charge based on estimate gas when indexEvent(gas...) so the total cost of gas is billed like CPU." "the user is always billed the upper estimate." | **The node side is BUILT** (`indexGasStated`); the service side and the C++ twin are not. See [Billing](#billing-where-the-hand-over-is-step-e-the-node-side-is-built-the-service-side-is-not) |
 | 6 | The node's trial run of a transaction also runs its events, one after another on one worker, and records for each transaction and thread the gas used and the time | **BUILT** and tested, and seen on a live node: every thread that tries transactions runs them. See [Trial runs, records and the budget](#trial-runs-records-and-the-budget-steps-c-and-d) |
 | 7 | The producer's budget for an index thread: time to the block's deadline, less a reserve (50 ms, configurable), less what is already admitted. A transaction whose events do not fit on every thread it uses is put off to the next block; nothing is recorded. The thread publishes real gas and time; the chain thread takes back the difference. "the producer still maintains its own subjective measure of gas per sec, per service and uses estimated wallclock remaining to soft-fail transaction that might blow past the limit regardless of the objective gas left." "basic principle, the producer attempts to use its own metrics to determine if it should 'soft abort' a transaction, the user is always billed the upper estimate." | **BUILT** and tested, and wired into the producer's loop. See the same section |
@@ -1283,14 +1290,11 @@ instance; the state read is the block before's):
 | 15 | `abortMessage` | the service's own text | `fails-abortMessage` |
 | 16 | **Out of gas in a host call** (threads 2 and 3): the event has less gas left than the call's fixed charge or than its bytes. All its gas is gone | "the event is out of gas" | `fails-out-of-gas-in-a-host-call`, `fails-out-of-gas-in-sha256`, cases named `/short` |
 | 17 | A host function an index service may not call ([the table](#host-calls-what-an-index-service-may-call-and-what-it-costs)) | "an index service cannot call NAME" | `fails-refused-NAME`, one for each of the 16 a chain service can import |
-| 18 | `call` of anything but the standard open: another service, itself, another action of `db`, with flags | "an index service cannot call another service" | `fails-call-another-service`, `fails-call-itself`, `fails-call-another-action-of-db`, `fails-open-with-call-flags` |
-| 19 | `call` with bytes that are not a packed action; `db::open` with arguments that do not unpack | "call: invalid data format", "invalid argument encoding for open" | `fails-call-that-is-not-an-action`, `fails-open-with-arguments-that-do-not-unpack` |
-| 20 | The standard open as another sender | "service is not authorized to call as another sender" | `fails-open-as-another-sender` |
-| 21 | The standard open naming a database other than `service` | "S cannot open db N: an index service has its standard database only" | `fails-open-native-by-number`, `-writeOnly-`, `-events1-`, `-events2-`, `-events3-` |
-| 22 | The standard open with a prefix or a mode the rule refuses ([the rule](#the-standard-database-of-an-index-service-built); `standard-open-vectors.txt`) | the rule's text | `fails-open-another-services-rows`, `fails-open-the-table-of-failed-events`, `fails-open-7-bytes-to-write`, `fails-open-no-such-mode` |
-| 23 | A database call with a handle that does not exist, or a write through a handle opened to read | the database's text | `fails-host-no-such-handle`, `fails-write-through-a-handle-to-read` |
-| 24 | A key longer than the chain's `maxKeySize`, or a value longer than its `maxValueSize` | "key is too big", "value is too big" | `fails-host-key-too-long`, `fails-host-value-too-big` (8 MiB and a byte; `kvPut-value-of-maxValueSize`, 8 MiB exactly, ends) |
-| 25 | A put or a remove under the prefix of the table of failed events | "the table of failed events is written by the node only" | test `a_service_cannot_write_the_table_of_failed_events` (it cannot be reached through the standard open, whose prefix is never account 0) |
+| 18 | `call`, whatever it names: `db::open` of its own rows, another service, itself, nothing | "an index service cannot call another service" | `fails-call-db-open-of-its-own-rows`, `fails-call-another-service`, `fails-call-itself`, `fails-refused-call` |
+| 19 to 22 | (The ways of the node's own answer to `db::open`: gone with it, gofractally/psibase#3406) | | |
+| 23 | A database call with a handle that does not exist, or a write through a handle that only reads (handle 1) | the database's text | `fails-host-no-such-handle`, `fails-write-through-a-handle-to-read` |
+| 24 | A key longer than the chain's `maxKeySize`, a handle whose whole prefix is, or a value longer than its `maxValueSize` | "key is too big", "value is too big" | `fails-host-key-too-long`, `fails-kvOpenAt-prefix-longer-than-maxKeySize` (`kvOpenAt-prefix-of-maxKeySize` ends), `fails-host-value-too-big` (8 MiB and a byte; `kvPut-value-of-maxValueSize`, 8 MiB exactly, ends) |
+| 25 | A put or a remove under the prefix of the table of failed events | "the table of failed events is written by the node only" | None: no handle a service has on an index thread reaches it to write (handle 0 is under the service's own account, which is not account 0; handle 1 only reads) |
 | 26 | A pointer or a length a host function is given that is not inside the service's memory | the engine's text | `fails-host-pointer-out-of-memory`, `fails-host-getResult-out-of-memory`, the four `fails-host-sha256-...-out-of-memory` |
 | 27 | More handles than `WasmConfigRow::MAX_HANDLES` (64) open at once, the two a service starts with included | the database's text | `fails-host-65-handles` (`kvOpenAt-to-64-handles` ends; so does `kvOpenAt-63-opens-one-closed`: a closed handle is free again) |
 | 28 | `indexSetRoot` on thread 2 or 3, or on thread 1 with a length other than 32 | [The root in the header](#the-root-in-the-header) | `fails-indexSetRoot-on-a-thread-that-counts-gas`, `thread-1-fails-indexSetRoot-31-bytes` |
@@ -1674,7 +1678,7 @@ For any other execution nothing is checked or charged.
 | `getKey(dest, len)` | 500 + the smaller of `len` and the length of the key |
 | `setRetval(data, len)`, `writeConsole(text, len)` | 500 + `len` |
 | `kvOpenAt`, `kvClose`, `importHandles` | 500 |
-| `call` | 500 + the length of the bytes given. Allowed for one thing: the standard open, `db::open(service, own prefix, mode)`. Anything else fails the event, after the charge |
+| `call` | Refused, whatever it names: the event fails, before any charge |
 | `indexSetRoot` | 500 on threads 2 and 3, and then it fails there ([who may call it](#the-root-in-the-header)). Nothing on thread 1 |
 | `sha256(data, len, out)` | 500 + 20 (`SHA256_BYTE`) for each byte of `len`. Nothing for the digest written ([The sha256 host call](#the-sha256-host-call-built)) |
 | `kvPut(handle, key, value)` | 5,000 (`DATABASE_CALL`) + the length of the key + the length of the value |
@@ -1722,7 +1726,7 @@ just before; one run; a small database in memory):
 |---|---|---|---|
 | A loop turn of 8 operators | 0.8 ns | 8 | 0.095 |
 | `getCurrentAction` | 44 ns | 593 | 0.074 |
-| `kvOpen` and `kvClose` (as it was then; today the open is the standard call and `importHandles`, not measured again) | 42 ns | 1,014 | 0.042 |
+| `kvOpen` and `kvClose` (as it was then; today a service starts with its handles and opens beneath them with `kvOpenAt`, not measured again) | 42 ns | 1,014 | 0.042 |
 | `kvPut`, a new key, 8-byte value | 420 ns | 5,033 | 0.083 |
 | `kvPut`, the same key, 8-byte value | 141 ns | 5,030 | 0.028 |
 | `kvPut`, 4,096-byte value | 283 ns | 9,118 | 0.031 |
@@ -2260,7 +2264,8 @@ the 6 December C++ build. Every check of the script held.
 
 - **No index service is privileged.** `idxa`, `idxb`, `idxfail`,
   `idxslow` and `idxlib` have no flag. `idxtree` has the cannot-fail flag
-  only. Each makes the standard call for its database.
+  only. Each made the standard call for its database then (today each
+  has its rows through handle 0).
 - `idxlib` is `rust/test_indexer`, built with the Rust service library.
   40 events, none failed, 41 rows under its account in database 19.
 - **The root.** `idxtree` is named root service by `idxconf`, a
@@ -2400,8 +2405,9 @@ the tests, not a leak in the node.
     asked of psibase-ea, not built. Nothing was added that lets one
     account read another's rows beyond what `service` already allows
     (accounts that share 7 bytes).
-19. **An index service cannot call another service** (owner, 2026-12-08),
-    but for the one standard open the node answers itself (point 26).
+19. **An index service cannot call another service** (owner, 2026-12-08).
+    Until the two handles (gofractally/psibase#3406) the node answered
+    one call itself, the standard open (point 26); it answers none now.
     The pages allowed it. `packages/user/Merkle` calls
     `events.merkleLeaf` today; that path has to go (see the event root
     proposal).
@@ -2426,9 +2432,11 @@ the tests, not a leak in the node.
     2026-12-09; see
     [the section](#the-standard-database-of-an-index-service-built)).
     What is mine or the coordinator's in it, not the owner's words:
-    - The node answers `db::open` itself on an index thread (way (a),
-      chosen by the coordinator). So `Db.cpp`'s prefix rule is written
-      twice. A list of cases holds the two together.
+    - The node answered `db::open` itself on an index thread (way (a),
+      chosen by the coordinator), so `Db.cpp`'s prefix rule was written
+      twice. REPLACED by the two handles a service starts with
+      (gofractally/psibase#3406): the node answers no call there, and
+      the rule is in `db` only.
     - `kvOpen` is refused for everyone on an index thread (coordinator).
     - The table of failed events is under account 0 (coordinator). No
       ordinary service reads it.
@@ -2726,10 +2734,10 @@ run for run):*
 The bound cost the chain thread a hand-over between two threads at nearly
 every transaction. That is why it is gone.
 
-- An index service that opens a database handle at every event runs out
-  of handles (`WasmConfigRow::MAX_HANDLES`, 64) now that its instance
-  lives for the block, and that event fails. It opens once and keeps the
-  handle in a global; the test services do.
+- An index service that opens a database handle at every event and does
+  not close it runs out of handles (`WasmConfigRow::MAX_HANDLES`, 64)
+  now that its instance lives for the block, and that event fails. The
+  test services open none: they use handle 0, which they start with.
 
 
 **What the reset cost on a loaded machine** (`cargo test -r -p psizam --features
