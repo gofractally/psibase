@@ -734,13 +734,8 @@ LISTED = together(
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
         packages/user/Supervisor/ui/e2e/client-host.mjs
-        packages/user/Supervisor/ui/src/auth-record.ts
         packages/user/Supervisor/ui/src/host/answers.applied.fixture.json
         packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
-        packages/user/Supervisor/ui/src/host/publish-roots-doors.test.ts
-        packages/user/Supervisor/ui/src/host/publish-roots-doors.ts
-        packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
-        packages/user/Supervisor/ui/src/sign-in/device.ts
         rust/clpsi/src/checker.rs
         rust/clpsi/src/checkers.rs
         rust/clpsi/src/driver.rs
@@ -771,8 +766,6 @@ LISTED = together(
         packages/user/Home/ui/src/roles-hooks.ts
     '''),
     listed(BROWSER, 'Hc', TEXT, '''
-        packages/user/Host/plugin/types/wit/world.wit
-        packages/user/Supervisor/ui/src/queries/record.graphql
         rust/clpsi/README.md
     '''),
     listed(BROWSER, 'none', STAYS, '''

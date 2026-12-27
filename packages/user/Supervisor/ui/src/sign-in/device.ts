@@ -1023,9 +1023,9 @@ export interface ChainKey {
     key: string;
     seq: bigint;
     /**
-     * What the record answered beside the key for the checker the chain holds with it, AS IT CAME: the 8 bytes of
-     * the id of that checker's code. A claim's 8 bytes are made of it in one place, ../stored-checker.ts; nothing
-     * here reads it.
+     * What the record answered beside the key for the checker the chain holds with it, AS IT CAME: the hash of
+     * that checker's code. A claim's verifier is made of it in one place, ../stored-checker.ts; nothing here
+     * reads it.
      */
     checker?: unknown;
 }
@@ -1050,7 +1050,7 @@ export interface ChainRecord {
     recoveryRequests: { id: number }[];
 }
 
-// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is 8 bytes
+// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is bytes
 // and a key its DER bytes), and so are the recovery requests that wait, which are no member of the record: a second
 // prepared query beside it, by their ids alone. Nothing is asked of the service as text.
 
