@@ -42,6 +42,7 @@
 //! Nobody is told `busy` any more. (An older broker process says it; a
 //! terminal that hears it runs in its own process, as before.)
 
+use crate::driver::renewal::KeyTrial;
 use crate::driver::{Driver, Unattended};
 use crate::screen::{Cell, Grid};
 use crate::tui::{App, Outcome};
@@ -1121,8 +1122,8 @@ fn terminal_of(
         hello.lent(),
         hello.at_least,
     );
-    let (available, ended) = match &hello.app {
-        Some(_) => (Vec::new(), None),
+    let (available, ended, trial) = match &hello.app {
+        Some(_) => (Vec::new(), None, KeyTrial::Due),
         None => {
             let candidates = driver.apps.candidates();
             driver.with_a_view(candidates)
@@ -1134,6 +1135,7 @@ fn terminal_of(
         number,
         hello.app.is_some(),
         available,
+        trial,
         network,
         (hello.cols, hello.rows),
     );

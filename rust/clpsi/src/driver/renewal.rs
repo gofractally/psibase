@@ -206,10 +206,14 @@
 //!
 //! THE TRIAL OF A SESSION'S KEY KEEPS ITS TOKEN. A terminal that opens
 //! asks the node whether it still takes the key
-//! ([`Driver::check_key`]): a whole sign-in, at every terminal's open.
-//! The token the node gives it is the session's from then on, kept as a
-//! renewal's is ([`Trial`]): at the holder, as the token this process was
-//! given, and in the home's file under the number it had. So a session
+//! ([`Driver::check_key`]): a whole sign-in, at a terminal's open. NOT
+//! WHERE THE NODE ANSWERED IT WHILE THAT OPEN'S OWN LIST WAS MADE
+//! ([`KeyTrial`]): a file of the home screen's list refused for the
+//! sign-in, and the sign-in this driver's fetch began for it taken or
+//! refused by the node, is that open's trial, and the open signs once.
+//! The token the node gives a trial is the session's from then on, kept
+//! as a renewal's is ([`Trial`]): at the holder, as the token this process
+//! was given, and in the home's file under the number it had. So a session
 //! that opens with a token whose time is over signs in once, not twice.
 //! Two things are its own: it is kept only where the holder still has the
 //! token the trial began with, and THERE IS NO "NO VERDICT YET" ON IT,
@@ -571,6 +575,39 @@ impl std::error::Error for EndedInTheSignIn {}
 /// person ([`EndedInTheSignIn`]).
 fn ended_with<T>(sentence: &'static str) -> Result<T> {
     Err(EndedInTheSignIn(sentence).into())
+}
+
+/// WHAT A HOME SCREEN'S LIST HANDS THE OPEN IT WAS MADE FOR, OF THE TRIAL
+/// OF THE SESSION'S KEY ([`Driver::with_a_view`], [`Driver::check_key`]).
+/// A terminal that opens asks the node whether it still takes the key: a
+/// whole sign-in. Where a file of that open's own list was refused for
+/// the sign-in, THIS DRIVER'S OWN FETCH BEGAN the sign-in it came to, and
+/// THE NODE TOOK OR REFUSED IT, the node has just answered that question,
+/// to a sign-in the same key signed, and what a trial would do is done:
+/// the token is the session's, or the terminals are told that the key
+/// was replaced. That sign-in is the trial of that open, which makes
+/// none.
+///
+/// IT IS A VALUE, handed from the list to its open and kept nowhere: a
+/// sign-in made at another time answers no open's trial. NOT ANSWERED BY
+/// a sign-in that could not be made (no word of the node's), nor by one
+/// the fetch only waited for (nothing here says whose key signed it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyTrial {
+    /// The open makes its trial.
+    Due,
+    /// The node answered it while the list was made: the open makes none.
+    Answered,
+}
+
+impl KeyTrial {
+    /// Answered, where either is.
+    fn or(self, other: KeyTrial) -> KeyTrial {
+        match self {
+            KeyTrial::Due => other,
+            KeyTrial::Answered => self,
+        }
+    }
 }
 
 /// What the screen says of a guest's event socket that rests: a guest has
@@ -1393,9 +1430,17 @@ impl Driver {
     /// driver's own runtime ([`Driver::renew`]), whose one thread is the
     /// one that waits here.
     pub(super) fn fetched<T>(&mut self, fetch: impl Fn(&Apps) -> Result<T>) -> Result<T> {
+        self.fetched_and(fetch).0
+    }
+
+    /// [`Driver::fetched`], and what the fetch says of the trial of the
+    /// session's key ([`KeyTrial`]): answered, where the node took or
+    /// refused a sign-in THIS FETCH BEGAN ([`Driver::file_not_taken`]).
+    fn fetched_and<T>(&mut self, fetch: impl Fn(&Apps) -> Result<T>) -> (Result<T>, KeyTrial) {
         let holder = self.node.token.clone();
         // Whether the next request is a send again.
         let mut again = false;
+        let mut trial = KeyTrial::Due;
         loop {
             // The token the request goes with, and whose it is, in one look.
             let (carried, own) = holder
@@ -1413,17 +1458,21 @@ impl Driver {
                 if result.is_ok() {
                     self.taken(how, &carried);
                 }
-                return result;
+                return (result, trial);
             }
             let with_the_files = match how {
                 None => false,
                 Some(Again::TheFiles) => true,
                 Some(Again::OurOwn) => {
                     self.did_not_help(carried);
-                    return ended_with(SIGN_IN_NOT_TAKEN);
+                    return (ended_with(SIGN_IN_NOT_TAKEN), trial);
                 }
             };
-            self.file_not_taken(&carried, with_the_files)?;
+            let (went_on, answered) = self.file_not_taken(&carried, with_the_files);
+            trial = trial.or(answered);
+            if let Err(ended) = went_on {
+                return (Err(ended), trial);
+            }
             again = true;
         }
     }
@@ -1453,9 +1502,18 @@ impl Driver {
     /// this driver's loop has not read its answer yet" ([`Driver::unread`]).
     /// The loop reads nothing while its thread fetches; a file refused
     /// after a sign-in that gave no token begins the next.
-    fn file_not_taken(&mut self, carried: &Option<String>, with_the_files: bool) -> Result<()> {
+    ///
+    /// WITH IT, WHAT THIS SAYS OF THE TRIAL OF THE SESSION'S KEY
+    /// ([`KeyTrial`]): answered, where THIS FETCH BEGAN the sign-in and the
+    /// node took or refused it. A sign-in it only waited for is another
+    /// driver's, or an earlier one of this driver's: not answered.
+    fn file_not_taken(
+        &mut self,
+        carried: &Option<String>,
+        with_the_files: bool,
+    ) -> (Result<()>, KeyTrial) {
         if self.look_at_session() {
-            return ended_with(SIGN_IN_NOT_TAKEN);
+            return (ended_with(SIGN_IN_NOT_TAKEN), KeyTrial::Due);
         }
         let way = self.way(carried);
         let (which, holder) = (self.own_sign_in(), self.node.token.clone());
@@ -1468,22 +1526,22 @@ impl Driver {
             hello: false,
         };
         let ended = match holder.renewal(|held, shared| shared.road(held, &refused, way.is_ok())) {
-            Road::Again => Ok(()),
+            Road::Again => (Ok(()), KeyTrial::Due),
             // (A verdict by a close is a connection's alone.)
             Road::Stopped | Road::Verdict => {
                 self.lead_once();
-                ended_with(SIGN_IN_NOT_TAKEN)
+                (ended_with(SIGN_IN_NOT_TAKEN), KeyTrial::Due)
             }
-            Road::Waits(_) => self.file_told(told),
+            Road::Waits(_) => (self.file_told(told).0, KeyTrial::Due),
             Road::SignIn(number) => match way {
                 Ok(by) => {
                     self.renew(by, which, number);
                     self.file_told(told)
                 }
-                Err(NoWay::Nothing) => ended_with(SIGN_IN_NOT_TAKEN),
+                Err(NoWay::Nothing) => (ended_with(SIGN_IN_NOT_TAKEN), KeyTrial::Due),
                 Err(NoWay::Locked) => {
                     self.sign_in_ended();
-                    ended_with(SIGN_IN_NOT_TAKEN)
+                    (ended_with(SIGN_IN_NOT_TAKEN), KeyTrial::Due)
                 }
             },
         };
@@ -1495,17 +1553,22 @@ impl Driver {
     /// channel (`told`): a token (the holder has it: the file is asked for
     /// once more), or how the file's road ends. Waited for on a thread of
     /// its own, as the file itself is: this thread runs the driver's
-    /// runtime, and may not wait in it.
-    fn file_told(&mut self, mut told: tokio::sync::mpsc::UnboundedReceiver<Msg>) -> Result<()> {
+    /// runtime, and may not wait in it. With it, whether that answer is
+    /// THE NODE'S WORD ON THE KEY ([`KeyTrial::Answered`]): a token, or its
+    /// refusal. A sign-in that could not be made is no word of the node's.
+    fn file_told(
+        &mut self,
+        mut told: tokio::sync::mpsc::UnboundedReceiver<Msg>,
+    ) -> (Result<()>, KeyTrial) {
         match std::thread::spawn(move || told.blocking_recv()).join() {
-            Ok(Some(Msg::Renewed(_, Renewed::Token(_)))) => Ok(()),
+            Ok(Some(Msg::Renewed(_, Renewed::Token(_)))) => (Ok(()), KeyTrial::Answered),
             Ok(Some(Msg::Renewed(_, Renewed::Refused))) => {
                 self.key_replaced();
-                ended_with(super::KEY_WAS_REPLACED)
+                (ended_with(super::KEY_WAS_REPLACED), KeyTrial::Answered)
             }
             // Not made: nothing is kept, and the next refused request
             // tries again.
-            _ => ended_with(SIGN_IN_NOT_TAKEN),
+            _ => (ended_with(SIGN_IN_NOT_TAKEN), KeyTrial::Due),
         }
     }
 
@@ -1525,11 +1588,19 @@ impl Driver {
     /// THE ROAD ENDED IN THE SIGN-IN ([`EndedInTheSignIn`]): that is no
     /// word on the file, and whoever asks for files in a row ends there.
     pub fn has(&mut self, app: &str, file: &str) -> Result<bool> {
-        match self.fetched(|apps| apps.bytes(app, file)) {
+        self.has_and(app, file).0
+    }
+
+    /// [`Driver::has`], and what the fetch says of the trial of the
+    /// session's key ([`Driver::fetched_and`]).
+    fn has_and(&mut self, app: &str, file: &str) -> (Result<bool>, KeyTrial) {
+        let (fetched, trial) = self.fetched_and(|apps| apps.bytes(app, file));
+        let has = match fetched {
             Ok(_) => Ok(true),
             Err(ended) if ended.is::<EndedInTheSignIn>() => Err(ended),
             Err(_) => Ok(false),
-        }
+        };
+        (has, trial)
     }
 
     /// THE APPS OF `candidates` THAT HAVE A TERMINAL VIEW, for a home
@@ -1538,17 +1609,23 @@ impl Driver {
     /// file is asked for, so no sign-in is tried for each app of a list.
     /// What was found before it stays in the list. With the list, the
     /// sentence it ended with, to be shown once; none: every candidate
-    /// was asked.
-    pub fn with_a_view(&mut self, candidates: Vec<String>) -> (Vec<String>, Option<String>) {
-        let mut listed = Vec::new();
+    /// was asked. AND WHAT THE LIST HANDS THE OPEN IT WAS MADE FOR, of the
+    /// trial of the session's key ([`KeyTrial`]).
+    pub fn with_a_view(
+        &mut self,
+        candidates: Vec<String>,
+    ) -> (Vec<String>, Option<String>, KeyTrial) {
+        let (mut listed, mut trial) = (Vec::new(), KeyTrial::Due);
         for app in candidates {
-            match self.has(&app, VIEW_FILE) {
+            let (has, answered) = self.has_and(&app, VIEW_FILE);
+            trial = trial.or(answered);
+            match has {
                 Ok(true) => listed.push(app),
                 Ok(false) => {}
-                Err(ended) => return (listed, Some(format!("{ended:#}"))),
+                Err(ended) => return (listed, Some(format!("{ended:#}")), trial),
             }
         }
-        (listed, None)
+        (listed, None, trial)
     }
 }
 
@@ -3344,7 +3421,7 @@ mod tests {
         let (mut driver, _plugin, home, played) =
             a_session_at_its_node("trials-as-nobody", false, SignIn::Gives, &takes, true).await;
         let screen = driver.try_sign_in("alice", "alice").await;
-        driver.check_key();
+        driver.check_key(KeyTrial::Due);
         let kept = the_home_comes_to_say(&mut driver, &home, SECOND_GIVEN).await;
         let (records, with_a_token) = what_sign_ins_asked(&played);
         assert_eq!(
@@ -6785,7 +6862,7 @@ mod tests {
         let takes = Takes::of(&[GIVEN]);
         let (mut driver, plugin, home, played) =
             a_session_at_its_node("trial-kept", false, SignIn::Gives, &takes, true).await;
-        driver.check_key();
+        driver.check_key(KeyTrial::Due);
         let kept = the_home_comes_to_say(&mut driver, &home, FIRST_GIVEN).await;
         reads(&mut driver, &plugin, 1, "query");
         let first = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 1)).await;
@@ -6834,7 +6911,7 @@ mod tests {
             a_session_at_its_node("trial-own", false, SignIn::Gives, &takes, true).await;
         reads(&mut driver, &plugin, 1, "query");
         let held = the_read_held_back(&mut driver, &mut played).await;
-        driver.check_key();
+        driver.check_key(KeyTrial::Due);
         let kept = the_home_comes_to_say(&mut driver, &home, FIRST_GIVEN).await;
         let_go(held, false).await;
         let read = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
@@ -7185,6 +7262,16 @@ mod tests {
     /// a view file), each asked in its turn; and the sentence the list
     /// ended with, where it ended before its last candidate.
     fn the_list_of(driver: &mut Driver, candidates: &[&str]) -> (Vec<String>, Option<String>) {
+        let (listed, ended, _) = the_list_for_an_open(driver, candidates);
+        (listed, ended)
+    }
+
+    /// [`the_list_of`], and what the list hands the open it is made for, of
+    /// the trial of the session's key.
+    fn the_list_for_an_open(
+        driver: &mut Driver,
+        candidates: &[&str],
+    ) -> (Vec<String>, Option<String>, KeyTrial) {
         driver.with_a_view(candidates.iter().map(|app| app.to_string()).collect())
     }
 
@@ -7909,6 +7996,252 @@ mod tests {
         assert_eq!(
             (listed, the_views_tokens(&played).len(), sign_ins(&played)),
             ((named, Some(THE_SIGN_IN_IS_NOT_TAKEN.to_string())), 4, 0)
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // The trial of the key at an open, after that open's own list
+    // ([`KeyTrial`])
+
+    /// A TERMINAL OPENS, its home screen's list made, which handed it
+    /// `list`: the trial of the session's key is made or not
+    /// ([`Driver::check_key`]). Where it is made the test waits for its
+    /// thread, so that what the node was asked is counted with no clock.
+    /// Whether a trial was made.
+    fn the_open_tries_the_key(driver: &mut Driver, list: KeyTrial) -> bool {
+        match driver.check_key(list) {
+            Some(trial) => trial.join().is_ok(),
+            None => false,
+        }
+    }
+
+    /// AN OPEN SIGNS IN ONCE. A terminal opens with a home screen of two
+    /// apps, the session's token no longer taken and alice's key open.
+    /// Shop's file is refused while the list is made; the list's fetch
+    /// begins a sign-in, the node gives it a token, and shop is listed.
+    /// Bank's file is then given at once, with the new token. THAT SIGN-IN
+    /// IS THE TRIAL OF THE KEY, WHICHEVER FILE OF THE LIST DREW IT: the list
+    /// hands "answered" to the open, which makes no trial. One sign-in at
+    /// the node; the token it gave is the session's, at the holder and in
+    /// the home's file under the number it had. THE FAULTS: the trial made
+    /// whatever the list says (a second sign-in at the same open, and a
+    /// third token); the list handing on its last file's word alone (the
+    /// same, for every list but one whose last file drew the sign-in).
+    #[test]
+    fn an_open_whose_list_signed_in_makes_no_trial_of_the_key() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, home, played, _apart) =
+            a_session_that_fetches("o-once", false, SignIn::Gives, &takes);
+        let (listed, ended, list) = the_list_for_an_open(&mut driver, &["shop", "bank"]);
+        let tried = the_open_tries_the_key(&mut driver, list);
+        let file = Session::load(&Home(home.0.clone()));
+        assert_eq!(
+            (
+                listed,
+                ended,
+                list,
+                tried,
+                sign_ins(&played),
+                driver.node.token.get().as_deref(),
+                (file.token.as_deref(), file.sign_in)
+            ),
+            (
+                vec!["shop".to_string(), "bank".to_string()],
+                None,
+                KeyTrial::Answered,
+                false,
+                1,
+                Some(FIRST_GIVEN),
+                (Some(FIRST_GIVEN), Some(4))
+            )
+        );
+    }
+
+    /// AND ONCE WHERE THE KEY WAS REPLACED. The same open, and the node
+    /// refuses the sign-in the list's fetch began: the terminals are told
+    /// that the key was replaced, the list ends there with that sentence,
+    /// and THE REFUSAL IS THE TRIAL'S ANSWER: the open makes none. One
+    /// sign-in was tried. THE FAULT: the trial made as well: the node is
+    /// asked a second time what it just refused.
+    #[test]
+    fn an_open_whose_lists_sign_in_was_refused_makes_no_trial_of_the_key() {
+        let takes = Takes::of(&[]);
+        let (mut driver, _home, played, _apart) =
+            a_session_that_fetches("o-refused", false, SignIn::Refuses, &takes);
+        let (listed, ended, list) = the_list_for_an_open(&mut driver, &["shop"]);
+        let tried = the_open_tries_the_key(&mut driver, list);
+        assert_eq!(
+            (
+                listed,
+                ended,
+                list,
+                tried,
+                sign_ins(&played),
+                led_to(&driver)
+            ),
+            (
+                vec![],
+                Some(THE_KEY_WAS_REPLACED.to_string()),
+                KeyTrial::Answered,
+                false,
+                1,
+                (false, true, false)
+            )
+        );
+    }
+
+    /// A SIGN-IN THAT COULD NOT BE MADE IS NO ANSWER. The same open, and
+    /// the node fails the sign-in the list's fetch began, for a reason of
+    /// its own that says nothing of the key. The list ends there, its
+    /// person reads that the network no longer takes the sign-in, and THE
+    /// TRIAL IS DUE: the open makes it, as it always did (the node fails
+    /// that one too: two sign-ins tried in all). THE FAULT: "could not be
+    /// made" counted as the node's answer: no trial at this open.
+    #[test]
+    fn an_open_whose_lists_sign_in_could_not_be_made_makes_its_trial() {
+        let takes = Takes::of(&[]);
+        let (mut driver, _home, played, _apart) =
+            a_session_that_fetches("o-not-made", false, SignIn::Fails, &takes);
+        let (listed, ended, list) = the_list_for_an_open(&mut driver, &["shop"]);
+        let tried = the_open_tries_the_key(&mut driver, list);
+        assert_eq!(
+            (
+                listed,
+                ended,
+                list,
+                tried,
+                sign_ins(&played),
+                led_to(&driver)
+            ),
+            (
+                vec![],
+                Some(THE_SIGN_IN_IS_NOT_TAKEN.to_string()),
+                KeyTrial::Due,
+                true,
+                2,
+                (false, false, false)
+            )
+        );
+    }
+
+    /// NOTHING REFUSED WHILE THE LIST WAS MADE: THE TRIAL AS IT ALWAYS WAS.
+    /// The node takes the session's token: shop's file is there at once,
+    /// the list signs nothing, and the trial is due. The open makes it:
+    /// one sign-in at the node, whose token is the session's from then on.
+    /// THE FAULT: the trial left out where a file was only fetched: a
+    /// session whose key was replaced opens and does not say so.
+    #[test]
+    fn an_open_whose_list_met_no_refusal_makes_its_trial() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, _home, played, _apart) =
+            a_session_that_fetches("o-as-ever", false, SignIn::Gives, &takes);
+        let (listed, ended, list) = the_list_for_an_open(&mut driver, &["shop"]);
+        let before = sign_ins(&played);
+        let tried = the_open_tries_the_key(&mut driver, list);
+        assert_eq!(
+            (
+                listed,
+                ended,
+                list,
+                before,
+                tried,
+                sign_ins(&played),
+                driver.node.token.get().as_deref()
+            ),
+            (
+                vec!["shop".to_string()],
+                None,
+                KeyTrial::Due,
+                0,
+                true,
+                1,
+                Some(FIRST_GIVEN)
+            )
+        );
+    }
+
+    /// THE LOOK AT THE HOME'S SESSION IS MADE ALL THE SAME. The list's
+    /// sign-in was the trial; and between the list and the open a person
+    /// signs in again on the home. The open makes no trial, AND IT LOOKS:
+    /// the session is found over at this turn, in the words a look always
+    /// had. THE FAULT: the look left out with the sign-in: a session that
+    /// is over found only at its person's next key.
+    #[test]
+    fn an_open_that_makes_no_trial_still_looks_at_the_homes_session() {
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, home, played, _apart) =
+            a_session_that_fetches("o-looks", false, SignIn::Gives, &takes);
+        let (_, _, list) = the_list_for_an_open(&mut driver, &["shop"]);
+        the_home_says(&home, "a-persons-new", 5);
+        let tried = the_open_tries_the_key(&mut driver, list);
+        let said = (
+            "alice signed in again on this home (in another terminal)".to_string(),
+            "as alice".to_string(),
+        );
+        assert_eq!(
+            (list, tried, sign_ins(&played), driver.session_moved()),
+            (KeyTrial::Answered, false, 1, Some(said))
+        );
+    }
+
+    /// A SIGN-IN THE LIST'S FETCH ONLY WAITED FOR IS NOT THE TRIAL. Another
+    /// driver on the holder began a sign-in, which is being made, when
+    /// shop's file is refused: the list's fetch waits for it, is given
+    /// that driver's token (once it waits, which the holder's list shows),
+    /// and shop is listed. Nothing here says whose key signed that
+    /// sign-in: THE TRIAL IS DUE, and the open makes it. One sign-in at the
+    /// node, the trial's (the other driver's is played by the test and
+    /// asks the node nothing). THE FAULT: a sign-in that was only waited
+    /// for counted: no trial at this open.
+    #[test]
+    fn an_open_whose_list_only_waited_for_a_sign_in_makes_its_trial() {
+        let takes = Takes::of(&["another-drivers", GIVEN]);
+        let (mut driver, _home, played, _apart) =
+            a_session_that_fetches("o-waited", false, SignIn::Gives, &takes);
+        let holder = driver.node.token.clone();
+        let (other, _others) = tokio::sync::mpsc::unbounded_channel();
+        let begun = the_road(&holder, &other, true);
+        let came_back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ends = {
+            let (holder, came_back) = (holder.clone(), came_back.clone());
+            std::thread::spawn(move || loop {
+                if holder.renewal(|_, shared| shared.drivers.len()) > 1 {
+                    let token = Renewed::Token("another-drivers".to_string());
+                    keep_and_tell(&holder, 1, token);
+                    return true;
+                }
+                if came_back.load(Ordering::SeqCst) {
+                    return false;
+                }
+                std::thread::yield_now();
+            })
+        };
+        let (listed, ended, list) = the_list_for_an_open(&mut driver, &["shop"]);
+        came_back.store(true, Ordering::SeqCst);
+        let waited = ends.join().unwrap_or(false);
+        let before = sign_ins(&played);
+        let tried = the_open_tries_the_key(&mut driver, list);
+        assert_eq!(
+            (
+                begun,
+                waited,
+                listed,
+                ended,
+                list,
+                before,
+                tried,
+                sign_ins(&played)
+            ),
+            (
+                Road::SignIn(1),
+                true,
+                vec!["shop".to_string()],
+                None,
+                KeyTrial::Due,
+                0,
+                true,
+                1
+            )
         );
     }
 

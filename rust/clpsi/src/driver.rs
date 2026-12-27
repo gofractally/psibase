@@ -2725,19 +2725,28 @@ impl Driver {
     /// session, the node is asked nothing, nothing is signed and nothing
     /// is kept. No message comes then, and none is waited for; the
     /// terminals are told what the home says now, at their next turn.
-    pub fn check_key(&mut self) {
+    ///
+    /// NOT WHERE THE NODE ANSWERED IT WHILE THIS OPEN'S LIST WAS MADE
+    /// (`list`: [`renewal::KeyTrial`]): that sign-in was the trial, and
+    /// the open signs once. THE LOOK AT THE HOME'S SESSION IS MADE ALL THE
+    /// SAME: only the sign-in is left out.
+    ///
+    /// The trial's thread, where a trial is made: nothing waits for it
+    /// but a test.
+    pub fn check_key(&mut self, list: renewal::KeyTrial) -> Option<std::thread::JoinHandle<()>> {
         let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else {
-            return;
+            return None;
         };
         if !self.vault.is_unlocked(&key) {
-            return;
+            return None;
         }
         let Ok(user) = AccountNumber::from_exact(&self.user) else {
-            return;
+            return None;
         };
-        let Some(trial) = self.trial() else {
-            return;
-        };
+        let trial = self.trial()?;
+        if list == renewal::KeyTrial::Answered {
+            return None;
+        }
         let (node, vault, tx, account, chain) = (
             self.node.as_nobody(),
             self.vault.clone(),
@@ -2746,7 +2755,7 @@ impl Driver {
             self.chain.clone(),
         );
         // (On a thread of its own: a broker is not sent between threads.)
-        std::thread::spawn(move || {
+        Some(std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2773,7 +2782,7 @@ impl Driver {
                 format!("{error:#}").contains(crate::node::KEY_REFUSED)
             });
             let _ = tx.send(Msg::KeyChecked(!refused));
-        });
+        }))
     }
 
     /// The vault, for the client's own sign-in screen.

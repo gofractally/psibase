@@ -47,6 +47,7 @@ mod wasm;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use config::{Home, Session};
+use driver::renewal::KeyTrial;
 use driver::{Driver, Unattended};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -1715,15 +1716,15 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 driver.attend();
                 driver.terminal(0).kept = own_kept(&context.home);
                 // The apps the home screen lists: those with a terminal view.
-                let (available, ended) = match &args.app {
-                    Some(_) => (Vec::new(), None),
+                let (available, ended, trial) = match &args.app {
+                    Some(_) => (Vec::new(), None, KeyTrial::Due),
                     None => {
                         let candidates = driver.apps.candidates();
                         driver.with_a_view(candidates)
                     }
                 };
                 let mut seat =
-                    tui::Seat::local(driver, first.as_deref(), available, &network, size)?;
+                    tui::Seat::local(driver, first.as_deref(), available, trial, &network, size)?;
                 if let tui::Seat::Local(app, _) = &mut seat {
                     app.list_ended(ended);
                     if args.headless {
