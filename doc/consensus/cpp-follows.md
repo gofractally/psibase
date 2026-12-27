@@ -140,12 +140,14 @@ neither mark above fits:
 
 ### Each test that fails meanwhile, and its mark at this commit
 
-Sixteen C++ test cases have the tag `[!shouldfail]`, and three entries have
+Sixteen C++ test cases have the tag `[!shouldfail]`, and four entries have
 `WILL_FAIL TRUE`: the section "Test cases marked as known to fail" names each, with its
 mark. Two of the entries are of the node program written in C++, in the last row of the
 table below (gofractally/psibase#3381). The third is a test of the Rust node's UI events
 (`rust/CMakeLists.txt`, gofractally/psibase#2423). It is no part of what this page is
-about, and is named in that section so that every mark of its kind is held to a row.
+about, and is named in that section so that every mark of its kind is held to a row. The
+fourth is the entry that hands the same modules to both admissions and compares the
+answers (`rust/CMakeLists.txt`, gofractally/psibase#3420), in the row before the last.
 
 | Fails | Where | Cause | Mark |
 |---|---|---|---|
@@ -163,6 +165,7 @@ about, and is named in that section so that every mark of its kind is held to a 
 | `captured_state_reads_back_and_hashes_to_the_signed_checksum` | `rust/node/psinode-native/tests/fixture_state.rs:233` | a capture of an older form | `#[should_panic]` |
 | `blocks_signed_with_every_kind_of_key` | `rust/node/psinode-prover/tests/node_signatures.rs:104` | a recording of an older form | `#[should_panic]` |
 | `rust_and_cpp_declare_the_same_services`, `rust_views_name_parameters_as_the_implementation_does` | `rust/psibase/tests/psio_twins.rs:887`, `:968` | the C++ `setcode` lacks `authEntry`, `holdCode`, `releaseCode`, `setEntry` | `#[should_panic]` |
+| `rust-node-admission-live`, six of its nine cases (run on an x86_64 Linux machine at `4d35f6fe16`) | the tests named `live_` of `rust/node/psizam/tests/admission_differential.rs`, one entry in `rust/CMakeLists.txt` | the C++ admission refuses no `externref`: the two verdicts differ for every module that names the type, and the words of the refusal for others (gofractally/psibase#3420) | `WILL_FAIL TRUE` |
 | `psinode_test_ui_events-test_replaced_key_closes_the_accounts_sockets_and_no_event_follows`, `psinode_test_ui_events-test_expired_token_ends_its_socket_at_the_next_delivery` | two cases of `programs/psinode/tests/test_ui_events.py`, an entry each in `programs/psinode/CMakeLists.txt` | the event hub of the node program written in C++ holds no socket to the end of its sign-in (gofractally/psibase#3381) | `WILL_FAIL TRUE`, each of the two |
 
 The first and the third row carry no mark and need none while nothing of theirs is known
@@ -179,14 +182,16 @@ it fail." The marks were written at `e8a1d55e67`, by reading: the cases and thei
 are those of the run of `e6860c3895` on an x86_64 Linux machine that gofractally/psibase#2599
 reports. No program with a mark had been compiled or run when this was written.
 
-Three entries of the test set are marked the other way, and are the last three rows of
+Four entries of the test set are marked the other way, and are the last four rows of
 the table: the property `WILL_FAIL TRUE`, given by a `set_tests_properties` command, and
 directly above that command the same comment with the sign of a CMake file,
 `# KNOWN TO FAIL, gofractally/psibase#N: ...`, of at most four lines and with the same
 last sentence. Two are entries of the node program written in C++
 (`programs/psinode/CMakeLists.txt`): one for each of two cases of
-`programs/psinode/tests/test_ui_events.py`, named from a list by a `foreach`. The third is
-the Rust node's (`rust/CMakeLists.txt`), for which the C++ side owes nothing. The column
+`programs/psinode/tests/test_ui_events.py`, named from a list by a `foreach`. The other
+two are the Rust node's (`rust/CMakeLists.txt`): one for which the C++ side owes nothing,
+and `rust-node-admission-live`, which compares the Rust node's admission with the C++ one
+and fails while the C++ one refuses no `externref`. The column
 "Mark" says which kind a row is of.
 
 What the tag does, by the code of Catch2 3.16.1, the pin of `external/Catch2`
@@ -229,6 +234,7 @@ the entry waited for. An entry that runs out of its time fails with the mark as 
 | `psinode` | `programs/psinode/CMakeLists.txt` | `psinode_test_ui_events-test_replaced_key_closes_the_accounts_sockets_and_no_event_follows` | gofractally/psibase#3381 | `WILL_FAIL TRUE` |
 | `psinode` | `programs/psinode/CMakeLists.txt` | `psinode_test_ui_events-test_expired_token_ends_its_socket_at_the_next_delivery` | gofractally/psibase#3381 | `WILL_FAIL TRUE` |
 | `psinode-rs` | `rust/CMakeLists.txt` | `rust-node-ui-events-test_first_subscriber_reads_again_once` | gofractally/psibase#2423 | `WILL_FAIL TRUE` |
+| `psizam` | `rust/CMakeLists.txt` | `rust-node-admission-live` | gofractally/psibase#3420 | `WILL_FAIL TRUE` |
 
 What each waits for:
 

@@ -1144,6 +1144,11 @@ set_tests_properties(rust-node-admission-live PROPERTIES
     LABELS rust-node
     TIMEOUT 7200
 )
+# KNOWN TO FAIL, gofractally/psibase#3420: the Rust node refuses a module
+# that names externref and the C++ admission accepts it. Take this mark out
+# in the commit that lands it: the case then passes and the mark makes it
+# fail.
+set_tests_properties(rust-node-admission-live PROPERTIES WILL_FAIL TRUE)
 # The ignored test live_reference of psizam's engine (the feature has to be
 # named: -p psizam alone is admission only): the C++ engine stack run on
 # every case of the corpus and on every service module of the build.
