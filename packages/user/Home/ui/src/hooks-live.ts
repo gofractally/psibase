@@ -574,6 +574,7 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         // Yes only where the plugin answers that very account. The list is on this device and the answer names
         // nobody: whose list it is, is who is signed in (`read`).
         // (`contacts_changed`: the answer handed before holds no longer, said at once; and it is asked again.)
+        contactsChanged: (refresh) => hear(CONTACTS_APP, CONTACTS_CHANGED, refresh),
         isContact: (other) =>
             read(
                 () => ask(CONTACTS_APP, "contact", { account: other }).then((found) => !!found && (found as { account?: unknown }).account === other),

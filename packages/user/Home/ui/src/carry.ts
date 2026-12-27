@@ -208,6 +208,10 @@ const ROLES_WAIT_MS = 120_000;
 export type Asked = { app: string; request: string; asker: PageId; askerApp: string; channel: string };
 
 export interface Carrier {
+    backgroundPeers(user: string, apps: readonly string[]): void;
+    peerFlush(user: string, app: string): void;
+    peerStatus(user: string, app: string, account: string): void;
+    peerFetch(user: string, app: string, account: string, cid: Uint8Array): Promise<Uint8Array | undefined>;
     /** A message from the page `page` (a frame the dock made for `app`). `true`: it was one of the supervisor's requests. */
     from(page: PageId, app: string, data: unknown): boolean;
     /** A message from the supervisor's frame (already known to be from its window and its origin). */
@@ -473,6 +477,9 @@ export const userOfState = (payload: unknown): string | undefined => {
 };
 
 export const carrier = (deps: {
+    peerChain?(chain: string): void;
+    peerAccess?(app: string, account: string): Promise<import("./peer-privacy").Access>;
+    peerNotice?(app: string, account: string, kind: "message" | "read" | "online" | "away" | "hidden"): void;
     deviceSync?(report: DeviceReport): void;
     /** To the supervisor's frame. */
     post(message: object): void;
@@ -829,6 +836,48 @@ export const carrier = (deps: {
     const outsideWaits = new Map<number, { channel: string; resolve(answer: OutsideAnswer): void; timer: ReturnType<typeof setTimeout> }>();
     const sealing = new Map<number, { resolve(data: string): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     let sealId = 100;
+    let peerChain = "",
+        peerUser = "";
+    const peerReads = new Map<number, (data?: Uint8Array) => void>();
+    const control = (user: string, command: object) => {
+        if (!peerChain || user !== peerUser || deps.who() !== user) return false;
+        deps.post({ type: REQUEST, channel: OWN, action: "peer-control", command: { ...command, user, chain: peerChain } });
+        return true;
+    };
+    const hearControl = (input: unknown) => {
+        if (!input || typeof input !== "object") return;
+        const m = input as Record<string, unknown>;
+        if (!m.user || m.user !== deps.who() || typeof m.user !== "string" || typeof m.chain !== "string" || !m.chain) return;
+        const user = m.user,
+            chain = m.chain;
+        if (m.op === "chain") {
+            for (const end of peerReads.values()) end();
+            peerChain = chain;
+            peerUser = user;
+            deps.peerChain?.(chain);
+            return;
+        }
+        if (peerChain !== chain || user !== peerUser) return;
+        if (m.op === "result" && typeof m.id === "number") {
+            peerReads.get(m.id)?.(m.data instanceof Uint8Array && m.data.length <= 1048576 ? m.data : undefined);
+            return;
+        }
+        if (typeof m.app !== "string" || typeof m.account !== "string" || !deps.serves(m.app)) return;
+        const app = m.app,
+            account = m.account;
+        if (m.op === "access" && typeof m.id === "number") {
+            const answer = (value?: import("./peer-privacy").Access) => {
+                if (peerChain === chain) control(user, { op: "answer", id: m.id, value: deps.serves(app) ? value : undefined });
+            };
+            if (!deps.peerAccess) return answer();
+            void deps.peerAccess(app, account).then(answer, () => answer());
+        } else if (
+            m.op === "notice" &&
+            (m.kind === "message" || m.kind === "read" || m.kind === "online" || m.kind === "away" || m.kind === "hidden")
+        ) {
+            deps.peerNotice?.(app, account, m.kind);
+        }
+    };
     const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     const rowing = new Map<number, { resolve(rows: KeyRow[]): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     /**
@@ -871,6 +920,29 @@ export const carrier = (deps: {
                 );
                 rowing.set(id, { resolve, reject, timer });
                 deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove } : {}), press: removing, ...(marked === true && !removing ? { marked: true } : {}) });
+            });
+        },
+        backgroundPeers(user, apps) {
+            control(user, { op: "apps", apps: apps.filter((a) => deps.serves(a)).slice(0, 64) });
+        },
+        peerFlush(user, app) {
+            if (deps.serves(app)) control(user, { op: "flush", app });
+        },
+        peerStatus(user, app, account) {
+            if (deps.serves(app)) control(user, { op: "status", app, account });
+        },
+        peerFetch(user, app, account, cid) {
+            if (!deps.serves(app) || peerReads.size >= 16 || cid.length !== 36) return Promise.resolve(undefined);
+            return new Promise((resolve) => {
+                const id = ++sealId;
+                const timer = setTimeout(() => finish(), 19500);
+                const finish = (data?: Uint8Array) => {
+                    clearTimeout(timer);
+                    peerReads.delete(id);
+                    resolve(deps.who() === user && deps.serves(app) ? data : undefined);
+                };
+                peerReads.set(id, finish);
+                if (!control(user, { op: "fetch", id, app, account, cid })) finish();
             });
         },
         ticket(as, provider) {
@@ -1121,7 +1193,19 @@ export const carrier = (deps: {
             deps.post({ type: REQUEST, channel: OWN, action: "session", id: 2 });
         },
         from(page, app, data) {
-            const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown; view?: unknown; apps?: unknown; ok?: unknown; json?: unknown } | null;
+            const m = data as {
+                type?: unknown;
+                channel?: unknown;
+                action?: unknown;
+                id?: unknown;
+                method?: unknown;
+                args?: unknown;
+                as?: unknown;
+                view?: unknown;
+                apps?: unknown;
+                ok?: unknown;
+                json?: unknown;
+            } | null;
             if (!m || m.type !== REQUEST) return false;
             const terminal = app === TERMINAL_APP;
             if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string") return true;
@@ -1130,7 +1214,7 @@ export const carrier = (deps: {
             if (!deps.serves(app)) return true;
             // THE DOCK CARRIES FOR NOBODY NOW (this device's supervisor is not entered as its account): a page it
             // does speak for is not left waiting. It is answered that there is no answer, and is told nothing else.
-            if (deps.parted()) return notCarried(page, m), true;
+            if (deps.parted()) return (notCarried(page, m), true);
             // The dock's own answers: who is signed in here, for every app.
             if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
                 // (WHO A PAGE IS TOLD the dock is signed in as: in a role, the role account and never the person. `shownTo`.)
@@ -1156,26 +1240,40 @@ export const carrier = (deps: {
                 if (typeof view !== "string" || !APP.test(view)) return true;
                 channels.set(channel, { page, app, own: m.channel, terminal });
                 deps.post({ type: REQUEST, channel, action: "open", view, ...(terminal ? { terminal: true } : {}) });
-            } else if (!channels.has(channel)) return notCarried(page, m), true;
+            } else if (!channels.has(channel)) return (notCarried(page, m), true);
             else if (m.action === "view-module") {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "view-module", id: m.id });
             } else if (m.action === "views") {
                 if (typeof m.id === "number" && Array.isArray(m.apps)) deps.post({ type: REQUEST, channel, action: "views", id: m.id, apps: m.apps.filter((a): a is string => typeof a === "string").slice(0, 32) });
             } else if (m.action === "host-answer") {
                 if (typeof m.id === "number" && typeof m.ok === "boolean" && typeof m.json === "string") deps.post({ type: REQUEST, channel, action: "host-answer", id: m.id, ok: m.ok, json: m.json });
-            }
-            else if (m.action === "call") {
+            } else if (m.action === "call") {
                 if (typeof m.id !== "number" || typeof m.method !== "string" || typeof m.args !== "string") return true;
                 // (Its byte values as they came, beside the JSON; what is not byte values is not carried, and the page is told.)
                 const beside = (data as { beside?: unknown }).beside;
                 if (beside !== undefined && !isBeside(beside))
-                    return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "reply", id: m.id, ok: false, source: "host", code: "bad-arguments", message: `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)` } }), true;
+                    return (
+                        deps.tell(page, {
+                            type: MESSAGE,
+                            channel: m.channel,
+                            payload: { kind: "reply", id: m.id, ok: false, source: "host", code: "bad-arguments", message: `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)` },
+                        }),
+                        true
+                    );
                 deps.post({ type: REQUEST, channel, action: "call", id: m.id, method: m.method, args: m.args, ...(typeof m.as === "string" ? { as: m.as } : {}), ...(beside ? { beside } : {}) });
             } else if (m.action === "live") {
                 // (Its bytes as they came; what is not bytes, or is more than a query may be, is not carried, and the page is told.)
                 const query = (data as { query?: unknown }).query;
                 if (typeof m.id !== "number") return true;
-                if (!isBytes(query, LIVE_QUERY_MAX_BYTES)) return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "live-end", id: m.id, message: `a live query is bytes, at most ${LIVE_QUERY_MAX_BYTES} of them` } }), true;
+                if (!isBytes(query, LIVE_QUERY_MAX_BYTES))
+                    return (
+                        deps.tell(page, {
+                            type: MESSAGE,
+                            channel: m.channel,
+                            payload: { kind: "live-end", id: m.id, message: `a live query is bytes, at most ${LIVE_QUERY_MAX_BYTES} of them` },
+                        }),
+                        true
+                    );
                 deps.post({ type: REQUEST, channel, action: "live", id: m.id, query });
             } else if (m.action === "live-stop") {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "live-stop", id: m.id });
@@ -1190,7 +1288,15 @@ export const carrier = (deps: {
                 const number = (value: unknown) => value === undefined || typeof value === "number";
                 if (typeof m.id !== "number" || typeof m.as !== "string" || !number(r.before) || !number(r.limit) || !number(r.at) || (r.name !== undefined && typeof r.name !== "string") || (r.ask !== undefined && r.ask !== true)) return true;
                 // (THE SUPERVISOR HERE HAS NO SUCH CALL, by its own hello: the page is told so at once, as it is at its own address.)
-                if (frameAnswers && !frameAnswers.includes(SIGNED)) return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "signed", id: m.id, ok: false, code: "unavailable", message: NO_SIGNED_CALL } }), true;
+                if (frameAnswers && !frameAnswers.includes(SIGNED))
+                    return (
+                        deps.tell(page, {
+                            type: MESSAGE,
+                            channel: m.channel,
+                            payload: { kind: "signed", id: m.id, ok: false, code: "unavailable", message: NO_SIGNED_CALL },
+                        }),
+                        true
+                    );
                 const given = Object.fromEntries((["before", "limit", "at", "name", "ask"] as const).flatMap((key) => (r[key] === undefined ? [] : [[key, r[key]]])));
                 deps.post({ type: REQUEST, channel, action: SIGNED, id: m.id, as: m.as, ...given });
             } else if (m.action === "seal" || m.action === "unseal") {
@@ -1229,6 +1335,7 @@ export const carrier = (deps: {
             }
             if (m.payload.kind === "dock-signed-ask" || m.payload.kind === "dock-signed-over") return signedQuestion(m.channel, m.payload);
             if (m.channel === OWN) {
+                if (m.payload.kind === "peer-control") return hearControl((m.payload as { event?: unknown }).event);
                 if (m.payload.kind === "device-sync") {
                     if (isDeviceReport(m.payload)) deps.deviceSync?.(m.payload);
                     return;
@@ -1307,7 +1414,16 @@ export const carrier = (deps: {
             }
             const mine = asks.get(m.channel);
             if (mine) {
-                const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
+                const said = m.payload as {
+                    kind?: unknown;
+                    id?: unknown;
+                    ok?: unknown;
+                    json?: unknown;
+                    message?: unknown;
+                    name?: unknown;
+                    block?: unknown;
+                    state?: { session?: unknown };
+                };
                 const runsAs = entered(userOfState(m.payload));
                 const status = said.kind === "state" ? (said.state as { status?: unknown } | undefined)?.status : undefined;
                 if (typeof status === "string") deps.hostState?.(mine.app, status, typeof said.state?.session === "number" ? said.state.session : undefined);

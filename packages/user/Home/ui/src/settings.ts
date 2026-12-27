@@ -47,7 +47,7 @@ const gather = (el: El, rows: (Node | string)[]): Node[] => {
     return out;
 };
 
-const KEYS = ["data-do", "data-app", "data-domain", "data-host", "data-settings-go", "data-remove-key", "data-pwa", "id"];
+const KEYS = ["data-do", "data-app", "data-domain", "data-choice", "aria-label", "data-host", "data-settings-go", "data-remove-key", "data-pwa", "id"];
 const keyOf = (node: Element) => KEYS.map((name) => `${name}=${node.getAttribute(name) ?? ""}`).join("|");
 
 export const settingsView = (el: El, deps: SettingsDeps) => {
@@ -121,7 +121,7 @@ export const settingsView = (el: El, deps: SettingsDeps) => {
         // otherwise it stays on the control that was pressed, which was drawn anew.
         const now = shown.section ?? "";
         if (was !== undefined && was !== now) root.querySelector<HTMLElement>(shown.section ? "#st-title" : "#st-top")?.focus({ preventScroll: true });
-        else if (key) [...root.querySelectorAll<HTMLElement>("button, a")].find((b) => keyOf(b) === key)?.focus({ preventScroll: true });
+        else if (key) [...root.querySelectorAll<HTMLElement>("button, a, select")].find((b) => keyOf(b) === key)?.focus({ preventScroll: true });
         was = now;
     };
     const draw = () => (hold ? hold.draw() : drawNow());

@@ -330,6 +330,7 @@ export type ClientPluginRequest = {
      * the introducer for it with the account's login token, which stays here; the ticket opens one socket, within
      * half a minute, and is good for nothing else. Refused for every origin but the dock's.
      */
+    | { action:"peer-control"; command:unknown }
     | { action: "intro-ticket"; id: number; as: string; provider?: string }
     /**
      * THE DOCK'S, and no other page's: the account `as`'s OWN PUBLISHED KEYS, one an app (`key-roots`' rows; what
@@ -412,6 +413,7 @@ export type ClientPluginPayload =
     /** Not an answer yet: the request WAITS while the dock asks the person whether this app may read. The answer follows, however long the person takes. */
     | { kind: "signed"; id: number; asking: true }
     /** The answer to `intro-ticket`: the ticket and where its socket is opened (`ws(s)://…/socket`), or why not. Never the token. */
+    | { kind:"peer-control"; event:object }
     | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
     | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
@@ -460,6 +462,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             (data.at === undefined || typeof data.at === "number") &&
             (data.name === undefined || typeof data.name === "string") &&
             (data.ask === undefined || data.ask === true)) ||
+        (data.action === "peer-control" && data.channel==="dock" && !!data.command && typeof data.command==="object") ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||

@@ -15,6 +15,7 @@ import { settingsKeyOf } from "./desk";
 export const SECTIONS = [
     { id: "general", name: "General", about: "Appearance, installing, where apps open" },
     { id: "apps", name: "Apps", about: "What each app may do, and whom it may contact" },
+    { id: "privacy", name: "Privacy", about: "Online status, messages and notifications on this device" },
     { id: "keys", name: "Published keys", about: "The keys others seal messages to you with" },
 ] as const;
 export type SectionId = (typeof SECTIONS)[number]["id"];

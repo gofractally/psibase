@@ -672,6 +672,18 @@ impl Reflect {
         Ok(())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn check_peer_result(&self, method: &str, body: &[u8]) -> Result<()> {
+        let (_, func) = self.method(method)?;
+        if let Some(result) = &func.result {
+            decode_compatible::<Pssz>(&self.schema, result, body)
+                .map_err(|e| anyhow!("the result of {method}: {e}"))?;
+        } else if !body.is_empty() {
+            return Err(anyhow!("unexpected peer result"));
+        }
+        Ok(())
+    }
+
     /// A method's arguments, packed to JSON (an object by parameter name).
     pub fn request_json(&self, method: &str, body: &[u8]) -> Result<String> {
         let (interface, _) = self.method(method)?;

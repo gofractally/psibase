@@ -69,7 +69,7 @@ const node = () => {
 };
 
 /** One account's dock: its router, what its pages were told, what it woke. */
-const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<typeof clock>, more: { contacts?: string[]; reach?: string[]; apps?: string[]; providers?: Record<string, string>; schema?: SchemaCheck } = {}) => {
+const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<typeof clock>, more: { contacts?: string[]; reach?: string[]; apps?: string[]; providers?: Record<string, string>; schema?: SchemaCheck; policy?: Pick<Parameters<typeof peerRouter>[0], "blocked" | "receive" | "present" | "notify" | "contactChanged"> } = {}) => {
     // (What a page is told is read as the test names it: a message of any shape.)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const told: { page: number; message: any }[] = [];
@@ -121,6 +121,7 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     const provided = { opened: [] as string[], stopped: [] as string[], open: new Map<string, (now: Live<string | null>) => void>() };
     const provider = (other: string, named: string | null) => provided.open.get(other)?.({ pending: false, followed: true, data: named });
     const router = peerRouter({
+        ...more.policy,
         who: () => state.who,
         tell: (page, message) => told.push({ page, message }),
         serves: (app) => state.apps.includes(app),
@@ -887,5 +888,70 @@ describe("instances and calls", () => {
         alice.say(1, "chat", { op: "call", id: 5, account: "bob", data: envelope("chat", "knock", { id: 1n }) });
         await long();
         expect(alice.replies(1).at(-1)).toMatchObject({ id: 5, ok: false, code: "rate" });
+    });
+});
+
+describe("privacy for app introductions", () => {
+    it("stops granting a previously cached contact access immediately when the contact is removed", async () => {
+        const { bob } = pair({});
+        expect(await bob.router.contact("alice")).toBe(true);
+        const inFlight = bob.router.contact("alice");
+        bob.state.contacts = [];
+        bob.contactsChanged();
+        expect(await inFlight).toBe(false);
+        expect(await bob.router.contact("alice")).toBe(false);
+        bob.state.contacts.push("alice");
+        bob.contactsChanged();
+        expect(await bob.router.contact("alice")).toBe(true);
+    });
+    it("a new block drops a held message and prevents arrivals, presence replies and outgoing probes", async () => {
+        let blocked = false;
+        const { bob, alice, net, time } = pair({ bob: { reach: ["chat"], policy: { blocked: name => blocked && name === "alice" } } });
+        bob.router.sync();
+        alice.say(1, "chat", { op: "present", id: 1 });
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: bytes("hello") });
+        await settle();
+        expect(bob.router.held()).toHaveLength(1);
+        blocked = true;
+        bob.router.sync();
+        expect(bob.router.held()).toEqual([]);
+        bob.say(1, "chat", { op: "present", id: 1 });
+        alice.say(1, "chat", { op: "send", id: 3, account: "bob", data: bytes("again") });
+        alice.say(1, "chat", { op: "is-present", id: 4, account: "bob" });
+        await settle();
+        time.pass(ASK_MS);
+        expect(alice.replies(1).at(-1)).toMatchObject({ value: false });
+        expect(bob.got(1)).toEqual([]);
+        const prior = net.sent.length;
+        bob.say(1, "chat", { op: "is-present", id: 2, account: "alice" });
+        bob.say(1, "chat", { op: "send", id: 3, account: "alice", data: bytes("test") });
+        await settle();
+        expect(net.sent).toHaveLength(prior);
+    });
+    it("allows contact-only deliveries under Do Not Disturb without displaying their contents or availability", async () => {
+        let changed = 0;
+        const { bob, alice, time } = pair({ bob: { reach: ["chat"], policy: {
+            receive: (_app, _name, contact) => contact,
+            present: () => false,
+            notify: () => false,
+            contactChanged: () => { changed++; },
+        } } });
+        bob.router.sync();
+        alice.say(1, "chat", { op: "present", id: 1 });
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: bytes("hello") });
+        alice.say(1, "chat", { op: "is-present", id: 3, account: "bob" });
+        await settle();
+        time.pass(ASK_MS);
+        expect(alice.replies(1).at(-1)).toMatchObject({ value: false });
+        expect(bob.router.held()).toEqual([]);
+        bob.say(1, "chat", { op: "present", id: 1 });
+        expect(bob.got(1)).toEqual([{ from: "alice", text: "hello" }]);
+        bob.state.contacts = [];
+        bob.contactsChanged();
+        await settle();
+        expect(changed).toBe(1);
+        alice.say(1, "chat", { op: "send", id: 4, account: "bob", data: bytes("again") });
+        await settle();
+        expect(bob.got(1)).toHaveLength(1);
     });
 });

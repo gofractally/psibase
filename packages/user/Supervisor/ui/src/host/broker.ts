@@ -71,6 +71,7 @@ export type Outside = {
      * copied out of the broker's memory as they are; `json` holds its marker at its place. Nothing here reads them.
      */
     beside?: Beside | null;
+    packed?: Uint8Array;
 };
 // Keep the field order in sync with psibase_broker/src/wasm.rs. The offsets
 // reference Wasm memory only until the next entry into the broker.
@@ -84,7 +85,14 @@ const hostCall = record("HostCallOut", {
     fuel: u32, permission: optional(utf8),
 });
 const outside = record("OutsideOut", {
-    to: utf8, from: utf8, inReplyTo: optional(u64), method: utf8, json: utf8, live: optional(live), beside: optional(beside),
+    to: utf8,
+    from: utf8,
+    inReplyTo: optional(u64),
+    method: utf8,
+    json: utf8,
+    live: optional(live),
+    beside: optional(beside),
+    packed: optional(at),
 });
 const outcomeWire = record("Outcome", {
     error: optional(utf8), request: u64, hostCalls: list(hostCall), outside: list(outside), log: list(utf8), nextDeadline: u64,
@@ -135,6 +143,7 @@ type Exports = {
     /** `call`, for a request made through the dock: another app's view is shown for it (gofractally/psibase#2444). */
     call_shown?(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     presentation_undecided?(app: number, appLen: number, request: number, requestLen: number, now: bigint): bigint;
+    peer_call?(app: number, appLen: number, method: number, methodLen: number, ptr: number, len: number, now: bigint): bigint;
     shared_changed(app: number, appLen: number, ptr: number, len: number, now: bigint): bigint;
     table_reply(id: bigint, failed: number, ptr: number, len: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
@@ -229,20 +238,32 @@ export class Broker {
                 const reply = message.get("inReplyTo");
                 const live = message.get("live");
                 const beside = message.get("beside");
+                const packed = message.get("packed");
                 return {
-                    to: message.get("to"), from: message.get("from"),
-                    method: message.get("method"), json: message.get("json"),
+                    to: message.get("to"),
+                    from: message.get("from"),
+                    method: message.get("method"),
+                    json: message.get("json"),
                     inReplyTo: reply === null ? null : safeNumber(reply),
                     live: live && {
                         block: live.get("block"), pending: live.get("pending"),
                         followed: live.get("followed"), answer: copy(live),
                     },
+                    ...(packed ? { packed: copy(packed) } : {}),
                     beside: beside && { marker: beside.get("marker"), bytes: Array.from(beside.get("bytes"), copy) },
                 };
             }),
             log: Array.from(result.get("log")),
             nextDeadline: safeNumber(result.get("nextDeadline")),
         };
+    }
+
+    peerCall(app: string, method: string, data: Uint8Array, now: number): Outcome {
+        if (!this.exports.peer_call) throw Error("Peer callbacks need an updated broker");
+        const [a, al] = this.put(app),
+            [m, ml] = this.put(method),
+            [b, bl] = this.put(data);
+        return this.outcome(this.exports.peer_call(a, al, m, ml, b, bl, BigInt(Math.floor(now))));
     }
 
     sharedChanged(app: string, body: Uint8Array, now: number): Outcome {

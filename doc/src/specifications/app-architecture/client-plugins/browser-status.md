@@ -190,3 +190,67 @@ node packages/user/Supervisor/ui/test/table-benchmark.mjs
 ```
 
 Set `PLAYWRIGHT_CORE` to the installed driver path if needed. To compare two builds, set `BEFORE_UI` to the previous Supervisor UI directory and `BEFORE_WASM` to its matched broker. Both hosts use the same plugin. The benchmark alternates order, warms each size three times and reports fifteen samples per engine. Each operation includes generating a changing non-UTF-8 row, writing it, reading it back through the broker and checking it inside Wasm. Body sizes exclude envelope metadata, IndexedDB overhead and network traffic. The fixture also checks conditional rollback and both directions of pagination.
+
+## Background apps in Home
+
+Home asks once when a foreground app requests a feature. A request includes a short
+explanation of the benefit. After denial the app can offer a link to **Home → Settings →
+Privacy → Background apps**. Home also suppresses the old closed-page wake mechanism for
+an app that has asked for this permission. Privileges belong to the installed app on
+this device, network and signed-in account. Permission records are stored as PSSZ in
+Home's IndexedDB. Apps do not inherit approval on a second device.
+
+Home identifies the sender from its frame. The page sends a structured clone with
+`dock: 1`, `type: "background-access"`, a numeric `id` and one of these operations.
+
+| Operation | What it does |
+|---|---|
+| `request` | Ask from the foreground with a short `reason` explaining the feature. |
+| `settings` | Open the controls so the person can change a previous decision. |
+| `status` | Read access. With an `account`, also check whether a read receipt is permitted. |
+| `flush` | Ask Supervisor to look at this app's committed outbox. |
+
+The `background-access-reply` echoes the ID and returns the status and receipt decision.
+Never open a page, request a key, or send a read receipt just because a letter arrived.
+A read receipt is an application assertion about an explicit open. A transport
+acknowledgement only means the recipient's plugin accepted the transfer.
+
+By default, contacts can send requests, see status and trigger in-Home notices.
+Read receipts start off. Each category has Everyone, Contacts and Nobody audiences,
+with per-account overrides. Blocking wins. Do Not Disturb and per-app notification
+switches silence notices while delivery continues. Away is manual. A status query
+is explicit and a hidden peer gives no status reply. A peer authorized to exchange
+data can still infer reachability from a connection. A block here governs the local
+peer features, not any publication a chain accepts.
+
+### Transport and application boundary
+
+The signed-in top-level Home channel supplies policy. Supervisor uses the Vault unlock
+check and the account's XIntro ticket to discover a peer. It owns the connection,
+bounds outstanding work and routes binary frames by app, authenticated account and
+device instance. It rechecks permissions, discards outstanding grants on a policy
+change and stops on sign-out, lock or disconnect. The elected Home tab runs the
+background service. An approved app can work with its page closed. No OS background
+daemon is installed. The default configuration uses direct ICE candidates. This
+path is separate from existing device replication and foreground media calls.
+
+The broker reserves the following optional client plugin callbacks. Only a trusted
+peer call may enter through the page boundary. The plugin must also check that
+the sender is `<app>/peer/view` and the origin is its own app. Arguments and results
+are schema-checked PSSZ. A background call has no right to sign transactions.
+
+| Callback | Contract |
+|---|---|
+| `peer_pending()` | Return queued account names. Omit this hook for a read-only provider. |
+| `peer_next(to, receipts)` | Return the next allowed post or none. A post carries a 32-byte SHA-256 digest, receipt flag and up to 1 MiB of data. |
+| `peer_receive(from, id, receipt, data)` | Validate and commit locally before returning true. Return false for a committed duplicate. Reject invalid input. |
+| `peer_delivered(to, id, receipt)` | Retire only the acknowledged item. |
+| `peer_chunk(from, cid)` | Return an authorized block or none. Check the current file grant even for known contacts. |
+
+The sender offers a digest before transferring the body. Supervisor checks the body
+against that digest and acknowledges both new commits and committed duplicates. Only
+new commits produce notices. A page requesting a shared block uses `peer-fetch` with
+an account and a binary CIDv1 raw SHA-256 CID. Supervisor verifies the block locally.
+The app still owns file grants, encryption, content retention and the meaning of a
+read. Mail sends a sealed letter and attachment together. Files serves individually
+authorized blocks. Neither exposes a remote directory listing.

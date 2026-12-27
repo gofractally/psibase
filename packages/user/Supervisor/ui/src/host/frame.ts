@@ -166,7 +166,7 @@ export type Legacy = {
 };
 
 type Page = {
-    devices?: { close(): void };
+    devices?: { close(): void; command?(input: unknown): void };
     key: string;
     channel: Channel;
     /**
@@ -582,14 +582,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const send = (phase: import("./device-link").DeviceStatus["phase"], peers = 0) => {
             if (active && !page.closed && page.user === user) page.channel.send({ kind: "device-sync", user, phase, peers });
         };
-        void Promise.all([chainIdPromise, import("./device-home")])
-            .then(([chain, { homeDevices }]) => {
+        void Promise.all([chainIdPromise, import("./device-home"), import("./peer-home"), import("../../../../Home/ui/src/intro-codec")])
+            .then(([chain, deviceRuntime, { homePeers }, { resolvedIntroCodec }]) => {
                 if (!active || page.closed || page.user !== user || !chain) return;
-                stop = homeDevices({
-                    chain,
-                    user,
-                    seal,
-                    report: (state) => send(state.phase, state.peers),
+                const auth = {
                     async ticket() {
                         const whose = ticketWhose(page.sessionApp, page.channel, user, { as: user }, (to, path) =>
                             siblingUrl(null, to, path),
@@ -599,7 +595,65 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         if (!ticket || !active) throw Error("no ticket");
                         return { ticket, socket: whose.socket };
                     },
-                }).close;
+                };
+                let checking: Promise<boolean> | undefined;
+                const peers = homePeers({
+                    unlocked() {
+                        if (!active || page.user !== user || acting || page.closed) return Promise.resolve(false);
+                        return (checking ??= deviceRuntime.deviceSeal(user, seal)("seal", new Uint8Array())
+                            .then(
+                                () => active && page.user === user && !acting && !page.closed,
+                                () => {
+                                    peers.active(false);
+                                    return false;
+                                },
+                            )
+                            .finally(() => {
+                                checking = undefined;
+                            }));
+                    },
+                    chain,
+                    user,
+                    ticket: auth.ticket,
+                    codec: () =>
+                        resolvedIntroCodec(async (query) => {
+                            if (!active || page.user !== user) throw Error("Peer session ended");
+                            const token = await tokenOf(page.origin, user)();
+                            if (!token || !active) throw Error("No session");
+                            const response = await fetch(siblingUrl(null, "accounts", "/graphql"), {
+                                method: "POST",
+                                credentials: "omit",
+                                cache: "no-store",
+                                redirect: "error",
+                                headers: { "Content-Type": "application/graphql", Authorization: "Bearer " + token },
+                                body: query,
+                                signal: AbortSignal.timeout(10000),
+                            });
+                            if (!response.ok || !active) throw Error("Account resolution unavailable");
+                            return (await response.json()).data?.accountNames;
+                        }),
+                    invoke(app, method, data) {
+                        if (!active || !page.host?.peerCall || page.user !== user || acting || page.closed) throw Error("Inactive peer session");
+                        return page.host.peerCall(page.channel, app, method, data);
+                    },
+                    post(event) {
+                        if (active && !page.closed && page.user === user) page.channel.send({ kind: "peer-control", event });
+                    },
+                });
+                page.devices!.command = peers.command;
+                const sync = deviceRuntime.homeDevices({
+                    chain,
+                    user,
+                    seal,
+                    ticket: auth.ticket,
+                    active: peers.active,
+                    report: (state) => send(state.phase, state.peers),
+                });
+                stop = () => {
+                    peers.close();
+                    sync.close();
+                };
+                peers.start();
             })
             .catch(() => send("error"));
     };
@@ -731,6 +785,18 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         const page = pages.get(key);
         if (!page || page.window !== from) return;
+        if (request.action === "peer-control") {
+            if (
+                !acting &&
+                request.channel === "dock" &&
+                page.sessionApp === DOCK_APP &&
+                page.channel.app === DOCK_APP &&
+                isDockTop(dockTop(), event.origin, from) &&
+                !page.closed
+            )
+                page.devices?.command?.(request.command);
+            return;
+        }
         if (request.action === "close") {
             page.closed = true;
             page.devices?.close();

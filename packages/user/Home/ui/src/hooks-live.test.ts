@@ -323,6 +323,24 @@ describe("what the live hooks make of a plugin's answer", () => {
 });
 
 describe("when the live hooks ask again by themselves: a plugin's event, and nothing else", () => {
+    it("refreshes background permissions after a Contacts event even after the last contact watch was dropped", async () => {
+        const { hooks, answers, tells, heard } = made();
+        answers(() => ({ account: "bob22" }));
+        let refreshes = 0;
+        const stop = hooks.contactsChanged!(() => { ++refreshes; });
+        const end = hooks.isContact("bob22")(() => {});
+        await turn();
+        end();
+        tells("mail", "contacts_changed");
+        tells("contacts", "changed");
+        expect(refreshes).toBe(0);
+        tells("contacts", "contacts_changed");
+        expect(refreshes).toBe(1);
+        expect([...heard.keys()]).toEqual(["contacts contacts_changed"]);
+        stop();
+        tells("contacts", "contacts_changed");
+        expect(refreshes).toBe(1);
+    });
     it("A CONTACT, when the plugin says the contacts changed: FIRST that the answer handed before holds no longer, then the answer now; no other event of any plugin asks", async () => {
         const { hooks, asked, answers, tells, heard } = made();
         let contacts = ["bob22"];

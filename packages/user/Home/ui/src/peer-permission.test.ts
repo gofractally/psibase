@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import { peerPermission } from "./peer-permission";
+import { defaults, type Decision, type Privacy } from "./peer-privacy";
+
+function fixture() {
+    const state = { user: "alice", front: true, apps: ["mail", "chat"], asked: 0, settings: 0, decision: "allowed" as Decision, ads: [] as string[][], flushes: [] as string[][] };
+    const ledger = new Map<string, Privacy>();
+    const control = peerPermission({
+        user: () => state.user,
+        apps: () => state.apps,
+        front: () => state.front,
+        contact: async who => who === "bob",
+        ask: async () => { state.asked++; return state.decision; },
+        settings: () => { state.settings++; },
+        changed() {}, reset() {},
+        refresh: (_as, granted) => state.ads.push(granted),
+        flush: (user, app) => state.flushes.push([user, app]),
+        connect(chain, user, changed) {
+            const key = chain + "/" + user;
+            const rules = ledger.get(key) ?? defaults();
+            ledger.set(key, rules);
+            queueMicrotask(() => changed(rules));
+            return { close() {}, refresh() {}, edit: async (change) => { change(rules); changed(rules); } };
+        },
+    });
+    const send = (op: string, fields: object = {}, app = "mail") => new Promise<object>((resolve) =>
+        control.message({ app, id: 1 }, { dock: 1, type: "background-access", id: 3, op, reason: "Get updates", ...fields }, resolve));
+    return { state, control, send };
+}
+
+describe("background permission", () => {
+    it("binds each request to the actual foreground frame, user, chain and installed app", async () => {
+        const { state, control, send } = fixture();
+        control.change("test-1");
+        await Promise.resolve();
+        state.front = false;
+        expect(await send("request")).toMatchObject({ status: "unavailable" });
+        state.front = true;
+        expect(await send("request", { app: "chat" })).toMatchObject({ status: "allowed" });
+        expect(control.approved()).toEqual(["mail"]);
+        expect(await send("request", {}, "gone")).toMatchObject({ status: "unavailable" });
+        state.apps = ["chat"];
+        control.advertise();
+        expect(state.ads.at(-1)).toEqual([]);
+        state.apps.push("mail");
+        control.change("test-2");
+        await Promise.resolve();
+        expect(control.approved()).toEqual([]);
+        state.user = "bob";
+        control.change("test-1");
+        await Promise.resolve();
+        expect(control.approved()).toEqual([]);
+        state.user = "alice";
+        control.change("test-1");
+        await Promise.resolve();
+        expect(control.approved()).toEqual(["mail"]);
+        control.pause(true);
+        expect(control.approved()).toEqual([]);
+        expect((await control.permission("mail", "bob")).receive).toBe(false);
+    });
+    it("resubmits only active approvals after a network reconnect or a repeated chain announcement", async () => {
+        const { state, control, send } = fixture();
+        control.change("test");
+        await Promise.resolve();
+        expect(await send("request")).toMatchObject({ status: "allowed" });
+        state.decision = "denied";
+        await send("request", {}, "chat");
+        const start = state.ads.length;
+        control.change("test");
+        control.change("test");
+        expect(state.ads.slice(start)).toEqual([["mail"], ["mail"]]);
+        state.apps = [];
+        control.change("test");
+        expect(state.ads.at(-1)).toEqual([]);
+        state.user = "bob";
+        control.change("test");
+        expect(control.approved()).toEqual([]);
+        await Promise.resolve();
+        expect(state.ads.at(-1)).toEqual([]);
+    });
+    it("suppresses future denied prompts, allows a settings visit and gates queue flush and receipts", async () => {
+        const { state, control, send } = fixture();
+        control.change("test");
+        await Promise.resolve();
+        state.decision = "denied";
+        expect(control.legacyWake("mail")).toBe(true);
+        expect(await send("request")).toMatchObject({ status: "denied" });
+        const before = state.ads.length;
+        expect(await send("request")).toMatchObject({ status: "denied" });
+        await send("flush");
+        expect(state.asked).toBe(1);
+        expect(state.flushes).toEqual([]);
+        expect((await control.permission("mail", "bob")).receive).toBe(false);
+        expect(control.legacyWake("mail")).toBe(false);
+        expect(state.ads).toHaveLength(before);
+        await send("settings");
+        expect(state.settings).toBe(1);
+        await control.edit(p => {
+            p.apps.get("mail")!.decision = "allowed";
+            p.receipts = "contacts";
+        });
+        expect(await send("status", { account: "bob" })).toMatchObject({ receipts: true });
+        expect(await send("status", { account: "carol" })).toMatchObject({ receipts: false });
+        await send("flush", {app: "chat"});
+        expect(state.ads).toHaveLength(before + 1);
+        expect(state.flushes).toEqual([["alice", "mail"]]);
+        expect(control.legacyWake("mail")).toBe(false);
+        expect(control.legacyWake("chat")).toBe(true);
+        expect((await control.permission("chat", "bob")).receive).toBe(false);
+        expect((await control.permission("mail", "bob")).receive).toBe(true);
+        await control.edit(p => p.people.set("bob", { blocked: true }));
+        expect(await send("status", { account: "bob" })).toMatchObject({ receipts: false });
+    });
+    it("cancels when the asking page disappears", async () => {
+        const { control, send } = fixture();
+        control.change("test");
+        await Promise.resolve();
+        const prompt = send("request");
+        control.gone(1);
+        expect(await prompt).toMatchObject({ status: "unavailable" });
+        expect(control.approved()).toEqual([]);
+    });
+});
+
+describe("foreground peer fetch", () => {
+    it("requires the right frame, app, audience and CID plus a live approval when the reply arrives", async () => {
+        const { control, send, state } = fixture();
+        const frame = { id: 1, app: "mail" };
+        const cid = Uint8Array.from([1, 85, 18, 32, ...new Uint8Array(32)]);
+        const data = new Uint8Array([1]);
+        const called: string[] = [];
+        const read = async (who: string, app: string, from: string) => {
+            called.push([who, app, from].join("/"));
+            return data;
+        };
+        control.change("test");
+        await Promise.resolve();
+        expect(await control.fetch(frame, "bob", cid, read)).toBeUndefined();
+        await send("request");
+        expect(await control.fetch(frame, "carol", cid, read)).toBeUndefined();
+        expect(await control.fetch(frame, "bob", cid.slice(1), read)).toBeUndefined();
+        expect(await control.fetch({ ...frame, app: "chat" }, "bob", cid, read)).toBeUndefined();
+        state.front = false;
+        expect(await control.fetch(frame, "bob", cid, read)).toBeUndefined();
+        state.front = true;
+        expect(called).toEqual([]);
+        expect(await control.fetch(frame, "bob", cid, read)).toEqual(data);
+        expect(await control.fetch(frame, "alice", cid, read)).toEqual(data);
+        expect(called).toEqual(["alice/mail/bob", "alice/mail/alice"]);
+        expect(await control.fetch(frame, "bob", cid, async () => {
+            await control.edit(p => p.people.set("bob", { blocked: true }));
+            return data;
+        })).toBeUndefined();
+        expect(await control.fetch(frame, "alice", cid, async () => {
+            control.clear();
+            return data;
+        })).toBeUndefined();
+    });
+});

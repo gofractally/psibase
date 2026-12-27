@@ -259,6 +259,7 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
 
     // ---- who may reach the account, and where an account is reached ----
     isContact(account: string): Watch<boolean>;
+    contactsChanged?(refresh: () => void): () => void;
     /** The node `account`'s profile names as where it is reached; "": it names none. */
     provider(account: string): Watch<string>;
 

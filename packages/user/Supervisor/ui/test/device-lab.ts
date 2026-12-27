@@ -132,3 +132,55 @@ export async function createDeviceLab({ devices, openIntro }: Setup) {
         },
     };
 }
+
+import { peerCounters, type PeerHost } from "../src/host/peer-service";
+import { peerSession } from "../src/host/peer-session";
+import { access, defaults, backgroundApps } from "../../../Home/ui/src/peer-privacy";
+
+export function createBackgroundClient(
+    config: Pick<PeerHost, "port" | "invoke" | "user" | "error"> & {
+        app: string;
+        enabled: boolean;
+        receipts: boolean;
+        muted: boolean;
+        contacts: string[];
+        blocked: string[];
+    },
+) {
+    const { user, app } = config,
+        chain = "test";
+    const state = defaults();
+    state.apps.set(app, { decision: config.enabled ? "allowed" : "denied", reason: "Test", notify: !config.muted });
+    state.receipts = config.receipts ? "contacts" : "nobody";
+    for (const name of config.blocked) state.people.set(name, { blocked: true });
+    const service = peerSession({
+        chain,
+        user,
+        open: () => config.port,
+        invoke: config.invoke,
+        error: config.error,
+        post(event) {
+            const m = event as Record<string, unknown>;
+            if (m.op === "chain") service.command({ op: "apps", user, chain, apps: backgroundApps(state, [app]) });
+            else if (m.op === "access" && m.app === app && typeof m.account === "string") {
+                const value = access(state, app, m.account, config.contacts.includes(m.account), user === m.account);
+                service.command({ op: "answer", id: m.id, user, chain, value });
+            }
+        },
+    });
+    return {
+        start() {
+            service.start();
+            service.active(true);
+        },
+        online: service.active,
+        flush() {
+            service.command({ op: "flush", user, chain, app });
+        },
+        get stats() {
+            return service.stats ?? peerCounters();
+        },
+        close: service.close,
+    };
+}
+export { peerTransportSchema } from "../src/host/peer-transport";

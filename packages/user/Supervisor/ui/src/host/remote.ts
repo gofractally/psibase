@@ -75,6 +75,7 @@ export type ToHost =
      * `onlyReads`). A frame is this origin's own code, as the host is: its word for the channel's app is taken the
      * same way. Anything but `true` is no word.
      */
+    | { t: "peer"; ch: string; id: number; app: string; method: string; body: Uint8Array }
     | { t: "call"; ch: string; id: number; method: string; args: string; beside?: Beside; reads?: true }
     /** The page `ch` opens a live query on its app's plugin (`query`: bytes, as the page gave them), and lets go of one (host.ts `live`, `liveStop`). `reads`: as a call's. */
     | { t: "live"; ch: string; id: number; query: Uint8Array; reads?: true }
@@ -120,6 +121,7 @@ export type ToHost =
     | { t: "token"; token: string | undefined };
 
 export type FromHost =
+    | { t: "peer-answer"; id: number; body?: Uint8Array; error?: string }
     | { t: "payload"; ch: string; payload: Payload }
     /** `needToken`: the host has no token for its user: read it from the key store and say it (`token`). */
     | { t: "welcome"; needToken: boolean }
@@ -680,6 +682,22 @@ export const serveHost = (
                 const channel = frame.channels.get(message.ch);
                 frame.channels.delete(message.ch);
                 if (channel) void host?.then((h) => h.detach(channel));
+            } else if (message.t === "peer") {
+                const channel = frame.channels.get(message.ch);
+                const fail = (error: string) => port.post({ t: "peer-answer", id: message.id, error });
+                if (!channel || channel.app !== "home" || channel.shell !== undefined || channel.terminal || !host || signedOut || doubt) {
+                    fail("Inactive Home session");
+                    return;
+                }
+                void host
+                    .then((h) => {
+                        if (signedOut || doubt || frame.channels.get(message.ch) !== channel) throw Error("Home disconnected");
+                        return h.peerCall(message.app, message.method, message.body);
+                    })
+                    .then(
+                        (body) => port.post({ t: "peer-answer", id: message.id, body }),
+                        (e) => fail(String(e)),
+                    );
             } else if (message.t === "call") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel) return;
@@ -785,7 +803,24 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "pageFront" | "answered" | "viewModule" | "views" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
+export type HostLike = Pick<
+    ClientHost,
+    | "attach"
+    | "detach"
+    | "call"
+    | "live"
+    | "liveStop"
+    | "networkName"
+    | "pageSaw"
+    | "pageFront"
+    | "answered"
+    | "viewModule"
+    | "views"
+    | "undecided"
+    | "proceed"
+    | "backgroundAnswered"
+    | "end"
+> & { peerCall?(channel: Channel, app: string, method: string, body: Uint8Array): Promise<Uint8Array> };
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -805,9 +840,11 @@ export const remoteHost = (
 ): HostLike => {
     const channels = new Map<string, Channel>();
     const names = new Map<Channel, string>();
+    const peers = new Map<number, (body?: Uint8Array, error?: string) => void>();
     let last = 0;
     port.onMessage((message) => {
-        if (message.t === "payload") channels.get(message.ch)?.send(message.payload);
+        if (message.t === "peer-answer") peers.get(message.id)?.(message.body, message.error);
+        else if (message.t === "payload") channels.get(message.ch)?.send(message.payload);
         else if (message.t === "refused") refused(message.reason);
         else if (message.t === "renew" || (message.t === "welcome" && message.needToken))
             renew().then(
@@ -863,6 +900,21 @@ export const remoteHost = (
             names.delete(channel);
             port.post({ t: "detach", ch });
         },
+        peerCall(channel, app, method, body) {
+            return new Promise((resolve, reject) => {
+                const ch = names.get(channel);
+                if (ch === undefined || channel.app !== "home" || peers.size >= 64) return reject(Error("Missing or busy Home channel"));
+                const id = ++last;
+                const timer = setTimeout(() => peers.get(id)?.(undefined, "Peer request expired"), 20000);
+                peers.set(id, (data, error) => {
+                    clearTimeout(timer);
+                    peers.delete(id);
+                    if (!data || names.get(channel) !== ch) return reject(Error(error ?? "Peer session ended"));
+                    resolve(data);
+                });
+                port.post({ t: "peer", ch, id, app, method, body });
+            });
+        },
         call(channel, id, method, args, beside, reads) {
             const ch = names.get(channel);
             if (ch === undefined) return;
@@ -917,6 +969,7 @@ export const remoteHost = (
             port.post({ t: "answer", ch, id, ok, json });
         },
         end() {
+            for (const finish of peers.values()) finish();
             for (const ch of channels.keys()) port.post({ t: "detach", ch });
             channels.clear();
             names.clear();

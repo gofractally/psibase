@@ -1,3 +1,4 @@
+import { list, utf8 } from "../../../../../../external/psio/js/src/types";
 // The HOST of client plugins in a browser: what rust/clpsi/src/driver.rs is
 // in a terminal. One `ClientHost` is ONE USER on one network: one broker
 // (`supervisor.wasm`), one start of each app's `/client/client-plugin.wasm`, one
@@ -87,10 +88,11 @@ export type HostErrorCode =
  */
 export const keyNeededWords = (account: string) => `Not sent. Use your passkey for ${account} on this device, then do it again.`;
 export type Payload =
+    | { kind: "peer-control"; event: object }
     | { kind: "device-sync"; user: string; phase: import("./device-link").DeviceStatus["phase"]; peers: number }
     | { kind: "state"; state: HostState }
     /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
-    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside }
+    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside; packed?: Uint8Array }
     | {
           kind: "reply";
           id: number;
@@ -1020,40 +1022,71 @@ export class ClientHost {
         this.invoke(channel, id, method, args, beside, reads);
     }
 
+    peerCall(app: string, method: string, args: Uint8Array): Promise<Uint8Array> {
+        return new Promise((resolve, reject) => {
+            if (
+                !validApp(app) ||
+                this.ended ||
+                !this.deps.user ||
+                !(args instanceof Uint8Array) ||
+                args.length > 2097152 ||
+                !["peer_pending", "peer_next", "peer_receive", "peer_delivered", "peer_chunk"].includes(method)
+            )
+                return reject(Error("Invalid background operation"));
+            const timer = setTimeout(() => reject(Error("Background operation timed out")), 15000);
+            const channel: Channel = {
+                app,
+                send: (payload) => {
+                    if (payload.kind !== "reply") return;
+                    clearTimeout(timer);
+                    if (payload.ok && payload.packed) return resolve(payload.packed);
+                    if (!payload.ok && payload.code === "no-method" && method === "peer_pending") return resolve(list(utf8).encodeChecked([]));
+                    reject(Error(payload.ok ? "Missing peer response" : payload.message));
+                },
+            };
+            this.invoke(channel, 0, method, args, undefined, true);
+        });
+    }
+
     private invoke(channel: Channel, id: number, method: string, args: string | Uint8Array, beside?: Beside, reads?: true) {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
         this.moment(channel.app);
-        void this.pluginFor(channel).then(
-            (there) => {
-                if (this.ended) return fail("session-ended", "the session ended");
-                // NOT ANSWERED BY A PLUGIN THE PAGE WAS NOT BUILT FOR: refused, in the words the page was told.
-                const apart = this.apart.get(channel);
-                if (apart !== undefined) return fail("unavailable", apart);
-                if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
-                // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
-                // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const broker = this.broker!;
-                const now = this.deps.now();
-                const outcome = typeof args !== "string"
-                    ? broker.sharedChanged(channel.app, args, now)
-                    : beside
-                      ? broker.callBeside(channel.app, method, args, beside, isDocked(channel), now)
-                      : isDocked(channel)
-                        ? broker.callShown(channel.app, method, args, now)
-                        : broker.call(channel.app, method, args, now);
-                if (outcome.error !== null) {
+        void this.pluginFor(channel)
+            .then(
+                (there) => {
+                    if (this.ended) return fail("session-ended", "the session ended");
+                    // NOT ANSWERED BY A PLUGIN THE PAGE WAS NOT BUILT FOR: refused, in the words the page was told.
+                    const apart = this.apart.get(channel);
+                    if (apart !== undefined) return fail("unavailable", apart);
+                    if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
+                    // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
+                    // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
+                    const broker = this.broker!;
+                    const now = this.deps.now();
+                    const outcome =
+                        typeof args !== "string"
+                            ? method === "shared_changed"
+                                ? broker.sharedChanged(channel.app, args, now)
+                                : broker.peerCall(channel.app, method, args, now)
+                            : beside
+                              ? broker.callBeside(channel.app, method, args, beside, isDocked(channel), now)
+                              : isDocked(channel)
+                                ? broker.callShown(channel.app, method, args, now)
+                                : broker.call(channel.app, method, args, now);
+                    if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
                 } else {
                     this.open.set(outcome.request, { channel, id, ...(reads === true ? { reads } : {}) });
                     this.underWay.add(outcome.request);
                 }
-                this.process(outcome);
-            },
-            (e) => fail("unavailable", String((e as Error)?.message ?? e)),
-        );
+                    this.process(outcome);
+                },
+                (e) => fail("unavailable", String((e as Error)?.message ?? e)),
+            )
+            .catch((e) => fail("unavailable", String(e)));
     }
 
     /**
@@ -1749,6 +1782,10 @@ export class ClientHost {
                     });
                 } else {
                     this.refused.delete(message.inReplyTo);
+                    if (message.packed) {
+                        asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: "", packed: message.packed });
+                        continue;
+                    }
                     const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
                     // (The result's byte values, where the call was made with its own beside it, go with the JSON.)
                     const beside = message.beside ? { beside: message.beside } : {};
@@ -1982,7 +2019,8 @@ export class ClientHost {
                 // The evidence, if the plugin's `submit_with` carries any: the broker's record again, in its order.
                 let evidence: Evidence[] | undefined;
                 if (args.evidence !== undefined && args.evidence !== null) {
-                    const bytes = (b: unknown) => (typeof b === "string" ? fromHex(b) : Array.isArray(b) ? Uint8Array.from(b as number[]) : undefined);
+                    const bytes = (b: unknown) =>
+                        typeof b === "string" ? fromHex(b) : Array.isArray(b) ? Uint8Array.from(b as number[]) : undefined;
                     // Who attached each piece (`Submit.evidence_by`, the broker's word): as long as the evidence.
                     const by: unknown[] | undefined = Array.isArray(args.evidence_by) ? args.evidence_by : undefined;
                     const read =
@@ -2350,7 +2388,11 @@ export class ClientHost {
                 const of = this.deps.pql?.accountOf;
                 if (!of || call.notification) return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
                 if (typeof args.spelling !== "string") return this.fail(id, failure("host", "account_of: unreadable arguments"));
-                return void settle(of(call.app, args.spelling, this.floorOf(this.pagesFor(call.app, call.root))).then((number) => (number === undefined ? null : number.toString())));
+                return void settle(
+                    of(call.app, args.spelling, this.floorOf(this.pagesFor(call.app, call.root))).then((number) =>
+                        number === undefined ? null : number.toString(),
+                    ),
+                );
             }
             // (`key_checkers`, WHICH CODE CHECKS A KEY, is answered above, before the arguments are read: `keyCheckers`.)
             case "sleep":
@@ -2434,7 +2476,10 @@ export class ClientHost {
                 const back: unknown = args.back;
                 // eslint-disable-next-line no-control-regex
                 const isPath = typeof back === "string" && back.length <= 2000 && back.startsWith("/") && !back.startsWith("//") && !back.includes("\\") && !/[\u0000-\u001f\u007f]/.test(back);
-                if (call.origin !== call.app) return call.notification || this.fail(id, failure("host", "where to go back to is said on a request the app's own page made"));
+                if (call.origin !== call.app)
+                    return (
+                        call.notification || this.fail(id, failure("host", "where to go back to is said on a request the app's own page made"))
+                    );
                 if (typeof asker !== "string" || !appNamePattern.test(asker) || !isPath)
                     return call.notification || this.fail(id, failure("host", "where to go back to is an app's name and a path on its site"));
                 if (page && page.app === call.app && page.shell === undefined && this.channels.has(page)) page.send({ kind: "go", app: asker, path: back as string });
@@ -2469,7 +2514,9 @@ export class ClientHost {
                 if (typeof page === "string" || !isTerminal(page))
                     return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
                 if (page.app !== call.app)
-                    return call.notification || this.fail(id, failure("host", `${call.app} is not asked for your files from ${page.app}'s view`));
+                    return (
+                        call.notification || this.fail(id, failure("host", `${call.app} is not asked for your files from ${page.app}'s view`))
+                    );
                 const save = call.method === "save_file";
                 const json = save
                     ? JSON.stringify({ app: call.app, name: String(args.suggested_name ?? "") })
@@ -2803,7 +2850,13 @@ export class ClientHost {
         if (!validApp(app) || !this.deps.loadView) return Promise.resolve(undefined);
         let file = this.viewFiles.get(app);
         if (!file) {
-            file = this.deps.loadView(app).then((bytes) => (bytes && bytes.length >= 8 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d ? bytes : undefined));
+            file = this.deps
+                .loadView(app)
+                .then((bytes) =>
+                    bytes && bytes.length >= 8 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d
+                        ? bytes
+                        : undefined,
+                );
             this.viewFiles.set(app, file);
             // What could not be asked is asked again the next time.
             file.catch(() => this.viewFiles.delete(app));

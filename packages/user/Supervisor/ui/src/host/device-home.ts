@@ -21,6 +21,7 @@ type Home = {
     ticket: () => Promise<{ ticket: string; socket: string }>;
     seal: Door;
     report: (status: DeviceStatus) => void;
+    active?(value: boolean): void;
 };
 export function deviceIntro({ user, ticket }: Pick<Home, "user" | "ticket">): Discover {
     // Decode only the two already known account numbers, including tagged
@@ -136,6 +137,7 @@ export function homeDevices(opts: Home) {
             checking = true;
             try {
                 if (!navigator.onLine) {
+                    opts.active?.(false);
                     projections.stop();
                     return await link.online(false);
                 }
@@ -143,10 +145,12 @@ export function homeDevices(opts: Home) {
                 // survives a Vault lock. Probe with no user data or prompts.
                 await seal("seal", new Uint8Array());
                 if (!stop.signal.aborted && navigator.onLine) {
+                    opts.active?.(true);
                     void projections.start();
                     await link.online(true);
                 }
             } catch (e) {
+                opts.active?.(false);
                 projections.stop();
                 await link.online(false);
                 show(idle(e instanceof Error && e.message === "locked" ? "locked" : "error"));
@@ -157,6 +161,7 @@ export function homeDevices(opts: Home) {
         show(idle("connecting"));
         const timer = setInterval(() => void refresh(), 30000);
         const offline = () => {
+            opts.active?.(false);
             projections.stop();
             void link.online(false);
         };

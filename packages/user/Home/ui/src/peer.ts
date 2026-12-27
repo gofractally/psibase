@@ -20,8 +20,8 @@
 //   - A blob from anybody else is a REQUEST: `REQUESTS_PER_SENDER` are let through an hour for each sender (and
 //     `REQUESTS_ALL` an hour in all), the rest dropped. The sender is told nothing either way.
 //
-// AN APP THAT IS NOT OPEN. With the account's setting "may reach me when closed" for the app (main.ts: on for
-// `chat`, off for the rest until the account says otherwise) the dock is present for the app without its page:
+// AN APP THAT IS NOT OPEN. With the account's setting "may reach me when closed" for the app,
+// the dock is present for the app without its page:
 // a blob for it is HELD here, briefly (`HOLD_MS`, `HOLD_MAX` an app), the dock says so in its own bar (who, and
 // which app: nothing of the blob) and loads the app's page in the background; the page gets what was held when
 // it says `present`. Without the setting a blob for an app with no page is dropped.
@@ -89,6 +89,7 @@ export interface PeerRouter {
     dismiss(app: string): void;
     /** The apps that have said `present` since the dock started as this account: the settings list them. */
     seen(): string[];
+    contact(account: string): Promise<boolean>;
     /** What the account's own connection has cost: for a walk that measures. */
     cost(): Link["cost"] | undefined;
 }
@@ -106,6 +107,11 @@ export const peerRouter = (deps: {
     reachClosed(): string[];
     /** Whether `account` is one of this account's contacts: watched (it says when the contacts changed). */
     isContact(account: string): Watch<boolean>;
+    blocked?(account: string): boolean;
+    receive?(app: string, account: string, contact: boolean): boolean;
+    present?(app: string, account: string, contact: boolean): boolean;
+    notify?(app: string, account: string, contact: boolean): boolean;
+    contactChanged?(account: string): void;
     /** The origin of the node `account`'s profile names, watched; null: none, or this node. */
     providerOf(account: string): Watch<string | null>;
     /** A connection of this account's to a provider's introducer (undefined: this node's). `opened`: the node gave it this instance id. */
@@ -139,14 +145,17 @@ export const peerRouter = (deps: {
      * after it was asked for asks anew, and a failure is remembered as `none` for as long. WITH NO `ms` NOTHING IS
      * ASKED ANEW BY A CLOCK, and a failure is not kept: `none` for whoever waits, and whoever asks next asks anew.
      */
-    const watched = <T>(open: (account: string) => Watch<T>, none: T) => {
-        type Kept = { now: Promise<T>; stop(): void };
+    const watched = <T>(open: (account: string) => Watch<T>, none: T, changed?: (account: string) => void) => {
+        type Kept = { now: Promise<T>; last?: T; stop(): void };
         const kept = new Map<string, Kept>();
         const drop = (account: string, one: Kept) => {
             if (kept.get(account) === one) kept.delete(account);
             one.stop();
         };
         return {
+            last(account: string) {
+                return kept.get(account)?.last ?? none;
+            },
             of(account: string): Promise<T> {
                 const had = kept.get(account);
                 if (had) {
@@ -174,14 +183,22 @@ export const peerRouter = (deps: {
                 if (oldest) drop(oldest[0], oldest[1]);
                 const stop = open(account)((item) => {
                     // (What was handed holds no longer. Still waited for: the answer that follows is the first.)
-                    if (item.data === undefined && !item.error) return void (first || drop(account, one));
-                    // (A failure is not kept. Whoever waits is answered `none`: `stop`.)
-                    if (item.error) return void drop(account, one);
-                    const said = item.data === undefined ? none : item.data;
+                    if (item.error || item.data === undefined) {
+                        if (first && !item.error) return;
+                        drop(account, one);
+                        if (one.last !== undefined && one.last !== none) changed?.(account);
+                        return;
+                    }
+                    const said = item.data;
+                    const previous = one.last;
+                    one.last = said;
                     if (first) {
                         first(said);
                         first = undefined;
-                    } else one.now = Promise.resolve(said);
+                    } else {
+                        one.now = Promise.resolve(said);
+                        if (previous !== said) changed?.(account);
+                    }
                 });
                 opened = true;
                 if (over) stop();
@@ -193,7 +210,7 @@ export const peerRouter = (deps: {
             },
         };
     };
-    const contacts = watched(deps.isContact, false);
+    const contacts = watched(deps.isContact, false, deps.contactChanged);
     const providers = watched(deps.providerOf, null);
     /** Each account's things are its own: what was begun for the last one is dropped when it comes back. */
     let era = 0;
@@ -220,8 +237,20 @@ export const peerRouter = (deps: {
             );
         return had;
     };
+    const mayReceive = (app: string, from: string) => from === deps.who() ||
+        (!deps.blocked?.(from) && (deps.receive?.(app, from, contacts.last(from)) ?? true));
     const sync = () => {
         if (!deps.who()) return;
+        for (const [app, held] of holding) {
+            const retained = held.filter((item) => {
+                if (reachable(app) && mayReceive(app, item.from)) return true;
+                item.stop();
+                return false;
+            });
+            if (retained.length) holding.set(app, retained);
+            else holding.delete(app);
+            if (retained.length !== held.length) deps.changed();
+        }
         const labels = [...new Set([...presented.values(), ...deps.reachClosed()])].filter((app) => deps.serves(app)).sort().slice(0, MAX_LABELS);
         // (Nothing to be present for and no connection yet: none is made.)
         if (labels.length === 0 && !own()) return;
@@ -229,7 +258,10 @@ export const peerRouter = (deps: {
         mine.apps = new Set(labels);
         mine.link.labels(labels);
     };
-    const contact = (account: string): Promise<boolean> => contacts.of(account);
+    const contact = async (account: string): Promise<boolean> => {
+        await contacts.of(account);
+        return contacts.last(account);
+    };
     const provider = (account: string): Promise<string | undefined> => providers.of(account).then((named) => named ?? undefined);
 
     const hand = (app: string, from: string, sender: string, data: Uint8Array, to: PageId[]) => {
@@ -271,7 +303,7 @@ export const peerRouter = (deps: {
     const arrived = (delivery: Delivery) => {
         const me = deps.who();
         const { from, app, kind, data, instance: sender } = delivery;
-        if (!me || !isAccount(from) || !appNamePattern.test(app)) return;
+        if (!me || !isAccount(from) || !appNamePattern.test(app) || deps.blocked?.(from)) return;
         const then = era;
         if (kind === KIND.here) {
             // The answer to a question this dock asked: by the account it was asked of, with the question's own number.
@@ -286,7 +318,7 @@ export const peerRouter = (deps: {
             if (times.length >= ASKS_PER_MINUTE) return;
             answered.set(from, [...times, deps.now()]);
             void contact(from).then((is) => {
-                if (!is || then !== era || !reachable(app)) return;
+                if (then !== era || !reachable(app) || deps.blocked?.(from) || !(deps.present?.(app, from, is) ?? is)) return;
                 own()?.link.send(from, app, KIND.here, data).catch(() => undefined);
             });
             return;
@@ -296,6 +328,8 @@ export const peerRouter = (deps: {
         // THE ENVELOPE FIRST: what the app's schema does not name is dropped before it counts as anybody's request.
         void deps.schema.check(app, data).then(async (verdict) => {
             if (then !== era || !verdict.ok) return;
+            if (deps.receive && from !== me) await contact(from);
+            if (then !== era || !mayReceive(app, from)) return;
             const call = verdict.call;
             if (call?.half === "reply") {
                 // A reply passes only for a request that waits for it from there. EVERY one that fits is handed
@@ -305,7 +339,7 @@ export const peerRouter = (deps: {
                 if (to) return to(from, sender, data);
             }
             const known = answer || from === me || (await contact(from));
-            if (then !== era || !(known || request(from))) return;
+            if (then !== era || !mayReceive(app, from) || !(known || request(from))) return;
             if (call?.half === "request" && !calls.owed(app, from, sender, call.id, call.reply)) return;
             const to = pagesOf(app);
             if (to.length) hand(app, from, sender, data, to);
@@ -341,8 +375,11 @@ export const peerRouter = (deps: {
         sync,
         reset,
         seen: () => [...seen].sort(),
+        contact,
         cost: () => own()?.link.cost,
-        held: () => [...holding].flatMap(([app, of]) => [...new Set(of.map((h) => h.from))].map((from) => ({ app, from, count: of.filter((h) => h.from === from).length }))),
+        held: () => [...holding].flatMap(([app, of]) => [...new Set(of.map((h) => h.from))]
+            .filter((from) => mayReceive(app, from) && (deps.notify?.(app, from, contacts.last(from)) ?? true))
+            .map((from) => ({ app, from, count: of.filter((h) => h.from === from).length }))),
         dismiss(app) {
             const of = holding.get(app);
             if (!of) return;
@@ -379,7 +416,7 @@ export const peerRouter = (deps: {
                     holding.delete(app);
                     for (const kept of of) {
                         kept.stop();
-                        hand(app, kept.from, kept.instance, kept.data, [page]);
+                        if (mayReceive(app, kept.from)) hand(app, kept.from, kept.instance, kept.data, [page]);
                     }
                     deps.changed();
                 }
@@ -397,11 +434,16 @@ export const peerRouter = (deps: {
                 if (open) calls.close(app, open.to, open.id);
                 return reply({ ok: true }), true;
             }
+            if (deps.blocked?.(to)) {
+                if (m.op === "is-present") reply({ ok: true, value: false });
+                else no("unavailable", "not sent");
+                return true;
+            }
             if (presented.get(page) !== app) return no("unavailable", "this page has not said it is present"), true;
             const then = era;
             const through = async () => {
                 const at = await provider(to);
-                if (then !== era) throw new Error("the account changed");
+                if (then !== era || deps.blocked?.(to)) throw new Error("the account changed");
                 const of = linkTo(at);
                 if (at !== undefined && !of.apps.has(app)) {
                     of.apps.add(app);
@@ -458,7 +500,7 @@ export const peerRouter = (deps: {
                         spoke.set(`${to}|${app}`, deps.now());
                         void through().then(
                             ({ of, at }) =>
-                                of.link.send(to, app, KIND.blob, bytes, only).then(
+                                then !== era || deps.blocked?.(to) ? failed("unavailable", "not sent") : of.link.send(to, app, KIND.blob, bytes, only).then(
                                     (status) => {
                                         if (status === "accepted") {
                                             if (!waits) reply({ ok: true });
@@ -489,7 +531,7 @@ export const peerRouter = (deps: {
             stop = deps.later(() => done(false), ASK_MS);
             void through().then(
                 ({ of, at }) =>
-                    of.link.send(to, app, KIND.ask, nonce).then(
+                    then !== era || deps.blocked?.(to) ? done(false) : of.link.send(to, app, KIND.ask, nonce).then(
                         (status) => {
                             if (status === "rate" && asking.delete(key)) {
                                 stop();

@@ -199,6 +199,7 @@ struct State {
     /// The open calls whose reply carries its byte values beside its JSON
     /// (`call_beside`).
     beside: HashSet<u64>,
+    packed: HashSet<u64>,
 }
 
 #[derive(Default, PsszPack)]
@@ -245,6 +246,7 @@ struct OutsideOut {
     live: Option<LiveItemOut>,
     /// The byte values of a reply to `call_beside`.
     beside: Option<BesideOut>,
+    packed: Option<BytesAt>,
 }
 
 /// A reply's byte values: what their markers in its JSON begin with, and
@@ -410,6 +412,7 @@ impl State {
                 json,
                 live,
                 beside: None,
+                packed: None,
             };
         }
         let app = psibase_client_plugin::envelope::app_of(&message.to).to_string();
@@ -438,6 +441,34 @@ impl State {
                     };
                 }
                 let asked = asked.flatten();
+                if self.packed.remove(&id) && message.method != ERROR {
+                    let mut result = OutsideOut {
+                        to: message.to,
+                        from: message.from,
+                        in_reply_to: Some(id),
+                        method: message.method,
+                        ..OutsideOut::default()
+                    };
+                    if result.method != "ok"
+                        || message.body.len() > 2_097_152
+                        || !asked.is_some_and(|(app, method)| {
+                            self.plugins.get(&app).is_some_and(|p| {
+                                p.check_peer_result(&method, &message.body).is_ok()
+                            })
+                        })
+                    {
+                        result.method = ERROR.to_string();
+                        result.json = quoted("invalid peer callback result");
+                        self.calls.remove(&id);
+                    } else {
+                        result.packed = Some(BytesAt {
+                            ptr: message.body.as_ptr() as u32,
+                            len: message.body.len() as u32,
+                        });
+                        ANSWERS.with(|kept| kept.borrow_mut().push(message.body));
+                    }
+                    return result;
+                }
                 if message.method == ERROR {
                     let why = psio::from_pssz::<String>(&message.body)
                         .unwrap_or_else(|_| "failed".to_string());
@@ -505,6 +536,7 @@ impl State {
             json,
             live: None,
             beside,
+            packed: None,
         }
     }
 
@@ -586,6 +618,7 @@ pub unsafe extern "C" fn start(
             presenting: HashMap::new(),
             live: LiveCalls::default(),
             beside: HashSet::new(),
+            packed: HashSet::new(),
         })
     });
 }
@@ -898,6 +931,12 @@ fn request(
         });
     }
     with(|state| {
+        if peer_callback(&method) {
+            return give(&Outcome {
+                error: Some("background callback belongs to Supervisor".into()),
+                ..Outcome::default()
+            });
+        }
         let with_bytes = beside.is_some();
         let body = match state.plugins.get(&app) {
             None => Err(format!("{app} has no client plugin here")),
@@ -934,6 +973,60 @@ fn request(
                 )
             }
         }
+    })
+}
+
+fn peer_callback(method: &str) -> bool {
+    matches!(
+        method,
+        "peer_pending" | "peer_next" | "peer_receive" | "peer_delivered" | "peer_chunk"
+    )
+}
+
+/// Only the trusted host can dispatch an authenticated peer callback.
+/// All three byte ranges are transferred from alloc.
+#[no_mangle]
+pub unsafe extern "C" fn peer_call(
+    app: *mut u8,
+    app_len: usize,
+    method: *mut u8,
+    method_len: usize,
+    ptr: *mut u8,
+    len: usize,
+    now: u64,
+) -> u64 {
+    let app = text(app, app_len);
+    let method = text(method, method_len);
+    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    with(|state| {
+        let fail = |msg: &str| {
+            give(&Outcome {
+                error: Some(msg.into()),
+                ..Outcome::default()
+            })
+        };
+        if !crate::broker::valid_app(&app) || !peer_callback(&method) || len > 2_097_152 {
+            return fail("invalid peer call");
+        }
+        let Some(plugin) = state.plugins.get(&app) else {
+            return fail("missing peer plugin");
+        };
+        if let Err(e) = plugin.check_request(&method, &body) {
+            return fail(&e.to_string());
+        }
+        state.broker.set_now(now);
+        let request = state
+            .broker
+            .request_as(&format!("{app}/peer/view"), &app, &method, body);
+        state.calls.insert(request, Some((app, method)));
+        state.packed.insert(request);
+        state.settle(
+            now,
+            Outcome {
+                request,
+                ..Outcome::default()
+            },
+        )
     })
 }
 
