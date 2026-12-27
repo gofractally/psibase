@@ -644,6 +644,7 @@ endfunction()
 # The client plugins' own tests, each with a played host.
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
+add_client_plugin_tests(Producers producers-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
 # (auth-sig-record: the one maker of the request for an account's record and the one reader of its answer, which
 # both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)

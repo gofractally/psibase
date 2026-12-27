@@ -716,7 +716,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts ../system/Producers:producers)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -1821,6 +1821,10 @@ psibase_package(
         SCHEMA ${PRODUCERS_RUST_SCHEMA}
         UI_EVENTS ${PRODUCERS_RUST_UI_EVENTS}
         SITE ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
+        # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what its
+        # pages and its terminal view read the producers and send their actions by. The legacy plugin on the
+        # line above stays while the Config and Explorer apps' plugins and pages still ask it.
+        SITE ${ClientPlugin_FILE_producers} /client/client-plugin.wasm
         FLAGS isPrivileged
         SERVER producers+1
     SERVICE producers+1
@@ -1828,7 +1832,7 @@ psibase_package(
         SCHEMA ${PRODUCERS_QUERY_SCHEMA}
         QUERY_SCHEMA ${PRODUCERS_QUERY_TEXT}
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
-    DEPENDS wasm ProducersRust ProducersQueryRust
+    DEPENDS wasm ProducersRust ProducersQueryRust ClientPlugins
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
