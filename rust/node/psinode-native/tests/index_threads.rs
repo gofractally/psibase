@@ -3661,7 +3661,6 @@ fn sha256_is_the_same_in_every_kind_of_run() {
         ("trial run", DbMode::speculative()),
         ("query", DbMode::rpc()),
         ("callback", DbMode::callback()),
-        ("proof verification", DbMode::verify_listed()),
     ] {
         assert_eq!(run_in(mode, "idxsha"), None, "{name}");
         let error =
@@ -3669,13 +3668,15 @@ fn sha256_is_the_same_in_every_kind_of_run() {
         assert!(error.contains("unreachable"), "{name}: {error}");
     }
 
-    // Proof verification as the node does it for a transaction's claim:
-    // the code the claim names by its id is run in verify mode (the id of
-    // a module is the first 8 bytes of the hash of its stored stream,
-    // which is the one the first block made of it)
+    // Proof verification is no mode a service is called in by its account:
+    // an action there names code by its hash. As the node does it for a
+    // transaction's claim:
+    // the code the claim names by its hash is run in verify mode (the
+    // hash of a module's stored stream, which is the one the first block
+    // made of it)
     let verify = |module: &[u8]| {
         let stored = GenesisService::of_module(account("idxshav"), 0, 1, module).code;
-        let id = psibase::code_id(&psibase::sha256(&stored));
+        let code = psibase::sha256(&stored);
         let bc = node.begin();
         // (a proof is checked for the block its transaction names: the head)
         let head_num = bc.current.borrow().header.blockNum - 1;
@@ -3692,7 +3693,7 @@ fn sha256_is_the_same_in_every_kind_of_run() {
             },
             actions: Vec::new(),
             claims: vec![Claim {
-                service: AccountNumber::new(u64::from_le_bytes(id)),
+                verifier: code,
                 rawData: Vec::new(),
             }],
         };

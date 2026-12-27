@@ -374,16 +374,18 @@ fn code_hashes(header: &BlockHeader) -> Option<Vec<psibase::Checksum256>> {
         .map(|code| code.iter().map(|c| psibase::sha256(&c.code)).collect())
 }
 
-fn producers(names: &[&str], under: Option<&str>) -> ConsensusData {
+/// The producers `names`, each with a claim that names the code of the
+/// hash `under`, or with the claim that names no code.
+fn producers(names: &[&str], under: Option<&psibase::Checksum256>) -> ConsensusData {
     ConsensusData::CftConsensus(CftConsensus {
         producers: names
             .iter()
             .map(|name| Producer {
                 name: account(name),
                 auth: match under {
-                    Some(service) => Claim {
-                        service: account(service),
-                        rawData: name.as_bytes().to_vec().into(),
+                    Some(code) => Claim {
+                        verifier: *code,
+                        rawData: name.as_bytes().to_vec(),
                     },
                     None => Claim::default(),
                 },
@@ -583,7 +585,7 @@ fn two_verify_services_with_the_first_change_ended_in_between() {
 }
 
 /// What a service may ask of the consensus, and what it may do to a
-/// verify service that a claim names: the writes that fail, and the
+/// verify service whose code a claim names: the writes that fail, and the
 /// change that is taken.
 #[test]
 fn the_writes_of_a_service_that_would_change_both() {
@@ -600,11 +602,12 @@ fn the_writes_of_a_service_that_would_change_both() {
         vmVersion: 1,
     };
 
-    // Block 3: claims under a service the consensus does not have, before
-    // and after the block installs it; a consensus with other services.
+    // Block 3: claims that name code the consensus does not list, before
+    // and after the block installs the service that holds it (the list is
+    // written where the block ends); a consensus with other services.
     let bc = node.start();
     let keyed = Producing::ask(&bc, |consensus| {
-        consensus.data = producers(&["a"], Some("verify-x"))
+        consensus.data = producers(&["a"], Some(&stored_hash(&x)))
     });
     assert_eq!(
         node.try_put(&bc, &[keyed]).unwrap_err(),
@@ -612,7 +615,7 @@ fn the_writes_of_a_service_that_would_change_both() {
     );
     node.put(&bc, &Producing::verify_service("verify-x", &x));
     let keyed = Producing::ask(&bc, |consensus| {
-        consensus.data = producers(&["a"], Some("verify-x"))
+        consensus.data = producers(&["a"], Some(&stored_hash(&x)))
     });
     assert_eq!(
         node.try_put(&bc, &[keyed]).unwrap_err(),
@@ -641,12 +644,13 @@ fn the_writes_of_a_service_that_would_change_both() {
     let bc = node.start_with(3);
     assert!(node.finish(bc).1.is_some());
 
-    // Block 5: the service is one of the consensus. While the state does
-    // not have it as a verify service, a claim under it is not taken.
+    // Block 5: the service is one of the consensus, and its code is
+    // listed. While the state does not have the account as a verify
+    // service, a claim that names its code is not taken.
     let bc = node.start_with(4);
     node.put(&bc, &[Put::Code(code_row(0))]);
     let keyed = Producing::ask(&bc, |consensus| {
-        consensus.data = producers(&["a"], Some("verify-x"))
+        consensus.data = producers(&["a"], Some(&stored_hash(&x)))
     });
     assert_eq!(
         node.try_put(&bc, &[keyed]).unwrap_err(),
@@ -654,10 +658,10 @@ fn the_writes_of_a_service_that_would_change_both() {
     );
     node.put(&bc, &[Put::Code(code_row(CodeRow::IS_VERIFY))]);
     let keyed = Producing::ask(&bc, |consensus| {
-        consensus.data = producers(&["a"], Some("verify-x"))
+        consensus.data = producers(&["a"], Some(&stored_hash(&x)))
     });
     node.put(&bc, &[keyed]);
-    // A claim names it now (of the pending consensus): it stays.
+    // A claim names its code now (of the pending consensus): it stays.
     assert_eq!(
         node.try_put(&bc, &[Put::Code(code_row(0))]).unwrap_err(),
         SERVICE_OF_A_CLAIM
@@ -670,7 +674,7 @@ fn the_writes_of_a_service_that_would_change_both() {
     let (header5, state5) = node.finish(bc);
     assert!(state5.is_some(), "the producer refused its own block 5");
     let announced = header5.newConsensus.clone().expect("block 5 announces");
-    assert_eq!(announced.data, producers(&["a"], Some("verify-x")));
+    assert_eq!(announced.data, producers(&["a"], Some(&stored_hash(&x))));
     assert_eq!(services(&header5), [account("verify-x")]);
     assert_eq!(header5.authCode, None);
     let bc = node.start_with(5);
@@ -687,15 +691,21 @@ fn the_writes_of_a_service_that_would_change_both() {
             .unwrap_err(),
         SERVICE_OF_A_CLAIM
     );
-    // (its code may change)
+    // And its code stays: the claim names the code by its hash, so other
+    // code under the account would leave the claim with no code the list
+    // holds (doc/consensus/claims-build.md, 5.2).
     let other = verify_code(3);
-    node.put(&bc, &Producing::verify_service("verify-x", &other));
+    assert_eq!(
+        node.try_put(&bc, &Producing::verify_service("verify-x", &other))
+            .unwrap_err(),
+        SERVICE_OF_A_CLAIM
+    );
     // (The block is under the claim, which this producer has no key
     // for: what the block context made is looked at, not whether the
     // fork database takes the block.)
     let (header7, _) = node.finish(bc);
-    assert_eq!(services(&header7), [account("verify-x")]);
-    assert_eq!(code_hashes(&header7), Some(vec![stored_hash(&other)]));
+    assert_eq!(header7.newConsensus, None, "nothing of the list changed");
+    assert_eq!(header7.authCode, None);
 }
 
 /// A SERVICE'S WRITE OF THE STATUS ROW LEAVES THE CONSENSUS IN OFFICE AS
@@ -761,7 +771,7 @@ fn a_service_does_not_write_the_consensus_in_office() {
             })
         }),
         ("finality by one signature", &|consensus| {
-            consensus.aggregateFinality = Some(account("verify-x"))
+            consensus.aggregateFinality = Some(stored_hash(&x))
         }),
     ];
     let refused: Result<(), String> = Err(CURRENT_NOT_WRITTEN.to_string());
@@ -863,9 +873,9 @@ fn a_header_that_changes_both_is_refused() {
         Some(vec![code_y.clone()]),
     )
     .unwrap();
-    // the producers alone, to claims under a service that is there
+    // the producers alone, to claims that name code the list has
     row(
-        &|c| c.data = producers(&["a", "b", "c"], Some("verify-x")),
+        &|c| c.data = producers(&["a", "b", "c"], Some(&stored_hash(&x))),
         None,
     )
     .unwrap();
@@ -880,9 +890,9 @@ fn a_header_that_changes_both_is_refused() {
     )
     .unwrap_err();
     assert_eq!(error, CHANGES_BOTH);
-    // the producers, to a claim under a service that is not there
+    // the producers, to a claim that names code the list lacks
     let error = row(
-        &|c| c.data = producers(&["a", "b", "c"], Some("verify-y")),
+        &|c| c.data = producers(&["a", "b", "c"], Some(&stored_hash(&y))),
         None,
     )
     .unwrap_err();
@@ -1469,35 +1479,38 @@ fn a_listed_checker_accepts_by_true_only() {
     const REFUSED: &str = "the claim's code did not accept the proof";
     let mut node = Producing::new("listed-accepts-by-true");
     let bc = node.start();
-    for (name, answer) in [
+    let [yes, no, mute] = [
         ("verify-yes", Some(1)),
         ("verify-no", Some(0)),
         ("verify-mute", None),
-    ] {
-        node.put(&bc, &Producing::verify_service(name, &answering(answer)));
-    }
+    ]
+    .map(|(name, answer)| {
+        let code = answering(answer);
+        node.put(&bc, &Producing::verify_service(name, &code));
+        stored_hash(&code)
+    });
     assert!(node.finish(bc).1.is_some());
     let bc = node.start_with(3);
     let state = node.finish(bc).1.expect("block 4 is produced");
     // The state the signature of block 5 is checked on: the change that
     // listed the three has ended, and it holds their code.
     let revision = state.get_next_auth_revision().unwrap();
-    let signed_under = |name: &str| {
+    let signed_under = |code: psibase::Checksum256| {
         node.chain
             .verify_revision(
                 revision.clone(),
                 b"what the producer signed",
                 &Claim {
-                    service: account(name),
-                    rawData: b"a key".to_vec().into(),
+                    verifier: code,
+                    rawData: b"a key".to_vec(),
                 },
                 b"a signature",
             )
             .map_err(|e| e.to_string())
     };
-    assert_eq!(signed_under("verify-yes"), Ok(()));
+    assert_eq!(signed_under(yes), Ok(()));
     assert_eq!(
-        [signed_under("verify-mute"), signed_under("verify-no")],
+        [signed_under(mute), signed_under(no)],
         [Err(REFUSED.to_string()), Err(REFUSED.to_string())],
         "code that returns nothing, and code that returns 00"
     );

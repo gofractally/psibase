@@ -11,7 +11,7 @@
 //!
 //! The modules are `tests/data/verify-{k1,r1,bls,384}-service.wasm`, the
 //! Rust builds of the four verify services as this tree stores them. ANOTHER
-//! BUILD OF A CHECKER IS OTHER CODE, with another id and perhaps another
+//! BUILD OF A CHECKER IS OTHER CODE, with another hash and perhaps another
 //! count: a build measures the modules of its own packages by naming them
 //! in the environment (`CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS`, `_384`: each
 //! the path of a module that takes the stored one's place; `_BR1`: the
@@ -39,8 +39,8 @@
 mod common;
 use common::Scratch;
 use psibase::{
-    AccountNumber, Action, Claim, CodeRow, GenesisActionData, GenesisService, MethodNumber,
-    SignedTransaction, Transaction,
+    AccountNumber, Action, Checksum256, Claim, CodeRow, GenesisActionData, GenesisService,
+    MethodNumber, SignedTransaction, Transaction,
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
@@ -201,8 +201,9 @@ impl Chain {
     /// itself), counted as the node counts a claim's run under the default
     /// pair: in a context of its own, and then once more in the same
     /// context, where the instance is already made. (The proof of
-    /// possession is no claim: a verify service called by its account. It
-    /// is run on the same engines here, and no page is drawn for it.)
+    /// possession is no claim. A service asks the code for it by the
+    /// code's hash, and the code is then run as a claim's code is: on the
+    /// same engines, with a page drawn for each page of its instance.)
     fn check(&self, mode: DbMode, action: Action) -> Check {
         let bc = BlockContext::new(
             &self.counting,
@@ -214,7 +215,7 @@ impl Chain {
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let session = bc.db.start_write(self.writer.clone()).unwrap();
-        if mode.verify_by_id() {
+        if mode.verify_by_hash() {
             tc.count_claim(AMPLE, ClaimDraws::of(psibase::claim_gas::DEFAULT_PAIR));
         } else {
             tc.fuel.set(Some(AMPLE));
@@ -323,30 +324,21 @@ fn spki(algorithm: &[u8], point: &[u8]) -> Vec<u8> {
     key
 }
 
-/// The number a claim names the code of this module by: the id of the code
+/// What a claim names the code of this module by: the hash of the code
 /// the first block stored for it.
-fn checker(module: &[u8]) -> AccountNumber {
-    let hash = psibase::CodeByHashRow::of_module(module, 0, 1).codeHash;
-    AccountNumber::new(u64::from_le_bytes(psibase::code_id(&hash)))
+fn checker(module: &[u8]) -> Checksum256 {
+    psibase::CodeByHashRow::of_module(module, 0, 1).codeHash
 }
 
-/// `verifySys` of the code a claim names by its id, as a transaction's
-/// claim is checked: what was signed, the claim, the proof.
-fn verify_sys(named: AccountNumber, hash: &[u8; 32], key: &[u8], proof: &[u8]) -> Action {
-    Action {
-        sender: AccountNumber::default(),
-        service: named,
-        method: MethodNumber::from("verifySys"),
-        rawData: psio::to_pssz(&(
-            *hash,
-            Claim {
-                service: named,
-                rawData: key.to_vec().into(),
-            },
-            proof.to_vec(),
-        ))
-        .into(),
-    }
+/// `verifySys` of the code a claim names by its hash, as a transaction's
+/// claim is checked: what was signed, the claim, the proof. Formed where
+/// every entry of a claim's code is formed (`psibase::make_verify`).
+fn verify_sys(named: Checksum256, hash: &[u8; 32], key: &[u8], proof: &[u8]) -> Action {
+    let claim = Claim {
+        verifier: named,
+        rawData: key.to_vec(),
+    };
+    psibase::make_verify(hash, &claim, proof)
 }
 
 /// The bytes a string of hexadecimal digits stands for.
@@ -787,11 +779,12 @@ fn what_the_stored_checkers_use() {
         .sign(&possessed, POSSESSION_TAG, &[])
         .compress()
         .to_vec();
-    let verify_pop = |who: AccountNumber| Action {
-        sender: AccountNumber::default(),
-        service: account("verify-bls"),
-        method: MethodNumber::from("verifyPop"),
-        rawData: psio::to_pssz(&(who, bls_key.clone(), possession.clone())).into(),
+    let verify_pop = |named: Checksum256, who: AccountNumber| {
+        psibase::action_by_hash(
+            &named,
+            MethodNumber::from("verifyPop"),
+            &psio::to_pssz(&(who, bls_key.clone(), possession.clone())),
+        )
     };
 
     let p384_vectors = p384_signatures();
@@ -841,15 +834,16 @@ fn what_the_stored_checkers_use() {
             refused: verify_sys(bls, &OTHER_HASH, &bls_key, &bls_proof),
             pinned: PINNED[2],
         },
-        // The proof of possession is no claim's check: a service calls
-        // the verify service for it, by its account.
+        // The proof of possession is no claim's check: a service asks
+        // the code for it, by the code's hash, and the node runs the code
+        // as it runs a claim's.
         Line {
             name: "BLS verifyPop",
             module: &bls_module,
-            mode: DbMode::verify_listed(),
-            accepted: verify_pop(who),
+            mode: DbMode::verify(),
+            accepted: verify_pop(bls, who),
             returns: vec![1],
-            refused: verify_pop(account("bob")),
+            refused: verify_pop(bls, account("bob")),
             pinned: PINNED[3],
         },
         Line {
@@ -1502,8 +1496,10 @@ fn measure_what_a_unit_of_the_nodes_calls_buys() {
             )
         });
     // A module whose `called` makes `body` as often as its method says,
-    // and accepts. At address 0 its memory holds the byte 01.
-    let rounds_of = |body: &str| {
+    // and accepts. At address 0 its memory holds the byte 01, and at 2048
+    // the 32 bytes `at_2048` (the hash of code it calls, or nothing).
+    let rounds_of = |at_2048: &[u8], body: &str| {
+        let at_2048: String = at_2048.iter().map(|byte| format!("\\{byte:02x}")).collect();
         wat::parse_str(format!(
             r#"(module
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
@@ -1512,6 +1508,7 @@ fn measure_what_a_unit_of_the_nodes_calls_buys() {
   (import "env" "sha256" (func $sha256 (param i32 i32 i32)))
   (memory (export "memory") 17)
   (data (i32.const 0) "\01")
+  (data (i32.const 2048) "{at_2048}")
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "called")
     (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
@@ -1532,15 +1529,22 @@ fn measure_what_a_unit_of_the_nodes_calls_buys() {
   (func (export "called") (param i64 i64 i64 i32 i32)))"#,
     )
     .unwrap();
-    let hashes_much =
-        rounds_of("(call $sha256 (i32.const 65536) (i32.const 1048576) (i32.const 64))");
-    let hashes_nothing = rounds_of("(call $sha256 (i32.const 128) (i32.const 0) (i32.const 64))");
-    let returns_nothing = rounds_of("(call $setRetval (i32.const 0) (i32.const 0))");
-    let calls = rounds_of(&format!(
-        "(drop (call $call (local.get $service) (i64.const {}) (i64.const 1) (i32.const 0) \
-         (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16)))",
-        checker(&callee).value
-    ));
+    let hashes_much = rounds_of(
+        &[],
+        "(call $sha256 (i32.const 65536) (i32.const 1048576) (i32.const 64))",
+    );
+    let hashes_nothing = rounds_of(
+        &[],
+        "(call $sha256 (i32.const 128) (i32.const 0) (i32.const 64))",
+    );
+    let returns_nothing = rounds_of(&[], "(call $setRetval (i32.const 0) (i32.const 0))");
+    // (a call by verify code: no sender, no service, the callee's hash as
+    // the action's data)
+    let calls = rounds_of(
+        &checker(&callee),
+        "(drop (call $call (i64.const 0) (i64.const 0) (i64.const 1) (i32.const 2048) \
+         (i32.const 32) (i64.const 0) (i32.const 512) (i32.const 16)))",
+    );
     let p384_module = module("CLAIM_GAS_VERIFY_384", Some(VERIFY_384_WASM)).unwrap();
     let chain = Chain::new(
         "claim-gas-node-calls",
@@ -1577,12 +1581,7 @@ fn measure_what_a_unit_of_the_nodes_calls_buys() {
     // A run of `rounds` rounds: what the node drew for the whole of it,
     // and the median of the times.
     let measure = |code: &[u8], rounds: u64| {
-        let action = Action {
-            sender: AccountNumber::default(),
-            service: checker(code),
-            method: MethodNumber::new(rounds),
-            rawData: Vec::new().into(),
-        };
+        let action = psibase::action_by_hash(&checker(code), MethodNumber::new(rounds), &[]);
         let (_, drawn) = chain.timed(action.clone());
         let mut times: Vec<Duration> = (0..RUNS)
             .map(|_| {

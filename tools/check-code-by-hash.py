@@ -532,15 +532,12 @@ LISTED = together(
         rust/node/psinode-native/src/execution_context.rs
         rust/node/psinode-native/src/native_functions.rs
         rust/node/psinode-native/src/transaction_context.rs
-        rust/node/psinode-native/tests/claim_gas_checkers.rs
         rust/node/psinode-native/tests/data/index-block-vectors.txt
         rust/node/psinode-native/tests/index_threads.rs
         rust/node/psinode-native/tests/native_functions.rs
-        rust/node/psinode-native/tests/nested_check_reuse.rs
         rust/node/psinode-native/tests/nested_reuse/mod.rs
         rust/node/psinode-native/tests/state_deltas.rs
         rust/node/psinode-native/tests/system_services.rs
-        rust/node/psinode-native/tests/tail_calls.rs
         rust/node/psinode-prover/capture/prover_check.py
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
@@ -599,7 +596,6 @@ LISTED = together(
         packages/user/Relay/core/src/lib.rs
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
-        rust/node/conformance/asker/src/lib.rs
         rust/node/psinode-native/src/vm_engine.rs
         rust/node/psinode-prover/src/prover.rs
         rust/node/psinode/tests/consensus_sim/named_block.rs
