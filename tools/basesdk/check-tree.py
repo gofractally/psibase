@@ -17,8 +17,12 @@ What is looked at, and the rule each finding carries:
                     cmake-crate     a removed crate after -p, or in a list of crates
                     cmake-workspace `yarn workspace <removed workspace>`
                     package-decl    psibase_package(NAME <removed package>)
+                    package-source  a package that takes a file a removed crate or a
+                                    removed package's service makes (no path names it)
                     package-dep     PACKAGE_DEPENDS that names a removed package (a kept
                                     package's dependencies, and the package sets)
+                    package-unknown PACKAGE_DEPENDS that names a package no build list
+                                    declares
                     package-index   write_package_index that names a removed package
                     package-file    <removed package>.psi in a list of files
   Cargo.toml        cargo-member    members / exclude of a workspace
@@ -26,6 +30,7 @@ What is looked at, and the rule each finding carries:
                     cargo-dep       <name>.workspace = true for a path that is removed
                     cargo-profile   [profile.*.package.<removed crate>]
                     package-dep     [package.metadata.psibase.dependencies]
+                    package-unknown the same list, naming a package no build list declares
   APPS.toml         apps-toml       path of an app; `needs` an app the file no longer has
   package.json      yarn-workspace  the workspaces list
                     yarn-dep        a dependency on a removed workspace
@@ -41,7 +46,26 @@ A removed thing is known by its PATH (the list) and by its NAMES: the crates, pa
 yarn workspaces of a removed folder, read from the folder's own files as they were in the
 newest commit that had them (the commit being merged, if a merge is open), plus the names
 the list states ("#= ..."). A name that something kept also carries is not a removed name.
-A package is also known by its folder: packages/<group>/<Name>/ is the package <Name>.
+A package is also known by its folder: packages/<group>/<Name>/ is the package <Name>, and
+that name stays a removed name while no kept folder has it, whatever still declares it: a
+package block left in a build list for a folder that is gone is the finding (package-decl),
+not a reason to keep the name. A package block takes its modules from the build's outputs
+and names no path of the source tree for them, so a block is also read for what MAKES its
+files: ${<Workspace>_OUTPUT_FILE_<crate>}, <crate>.wasm, <Package>.wasm and R<Package>.wasm.
+When that is removed, the block is a finding (package-source) and the package it declares
+is a removed name too, under whatever name it is declared.
+
+A package is DECLARED by a build list, in one of three ways: psibase_package(NAME <Name>);
+cargo_psibase_package(PATH <folder>), whose package is the one <folder>/Cargo.toml names
+(package-name; the crate's name without one); and a tool's run that writes <Name>.psi
+under --name <Name>. Every name in a dependency list must be declared (package-unknown),
+whether the list is a set's (a set is a package that is only such a list), a package
+block's or a package manifest's: a list that names a package nothing makes cannot be
+installed. A package that only a manifest names, and no build list packages, is not
+declared. A removed name in a list is the package-dep finding and is not said a second
+time; a name made of a variable is not known by reading. Build lists and manifests under
+doc/, docs/ and external/ are examples and other projects: they declare nothing here and
+their lists are not read.
 
 A cmake TARGET is a removed name too, when a kept cmake file declared it by a plain name
 (ExternalProject_Add, add_custom_target, add_executable, add_library) in lines that named
@@ -62,6 +86,7 @@ in an allow list, a link in a page) is not a finding of this check: it breaks no
 The whole tree is read with `git ls-files` and `git grep` only.
 
 usage: check-tree.py [--pending-ok | --as-if-removed] [--locks] [--list FILE]
+       check-tree.py --sets NAME[,NAME...]
        check-tree.py --self-test
 
   --pending-ok      a listed path that is still tracked is passed over (with a note), and
@@ -70,6 +95,9 @@ usage: check-tree.py [--pending-ok | --as-if-removed] [--locks] [--list FILE]
   --as-if-removed   a listed path that is still tracked is treated as removed: what would
                     have to be mended if it left now
   --locks           also the lock-file rule
+  --sets            reads the build lists and the manifests only: for each named package
+                    (a set), every package it names and those name in turn, and whether
+                    each is declared. Exit 1 when one is not.
   --self-test       every rule on a small made-up input that must fail, and on its mended
                     form, which must pass
 
@@ -125,10 +153,12 @@ class Context:
         self.crates = set(crates)
         self.workspaces = set(workspaces)
         self.targets = {}                  # a cmake target that left: where it was declared
+        self.folders = set()               # the packages known by a removed folder's name
         for entry in self.entries:
             parts = entry.path.split('/')
             if entry.folder and len(parts) == 3 and parts[0] == 'packages':
                 self.packages.add(parts[2])
+                self.folders.add(parts[2])
 
     def covering(self, path):
         return removedlist.covering(self.entries, path) if path else None
@@ -249,13 +279,40 @@ PACKAGE_FOLDERS = ('packages/user', 'packages/system', 'packages/local')
 CRATE_LISTS = re.compile(r'^add_.*(tests?|component|workspace)', re.I)
 TARGET_COMMANDS = ('externalproject_add', 'add_custom_target', 'add_executable', 'add_library')
 TARGET_WORD = re.compile(r'(?<![A-Za-z0-9_.+/{-])[A-Za-z_][A-Za-z0-9_.+-]*(?![A-Za-z0-9_.+/}-])')
+OUTPUT_OF = re.compile(r'_OUTPUT_FILE_([A-Za-z0-9_]+)')
+MODULE = re.compile(r'(?:^|[/}>])([A-Za-z0-9_-]+)'
+                    r'(?:\.wasm|-schema\.json|\.schema\.json|\.query\.graphql)$')
 
 
-def check_cmake(path, text, ctx, declared=None, targets=None):
+def made_by(piece, ctx):
+    """What makes the file `piece` names, in words, when that is removed; else None.
+    ${Plugins_OUTPUT_FILE_<crate>} is a crate's output; <Package>.wasm and R<Package>.wasm
+    (and their -schema.json) are the modules of a C++ package's services; <crate>.wasm is a
+    cargo target folder's file."""
+    for crate in OUTPUT_OF.findall(piece):
+        for name in (crate, crate.replace('_', '-')):
+            if name in ctx.crates:
+                return 'the output of the removed crate %s' % name
+    module = MODULE.search(piece)
+    if not module:
+        return None
+    stem = module.group(1)
+    for name in (stem, stem[1:] if stem.startswith('R') else ''):
+        if name in ctx.packages:
+            return 'a module of the removed package %s' % name
+    for name in (stem, stem.replace('_', '-')):
+        if name in ctx.crates:
+            return 'the output of the removed crate %s' % name
+    return None
+
+
+def check_cmake(path, text, ctx, declared=None, targets=None, orphans=None):
     """The findings of one cmake file. With `declared` (a set), the names of the packages
-    it declares with psibase_package and no file of a removed path are added to it. With
-    `targets` (a dict), each target it declares by a plain name is put there with its line
-    and with what the declaration's own lines name that is removed (None: nothing)."""
+    it declares with psibase_package and no file of a removed path, nor one that something
+    removed makes, are added to it. With `orphans` (a set), the names of the packages it
+    declares that take a file something removed makes are added to it. With `targets` (a
+    dict), each target it declares by a plain name is put there with its line and with
+    what the declaration's own lines name that is removed (None: nothing)."""
     found = []
     here = folder_of(path)
     variables = {}
@@ -320,9 +377,20 @@ def check_cmake(path, text, ctx, declared=None, targets=None):
                 package = re.search(r'/([A-Za-z0-9_]+)\.psi$', piece)
                 if package and package.group(1) in ctx.packages:
                     add(line, 'package-file', '%s.psi (removed package)' % package.group(1))
-        if declared is not None and name == 'psibase_package' and 'NAME' in texts[:-1] \
-                and not [f for f in found[before:] if f.rule == 'cmake-path']:
-            declared.add(texts[texts.index('NAME') + 1])
+        if name == 'psibase_package' and 'NAME' in texts[:-1]:
+            own = texts[texts.index('NAME') + 1]
+            for argument, line, _ in arguments:
+                for piece in re.split(r'[;\s]+', expand(argument)):
+                    maker = made_by(piece, ctx) if piece else None
+                    if maker:
+                        add(line, 'package-source', '%s takes %s (%s)'
+                            % (own, piece.replace('<top>', '').replace('<here>', ''), maker))
+            rules = [f.rule for f in found[before:]]
+            if declared is not None and 'cmake-path' not in rules \
+                    and 'package-source' not in rules:
+                declared.add(own)
+            if orphans is not None and 'package-source' in rules:
+                orphans.add(own)
         # by command
         if name == 'add_subdirectory' and arguments:
             entry, hit = ctx.resolve([here], expand(texts[0]).replace('<here>/', ''))
@@ -488,6 +556,172 @@ def check_cargo(path, text, ctx):
                 and key.group(1) in ctx.crates:
             add(number, 'cargo-dep', '%s.workspace = true (removed crate)' % key.group(1))
     return found
+
+
+# ---------------------------------------------------------------------------- packages
+
+NOT_DECLARING = ('doc/', 'docs/', 'external/')
+
+
+def cmake_packages(path, text):
+    """What one cmake file says of packages: the names it declares [(name, line)], with
+    psibase_package or by a tool's run that writes <Name>.psi under --name <Name>; the
+    folders it has cargo-psibase package [(folder, line, the name of the OUTPUT file)];
+    and each entry of a PACKAGE_DEPENDS list [(the block's package, the name, line)]."""
+    here = folder_of(path)
+    blocks, built, named = [], [], []
+    for name, _, arguments in cmake_commands(text):
+        texts = [a[0] for a in arguments]
+        own = None
+        if name == 'psibase_package' and 'NAME' in texts[:-1]:
+            at = texts.index('NAME') + 1
+            own = texts[at]
+            blocks.append((own, arguments[at][1]))
+        if name == 'cargo_psibase_package' and 'PATH' in texts[:-1]:
+            at = texts.index('PATH') + 1
+            folder = join(here, re.sub(r'^\$\{CMAKE_CURRENT_(SOURCE|LIST)_DIR\}/', '', texts[at]))
+            stem = None
+            if 'OUTPUT' in texts[:-1]:
+                stem = re.search(r'([A-Za-z0-9_-]+)\.psi$', texts[texts.index('OUTPUT') + 1])
+            built.append((folder, arguments[at][1], stem.group(1) if stem else None))
+        for at, argument in enumerate(texts[:-1]):
+            made = texts[at + 1]
+            if argument == '--name' and any(t.endswith('/%s.psi' % made) for t in texts):
+                blocks.append((made, arguments[at + 1][1]))
+        if 'PACKAGE_DEPENDS' in texts:
+            at = texts.index('PACKAGE_DEPENDS') + 1
+            while at < len(arguments):
+                argument, line, quoted = arguments[at]
+                if not quoted and KEYWORD.match(argument):
+                    break
+                named.append((own, argument.split('(')[0].strip(), line))
+                at += 1
+    return blocks, built, named
+
+
+def manifest_package(text):
+    """(the package a Cargo.toml names or None, its crate, [(name, line)] of its own
+    dependency list)."""
+    crate, package = manifest_names(text)
+    named, section = [], ''
+    for number, line in toml_lines(text):
+        head = SECTION.match(line)
+        if head:
+            section = head.group(1)
+            continue
+        key = re.match(r'\s*"?([A-Za-z0-9_-]+)"?\s*(=|\.)', line)
+        if key and section.startswith('package.metadata.psibase') \
+                and section.endswith('dependencies'):
+            named.append((key.group(1), number))
+    return package, crate, named
+
+
+class Packages:
+    """The packages the build lists declare, and every list that names packages."""
+
+    def __init__(self):
+        self.declared = {}                 # a package a build list makes: where
+        self.stated = {}                   # a package only a manifest names: the manifest
+        self.named = []                    # (the list's package, the name, file, line)
+
+
+def packages_of(cmake, manifests):
+    """`cmake`: [(path, text)] of the cmake files; `manifests`: {path: text} of the
+    Cargo.toml files. Those under doc/, docs/ and external/ are not read."""
+    graph = Packages()
+    built = set()
+    for path, text in cmake:
+        if path.startswith(NOT_DECLARING) or text is None:
+            continue
+        blocks, cargo, named = cmake_packages(path, text)
+        for name, line in blocks:
+            if '$' not in name:
+                graph.declared.setdefault(name, '%s:%d' % (path, line))
+        for folder, line, stem in cargo:
+            manifest = folder + '/Cargo.toml' if folder else None
+            name = stem
+            if manifests.get(manifest) is not None:
+                crate, package = manifest_names(manifests[manifest])
+                built.add(manifest)
+                name = package or crate or stem
+            if name:
+                graph.declared.setdefault(name, '%s:%d' % (path, line))
+        graph.named += [(own, name, path, line) for own, name, line in named]
+    for path in sorted(manifests):
+        if path.startswith(NOT_DECLARING) or manifests[path] is None:
+            continue
+        package, crate, named = manifest_package(manifests[path])
+        if package and path not in built:
+            graph.stated.setdefault(package, path)
+        graph.named += [(package or crate, name, path, line) for name, line in named]
+    return graph
+
+
+def check_packages(graph, removed=()):
+    """package-unknown: a name in a dependency list that no build list declares."""
+    found = []
+    for own, name, path, line in graph.named:
+        if name in graph.declared or name in removed or '$' in name or not name:
+            continue
+        why = 'no build list declares it'
+        if name in graph.stated:
+            why = 'only the manifest %s names a package so, and no build list packages it' \
+                % graph.stated[name]
+        found.append(Finding(path, line, 'package-unknown',
+                             '%s, named by %s (%s)' % (name, own or 'a list', why)))
+    return found
+
+
+def closure_of(graph, root):
+    """(every package reached from `root` by the lists, `root` first; [(name, the package
+    whose list names it)] for those no build list declares)."""
+    lists = {}
+    for own, name, _, _ in graph.named:
+        if own and name and '$' not in name:
+            lists.setdefault(own, []).append(name)
+    seen, missing, todo = [], [], [(root, None)]
+    while todo:
+        name, own = todo.pop(0)
+        if name in seen:
+            continue
+        seen.append(name)
+        if name not in graph.declared:
+            missing.append((name, own))
+            continue
+        todo += [(other, name) for other in lists.get(name, [])]
+    return seen, missing
+
+
+def show_sets(top, roots):
+    """Prints what each of `roots` names, in full, and whether all of it is declared."""
+    tracked = [name for name in removedlist.git(top, 'ls-files', '-z').split('\0') if name]
+    graph = packages_of(
+        [(name, read(top, name)) for name in tracked if is_cmake(name)],
+        dict((name, read(top, name)) for name in tracked
+             if posixpath.basename(name) == 'Cargo.toml'))
+    wrong = 0
+    for root in roots:
+        seen, missing = closure_of(graph, root)
+        if root not in graph.declared:
+            wrong += 1
+            print('check-tree: %s: no build list declares it' % root)
+            continue
+        direct = sorted(set(name for own, name, _, _ in graph.named if own == root))
+        wrong += bool(missing)
+        print('check-tree: %s (%s) names %d packages; with what those name in turn, %d; %s'
+              % (root, graph.declared[root], len(direct), len(seen) - 1,
+                 '%d NOT DECLARED' % len(missing) if missing else 'every one is declared'))
+        for name, own in missing:
+            print('    not declared: %s, named by %s' % (name, own))
+        line = '   '
+        for name in sorted(seen[1:]):
+            if len(line) + len(name) > 96:
+                print(line)
+                line = '   '
+            line += ' ' + name
+        if line.strip():
+            print(line)
+    return 1 if wrong else 0
 
 
 # ---------------------------------------------------------------------------- lists
@@ -769,6 +1003,31 @@ def names_of(top, entry, rev):
     return crates, packages, workspaces
 
 
+def settle_packages(ctx, kept, cmake):
+    """Settles which package names are removed, once the kept files are known, and
+    returns the targets the kept cmake files (`cmake`: [(path, text)]) declare now.
+
+    A name that a kept folder packages/<group>/<Name>/ has is not removed. Nor is a name
+    that a kept package block declares from kept things, but for the name of a removed
+    FOLDER: that block is what was left behind (a package built from the plugin step's
+    output names no path under its folder, so no path rule sees it). And a block that
+    takes a file something removed makes declares a removed package under any name."""
+    for name in kept:
+        parts = name.split('/')
+        if len(parts) > 3 and '/'.join(parts[:2]) in PACKAGE_FOLDERS:
+            ctx.packages.discard(parts[2])
+            ctx.folders.discard(parts[2])
+    declared, orphans, targets = set(), set(), {}
+    probe = Context(ctx.entries, packages=ctx.folders, crates=ctx.crates)
+    probe.packages = set(ctx.folders)
+    for name, text in cmake:
+        if text is not None:
+            check_cmake(name, text, probe, declared, targets, orphans)
+    ctx.packages -= declared - ctx.folders
+    ctx.packages |= orphans
+    return targets
+
+
 def run(top, list_file, pending_ok, as_if_removed, locks):
     entries = removedlist.load(list_file)
     stated = removedlist.load_names(list_file)
@@ -836,19 +1095,7 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
                 ctx.workspaces.discard(json.loads(text_of(name) or '{}').get('name'))
             except (ValueError, AttributeError):
                 pass
-    declared = set()
-    targets_now = {}
-    paths_only = Context(counted)
-    paths_only.packages = set()
-    for name in cmake:
-        text = text_of(name)
-        if text is not None:
-            check_cmake(name, text, paths_only, declared, targets_now)
-    ctx.packages -= declared
-    for name in kept:
-        parts = name.split('/')
-        if len(parts) > 3 and '/'.join(parts[:2]) in PACKAGE_FOLDERS:
-            ctx.packages.discard(parts[2])
+    targets_now = settle_packages(ctx, kept, [(name, text_of(name)) for name in cmake])
 
     # The targets that the kept cmake files declared for something removed, read where
     # the removed paths last stood, and that nothing declares now.
@@ -875,6 +1122,9 @@ def run(top, list_file, pending_ok, as_if_removed, locks):
         text = text_of(name)
         if text is not None:
             findings += check_cargo(name, text, ctx)
+    findings += check_packages(packages_of([(name, text_of(name)) for name in cmake],
+                                           dict((name, text_of(name)) for name in cargo)),
+                               ctx.packages)
     for name in kept:
         base = posixpath.basename(name)
         if name == 'APPS.toml':
@@ -989,10 +1239,27 @@ SELF_CASES = [
     ('package-decl', 'CMakeLists.txt',
      'psibase_package(\n    OUTPUT ${SERVICE_DIR}/x.psi\n    NAME GoneService\n    DEPENDS wasm\n)\n',
      'psibase_package(\n    OUTPUT ${SERVICE_DIR}/x.psi\n    NAME KeptService\n    DEPENDS wasm\n)\n'),
+    ('package-source', 'CMakeLists.txt',
+     'psibase_package(\n    NAME KeptQueries\n    SERVICE r-kept\n'
+     '        WASM ${CMAKE_CURRENT_BINARY_DIR}/RGone.wasm\n    DEPENDS wasm\n)\n',
+     'psibase_package(\n    NAME KeptQueries\n    SERVICE r-kept\n'
+     '        WASM ${CMAKE_CURRENT_BINARY_DIR}/RKept.wasm\n    DEPENDS wasm\n)\n'),
+    ('package-source', 'CMakeLists.txt',
+     'psibase_package(\n    NAME KeptPlugins\n    SERVICE kept\n'
+     '        SITE ${Plugins_OUTPUT_FILE_gone_client_plugin} /plugin.wasm\n)\n',
+     'psibase_package(\n    NAME KeptPlugins\n    SERVICE kept\n'
+     '        SITE ${Plugins_OUTPUT_FILE_kept_client_plugin} /plugin.wasm\n)\n'),
     ('package-dep', 'CMakeLists.txt',
      'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept "Gone(^0.29.0)"\n'
      '                    Other\n)\n',
      'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept\n                    Other\n)\n'),
+    ('package-unknown', 'CMakeLists.txt',
+     'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept Nowhere\n)\n',
+     'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept HttpServer\n)\n'),
+    ('package-unknown', 'CMakeLists.txt',
+     'psibase_package(\n    NAME TestDefault\n    PACKAGE_DEPENDS "TestOnly(^0.29.0)"\n)\n',
+     'psibase_package(\n    NAME TestDefault\n    PACKAGE_DEPENDS "Made(^0.29.0)"\n)\n'
+     'add_custom_command(OUTPUT x COMMAND tool -o ${dir}/Made.psi --name Made)\n'),
     ('package-index', 'CMakeLists.txt',
      'write_package_index(package-index ${SERVICE_DIR} 1\n    Kept Gone)\n',
      'write_package_index(package-index ${SERVICE_DIR} 1\n    Kept)\n'),
@@ -1019,6 +1286,9 @@ SELF_CASES = [
     ('package-dep', 'packages/user/Kept/Cargo.toml',
      '[package.metadata.psibase.dependencies]\nHttpServer = "0.29.0"\nGone = "0.29.0"\n',
      '[package.metadata.psibase.dependencies]\nHttpServer = "0.29.0"\n'),
+    ('package-unknown', 'packages/user/Kept/Cargo.toml',
+     '[package.metadata.psibase.dependencies]\nHttpServer = "0.29.0"\nNowhere = "0.29.0"\n',
+     '[package.metadata.psibase.dependencies]\nHttpServer = "0.29.0"\nOther = "0.29.0"\n'),
     ('apps-toml', 'APPS.toml',
      '[kept]\npath = "examples/kept"\nneeds = ["gone-app"]\n\n[gone-app]\npath = "apps/gone-app"\n',
      '[kept]\npath = "examples/kept"\n'),
@@ -1075,12 +1345,70 @@ SELF_NOW = (
     'add_custom_target(KeptDocs ALL DEPENDS doc/kept.1)\n')
 
 
+# For the names: a build list after a folder left. `Gone` is still declared, from a list of
+# files that names no path (the hole this closes: the name of a removed folder stays a
+# removed name). `GoneQueries` is declared from a module the removed package's service
+# makes: a removed package under a name no list states. `KeptTwin` is a name the removed
+# folder's files carried too, declared here from kept files: not a removed name.
+SELF_SETTLE = (
+    'psibase_package(\n    OUTPUT ${SERVICE_DIR}/Gone.psi\n    NAME Gone\n    SERVICE gone\n'
+    '        SITE ${GONE_SITE_FILES} /\n    DEPENDS ${Plugins_DEP}\n)\n'
+    'psibase_package(\n    OUTPUT ${SERVICE_DIR}/GoneQueries.psi\n    NAME GoneQueries\n'
+    '    SERVICE r-gone\n        WASM ${CMAKE_CURRENT_BINARY_DIR}/RGone.wasm\n)\n'
+    'psibase_package(\n    OUTPUT ${SERVICE_DIR}/KeptTwin.psi\n    NAME KeptTwin\n'
+    '    SERVICE twin\n'
+    '        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Kept/ui/dist/* /\n)\n'
+    'psibase_package(\n    NAME DevDefault\n'
+    '    PACKAGE_DEPENDS Kept Gone GoneQueries KeptTwin\n)\n')
+
+
+# For package-unknown: the rest of a tree beside the file a case gives. Kept and Other are
+# declared by blocks, HttpServer by the folder cargo-psibase packages; TestOnly is a name
+# only a manifest has, which no build list packages.
+SELF_DECLARED = (
+    'psibase_package(\n    NAME Kept\n)\n'
+    'psibase_package(\n    NAME Other\n)\n'
+    'cargo_psibase_package(\n    OUTPUT ${SERVICE_DIR}/HttpServer.psi\n'
+    '    PATH packages/system/HttpServer\n)\n')
+SELF_MANIFESTS = {
+    'packages/system/HttpServer/Cargo.toml':
+        '[package]\nname = "http-server-pkg"\n\n'
+        '[package.metadata.psibase]\npackage-name = "HttpServer"\n',
+    'rust/test_package/Cargo.toml':
+        '[package]\nname = "tpack"\n\n[package.metadata.psibase]\npackage-name = "TestOnly"\n',
+}
+# For --sets: DevDefault names Kept and HttpServer; Kept names Other; HttpServer's manifest
+# names Made (a tool's run makes it) and Nowhere (nothing does).
+SELF_SETS = (
+    'psibase_package(\n    NAME DevDefault\n    PACKAGE_DEPENDS Kept HttpServer\n)\n'
+    'psibase_package(\n    NAME Kept\n    PACKAGE_DEPENDS "Other(^0.29.0)"\n)\n'
+    'psibase_package(\n    NAME Other\n)\n'
+    'cargo_psibase_package(\n    OUTPUT ${SERVICE_DIR}/HttpServer.psi\n'
+    '    PATH packages/system/HttpServer\n)\n'
+    'add_custom_command(OUTPUT x COMMAND tool -o ${dir}/Made.psi --name Made)\n')
+SELF_SETS_MANIFEST = (
+    '[package]\nname = "http-server-pkg"\n\n'
+    '[package.metadata.psibase]\npackage-name = "HttpServer"\n\n'
+    '[package.metadata.psibase.dependencies]\nMade = "0.29.0"\n')
+
+
+def self_packages(path, text, ctx):
+    """The package rule on one file of a case, beside the made-up rest of a tree."""
+    cmake = [('declared.cmake', SELF_DECLARED)]
+    manifests = dict(SELF_MANIFESTS)
+    if is_cmake(path):
+        cmake.append((path, text))
+    else:
+        manifests[path] = text
+    return check_packages(packages_of(cmake, manifests), ctx.packages)
+
+
 def self_check(path, text, ctx):
     base = posixpath.basename(path)
     if is_cmake(path):
-        return check_cmake(path, text, ctx)
+        return check_cmake(path, text, ctx) + self_packages(path, text, ctx)
     if base == 'Cargo.toml':
-        return check_cargo(path, text, ctx)
+        return check_cargo(path, text, ctx) + self_packages(path, text, ctx)
     if path == 'APPS.toml':
         return check_apps_toml(path, text, ctx)
     if base == 'package.json':
@@ -1113,6 +1441,36 @@ def self_test():
     print('%s %-15s %-45s of 3 targets declared before, 1 left with the app: %s'
           % ('ok   ' if fine else 'WRONG', 'target-gone', 'packages/system/Kept/ui/kept-ui.cmake',
              ', '.join(sorted(ctx.targets)) or 'none'))
+    settled = Context(entries, packages={'KeptTwin'}, crates={'gone'})
+    settle_packages(settled, ['CMakeLists.txt', 'packages/user/Kept/service/src/lib.rs'],
+                    [('CMakeLists.txt', SELF_SETTLE)])
+    said = sorted((f.rule, f.text.split()[0]) for f in check_cmake('CMakeLists.txt', SELF_SETTLE,
+                                                                  settled))
+    fine = settled.packages == {'Gone', 'GoneQueries'} \
+        and said == [('package-decl', 'Gone'), ('package-decl', 'GoneQueries'),
+                     ('package-dep', 'Gone'), ('package-dep', 'GoneQueries'),
+                     ('package-file', 'Gone.psi'), ('package-file', 'GoneQueries.psi'),
+                     ('package-source', 'GoneQueries')]
+    wrong += not fine
+    print('%s %-15s %-45s of 3 packages still declared, 2 are removed names: %s'
+          % ('ok   ' if fine else 'WRONG', 'the names', 'a package block left in the build list',
+             ', '.join(sorted(settled.packages)) or 'none'))
+    if not fine:
+        for rule, what in said:
+            print('      %s %s' % (rule, what))
+    here = 'packages/system/HttpServer/Cargo.toml'
+    bad = closure_of(packages_of([('CMakeLists.txt', SELF_SETS)],
+                                 {here: SELF_SETS_MANIFEST + 'Nowhere = "0.29.0"\n'}),
+                     'DevDefault')
+    good = closure_of(packages_of([('CMakeLists.txt', SELF_SETS)], {here: SELF_SETS_MANIFEST}),
+                      'DevDefault')
+    fine = bad == (['DevDefault', 'Kept', 'HttpServer', 'Other', 'Made', 'Nowhere'],
+                   [('Nowhere', 'HttpServer')]) \
+        and good == (['DevDefault', 'Kept', 'HttpServer', 'Other', 'Made'], [])
+    wrong += not fine
+    print('%s %-15s %-45s a set of 4 packages in all; a 5th that nothing declares is said: %s'
+          % ('ok   ' if fine else 'WRONG', '--sets', 'what a set names, in full',
+             ', '.join('%s (named by %s)' % pair for pair in bad[1]) or 'none'))
     for rule, path, bad, good in SELF_CASES:
         failing = [f for f in self_check(path, bad, ctx) if f.rule == rule]
         passing = self_check(path, good, ctx)
@@ -1165,8 +1523,9 @@ def self_test():
 
 
 RULES = ('still-tracked', 'cmake-subdir', 'cmake-path', 'cmake-test', 'cmake-target',
-         'target-gone', 'cmake-crate', 'cmake-workspace', 'package-decl', 'package-dep',
-         'package-index', 'package-file', 'cargo-member', 'cargo-path', 'cargo-dep',
+         'target-gone', 'cmake-crate', 'cmake-workspace', 'package-decl', 'package-source',
+         'package-dep', 'package-unknown', 'package-index', 'package-file', 'cargo-member',
+         'cargo-path', 'cargo-dep',
          'cargo-profile', 'apps-toml', 'yarn-workspace', 'yarn-dep', 'doc-link', 'script-path',
          'source-path', 'data-path', 'yarn-lock')
 
@@ -1175,6 +1534,12 @@ def main(argv):
     arguments = argv[1:]
     if arguments == ['--self-test']:
         return self_test()
+    if len(arguments) == 2 and arguments[0] == '--sets':
+        try:
+            return show_sets(removedlist.toplevel(), arguments[1].split(','))
+        except RuntimeError as error:
+            print('check-tree: %s; nothing was checked' % error)
+            return 3
     pending_ok = as_if_removed = locks = False
     list_file = None
     while arguments:
