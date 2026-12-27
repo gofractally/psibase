@@ -289,6 +289,32 @@ pub mod tables {
             self.id
         }
     }
+
+    /// WHEN A PRODUCER LAST TOOK A KEY OF ITS OWN (`takeKey`): the time
+    /// of that block, in seconds. Read to hold it to one in
+    /// `producers_core::OWN_KEY_INTERVAL`; erased with the account's
+    /// registration (`unregCand`), so there is one for a candidate at
+    /// most.
+    #[table(name = "OwnKeyTable", index = 6)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OwnKey {
+        pub account: AccountNumber,
+        pub at: u32,
+    }
+    impl OwnKey {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -302,7 +328,7 @@ pub mod service {
     use crate::{key_id, tally};
     use producers_core::{
         change_bytes, Change, ProducersUi, APPLIED, EXPIRED, MAX_ENDPOINT, MAX_SET, NO, NONE,
-        REFUSED, VOID, WITHDRAWN, YES,
+        OWN_KEY_INTERVAL, REFUSED, VOID, WITHDRAWN, YES,
     };
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
@@ -321,6 +347,7 @@ pub mod service {
     const MAX_RETIRED_PER_ACTION: usize = 2;
     const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
     const NO_SUCH_DECISION: &str = "no such decision";
+    const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
     const NOT_DECIDED_HERE_YET: &str = "the snapshot interval is not decided here yet";
 
     // Nothing proves or checks finality by one aggregated signature yet
@@ -956,6 +983,8 @@ pub mod service {
             FinalityKeyTable::read_write().erase(&finality_key_id(finality));
         }
         table.erase(&sender);
+        // (and the time it last took a key of its own, if it ever did)
+        OwnKeyTable::read_write().erase(&sender);
         ProducersUi::CandidateGone { account: sender }.emit_public();
         // A decision to admit it, if one is open, has nothing to decide.
         if let Some(decision) = DecisionTable::read()
@@ -1335,6 +1364,80 @@ pub mod service {
             "only its proposer takes a decision back",
         );
         retire(&decision, true, WITHDRAWN, &in_force());
+    }
+
+    /// The sender, a producer in force, takes the block key it has
+    /// registered (`regCandidate`, with the proof that it holds it) in
+    /// place of its key in force: alone, with nobody's vote. The set
+    /// with that key in the sender's seat, and the set in force in all
+    /// else, is pending from this block, as a set the producers decided
+    /// is, and is held to the same checks.
+    ///
+    /// Refused: where the sender's registration has no proven key, or
+    /// its key is the key in force; while a change of consensus is
+    /// pending; and within `producers_core::OWN_KEY_INTERVAL` seconds of
+    /// the last key the sender took (its first waits for none).
+    #[action]
+    fn takeKey() {
+        let sender = get_sender();
+        let status = status_to_change();
+        let (block, at) = (status.current.blockNum, status.current.time.ticks());
+        let in_force = producers_of(&status.consensus.current.data);
+        let Some(key_in_force) = in_force
+            .iter()
+            .find(|seat| seat.name == sender)
+            .map(|seat| seat.auth.clone())
+        else {
+            abort_message(NOT_IN_FORCE)
+        };
+        // (refused here while a change an earlier block made is pending)
+        let mut seats = producers_to_change(&status);
+        let registered = CandidateInfoTable::read().get_index_pk().get(&sender);
+        let Some(claim) = registered
+            .filter(|candidate| candidate.proven)
+            .map(|candidate| candidate.claim)
+        else {
+            abort_message(&format!("{} has registered no key with its proof", sender))
+        };
+        if claim == key_in_force {
+            abort_message(&format!(
+                "the key {} has registered is the key in force",
+                sender
+            ));
+        }
+        let taken = OwnKeyTable::read_write();
+        if let Some(last) = taken.get_index_pk().get(&sender) {
+            if u64::from(at) < u64::from(last.at) + u64::from(OWN_KEY_INTERVAL) {
+                abort_message(&format!(
+                    "{} takes a key of its own at most once a day",
+                    sender
+                ));
+            }
+        }
+        // Its seat in the set this change starts from: the set in force,
+        // or the one this same block already decided.
+        let Some(seat) = seats.iter_mut().find(|seat| seat.name == sender) else {
+            abort_message(&format!(
+                "{} has no seat in the set this block decided",
+                sender
+            ))
+        };
+        seat.auth = claim.clone();
+        let from = pending_or_current(&status).data.clone();
+        put_producers(status, from, seats, max_prods());
+        taken
+            .put(&OwnKey {
+                account: sender,
+                at,
+            })
+            .unwrap();
+        ProducersUi::KeyTaken {
+            account: sender,
+            keyService: claim.service,
+            keyId: key_id(&claim),
+            block,
+        }
+        .emit_public();
     }
 
     #[action]

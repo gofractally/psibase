@@ -203,10 +203,11 @@ mod service {
 
     /// The sender's vote on decision `id`: [`YES`](super::YES),
     /// [`NO`](super::NO), or [`NONE`](super::NONE) to take its vote back.
-    /// The vote it already has there changes nothing. The votes are then
-    /// counted: the yes that reaches the number needed makes the change
-    /// in this transaction, and is refused whole, with the reason, where
-    /// the change cannot be made now.
+    /// The vote it already has there is not cast again. The votes are
+    /// then counted, of the producers in force now, whether or not a
+    /// vote changed: the yes that reaches the number needed makes the
+    /// change in this transaction, and is refused whole, with the
+    /// reason, where the change cannot be made now.
     ///
     /// The sender is a producer in force. A decision past its time is
     /// retired as expired by this, and the vote counts for nothing.
@@ -219,6 +220,19 @@ mod service {
     /// whether or not it is still a producer.
     #[action]
     fn withdraw(id: u32) {
+        unimplemented!();
+    }
+
+    /// The sender, a producer in force, takes the block key it has
+    /// registered (`regCandidate`, with the proof that it holds it) in
+    /// place of its key in force: alone, with nobody's vote. The set
+    /// with that key in the sender's seat is pending from this block.
+    ///
+    /// Refused: where the sender's registration has no proven key, or
+    /// its key is the key in force; while a change of consensus is
+    /// pending; and within a day of the last key the sender took.
+    #[action]
+    fn takeKey() {
         unimplemented!();
     }
 

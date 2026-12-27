@@ -959,11 +959,13 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 #[test]
 // Waits for the C++ declaration of setcode to have authEntry and setEntry
 // (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275),
-// and for the C++ declaration of producers to have propose, vote and
-// withdraw (gofractally/psibase#2484: the Rust service has them first).
+// and for the C++ declaration of producers to have propose, takeKey,
+// vote and withdraw (gofractally/psibase#2484: the Rust service has them
+// first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 7\n\
+#[should_panic(expected = "differences: 8\n\
     producers::propose: in the view, not in C++\n\
+    producers::takeKey: in the view, not in C++\n\
     producers::vote: in the view, not in C++\n\
     producers::withdraw: in the view, not in C++\n\
     setcode::authEntry: in the view, not in C++\n\
