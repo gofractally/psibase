@@ -3106,7 +3106,7 @@ host does nothing else, which the test's plain rows show.
 | a load | 16 | 64 loads, each of the address the last gave, each across the end of a 16 KiB page | arm64 | 997.8 | 15.6 | 0.965 |
 | a store | 16 | 31 stores at constant addresses, each across the end of a 16 KiB page | arm64 | 467.5 | 15.1 | 0.830 |
 | `call` | 64 | a chain of 19,999 functions, each a call of another in no order | x86-64 | 1,002,489 | 50.1 | 0.771 |
-| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 473,417 | 57.8 | 0.876 |
+| `call_indirect` | 64 | a chain of 8,192 functions, each a call of another through the table | x86-64 | 477,999 | 58.3 | 0.884 |
 | `if` | 8 | 100,000 `if`, each over 2 stores of an `else` that never runs | x86-64 | 615,624 | 6.2 | 0.684 |
 | `br_if` | 4 | 100,000 `br_if`, each over 2 stores that never run | x86-64 | 546,478 | 5.5 | 0.911 |
 | `br_table` | 8 | 30,000 `br_table`, each leaving over 24 stores that never run | x86-64 | 328,692 | 11.0 | 0.995 |
@@ -3123,17 +3123,20 @@ host does nothing else, which the test's plain rows show.
   machine of the same kinds may pass 1, and so may another run of these two. The rows
   are the code thought of, and no proof over all code. Where a weight sat near a step,
   the highest of the runs stands: the chain of calls measured 949,805 to 1,002,489 ns a
-  round over ten runs on the x86-64 server (47.5 to 50.1 ns a function), and the 50.1
-  is what the 64 is held to; the `memory.init` row gave about 997 ns in seven of its runs
-  and 1,154 and 1,237 in two, and is 8 by the two; the `br_table` row gave 310,700 to
-  316,859 ns a round in four runs on that server and 328,692 in a fifth, the first with
-  these weights compiled in, and stands at the fifth, half a percent under a nanosecond
-  a unit: a run of it over 330,404 ns makes `br_table` 16 (ONE RUN UNDER THESE WEIGHTS
-  SO FAR; five more of that row are ordered, and the highest stands). THE ARM64 HOST:
-  nine runs, the last three with these weights compiled in and of every row, the
-  `br_table` rows among them (0.691 at the highest of the three; the load of the table
-  above is of these). A row found later that passes 1 is a failure of that test and an
-  issue: the table is frozen for this set of rows.
+  round over fifteen runs on the x86-64 server (47.5 to 50.1 ns a function), and the
+  50.1 is what the 64 is held to; the `memory.init` row gave about 997 ns in twelve of
+  its runs and 1,154 and 1,237 in two, and is 8 by the two. `br_table` IS THE ROW THAT
+  IS NEAREST. In four runs on that server before these weights were compiled in it gave
+  310,700 to 316,859 ns a round. In six runs with them it gave 328,692, 327,116,
+  327,661, 325,261, 318,787 and 325,564. The fourth and the fifth of these are two runs
+  of one compiled program, so 2% is the row's own spread from run to run, and the step
+  from the four runs before is the table as it is compiled. THE ROW STANDS AT THE
+  HIGHEST OF THE SIX, 328,692 ns, 0.995 ns a unit: WITHIN 0.6% OF THE BOUND ON THAT
+  HOST. A run of it over 330,404 ns makes `br_table` 16. THE ARM64 HOST: nine runs, the
+  last three with these weights compiled in and of every row, the `br_table` rows among
+  them (0.691 at the highest of the three; the load of the table above is of these). A
+  row found later that passes 1 is a failure of that test and an issue: the table is
+  frozen for this set of rows.
 - `if` AT 8 AND `br_if` AT 4 ARE WHAT A JUMP COSTS THAT THE PROCESSOR COULD NOT FORESEE
   (5 to 6 ns on the x86-64 server), and honest code pays it on every jump, foreseen
   or not. The same holds of a load, which is 16 for one across the end of a page while
@@ -3146,25 +3149,25 @@ table above is theirs: both `select`s; `table.get`, `table.set`, `table.size` an
 `ref.func`; `data.drop` (where `elem.drop` is 8); and the wide arithmetic, `i64.add128`,
 `i64.sub128`, `i64.mul_wide_s` and `i64.mul_wide_u` (0xFC 19 to 22). What each is held
 to, by its row of the same test where it has one (ns a unit at 1, the other operators
-of the row counted in; the x86-64 server in one run with these weights compiled in, the
-arm64 host at the highest of its three):
+of the row counted in; each host at the highest of its runs with these weights compiled
+in, six on the x86-64 server and three on the arm64 host):
 
 | Operator | The row | x86-64 | arm64 |
 |---|---|---|---|
-| `i64.mul_wide_u` | a line of 1,024 with nothing between, each multiplying the two halves the last gave: a unit a multiplication | 0.898 | 0.723 |
-| `i64.mul_wide_s` | the same | 0.898 | 0.722 |
+| `i64.mul_wide_u` | a line of 1,024 with nothing between, each multiplying the two halves the last gave: a unit a multiplication | 0.899 | 0.723 |
+| `i64.mul_wide_s` | the same | 0.900 | 0.722 |
 | either, by a number that stays | 64, the two halves made one by `i64.xor` for the next: 3 units a multiplication | 0.360 | 0.307 |
 | `table.set` | 128, each of one element in every 512 of the table, with its index and a `ref.func` | 0.610 | 0.109 |
 | `table.fill` | 128, each of one element in every 512 | 0.391 | 0.145 |
 | `table.get` and `ref.is_null` | 128 `table.get`, each of one element in every 512 and asked whether it is null | 0.147 | 0.067 |
-| `table.get` | 8 of one element, each dropped | 0.078 | 0.061 |
+| `table.get` | 8 of one element, each dropped | 0.079 | 0.061 |
 | `ref.func` | 8, each dropped | 0.038 | 0.020 |
 | `data.drop` | 8 | 0.028 | 0.029 |
 
 THE WIDE MULTIPLICATION IS THE ONE THAT IS NEAR: on the x86-64 server only `br_table`,
 `memory.grow`, `memory.fill` and `br_if` have a row above it, each at its weight. It
 takes two values and gives two, so code can be a line of it and nothing else, and a unit
-is then one multiplication of 64 bits by 64 that the next waits for: 0.909 ns there, four
+is then one multiplication of 64 bits by 64 that the next waits for: 0.91 ns there, four
 cycles where the plain `i64.mul` takes three. (In such a line the halves run to nothing
 within the first round. The row "by a number that stays" is the same operator on values
 that do not, and takes the same for a multiplication and the one cycle of its `i64.xor`
