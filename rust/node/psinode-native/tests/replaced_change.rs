@@ -2157,3 +2157,185 @@ fn a_change_of_the_set_names_listed_code() {
         Some(producers(&["a"], Some(&hash)))
     );
 }
+
+/// Test 15 of 5.10 (doc/consensus/claims-build.md, 5.2). A HEADER WITH AN
+/// UNLISTED CLAIM IS REFUSED AS IT ARRIVES. A block of the chain's
+/// producer arrives whose header announces a new set of producers. Where
+/// a claim of the record names a hash the record's own `services` lacks,
+/// the block is refused there, in the words of the claims rule, and no
+/// state is made of its header: the hash of code no chain has, hashes
+/// that begin as the listed one does (in 8 bytes, in 31), and the same in
+/// a producer's `finality`. A record whose claims name the listed hash,
+/// and one whose claims name no code, are taken.
+///
+/// The node the blocks arrive at is the one that made the chain: each is
+/// the producer's block 5 with another header, a second block 5 on block
+/// 4. (The producer in office has no key: its block has the empty proof.)
+#[test]
+fn a_header_with_an_unlisted_claim_is_refused_as_it_arrives() {
+    use psinode_native::header_validation::CLAIM_WITHOUT_SERVICE;
+    let (mut node, state4, produced) = chain_with_a_verify_service("unlisted-claim-arrives");
+    let current = state4
+        .next_producers
+        .as_ref()
+        .expect("block 4 ends the change")
+        .consensus
+        .clone();
+    let listed = stored_hash(&verify_code(1));
+    assert_eq!(
+        current
+            .services
+            .iter()
+            .map(|entry| entry.codeHash)
+            .collect::<Vec<_>>(),
+        [listed]
+    );
+    let announcing = |data: ConsensusData| -> SignedBlock {
+        let mut block = produced.clone();
+        let mut consensus = current.clone();
+        consensus.data = data;
+        block.block.header.newConsensus = Some(consensus);
+        block
+    };
+    let with_finality = |code: psibase::Checksum256| {
+        ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![Producer {
+                name: account("a"),
+                auth: Claim::default(),
+                finality: Some(Claim {
+                    verifier: code,
+                    rawData: b"a key".to_vec(),
+                }),
+            }],
+        })
+    };
+    let mut first_8 = [0xEE; 32];
+    first_8[..8].copy_from_slice(&listed[..8]);
+    let mut first_31 = listed;
+    first_31[31] ^= 1;
+    for (what, code) in [
+        (
+            "the hash of code no chain has",
+            stored_hash(&verify_code(2)),
+        ),
+        ("the listed hash in its first 8 bytes", first_8),
+        ("the listed hash in its first 31 bytes", first_31),
+    ] {
+        assert_eq!(
+            arrives(
+                &mut node,
+                &announcing(producers(&["a", "b", "c"], Some(&code)))
+            )
+            .as_deref(),
+            Some(CLAIM_WITHOUT_SERVICE),
+            "a producer's claim that names {what}"
+        );
+        assert_eq!(
+            arrives(&mut node, &announcing(with_finality(code))).as_deref(),
+            Some(CLAIM_WITHOUT_SERVICE),
+            "a producer's finality that names {what}"
+        );
+    }
+    assert_eq!(
+        arrives(
+            &mut node,
+            &announcing(producers(&["a", "b", "c"], Some(&listed)))
+        ),
+        None,
+        "claims that name the listed hash"
+    );
+    assert_eq!(
+        arrives(&mut node, &announcing(with_finality(listed))),
+        None,
+        "a finality that names the listed hash"
+    );
+    assert_eq!(
+        arrives(&mut node, &announcing(producers(&["a", "b", "c"], None))),
+        None,
+        "claims that name no code"
+    );
+}
+
+/// Test 15a of 5.10 (doc/consensus/claims-build.md, 5.2). THE SAME FOR
+/// `aggregateFinality`, the third place of a record that names code: a
+/// record whose `aggregateFinality` names a hash its list lacks is
+/// refused as a header where it arrives, and where a service writes the
+/// status row. There the hash of an entry whose account lost the flag
+/// earlier in the same block is refused too.
+#[test]
+fn a_record_with_unlisted_aggregate_finality_is_refused() {
+    use psinode_native::header_validation::CLAIM_WITHOUT_SERVICE;
+    let (mut node, state4, produced) = chain_with_a_verify_service("unlisted-aggregate");
+    let current = state4
+        .next_producers
+        .as_ref()
+        .expect("block 4 ends the change")
+        .consensus
+        .clone();
+    assert_eq!(current.aggregateFinality, None);
+    let listed = stored_hash(&verify_code(1));
+    let mut first_31 = listed;
+    first_31[31] ^= 1;
+    let unlisted = [
+        (
+            "the hash of code no chain has",
+            stored_hash(&verify_code(2)),
+        ),
+        ("the listed hash in its first 31 bytes", first_31),
+    ];
+
+    // As a header
+    let announcing = |code: psibase::Checksum256| -> SignedBlock {
+        let mut block = produced.clone();
+        let mut consensus = current.clone();
+        consensus.aggregateFinality = Some(code);
+        block.block.header.newConsensus = Some(consensus);
+        block
+    };
+    for (what, code) in unlisted {
+        assert_eq!(
+            arrives(&mut node, &announcing(code)).as_deref(),
+            Some(CLAIM_WITHOUT_SERVICE),
+            "a header whose aggregateFinality names {what}"
+        );
+    }
+    assert_eq!(arrives(&mut node, &announcing(listed)), None);
+
+    // Where a service writes the status row
+    let asks = |node: &mut Producing, bc: &Rc<BlockContext>, code: psibase::Checksum256| {
+        let row = Producing::ask(bc, |consensus| consensus.aggregateFinality = Some(code));
+        node.try_put(bc, &[row])
+    };
+    let refused: Result<(), String> = Err(CLAIM_WITHOUT_SERVICE.to_string());
+    let bc = node.start_with(5);
+    for (what, code) in unlisted {
+        assert_eq!(
+            asks(&mut node, &bc, code),
+            refused,
+            "a status row whose aggregateFinality names {what}"
+        );
+    }
+    let row = |flags: u64| CodeRow {
+        codeNum: account("verify-x"),
+        flags,
+        codeHash: listed,
+        vmType: 0,
+        vmVersion: 1,
+    };
+    node.put(&bc, &[Put::Code(row(0))]);
+    assert_eq!(
+        asks(&mut node, &bc, listed),
+        refused,
+        "the hash of an entry whose account lost the flag in this block"
+    );
+    node.put(&bc, &[Put::Code(row(CodeRow::IS_VERIFY))]);
+    assert_eq!(asks(&mut node, &bc, listed), Ok(()));
+    let (header6, state6) = node.finish(bc);
+    assert!(state6.is_some());
+    assert_eq!(
+        header6
+            .newConsensus
+            .map(|announced| announced.aggregateFinality),
+        Some(Some(listed))
+    );
+}
