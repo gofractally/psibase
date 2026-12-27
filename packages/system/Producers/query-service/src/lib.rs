@@ -608,5 +608,9 @@ mod service {
     }
 }
 
+// (what the service's tests publish a release with, read by its path)
+#[cfg(test)]
+#[path = "../../service-rs/src/release_fixture.rs"]
+mod release_fixture;
 #[cfg(test)]
 mod tests;

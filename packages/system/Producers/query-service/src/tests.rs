@@ -15,12 +15,15 @@
 //! the service it is there to catch.
 #![allow(non_snake_case)]
 
+use crate::release_fixture::*;
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
-use producers_core::{Change, APPLIED, NO, REFUSED, WITHDRAWN, YES};
+use producers_core::{AccountRelease, Card, Change, Release, APPLIED, NO, REFUSED, WITHDRAWN, YES};
 use producers_service::Wrapper as Producers;
+use psibase::services::accounts::{self, NewAccountMode};
+use psibase::services::transact;
 use psibase::*;
-use psio::pssz::BoundedList;
+use psio::pssz::{BoundedList, BoundedString};
 use serde_json::{json, Value};
 
 /// The service's own account, and the name its queries are asked at.
@@ -471,6 +474,13 @@ fn nobody_is_refused(chain: psibase::Chain) -> Result<(), psibase::Error> {
         "{ candidates { candidates { account } } }".to_string(),
         "{ results { id } }".to_string(),
         "{ me { producer } }".to_string(),
+        "{ releases { id } }".to_string(),
+        format!("{{ release(id: {}) {{ id }} }}", bytes_arg(&[7; 32])),
+        "{ upgrade(result: 1) { result } }".to_string(),
+        format!("{{ running(account: \"{B}\") {{ account }} }}"),
+        format!("{{ card(account: \"{B}\") {{ operator }} }}"),
+        "{ settings { maxProducers { value } } }".to_string(),
+        format!("{{ frozen(account: \"{B}\") {{ account }} }}"),
     ];
     let for_producers = [
         format!("{{ decision(id: {open}) {{ id }} }}"),
@@ -986,5 +996,430 @@ fn a_script_asks_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
         assert_eq!(reply["errors"][0]["message"], SIGN_IN, "{query}: {reply}");
         assert!(reply["data"]["network"].is_null(), "{query}: {reply}");
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// What the mock's pages read beyond the decisions: releases, upgrades,
+// what an account runs, the settings, cards, frozen accounts.
+
+const ACCOUNT_RELEASE: &str = "account folder code { sub name hash }";
+
+/// What a release says of one account, as an answer in text shows it.
+fn account_release(of: &AccountRelease) -> Value {
+    let code: Vec<Value> = of
+        .code
+        .0
+        .iter()
+        .map(|file| json!({"sub": file.sub, "name": file.name.0, "hash": bytes(&file.hash)}))
+        .collect();
+    json!({"account": of.account.to_string(), "folder": bytes(&of.folder), "code": code})
+}
+
+/// A query argument of bytes, in text: a list of numbers.
+fn bytes_arg(bytes: &[u8]) -> String {
+    let numbers: Vec<String> = bytes.iter().map(|byte| byte.to_string()).collect();
+    format!("[{}]", numbers.join(", "))
+}
+
+/// `sender` names `release`: its id.
+fn name_release(chain: &Chain, sender: AccountNumber, release: &Release) -> [u8; 32] {
+    let id = Producers::push_from(chain, sender)
+        .nameRelease(release.clone())
+        .get()
+        .unwrap();
+    chain.start_block();
+    id
+}
+
+/// A release of `accounts`, each with one code file of `mark`ed code,
+/// published by `X` at `path`: the release, and each account's code.
+fn published(chain: &Chain, path: &str, mark: &str, accounts: &[AccountNumber]) -> Release {
+    let module = module_of(chain, account!("auth-none"));
+    let mut tree = Vec::new();
+    let mut code = Vec::new();
+    for account in accounts {
+        let module = marked(&module, format!("{account} {mark}").as_bytes());
+        tree.extend(app_folder(
+            *account,
+            &[(SERVICE_FILE, &module)],
+            &format!("<p>{account} {mark}</p>"),
+        ));
+        code.push((*account, module));
+    }
+    let out = publish(chain, X, path, &tree);
+    let says = code
+        .iter()
+        .map(|(account, module)| of_account(&out, *account, &[(0, SERVICE_FILE, module)]))
+        .collect();
+    release_of(&out, mark, says)
+}
+
+/// Q12. A NAMED RELEASE IS ANSWERED WHOLE, to anybody who is signed in:
+/// its id, the folder it was published as, its label, the node software
+/// it says it needs, who named it and when, and for each account its
+/// folder and each code file with its hash: what a producer votes for,
+/// to be held against the published folder. One by its id (none for an
+/// id that is not named), and all that are named (8 at most) in the
+/// order of their ids. `until` is the time it is past unless decided;
+/// while a decision for it is open it has none.
+///
+/// Fault it catches: the time a release is past answered while a
+/// decision for it is open (the service keeps the largest number there,
+/// and a page shows a day in the year 2106).
+#[psibase::test_case(packages("Producers"))]
+fn a_named_release_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const RELEASE: &str = "id folder label node by named until";
+    network(&chain, &[B], false);
+    chain.new_account(X)?;
+    chain.new_account(STRANGER)?;
+    let (wren, robin) = (account!("wren"), account!("robin"));
+    owned_by_root(&chain, wren)?;
+    owned_by_root(&chain, robin)?;
+    let first = published(&chain, "/release-1", "1", &[wren, robin]);
+    let mut second = published(&chain, "/release-2", "2", &[wren]);
+    second.node = Some([0, 30, 1]);
+
+    let (_, at_first) = here(&chain);
+    let id_first = name_release(&chain, A, &first);
+    let (_, at_second) = here(&chain);
+    let id_second = name_release(&chain, B, &second);
+    assert_eq!((id_first, id_second), (first.id(), second.id()));
+
+    let as_answered =
+        |id: &[u8; 32], release: &Release, by: AccountNumber, named: u32, until: Option<u32>| {
+            let accounts: Vec<Value> = release.accounts.0.iter().map(account_release).collect();
+            json!({
+                "id": bytes(id),
+                "folder": bytes(&release.folder),
+                "label": release.label.0,
+                "node": release.node,
+                "by": by.to_string(),
+                "named": named,
+                "until": until,
+                "accounts": accounts,
+            })
+        };
+    let week = 604_800;
+    let one = |id: &[u8]| {
+        let query = format!(
+            "{{ release(id: {}) {{ {RELEASE} accounts {{ {ACCOUNT_RELEASE} }} }} }}",
+            bytes_arg(id)
+        );
+        answer(&chain, Some(STRANGER), &query)["release"].clone()
+    };
+    let all = || {
+        let query = format!("{{ releases {{ {RELEASE} accounts {{ {ACCOUNT_RELEASE} }} }} }}");
+        answer(&chain, Some(STRANGER), &query)["releases"].clone()
+    };
+    let first_named = as_answered(&id_first, &first, A, at_first, Some(at_first + week));
+    let second_named = as_answered(&id_second, &second, B, at_second, Some(at_second + week));
+    assert_eq!(one(&id_first), first_named);
+    assert_eq!(one(&id_second), second_named);
+    assert_eq!(one(&[7; 32]), Value::Null);
+    let mut in_order = vec![(id_first, first_named), (id_second, second_named.clone())];
+    in_order.sort_by_key(|(id, _)| *id);
+    let in_order: Vec<Value> = in_order.into_iter().map(|(_, release)| release).collect();
+    assert_eq!(all(), json!(in_order));
+
+    // An id is 32 bytes: anything else is refused, not answered "none".
+    let short = format!("{{ release(id: {}) {{ label }} }}", bytes_arg(&[7; 31]));
+    refused(
+        ask(&chain, Some(STRANGER), &short),
+        "the id of a release is 32 bytes",
+    );
+
+    // WHILE A DECISION FOR IT IS OPEN it has no time at which it is past.
+    propose(&chain, A, Change::Upgrade { release: id_first });
+    assert_eq!(
+        one(&id_first),
+        as_answered(&id_first, &first, A, at_first, None)
+    );
+    assert_eq!(one(&id_second), second_named);
+    Ok(())
+}
+
+/// Q13. AN UPGRADE THAT WAS MADE IS ANSWERED BY THE NUMBER OF ITS
+/// DECISION, to anybody who is signed in: the release it made (none, and
+/// no label: a going back), and for each account it moved what the
+/// account ran before it, whole (nothing, where no decision had made
+/// anything for the account). That is what a going back from it returns
+/// to. And WHAT AN ACCOUNT RUNS by a decision is answered by the
+/// account: its folder and code, and the folder it ran before that,
+/// which its files still keep.
+///
+/// Fault it catches: what an account runs read for the account that
+/// asks, not the account asked about (every reader is told of itself,
+/// which is nothing).
+#[psibase::test_case(packages("Producers"))]
+fn an_upgrade_is_answered_by_its_number(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(X)?;
+    chain.new_account(STRANGER)?;
+    let wren = account!("wren");
+    owned_by_root(&chain, wren)?;
+    let first = published(&chain, "/release-1", "1", &[wren]);
+    let second = published(&chain, "/release-2", "2", &[wren]);
+    // (one producer: its proposal decides, and the upgrade is made)
+    let mut made = Vec::new();
+    for release in [&first, &second] {
+        let id = name_release(&chain, A, release);
+        made.push(propose(&chain, A, Change::Upgrade { release: id }));
+    }
+    let back = propose(&chain, A, Change::GoBack(made[1]));
+
+    let upgrade = |result: u32| {
+        let query = format!(
+            "{{ upgrade(result: {result}) {{ result release label \
+             before {{ account was {{ {ACCOUNT_RELEASE} }} }} }} }}"
+        );
+        answer(&chain, Some(STRANGER), &query)["upgrade"].clone()
+    };
+    let (of_first, of_second) = (&first.accounts.0[0], &second.accounts.0[0]);
+    assert_eq!(
+        upgrade(made[0]),
+        json!({
+            "result": made[0],
+            "release": bytes(&first.id()),
+            "label": "1",
+            "before": [{"account": wren.to_string(), "was": null}],
+        })
+    );
+    assert_eq!(
+        upgrade(made[1]),
+        json!({
+            "result": made[1],
+            "release": bytes(&second.id()),
+            "label": "2",
+            "before": [{"account": wren.to_string(), "was": account_release(of_first)}],
+        })
+    );
+    assert_eq!(
+        upgrade(back),
+        json!({
+            "result": back,
+            "release": null,
+            "label": "",
+            "before": [{"account": wren.to_string(), "was": account_release(of_second)}],
+        })
+    );
+    assert_eq!(upgrade(999), Value::Null);
+
+    // What wren runs now: the first again, with the second kept.
+    let running = |account: AccountNumber| {
+        let query = format!(
+            "{{ running(account: \"{account}\") {{ account folder before code {{ sub name hash }} }} }}"
+        );
+        answer(&chain, Some(STRANGER), &query)["running"].clone()
+    };
+    let mut expected = account_release(of_first);
+    expected["before"] = bytes(&of_second.folder);
+    assert_eq!(running(wren), expected);
+    assert_eq!(running(STRANGER), Value::Null);
+    assert_eq!(running(A), Value::Null);
+    Ok(())
+}
+
+/// Q14. THE SETTINGS ARE ANSWERED WITH THEIR BOUNDS, to anybody who is
+/// signed in: for the most producers and for each limit of the chain a
+/// decision sets, the value in force, and the least and the most a
+/// decision may set, as the service holds a proposal to them. A page
+/// that offers a change shows these and keeps no number of its own.
+/// The bounds that move are answered as they are now: the least of the
+/// most producers is the number in force, and the most UI events is
+/// what the history events the chain allows leave.
+///
+/// Fault it catches: a bound answered from a copy (the most UI events
+/// as the node's whole bound: a page offers a value the service then
+/// refuses).
+#[psibase::test_case(packages("Producers"))]
+fn settings_are_answered_with_their_bounds(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const SETTINGS: &str = "{ settings { maxProducers { value least most } \
+        maxBlockSize { value least most } maxCallDepth { value least most } \
+        maxServices { value least most } maxUiEvents { value least most } } }";
+    settle(&chain);
+    chain.new_account(STRANGER)?;
+    let settings = || answer(&chain, Some(STRANGER), SETTINGS)["settings"].clone();
+    let limit =
+        |value: u32, least: u32, most: u32| json!({"value": value, "least": least, "most": most});
+    let history = 57_344;
+
+    // A chain that decided nothing.
+    assert_eq!(
+        settings(),
+        json!({
+            "maxProducers": limit(13, 1, 128),
+            "maxBlockSize": limit(4 << 20, 65_536, 8 << 20),
+            "maxCallDepth": limit(14, 8, 14),
+            "maxServices": limit(32, 16, 64),
+            "maxUiEvents": limit(8_192, 1_024, (1 << 20) - history),
+        })
+    );
+
+    // Each is decided (one producer: its proposal decides).
+    for change in [
+        Change::MaxProducers(20),
+        Change::MaxBlockSize(1 << 20),
+        Change::MaxCallDepth(10),
+        Change::MaxServices(40),
+        Change::MaxUiEvents(2_048),
+    ] {
+        propose(&chain, A, change);
+    }
+    // The bounds that move: a second producer, and one more history
+    // event allowed (set as Transact, through `root`).
+    candidate(&chain, B);
+    propose(&chain, A, set_of(false, &[A, B]));
+    settle(&chain);
+    transact::Wrapper::push_from(&chain, PRODUCERS)
+        .runAs(
+            transact::Wrapper::pack_from(account!("producers+3")).runAs(
+                transact::Wrapper::pack_from(transact::SERVICE).setMaxHistoryEvents(history + 1),
+                vec![],
+            ),
+            vec![],
+        )
+        .get()?;
+    chain.start_block();
+    assert_eq!(
+        settings(),
+        json!({
+            "maxProducers": limit(20, 2, 128),
+            "maxBlockSize": limit(1 << 20, 65_536, 8 << 20),
+            "maxCallDepth": limit(10, 8, 14),
+            "maxServices": limit(40, 16, 64),
+            "maxUiEvents": limit(2_048, 1_024, (1 << 20) - history - 1),
+        })
+    );
+    Ok(())
+}
+
+/// Q15. A CARD IS ANSWERED WITH ITS ACCOUNT, to anybody who is signed
+/// in: what an account says of the node it offers or runs, by the
+/// account, and beside each candidate and each producer in force.
+/// Nothing for an account that has set none. A member that is not said
+/// is empty (no country: no letters; no software: three zeros).
+///
+/// Fault it catches: the seats answered with no card (the page of the
+/// producers shows no operator for any of them).
+#[psibase::test_case(packages("Producers"))]
+fn a_card_is_answered_with_its_account(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const CARD: &str = "peer operator country site contact software";
+    network(&chain, &[B], false);
+    candidate(&chain, C);
+    chain.new_account(STRANGER)?;
+    let set = |account: AccountNumber, card: Card| {
+        Producers::push_from(&chain, account)
+            .setCard(card)
+            .get()
+            .unwrap();
+        chain.start_block();
+    };
+    set(
+        B,
+        Card {
+            peer: BoundedString("bob.example:8090".into()),
+            operator: BoundedString("Bob and Sons".into()),
+            country: *b"US",
+            site: BoundedString("https://bob.example".into()),
+            contact: BoundedString("ops@bob.example".into()),
+            software: [0, 30, 1],
+        },
+    );
+    set(
+        C,
+        Card {
+            operator: BoundedString("Carol".into()),
+            ..Card::default()
+        },
+    );
+    let of_bob = json!({
+        "peer": "bob.example:8090",
+        "operator": "Bob and Sons",
+        "country": "US",
+        "site": "https://bob.example",
+        "contact": "ops@bob.example",
+        "software": [0, 30, 1],
+    });
+    let of_carol = json!({
+        "peer": "",
+        "operator": "Carol",
+        "country": "",
+        "site": "",
+        "contact": "",
+        "software": [0, 0, 0],
+    });
+    let card = |account: AccountNumber| {
+        let query = format!("{{ card(account: \"{account}\") {{ {CARD} }} }}");
+        answer(&chain, Some(STRANGER), &query)["card"].clone()
+    };
+    assert_eq!(card(B), of_bob);
+    assert_eq!(card(C), of_carol);
+    assert_eq!(card(A), Value::Null);
+    assert_eq!(card(STRANGER), Value::Null);
+
+    // Beside each candidate, one and paged.
+    let one = format!("{{ candidate(account: \"{C}\") {{ account card {{ {CARD} }} }} }}");
+    assert_eq!(
+        answer(&chain, Some(STRANGER), &one)["candidate"],
+        json!({"account": C.to_string(), "card": of_carol})
+    );
+    let paged = format!("{{ candidates {{ candidates {{ account card {{ {CARD} }} }} }} }}");
+    let mut expected = vec![(B, of_bob.clone()), (C, of_carol.clone())];
+    expected.sort_by_key(|(account, _)| account.value);
+    let expected: Vec<Value> = expected
+        .into_iter()
+        .map(|(account, card)| json!({"account": account.to_string(), "card": card}))
+        .collect();
+    assert_eq!(
+        answer(&chain, Some(STRANGER), &paged)["candidates"]["candidates"],
+        json!(expected)
+    );
+
+    // Beside each producer in force: the first has set none.
+    let seats = format!("{{ network {{ producers {{ account card {{ {CARD} }} }} }} }}");
+    assert_eq!(
+        answer(&chain, Some(STRANGER), &seats)["network"]["producers"],
+        json!([
+            {"account": A.to_string(), "card": null},
+            {"account": B.to_string(), "card": of_bob},
+        ])
+    );
+    Ok(())
+}
+
+/// Q16. FROZEN IS THE RECORD OF A DECISION. An account the producers
+/// froze is answered so, to anybody who is signed in, with the auth
+/// service the freeze took from it, until a decision unfreezes it. An
+/// account nobody can act as that no decision froze (one made so) is
+/// not answered as frozen: no decision of the producers gives it an
+/// auth service, and a page must not offer to unfreeze it.
+///
+/// Fault it catches: the record of the account that asks answered for
+/// the account asked about.
+#[psibase::test_case(packages("Producers"))]
+fn frozen_is_the_record_of_a_decision(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(X)?;
+    chain.new_account(STRANGER)?;
+    let made_so = account!("madeso");
+    accounts::Wrapper::push(&chain)
+        .newAccount(made_so, account!("auth-none"), NewAccountMode::RequireNew)
+        .get()?;
+    chain.start_block();
+    let frozen = |account: AccountNumber| {
+        let query = format!("{{ frozen(account: \"{account}\") {{ account was }} }}");
+        answer(&chain, Some(STRANGER), &query)["frozen"].clone()
+    };
+    assert_eq!(frozen(X), Value::Null);
+    propose(&chain, A, Change::Freeze(X));
+    assert_eq!(
+        frozen(X),
+        json!({"account": X.to_string(), "was": "auth-any"})
+    );
+    assert_eq!(frozen(made_so), Value::Null);
+    assert_eq!(frozen(STRANGER), Value::Null);
+    propose(&chain, A, Change::Unfreeze(X));
+    assert_eq!(frozen(X), Value::Null);
     Ok(())
 }
