@@ -24,7 +24,7 @@
 import { openLines } from "./open-lines.mjs";
 import { OWN_PATH, requestRecord } from "./request-record.mjs";
 import { secretLines, secretPages, someHoldsKey } from "./secret-on-page.mjs";
-import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
+import { HOW, NAME_FORM, S, T, carryOn as carry, equip, noHandle, openVault, promptedAt, visible } from "./signup-steps.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
@@ -326,7 +326,8 @@ export const person = async (label, hasPrf, { userAgent } = {}) => {
     // What has been asked and not answered: when a page stops responding, this is what it waits for. (The window's
     // record, request-record.mjs: `held()` gives a step its window's own unanswered requests.)
     const unanswered = asks.window(windowOf({ label }));
-    context.on("request", fed((r) => unanswered.asked(r, { method: r.method(), kind: r.resourceType(), url: r.url(), asker: askerOf(r) })));
+    // (Each address without the handle of what a passkey unlocked: signup-steps.mjs `noHandle`.)
+    context.on("request", fed((r) => unanswered.asked(r, { method: r.method(), kind: r.resourceType(), url: noHandle(r.url()), asker: askerOf(r) })));
     context.on("response", fed((answer) => unanswered.status(answer.request(), answer.status())));
     context.on("requestfinished", fed((r) => unanswered.finished(r)));
     context.on("requestfailed", fed((r) => unanswered.failed(r, r.failure()?.errorText ?? "no reason given")));
@@ -397,10 +398,11 @@ export const step = async (p, label, fn) => {
         // line with its window and whether the step stood there (a request another window waits for is not what this
         // step waited for); with every window's counts and its last failed requests (request-record.mjs).
         for (const line of asks.said({ stood: w.unanswered })) console.log(`     ${line}`);
-        for (const one of people) if (one !== w) console.log(`     ${windowOf(one)}, not recorded below, is at ${one.page.url().slice(0, 140)}`);
+        // (Every address below without the handle of what a passkey unlocked: signup-steps.mjs `noHandle`.)
+        for (const one of people) if (one !== w) console.log(`     ${windowOf(one)}, not recorded below, is at ${noHandle(one.page.url()).slice(0, 140)}`);
         console.log(`     what follows is of ${windowOf(w)}, where the step stood`);
-        for (const f of w.page.frames()) console.log("     frame " + f.url().slice(0, 110));
-        console.log("     at " + w.page.url() + "  (" + (await snap(w, "fail")) + ")");
+        for (const f of w.page.frames()) console.log("     frame " + noHandle(f.url()).slice(0, 110));
+        console.log("     at " + noHandle(w.page.url()) + "  (" + (await snap(w, "fail")) + ")");
         // (Not read where a secret is on that window's page, as no picture of it was taken: `secretOn`, above.)
         const text = await secrets.text(w, () => w.page.locator("body").innerText().catch(() => ""));
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));

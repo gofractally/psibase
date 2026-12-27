@@ -8,19 +8,32 @@ import {
     requestSignIn,
 } from "./guest-session";
 import { DownloadFailed } from "./errors";
+import { notTaken } from "./host/not-taken";
 import { keepFile } from "./plugin/file-cache";
 
 export const wasmFromUrl = async (url: string, keep = false) => {
     let headers: [string, string][] = [];
     // An account's token when one is active, otherwise the guest's, so the
     // download is attributed to someone.
-    const token = queryToken ?? guestBearerFor(url);
+    const account = queryToken;
+    const token = account ?? guestBearerFor(url);
     if (token) {
         headers = [["Authorization", `Bearer ${token}`]];
     }
     const res = await fetch(url, { headers });
-    if (res.status === 401) requestSignIn();
-    if (!res.ok) throw new DownloadFailed(url);
+    // THE NODE'S WORD THAT THE SIGN-IN IS NOT TAKEN (host/not-taken.ts): its sign on this answer, whatever the
+    // status, or a 401 to a request that carried no token.
+    const refused = notTaken(res, !!token);
+    // UNDER AN ACCOUNT'S TOKEN an answer that carries the sign is no answer about the file, a 2xx too: a site's
+    // stored file never carries it, so this one came from a server that is told who asks, and it was told
+    // "nobody". WHERE NOBODY IS SIGNED IN (the guest's token, or none) the asker is nobody, and a 2xx is the file.
+    if (!res.ok || (refused && !!account)) {
+        // THE PAGE ABOVE IS ASKED FOR A SIGN-IN ONLY ON THE NODE'S WORD. The file's host is whatever service the
+        // plugin is of: a 401 or a 403 with no sign, to a request that carried a token, is that answerer's own
+        // word about its file, and takes nobody's tab to the sign-in page.
+        if (refused) requestSignIn();
+        throw new DownloadFailed(url);
+    }
     const bytes = new Uint8Array(await res.arrayBuffer());
     // Kept for the next page load, under the version this answer named.
     if (keep) void keepFile(url, res.headers.get("ETag"), bytes);

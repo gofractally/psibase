@@ -664,6 +664,35 @@ namespace SystemService
    };
    PSIO_REFLECT(SessionLookup, session, bearerPassedOver, cookiePassedOver)
 
+   /// What `getBoundSession` answers (gofractally/psibase#3381): the
+   /// session a request's bearer token is, as `getSession` says it, and
+   /// what a socket that is held to that token keeps of it:
+   /// - `id`: what the token is retired under (RetiredTokenRow). Empty
+   ///   where the bearer is no session, and for a token that has no id of
+   ///   its own and so cannot be given up;
+   /// - `exp`: the second the token expires in (it is a session up to and
+   ///   in that second), 0 where the bearer is no session.
+   struct BoundSession
+   {
+      SessionInfo  session;
+      std::string  id;
+      std::int64_t exp = 0;
+   };
+   PSIO_REFLECT(BoundSession, session, attr(id, utf8), exp)
+
+   /// There while the node's event service (x-events) may hold a socket to
+   /// a token: written when it first asks about one (`getBoundSession`).
+   /// A node need not have that service, and a service that is not there
+   /// cannot be called: only where this row is there is it told of a
+   /// token that is given up.
+   struct EventSocketsRow
+   {
+      bool bound = false;
+   };
+   PSIO_REFLECT(EventSocketsRow, bound)
+   using EventSocketsTable = psibase::Table<EventSocketsRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(EventSocketsTable)
+
    // Transactions enter this service through the push_transaction endpoint
    // or over p2p (recv). Speculative execution and signature verification
    // are dispatched asynchronously. When they complete, the transaction
@@ -734,7 +763,8 @@ namespace SystemService
                                              SpeculativeTransactionTable,
                                              TxStatsTable,
                                              // New tables go last.
-                                             LateWaitTable>;
+                                             LateWaitTable,
+                                             EventSocketsTable>;
       using WriteOnly               = psibase::WriteOnlyTables<UnappliedTransactionTable,
                                                                ReversibleBlocksTable,
                                                                TxSuccessTable,
@@ -813,6 +843,12 @@ namespace SystemService
       /// request carried was passed over (SessionLookup). For the node's
       /// HTTP service, which says so on the answer.
       SessionLookup lookupSession(psibase::HttpRequest request);
+      /// The same lookup for the bearer token of `request`, with what a
+      /// socket that is held to the token keeps of it (BoundSession).
+      /// Only the node's event service (x-events) may call this: from
+      /// then on it is told when a token is given up (`retireToken`,
+      /// `retireLogin`) and closes the sockets it holds to that token.
+      BoundSession getBoundSession(psibase::HttpRequest request);
       /// Retires the login token `request` carries as its bearer token:
       /// from now on it names nobody. Called by the http service, which
       /// alone sees the token, for `POST /logout` on this service's host.
@@ -843,6 +879,7 @@ namespace SystemService
                 method(getUser, request),
                 method(getSession, request),
                 method(lookupSession, request),
+                method(getBoundSession, request),
                 method(retireToken, request),
                 method(newAnonToken, rootHost),
                 method(submit, transaction))

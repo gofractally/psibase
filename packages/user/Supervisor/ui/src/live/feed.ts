@@ -175,6 +175,12 @@ const begin = async (
                 },
                 () => undefined,
             ),
+        // The node closed the socket because the chain goes on from another
+        // branch (socket.ts): every subscription is gone and nothing is
+        // wrong with any app or with the connection. What an app showed
+        // stays shown, nothing is counted against it, and it is asked anew
+        // when the next connection, which is being made already, is open.
+        switched: () => apps.paused(),
     }, () => admission);
     const apps = createLiveApps({
         asPage: asGranted,

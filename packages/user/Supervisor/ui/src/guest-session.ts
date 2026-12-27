@@ -102,6 +102,12 @@ export const requestSignIn = (enter?: string) => {
     window.parent.postMessage({ type: "PSIBASE_SIGN_IN_REQUIRED", ...(enter ? { enter } : {}) }, "*");
 };
 
-/** True for the node's "no session" answer to a supervisor request. */
+/**
+ * True for the node's "no session" answer to a supervisor request: the gate's status (401) AND its words. The words
+ * alone are not the node's: the body of every answer that failed becomes the failure's message (common-lib rpc.ts
+ * `throwIfError`), so a service's own 403, or the refusal of a run that failed (500), can hold the same words. A
+ * failure with no status is no answer.
+ */
 export const isSignInRequired = (error: unknown): boolean =>
+    (error as { status?: unknown } | null | undefined)?.status === 401 &&
     String((error as Error)?.message ?? error).includes("sign-in required");

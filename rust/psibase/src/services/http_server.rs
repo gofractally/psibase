@@ -97,6 +97,15 @@ mod service {
         unimplemented!()
     }
 
+    /// Whether the rule between two apps' hosts refuses the page that
+    /// `req` names in its `Origin` the host of `target`, and with what:
+    /// the answer a request of that page to the service's host gets
+    /// (403), or nothing. Called by x-http, for x-events.
+    #[action]
+    fn hostsRefusal(req: HttpRequest, target: AccountNumber) -> Option<HttpReply> {
+        unimplemented!()
+    }
+
     /// Returns the root host for a given host
     #[action]
     fn rootHost(host: String) -> psio::pssz::RawString {

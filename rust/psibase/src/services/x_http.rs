@@ -138,6 +138,14 @@ mod service {
         unimplemented!()
     }
 
+    /// Whether the rule between two apps' hosts refuses the page that
+    /// `request` names in its `Origin` the host of `target`, and with
+    /// what: the chain's HTTP service's answer. Called by x-events.
+    #[action]
+    fn hostsRefusal(request: HttpRequest, target: AccountNumber) -> Option<HttpReply> {
+        unimplemented!()
+    }
+
     /// Whether this node answers only requests it can bill to somebody.
     /// Called by x-events.
     #[action]

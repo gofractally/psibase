@@ -61,6 +61,8 @@ import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
 // here, with the reason (outside-page.mjs).
 const OUTSIDE_PAGE = outsidePageOrEnd("partition.mjs");
 const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, equip, held, openOn, person, prompts, rand, readableName, root, scriptsAskedAgain, sessionSub, signOutEverywhere, snap, spelled, step, visible, wallet, welcome } = await import("./signin-lib.mjs");
+// (An address as the walk keeps it, without the handle of what a passkey unlocked.)
+const { noHandle } = await import("./signup-steps.mjs");
 
 const SWITCH = "psibase-vault.test.partitioned";
 const VAULT = `${S}://vault.${root}`;
@@ -99,7 +101,9 @@ openOn(OPEN_CHECKS);
 // THE WRONG-EXPECTATION LINES (PLANTS=1), in the form of manage-keys.mjs beside this file, for the lines of the step
 // "AFTER A SIGN-OUT", which are made by `hold`, and for the one line of each of the two steps "ITS KEY WENT" of the
 // account that only logged in which holds what follows the person's yes (`hold`: each end of the ten-minute rule has
-// the other end as its wrong expectation): each is held as it is, and with PLANTS=1 a wrong expectation is held too,
+// the other end as its wrong expectation), and for the line of the step "AFTER A SIGN-OUT, WHAT A PASSKEY UNLOCKED
+// BEFORE IT OPENS NOTHING" which holds how often the passkey was asked for: each is held as it is, and with PLANTS=1
+// a wrong expectation is held too,
 // in the same comparison at the same line, which must then turn red; the walk says so of each and goes on. Such a
 // walk ends well only if every wrong expectation was reached and turned its line red (`wrongEnd`). WHAT THAT SHOWS,
 // AND WHAT NOT: a line that held what is right is red for another expectation by construction, so the run shows
@@ -138,7 +142,7 @@ const visitor = async (label, hasPrf = true) => {
         if (location.hostname.startsWith("vault.")) localStorage.setItem(key, "1");
     }, SWITCH);
     p.requests = [];
-    p.context.on("request", (r) => p.requests.push({ url: r.url(), method: r.method(), body: r.postData() ?? "" }));
+    p.context.on("request", (r) => p.requests.push({ url: noHandle(r.url()), method: r.method(), body: r.postData() ?? "" }));
     /** What the vault's own page on the way into an app showed, each time it was reached. */
     p.grants = [];
     return p;
@@ -299,19 +303,58 @@ const forgedRequest = async () => {
     const point = new Uint8Array(await crypto.webcrypto.subtle.exportKey("raw", pair.publicKey));
     return { pair, request: b64url(Buffer.concat([Buffer.from([1, 0]), point, crypto.randomBytes(16)])) };
 };
+/** Where the sign-in page keeps, for the tab, the handle of what a passkey last unlocked (Supervisor ui src/sign-in/passkey.ts `lastHandle`). */
+const HANDLE_NOTE = "psibase.sign-in.last-handle.v1";
+/**
+ * THE TAB IS SENT ON TO `address` WITH THE TAB'S OWN HANDLE of what a passkey last unlocked in it, as the sign-in page
+ * hands it to the vault's own page (Supervisor ui src/sign-in/main.ts `submitSession`: the `pk` mark of that page's
+ * address). THE HANDLE NEVER LEAVES THE PAGE: the tab is brought to the sign-in page, whose own storage in this tab
+ * keeps the note, and a script run IN THAT PAGE reads it and sends the tab on. The walk is told only whether there was
+ * a handle (false: the tab keeps none, and it is sent nowhere), and what it records of the tab's addresses and of the
+ * window's requests has a fixed word in the mark's place (signup-steps.mjs `noHandle`).
+ */
+const onWithTabsHandle = async (p, address) => {
+    await p.page.goto(`${SIGN_IN}?${new URLSearchParams({ app: "home", path: "/" })}`);
+    return p.page.evaluate(
+        ([key, to]) => {
+            let handle;
+            try {
+                handle = JSON.parse(window.sessionStorage.getItem(key) ?? "null")?.handle;
+            } catch {
+                // No note that can be read.
+            }
+            if (typeof handle !== "string") return false;
+            // (Once this script has answered: the walk is not left asking a page that went.)
+            setTimeout(() => window.location.assign(`${to}&pk=${encodeURIComponent(handle)}`), 0);
+            return true;
+        },
+        [HANDLE_NOTE, address],
+    );
+};
 /**
  * The vault's page on the way into `forApp`, opened by an address alone, with a request; and, where `signer` is
  * given, with a request for the sign-in pages' own copy too, as any page can write one into that address. Returns
  * what it showed and where it led: the sealed grant that came back (`sealed`), the sealed signing key that came back
  * (`carried`), and the reason where nothing did.
+ * FOR `account`, WITH THE NUMBERS OF ITS KEYS (`owner`, `active`): account A with 0 and 0 where nothing is said.
+ * `withTabsHandle`: the address carries the tab's own handle of what a passkey last unlocked too (`onWithTabsHandle`);
+ * `handed` then says whether the tab kept one, and where it kept none the page was not opened and nothing else is
+ * given.
  */
-const openGrantPage = async (p, forApp, request, approve, signer) => {
+const openGrantPage = async (p, forApp, request, approve, signer, { account = A, owner = "0", active = "0", withTabsHandle = false } = {}) => {
     p.grants.length = 0;
     p.visited.length = 0;
     const stop = atGrantPage(p, approve);
+    let handed;
     try {
         const back = `${SIGN_IN}?${new URLSearchParams({ step: "manage", app: forApp, path: "/" })}`;
-        await p.page.goto(`${VAULT}/grant.html?${new URLSearchParams({ account: A, app: forApp, enter: request, owner: "0", active: "0", return: back, ...(signer ? { signer } : {}) })}`);
+        const address = `${VAULT}/grant.html?${new URLSearchParams({ account, app: forApp, enter: request, owner, active, return: back, ...(signer ? { signer } : {}) })}`;
+        if (withTabsHandle) {
+            handed = await onWithTabsHandle(p, address);
+            if (!handed) return { handed, showed: [], sealed: null, carried: null, error: null };
+            // (The tab stands at the sign-in page as it is sent on: the vault's page is waited for first.)
+            await p.page.waitForURL((u) => u.host === `vault.${root}`, { timeout: T });
+        } else await p.page.goto(address);
         await p.page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
         await p.page.waitForTimeout(300);
     } finally {
@@ -319,7 +362,7 @@ const openGrantPage = async (p, forApp, request, approve, signer) => {
     }
     const returned = p.visited.find((u) => new URL(u).host === `supervisor.${root}` && new URL(u).searchParams.get("vg") === "1") ?? "";
     const fragment = new URLSearchParams(new URL(returned || SIGN_IN).hash.slice(1));
-    return { showed: p.grants.map((g) => g.kind), sealed: fragment.get("vg"), carried: fragment.get("vk"), error: new URL(returned || SIGN_IN).searchParams.get("vg_error") };
+    return { ...(withTabsHandle ? { handed } : {}), showed: p.grants.map((g) => g.kind), sealed: fragment.get("vg"), carried: fragment.get("vk"), error: new URL(returned || SIGN_IN).searchParams.get("vg_error") };
 };
 /** What `openGrantPage` gave, with a length in the place of each sealed text: for a line of the run. */
 const inShort = (did) => JSON.stringify({ ...did, sealed: did.sealed?.length ?? null, carried: did.carried?.length ?? null });
@@ -3652,7 +3695,123 @@ await step(h, `ITS KEY WENT ONCE MORE, IN A TAB THAT NEVER USED THE PASSKEY: ${H
     return `${H}'s key was replaced on the other browser once more, and the press was made in a new tab of this one. ${round.line}`;
 });
 
-await step(f, "HOME'S OWN PAIR, AND WHAT FOLLOWS IT, ARE AS THE RULE SAYS: where this device could not sign, the transaction was not sent, Home took the tab by itself, once, by its own round, and brought it back to the same place with keys that stand, the vault's own page asking only where it must; where the account's key had been replaced on another device it asked first, and then, inside ten minutes of the passkey's last use in that tab, the person's yes was enough, and otherwise their passkey was asked for, once; done again, it went through; a round that went well bought the next, a round that was left bought none and the note's press made it; an address typed by hand asked for nothing; and after a sign-out the person was left at a passkey question with nothing sent", async () => {
+// NOT RUN YET: written by reading; the first take that walks this step takes this line and the label's mark out.
+// AFTER A SIGN-OUT, WHAT A PASSKEY UNLOCKED BEFORE IT OPENS NOTHING (gofractally/psibase#3451). What a passkey unlocks
+// is held by the vault for ten minutes under a handle, which the sign-in page keeps for the tab and hands to the
+// vault's own page in that page's address. Signing out did not end it: for the rest of the ten minutes whoever sat
+// down at the machine could open the vault's own page by an address with the tab's handle and be given the account's
+// keys for an app on one yes. NOW EVERY HOLD IS SEALED UNDER A SECRET OF ITS OWN, kept in a cookie of the vault's host
+// (`__Host-VH-<id>`), AND A SIGN-OUT REMOVES THEM ALL (Vault ui src/enter/epoch.ts `raiseEpoch`, passkey/held.ts).
+// THE STEP, in the tab of the account that only logged in to this browser:
+//   1. ITS OWN PREPARATION. The account signs out in Home's own menu and logs in again on the sign-in page (the
+//      passkey, once): the tab now keeps a handle that is seconds old, and the account is in Home.
+//   2. It signs out in Home's own menu once more. TOLD, NOT HELD: the account's epoch, and the cookies of the vault's
+//      host that hold a hold's secret, BY NAME AND NUMBER AND NEVER A VALUE, before and after that sign-out.
+//   3. The vault's own page is opened for Home as the account BY AN ADDRESS ALONE, which carries the tab's own handle
+//      (`onWithTabsHandle`: the handle never leaves the page), the numbers of the account's keys as the sign-in page
+//      itself wrote them at the log-in of 1 (the walk's record of the tab's addresses), a request for an app's pages
+//      and one for the sign-in pages' own copy, as any page can write them. HELD: it ASKS FIRST; declined, nothing is
+//      handed over and no passkey is used; TOLD YES, THE PASSKEY IS ASKED FOR, ONCE, and then the keys are handed over.
+//      (Wrong expectation, PLANTS=1: the passkey asked for 0 times, which is what the pages did before the mend.)
+// NOT REACHED, and nothing held, where the tab keeps no handle as 3 begins: the walk's last lines say so.
+// What fails here is noted as the steps of Home's own pair note theirs, and held in the step after this one.
+/** "Sign out", pressed in Home's own menu in `tab`, as a person does it there: until Home's page stands for nobody. */
+const signedOutInHomesMenu = async (tab) => {
+    await tab.goto(`${HOME}/`);
+    await tab.click("#me", { timeout: T });
+    await tab.waitForSelector("#panel-me.open", { timeout: T });
+    await tab.locator('#panel-me.open [data-do="sign-out"]:visible').first().click({ timeout: T });
+    for (const end = Date.now() + 60000; ; ) {
+        if (new URL(tab.url()).host === `home.${root}` && (await tab.evaluate(() => window.__home && window.__home.account === null).catch(() => false))) return;
+        if (Date.now() > end) throw new Error(`signing out in Home's own menu did not end in Home as nobody: the tab is at ${noHandle(tab.url()).slice(0, 120)}`);
+        if (await tab.locator("#leave-go").isVisible().catch(() => false)) await tab.click("#leave-go").catch(() => {});
+        await tab.waitForTimeout(300);
+    }
+};
+/** The sign-in page, on the way into Home, and what it offers a person who was `name` here before is pressed ("Log in as …", or the name typed on its first screen): until the tab is in Home. */
+const loggedInAgainIntoHome = async (p, name, password) => {
+    const entering = atGrantPage(p);
+    try {
+        await p.page.goto(`${SIGN_IN}?app=home&path=%2F`);
+        const go = p.page.locator("button.si-btn", { hasText: `Log in as ${name}` });
+        for (const end = Date.now() + T; ; await p.page.waitForTimeout(200)) {
+            if (await go.isVisible().catch(() => false)) {
+                await go.click();
+                break;
+            }
+            if (await visible(p.page, "#view-welcome:not([hidden]) #start-name")) {
+                await p.page.fill("#start-name", name);
+                await buttonSays(p.page, "Log in");
+                await p.page.click("#btn-create");
+                break;
+            }
+            if (Date.now() > end) throw new Error(`the sign-in page offered neither "Log in as ${name}" nor its first screen`);
+        }
+        await carryOn(p, name, { host: `home.${root}`, password });
+        await arrived(p.page, "home");
+    } finally {
+        entering();
+    }
+};
+/** THE COOKIES OF THE VAULT'S HOST THAT HOLD A HOLD'S SECRET, BY NAME: the walk reads no value of one. */
+const holdSecretNames = async (p) => (await p.context.cookies(VAULT)).map((cookie) => cookie.name).filter((name) => name.startsWith("__Host-VH-"));
+const namesSaid = (names) => (names.length ? `${names.length} (${names.join(", ")})` : "none");
+await step(h, `(NOT RUN YET, written by reading) AFTER A SIGN-OUT, WHAT A PASSKEY UNLOCKED BEFORE IT OPENS NOTHING: ${H} signs out in Home's own menu and logs in again on the sign-in page (the passkey, once), so that this tab keeps a handle that is seconds old; then ${H} signs out in Home's own menu once more, and the vault's own page is opened for Home as ${H} BY AN ADDRESS ALONE that carries the tab's own handle and the numbers of the account's keys, with a request for an app's pages and one for the sign-in pages' own copy, as any page can write them: IT ASKS FIRST; declined, nothing is handed over and no passkey is used; TOLD YES, THE PASSKEY IS ASKED FOR, ONCE, and then the keys are handed over. TOLD, NOT HELD: the account's epoch, and the cookies of the vault's host that hold a hold's secret (by name and number, never a value), before and after that sign-out. What comes is told here as it is found, and is held against the rule in the step after this one`, async () => {
+    const which = "what a passkey unlocked before a sign-out";
+    const told = [];
+    let not;
+    try {
+        const numbers = await preparing(`${H} signed out in Home's own menu and logged in again on the sign-in page, in this tab`, async () => {
+            await signedOutInHomesMenu(h.page);
+            h.log.length = 0;
+            h.visited.length = 0;
+            await loggedInAgainIntoHome(h, H, h2.password);
+            check((await sessionSub(h, "home")) === H, `after the log-in, Home's session in this browser is ${await sessionSub(h, "home")}`);
+            // THE NUMBERS OF THE ACCOUNT'S KEYS, as the sign-in page itself wrote them into the address of the vault's
+            // own page at this log-in (the walk's record of the tab's addresses; the handle is not in that record).
+            const own = h.visited.map((u) => new URL(u)).findLast((u) => u.host === `vault.${root}` && u.pathname === "/grant.html" && u.searchParams.get("account") === H);
+            const owner = own?.searchParams.get("owner") ?? "";
+            const active = own?.searchParams.get("active") ?? "";
+            check(/^\d+$/.test(owner) && /^\d+$/.test(active), `at the log-in the sign-in page ${own ? `sent the tab to the vault's own page with the numbers ${JSON.stringify({ owner, active })}` : "did not send the tab to the vault's own page"}: by way of ${route(h)}`);
+            return { owner, active, withHandle: own.searchParams.has("pk"), used: prompts(h).get };
+        });
+        told.push(`logged in again on the sign-in page: the passkey was asked for ${numbers.used} time(s); the sign-in page sent the tab to the vault's own page ${numbers.withHandle ? "with" : "WITHOUT"} a handle, and with the numbers ${numbers.owner} and ${numbers.active} of the account's keys`);
+        const epochBefore = await epochOf(h, H);
+        const secretsBefore = await holdSecretNames(h);
+        await preparing(`${H} signed out in Home's own menu once more`, () => signedOutInHomesMenu(h.page));
+        told.push(`signed out in Home's own menu: the account's epoch ${epochBefore} -> ${await epochOf(h, H)}; the cookies of the vault's host that hold a hold's secret: ${namesSaid(secretsBefore)} before the sign-out, ${namesSaid(await holdSecretNames(h))} after it`);
+        const toPasskey = (p) => p.visited.some((u) => new URL(u).pathname === "/passkey.html" && new URL(u).searchParams.get("do") === "get");
+        const withHandle = { account: H, owner: numbers.owner, active: numbers.active, withTabsHandle: true };
+        h.log.length = 0;
+        const did = await openGrantPage(h, "home", (await forgedRequest()).request, false, (await forgedRequest()).request, withHandle);
+        if (!did.handed) {
+            notReached.push(`the vault's own page opened by an address with the tab's own handle AFTER A SIGN-OUT: the tab kept no handle of what a passkey unlocked as that began. Held where a held unlock is kept by Vault ui src/passkey/held-secret.test.ts, "HELD, THEN THE ACCOUNT IS SIGNED OUT, THEN TAKEN: nothing, and the record is removed"; that the vault's own page takes what is held by that road alone is by reading (Vault ui src/enter/page.ts)`);
+            return `${told.join(". ")}. NOT REACHED: the tab kept no handle of what a passkey unlocked, and the vault's own page was not opened: nothing is held`;
+        }
+        check(did.showed.join() === "asked" && did.sealed === null && did.carried === null && did.error === "declined", `declined: ${inShort(did)}`);
+        check(!toPasskey(h) && prompts(h).get === 0, `declined, and the passkey was used all the same: ${JSON.stringify(prompts(h))}; ${route(h)}`);
+        h.log.length = 0;
+        // (This account's passkey has a password, typed wherever the passkey is used: `visitor`.)
+        const typing = typesPassword(h, h2.password);
+        let again;
+        try {
+            again = await openGrantPage(h, "home", (await forgedRequest()).request, true, (await forgedRequest()).request, withHandle);
+        } finally {
+            typing();
+        }
+        told.push(`the vault's own page, opened by an address with the tab's own handle: declined, it ${did.showed.join(", then ")} and handed nothing over; told yes, it ${again.showed.join(", then ")}, the passkey was asked for ${prompts(h).get} time(s), by way of ${route(h)}: ${inShort(again)}`);
+        // (Wrong expectation: the passkey not asked for, which is what a handle from before the sign-out bought before the mend.)
+        hold("after a sign-out, told yes at the vault's own page opened with the tab's own handle from before it: how often the passkey was asked for", prompts(h).get, 1, 0);
+        check(toPasskey(h) && prompts(h).create === 0, `told yes, the vault's page did not send the tab to the passkey's page, or a passkey was made: ${JSON.stringify(prompts(h))}; ${route(h)}`);
+        check(again.showed[0] === "asked" && !!again.sealed && again.carried?.length === sealedKeyLength(H) && !again.error, `told yes: ${inShort(again)}`);
+    } catch (err) {
+        not = String(err?.message ?? err).split("\n")[0];
+    }
+    if (not) notAsRuled.push(`${which}: ${not}`);
+    return `${told.join(". ")}${told.length ? ". " : ""}${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS: it asked first; declined, nothing was handed over and no passkey used; told yes, the passkey once, and then the keys"}`;
+});
+
+await step(f, "HOME'S OWN PAIR, AND WHAT FOLLOWS IT, ARE AS THE RULE SAYS: where this device could not sign, the transaction was not sent, Home took the tab by itself, once, by its own round, and brought it back to the same place with keys that stand, the vault's own page asking only where it must; where the account's key had been replaced on another device it asked first, and then, inside ten minutes of the passkey's last use in that tab, the person's yes was enough, and otherwise their passkey was asked for, once; done again, it went through; a round that went well bought the next, a round that was left bought none and the note's press made it; an address typed by hand asked for nothing; after a sign-out the person was left at a passkey question with nothing sent; and what a passkey unlocked before a sign-out opened nothing after it", async () => {
     check(notAsRuled.length === 0, notAsRuled.join(" | "));
     return "all of them";
 });

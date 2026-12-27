@@ -160,6 +160,11 @@ impl Api for HostAuth {
         }
     }
 
+    fn forget_passed_over(user: String, app: String, token: String) -> bool {
+        check_caller(&["host"], "forget-passed-over@host:auth/api");
+        cookie::give_up(&mut Bridge, &user, &app, &token)
+    }
+
     fn get_active_query_token(app: String, user: String) -> Option<String> {
         check_caller(
             &["host", "supervisor"],

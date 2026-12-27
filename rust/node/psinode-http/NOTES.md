@@ -992,34 +992,56 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   from}`.
 * **How the user is bound to the socket.** By `token` in a message on the
   socket (a browser cannot put a header on a WebSocket): `x-events` checks
-  it with `r-transact::getSession`, exactly as the same token in
+  it with `r-transact::getBoundSession`, exactly as the same token in
   `Authorization: Bearer` on a request to that host would be checked, and
   from then on writes the account into the `user` of the filters it makes
   ("the node-local service that calls socketSubscribe has verified it; the
   node trusts it"). A token is made by `POST /login` on `transact` with a
-  signed `loginSys` transaction (`psibase login`). Being signed in is per
-  filter (per service), not per socket. On a node with the identity gate a
-  socket without an account is refused, and a guest gets block events only.
+  signed `loginSys` transaction (`psibase login`). A filter carries the
+  account it was made as, and a socket has the filters of one account at
+  a time, beside those it asked as nobody. On a node with the identity
+  gate a socket without an account is refused, and a guest gets block
+  events only.
   Nothing of the request that opens the socket says who it is: no cookie and
   no header is read there. The token is looked up when it is sent, and the
   token the socket keeps is looked up again before each later message that
   brings no token and asks a subscribe or a query: one that has ended (a
   change of the account's authority, gofractally/psibase#2817) closes the
   socket, `4401` `invalid_token`, and nothing of the message is applied. A
-  message that only unsubscribes gets no look. A message that brings a
-  token ALONE (no query, no subscribe and no unsubscribe with it) and makes
-  the socket somebody else (the empty token, or another account's) drops
-  every filter the socket has: the node is given the empty set. A token
-  that comes with a query or a subscribe drops nothing, one that comes with
-  an unsubscribe removes what the message names and nothing more, and one
-  of the same account drops nothing. **Open** (gofractally/psibase#3381):
-  a filter the socket keeps reads as the account it was made under and its
-  token is not looked at again for its sake. The filters made for a token
-  that has ended go on being served, until the socket closes or such a
-  token-alone message comes, where the socket afterwards only listens,
-  brings its tokens only with a query, a subscribe or an unsubscribe,
-  sends each query with a token of its own that has ended (answered 401,
-  the socket stays open), or only unsubscribes from other services.
+  message that only unsubscribes gets no look. **A filter lives only as
+  long as the socket is the account that made it**: a message after which
+  the socket is not the account it was (the empty token, another
+  account's, a guest's) drops every filter made as that account, whatever
+  else it carries. What the socket asked as nobody stays where the token
+  comes WITH a query, a subscribe or an unsubscribe. A message that
+  brings a token ALONE (no other member) and makes the socket somebody
+  else drops every filter the socket has, what it asked as nobody too:
+  the node is given the empty set. A token of the same account drops
+  nothing. **A socket's sign-in
+  ends when its token ends** (gofractally/psibase#3381): the socket is
+  held to the token
+  of its last `token` message that the node took, and is closed, `4401`
+  `invalid_token`, when that one ends. Given up (`POST /logout`):
+  r-transact tells x-events, which closes the sockets held to it. The
+  account's number moved, or the token expired: x-events is not run when
+  an event is delivered, so it gives the hub, with the socket's filters,
+  the END FILTER (`ui_events.rs`, `SignInEnd`: the accounts service's
+  event `AuthSeqMoved` for the account, the block after the look, the
+  token's expiry), and the hub closes the socket when a head block
+  carries that event (of that block the socket is sent nothing more from
+  the transaction that carries it on, whatever it says meanwhile: `held`),
+  or when it has something to send and the clock is past the expiry. No
+  look and no timer. Where the chain goes on from another branch
+  (`branch_taken`), the hub closes each socket whose end begins above the
+  first block of the branch taken, `1012` `branch switched`, not `4401`:
+  its token was looked at on the branch that was left, and the client
+  connects again. What stays: filters made under another token of the
+  same account than the socket's last (the socket of a page of many
+  apps) end with the socket's own token, not with theirs; a socket
+  without a filter is closed at its next subscribe or query; what the
+  hub did not see (a block dropped under load: `lose`; the blocks of a
+  branch the node ran earlier and goes back to: `head_is`) ends nothing:
+  every socket is told to read again and none is closed.
 * **Who writes, and when an event becomes visible: per transaction.** The
   chain thread is the only writer of one ring (`EventStream`: one mapping,
   records of 16-byte multiples, positions are 64-bit byte counts). An emit
@@ -1079,6 +1101,21 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   changes the answer from the next block on ("a query, and with it the
   subscription"). The service does not evaluate anything per block per
   socket: the page applies the events to what it holds.
+* **What a page may ask** (gofractally/psibase#3424). `x-events` keeps the
+  `Origin` of the request that opened the socket (which host it names is
+  read at the handshake as the rule reads it: a text that names no host
+  of the network opens no socket). Of the services a message names in its
+  `query` or its `subscribe`, up to the first that is refused, it asks the
+  chain's HTTP service whether the rule between two apps' hosts refuses
+  that page (`hostsRefusal`, by way of `x-http`; `x-events` reads no
+  rule): at most 64 asks a message, before the token and before the gated
+  mode, charged to nobody. A
+  message that names a refused one is refused whole, before its token is
+  looked at: with a query, the query is answered 403 in the rule's words
+  and the socket stays open; with none, the socket is closed, `4403` and
+  those words. No filter is made, so the hub is told nothing. A socket
+  that names no page is asked nothing. All of it is in the wasm services:
+  neither node program has a part in it.
 
 **What the Rust node has of it** (since gofractally/psibase#2389, gap b):
 the history indexer on the node, the hub with a dispatch thread, the

@@ -405,13 +405,13 @@ struct FilesArgs {
     #[command(flatten)]
     tx_args: TxArgs,
 
-    /// The directory of this computer: an app's folder (it holds app.json)
+    /// The directory of this computer: an app's folder (it holds psibase.json)
     /// or, for upload, any directory
     #[clap(required_unless_present = "stored")]
     dir: Option<PathBuf>,
 
     /// (deploy) Deploy a folder that is ALREADY in the account's files, by
-    /// its path there (/todo-1), reading its app.json from the chain: no
+    /// its path there (/todo-1), reading its psibase.json from the chain: no
     /// directory of this computer is needed. This is how an earlier
     /// release is rolled back to without its build
     #[clap(long, value_name = "PATH", conflicts_with_all = ["dir", "to", "objective"])]
@@ -429,7 +429,7 @@ struct FilesArgs {
 
     /// (upload) Store this file where a transaction can read it (the
     /// objective tier), by its path in the directory (repeatable). The
-    /// code files that app.json names are stored there without being named
+    /// code files that psibase.json names are stored there without being named
     /// here
     #[clap(long, value_name = "FILE")]
     objective: Vec<String>,
@@ -446,7 +446,7 @@ enum FilesCommand {
 
     /// Deploy an uploaded app folder: its code and its site, in one transaction
     ///
-    /// Reads app.json of the directory, which must already be uploaded
+    /// Reads psibase.json of the directory, which must already be uploaded
     /// (files upload). Code the accounts already run is skipped; a release
     /// that changes only pages sets no code. Deploying an earlier folder
     /// again is the roll-back.
@@ -465,7 +465,7 @@ enum FilesCommand {
     /// List a folder of an account's files (default: the top one, where
     /// its releases are)
     ///
-    /// A folder that holds an app.json is marked as an app folder, and
+    /// A folder that holds a psibase.json is marked as an app folder, and
     /// such a folder whose id is the id of the folder kept at /site as
     /// kept at /site. The mark is of the path: what the account's
     /// address serves is not read here.
@@ -1815,7 +1815,7 @@ async fn push_transactions_parallel<'a, F: SchemaFetcher + 'a>(
 
 // ---- an account's files, and an app folder (gofractally/psibase#2482) ----
 
-/// The files of a directory, as (path within it, bytes): `/app.json`,
+/// The files of a directory, as (path within it, bytes): `/psibase.json`,
 /// `/site/index.html`. Hidden names are left out and links are not
 /// followed, as the Files app's own uploader does.
 fn read_folder(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, anyhow::Error> {
