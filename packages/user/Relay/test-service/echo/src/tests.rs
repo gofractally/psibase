@@ -3571,8 +3571,8 @@ fn the_producers_authority_follows_the_producers_account(
 
 /// THE PRODUCER'S ACCOUNT KEY REACHES EVERY ACCOUNT `root` OWNS, on a
 /// chain booted as a production chain is (`ProducerAccount::HeldByNode`).
-/// A transaction whose action is sent AS a package's account (`mining`,
-/// `tokens`, `vserver`) or as `root` itself, and whose ONE claim is the key
+/// A transaction whose action is sent AS a package's account (`tokens`,
+/// `vserver`) or as `root` itself, and whose ONE claim is the key
 /// the node holds for the producer's account, is taken: the account is on
 /// auth-delegate and owned by `root`; `root` is owned by the producers'
 /// strong authority; `producers` asks each producer's account's own auth
@@ -3588,11 +3588,11 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
 ) -> Result<(), psibase::Error> {
     use psibase::services::http_server;
     use relay_testing::Key;
-    let chain = TestChain::boot(4, &["RelayTest", "Mining"]);
+    let chain = TestChain::boot(4, &["RelayTest"]);
     let held = &chain.account_key;
     let block = &chain.key;
     let nobodys = Key::account(78);
-    for sender in ["mining", "tokens", "vserver", "root"] {
+    for sender in ["tokens", "vserver", "root"] {
         let sender: AccountNumber = sender.parse().unwrap();
         let act = |keys: &[&Key]| {
             let trace = chain.push_signed(
@@ -3657,7 +3657,7 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
         as_founder(&[&own]),
         &format!("Authorization for {founder} -> "),
     );
-    for sender in ["mining", "vserver", "root"] {
+    for sender in ["vserver", "root"] {
         let sender: AccountNumber = sender.parse().unwrap();
         let act = |keys: &[&Key]| {
             let trace = chain.push_signed(

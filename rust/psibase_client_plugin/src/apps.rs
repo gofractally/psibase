@@ -1,9 +1,9 @@
 //! What each app is called: the account, the name a person reads, one line
 //! saying what it is. ONE LIST (`apps.txt` beside this crate's sources),
-//! read by everything that shows an app by name: the landing page and its
-//! terminal screen, the terminal's own list, clpsi, and the dock's page
-//! (which reads the same file). A person reads the same name everywhere,
-//! and never an account's name where a name exists.
+//! read by everything that shows an app by name: the App Store's client
+//! plugin, clpsi, and the dock's page (which reads the same file). A
+//! person reads the same name everywhere, and never an account's name
+//! where a name exists.
 
 /// The list as it is written: `<account> | <name> | <one line>` on each line.
 pub const SOURCE: &str = include_str!("../apps.txt");

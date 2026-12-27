@@ -2,6 +2,7 @@
 // it is "in the dock" (the browser's word, never a message's), and the way
 // back to the dock for a page the dock sent through the sign-in page.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const { DOCK_APP, DOCK_RETURN, appAddressInDock, HELD_TURNS, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, onlyInHome, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
@@ -554,6 +555,18 @@ test("the dock's origin is this host less its first name; a bare name or an addr
         const w = { location: { protocol: "http:", host, ancestorOrigins: [`http://${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}`] }, parent: {} };
         assert.equal(framedByDock(w), false, host);
     }
+});
+
+// The node's side says the dock's account in three places, and all three are the page's
+// `DOCK_APP`: the host a frame's document is given to, and where the network's bare address leads
+// until a front page is set, in the service and in its Rust view. (The fault: the bare address led
+// to an app, `www`, that no network of the base system has.)
+test("what the node's side calls the dock is the dock's account: its host, and where the bare address leads", () => {
+    const source = (path) => readFileSync(new URL(`../../../../../../../${path}`, import.meta.url), "utf8");
+    const service = "packages/system/HttpServer/include/services/system";
+    assert.ok(source(`${service}/HttpServerRequest.hpp`).includes(`std::string_view dockHost = "${DOCK_APP}";`));
+    assert.ok(source(`${service}/HttpServer.hpp`).includes(`frontPageDefault = psibase::AccountNumber("${DOCK_APP}");`), "HttpServer.hpp");
+    assert.ok(source("rust/psibase/src/services/http_server.rs").includes(`FRONT_PAGE_DEFAULT: AccountNumber = account!("${DOCK_APP}");`), "http_server.rs");
 });
 
 test("periodic work asked for by a page in the back starts when the page is first shown", () => {
