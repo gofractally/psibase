@@ -1695,6 +1695,28 @@ pub(crate) fn session_is_over(what: &str) -> String {
 const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
 
+/// THE BROKER'S LOADER: an app's client plugin from the app's site (`apps`),
+/// started. It fetches as `apps` does, by the token the holder has, and
+/// renews nothing: a file refused for the sign-in is not the driver's road
+/// of a refused file here (`driver/renewal.rs`).
+///
+/// A FETCH THAT GOT NO ANSWER ABOUT THE FILE IS MARKED "NOT NOW"
+/// ([`crate::node::no_answer_about_the_file`], [`psibase_broker::not_now`]):
+/// the broker then knows that the app was not found to have no plugin, and
+/// asks for its fuel app's again at the next transaction. The words of the
+/// error are what they were.
+fn loads(apps: Apps) -> psibase_broker::broker::Loader {
+    Box::new(move |service| {
+        let plugin = apps.plugin(service).map_err(|error| {
+            match crate::node::no_answer_about_the_file(&error) {
+                true => psibase_broker::not_now(error),
+                false => error,
+            }
+        })?;
+        Ok(Box::new(plugin.start()?) as Box<dyn psibase_broker::ModuleIo>)
+    })
+}
+
 impl Driver {
     /// For a clpsi that somebody sits at (`open`, not `call`): takes the
     /// user's lock on this home, or learns that another has it; and notes
@@ -2353,10 +2375,7 @@ impl Driver {
         apps.node.token = node.token.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
-        let loader = apps.clone();
-        broker.set_loader(Box::new(move |service| {
-            Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn psibase_broker::ModuleIo>)
-        }));
+        broker.set_loader(loads(apps.clone()));
         // Who keeps a payer's fuel up: the network's resource app, unless
         // `$CLPSI_FUEL_APP` names another (empty: nobody is asked). Its
         // client plugin is asked before every transaction is signed.

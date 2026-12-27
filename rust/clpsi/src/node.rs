@@ -474,6 +474,22 @@ impl std::fmt::Display for FileRefused {
 
 impl std::error::Error for FileRefused {}
 
+/// WHETHER THE FETCH OF AN APP'S FILE GOT NO ANSWER ABOUT THE FILE: what
+/// the broker's loader marks "not now" ([`psibase_broker::not_now`]). Three
+/// cases and no other: the site refused the file for the sign-in
+/// ([`of_the_sign_in`]); the site answered 5xx; the request itself failed
+/// (the node was not reached, or the connection was lost before or while
+/// its answer came: every error of the node's client). Told by the types
+/// the error holds, never read out of a sentence. Everything else IS an
+/// answer about the file: 404 and any other status, and a file that was
+/// given and is no module.
+pub fn no_answer_about_the_file(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<FileRefused>() {
+        Some(refused) => refused.of_the_sign_in() || refused.status.is_server_error(),
+        None => error.downcast_ref::<reqwest::Error>().is_some(),
+    }
+}
+
 impl std::fmt::Display for QueryRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

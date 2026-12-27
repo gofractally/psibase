@@ -100,9 +100,12 @@
 //! FIRST FILE THAT ENDS IN THE SIGN-IN ([`Driver::with_a_view`]): no
 //! sign-in is tried for each app of a list. Nobody signed in: as before,
 //! the site's own answer, and no road. NOT ON THIS ROAD: a client plugin
-//! the broker loads when another plugin calls it first, and the look from
-//! time to time at whether a running module changed (`driver.rs`). Both
-//! ask with the token held then and fail as before.
+//! the broker loads (when another plugin calls it first; the fuel app's,
+//! at a transaction), and the look from time to time at whether a running
+//! module changed (`driver.rs`). Both ask with the token held then and
+//! renew nothing. The broker is told where its loader's fetch got no
+//! answer about the file, a refusal for the sign-in among it, and asks for
+//! the fuel app's plugin again at the next transaction (`loads`).
 //!
 //! ONE READ GOES OUT AT MOST THREE TIMES, AND THIS PROCESS SIGNS IN FOR IT
 //! AT MOST ONCE: with the token it had; with a token taken from the home's
@@ -1728,14 +1731,16 @@ mod tests {
     /// happens elsewhere at each read the node gets, where the test says
     /// so ([`Takes::at_each_read`]). And what the node does with its NEXT
     /// reads whatever they carry, where the test says so
-    /// ([`Takes::the_next_reads_go`]); and with its next pushes
-    /// ([`Takes::the_next_pushes_go`]).
+    /// ([`Takes::the_next_reads_go`]); with its next pushes
+    /// ([`Takes::the_next_pushes_go`]); and with the next requests for an
+    /// app's plugin file ([`Takes::the_next_plugin_files_go`]).
     #[derive(Clone)]
     struct Takes(
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         Elsewhere,
         Said,
         SaidOfPushes,
+        Said,
     );
 
     /// What a test said of its node's next pushes, in the order the node
@@ -1838,9 +1843,23 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 Default::default(),
+                Default::default(),
             );
             takes.now(tokens);
             takes
+        }
+
+        /// THE NEXT REQUESTS FOR AN APP'S PLUGIN FILE the node gets, in the
+        /// order it gets them, go as `said`: 401 ([`Then::Refused`]) or
+        /// 503 ([`Then::Fails`]). Those after them: 404, the node has none.
+        fn the_next_plugin_files_go(&self, said: &[Then]) {
+            *self.4.lock().unwrap() = said.iter().copied().collect();
+        }
+
+        /// What the test said of the plugin file the node was asked for
+        /// just now, if it said.
+        fn said_of_this_plugin_file(&self) -> Option<Then> {
+            self.4.lock().unwrap().pop_front()
         }
 
         /// THE NEXT PUSHES THE NODE GETS, in the order it gets them, go as
@@ -1923,11 +1942,13 @@ mod tests {
     /// (`record`) and the network's key checkers. AN APP'S VIEW FILE goes
     /// as a read of shop does ([`VIEW_LINE`]): a module where the request
     /// carries a token the node takes, 401 where not, or as the test said
-    /// of its next reads. Anything else: 404 (an app's plugin file among
-    /// it: the node has none). It has an event socket:
-    /// the test has the node's end of each one opened ([`Played`]). And it
-    /// holds a read's answer back where the test said so ([`Then::Held`]):
-    /// the test has each such read as the node holds it.
+    /// of its next reads. AN APP'S PLUGIN FILE ([`FILE_LINE`]): 404, the
+    /// node has none, unless the test said 401 or 503 of the next ones
+    /// ([`Takes::the_next_plugin_files_go`]). Anything else: 404. It has an
+    /// event socket: the test has the node's end of each one opened
+    /// ([`Played`]). And it holds a read's answer back where the test said
+    /// so ([`Then::Held`]): the test has each such read as the node holds
+    /// it.
     async fn a_node_that_no_longer_takes_the_token(
         record: Vec<u8>,
         sign_in: SignIn,
@@ -1986,6 +2007,14 @@ mod tests {
                     Some(Then::Answered) => a_view_files_answer(true),
                     Some(Then::Refused) => a_view_files_answer(false),
                     None => a_view_files_answer(takes.the_token_of(request)),
+                }
+            } else if line == FILE_LINE {
+                // (An app's plugin file: as the test said of the next
+                // ones; the node has none.)
+                match takes.said_of_this_plugin_file() {
+                    Some(Then::Refused) => a_reads_answer(false),
+                    Some(Then::Fails) => the_node_is_stopping(),
+                    _ => ("404 Not Found", String::new(), Vec::new()),
                 }
             } else if line.starts_with(PUSH_BEGINS) {
                 a_pushs_answer(takes.this_push_goes(request))
@@ -7050,7 +7079,18 @@ mod tests {
         sign_in: SignIn,
         takes: &Takes,
     ) -> (Driver, OwnHome, Played, Apart) {
-        let (mut driver, _plugin, home) = a_driver(&format!("renewal-{name}"), false);
+        let (driver, _plugin, home, played, apart) = a_session_apart(name, locked, sign_in, takes);
+        (driver, home, played, apart)
+    }
+
+    /// [`a_session_that_fetches`], with shop's plugin.
+    fn a_session_apart(
+        name: &str,
+        locked: bool,
+        sign_in: SignIn,
+        takes: &Takes,
+    ) -> (Driver, Fake, OwnHome, Played, Apart) {
+        let (mut driver, plugin, home) = a_driver(&format!("renewal-{name}"), false);
         match locked {
             true => has_a_locked_key(&mut driver, &home),
             false => alice_can_sign(&mut driver, &home),
@@ -7063,7 +7103,7 @@ mod tests {
         the_home_says(&home, OLD, 4);
         driver.note_session();
         apps_reach_the_node(&mut driver);
-        (driver, home, played, apart)
+        (driver, plugin, home, played, apart)
     }
 
     /// Whether shop's site gave its view file, as a list of apps asks for
@@ -7603,6 +7643,92 @@ mod tests {
         assert_eq!(
             (listed, the_views_tokens(&played).len(), sign_ins(&played)),
             ((named, Some(THE_SIGN_IN_IS_NOT_TAKEN.to_string())), 4, 0)
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // The fuel app's plugin, asked for by the broker's loader
+    // ([`crate::driver::loads`])
+
+    /// SHOP'S PLUGIN SENDS TWO TRANSACTIONS WHILE THE FUEL APP `vserver`
+    /// HAS NO PLUGIN STARTED: before each is handed out the broker asks its
+    /// loader for that plugin, and the loader asks the app's site. `said`:
+    /// how the test's node answers the requests for that file, the loader
+    /// being the driver's own on the apps' way to that node; none: the
+    /// loader as the driver was made with, which names a node that is not
+    /// there. After each transaction: whether the fuel app is still named,
+    /// and how often the test's node was asked for a plugin file.
+    fn the_fuel_app_after_two_transactions(
+        name: &str,
+        said: Option<&[Then]>,
+    ) -> [(bool, usize); 2] {
+        let takes = Takes::of(&[]);
+        takes.the_next_plugin_files_go(said.unwrap_or_default());
+        let (mut driver, plugin, _home, played, _apart) =
+            a_session_apart(name, false, SignIn::Gives, &takes);
+        if said.is_some() {
+            let apps = driver.apps.clone();
+            driver.broker.set_loader(crate::driver::loads(apps));
+        }
+        let serving = a_view_asked(&mut driver, &plugin);
+        driver.broker.set_fuel_app("vserver");
+        [5, 6].map(|number| {
+            sends(&mut driver, &plugin, serving, number);
+            (
+                driver.broker.fuel_app() == Some("vserver"),
+                count(&played.lines, FILE_LINE),
+            )
+        })
+    }
+
+    /// THE FUEL APP'S PLUGIN REFUSED FOR THE SIGN-IN IS NOT FETCHED NOW,
+    /// not "has no plugin": the node answers its file 401, twice. After
+    /// each of two transactions the fuel app is still named, and the second
+    /// asked the site for the file again. THE FAULT: a fuel app dropped for
+    /// as long as the process lives because its file was refused for a
+    /// sign-in that a renewal mends.
+    #[tokio::test]
+    async fn the_fuel_apps_plugin_refused_for_the_sign_in_is_not_fetched_now_and_asked_for_again() {
+        let said = [Then::Refused, Then::Refused];
+        assert_eq!(
+            the_fuel_app_after_two_transactions("fuel-401", Some(&said)),
+            [(true, 1), (true, 2)]
+        );
+    }
+
+    /// THE SAME WHERE THE NODE ANSWERS 5xx: a failure of its own says
+    /// nothing of the file. THE FAULT: a fuel app dropped because the node
+    /// was stopping when the first transaction came.
+    #[tokio::test]
+    async fn the_fuel_apps_plugin_answered_5xx_is_not_fetched_now_and_asked_for_again() {
+        let said = [Then::Fails, Then::Fails];
+        assert_eq!(
+            the_fuel_app_after_two_transactions("fuel-5xx", Some(&said)),
+            [(true, 1), (true, 2)]
+        );
+    }
+
+    /// THE SAME WHERE THE NODE IS NOT REACHED: the loader names a node that
+    /// is not there (the test's node is asked for no file). After each of
+    /// two transactions the fuel app is still named. THE FAULT: a fuel app
+    /// dropped because no connection was made once.
+    #[tokio::test]
+    async fn the_fuel_apps_plugin_at_a_node_not_reached_is_not_fetched_now_and_stays_named() {
+        assert_eq!(
+            the_fuel_app_after_two_transactions("fuel-not-reached", None),
+            [(true, 0), (true, 0)]
+        );
+    }
+
+    /// "NO SUCH FILE" IS THE NODE'S ANSWER ABOUT THE FILE, and stays what
+    /// it was: the node answers 404. The fuel app is dropped at the first
+    /// transaction, and the second asks the site for nothing. THE FAULT: a
+    /// file that is not there asked for at every transaction.
+    #[tokio::test]
+    async fn the_fuel_apps_plugin_its_site_has_not_is_dropped_and_is_not_one_not_fetched_now() {
+        assert_eq!(
+            the_fuel_app_after_two_transactions("fuel-404", Some(&[])),
+            [(false, 1), (false, 1)]
         );
     }
 }
