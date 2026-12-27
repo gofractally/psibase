@@ -6603,15 +6603,23 @@ x86-64 Linux, warnings denied:
       run), each code version, with a pool and, for a module that declares the profile
       of one page, without one: a module with a section of interface types is compiled
       by every one.
-    - `no_road_to_the_compiler_goes_round_the_one_place`: the sources of the node's four
-      crates are read for every way the engine has of taking a module to compile, and
-      there are four, each handed what it is known to be handed: `compile_metered`; the
+    - `no_road_to_the_compiler_goes_round_the_one_place`: the sources of every crate
+      of the node's workspace (each folder of `rust/node` that has a `src`; the test
+      finds them itself and holds that the crates it knows to use the engine are
+      among them) are read for every way the engine has of
+      taking a module to compile, and there are four, each handed what it is known to
+      be handed: `compile_metered`; the
       module of the node's own bytes with which it finds a pool's memories, through the
       one place too; the unit test of 41; and the tester program's own test module,
       which is neither a claim's code nor a service's and is compiled on an engine of
       its own with the names of its functions, for the developer whose test it is. A
       service inside the tester is compiled by the node's own cache, so by the first.
-      One more such call anywhere in those sources fails the test.
+      And for every way of handing an engine code that is compiled already
+      (`Module::deserialize` and its kin), of which there are two: the node's own load
+      of what its store of compiled code holds, whose key has the revision, and the
+      tester program's of its own test module. One more of either kind anywhere in
+      those sources fails the test. (It reads the text of the sources: a call through
+      another name for the engine's type is not found by it.)
     (Seen failing with the place as it was: the first, the second, the fourth and the
     fifth, each in the compiler's words, and the unit test of 43.)
 45. In the node (`rust/node/psinode-native/tests/native_functions.rs`):

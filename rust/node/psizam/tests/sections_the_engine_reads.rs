@@ -456,9 +456,9 @@ fn every_engine_of_a_node_is_handed_the_module_without_its_authors_sections() {
     }
 }
 
-/// NO ROAD TO THE COMPILER GOES ROUND THE ONE PLACE. The sources of the
-/// node's crates are read for every way the engine has of taking a module
-/// to compile, and each is where it is known to be:
+/// NO ROAD TO THE COMPILER GOES ROUND THE ONE PLACE. The sources of every
+/// crate of the node's workspace are read for every way the engine has of
+/// taking a module to compile, and each is where it is known to be:
 ///
 /// * `EngineHandle::compile_metered` (`runtime.rs`), which every engine of
 ///   a node compiles code with, a claim's and a service's: it hands the
@@ -473,13 +473,26 @@ fn every_engine_of_a_node_is_handed_the_module_without_its_authors_sections() {
 ///   it is neither a claim's code nor a service's. A service inside the
 ///   tester is compiled by the node's own cache, and so by the first.
 ///
-/// One more anywhere in these sources fails this test: it is then to be
-/// shown to drop what an author wrote, or to compile no code of a chain,
-/// before it is added here.
+/// AND FOR EVERY WAY OF HANDING AN ENGINE CODE THAT IS COMPILED ALREADY,
+/// which goes round a compiler altogether:
+///
+/// * `EngineHandle::load` (`runtime.rs`), of a record of the node's store
+///   of compiled code, whose key holds the revision of what a compiler is
+///   handed (`ARTIFACT_REVISION`), and of what this process compiled;
+/// * the tester program's load of its own test module, from a store of
+///   its own under a key of its own.
+///
+/// One more of either kind anywhere in these sources fails this test: it
+/// is then to be shown to drop what an author wrote, or to compile no code
+/// of a chain, before it is added here. (The test reads the text of the
+/// sources: a call through another name for the engine's type is not
+/// found by it.)
 #[test]
 fn no_road_to_the_compiler_goes_round_the_one_place() {
     let node = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    // (the engine's ways of taking a module, or a component, to compile)
+    // (the engine's ways of taking a module to compile, and of taking
+    // code that is compiled already: `deserialize` and its kin, which
+    // begin with that word)
     const WAYS: [&str; 9] = [
         "CodeBuilder::new(",
         "Module::new(",
@@ -487,10 +500,20 @@ fn no_road_to_the_compiler_goes_round_the_one_place() {
         "Module::from_file(",
         "Module::from_trusted_file(",
         "Module::validate(",
+        "Module::deserialize",
         "precompile_module(",
         "precompile_component(",
-        "Component::",
     ];
+    // (and of making a component, by any function of the engine's type of
+    // that name. The standard library has a `Component` too, a part of a
+    // path, which sources name by its variants alone: those begin with a
+    // capital letter, and a function does not.)
+    const COMPONENT: &str = "Component::";
+    fn makes_a_component(code: &str) -> bool {
+        code.match_indices(COMPONENT).any(|(at, way)| {
+            code[at + way.len()..].starts_with(|next: char| next.is_ascii_lowercase())
+        })
+    }
     fn sources(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -501,8 +524,30 @@ fn no_road_to_the_compiler_goes_round_the_one_place() {
             }
         }
     }
+    // Every crate of the workspace: each folder beside this one that has
+    // sources. The crates that are built with the engine are among them.
+    let mut packages: Vec<String> = std::fs::read_dir(&node)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("src").is_dir())
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_string())
+        .collect();
+    packages.sort();
+    for with_the_engine in [
+        "psinode",
+        "psinode-http",
+        "psinode-native",
+        "psinode-replay",
+        "psitest",
+        "psizam",
+    ] {
+        assert!(
+            packages.iter().any(|package| package == with_the_engine),
+            "{with_the_engine}: {packages:?}"
+        );
+    }
     let mut found = Vec::new();
-    for package in ["psizam", "psinode-native", "psinode", "psitest"] {
+    for package in &packages {
         let mut files = Vec::new();
         sources(&node.join(package).join("src"), &mut files);
         assert!(!files.is_empty(), "{package}");
@@ -513,7 +558,8 @@ fn no_road_to_the_compiler_goes_round_the_one_place() {
             for (at, line) in lines.iter().enumerate() {
                 // (a comment compiles nothing)
                 let code = line.split("//").next().unwrap();
-                for way in WAYS {
+                let component = Some(COMPONENT).filter(|_| makes_a_component(code));
+                for way in WAYS.into_iter().chain(component) {
                     if code.contains(way) {
                         // what is handed over: this line and the two before
                         let from = at.saturating_sub(2);
@@ -533,6 +579,11 @@ fn no_road_to_the_compiler_goes_round_the_one_place() {
     let known: Vec<(&str, &str, &str)> = vec![
         (
             "psitest/src/engine.rs",
+            "Module::deserialize",
+            "Module::deserialize(engine, &stored)",
+        ),
+        (
+            "psitest/src/engine.rs",
             "Module::from_binary(",
             "stack_meter::unmetered(wasm)",
         ),
@@ -550,6 +601,11 @@ fn no_road_to_the_compiler_goes_round_the_one_place() {
             "psizam/src/engine/runtime.rs",
             "CodeBuilder::new(",
             "stack_meter::with_costs(wasm, costs)",
+        ),
+        (
+            "psizam/src/engine/runtime.rs",
+            "Module::deserialize",
+            "pub unsafe fn load(&self, artifact: &[u8])",
         ),
     ];
     let mut roads: Vec<(&str, &str)> = found
