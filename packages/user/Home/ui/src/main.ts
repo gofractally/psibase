@@ -92,6 +92,7 @@ import { openApps } from "./open-apps";
 import { stageUnderPanel } from "./panel-stage";
 import { seeded, withoutStars } from "./starred";
 import { submitAsked } from "./submit-asked";
+import { NOT_READ, sendRead } from "./submit-read";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
@@ -4500,7 +4501,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             mustApprove(relay, { shown: mine.shown ?? [], pageUp: !!mine.pageUp, approved: !!mine.approved }),
             () =>
                 new Promise<boolean>((answer) => {
-                    mine.approval = { sheet: approvalOf(relay, roles.nameOf), answer };
+                    mine.approval = { sheet: approvalOf(relay, roles.nameOf, (added) => namedApp(added, appOf(added)?.name ?? "")), answer };
                     drawAsking();
                     document.getElementById("ask-role-approve")?.focus({ preventScroll: true });
                 }),
@@ -4640,11 +4641,14 @@ window.addEventListener("message", (event: MessageEvent) => {
     const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
     if (word.role !== "role") return back(word.role === "none" ? { role: false } : { role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
     const sender = word.as;
-    const actions = Array.isArray(m.actions) ? (m.actions as { service?: unknown; method?: unknown; data?: unknown }[]) : [];
-    const read = actions.flatMap((a): Action[] => (isApp(a?.service) && typeof a.method === "string" && typeof a.data === "string" ? [{ sender, service: a.service, method: a.method, data: a.data }] : []));
+    // WHAT WAS HANDED, READ STRICTLY (submit-read.ts): the actions, each one that another app's plugin added marked
+    // with that app (the dock's sheet is then always due, and says who added which); a list of adding apps that does
+    // not fit, or names the sign-in service of an account on the stack, is not read.
+    const read = sendRead(m, { who, sender, isApp, auth: roleAuth });
     back({ role: true });
-    // (`user`: said by the frame that knows it, the dock's own; a legacy page's frame says none.)
-    if ((m.user !== undefined && m.user !== who) || (m.as !== undefined && m.as !== sender) || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
+    if (!read) return back({ role: true, done: true, ok: false, words: NOT_READ });
+    // (HOW each adding app said the person allowed its action: kept for whoever debugs. Shown nowhere; nothing is decided by it.)
+    if (read.apps.length) console.debug(`dock: ${m.app} sends in a role with actions added by ${read.apps.map((added) => `${added.service} (${added.how})`).join(", ")}`);
     // BEFORE IT GOES ON THE FRAME CONFIRMS THE STACK AGAIN (roles-core.ts `sendAfterConfirm`): a person taken out of
     // the account since they entered it sends nothing as it.
     const app = m.app;
@@ -4652,7 +4656,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     void reconfirm().then(() => {
         const stopped = sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null, roleConfirmed, roles.nameOf);
         if (stopped) return back({ role: true, done: true, ok: false, words: stopped });
-    askRole(app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
+    askRole(app, read.actions, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
     });
 });
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */

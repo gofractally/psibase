@@ -11,6 +11,8 @@
 // THE STATES (a fragment of the address; each with `-long` for long names and long words):
 //   #host-ask        an app asks for a host for its files
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used
+//   #role-added      a send in a role that another app's plugin added an action to: the dock's own sheet, with the
+//                    dock's line of who added it under that action (the second of two)
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
 //   #bar-block       a request window, and the bar offers to block the app that asked again at once
@@ -27,6 +29,9 @@ type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string,
 const LONG_APP = { app: "a-very-long-acct1", name: "The Longest Name An App's Listing Can Have, Give Or Take" };
 const LONG_OWNER = { app: "another-long-acct2", name: "Another Name As Long As A Listing's Name Is Let To Be" };
 const LONG_ACCOUNT = "The Amalgamated Union of Longshore Workers, Local 2026";
+/** The app whose plugin added an action to a send (`#role-added`): its account, and its listing's name. */
+const ADDER = { app: "accounts", name: "Accounts" };
+const LONG_ADDER = { app: "another-long-a2", name: "Another App Whose Listing Has A Very Long Name Indeed, More Or Less" };
 const LONG_REASON = "We do not send on a Sunday, nor on any day on which fewer than three of the five of us have read what is to be sent; ask again on Monday, and bring the minutes of the meeting with you. Thank you all the same.";
 /** The page of an account's own sign-in service, as a sample: its own words and its own press, in its own frame. */
 const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light"><body style="margin:0;padding:16px;font:14px/1.45 system-ui,sans-serif"><p style="margin:0 0 12px">Two of three owners must approve what Larimer LLC sends.</p><button type="button" style="padding:8px 14px;border-radius:8px;border:0;background:#2563eb;color:#fff;font:inherit">Propose to the owners</button></body>`;
@@ -37,7 +42,9 @@ const OWNER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light
 export const approvalsState = (hash: string, el: El, mark: (account: string, label: string) => Node): void => {
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused|bar-block|bar-host|bar-refused)(-long)?$/.exec(hash) ?? [];
+    const [, state, long] = /^#(host-ask|role-approve|role-added|role-layer|role-refused|bar-block|bar-host|bar-refused)(-long)?$/.exec(hash) ?? [];
+    // (`#role-added` is the dock's own sheet, as `#role-approve` is: what differs is the send it is drawn for.)
+    const word = state === "role-added" ? "role-approve" : state;
     if (!word) return;
     const asker = long ? LONG_APP : { app: "psitube", name: "PsiTube Video" };
     const hostAsked: HostAsked = { ...asker, domain: long ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants: long ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"], outside: "Psibase" };
@@ -78,13 +85,24 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     const account = long ? LONG_ACCOUNT : "Larimer LLC";
     const shop: Entered = { account: "larimer-llc1", name: account, level: "approve", ownedBy: "alice" };
     const nameOf = (of: string) => (of === shop.account ? account : of);
-    const relay = relayStart("alice", [shop], [
-        { sender: "", service: "profiles", method: "setProfile", data: "0a0b0c" },
-        { sender: "", service: "tokens", method: long ? "Approve: this one is free, and it is the dock that says so" : "credit", data: "" },
-    ]) as Relay;
+    const adder = long ? LONG_ADDER : ADDER;
+    const relay = relayStart(
+        "alice",
+        [shop],
+        state === "role-added"
+            ? [
+                  { sender: "", service: asker.app, method: "publish", data: "0a0b0c" },
+                  { sender: "", service: "setcode", method: long ? "Approve: this one is free, and it is the dock that says so" : "setEntry", data: "0d0e0f", added: adder.app },
+              ]
+            : [
+                  { sender: "", service: "profiles", method: "setProfile", data: "0a0b0c" },
+                  { sender: "", service: "tokens", method: long ? "Approve: this one is free, and it is the dock that says so" : "credit", data: "" },
+              ],
+    ) as Relay;
     const path = pathWords("alice", [shop]);
     const askedBy = `${path} · asked by ${namedApp(asker.app, asker.name)}`;
-    const sheet = approvalOf(relay, nameOf);
+    // (An app is named in the dock's line as Home's page names one: main.ts hands `approvalOf` the same.)
+    const sheet = approvalOf(relay, nameOf, (app) => namedApp(app, app === adder.app ? adder.name : ""));
     const refused = word === "role-refused" ? refusedBy(account, long ? LONG_REASON : "Not on a Sunday", "page") : undefined;
     const layer = word === "role-layer" ? layerWords({ service: "auth-sig", name: "Auth Sig", forWhom: account, asker, path }) : undefined;
     const row = el("div", { class: "row" });

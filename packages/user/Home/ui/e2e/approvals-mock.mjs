@@ -14,6 +14,10 @@
 // Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core. The checks
 // are held against planted faults by approvals-faults.mjs (a check goes on after one that failed; WALK_STOP=1: a part
 // ends at its first red).
+//
+// WALK_WRONG=<under|own|inside|answers, or several: "a|b", or every>: that hold of the picture "an action another app
+// added" EXPECTS THE WRONG THING and must go red at its own line, in each of the picture's parts. It shows what the run
+// reached and read there, and nothing of the product: the faults planted in the product are approvals-faults.mjs's.
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -29,6 +33,14 @@ if (shots) mkdirSync(shots, { recursive: true });
 const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const address = pathToFileURL(path.resolve(file)).href;
 const STOP = process.env.WALK_STOP === "1";
+const HOLDS = ["under", "own", "inside", "answers"];
+const WRONG = (process.env.WALK_WRONG ?? "").split("|").filter(Boolean);
+if (WRONG.some((word) => word !== "every" && !HOLDS.includes(word))) {
+    console.error(`WALK_WRONG names no hold of the picture "an action another app added": it is ${HOLDS.join(", ")} (several: "a|b") or every`);
+    process.exit(2);
+}
+/** The hold called `word` expects the wrong thing in this run (WALK_WRONG). */
+const wrong = (word) => WRONG.includes(word) || WRONG.includes("every");
 class Stopped extends Error {}
 let bad = 0;
 let parts = 0;
@@ -138,6 +150,29 @@ const sheet = async ({ page, check }) => {
     check(inSight(approve) && inSight(cancel), "Approve and Cancel are in sight", { approve, cancel });
     check((await page.locator("#ask-approve-list details[open]").count()) === 0, "every argument is behind a closed Details");
 };
+/**
+ * A send in a role that another app's plugin added an action to (two actions, the second is the added one): the
+ * dock's own sheet, with the dock's line of who added it. Each hold's wrong expectation: WALK_WRONG, at the top.
+ */
+const added = async ({ page, check }) => {
+    // (Every action of the list, in order: where its own line ends, and each line of who added it that stands in it.)
+    const rows = await page.evaluate(() =>
+        [...document.querySelectorAll("#ask-approve-list > li")].map((li) => ({
+            what: li.querySelector(".what")?.getBoundingClientRect().bottom ?? null,
+            by: [...li.querySelectorAll(".added-by")].map((line) => ({ text: (line.textContent ?? "").replace(/\s+/g, " ").trim(), top: line.getBoundingClientRect().top })),
+        })),
+    );
+    const [what, by, approve, cancel] = [await drawn(page, "#ask-approve-list li:last-child .what"), await drawn(page, "#ask-approve-list li:last-child .added-by"), await drawn(page, "#ask-role-approve"), await drawn(page, "#ask-role-close")];
+    const at = wrong("under") ? 0 : 1;
+    check(
+        rows.length === 2 && rows.every((row, n) => row.by.length === (n === at ? 1 : 0)) && rows[at].by[0].text.startsWith("Added by @") && rows[at].what !== null && rows[at].by[0].top >= rows[at].what - 0.5,
+        "the dock's line of who added an action stands under the action that was added, and under no other",
+        rows,
+    );
+    check(!!what && !!by && setApart(what) && setApart(by) === wrong("own"), "the added action's line is set apart as the app's, and the line of who added it is not: it is the dock's own", { what, by });
+    check(!!by && inSight(by) === !wrong("inside"), "the line of who added it is in sight: inside the window, with nothing over it", by);
+    check(!!approve && !!cancel && (inSight(approve) && inSight(cancel)) === !wrong("answers"), "under the line of who added it, Approve and Cancel are still in sight", { approve, cancel });
+};
 /** A send in a role: a layer's own page. */
 const layer = async ({ page, check }) => {
     const [app, why, head, frame, foot, cancel] = [await drawn(page, "#ask-app"), await drawn(page, "#ask-why"), await drawn(page, "#ask > header"), await drawn(page, "#ask-layer"), await drawn(page, "#ask-role-foot"), await drawn(page, "#ask-role-close")];
@@ -199,6 +234,7 @@ try {
     for (const [name, state, steps] of [
         ["a host for files", "#host-ask", host],
         ["a send in a role, the dock's sheet", "#role-approve", sheet],
+        ["a send in a role, an action another app added", "#role-added", added],
         ["a send in a role, a layer's page", "#role-layer", layer],
         ["a send in a role, refused", "#role-refused", refused],
         ["the bar with a request window, the offer to block", "#bar-block", together("#block-offer")],
