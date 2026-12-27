@@ -6,7 +6,7 @@
 #   service  needs a change in a service's own code (Transact's is on another branch)
 #   browser  the browser side's files
 #   stays    psinet's content living in this tree until it has a home; not of the smallest set
-#   c++      lives only in a C++ source: listed and left
+#   c++      a C++ source: a service's goes with its change (gofractally/psibase#3467); else listed
 #   no tie   looked at, and nothing holds the smallest set to the four
 
 PACKAGE LINES (CMakeLists.txt unless a file is named)

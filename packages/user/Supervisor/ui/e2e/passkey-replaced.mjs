@@ -2,13 +2,22 @@
 // gone, and it is recovered through its recovery partner (the sign-up
 // service) with a new passkey (gofractally/psibase#2275, #2334 section 10).
 //
-// The account's vault in this browser was wrapped for the old passkey:
-//   - if the vault is unlocked while the passkey is replaced, the vault's
-//     secret is at hand and is wrapped for the new passkey too, which
-//     opens the vault from then on;
-//   - if it is locked, nothing can read the secret: the vault is left as
-//     it is, and its page says that it comes back from its backup file.
+// The account's vault in this browser was wrapped for the old passkey, and
+// a passkey that is lost takes the vault with it (#2334, sections 8 to 10):
+// the account is recovered, its vault is not.
+//   - Signing out of the browser locks the vault, as its holder's Lock does
+//     (gofractally/psibase#3453). So when the new passkey comes the vault
+//     is locked, whichever of the two closed it: nothing can read its
+//     secret, the vault is left as it is, the new passkey is given nothing
+//     of it, and its page says that it was made with an earlier passkey.
+//   - A vault takes a new passkey only while it is unlocked (section 10: by
+//     the old passkey). That road, a passkey replaced with no sign-out, is
+//     NOT WALKED HERE.
 // Either way the account signs with its new key.
+//
+// (The page's words name the backup file. Opening a locked vault from its
+// backup file is not built in the browser the vault is in,
+// gofractally/psibase#3461: the walk checks the words and restores nothing.)
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node passkey-replaced.mjs <port>
 //
@@ -72,13 +81,13 @@ const recover = async (p, name) => {
     return [...did];
 };
 
-// ------------------------------------------- while the vault is unlocked
+// ------------------- the vault left unlocked: the sign-out is what locks it
 
 const A = readableName("pr1");
 accounts({ A });
 const a = await newAccount("A", A);
 
-await step(a, `${A} is frozen, its passkey is lost, and it is recovered with a new passkey while its vault is unlocked: new keys, the account signs, and the vault was wrapped for the new passkey too`, async (page) => {
+await step(a, `${A} is frozen, its passkey is lost (the browser is signed out, which locks its vault), and it is recovered with a new passkey: new keys, and the account signs with its new key`, async () => {
     await freeze(a, A);
     await losePasskey(a);
     const did = await recover(a, A);
@@ -91,19 +100,19 @@ await step(a, `${A} is frozen, its passkey is lost, and it is recovered with a n
     return `did: ${did.join(", ")}; owner key number ${r.owner.seq}`;
 });
 
-await step(a, `the new passkey opens ${A}'s vault: locked, then unlocked on the vault's page with the only passkey the device has`, async (page) => {
+await step(a, `${A}'s vault was made with the passkey that is gone, and the sign-out locked it: it is not opened and not replaced, the only passkey the device has is given nothing of it, and its page says it was made with an earlier passkey`, async (page) => {
     check((await passkeys(a)).length === 1, `the device has ${(await passkeys(a)).length} passkeys`);
-    await lockVault(a, A);
     a.log.length = 0;
     await page.goto(`${VAULT}/passkey.html?${new URLSearchParams({ do: "vault", account: A, return: APP })}`);
-    await page.waitForURL((u) => u.host === `${app}.${root}`, { timeout: T });
-    check(prompts(a).get === 1, `the passkey was asked for ${prompts(a).get} times`);
+    await page.waitForFunction(() => document.getElementById("title")?.textContent === "The vault was not opened", null, { timeout: T });
+    const said = (await page.locator("#lede").innerText()).trim();
+    check(said.includes("earlier passkey") && said.includes("backup file"), `the vault's page says: "${said}"`);
     await page.goto(`${VAULT}/?account=${A}`);
-    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Unlocked", null, { timeout: T });
-    return "unlocked by the new passkey";
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
+    return `"${said}"`;
 });
 
-// --------------------------------------------- while the vault is locked
+// ------------------------ the vault locked by its holder before the sign-out
 
 const B = readableName("pq1");
 accounts({ B });

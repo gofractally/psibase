@@ -194,6 +194,41 @@ export const forgetAccountKey = async (account: string): Promise<void> => {
 };
 
 /**
+ * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs and by nothing else: the dock's "Sign out"
+ * (`ks/left`) and the sign-in page's (passkey/ops.ts `pk/forget-account`). Three things, and the account's passkey is
+ * what brings each back: its signing key kept here goes (`forgetAccountKey`), every grant kept here for it goes
+ * (enter/kept.ts), and ITS VAULT HERE IS LOCKED (gofractally/psibase#3453; #2334, section 8: signing out clears the
+ * cache). Another account's are not touched.
+ *
+ * THE LOCK: every vault kept here under the account's name, whatever chain it was made for, as its key goes whatever
+ * chain that names (`forgetAccountKey`). The network is not asked which chain this is: somebody leaving a shared
+ * machine off-line leaves no vault open in it. NOT ITS HOLDER'S LOCK (store.ts `lock`): the passkey that signs the
+ * account in again is what opens it. The vault's record is left as it is, and a passkey that opens none of its
+ * wrappers is handed nothing of it (session.ts `openWith`).
+ *
+ * ONLY WHAT THIS PLACE'S STORAGE HOLDS. A frame whose storage the browser keeps apart finds no vault here and locks
+ * none: the vault's own storage is then closed by the first page of the vault that starts (`forgetStaleKeys`).
+ *
+ * NOT INSIDE `forgetAccountKey`: its other callers take away a key that is no longer the account's, and sign nobody out.
+ *
+ * EACH OF THE THREE IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
+ * does not leave the others undone: a key that could not be deleted still has its vault locked (it then signs nothing:
+ * `signWithKept`) and its grants dropped, and a vault that could not be locked still has its key deleted. AND EACH
+ * VAULT UNDER THE NAME IS TRIED whatever became of the lock of another. The sign-out fails once all were tried, with
+ * the first failure.
+ */
+export const signedOutHere = async (account: string): Promise<void> => {
+    const failures: unknown[] = [];
+    const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
+    await tried(() => forgetAccountKey(account));
+    await tried(() => dropGrant(account));
+    await tried(async () => {
+        for (const id of await store.vaultIdsOf(account)) await tried(() => store.lock(id, false));
+    });
+    if (failures.length) throw failures[0];
+};
+
+/**
  * WHETHER A SIGNING KEY KEPT AT THE EPOCH `keptAt` STILL STANDS, the account's present epoch being `now`
  * (enter/epoch.ts: raised when the account is signed out of this browser, when its vault is locked by its holder,
  * when keys of it are destroyed). Only while the epoch has not moved past the one the key was kept at. BEHIND, both:
@@ -791,14 +826,14 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const app = appOf(request.app);
             const dropped = direct ? 0 : await dropSecretGrants(app);
             // THE PERSON SIGNED OUT OF THE DOCK as `account`: nobody gets back in as it from this browser without its
-            // passkey. Its signing key kept here goes, and every grant kept here for it. Another account's are not
-            // touched, and another app's "Log out" forgets nothing: it leaves that app, not the person.
+            // passkey. Its signing key kept here goes, and every grant kept here for it, and its vault here is locked
+            // (`signedOutHere`). Another account's are not touched, and another app's "Log out" forgets nothing: it
+            // leaves that app, not the person.
             if (request.account === undefined || app !== DOCK_APP) return { dropped };
             // (AN ACCOUNT'S NAME, by the one shared rule for one: shared-ui account-form.ts. Not an app's, which was
             // asked here: an account's name may begin with a digit, and such an account's key was never forgotten.)
             if (!isAccountName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
-            await forgetAccountKey(request.account);
-            await dropGrant(request.account);
+            await signedOutHere(request.account);
             return { dropped, forgot: request.account };
         }
         case "ks/entered": {

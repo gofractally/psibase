@@ -1,7 +1,10 @@
 // THE STANDING NOTE THAT THE DOCK WAS LEFT (../left-list.ts `noteAskerLeft`; gofractally/psibase#3405), AT THE
-// SUPERVISOR'S FRAME: where it is dropped (frame.ts `enter`, the one place), what a sign-out that runs beside an entry
-// leaves of it, and THE WHOLE ROUND it is there for: the installed app ended and started again, where the storage the
-// frame under the dock's page saw is gone and only the cookies stand.
+// SUPERVISOR'S FRAME: where the frame drops it (frame.ts `enter`), what a sign-out that runs beside an entry leaves of
+// it, and THE WHOLE ROUND it is there for: the installed app ended and started again, where the storage the frame
+// under the dock's page saw is gone and only the cookies stand. AND THAT ROUND WHERE THE FRAME NEVER ENTERS
+// (gofractally/psibase#3452): the person logged in again by their own press and the tab left the dock, or the browser
+// ended, before the frame under the dock's page had entered. The note is then dropped at the person's doing, by the
+// sign-in pages' one door for a choice (../sign-in/person-chose.ts), which is real here over the real dropper.
 //
 // WHAT IS REAL HERE: the frame (frame.ts `createClientPluginHost`, a page's `open` and its `enter`), the sign-out
 // (./sign-out.ts `signOutOf`) over the frames' own wiring (./sign-out-frame.ts), the lists (../left-list.ts), the
@@ -113,6 +116,7 @@ let device: typeof import("../sign-in/device");
 let mark: typeof import("../signed-mark");
 let signOutOf: (typeof import("./sign-out"))["signOutOf"];
 let frameDoors: (typeof import("./sign-out-frame"))["frameDoors"];
+let personChoseBy: (typeof import("../sign-in/person-chose"))["personChoseBy"];
 beforeAll(async () => {
     happy.setURL(`${MINE}/host.html`);
     // (This document's origin, as a browser has it: the frame reads the network from it.)
@@ -134,6 +138,7 @@ beforeAll(async () => {
     mark = await import("../signed-mark");
     ({ signOutOf } = await import("./sign-out"));
     ({ frameDoors } = await import("./sign-out-frame"));
+    ({ personChoseBy } = await import("../sign-in/person-chose"));
     for (const line of ["debug", "warn", "error"] as const) vi.spyOn(console, line).mockImplementation(() => undefined);
 });
 afterAll(() => {
@@ -313,4 +318,57 @@ describe("the installed app ended and started again: what the signed-in page the
         startedAgain();
         expect(await probe()).toEqual(says(false));
     }, 2 * LIMIT);
+
+    // gofractally/psibase#3452. THE FRAME UNDER THE DOCK'S PAGE NEVER ENTERS in the three below: the dock's page names
+    // the account from the node's word before that frame has entered, and the tab left the dock, or the browser ended,
+    // in that moment. Nothing here opens a channel at a frame after the sign-out.
+    /** As a sign-up left this browser (the pages' record and their mark; under the dock, the record of the arrival and the key store's), and then the dock's "Sign out". */
+    const signedUpThenOut = async () => {
+        be("pages");
+        window.localStorage.setItem(RECORD, SIGNED_UP);
+        mark.markSigned(true);
+        be("frame");
+        window.localStorage.setItem(RECORD, SIGNED_UP);
+        sealed.users.set("home", "alice");
+        await signOut();
+    };
+    /**
+     * A LOG-IN ON THE SIGN-IN PAGE, as that page ends every one (../sign-in/main.ts `signIn`): in its own storage the
+     * account is no longer one that was signed out, and it is the choice for `app`. AND, ONLY WHERE THE PERSON PRESSED
+     * FOR IT, the page's one door for a choice: the real one (../sign-in/person-chose.ts) with the real rule, over the
+     * real dropper; the vault's telling is stood in. (That the page asks the door only for a press is its own line, and
+     * no test of this file holds it.)
+     */
+    const loggedIn = async (app: string, pressed: boolean) => {
+        be("pages");
+        device.markSignedOut("alice", false);
+        device.rememberChoice(app, "alice");
+        if (pressed) await personChoseBy({ drop: list.forgetAskerLeft, tell: async () => undefined, quiet: () => false })(app, "alice");
+        be("frame");
+    };
+
+    it("\"Sign out\"; A LOG-IN THE PERSON PRESSED FOR on the sign-in page; the frame under the dock's page never enters; ended, started: YES. The note was dropped at the person's doing", async () => {
+        await signedUpThenOut();
+        await loggedIn("home", true);
+        startedAgain();
+        // RED BEFORE THE MEND: NO. The note stood over somebody who had logged in, and the dock showed "Welcome back" with one press, "Sign in as alice".
+        // FAULT (the door hands the rule "not the person's own doing"): red here.
+        expect(await probe()).toEqual(says(true));
+    }, LIMIT);
+
+    it("the same with A LOG-IN NOBODY PRESSED FOR (the page asked for the passkey by itself): NO still. Such a log-in does not pass the door, and nothing else of it drops the note: the frame's drop is the only one for that road", async () => {
+        await signedUpThenOut();
+        await loggedIn("home", false);
+        startedAgain();
+        // FAULT (the note dropped without the rule, where every log-in takes the account's own sign-out note back: ../left-list.ts `forgetSignedOut`): red here.
+        expect(await probe()).toEqual(says(false));
+    }, LIMIT);
+
+    it("the same pressed log-in INTO ANOTHER APP: the dock's answer is NO still", async () => {
+        await signedUpThenOut();
+        await loggedIn("chat", true);
+        startedAgain();
+        // FAULT (the rule does not ask the app): red here.
+        expect(await probe()).toEqual(says(false));
+    }, LIMIT);
 });

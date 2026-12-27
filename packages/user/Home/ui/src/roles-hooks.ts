@@ -62,6 +62,12 @@ export interface Action {
     method: string;
     /** The service's own packed argument. Never read by the dock; compared only for "the same". */
     data: unknown;
+    /**
+     * Only on what an app asked to send in a role, as the dock read it (submit-read.ts): THE APP WHOSE PLUGIN ADDED
+     * THIS ACTION, where that is another app than the one that sent. None: the sending app's own. The dock's own
+     * note, for its sheet (roles-core.ts `mustApprove`, `approvalOf`): no plugin and no page is handed it.
+     */
+    added?: string;
 }
 /**
  * AN AUTH SERVICE'S OWN ASK PAGE for a send as one of its accounts: the service, and the page of it. The dock puts

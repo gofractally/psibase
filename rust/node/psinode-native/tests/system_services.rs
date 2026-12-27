@@ -4284,6 +4284,295 @@ fn chain_of_alice(name: &str) -> Chain {
     })
 }
 
+// A CHAIN'S FIRST BLOCK NAMES ITS PRODUCERS BY A CHANGE, AND WRITES
+// NOTHING AS IN OFFICE (gofractally/psibase#3430;
+// doc/consensus/claims-build.md, 4.3). The boot of a chain calls
+// `producers::setProducers` in the first block, with the keys the
+// producers sign blocks with. The service asks for them there as it asks
+// in every block: it writes the change (`consensus.next`) and hands the
+// consensus in office back as it read it. No producers are in office
+// while the first block is made, so the block is final by itself, however
+// many producers it names, and the block after it begins with them in
+// office.
+//
+// So the block after the first is a named producer's to make, signed with
+// ITS key: here the node signs with a real key, and the chain's
+// `verify-k1` is the judge. A block of `bob` under `alice`'s signature is
+// refused, a block of `bob` under his own is taken, and an account the
+// first block did not name makes no block.
+#[test]
+fn a_first_block_names_two_producers_and_the_next_block_is_signed_under_them() {
+    use k256::ecdsa::signature::hazmat::PrehashSigner;
+    use psibase::{BlockInfo, BlockSignatureInfo, BlockTime, Consensus, PendingConsensus};
+    use psibase::{SignedBlock, TRANSACTION_SERVICE};
+    use psinode_native::db::Database;
+    use psinode_native::fork_db::ForkDb;
+    use psinode_native::prover::Prover;
+
+    /// The key's signature of what a block's producer signs
+    fn signature(key: &Key, data: &[u8]) -> Vec<u8> {
+        let signature: k256::ecdsa::Signature =
+            key.signing.sign_prehash(&psibase::sha256(data)).unwrap();
+        signature
+            .normalize_s()
+            .unwrap_or(signature)
+            .to_bytes()
+            .to_vec()
+    }
+    fn claim_of(key: &Key) -> Claim {
+        Claim {
+            service: account("verify-k1"),
+            rawData: key.spki.clone().into(),
+        }
+    }
+    /// A node's prover: it signs with the key a claim names, if it holds
+    /// that key.
+    struct Keys(Vec<Key>);
+    impl Prover for Keys {
+        fn prove(&self, data: &[u8], claim: &Claim) -> psinode_native::Result<Vec<u8>> {
+            let key = self.0.iter().find(|key| claim_of(key) == *claim);
+            let key = key.ok_or_else(|| psinode_native::Error::msg("no key for the claim"))?;
+            Ok(signature(key, data))
+        }
+    }
+    let (alice, bob) = (k1_key(41), k1_key(42));
+    let two = vec![
+        Producer {
+            name: account("alice"),
+            auth: claim_of(&alice),
+            finality: None,
+        },
+        Producer {
+            name: account("bob"),
+            auth: claim_of(&bob),
+            finality: None,
+        },
+    ];
+    let named = ConsensusData::CftConsensus(CftConsensus {
+        producers: two.clone(),
+    });
+
+    let scratch = Scratch::new("first-block-two-producers");
+    let config = DatabaseConfig {
+        max_bytes: 1 << 30,
+        ..DatabaseConfig::with_sizes(1 << 27)
+    };
+    let shared = SharedDatabase::open(&scratch.join("node"), &config, OpenMode::CreateNew).unwrap();
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
+    let mut node = ForkDb::new(system_context).unwrap();
+    let service = |name: AccountNumber, flags: u64, code: &[u8]| {
+        GenesisService::of_module(name, flags, 1, code)
+    };
+    let genesis = GenesisActionData {
+        debug: None,
+        memo: String::new(),
+        services: vec![
+            service(TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, TRANSACT_WASM),
+            service(account("db"), CodeRow::IS_PRIVILEGED, DB_WASM),
+            service(account("accounts"), 0, ACCOUNTS_WASM),
+            service(account("setcode"), CodeRow::IS_PRIVILEGED, SETCODE_WASM),
+            service(account("producers"), CodeRow::IS_PRIVILEGED, PRODUCERS_WASM),
+            service(account("auth-any"), 0, AUTH_ANY_WASM),
+            service(account("auth-none"), 0, AUTH_NONE_WASM),
+            service(
+                account("cpu-limit"),
+                CodeRow::IS_PRIVILEGED | CodeRow::ALLOW_SUBJECTIVE_MODE,
+                CPU_LIMIT_WASM,
+            ),
+            service(account("verify-k1"), CodeRow::IS_VERIFY, VERIFY_K1_WASM),
+        ],
+    };
+    let genesis = SignedTransaction {
+        transaction: psio::pssz::Nested::new(&Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                rawData: psio::to_pssz(&genesis),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        })
+        .unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    };
+    let status_in = |db: &Database| -> StatusRow {
+        db.kv_get(DbId::Native, &psibase::status_key())
+            .unwrap()
+            .unwrap()
+    };
+
+    // THE FIRST BLOCK: the genesis transaction, then the boot's own, which
+    // names the two producers.
+    node.start_block(BlockTime::from_ticks(1), account("alice"), 0, 2)
+        .unwrap();
+    let bc = node.get_block_context().unwrap().clone();
+    let (_, result) = bc.push_transaction(genesis, false, true);
+    result.map_err(|e| e.what()).expect("genesis");
+    // (the row as the node begins a first block with it: nothing in
+    // office, and a change of this block that names nothing yet)
+    let begun = status_in(&bc.db);
+    assert_eq!(begun.consensus.current, Consensus::default());
+    assert_eq!(
+        begun.consensus.next,
+        Some(PendingConsensus {
+            consensus: Consensus::default(),
+            blockNum: 2
+        })
+    );
+    let new_account = |name: &str| {
+        action(
+            "accounts",
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(
+                account(name),
+                account("auth-any"),
+                NewAccountMode::RequireNew,
+            )),
+        )
+    };
+    push(
+        &bc,
+        Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        },
+        vec![
+            action("accounts", "accounts", "init", Vec::new()),
+            new_account("alice"),
+            new_account("bob"),
+            action(
+                "producers",
+                "producers",
+                "setProducers",
+                psio::to_pssz(&(two.clone(),)),
+            ),
+            action("transact", "transact", "finishBoot", Vec::new()),
+        ],
+    )
+    .unwrap();
+    // What the service wrote: the two, as a change of this block. The
+    // consensus in office is as it was. (The change names no verify
+    // service yet: the node writes those of the state into it where the
+    // block ends.)
+    let asked = status_in(&bc.db);
+    assert_eq!(asked.consensus.current, Consensus::default());
+    let change = asked.consensus.next.expect("the change");
+    assert_eq!(change.blockNum, 2);
+    assert_eq!(change.consensus.data, named);
+    assert!(change.consensus.services.is_empty());
+    drop(bc);
+    let first = node.finish_block().expect("the first block");
+    assert_eq!(first.block_num(), 2);
+    // It announces the two with the verify service of the state, and it
+    // is final by itself.
+    let announced = first
+        .info
+        .header
+        .newConsensus
+        .clone()
+        .expect("the first block announces its consensus");
+    assert_eq!(announced.data, named);
+    assert_eq!(
+        announced
+            .services
+            .iter()
+            .map(|service| service.codeNum)
+            .collect::<Vec<_>>(),
+        [account("verify-k1")]
+    );
+    assert_eq!(first.info.header.commitNum, 2);
+    let stored = {
+        let db = Database::new(shared.clone(), first.revision.clone().unwrap());
+        let _session = db.start_read().unwrap();
+        status_in(&db)
+    };
+    assert_eq!(stored.consensus.current, Consensus::default());
+    assert_eq!(
+        stored.consensus.next,
+        Some(PendingConsensus {
+            consensus: announced.clone(),
+            blockNum: 2
+        })
+    );
+    // The claim the block after it is signed with: each of the two under
+    // its own key, and nobody else.
+    let claimed = |name: &str| first.get_next_producer_claim(account(name));
+    assert_eq!(claimed("alice"), Some(claim_of(&alice)));
+    assert_eq!(claimed("bob"), Some(claim_of(&bob)));
+    assert_eq!(claimed("carol"), None);
+
+    // THE BLOCK AFTER IT. An account that was not named makes none.
+    node.set_prover(Rc::new(Keys(vec![k1_key(41), k1_key(42)])));
+    node.start_block(BlockTime::from_ticks(2), account("carol"), 0, 2)
+        .unwrap();
+    assert!(node.finish_block().is_none());
+    // `alice` makes it: the two are in office from its start, nothing is
+    // pending, and the block is signed with her key.
+    node.start_block(BlockTime::from_ticks(2), account("alice"), 0, 2)
+        .unwrap();
+    let bc = node.get_block_context().unwrap().clone();
+    let begun = status_in(&bc.db);
+    assert_eq!(begun.consensus.current, announced);
+    assert_eq!(begun.consensus.next, None);
+    drop(bc);
+    let third = node.finish_block().expect("block 3, of alice");
+    assert_eq!(third.block_num(), 3);
+    let block3: SignedBlock = (*node
+        .get(third.block_id())
+        .unwrap()
+        .expect("block 3 is kept")
+        .block)
+        .clone();
+    let signed_with = |key: &Key, block: &SignedBlock| -> Vec<u8> {
+        let id = BlockInfo::new(block.block.header.clone()).blockId;
+        signature(key, &BlockSignatureInfo::new(&id).data)
+    };
+    assert_eq!(block3.block.header.producer, account("alice"));
+    assert_eq!(block3.signature, signed_with(&alice, &block3));
+    assert_ne!(block3.signature, signed_with(&bob, &block3));
+
+    // AS A BLOCK ARRIVES: another block 3 on the first block, of
+    // `producer`, signed with `key`. `None`: it is taken. Each arrives
+    // once.
+    let arrives = |node: &mut ForkDb, producer: &str, seconds: u32, key: &Key| -> Option<String> {
+        let mut block = block3.clone();
+        block.block.header.producer = account(producer);
+        block.block.header.time = BlockTime::from_ticks(seconds);
+        block.signature = signed_with(key, &block);
+        let id = BlockInfo::new(block.block.header.clone()).blockId;
+        match node.insert_block(block) {
+            Ok((state, new)) => {
+                assert!(new, "the block arrives for the first time");
+                assert_eq!(state, Some(id));
+                None
+            }
+            Err(error) => {
+                assert!(
+                    matches!(error, psinode_native::Error::Other(_)),
+                    "the block's own failure, not the node's: {error:?}"
+                );
+                assert!(node.get_state(&id).is_none());
+                Some(error.to_string())
+            }
+        }
+    };
+    assert_eq!(arrives(&mut node, "alice", 3, &alice), None);
+    assert_eq!(arrives(&mut node, "bob", 4, &bob), None);
+    let under_alices = arrives(&mut node, "bob", 5, &alice).expect("refused");
+    let under_bobs = arrives(&mut node, "alice", 6, &bob).expect("refused");
+    println!("a block of bob under alice's signature: {under_alices}");
+    assert!(under_alices.contains("signature invalid"), "{under_alices}");
+    assert_eq!(under_alices, under_bobs);
+    assert_eq!(
+        arrives(&mut node, "carol", 7, &alice).as_deref(),
+        Some("Invalid producer for block")
+    );
+}
+
 // A SIGNER IS ANSWERED THE PAIR ITS TRANSACTION IS HELD TO
 // (doc/consensus/claims-build.md, 4.2, "The head a signer reads"). The
 // node holds a transaction to the pair in force at the block it NAMES: a

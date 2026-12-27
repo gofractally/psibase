@@ -15,7 +15,7 @@ import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./n
 import { RELOGIN_STATE, noteTakeover, reloginParams, takeReloginNote, takeTakeover } from "./switch-sent";
 import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
 import { signInOrRefuse } from "../host/one-host";
-import { SUPERVISOR_APP } from "../host/origin";
+import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
 import { endLeft, endOwn, noteLeftByPress, takeUpLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
@@ -66,7 +66,8 @@ import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, afterFailedEntry, forWantOfKey, goesOnUnlessReplaced, goesStraightBack, leavesNote, passingWords, takesLoginBack, tellsVault } from "./quiet-entry";
 import { keyKeptNow, noteTryAgain, pressedAddress, pressedLogIn, refusedWords, renewedLogIn, replacedWords, takeTryAgain, tryAgainKey } from "./once-more";
 import { causeOf, forgetNotes, noteRound, notesFor, settleArrival, takeNotes } from "./arrival-does";
-import { notSignedOutWords, signOutAll } from "./remove-here";
+import { arrivalShows, arrivalWaits, keyStandsWords, keyStayed, namedBesideListed, retryAtStart } from "./key-stands";
+import { type Stayed, notSignedOutWords, signOutAll } from "./remove-here";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -85,7 +86,10 @@ import {
     fetchRecord,
     heldAccounts,
     keptKeyOf,
+    keyForgets,
+    keyStandsAccounts,
     logoutFor,
+    markKeyStands,
     markSignedOut,
     openedHereBy,
     rememberChoice,
@@ -114,7 +118,6 @@ import {
     type Unlocked,
     accountOfUserId,
     canDiscardPasskey,
-    forgetVaultKey,
     lastHandle,
     vaultKeepsKey,
     vaultSharesStorage,
@@ -128,7 +131,7 @@ import {
     takeReturn,
     warmForLogIn,
     readPasskey,
-    tellVaultChosen,
+    personChose,
     tellVaultEntered,
     vaultHoldsRequestFor,
     vaultEnterAs,
@@ -627,10 +630,15 @@ const signOutEverywhere = async () => {
     // the vault kept for it FIRST (the plugins forget the key the chain has
     // now, and the vault's may be an older one), then the plugins' part; an
     // account leaves this browser's list only where both were done.
-    const stayed = await signOutAll(
-        loadDevice().accounts.map((account) => account.name),
-        { ...removeDoors, forgetKey: forgetVaultKey },
-    );
+    // (The vault is asked through the page's one place for it, device.ts `keyForgets`: an account the vault says it
+    // forgot is no longer named as one whose key stands; gofractally/psibase#3400.)
+    const listed = loadDevice().accounts.map((account) => account.name);
+    const named = keyStandsAccounts();
+    const stayed: Stayed[] = await signOutAll(listed, { ...removeDoors, forgetKey: keyForgets.forget });
+    // AND THE ACCOUNTS NAMED AS ONES WHOSE KEY THE VAULT DID NOT SAY IT FORGOT THAT THIS BROWSER NO LONGER LISTS
+    // (key-stands.ts `namedBesideListed`): the vault is asked for each of them too. One whose key still stands
+    // stayed, as a listed account whose key stands did, and is said with them.
+    stayed.push(...keyStayed(await keyForgets.askAll(namedBesideListed(named, listed))));
     // NOT SIGNED OUT YET: who stayed is the answer, and nothing below is done (the page's own records and its session stay).
     if (stayed.length) return stayed;
     window.localStorage.removeItem(APPS_KEY);
@@ -1206,6 +1214,22 @@ const showNoKey = (account: string, press: () => void) => {
 };
 
 /**
+ * A SIGN-OUT THAT IS NOT DONE YET, on the page's one-sentence screen: who stayed (`said`), "Try again" (`again`, the
+ * same thing asked once more) and the accounts as the other way. For this page's own "Sign out of this browser" and
+ * for the dock's sign-out whose key the vault did not say it forgot (key-stands.ts): the same kind of failure, the
+ * same screen.
+ */
+const showNotSignedOut = (said: string, again: () => void) => {
+    $("refused-title").textContent = said;
+    $("refused-detail").textContent = "";
+    $("refused-detail").hidden = true;
+    $("btn-refused-retry").textContent = "Try again";
+    $("btn-refused-retry").onclick = again;
+    $("btn-refused-accounts").onclick = () => go("manage");
+    show("refused");
+};
+
+/**
  * The account is logged in to again with its passkey, which makes the vault take its present key: this page sends
  * itself there, on its own word (switch-sent.ts `reloginParams`), to an address that says nothing of the round that
  * brought the tab here. The visitor is told afterwards that what they were doing was not sent.
@@ -1720,7 +1744,11 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
             // NOT WHERE THIS PAGE ASKED FOR THE PASSKEY BY ITSELF (the dock's key round, an arrival nobody pressed
             // for): nobody chose anything for the app then. Nothing is told, and the vault's own page, where the
             // round goes by it, asks what it asks.
-            if (pressed && accountFor(destination.app) === name) await tellVaultChosen(destination.app, name);
+            // BY THE PAGE'S ONE DOOR FOR A CHOICE (passkey.ts `personChose`; gofractally/psibase#3452), which FIRST
+            // DROPS THE STANDING NOTE THAT THE DOCK WAS LEFT where the choice is for the dock: the dock's page names
+            // the account before the frame under it has entered, and a tab that left then never reached that frame's
+            // drop. A log-in nobody pressed for drops nothing here: the frame's drop is the one for that road.
+            if (pressed && accountFor(destination.app) === name) await personChose(destination.app, name, isQuiet);
             await goToDestination(session, true);
             return;
         }
@@ -2013,8 +2041,9 @@ const pageContext = (session: GuestSession): PageContext => ({
         })),
     // `signedIn`: the account step has just signed the visitor in as the account they made,
     // recovered or brought in there (account.ts): their act, which the vault's page is told of.
+    // (By the page's one door for a choice, which first drops the note that the dock was left: `personChose`.)
     enterApp: async (account, signedIn) => {
-        if (signedIn && account) await tellVaultChosen(destination.app, account);
+        if (signedIn && account) await personChose(destination.app, account, isQuiet);
         await enterApp(session, account, signedIn);
     },
     isCancelled: (e) => e instanceof Cancelled,
@@ -2032,6 +2061,7 @@ const pageContext = (session: GuestSession): PageContext => ({
         listSays = undefined;
         if (say) void redraw(say);
     },
+    quiet: isQuiet,
 });
 
 // Which network this browser's sign-in data belongs to. Accounts, the
@@ -2165,7 +2195,17 @@ const begin = async () => {
     // (The key store's part of each follows below, once the plugins can be called: `leftElsewhere`.)
     // (And the accounts that signed out of the dock there: each stays listed, and its passkey is what gets back in;
     // every app this record says is entered as one of them is left with it, the dock's sign-out being the person's.)
-    const leftElsewhere = window.top === window ? takeUpLeft({ entered: appsEnteredAs, leave: (app) => rememberChoice(app, undefined), mark: (account) => markSignedOut(account, true) }) : [];
+    // (And the accounts whose key the vault did not say it forgot when they signed out of the dock: each is named so
+    // in this page's record, `stands`; gofractally/psibase#3400.)
+    const leftElsewhere = window.top === window ? takeUpLeft({ entered: appsEnteredAs, leave: (app) => rememberChoice(app, undefined), mark: (account) => markSignedOut(account, true), stands: (account) => markKeyStands(account, true) }) : [];
+    // THE VAULT IS ASKED AGAIN, BY ITSELF, TO FORGET THE KEY OF EACH ACCOUNT NAMED SO (key-stands.ts `retryAtStart`;
+    // gofractally/psibase#3400): from this load's note or an earlier load's, once for the load, all at once. The
+    // person pressed "Sign out" in the dock; that press is the word for it, and this finishes it. Each account the
+    // vault says it forgot is named no longer. NOTHING OF THE PAGE WAITS FOR IT HERE: only the dock's own "Log out"
+    // arrival does (below), and a key of such an account stored on this page (device.ts `keyForgets.storing`). A
+    // page in a frame takes no note up and asks nothing (the vault's frame answers no such request under a framed
+    // page). Whatever the page goes on to show, and whoever the dock is entered as, the vault is asked.
+    const { began: keyStoodAtStart, left: keyRetried } = retryAtStart(keyForgets, window.top === window, keyStandsAccounts());
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
     isQuiet();
     // Sent round once more by the app's entering page (the vault's frame
@@ -2439,13 +2479,7 @@ const begin = async () => {
             if (step === "manage") listSays = said;
             if (inDock) return;
             // On any other step: the page's one-sentence screen (as `showNoKey`), "Try again" being this press.
-            $("refused-title").textContent = said;
-            $("refused-detail").textContent = "";
-            $("refused-detail").hidden = true;
-            $("btn-refused-retry").textContent = "Try again";
-            $("btn-refused-retry").onclick = () => void signOut();
-            $("btn-refused-accounts").onclick = () => go("manage");
-            return show("refused");
+            return showNotSignedOut(said, () => void signOut());
         }
         // (In the dock's frame: the dock's own page says what is so now. No sign-in is shown in a frame.)
         if (inDock) return leave(`${DOCK_ORIGIN}/`, true);
@@ -2509,7 +2543,32 @@ const begin = async () => {
     // pages send no referrer.
     if (query.get("intent") === "guest") {
         const appOrigin = await resolveAppOrigin(destination.app);
+        // THE DOCK'S OWN SIGN-OUT, WHERE THE VAULT DID NOT SAY IT FORGOT THE ACCOUNT'S KEY (gofractally/psibase#3400;
+        // key-stands.ts). The dock's page sends the tab here where the frame under it answered that the sign-out was
+        // not all done. The rest of it IS done by then (host/sign-out.ts), and this page asked the vault again as it
+        // started (above). Where THE DOCK IS NOBODY'S BY THIS PAGE'S RECORD (`who`: that sign-out wrote it as left)
+        // and somebody was named as the load began, the arrival WAITS for that answer, on the page's "working"
+        // screen and no longer than the vault client's own bound. Nobody named any more: the sign-out is done now,
+        // and the tab goes on to the dock's first page with no question. Somebody still named: one sentence says
+        // whose key is still in this browser, with "Try again" (the vault asked once more, for those) and "Your
+        // accounts". The question's "Stay signed in" has no place there: the account is signed out of the dock
+        // already. THE DOCK STILL SOMEBODY'S (the tab is sent here also for a sign-out of which nothing was done, and
+        // a name may stand from an earlier one: key-stands.ts `arrivalWaits`), NOBODY NAMED AS THE LOAD BEGAN, AND
+        // EVERY OTHER APP: the question below, as it was.
+        const dockArrival = destination.app === DOCK_APP;
         const who = accountFor(destination.app);
+        if (arrivalWaits(dockArrival, who, keyStoodAtStart)) {
+            const settle = (left: readonly string[]) => {
+                if (arrivalShows(dockArrival, who, keyStoodAtStart, left) === "on") return window.location.replace(`${appOrigin}${destination.path}`);
+                showNotSignedOut(keyStandsWords(left), () => {
+                    working("Signing out");
+                    void keyForgets.askAll(left).then(settle);
+                });
+            };
+            working("Signing out");
+            settle(await keyRetried);
+            return;
+        }
         $("leave-title").textContent = `Log out of ${servedAt}.${rootName}?`;
         $("leave-detail").textContent = who
             ? `${servedAt}.${rootName} is open as ${who} in this browser. Logging out ends that; your account stays on this browser, and other apps are not affected.`

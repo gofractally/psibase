@@ -9,9 +9,18 @@
 // item in the air.
 //
 // HOW A SCREEN IS DRAWN. One scroller (#pager) with CSS scroll snapping, one snap stop per screen, and every icon
-// placed in it by a transform worked out from its place in the order. Nothing is ever placed by a stored x or y. The
-// icons are in the document in the layout's order (so Tab goes through them in that order); while something is in
-// the air only the transforms change, and the document's order is put right at the drop.
+// placed in it by its cell's `left` and `top`, worked out from its place in the order. Nothing is ever placed by a
+// stored x or y. The icons are in the document in the layout's order (so Tab goes through them in that order); while
+// something is in the air only the places change, and the document's order is put right at the drop.
+//
+// A CELL IS NEVER PLACED BY A TRANSFORM (gofractally/psibase#3408). Under a cell that is moved by one (`translate3d`,
+// a plain `translate(x, y)` and the `translate` property alike), WebKit on iOS hands assistive technology the icon's
+// button at the right place with a size that GROWS WITH THE COLUMN AND THE ROW (read in an iPhone simulator, iOS
+// 26.5, from the tree its accessibility gives): only the first cell reads as its cell, the others run out of the
+// window and lie over their neighbours, and whatever goes by an element's frame (a press at its middle) meets another
+// icon. Placed by `left` and `top` every icon reads as its cell, on the screens and in an open folder. A cell that
+// makes room still slides: the two properties are eased in launcher.css. What moves by a transform is what is NOT at
+// rest and is hidden from assistive technology: the copy of an icon in the air.
 //
 // AN ITEM IN THE AIR is a preview: the layout as it would be if dropped now, made with the model's own moves and
 // nothing tidied; the screen draws the preview, and the drop keeps it (or makes the folder). A finger's or a
@@ -928,7 +937,7 @@ export function Launcher(props: LauncherProps) {
         const lifted = (view.air?.kind === "pointer" && view.air.key === key) || view.landing === key;
         const held = view.air?.kind === "keys" && view.air.key === key;
         return (
-            <div key={key} className={`slot${lifted ? " lifted" : ""}${held ? " held" : ""}${view.air?.onto === key ? " onto" : ""}`} data-key={key} style={at ? { transform: `translate3d(${at.x}px, ${at.y}px, 0)` } : undefined}>
+            <div key={key} className={`slot${lifted ? " lifted" : ""}${held ? " held" : ""}${view.air?.onto === key ? " onto" : ""}`} data-key={key} style={at ? { left: `${at.x}px`, top: `${at.y}px` } : undefined}>
                 <div className="wig">
                     <button className="launch" type="button" data-key={key} aria-haspopup={folder ? "dialog" : undefined}>
                         {folder ? (

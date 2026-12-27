@@ -30,8 +30,10 @@ body[data-width="narrow"] #launcher #done { height: 46px; }
 #launcher #found { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; display: grid; grid-template-columns: repeat(var(--cols), var(--cw)); grid-auto-rows: var(--rh); justify-content: center; align-content: start; padding-top: 8px; touch-action: pan-y; }
 #launcher #found .slot { position: static; }
 
-/* An icon in its cell. The cell is moved (a transform, eased, so the others are seen to make room); what is in it wiggles. */
-#launcher .slot { position: absolute; left: 0; top: 0; width: var(--cw); height: var(--rh); transition: transform .24s cubic-bezier(.2, .7, .2, 1); }
+/* An icon in its cell. The cell is moved by its `left` and `top` (eased, so the others are seen to make room), never by
+   a transform: under one WebKit gives assistive technology the icon a size that grows with its column and row
+   (gofractally/psibase#3408; src/launcher.tsx). What is in the cell wiggles. */
+#launcher .slot { position: absolute; left: 0; top: 0; width: var(--cw); height: var(--rh); transition: left .24s cubic-bezier(.2, .7, .2, 1), top .24s cubic-bezier(.2, .7, .2, 1); }
 #launcher.still .slot { transition: none; }
 #launcher #folder-grid .slot { width: var(--fcw); height: var(--frh); }
 :is(#launcher, .lx-air) .wig { position: relative; width: 100%; height: 100%; }

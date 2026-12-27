@@ -79,6 +79,11 @@ export interface PageContext {
      * still on this browser (remove-here.ts).
      */
     listed: (redraw: (say: string) => Promise<void>) => void;
+    /**
+     * Whether the round is a QUIET one, as the page reads it (main.ts `isQuiet`; quiet.ts): for the one door a choice
+     * the person made goes through (passkey.ts `personChose`), which drops nothing in a round no person began.
+     */
+    quiet: () => boolean;
 }
 
 /** A small element builder for the views that are made in code. */

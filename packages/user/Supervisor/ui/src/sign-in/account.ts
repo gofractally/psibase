@@ -17,7 +17,7 @@ import { type RowDoors, chooserOther, chooserRow, pressRow } from "./chooser-row
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
 import { takeSent } from "./switch-sent";
-import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
+import { handoverKeys, lastHandle, personChose, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, standingOf } from "./handed-keys";
@@ -296,7 +296,9 @@ export const runAccountStep = async (ctx: PageContext) => {
             // account, a return from the passkey's page or a provider's, a
             // retry) says nothing, and the vault's page then stops and
             // asks.
-            if (pressed) await tellVaultChosen(ctx.app, name);
+            // (BY THE PAGE'S ONE DOOR FOR A CHOICE, which first drops the note that the dock was left where the
+            // choice is for the dock: passkey.ts `personChose`; gofractally/psibase#3452.)
+            if (pressed) await personChose(ctx.app, name, ctx.quiet);
             await ctx.enterApp(name);
         } catch (e) {
             console.error(e);
