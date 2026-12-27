@@ -8,11 +8,14 @@
 use psibase::*;
 use std::str::FromStr;
 
-/// The id these tests give a key's claim (what it is, and where a tool
-/// reads it, is tests/claim_ids.rs).
-const CHECKER: CodeId = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+/// The hash these tests give a key's claim (what it is, and where a tool
+/// reads it, is tests/claim_hashes.rs).
+const CHECKER: Checksum256 = [
+    0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
+    0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
+];
 
-/// The keys as they sign: each with the id its claim names.
+/// The keys as they sign: each with the hash its claim names.
 fn signing(keys: &[AnyPrivateKey]) -> Vec<CheckedKey> {
     keys.iter().map(|key| key.checked_by(CHECKER)).collect()
 }
@@ -119,7 +122,7 @@ fn a_signature_is_for_one_block_and_no_other() {
     );
     assert_eq!(
         transaction.claims,
-        vec![key_claim(CHECKER, &key.public_key())]
+        vec![key_claim(&CHECKER, &key.public_key())]
     );
     assert_eq!(signed.proofs.len(), 1);
 
@@ -129,7 +132,7 @@ fn a_signature_is_for_one_block_and_no_other() {
 
     // Not the transaction's id: what a key signed before this change
     assert!(!verifies(&key, &id, &proof));
-    // Not another block of the same number whose id ends in the same 4
+    // Not another block of the same number with an id that ends in the same 4
     // bytes: all the old header's 4 bytes could tell apart.
     let mut other = block_id(387, 0x22);
     other[28..].copy_from_slice(&head.refBlockId[28..]);
@@ -207,9 +210,9 @@ fn a_p384_key(dir: &std::path::Path, name: &str) -> AnyPrivateKey {
 /// The budget a signer states: for each key a setup and what the check of
 /// a key of its type needs (`psibase::key_check_need`: the need of the
 /// type's default verifier), in the smallest pattern that covers them,
-/// whatever id each claim names. (The faults: one figure for every type of
-/// key; a budget the keys' checks do not need; a need that goes by the
-/// claim's 8 bytes, which hold an id and no account.)
+/// whatever code each claim names. (The faults: one figure for every type
+/// of key; a budget the keys' checks do not need; a need that goes by the
+/// claim's hash, which names code and no account.)
 #[test]
 fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     let head = head_at(&block_id(1_000, 0x33));
@@ -280,18 +283,18 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
         claim_gas::budget(pair, &[VERIFY_K1_NEED, P384_NEED])
     );
 
-    // By the key's type, whatever id its claim names and wherever the id
-    // was read: the 8 bytes of a claim hold an id, and no number goes by
-    // one. (Read as an account's number, these are no verifier's.)
-    let other_id: CodeId = [0x4f, 0x11, 0xd2, 0x07, 0xa8, 0x30, 0x6c, 0xe5];
+    // By the key's type, whatever code its claim names and wherever the
+    // hash was read: a claim holds the hash of its code, and no number
+    // goes by one.
+    let other_code: Checksum256 = [0x4f; 32];
     // (Which accounts `auth-sig` was asked about is for what a person is
     // told; no number goes by it either.)
     let asked = SignsFor::of_accounts(&[], &[]);
     for key in [&k1, &r1, &p384] {
         let stated = pattern_of(std::slice::from_ref(key));
-        assert_eq!(budget_of(&[key.checked_by(other_id)]), stated);
+        assert_eq!(budget_of(&[key.checked_by(other_code)]), stated);
         assert_eq!(
-            budget_of(&[key.checked_by_the_list(other_id, &asked)]),
+            budget_of(&[key.checked_by_the_list(other_code, &asked)]),
             stated
         );
         assert_eq!(
@@ -335,8 +338,8 @@ fn a_caller_states_what_its_checks_need_itself() {
     assert_eq!(
         transaction.claims,
         vec![
-            key_claim(CHECKER, &k1.public_key()),
-            key_claim(CHECKER, &p384.public_key())
+            key_claim(&CHECKER, &k1.public_key()),
+            key_claim(&CHECKER, &p384.public_key())
         ]
     );
     assert_eq!(

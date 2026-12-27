@@ -454,22 +454,10 @@ LISTED = together(
         rust/node/psitest/src/host.rs
         rust/node/psitest/tests/reject_callback.rs
         rust/node/psitest/tests/run_action.rs
-        rust/psibase/src/checkers.rs
         rust/psibase/src/claims.rs
-        rust/psibase/src/crypto.rs
-        rust/psibase/src/main.rs
         rust/psibase/src/native_tables.rs
-        rust/psibase/src/rpc.rs
-        rust/psibase/src/services/auth_sig.rs
-        rust/psibase/src/tester.rs
-        rust/psibase/src/verifier.rs
-        rust/psibase/tests/claim_ids.rs
         rust/psibase/tests/claims_vectors.rs
         rust/psibase/tests/id_as_account.rs
-        rust/psibase/tests/p384.rs
-        rust/psibase/tests/sign_for_block.rs
-        rust/psibase_checker_list/src/lib.rs
-        rust/psibase_checker_list/tests/vector.rs
         tools/roles-demo/roles-demo-check.sh
         tools/roles-demo/roles-demo.sh
     '''),

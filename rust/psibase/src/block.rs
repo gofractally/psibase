@@ -160,7 +160,6 @@ impl GenesisService {
     Debug,
     Clone,
     Default,
-    SimpleObject,
     InputObject,
     PartialEq,
     Eq,
@@ -173,19 +172,37 @@ impl GenesisService {
     psio::Serde,
 )]
 #[graphql(input_name = "ClaimInput")]
-#[graphql(complex)]
 pub struct Claim {
-    pub service: AccountNumber,
-    #[graphql(skip_output)]
+    /// THE CODE THAT CHECKS THE CLAIM, BY THE HASH OF ITS CODE AS IT IS
+    /// STORED: all 32 bytes (doc/consensus/claims-build.md, H.2). For a
+    /// transaction's claim, code the chain holds; for a producer's, code
+    /// the consensus record lists. 32 zero bytes name no code. No part of
+    /// the 32 bytes is read by itself, and they are never an account's
+    /// number.
+    pub verifier: Checksum256,
     pub rawData: Vec<u8>,
 }
 
-/// In GraphQL the bytes are hex text, as in JSON.
-#[async_graphql::ComplexObject]
+/// In GraphQL the bytes of both members are hex text, as in JSON.
+#[async_graphql::Object]
 impl Claim {
+    async fn verifier(&self) -> String {
+        psio::to_hex(&self.verifier)
+    }
+
     #[allow(non_snake_case)]
+    #[graphql(name = "rawData")]
     async fn rawData(&self) -> String {
         psio::to_hex(&self.rawData)
+    }
+}
+
+impl Claim {
+    /// Whether the claim names no code: its 32 bytes are zero. A producer
+    /// without a key has such a claim, with the empty proof; a
+    /// transaction's is refused.
+    pub fn names_no_code(&self) -> bool {
+        self.verifier == [0; 32]
     }
 }
 
@@ -665,11 +682,13 @@ pub struct Consensus {
     /// How a block's finality is proved (C++ `Consensus::aggregateFinality`,
     /// gofractally/psibase#2399). Absent: one signature of each producer
     /// that committed. Set: one signature, the sum of the signatures of the
-    /// producers a bitmap names, checked by this verify service. Whatever
-    /// makes a `Consensus` from another one carries it over. A trailing
-    /// optional: a consensus without it has the bytes and the hash it had
-    /// before the member existed.
-    pub aggregateFinality: Option<AccountNumber>,
+    /// producers a bitmap names, checked by the listed code of this hash:
+    /// the bare 32 bytes, as a claim names its code
+    /// (doc/consensus/claims-build.md, H.2). Whatever makes a `Consensus`
+    /// from another one carries it over. A trailing optional: a consensus
+    /// without it has the bytes and the hash it had before the member
+    /// existed.
+    pub aggregateFinality: Option<Checksum256>,
 }
 
 impl Consensus {

@@ -8947,6 +8947,13 @@ node's tests. So:
    `include_str!` lines), and in no earlier one. Until then the file stands as it was,
    written by no program any more and still on the check's list. No commit of Hc leaves a
    test program of the node unbuilt.
+   SET ASIDE FOR THIS BRANCH, RULED on 27 December 2026: the library's switch is a commit
+   of its own, and from it to the node's commit the crates of `rust/node` do not build;
+   that commit's message says so and names them. Why: the two builders of the browser side
+   and of the terminal wait on the library's `Claim` and on the vector files, not on the
+   node. What stands: the branch lands only when every commit after the node's builds and
+   the whole workspaces are green at its tip, and `code-id.json` still leaves with the
+   commit that moves its last compile-time reader.
 2. `doc/consensus/claims.md` CHANGES IN THE SAME COMMIT AS THE VECTOR FILES where it shows
    their bytes or names them: its worked example (lines 79 to 98: "the first case of
    `vectors/signed-transaction.json`", 142 bytes, the claim `0c000000 93a44bbb96c75121

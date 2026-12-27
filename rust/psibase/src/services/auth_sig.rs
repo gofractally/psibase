@@ -209,7 +209,7 @@ pub struct KeySpec {
     /// The service that verifies signatures made with the key: one of the
     /// verifiers allowed for the key's type (`psibase::allowed_verifiers`).
     /// The default for the type if absent. What is stored with the key is
-    /// the id of the code this account holds then (`AuthKey::verifier`).
+    /// the hash of the code this account holds then (`AuthKey::verifier`).
     pub verifier: Option<crate::AccountNumber>,
 }
 
@@ -239,11 +239,11 @@ impl KeySpec {
     psio::Serde,
 )]
 pub struct AuthKey {
-    /// The code that verifies signatures made with the key, by its id: the
-    /// id of the code the key's verifier (`KeySpec::verifier`) held when
-    /// the key was stored. A claim counts for this key only if it names
-    /// this id (doc/consensus/claims-build.md, 3.3).
-    pub verifier: crate::CodeId,
+    /// The code that verifies signatures made with the key, by its hash:
+    /// the 32 bytes of the code the key's verifier (`KeySpec::verifier`)
+    /// held when the key was stored. A claim counts for this key only if
+    /// it names this hash (doc/consensus/claims-build.md, 3.3 and H.2).
+    pub verifier: crate::Checksum256,
     pub key: SubjectPublicKeyInfo,
     /// See `KeySpec::seq`
     pub seq: u64,
@@ -265,7 +265,7 @@ pub struct AuthKey {
 )]
 pub struct PriorOwnerKey {
     /// As `AuthKey::verifier`
-    pub verifier: crate::CodeId,
+    pub verifier: crate::Checksum256,
     pub key: SubjectPublicKeyInfo,
     pub seq: u64,
     /// The end of the key's freeze window
@@ -405,7 +405,7 @@ pub struct RecoveryRequest {
 /// freezable. The state machine of an account is written out in the C++
 /// service's header
 /// (`packages/system/AuthSig/include/services/system/AuthSig.hpp`). How a
-/// key's checker is named and kept, by the id of its code, is in
+/// key's checker is named and kept, by the hash of its code, is in
 /// doc/consensus/claims-build.md, 3.3; the Rust build has it first.
 #[crate::service(name = "auth-sig", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]

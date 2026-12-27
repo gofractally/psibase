@@ -1,7 +1,8 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
-//! to the four vector files a generator wrote that imports neither node's
-//! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`,
-//! `stored-code.json`. And to one member of the cost file the engine
+//! to the vector files a generator wrote that imports neither node's code:
+//! `signed-transaction.json`, `claim-gas.json`, `code-hash.json`,
+//! `stored-code.json`, and `code-id.json` until the binding of an id
+//! leaves. And to one member of the cost file the engine
 //! writes, `claim-gas-costs.json`: the divisor of a page.
 
 use psibase::claim_gas::{self, Pair, Record};
@@ -1342,58 +1343,74 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
 }
 
 /// How a node enters the code a claim names (doc/consensus/claims-build.md,
-/// 3.2, "The entry"): the one action and its arguments are the file's
-/// bytes. The action is the library's (`make_verify`, C++ `makeVerify`),
-/// which is what the Rust node hands the code and puts into the trace.
+/// H.5): ONE action, which the file gives as two values. AS IT IS ENTERED
+/// (`action`, what a trace shows): sender 0, service 0, `verifySys`, and
+/// the 32 bytes of the claim's hash in front of the arguments. WHAT THE
+/// CODE IS HANDED (`handed`): the same action without the 32 bytes. The
+/// action is the library's (`make_verify`), and so is what takes the hash
+/// off it (`verify_run_names`): what the Rust node puts into the trace and
+/// what it hands the code.
 #[test]
 fn the_entry_to_a_claims_code_is_the_files_bytes() {
-    let file = vectors("code-id.json");
+    let file = vectors("code-hash.json");
     let entry = &file["entry"];
     let verify = psibase::MethodNumber::from("verifySys");
     assert_eq!(verify.value.to_le_bytes().to_vec(), hex(&entry["method"]));
-    let mut seen = 0;
+    let nobody = psibase::AccountNumber::default();
+    let (mut seen, mut begins_with_zero) = (0, 0);
     for case in cases(entry, "cases") {
         let name = case["name"].as_str().unwrap();
-        let id: [u8; 8] = hex(&case["codeId"]).try_into().unwrap();
-        // The id as the number `called` is handed: its bytes, least
-        // significant first.
-        let number = u64::from_le_bytes(id);
-        assert_eq!(
-            number.to_string(),
-            case["number"].as_str().unwrap(),
-            "{name}"
-        );
+        let code = hash(&case["codeHash"]);
         let signed = hash(&case["signedHash"]);
         let proof = hex(&case["proof"]);
-        let claim = psibase::Claim {
-            service: psibase::AccountNumber::new(number),
-            rawData: hex(&case["rawData"]),
-        };
+        let claim = psibase::key_claim(&code, &hex(&case["rawData"]));
+        let args = hex(&case["args"]);
+        // As it is entered
         let action = psibase::make_verify(&signed, &claim, &proof);
-        assert_eq!(action.sender, psibase::AccountNumber::default(), "{name}");
-        assert_eq!(action.service.value, number, "{name}");
+        assert_eq!(action.sender, nobody, "{name}");
+        assert_eq!(action.service, nobody, "{name}");
         assert_eq!(action.method, verify, "{name}");
-        assert_eq!(action.rawData, hex(&case["args"]), "{name}: args");
+        assert_eq!(
+            action.rawData,
+            [&code[..], &args[..]].concat(),
+            "{name}: the hash, then the arguments"
+        );
         assert_eq!(
             psio::to_pssz(&action),
             hex(&case["action"]),
             "{name}: action"
         );
+        // What the code is handed: the library takes the hash off, and
+        // the rest is the arguments alone.
+        let (named, handed) = psibase::verify_run_names(&action)
+            .unwrap_or_else(|why| panic!("{name}: the entry is refused: {why}"));
+        assert_eq!(named, code, "{name}: the code that is named");
+        assert_eq!(handed, &args[..], "{name}: what is handed");
+        let handed = psibase::Action {
+            sender: action.sender,
+            service: action.service,
+            method: action.method,
+            rawData: handed.to_vec(),
+        };
+        assert_eq!(
+            psio::to_pssz(&handed),
+            hex(&case["handed"]),
+            "{name}: handed"
+        );
         // What the code unpacks is what the node packed.
-        let args: psibase::VerifyArgs = psio::from_pssz(&hex(&case["args"])).unwrap();
-        assert_eq!(args.transactionHash, signed, "{name}");
-        assert_eq!(args.claim, claim, "{name}");
-        assert_eq!(args.proof, proof, "{name}");
+        let read: psibase::VerifyArgs = psio::from_pssz(&args).unwrap();
+        assert_eq!(read.transactionHash, signed, "{name}");
+        assert_eq!(read.claim, claim, "{name}");
+        assert_eq!(read.proof, proof, "{name}");
         // And packed again it is the file's bytes: the node's other
         // builder of the arguments packs this record.
-        assert_eq!(
-            psio::to_pssz(&args),
-            hex(&case["args"]),
-            "{name}: args packed back"
-        );
+        assert_eq!(psio::to_pssz(&read), args, "{name}: args packed back");
         seen += 1;
+        begins_with_zero += usize::from(code[..8] == [0u8; 8]);
     }
     assert_eq!(seen, 4);
+    // (a hash whose first eight bytes are zero names code as any other)
+    assert!(begins_with_zero >= 1);
 }
 
 /// Code is one Brotli stream and nothing else (doc/consensus/claims.md,

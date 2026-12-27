@@ -1573,7 +1573,7 @@ mod tests {
                 rawData: n.to_le_bytes().repeat(40).into(),
             }],
             claims: vec![crate::Claim {
-                service: crate::AccountNumber::from(13u64),
+                verifier: [13; 32],
                 rawData: vec![7; 33].into(),
             }],
         };
@@ -1649,7 +1649,7 @@ mod tests {
                     rawData: n.to_le_bytes().repeat(40).into(),
                 }],
                 claims: vec![crate::Claim {
-                    service: crate::AccountNumber::from(13u64),
+                    verifier: [13; 32],
                     rawData: vec![7; 33].into(),
                 }],
             })

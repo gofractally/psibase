@@ -1,34 +1,34 @@
 //! Which code checks a key's signature on a TRANSACTION, as whoever signs
 //! one reads it (doc/consensus/claims-build.md, 3.4).
 //!
-//! A transaction's claim names its checker by the id of its code, 8 bytes
-//! ([`CodeId`]), never by an account. Whoever forms the transaction reads
-//! the id from the chain and hands it to the signer
-//! ([`crate::sign_transaction`] takes each key with its id):
+//! A transaction's claim names its checker by the hash of its code, all 32
+//! bytes, never by an account. Whoever forms the transaction reads
+//! the hash from the chain and hands it to the signer
+//! ([`crate::sign_transaction`] takes each key with its hash):
 //!
-//! - for a key an auth service stored for an account that signs, the id
+//! - for a key an auth service stored for an account that signs, the hash
 //!   stored WITH the key, from the account's record ([`StoredKeys`]). It
-//!   may be the id of code the checker's account no longer holds;
-//! - for any other key, the id of the code that the default checker
+//!   may be the hash of code the checker's account no longer holds;
+//! - for any other key, the hash of the code that the default checker
 //!   account of the key's type holds now, from the node's
 //!   `GET /common/checkers` ([`Checkers`]), read each time a transaction
 //!   is formed.
 //!
-//! [`ClaimIds`] is the two together. Nothing here turns an account's name
-//! or number into an id: a tool that cannot read the id does not sign.
+//! [`ClaimHashes`] is the two together. Nothing here turns an account's name
+//! or number into a hash: a tool that cannot read the hash does not sign.
 //!
 //! WHOSE RECORDS ARE READ ([`SignsFor`]): those of the accounts a person
 //! named as the holders of the keys (a tool's `--key-of`), and those of
 //! the senders of the transaction's actions. For a key that a named
 //! account holds, the named account's record decides and the senders'
 //! records are not looked at; two accounts of one group that hold one key
-//! under different ids stop the signing.
+//! under different hashes stop the signing.
 //!
 //! WHAT FOLLOWS FROM "THE NAMED ACCOUNT'S RECORD DECIDES":
 //!
-//! - where a named account holds a key under one id and a sender holds it
-//!   under another, the claim names the named account's id and the node
-//!   refuses that sender's own actions. One claim names one id, so no id
+//! - where a named account holds a key under one hash and a sender holds it
+//!   under another, the claim names the named account's hash and the node
+//!   refuses that sender's own actions. One claim names one hash, so no hash
 //!   passes both, and nothing here stops that signing;
 //! - a tool that signs for two senders with one set of keys meets it as a
 //!   half: `burst-transfer` signs `root`'s setup and the funder's
@@ -40,7 +40,7 @@
 //! WHAT IS NOT READ, and what is read though it no longer counts:
 //!
 //! - only `auth-sig`'s records. The records of `auth-multi` (the member
-//!   keys of a shared account) are not read: a member's key takes the id
+//!   keys of a shared account) are not read: a member's key takes the hash
 //!   of the node's list, and naming an account does not reach them;
 //! - a record `auth-sig` still holds for an account that has since chosen
 //!   another auth service is read like any other. `auth-sig` removes no
@@ -57,28 +57,28 @@
 //! node that gave it, and no longer. Such a node answers a guest this
 //! reading, so the record decides there as anywhere. A guest that is
 //! refused too stops the signing: a key whose record could not be read
-//! takes no id from the node's list.
+//! takes no hash from the node's list.
 //!
 //! A BLOCK's claim (a producer's key in the consensus record) is not of
 //! this file: it names the account of a verify service.
 
-use crate::{AccountNumber, CodeId};
+use crate::{AccountNumber, Checksum256};
 
 /// One entry of `GET /common/checkers`: a checker account of this chain
-/// and the id of the code it holds now.
+/// and the hash of the code it holds now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checker {
     pub account: AccountNumber,
-    pub code_id: CodeId,
+    pub code_hash: Checksum256,
 }
 
 /// Why bytes are not an answer of `GET /common/checkers`
 /// ([`Checkers::of_bytes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotCheckers {
-    /// Their size is no whole number of 16-byte entries.
+    /// Their size is no whole number of 40-byte entries.
     Size { bytes: usize },
-    /// An entry's id is 8 zero bytes, which name no code.
+    /// An entry's hash is 32 zero bytes, which name no code.
     NoCode { account: AccountNumber },
     /// An account is there twice, so which code it holds cannot be said.
     Twice { account: AccountNumber },
@@ -125,7 +125,7 @@ impl core::fmt::Display for NotCheckers {
 impl std::error::Error for NotCheckers {}
 
 /// Why a claim for a key cannot be formed ([`Checkers::for_key`],
-/// [`ClaimIds::checker_of`]).
+/// [`ClaimHashes::checker_of`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoChecker {
     /// The bytes are not a public key of a type a verify service takes.
@@ -133,8 +133,8 @@ pub enum NoChecker {
     /// The node lists no code for the default checker account of the
     /// key's type.
     NotOnThisChain { checker: AccountNumber },
-    /// Two of the accounts that sign hold the key with different ids: one
-    /// claim names one id.
+    /// Two of the accounts that sign hold the key with different hashes: one
+    /// claim names one hash.
     StoredWithTwoIds {
         /// The key: the DER bytes of its SubjectPublicKeyInfo.
         key: Vec<u8>,
@@ -163,7 +163,7 @@ impl core::fmt::Display for NoChecker {
             } => {
                 write!(
                     f,
-                    "`{first}` and `{second}` hold the key ending in `...{}` with the ids of \
+                    "`{first}` and `{second}` hold the key ending in `...{}` with the hashes of \
                      different checkers: one signature cannot count for both. Sign for each in \
                      a transaction of its own",
                     crate::key_ending(key)
@@ -193,8 +193,8 @@ pub struct Checkers(Vec<Checker>);
 
 impl Checkers {
     /// The list the body of a node's answer gives, or why it gives none:
-    /// 16 bytes for each entry (the account's number, least significant
-    /// byte first, then the id), nothing before, between or after. The
+    /// 40 bytes for each entry (the account's number, least significant
+    /// byte first, then the hash), nothing before, between or after. The
     /// answer is taken whole or refused whole.
     ///
     /// The one reader of those bytes is `psibase_checker_list::of_bytes`,
@@ -208,7 +208,7 @@ impl Checkers {
                 .into_iter()
                 .map(|entry| Checker {
                     account: AccountNumber::new(entry.account),
-                    code_id: entry.code_id,
+                    code_hash: entry.code_hash,
                 })
                 .collect(),
         ))
@@ -218,34 +218,34 @@ impl Checkers {
         &self.0
     }
 
-    /// The id of the code `account` holds now, if the node lists it.
-    pub fn held_by(&self, account: AccountNumber) -> Option<CodeId> {
+    /// The hash of the code `account` holds now, if the node lists it.
+    pub fn held_by(&self, account: AccountNumber) -> Option<Checksum256> {
         self.0
             .iter()
             .find(|entry| entry.account == account)
-            .map(|entry| entry.code_id)
+            .map(|entry| entry.code_hash)
     }
 
-    /// The id a claim names for a key that NO auth service stored (a key
+    /// The hash a claim names for a key that NO auth service stored (a key
     /// proven for the first time, a credential's key): the entry of the
     /// default checker account of the key's type. `key` is the DER bytes
     /// of a SubjectPublicKeyInfo. No entry: this chain has no checker for
     /// that type of key, and nothing can be signed with it here.
-    pub fn for_key(&self, key: &[u8]) -> Result<CodeId, NoChecker> {
+    pub fn for_key(&self, key: &[u8]) -> Result<Checksum256, NoChecker> {
         let checker = crate::verifier_for(key).ok_or(NoChecker::NoKeyType)?;
         self.held_by(checker)
             .ok_or(NoChecker::NotOnThisChain { checker })
     }
 }
 
-/// A key an auth service stored for an account, with the id of the code
+/// A key an auth service stored for an account, with the hash of the code
 /// that checked its type's signatures when it was stored. A claim counts
-/// for the key only if it names this id.
+/// for the key only if it names this hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredKey {
     /// The DER bytes of a SubjectPublicKeyInfo.
     pub key: Vec<u8>,
-    pub checker: CodeId,
+    pub checker: Checksum256,
 }
 
 /// The keys `auth-sig` holds for one account, as of the block its query
@@ -259,25 +259,25 @@ pub struct StoredKeys {
     pub prior_owners: Vec<StoredKey>,
 }
 
-/// Which of its ids a key takes that ONE record holds twice, in two roles,
-/// under two ids (the key was stored again after its checker's account was
+/// Which of its hashes a key takes that ONE record holds twice, in two roles,
+/// under two hashes (the key was stored again after its checker's account was
 /// given other code).
 ///
-/// It follows what the transaction does, because a claim names one id and
-/// `auth-sig` counts it only for the pairs (id, key) of the record that
-/// carry that id: under the id of its role as the active key the claim is
-/// the active key's and no more; under the id of its role as a replaced
+/// It follows what the transaction does, because a claim names one hash and
+/// `auth-sig` counts it only for the pairs (hash, key) of the record that
+/// carry that hash: under the hash of its role as the active key the claim is
+/// the active key's and no more; under the hash of its role as a replaced
 /// owner key it is a replaced owner's and no more.
 ///
-/// The order is this library's choice between two ids, not the service's.
+/// The order is this library's choice between two hashes, not the service's.
 /// `auth-sig` has no order of roles: a claim holds EVERY role the record
-/// stores under its id and key, so a key stored twice under ONE id needs
-/// no choice and never meets this. Only a key under two DIFFERENT ids
-/// does: its one claim holds the roles of the one id it names.
+/// stores under its hash and key, so a key stored twice under ONE hash needs
+/// no choice and never meets this. Only a key under two DIFFERENT hashes
+/// does: its one claim holds the roles of the one hash it names.
 ///
 /// What no order can do: a transaction that mixes an action an active key
 /// may send with one of `pause`, `freeze` and `proposeRecovery` has, for
-/// such a key, no single id that passes both. It takes [`ActiveFirst`]
+/// such a key, no single hash that passes both. It takes [`ActiveFirst`]
 /// and the node refuses it; the two go in transactions of their own.
 ///
 /// [`ActiveFirst`]: RoleOrder::ActiveFirst
@@ -285,15 +285,15 @@ pub struct StoredKeys {
 pub enum RoleOrder {
     /// Owner key, active key, replaced owner keys: for a transaction with
     /// any action an active key may send. A replaced owner key sends none
-    /// of those, so the id of the active role is the one that counts.
+    /// of those, so the hash of the active role is the one that counts.
     #[default]
     ActiveFirst,
     /// Owner key, replaced owner keys, active key: for a transaction whose
     /// actions are ONLY `auth-sig`'s `pause`, `freeze` and
     /// `proposeRecovery`. An active key may send none of the three and a
-    /// replaced owner key may, so the id of the replaced owner's role is
+    /// replaced owner key may, so the hash of the replaced owner's role is
     /// the one that counts. A key that is in the replaced owner keys twice
-    /// under two ids is taken at its first entry, also where that entry
+    /// under two hashes is taken at its first entry, also where that entry
     /// has used its one `pause` and the second has not.
     ReplacedFirst,
 }
@@ -316,11 +316,11 @@ impl RoleOrder {
 }
 
 impl StoredKeys {
-    /// The id stored with `key`, if the account holds the key. Where the
-    /// record holds the key once, or twice under one id, there is one
-    /// answer. Where it holds it under two ids, `order` says which role's
-    /// id is taken ([`RoleOrder`]): the owner key's first in both.
-    pub fn checker_of(&self, key: &[u8], order: RoleOrder) -> Option<CodeId> {
+    /// The hash stored with `key`, if the account holds the key. Where the
+    /// record holds the key once, or twice under one hash, there is one
+    /// answer. Where it holds it under two hashes, `order` says which role's
+    /// hash is taken ([`RoleOrder`]): the owner key's first in both.
+    pub fn checker_of(&self, key: &[u8], order: RoleOrder) -> Option<Checksum256> {
         let (owner, active) = ([&self.owner], [&self.active]);
         let replaced = self.prior_owners.iter();
         let roles: Vec<&StoredKey> = match order {
@@ -334,35 +334,35 @@ impl StoredKeys {
     }
 }
 
-/// The id stored with `key` in `stored`, the records of ONE group of
+/// The hash stored with `key` in `stored`, the records of ONE group of
 /// accounts (the accounts a person named, or the senders): `None` if none
-/// of them holds it. Refused where two hold it with different ids: one
-/// claim names one id, and nothing here says which of the two accounts
+/// of them holds it. Refused where two hold it with different hashes: one
+/// claim names one hash, and nothing here says which of the two accounts
 /// the signature is meant for.
 pub fn stored_checker(
     key: &[u8],
     stored: &[StoredKeys],
     order: RoleOrder,
-) -> Result<Option<CodeId>, NoChecker> {
+) -> Result<Option<Checksum256>, NoChecker> {
     let mut held = stored
         .iter()
         .filter_map(|keys| Some((keys.account, keys.checker_of(key, order)?)));
-    let Some((first, id)) = held.next() else {
+    let Some((first, hash)) = held.next() else {
         return Ok(None);
     };
-    match held.find(|(_, other)| *other != id) {
+    match held.find(|(_, other)| *other != hash) {
         Some((second, _)) => Err(NoChecker::StoredWithTwoIds {
             key: key.to_vec(),
             first,
             second,
             has_key_of: false,
         }),
-        None => Ok(Some(id)),
+        None => Ok(Some(hash)),
     }
 }
 
-/// What a tool says of a transaction it forms, for the ids its claims
-/// name: whose records are read, and which id a key takes that one record
+/// What a tool says of a transaction it forms, for the hashes its claims
+/// name: whose records are read, and which hash a key takes that one record
 /// holds under two.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SignsFor {
@@ -464,7 +464,7 @@ impl SignsFor {
 /// one transaction with: the records of the accounts named and of the
 /// senders, and the node's list of checkers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ClaimIds {
+pub struct ClaimHashes {
     checkers: Checkers,
     /// Whose records were asked for, with a record or without one.
     signs_for: SignsFor,
@@ -472,7 +472,7 @@ pub struct ClaimIds {
     senders: Vec<StoredKeys>,
 }
 
-impl ClaimIds {
+impl ClaimHashes {
     /// For a transaction of actions an active key may send, `stored`
     /// being the records of its senders, and no account named.
     pub fn new(checkers: Checkers, stored: Vec<StoredKeys>) -> Self {
@@ -500,12 +500,12 @@ impl ClaimIds {
         }
     }
 
-    /// The id stored with `key` in the records read: the one a named
+    /// The hash stored with `key` in the records read: the one a named
     /// account holds it with; where no named account holds the key, the
     /// one a sender holds it with; `None` where no record holds it.
     /// Refused where two accounts of the group that decides hold it with
-    /// different ids ([`stored_checker`]).
-    pub fn stored_checker(&self, key: &[u8]) -> Result<Option<CodeId>, NoChecker> {
+    /// different hashes ([`stored_checker`]).
+    pub fn stored_checker(&self, key: &[u8]) -> Result<Option<Checksum256>, NoChecker> {
         let order = self.signs_for.order;
         let stored = match stored_checker(key, &self.named, order) {
             Ok(None) => stored_checker(key, &self.senders, order),
@@ -525,19 +525,19 @@ impl ClaimIds {
         })
     }
 
-    /// The id a claim for `key` names: the one stored with the key
-    /// ([`ClaimIds::stored_checker`]); for a key no record holds, the one
+    /// The hash a claim for `key` names: the one stored with the key
+    /// ([`ClaimHashes::stored_checker`]); for a key no record holds, the one
     /// its type's default checker account holds now
     /// ([`Checkers::for_key`]). Never an account's number.
-    pub fn checker_of(&self, key: &[u8]) -> Result<CodeId, NoChecker> {
+    pub fn checker_of(&self, key: &[u8]) -> Result<Checksum256, NoChecker> {
         match self.stored_checker(key)? {
-            Some(id) => Ok(id),
+            Some(hash) => Ok(hash),
             None => self.checkers.for_key(key),
         }
     }
 
-    /// Each of `keys` as it signs a transaction: with the id its claim
-    /// names, and whether that id is the list's (no record holds the key;
+    /// Each of `keys` as it signs a transaction: with the hash its claim
+    /// names, and whether that hash is the list's (no record holds the key;
     /// such a key knows which accounts `auth-sig` was asked about).
     #[cfg(not(target_family = "wasm"))]
     pub fn keys(&self, keys: &[crate::AnyPrivateKey]) -> Result<Vec<crate::CheckedKey>, NoChecker> {
@@ -545,7 +545,7 @@ impl ClaimIds {
             .map(|key| {
                 let public = key.public_key();
                 Ok(match self.stored_checker(&public)? {
-                    Some(id) => key.checked_by(id),
+                    Some(hash) => key.checked_by(hash),
                     None => {
                         key.checked_by_the_list(self.checkers.for_key(&public)?, &self.signs_for)
                     }
@@ -563,14 +563,14 @@ pub use record::StoredKeysQuery;
 #[cfg(not(target_family = "wasm"))]
 mod record {
     use super::{StoredKey, StoredKeys};
-    use crate::{AccountNumber, CodeId};
+    use crate::{AccountNumber, Checksum256};
     use anyhow::{anyhow, bail};
     use psio::graphql::{prepared, FieldError, GqlSchema, Query, Variables};
     use psio::pssz::dynamic::{decode_exact, layout, Value};
     use psio::pssz::schema_ir::{AnyType, AnyValue, Schema};
     use psio::pssz::Pssz;
 
-    /// What is asked. `checker` is the id stored with a key, 8 bytes; the
+    /// What is asked. `checker` is the hash stored with a key, 32 bytes; the
     /// account is a parameter, given as its number.
     const QUERY: &str = "query($name: AccountNumber!) { account(name: $name) { \
                          owner { key checker } active { key checker } \
@@ -589,15 +589,15 @@ mod record {
 
     impl StoredKeysQuery {
         /// From the bytes the service publishes. Refused where the service
-        /// does not answer every stored key with its checker's id as
-        /// bytes: an id is never read from text.
+        /// does not answer every stored key with its checker's hash as
+        /// bytes: a hash is never read from text.
         pub fn of_schema(published: &[u8]) -> Result<Self, anyhow::Error> {
             let schema = GqlSchema::from_bytes(published)
                 .map_err(|e| anyhow!("{SERVICE} publishes no pql schema this tool reads ({e})"))?;
             let query =
                 Query::prepare(&schema, QUERY, None, &Variables::new(), None).map_err(|e| {
                     anyhow!(
-                        "{SERVICE} does not answer an account's keys each with the id of its \
+                        "{SERVICE} does not answer an account's keys each with the hash of its \
                          checker (`key`, `checker`): {e}"
                     )
                 })?;
@@ -615,7 +615,7 @@ mod record {
                     if !bytes_at(&schema.ir, &query.response, &["account", held, member]) {
                         bail!(
                             "{SERVICE} does not answer `{held} {{ {member} }}` as bytes: a \
-                             key's checker is read as the 8 bytes of its id, never from text, a \
+                             key's checker is read as the 32 bytes of its hash, never from text, a \
                              number or an account"
                         );
                     }
@@ -731,14 +731,14 @@ mod record {
         let record = present(value).ok_or_else(not_the_record)?;
         let key = bytes(record, "key")?.to_vec();
         let checker = bytes(record, "checker")?;
-        let checker: CodeId = checker.try_into().map_err(|_| {
+        let checker: Checksum256 = checker.try_into().map_err(|_| {
             anyhow!(
-                "{SERVICE} answered a key's checker in {} bytes: an id is 8 bytes",
+                "{SERVICE} answered a key's checker in {} bytes: a code's hash is 32 bytes",
                 checker.len()
             )
         })?;
-        if checker == [0; 8] {
-            bail!("{SERVICE} answered a key's checker as 8 zero bytes, which name no code");
+        if checker == [0; 32] {
+            bail!("{SERVICE} answered a key's checker as 32 zero bytes, which name no code");
         }
         Ok(StoredKey { key, checker })
     }

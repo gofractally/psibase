@@ -784,21 +784,22 @@ impl Chain {
         }
     }
 
-    /// The id of the code `account` holds on this chain now: the first 8
-    /// bytes of the hash its code row names ([`crate::code_id`]). `None`
-    /// where the account holds no code.
+    /// The hash of the code `account` holds on this chain now: the 32
+    /// bytes its code row names, which are the hash of the code as it is
+    /// stored. `None` where the account holds no code.
     ///
     /// For a claim whose checker is not in the table of key types (a
-    /// verify service of a test's own): `psibase::key_claim(id, data)`.
+    /// verify service of a test's own): `psibase::key_claim(&hash, data)`.
     /// A TRANSACTION'S CLAIM IS NEVER FORMED FROM THE CHECKER ACCOUNT'S
-    /// NUMBER: it names the checker's code by this id. The id is read
+    /// NUMBER: it names the checker's code by this hash. The hash is read
     /// from the chain, as here, and never worked out from a module (the
-    /// same module compressed another way is other code with another id).
-    pub fn code_id_of(&self, account: AccountNumber) -> Option<crate::CodeId> {
+    /// same module compressed another way is other code with another
+    /// hash).
+    pub fn code_hash_of(&self, account: AccountNumber) -> Option<Checksum256> {
         let code = self
             .kv_get::<CodeRow, _>(CodeRow::DB, &crate::code_key(account))
             .expect("a code row the chain wrote")?;
-        (code.codeHash != Checksum256::default()).then(|| crate::code_id(&code.codeHash))
+        (code.codeHash != Checksum256::default()).then_some(code.codeHash)
     }
 
     /// This chain's claim gas record as its state holds it
@@ -813,7 +814,7 @@ impl Chain {
     }
 
     /// THE CLAIM A TRANSACTION CARRIES FOR A PUBLIC KEY, as whoever signs
-    /// reads it from this chain: the id of the code that the default
+    /// reads it from this chain: the hash of the code that the default
     /// checker account of the key's type ([`crate::verifier_for`]) holds
     /// now, and the key ([`crate::key_claim`]). `key` is the DER bytes of
     /// a SubjectPublicKeyInfo.
@@ -822,10 +823,10 @@ impl Chain {
     /// counts for no key (doc/consensus/claims-build.md, 3.3 and 3.4). A
     /// test that signs a transaction by hand takes its claims from here.
     ///
-    /// A key an auth service stored counts by the id stored WITH it. That
-    /// is this id unless the checker's account was given other code after
-    /// the key was stored; a test of that case reads the stored id from
-    /// the auth service's record and forms the claim with
+    /// A key an auth service stored counts by the hash stored WITH it.
+    /// That is this hash unless the checker's account was given other code
+    /// after the key was stored; a test of that case reads the stored hash
+    /// from the auth service's record and forms the claim with
     /// [`crate::key_claim`].
     ///
     /// Panics where no verify service takes the key, or the checker's
@@ -833,10 +834,10 @@ impl Chain {
     #[track_caller]
     pub fn key_claim(&self, key: &[u8]) -> crate::Claim {
         let checker = crate::verifier_for(key).expect("no verify service takes this kind of key");
-        let id = self.code_id_of(checker).unwrap_or_else(|| {
+        let hash = self.code_hash_of(checker).unwrap_or_else(|| {
             panic!("`{checker}` holds no code on this chain: no claim is formed for its keys")
         });
-        crate::key_claim(id, key)
+        crate::key_claim(&hash, key)
     }
 
     /// The packed header of a finished block, as the block has it
