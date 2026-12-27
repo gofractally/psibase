@@ -733,7 +733,6 @@ LISTED = together(
         packages/system/Transact/test/VerifyFlagsService.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
-        packages/user/Supervisor/ui/e2e/client-host.mjs
         packages/user/Supervisor/ui/src/host/answers.applied.fixture.json
         packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
         rust/clpsi/src/checker.rs

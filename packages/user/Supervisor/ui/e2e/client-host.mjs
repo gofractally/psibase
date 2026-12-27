@@ -269,9 +269,9 @@ const pushedEnvelope = (body) => {
  * What a pushed `SignedTransaction` says, in order: `actions` (each `{ sender, service, method, data }`), `claims`
  * (each `{ checker, data }`) and `proofs` (each its bytes). For EVIDENCE: a claim after the signer's own and, at the
  * same place among the proofs, its proof.
- * `checker`: the claim's first 8 bytes AS THEY STAND (the shared reader's `verifier`). They name what checks the claim
- * BY THE ID OF ITS CODE (gofractally/psibase#3275), never by an account: they are read as no number here, and
- * compared with none.
+ * `checker`: the claim's first member AS IT STANDS (the shared reader's `verifier`, 32 bytes). It names what checks
+ * the claim BY THE HASH OF ITS CODE (gofractally/psibase#3275), never by an account: it is read as no number here,
+ * and compared with none.
  */
 const pushedBody = (body) => {
     const { transaction, proofs } = pushedEnvelope(body);
@@ -303,8 +303,8 @@ const transferArgs = (d) => {
 };
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 // (The chain's checker ACCOUNTS, from the one table of them in JavaScript; the one reader in JavaScript of the
-// packed list the node answers of them, and where it is answered; the id of code from its hash; and the one reader of
-// a packed transaction, for what is pushed, above.)
+// packed list the node answers of them, and where it is answered; and the one reader of a packed transaction, for
+// what is pushed, above.)
 import { checkerAccounts } from "../../../CommonApi/common/packages/common-lib/src/verifier.ts";
 import { CHECKERS_PATH, readCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers.ts";
 import { readTransaction } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
@@ -1783,11 +1783,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // transaction's claim and the host asks none for evidence: an app's own checker is code its account
             // holds), and then a transaction with a wrong proof is signed and sent by the host (the bytes are the
             // plugin's: no host reads them) and REFUSED BY THE CHAIN in the mirror's own words, FIRST: that
-            // refusal is what says which code a claim's 8 bytes name (`ranTheMirror`); and one with evidence is
+            // refusal is what says which code a claim's hash names (`ranTheMirror`); and one with evidence is
             // APPLIED through the browser host. WITHOUT THEM THE SHOP'S ACCOUNT HOLDS NO CODE, and then it is THE HOST that refuses, before
             // anything is signed: the plugin names the verify service by its account, and the host writes the
-            // claim's 8 bytes from the code that account holds NOW (gofractally/psibase#3275; src/host/key-ids.ts
-            // `readCodeId`). There is none to write: "evidence: <shop> holds no code", and NOTHING is pushed.
+            // claim's verifier, the hash of the code that account holds NOW (gofractally/psibase#3275;
+            // src/host/key-ids.ts `readCodeHash`). There is none to write: "evidence: <shop> holds no code", and NOTHING is pushed.
             // That mode shows that rule, whatever the proof is.
             const prove = (verify, claim, proof, method = "anything") =>
                 pushedBy(() => shopTab.evaluate((args) => window.plugin.call("prove", args), { method, arguments: [], verify, claim, proof }));
@@ -1811,16 +1811,16 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     `     NOTE EVIDENCE: the supervisor.wasm this chain serves is OLDER than this tree's broker (rust/psibase_broker: it exports no host_lists_verifiers/set_verifiers), so it refuses every evidence: the EVIDENCE steps below will FAIL with "no verify service is known to be ${SHOP}'s" until the chain's Supervisor package carries the tree's supervisor.wasm.`,
                 );
             const hexOf = (bytes) => Buffer.from(bytes).toString("hex");
-            // WHAT A PUSHED CLAIM'S 8 BYTES ARE HELD TO (gofractally/psibase#3275). A claim names what checks it BY
-            // THE ID OF ITS CODE, never by an account.
-            //   - THE SIGNER'S claim: an id the node's list of key checkers answers NOW for one of the table's
+            // WHAT A PUSHED CLAIM'S VERIFIER IS HELD TO (gofractally/psibase#3275). A claim names what checks it BY
+            // THE HASH OF ITS CODE, all 32 bytes, never by an account.
+            //   - THE SIGNER'S claim: a hash the node's list of key checkers answers NOW for one of the table's
             //     checker accounts (`keyCheckerOf`). THE LIST IS READ ANEW JUST BEFORE EACH COMPARISON, never once
             //     for the walk (the code an account holds can be replaced at any block), from this script's own
             //     process, as its other questions to the node are, and AS NOBODY: a request context of its own,
             //     with no cookie of this browser and no token.
-            //   - an EVIDENCE claim: the 8 bytes under which THE NODE RAN THE MIRROR'S CODE in this run
-            //     (`ranTheMirror`). Nobody is asked for them. The node's list is of the table's checker accounts
-            //     alone, and the shop is none of them; and the id is of the code AS IT IS STORED (the tool
+            //   - an EVIDENCE claim: the hash under which THE NODE RAN THE MIRROR'S CODE in this run
+            //     (`ranTheMirror`). Nobody is asked for it. The node's list is of the table's checker accounts
+            //     alone, and the shop is none of them; and the hash is of the code AS IT IS STORED (the tool
             //     compresses a module when it uploads it), so the file this script deploys does not say it either.
             const asNobody = async (ask) => {
                 const nobody = await apiRequest.newContext();
@@ -1834,16 +1834,17 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const CHECKER_ACCOUNTS = new Map(checkerAccounts().map((name) => [accountNumber(name), name]));
             const AS_BYTES = "application/octet-stream";
             /**
-             * THE SIGNER'S CLAIM (`claim.checker`, 8 bytes) against the list the node answers NOW: `GET
+             * THE SIGNER'S CLAIM (`claim.checker`, 32 bytes) against the list the node answers NOW: `GET
              * /common/checkers` of transact's host, asked for as bytes, read by common-lib's own reader of the packed
              * list (no parser of this script's). What makes an answer the list is the rule of
              * doc/src/specifications/app-architecture/client-plugins/hosts.md, "Which code checks a key": status 200
              * with the media type of bytes. Answers the NAME of the checker account of the table that holds the code
-             * of that id (a name to show: it is compared with nothing).
+             * of that hash (a name to show: it is compared with nothing). Two hashes are the same where all 64
+             * digits of both are.
              * FAILS THE STEP IN WORDS THAT SAY WHICH IT WAS: the list DID NOT COME (not reached, another status,
-             * not bytes, bytes that are no packed list), or the claim carries AN ID NO CHECKER ACCOUNT HOLDS now.
-             * (An account's record may hold, beside a key, the id from before its checker account was given other
-             * code. This walk makes its account and replaces no checker's code, so the list's id it is.)
+             * not bytes, bytes that are no packed list), or the claim carries A HASH NO CHECKER ACCOUNT HOLDS now.
+             * (An account's record may hold, beside a key, the hash from before its checker account was given other
+             * code. This walk makes its account and replaces no checker's code, so the list's hash it is.)
              */
             const keyCheckerOf = async (claim, which) => {
                 const from = `https://transact.${root}${CHECKERS_PATH}`;
@@ -1859,37 +1860,36 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 } catch (e) {
                     throw new Error(`${which}: THE LIST OF KEY CHECKERS DID NOT COME (GET ${from}): ${String(e?.message ?? e).slice(0, 240)}`);
                 }
-                const id = hexOf(claim.checker);
-                const holder = listed.find((checker) => CHECKER_ACCOUNTS.has(checker.account) && hexOf(checker.codeId) === id);
-                const now = listed.map((checker) => `${CHECKER_ACCOUNTS.get(checker.account) ?? `account #${checker.account}`} ${hexOf(checker.codeId)}`).join(", ") || "no entry";
-                expect(holder, `${which} carries AN ID NO CHECKER ACCOUNT HOLDS now: ${id}; the node's list: ${now}`);
+                const hash = hexOf(claim.checker);
+                const holder = listed.find((checker) => CHECKER_ACCOUNTS.has(checker.account) && hexOf(checker.codeHash) === hash);
+                const now = listed.map((checker) => `${CHECKER_ACCOUNTS.get(checker.account) ?? `account #${checker.account}`} ${hexOf(checker.codeHash)}`).join(", ") || "no entry";
+                expect(holder, `${which} carries A HASH NO CHECKER ACCOUNT HOLDS now: ${hash}; the node's list: ${now}`);
                 return CHECKER_ACCOUNTS.get(holder.account);
             };
             /**
-             * AN EVIDENCE CLAIM'S 8 BYTES (`claim.checker`), AND WHY THEY ARE BELIEVED: THE CHAIN'S WORD BY WHAT IT
-             * DOES. The node finds the code that checks a claim BY those 8 bytes and runs it. In the step of the
+             * AN EVIDENCE CLAIM'S HASH (`claim.checker`, 32 bytes), AND WHY IT IS BELIEVED: THE CHAIN'S WORD BY WHAT
+             * IT DOES. The node finds the code that checks a claim BY that hash and runs it. In the step of the
              * WRONG proof (`wrongProofStep`; with code on the shop's account it runs BEFORE the steps that lean on
              * it) the node refused the push IN THE MIRROR'S OWN WORDS ("the proof is not the claim's bytes in
-             * reverse order"): what it found under that push's 8 bytes and ran is the mirror's code. That step keeps
-             * those 8 bytes in `mirrorRanAs`, and ONLY WHERE IT PASSED. A later push's evidence claim is held to the
-             * SAME 8 bytes here; that the chain then applies it with the right proof is the step's own check.
+             * reverse order"): what it found under that push's hash and ran is the mirror's code. That step keeps
+             * the hash in `mirrorRanAs`, and ONLY WHERE IT PASSED. A later push's evidence claim is held to the
+             * SAME hash here, all of it; that the chain then applies it with the right proof is the step's own check.
              * FAILS THE STEP IN WORDS THAT SAY WHICH IT WAS: NOT JUDGED (the step of the wrong proof did not pass in
-             * this run, so nothing says which code any id names); 8 ZERO BYTES (they name no code); THE NUMBER OF THE
-             * SHOP'S ACCOUNT (the form that left, in which a claim named its checker's account); or OTHER BYTES than
-             * the ones the mirror's code ran under.
-             * PLANTS, each red at its own words: `mirrorRanAs` never kept; `/[^0]/` held the other way round; the
-             * account's number held with `===`; `mirrorRanAs` kept from the SIGNER's claim of that push.
+             * this run, so nothing says which code any hash names); 32 ZERO BYTES (they name no code); or OTHER
+             * BYTES than the ones the mirror's code ran under. (No part of a hash is read as a number: an account's
+             * number in its place is other bytes, and is refused as that.)
+             * PLANTS, each red at its own words: `mirrorRanAs` never kept; `/[^0]/` held the other way round;
+             * `mirrorRanAs` kept from the SIGNER's claim of that push.
              */
             let mirrorRanAs;
             const ranTheMirror = (claim, which) => {
-                const id = hexOf(claim.checker);
-                expect(mirrorRanAs !== undefined, `${which}: NOT JUDGED: the step "${wrongProofStep.slice(0, 60)}…" did not pass in this run, so nothing says which code the 8 bytes ${id} name`);
-                expect(/[^0]/.test(id), `${which} carries 8 ZERO BYTES: they name no code`);
-                expect(claim.checker.readBigUInt64LE(0) !== SHOP_N, `${which} carries THE NUMBER OF THE ACCOUNT ${SHOP} (${id}): a claim names its checker by the id of its code, never by an account`);
-                expect(id === mirrorRanAs, `${which} carries ${id}; the node ran the mirror's code under ${mirrorRanAs}`);
-                return id;
+                const hash = hexOf(claim.checker);
+                expect(mirrorRanAs !== undefined, `${which}: NOT JUDGED: the step "${wrongProofStep.slice(0, 60)}…" did not pass in this run, so nothing says which code the hash ${hash} names`);
+                expect(/[^0]/.test(hash), `${which} carries 32 ZERO BYTES: they name no code`);
+                expect(hash === mirrorRanAs, `${which} carries ${hash}; the node ran the mirror's code under ${mirrorRanAs}`);
+                return hash;
             };
-            /** The host's own refusal of evidence whose verify service's account holds no code (src/host/consent.ts, EVIDENCE; key-ids.ts `readCodeId`). */
+            /** The host's own refusal of evidence whose verify service's account holds no code (src/host/consent.ts, EVIDENCE; key-ids.ts `readCodeHash`). */
             const NO_CODE = new RegExp(`evidence: ${SHOP} holds no code`);
             // A claim the mirror service accepts with this proof: the proof is the claim's bytes in reverse.
             const CLAIM_TEXT = "a deposit of 7";
@@ -1902,8 +1902,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `the host: ${said(result).slice(0, 120)}; nothing pushed`;
             };
             const rightProofStep = accepting
-                ? "EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof; the claim's 8 bytes are the ones under which the node ran the mirror's code (the step of the WRONG proof), and THE CHAIN APPLIES IT"
-                : "EVIDENCE: the shop's account holds NO CODE, and the host writes an evidence claim's 8 bytes from the code its account holds: the shop's own transaction with a claim for its own account is REFUSED BY THE HOST in its own words, and NOTHING is pushed";
+                ? "EVIDENCE (NOT RUN as a hold): the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof; the claim's hash is the one under which the node ran the mirror's code (the step of the WRONG proof), and THE CHAIN APPLIES IT"
+                : "EVIDENCE (NOT RUN as a hold): the shop's account holds NO CODE, and the host writes an evidence claim's hash from the code its account holds: the shop's own transaction with a claim for its own account is REFUSED BY THE HOST in its own words, and NOTHING is pushed";
             const wrongProofStep = accepting
                 ? "EVIDENCE: a WRONG proof is the plugin's bytes all the same: the host signs and sends it, and THE CHAIN's verify service refuses it in the mirror's own words: nothing is applied"
                 : "EVIDENCE: with a WRONG proof it is the same refusal: the host reads no proof, and refuses evidence for an account without code before anything is signed; NOTHING is pushed";
@@ -1916,11 +1916,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(p.actions.length >= 1 && p.actions.at(-1).service === SHOP_N && p.actions.at(-1).sender === ME, `the pushed actions are ${words(sent)}`);
                 expect(p.claims.length === 2 && p.proofs.length === 2, `pushed ${p.claims.length} claim(s) and ${p.proofs.length} proof(s)`);
                 const checkedBy = await keyCheckerOf(p.claims[0], "the first claim (the signer's key)");
-                const id = ranTheMirror(p.claims[1], "the second claim (the evidence)");
+                const hash = ranTheMirror(p.claims[1], "the second claim (the evidence)");
                 expect(hexOf(p.claims[1].data) === CLAIM, `the second claim's bytes are ${hexOf(p.claims[1].data)}`);
                 expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
                 expect(result.ok && applied(p), `the chain refused it: ${result.ok ? JSON.stringify(p.error) : said(result)}`);
-                return `claims: [the signer's key (${p.claims[0].data.length} bytes, checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (checked by the code of the id ${id}: the mirror's, by its refusal of the wrong proof)]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; APPLIED (the node answered ${p.status})`;
+                return `claims: [the signer's key (${p.claims[0].data.length} bytes, checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (checked by the code of the hash ${hash}: the mirror's, by its refusal of the wrong proof)]; proofs: [a signature of ${p.proofs[0].length} bytes, the plugin's "${PROOF}"]; APPLIED (the node answered ${p.status})`;
             });
             const wrongProof = () => step(wrongProofStep, async () => {
                 // (The code, and nothing else: no flag is set for it. Deployed by the step that runs first where there is code to deploy.)
@@ -1935,15 +1935,15 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // The refusal is the chain's, not the host's: the host said nothing against it.
                 expect(!/^host: |evidence: /.test(said(result)), `refused by the host, not the chain: ${said(result)}`);
                 expect(/proof is not the claim's bytes in reverse order/.test(`${said(result)} ${JSON.stringify(p.error)}`), `refused, but not by the verify service: ${said(result)} | ${JSON.stringify(p.error).slice(0, 300)}`);
-                // THE NODE RAN THE MIRROR'S CODE UNDER THESE 8 BYTES (`ranTheMirror`): kept here, after the last check of this step.
+                // THE NODE RAN THE MIRROR'S CODE UNDER THIS HASH (`ranTheMirror`): kept here, after the last check of this step.
                 mirrorRanAs = hexOf(p.claims[1].checker);
-                return `the node: ${said(result).slice(0, 160)}; the evidence claim's 8 bytes: ${mirrorRanAs}`;
+                return `the node: ${said(result).slice(0, 160)}; the evidence claim's hash: ${mirrorRanAs}`;
             });
             // WITH CODE ON THE SHOP'S ACCOUNT THE WRONG PROOF GOES FIRST: the step of the right proof, and ATTACHED
             // below, lean on it by name (`ranTheMirror`). Without code the two refusals come in the order of their words.
             for (const run of accepting ? [wrongProof, rightProof] : [rightProof, wrongProof]) await run();
 
-            await step("EVIDENCE: without evidence the same call is a plain transaction: one claim and one proof, the signer's", async () => {
+            await step("EVIDENCE (NOT RUN as a hold): without evidence the same call is a plain transaction: one claim and one proof, the signer's", async () => {
                 const { result, sent } = await prove("", "", "");
                 expect(sent.length === 1 && sent[0].claims?.length === 1 && sent[0].proofs?.length === 1, `pushed ${sent.length}; claims ${sent[0]?.claims?.length}, proofs ${sent[0]?.proofs?.length}`);
                 const checkedBy = await keyCheckerOf(sent[0].claims[0], "the claim (the signer's key)");
@@ -1975,7 +1975,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const OTHER_N = accountNumber(OTHER);
             const proveWith = (args) => pushedBy(() => otherTab.evaluate((args) => window.plugin.call("prove_with", args), { method: "anything", their_method: "", claim: CLAIM, proof: PROOF, ...args }));
             const attachedStep = accepting
-                ? `ATTACHED: ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches ${SHOP}'s own verifier's claim: it is signed UNASKED and pushed with the signer's claim first, then the attached claim and proof; every action is ${OTHER}'s`
+                ? `ATTACHED (NOT RUN as a hold): ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches ${SHOP}'s own verifier's claim: it is signed UNASKED and pushed with the signer's claim first, then the attached claim and proof; every action is ${OTHER}'s`
                 : `ATTACHED: ${OTHER}'s page, ${OTHER}'s own action, and ${SHOP}'s plugin, handed the transaction, attaches a claim for ${SHOP}'s own account, which holds NO CODE: REFUSED BY THE HOST in its own words, and NOTHING is pushed`;
             await step(attachedStep, async () => {
                 expect(!!otherTab, `the page of ${OTHER} was not opened`);
@@ -1993,12 +1993,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(p.actions.filter((a) => !isRefill(a) && !isRefresh(a)).every((a) => a.service === OTHER_N && a.sender === ME), `the pushed actions are ${words(sent)}`);
                 expect(p.claims?.length === 2 && p.proofs?.length === 2, `pushed ${p.claims?.length} claim(s) and ${p.proofs?.length} proof(s)`);
                 const checkedBy = await keyCheckerOf(p.claims[0], "the first claim (the signer's key)");
-                const id = ranTheMirror(p.claims[1], "the second claim (the attached evidence)");
+                const hash = ranTheMirror(p.claims[1], "the second claim (the attached evidence)");
                 expect(hexOf(p.claims[1].data) === CLAIM, `the second claim's bytes are ${hexOf(p.claims[1].data)}`);
                 expect(p.proofs[1].toString("utf8") === PROOF, `the second proof is ${hexOf(p.proofs[1]).slice(0, 80)}`);
                 // (Whether the chain applies it is the chain's: ${OTHER}'s account runs no service here. The host said nothing against it.)
                 expect(!/^host: |evidence: |declined: /.test(words_), `refused by the host: ${words_}`);
-                return `claims: [the signer's key (checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin, checked by the code of the id ${id}: the mirror's, by its refusal of the wrong proof)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
+                return `claims: [the signer's key (checked by the code ${checkedBy} holds), ${SHOP} "${CLAIM_TEXT}" (attached by ${SHOP}'s plugin, checked by the code of the hash ${hash}: the mirror's, by its refusal of the wrong proof)]; actions: ${words(sent)}; the node: ${words_.slice(0, 100)}`;
             });
             await step(`ATTACHED: refused, and NOTHING is pushed: ${OTHER}'s plugin attaching ${SHOP}'s verifier ITSELF; ${SHOP}'s plugin attaching a key verifier or another app's account; and the two that cannot share a transaction: attached evidence and the other plugin's own ACTION`, async () => {
                 const refused = [];
