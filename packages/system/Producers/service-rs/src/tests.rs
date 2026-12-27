@@ -1495,6 +1495,59 @@ fn what_cannot_be_decided_is_refused(chain: psibase::Chain) -> Result<(), psibas
     Ok(())
 }
 
+/// The claim of a block key: the code that checks its kind, and the key.
+fn claim_of(key: &SigningKey) -> Claim {
+    Claim {
+        service: verifier_for(&public(key)).unwrap(),
+        rawData: public(key).into(),
+    }
+}
+
+/// `account` registers the block key `key`, with the proof that it holds
+/// it.
+fn register_key(
+    chain: &Chain,
+    account: AccountNumber,
+    key: &SigningKey,
+) -> Result<(), psibase::Error> {
+    let claim = claim_of(key);
+    let proof = sign(key, &candidate_key_digest(account, &claim));
+    send(
+        chain,
+        registering(account, &address(account), &claim, &proof),
+    )
+    .get()
+}
+
+fn taking(account: AccountNumber) -> Action {
+    door(account, "takeKey", &())
+}
+
+/// The key of `account`'s seat in a set.
+fn key_in(consensus: &Consensus, account: AccountNumber) -> Claim {
+    let seats = consensus.data.producers();
+    let seat = seats.iter().find(|seat| seat.name == account);
+    seat.expect("a seat").auth.clone()
+}
+
+fn key_in_force(chain: &Chain, account: AccountNumber) -> Claim {
+    key_in(&status(chain).consensus.current, account)
+}
+
+/// `KeyTaken` as it is said, to anybody, of `account` taking `key` in
+/// `block`.
+fn taken(block: u32, account: AccountNumber, key: &SigningKey) -> Said {
+    to_anybody(
+        block,
+        ProducersUi::KeyTaken {
+            account,
+            keyService: claim_of(key).service,
+            keyId: sha256(&psio::to_pssz(&claim_of(key))),
+            block,
+        },
+    )
+}
+
 /// S19. A PRODUCER TAKES ITS OWN NEW KEY, ALONE, AND ONCE A DAY. A
 /// producer in force that has registered another key, with the proof that
 /// it holds it, takes it with `takeKey`: nobody votes, the set that is
@@ -1525,40 +1578,9 @@ fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error>
     const IN_FORCE_ALREADY: &str = "is the key in force";
     const ONCE_A_DAY: &str = "takes a key of its own at most once a day";
 
-    let claim_of = |key: &SigningKey| Claim {
-        service: verifier_for(&public(key)).unwrap(),
-        rawData: public(key).into(),
-    };
-    // `account` registers `key`, with the proof that it holds it.
-    let register_key = |account: AccountNumber, key: &SigningKey| {
-        let claim = claim_of(key);
-        let proof = sign(key, &candidate_key_digest(account, &claim));
-        send(
-            &chain,
-            registering(account, &address(account), &claim, &proof),
-        )
-        .get()
-    };
-    let taking = |account: AccountNumber| door(account, "takeKey", &());
+    let register_key = |account, key: &SigningKey| register_key(&chain, account, key);
     let take = |account: AccountNumber| send(&chain, taking(account));
-    // The key of `account`'s seat in a set.
-    let key_in = |consensus: &Consensus, account: AccountNumber| -> Claim {
-        let seats = consensus.data.producers();
-        let seat = seats.iter().find(|seat| seat.name == account);
-        seat.expect("a seat").auth.clone()
-    };
-    let key_in_force = |account: AccountNumber| key_in(&status(&chain).consensus.current, account);
-    let taken = |block: u32, account: AccountNumber, key: &SigningKey| {
-        to_anybody(
-            block,
-            ProducersUi::KeyTaken {
-                account,
-                keyService: claim_of(key).service,
-                keyId: sha256(&psio::to_pssz(&claim_of(key))),
-                block,
-            },
-        )
-    };
+    let key_in_force = |account: AccountNumber| key_in_force(&chain, account);
 
     network(&chain, &[B], false)?;
     chain.new_account(X)?;
@@ -1645,6 +1667,84 @@ fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error>
     unregister(&chain, B).get()?;
     assert_eq!(last_own_key(&chain, B), None);
     assert!(last_own_key(&chain, A).is_some());
+    Ok(())
+}
+
+/// S22. A KEY TAKEN AND A SET DECIDED IN ONE BLOCK ARE BOTH KEPT, in
+/// either order. A change made in a block starts from the change that
+/// block already made, so neither undoes the other.
+///
+/// The key first: B takes the key it registered and, in the same block,
+/// gives the yes that decides a set of three. The decided set has B's
+/// seat with the key B took, as the service has said (`KeyTaken`) and
+/// recorded (the time of it).
+///
+/// The set first: B's yes decides a set of four and, in the same block, A
+/// takes the key it registered. The decided set is the four, with A's
+/// new key.
+///
+/// Faults it catches: a decided set that takes every producer's seat
+/// from the set in force (the key taken in that block is lost, and the
+/// producer is held to a day before it can take it again); a key taken
+/// into the set in force when the block has decided another (the decided
+/// set is gone, and its decision has ended as made).
+#[psibase::test_case(packages("Producers"))]
+fn a_key_taken_and_a_set_decided_in_one_block(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let in_block = |action: Action| Sent(push_in_block(&chain, vec![action], &[])).get();
+
+    network(&chain, &[B], false)?;
+    candidate(&chain, C)?;
+    candidate(&chain, D)?;
+    let (of_a, of_b) = (key(21), key(22));
+    register_key(&chain, A, &of_a)?;
+    register_key(&chain, B, &of_b)?;
+
+    // THE KEY FIRST. A opens the set of three: one yes of the two needed.
+    let three = propose(&chain, A, set_of(false, &[A, B, C])).get()?;
+    assert_eq!(pending(&chain), None);
+    said(&chain);
+    let (block, at) = here(&chain);
+    in_block(taking(B))?;
+    in_block(voting(B, three, YES))?;
+    assert_eq!(ended(&chain, three), Some((APPLIED, 2, 0)));
+    let next = status(&chain).consensus.next.expect("the set of three");
+    assert_eq!(next.blockNum, block);
+    assert_eq!(names(&next.consensus), vec![A, B, C]);
+    assert_eq!(
+        key_in(&next.consensus, B),
+        claim_of(&of_b),
+        "the set decided after B took its key has lost that key"
+    );
+    assert_eq!(key_in(&next.consensus, A), Claim::default());
+    assert_eq!(key_in(&next.consensus, C), Claim::default());
+    assert_eq!(last_own_key(&chain, B), Some(at));
+    settle(&chain);
+    assert!(said(&chain).contains(&taken(block, B, &of_b)));
+    assert_eq!(in_force(&chain), vec![A, B, C]);
+    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
+
+    // THE SET FIRST. A opens the set of four: one yes of the two needed
+    // of three.
+    let four = propose(&chain, A, set_of(false, &[A, B, C, D])).get()?;
+    assert_eq!(pending(&chain), None);
+    let (block, at) = here(&chain);
+    in_block(voting(B, four, YES))?;
+    in_block(taking(A))?;
+    assert_eq!(ended(&chain, four), Some((APPLIED, 2, 0)));
+    let next = status(&chain).consensus.next.expect("the set of four");
+    assert_eq!(next.blockNum, block);
+    assert_eq!(
+        names(&next.consensus),
+        vec![A, B, C, D],
+        "the key A took has undone the set decided before it"
+    );
+    assert_eq!(key_in(&next.consensus, A), claim_of(&of_a));
+    assert_eq!(key_in(&next.consensus, B), claim_of(&of_b));
+    assert_eq!(last_own_key(&chain, A), Some(at));
+    settle(&chain);
+    assert_eq!(in_force(&chain), vec![A, B, C, D]);
+    assert_eq!(key_in_force(&chain, A), claim_of(&of_a));
+    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
     Ok(())
 }
 
