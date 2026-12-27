@@ -5441,12 +5441,23 @@ node asks them is below ("What a check costs a node").
       indexer, after a transaction is settled, with the root the indexer reports
       (`save_event_merkle_root` of `packages/system/Transact/service-rs/src/state.rs`;
       `saveEventMerkleRoot` of `packages/system/Transact/src/Transact.cpp`). It reads
-      the row, sets that one member and puts the row. That is by reading. SEEN BY A
-      RUN of the tests of `psizam` and `psinode-native` with the rule in and the root
-      NOT allowed: nothing failed but two tests whose own scripts write the root. No
-      chain of those tests has an event indexer, so the stored `Transact` wrote no
-      root there; and no service of those tests, the stored system services among
-      them, writes any member of the row but the change (`Producers`).
+      the row, sets that one member and puts the row. SEEN BY TWO RUNS of the tests
+      of the service `verify-p384`, each of which boots a chain from a package set,
+      on the tester program built with the rule (macOS, arm64). With the rule as it
+      is: 6 passed, 0 failed, the chain of the development set and that of the
+      production set among them. With the root NOT allowed, on the chain of the
+      development set: the first transaction pushed after the boot's first block was
+      refused, `a service writes only the pending change and the root of events of
+      the status row: the rest is the node's`. So a service of that chain writes the
+      root after a transaction, and no service of those chains writes any other
+      member that is the node's. The refusal does not name the service: that it is
+      `Transact` is by reading, the two functions above being the only writers of
+      that member in the repository. AND SEEN BY A RUN of the tests of `psizam` and
+      `psinode-native` (x86-64 Linux) with the rule in and the root NOT allowed:
+      nothing failed but two tests whose own scripts write the root. No chain of
+      those tests has an event indexer, so the stored `Transact` wrote no root
+      there; and no service of those tests, the stored system services among them,
+      writes any member of the row but the change (`Producers`).
       Tests (`tests/replaced_change.rs`):
       `a_service_writes_only_the_change_and_the_event_root_of_the_status_row` (one
       put for each member of the node's, alone and with the two a service writes
