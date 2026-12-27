@@ -31,6 +31,22 @@
 // vault's frame beside it saying that IT is not kept apart (`vaultSaid`: a
 // browser that shares storage, in which no page of this origin was opened
 // yet). Nothing a frame writes under any other name says anything about it.
+//
+// WHO SETS AND DELETES THE COOKIE (gofractally/psibase#3415). A DOCUMENT WHOSE
+// STORAGE IS NOT THE SIGN-IN PAGES' OWN NEITHER SETS NOR DELETES IT BY A RECORD
+// THAT IS ONLY ITS OWN. The record's writers set it while the record lists an
+// account and delete it when it lists none (sign-in/device.ts `markByRecord`),
+// and only where `seesOwnPage` says the record they wrote is the pages': a page
+// at the top, or a frame that finds the pages' mark. A frame kept apart writes
+// a copy under the record's name (above), and that copy says nothing of what
+// the pages know. An app the dock showed after a return (`seedFromDock`, which
+// records the choice in a copy that lists no account) deleted the cookie by
+// it. In an installed page on an iPhone the start after that made no quiet
+// round and rested at the dock's note. (That this line is why is named by
+// reading: no walk reads the cookie itself.)
+// ONE OTHER WRITER, WHICH ONLY SETS: the frame an account arrives in (arrive.ts;
+// arrived-list.ts `record`), kept apart or not. An account that has just
+// arrived is known to this browser, whatever storage that frame sees.
 
 /** This origin's own pages' mark, in the storage they see. It says nothing but that it is there. */
 const OWN_PAGE = "psibase.own-page.v1";
