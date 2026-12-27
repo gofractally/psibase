@@ -13,7 +13,7 @@
 //! compiler keeps where. A line added or taken away above that place
 //! changes one byte of the module, also where the change is a comment. So
 //! a change of this file that moves its lines rides a commit that builds
-//! the stored module again (`build.sh`; `tools/check-stored-modules.py`
+//! the stored module again (`tools/check-stored-modules.py --store`; it
 //! says whether the stored file is what the tree builds).
 
 #[psibase::service_tables]

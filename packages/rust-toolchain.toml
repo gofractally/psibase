@@ -14,6 +14,12 @@
 # unless RUSTUP_TOOLCHAIN names another. It is here so that a developer
 # working in packages/ gets the compiler of record, and as the one place
 # that says which it is.
+#
+# tools/check-stored-modules.py reads the channel here and names it for every
+# build of a stored service module (RUSTUP_TOOLCHAIN), wherever that build is
+# started. rust/node/conformance/asker/rust-toolchain.toml and
+# rust/node/conformance/sdk/rust-toolchain.toml are links to this file:
+# those two services are stored modules too.
 [toolchain]
 channel = "1.100.0"
 targets = ["wasm32-wasip1", "wasm32-unknown-unknown"]

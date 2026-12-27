@@ -8,11 +8,11 @@
 //! The chain is the one of `native_functions.rs` with the services beside
 //! it: a `transact` that does nothing, the conformance service (which
 //! calls `db` and uses the handle it is given), and the Rust services.
-//! `tests/data/*-service.wasm` are the built services (each crate's
-//! `build.sh` rebuilds its own; `db`'s stores it too). These tests run the
-//! stored modules: a change of a service's source shows here only after
-//! its script (for `db`, `packages/system/Db/service-rs/build.sh`) is run
-//! again.
+//! `tests/data/*-service.wasm` are the built services
+//! (`tools/check-stored-modules.py` builds each again and says whether the
+//! stored file is that; `--store NAME` writes it over the stored file).
+//! These tests run the stored modules: a change of a service's source
+//! shows here only after its module is stored again.
 
 mod common;
 use common::Scratch;
@@ -10600,7 +10600,7 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
 // Rust service of a shared account (packages/system/MultiAuth/service;
-// its `build.sh` stores the module), through the Rust transact, accounts,
+// its module is stored in tests/data), through the Rust transact, accounts,
 // setcode and verify services. What it calls beside those has no stored
 // module and is stood in by a module that answers one packed value:
 // `roles` (the registry it tells an account's members to, which answers
