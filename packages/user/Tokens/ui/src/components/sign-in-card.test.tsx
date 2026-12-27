@@ -179,7 +179,7 @@ describe("the wallet's page", () => {
     });
 
     it("for somebody: no card, and nothing is asked", async () => {
-        world.user = "nora";
+        world.user = "alice";
         const { Layout } = await loaded();
         const markup = drawn(<Layout />);
         expect(markup).toContain('role="status"');
