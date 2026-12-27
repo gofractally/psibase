@@ -109,7 +109,10 @@ describe("an account that is logged in to again is no longer noted as signed out
 // the three that admit an account ask it: `signedInAs` (here), the switching page (switch.test.ts) and the chooser's
 // own entering (account-rows.test.ts).
 describe("whether an account is in on this browser (`inHere`): held, and not signed out by the dock", () => {
-    beforeEach(() => window.localStorage.clear());
+    beforeEach(() => {
+        window.localStorage.clear();
+        takeSignedOut();
+    });
 
     it("IN: listed with its key and no mark. Not in: listed with no key here, and a name that is not listed", () => {
         keep(two());
@@ -121,10 +124,42 @@ describe("whether an account is in on this browser (`inHere`): held, and not sig
         markSignedOut("alice1", true);
         expect([inHere("alice1"), loadDevice().accounts[0].held]).toEqual([false, undefined]);
     });
+
+    // THE DOCK'S WORD WHERE THE RECORD COULD NOT BE WRITTEN (../left-list.ts `notedSignedOut`): the frame that signed
+    // the account out keeps its record apart from this one, and no sign-in page has started since to take the note up.
+    it("NOT IN WHERE THE NOTE OF ITS SIGN-OUT STANDS AND THIS RECORD HAS NO MARK. The note is read and LEFT, and the record is not written: taking it up is the sign-in page's, as it starts", () => {
+        keep(two());
+        noteSignedOut("alice1");
+        expect({ in: inHere("alice1"), marked: signedOutHere("alice1"), record: kept(), noted: takeSignedOut() }).toEqual({ in: false, marked: false, record: two(), noted: ["alice1"] });
+    });
+
+    it("THE NOTE OF ANOTHER ACCOUNT'S SIGN-OUT changes nothing for one that is in", () => {
+        keep({ ...two(), accounts: [two().accounts[0], { name: "bobby2", sequence: 0, credentialId: "bb" }] });
+        noteSignedOut("bobby2");
+        expect([inHere("alice1"), inHere("bobby2")]).toEqual([true, false]);
+    });
+
+    it("BY THE ACCOUNT'S NUMBER: a note that writes a hashed name the other way than this record does names the same account", () => {
+        keep({ current: HASHED_TEXT, accounts: [{ name: HASHED_TEXT, sequence: 0 }, { name: "alice1", sequence: 0 }], apps: {} });
+        expect([inHere(HASHED_TEXT), inHere("alice1")]).toEqual([true, true]);
+        noteSignedOut(HASHED);
+        expect([inHere(HASHED_TEXT), inHere("alice1")]).toEqual([false, true]);
+    });
+
+    it("IN AGAIN BY ITS OWN LOG-IN, which writes its entry anew as held and drops the note (`rememberOnDevice`); the other account, whose note stands, is not", () => {
+        keep({ ...two(), accounts: [two().accounts[0], { name: "bobby2", sequence: 0, credentialId: "bb" }] });
+        noteSignedOut("alice1");
+        noteSignedOut("bobby2");
+        rememberOnDevice({ name: "alice1", ownerSeq: "0", activeSeq: "0" }, false);
+        expect([inHere("alice1"), inHere("bobby2")]).toEqual([true, false]);
+    });
 });
 
 describe("who this browser is signed in as (`signedInAs`), which is who the wallet, the network's front page and the dock are entered as while none is chosen for them (`accountFor`)", () => {
-    beforeEach(() => window.localStorage.clear());
+    beforeEach(() => {
+        window.localStorage.clear();
+        takeSignedOut();
+    });
 
     /** Two accounts with their keys, alice1 in front; no app has an account chosen for it. */
     const both = () => ({
@@ -151,6 +186,18 @@ describe("who this browser is signed in as (`signedInAs`), which is who the wall
     it("ANOTHER account's sign-out changes nothing for the one in front", () => {
         keep(both());
         markSignedOut("bobby2", true);
+        expect(doors()).toEqual(["alice1", "alice1", "alice1", "alice1"]);
+    });
+
+    it("NOBODY WHERE THE NOTE OF THAT ACCOUNT'S SIGN-OUT STANDS AND THIS RECORD HAS NO MARK (the dock's word, not yet taken up): not that account and not the other one; the note is left", () => {
+        keep(both());
+        noteSignedOut("alice1");
+        expect({ doors: doors(), noted: takeSignedOut() }).toEqual({ doors: [undefined, undefined, undefined, undefined], noted: ["alice1"] });
+    });
+
+    it("THE NOTE OF ANOTHER ACCOUNT'S SIGN-OUT changes nothing for the one in front", () => {
+        keep(both());
+        noteSignedOut("bobby2");
         expect(doors()).toEqual(["alice1", "alice1", "alice1", "alice1"]);
     });
 });

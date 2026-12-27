@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What the vault's frame was asked (its ops), and the accounts the plugins say the app was entered as before. */
 const seen = vi.hoisted(() => ({ vault: [] as string[], connected: [] as string[] }));
@@ -84,14 +84,17 @@ const context = (): PageContext => ({
     listed: () => undefined,
 });
 
+const at = (more = "") => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.net.test/sign-in.html?step=account&app=tokens&path=%2F${more}`);
 /** The accounts step, loaded at its address (`more`: the rest of it) and run to where it stands. */
 const run = async (more = "") => {
-    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.net.test/sign-in.html?step=account&app=tokens&path=%2F${more}`);
+    at(more);
     document.body.innerHTML = BODY;
     vi.resetModules();
     const { runAccountStep } = await import("./account");
     await runAccountStep(context());
 };
+/** THE NOTES OF THIS HOST (../left-list.ts), as the page's own scripts read and write them: the frame under the dock's page notes a sign-out there. */
+const notes = () => import("../left-list");
 const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>("#acct-list button"));
 const labels = () => rows().map((row) => row.textContent);
 /** The press is over: the page was asked for something, or the step stands on a screen of its own again. */
@@ -114,9 +117,18 @@ const form = () => ({
     focus: document.activeElement?.id,
 });
 
-beforeEach(() => {
+// THE STEP AND ALL IT IMPORTS ARE LOADED ONCE BEFORE THE FIRST TEST. Each test loads the step anew (`run`), and the
+// first load is the one that reads and prepares every file: on a busy machine that alone took the first test to the
+// runner's five seconds (seen once, at a load of 98). Loaded here, it is on no test's clock.
+beforeAll(async () => {
+    at();
+    await import("./account");
+});
+beforeEach(async () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
+    at();
+    (await notes()).takeSignedOut();
     did = [];
     seen.vault.length = 0;
     seen.connected = [];
@@ -181,6 +193,24 @@ describe("A ROW DRAWN WHILE THE ACCOUNT WAS IN, AND PRESSED AFTER THE DOCK SIGNE
     it("AN ACCOUNT THAT IS STILL IN is entered as before, and the vault is told it was chosen for the app", async () => {
         keep([PAT]);
         await run();
+        await press("Continue as pat");
+        expect({ did, vault: seen.vault }).toEqual({ did: ["app entered as pat"], vault: ["pk/chosen"] });
+    });
+
+    // (The frame under the dock's page keeps its record apart from this page's: the sign-out is in no record this page
+    // reads, and the note of it is the dock's word here. ../left-list.ts `notedSignedOut`.)
+    it("SIGNED OUT WHERE THIS PAGE'S RECORD COULD NOT BE WRITTEN, the note of it standing: the row's press is the account's log-in all the same. The app is NOT entered, the vault is not told, and the note is left for the sign-in page that starts next", async () => {
+        keep([PAT, KAY]);
+        await run();
+        (await notes()).noteSignedOut("pat");
+        await press("Continue as pat");
+        expect({ did, vault: seen.vault, noted: (await notes()).takeSignedOut() }).toEqual({ did: ["log in pat"], vault: [], noted: ["pat"] });
+    });
+
+    it("the note of ANOTHER account's sign-out: the account that is in is entered as before", async () => {
+        keep([PAT, KAY]);
+        await run();
+        (await notes()).noteSignedOut("kay");
         await press("Continue as pat");
         expect({ did, vault: seen.vault }).toEqual({ did: ["app entered as pat"], vault: ["pk/chosen"] });
     });

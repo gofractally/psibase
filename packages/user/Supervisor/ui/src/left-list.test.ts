@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { endLeft, endOwn, forgetKeyStands, forgetLeft, forgetSignedOut, namesIn, noteKeyStands, noteLeft, noteSignedOut, takeKeyStands, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
+import { endLeft, endOwn, forgetKeyStands, forgetLeft, forgetSignedOut, namesIn, noteKeyStands, noteLeft, noteSignedOut, notedSignedOut, takeKeyStands, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
 
 /** A name that is stored hashed (its code does not fit the number), and the other way it is written: the text of its number. */
 const HASHED = "zzyzx-quartz-vortex-9917";
@@ -93,6 +93,23 @@ describe("the note of accounts that signed out of the dock", () => {
         noteSignedOut("alice");
         for (const nobody of ["", "#", "Not A Name", "#aaaaaaaaaaaaa", "alicea", "alic"]) forgetSignedOut(nobody);
         expect(new Set(takeSignedOut())).toEqual(new Set([HASHED, "alice"]));
+    });
+
+    // THE NOTE IS ALSO READ WHERE IT IS NOT TAKEN UP (`notedSignedOut`; gofractally/psibase#3409): by every door that
+    // admits an account by the sign-in pages' record alone (sign-in/device.ts `inHere`). The frame that signed the
+    // account out may keep its record apart from that one, and until a sign-in page starts the note is all there is.
+    it("IS READ WITHOUT BEING TAKEN (`notedSignedOut`): true for each account it names, false for any other, AND THE NOTE STANDS AS IT STOOD for the sign-in page that takes it up; taken up, it names nobody", () => {
+        for (const account of ["alice", "bob"]) noteSignedOut(account);
+        expect(["alice", "bob", "carol", "alic", "alicea"].map(notedSignedOut)).toEqual([true, true, false, false, false]);
+        expect(takeSignedOut()).toEqual(["alice", "bob"]);
+        expect(["alice", "bob"].map(notedSignedOut)).toEqual([false, false]);
+    });
+
+    it("`notedSignedOut` BY THE ACCOUNT'S NUMBER: a name that is stored hashed is found by either way it is written; what names no account is noted as nobody; and an app that was left is no account that signed out", () => {
+        noteSignedOut(HASHED);
+        noteLeft("alice");
+        expect([HASHED, HASHED_TEXT, "alice", "", "#", "Not A Name", "#aaaaaaaaaaaaa"].map(notedSignedOut)).toEqual([true, true, false, false, false, false, false]);
+        expect(takeSignedOut()).toEqual([HASHED]);
     });
 
     // AN ACCOUNT'S NAME, BY THE ONE SHARED RULE FOR ONE (shared-ui account-form.ts): it may begin with a digit, which an

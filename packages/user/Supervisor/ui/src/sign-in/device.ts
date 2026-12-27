@@ -9,7 +9,7 @@ import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { nodeOwn } from "./node-own";
-import { forgetSignedOut } from "../left-list";
+import { forgetSignedOut, notedSignedOut } from "../left-list";
 import { type SignsInBy, type WayBack, openedBy, signsInBy } from "../opened-by";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
@@ -263,8 +263,15 @@ export const signedOutAccounts = (): string[] =>
  * THE ONE RULE OF EVERY DOOR THAT ADMITS AN ACCOUNT BY THE RECORD ALONE: who this browser is signed in as
  * (`signedInAs`), the switching page (switch.ts), and the accounts' own entering (account.ts `enter`). False for a
  * name that is not listed.
+ *
+ * AND THE DOCK'S WORD IS READ WHERE THIS RECORD COULD NOT BE WRITTEN: THE NOTE OF THE SIGN-OUT (../left-list.ts
+ * `notedSignedOut`). The frame that signs an account out may keep its record apart from this one; it notes the
+ * account, and a sign-in page marks this record from the note as it starts. Until one starts the record does not know:
+ * the switching page, which takes no note up and enters an app by itself, and a sign-in page that was open before the
+ * sign-out, would admit the account by it. So an account the note names is not in. The note is read and left: taking
+ * it up stays the sign-in page's. The account's own log-in drops it with the mark (`rememberOnDevice`).
  */
-export const inHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.held !== false && a.signedOut !== true);
+export const inHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.held !== false && a.signedOut !== true) && !notedSignedOut(name);
 
 /**
  * Notes which passkey opened `name` here. Nothing if the account is not on this browser.

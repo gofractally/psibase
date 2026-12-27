@@ -112,6 +112,19 @@ export const takeSignedOut = (): string[] => {
     return accounts;
 };
 
+// THE NOTE IS READ BEFORE IT IS TAKEN UP TOO (gofractally/psibase#3409). It is the dock's word of a sign-out wherever
+// the sign-in pages' record could not be written, and until a sign-in page starts it is the only word of it those
+// pages have. A page that admits an account by the record alone and takes no note up (the switching page), or one that
+// was open before the sign-out, would admit the account by a record that does not know: so the one rule that says who
+// is in asks the note as well (sign-in/device.ts `inHere`). READ AND LEFT: taking it up, with what that does to the
+// record and to the apps' sessions, stays the sign-in page's as it starts (`takeUpLeft`). By the account's number, as
+// `forgetSignedOut` below; and with no exception for what names no account, so that on a doubt the answer is "noted".
+/** Whether the note names `account` as one that signed out of the dock. Nothing is changed. */
+export const notedSignedOut = (account: string): boolean => {
+    const number = accountNumberFromString(account);
+    return readOut().some((each) => each === account || accountNumberFromString(each) === number);
+};
+
 // AN ACCOUNT THAT WAS LOGGED IN TO AGAIN WITH ITS PASSKEY IS NO LONGER NOTED. The note is written by every sign-out
 // of the dock (host/sign-out.ts: the frame cannot tell whether the record it marks is the sign-in pages'), and a
 // sign-in page takes it up only as it starts. One that was open already, in another tab, can log the account in
