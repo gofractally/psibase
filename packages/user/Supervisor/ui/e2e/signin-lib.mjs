@@ -3,7 +3,7 @@
 // the chain and the browser say afterwards. Lifted from sign-in-flow.mjs.
 //
 // A script that uses this is run from a directory that holds it, the script,
-// signup-steps.mjs, open-lines.mjs and request-record.mjs:
+// signup-steps.mjs, open-lines.mjs, request-record.mjs and secret-on-page.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
 //
 // WHAT EVERY WALK ON THIS PRINTS OF ITS REQUESTS (request-record.mjs, which says what a line holds): where a step
@@ -23,7 +23,7 @@
 // its WALK. Without PSIBASE_CA the browser is started as before and trusts what the machine trusts.
 import { openLines } from "./open-lines.mjs";
 import { OWN_PATH, requestRecord } from "./request-record.mjs";
-import { secretPages } from "./secret-on-page.mjs";
+import { secretLines, secretPages, someHoldsKey } from "./secret-on-page.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -32,6 +32,26 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+
+// WHAT THIS PROCESS WRITES HOLDS NO KEY A WALK HAS READ (secret-on-page.mjs `secretLines`). Both of the process's
+// streams are put behind the one place here, before anything else of this file runs, for every walk on this library.
+// WITH NO KEY SAID (`secretRead`) EVERY WRITE IS HANDED ON AS IT CAME: a walk that reads no key prints as it did.
+const lines = secretLines();
+lines.guard(process);
+/**
+ * The walk has read `secret` (a signing key, as text). Said AS SOON AS IT IS READ, before anything else is done with
+ * it: from here no line this process writes holds it, or a piece of it of 16 characters or more (a step's failure
+ * with the end of a window's log, an error of the browser library that repeats what was to be typed, an error nobody
+ * caught), and fixed words stand where it stood. A text too short to be found is refused.
+ */
+export const secretRead = (secret) => lines.say(secret);
+/**
+ * Whether `p`'s log holds `secret`, or a piece of it of 16 characters or more: the lines a failed step prints the end
+ * of (signup-steps.mjs `equip`: of each page of the visitor's that the walk listens to, the first 300 characters of
+ * every console line and page error, and of every answer with a status of 400 or more the first 150 characters of
+ * its address), since the log was last emptied.
+ */
+export const logHoldsSecret = (p, secret) => someHoldsKey(p.log, secret);
 
 const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : import.meta.url)("playwright-core");
 
@@ -328,7 +348,8 @@ export const results = [];
 // before the key can be there (`secretOn`), and takes that back (`noSecretOn`) only once it has read that the page
 // holds the key no more. Of such a window NO PICTURE IS TAKEN (`snap`, by whoever asks) AND A FAILED STEP DOES NOT
 // READ ITS TEXT (`step`): a step that fails in between never takes the mark off, so its failure records the window's
-// address, its frames and the end of its log, and nothing of what the page shows.
+// address, its frames and the end of its log, and nothing of what the page shows. (And those lines, as every line of
+// this process, hold no key the walk has said it read: `secretRead`, at the top of this file.)
 const secrets = secretPages();
 /** A secret can be on `p`'s page from here. */
 export const secretOn = (p) => secrets.on(p);

@@ -51,8 +51,8 @@
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run. No check of this walk is open (open-lines.mjs).
 import {
-    NAME_FORM, PROVIDER, S, SIGN_IN, T, acctNotice, app, browser, buttonSays, carryOn, chainId, check, equip, goesOnIn, nameHint, noSecretOn, notice, openEnd, openVault, passkeys, people, person, promptedAt, prompts,
-    rand, record, remembered, results, root, secretOn, sessionSub, shots, signUp, signUpKept, snap, spelled, step, toFirstScreen, toFirstScreenOrStep, toNameScreen, vaultKeys, visible, wallet, welcome,
+    NAME_FORM, PROVIDER, S, SIGN_IN, T, acctNotice, app, browser, buttonSays, carryOn, chainId, check, equip, goesOnIn, logHoldsSecret, nameHint, noSecretOn, notice, openEnd, openVault, passkeys, people, person, promptedAt, prompts,
+    rand, record, remembered, results, root, secretOn, secretRead, sessionSub, shots, signUp, signUpKept, snap, spelled, step, toFirstScreen, toFirstScreenOrStep, toNameScreen, vaultKeys, visible, wallet, welcome,
 } from "./signin-lib.mjs";
 
 // (The first argument, the port of the chain under test, is the library's; so are the visitor, the steps, and the
@@ -102,11 +102,12 @@ const wrong = [];
 /**
  * THE HOLD LINES A WHOLE WALK MAKES, with PLANTS and without: another number at the walk's end is a line that holds
  * something and was NOT REACHED, or one made twice, and the walk fails there, saying both numbers.
- * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", and the four of the
- * step "brought to a second browser by its key" (each browser's page holds the key no more; Home's host has nobody's
- * session after the sign-out; the tab does not end in the wallet as the account).
+ * THE NUMBER: the nine `hold` lines of the step "a name this browser already holds an account of", and the six of the
+ * step "brought to a second browser by its key" (each browser's page shows the key no more, and each browser's log
+ * holds it nowhere; Home's host has nobody's session after the sign-out; the tab does not end in the wallet as the
+ * account).
  */
-const HOLDS_WHOLE = 13;
+const HOLDS_WHOLE = 15;
 let holdsMade = 0;
 /** What was read is what is expected: the same when written out (a list in its order, a record in the order of its names). */
 const same = (found, expected) => JSON.stringify(found) === JSON.stringify(expected);
@@ -960,6 +961,15 @@ await step(c, `a well-formed password that is not ${C}'s opens nothing, and the 
 // a step that fails in between never takes the mark off. What types the key fails in words of the walk's own (the
 // browser library's say what was to be typed), and the sign-in page's notice is told at a failure of the import only
 // where it does not hold the key.
+// AND NO LINE OF THIS PROCESS HOLDS THE KEY ONCE IT IS READ: the walk says the key as soon as it has it (signin-lib.mjs
+// `secretRead`), and every line the process writes from then on has fixed words where the key, or a piece of it of 16
+// characters or more, stood (secret-on-page.mjs `secretLines`, held by its selftest): the end of a window's log at a
+// failure too, and an error nobody caught.
+// EACH WINDOW'S LOG HOLDS THE KEY NOWHERE, HELD by `hold` beside each page's line, before the mark comes off
+// (`logHoldsSecret`): the lines the walk keeps of the window's console, its page errors and the requests that were
+// answered with a status of 400 or more, from before the key could be on the page. What the log keeps is the first
+// 300 characters of a line: a key a page wrote further on in a line is in no line the walk can print, and is not seen
+// by this hold.
 // NOT WALKED: a browser that keeps a framed origin's storage apart under each site (the key is then under the sign-in
 // pages only); an app the account chose by the accounts' own list; the switching page.
 
@@ -1015,11 +1025,16 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
     await k.page.locator('#view-manage button:has-text("Export signing key")').first().click({ timeout: T });
     await k.page.waitForSelector("#export:not([hidden]) #export-wif", { timeout: T });
     const key = (await k.page.locator("#export-wif").innerText()).trim();
+    // (THE WALK HAS READ THE KEY: said before anything else is done with it, and no line of this process holds it from
+    // here, whatever fails. A text too short to be a key is refused there, in the library's words.)
+    secretRead(key);
     check(/^[KL][1-9A-HJ-NP-Za-km-z]{51}$/.test(key), "what the vault's page shows in the first browser is not a key in the usual text form");
     const exportAsked = prompts(k).get;
     await k.page.click("#export-done");
     await k.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     hold(`whether the first browser's page still shows the key once its export is closed (in a frame's text, or in a field)`, await showsSecret(k, key), false, true);
+    // (Its log was emptied before the mark was put on: every line since "Export signing key" could be pressed is in it.)
+    hold(`whether the first browser's log holds the key, or a piece of it, from before its export was asked for until it is closed (a console line, a page error, a refused request)`, logHoldsSecret(k, key), false, true);
     noSecretOn(k);
 
     // IN THE SECOND BROWSER, which knows nothing of ${K}: the name; the device has no passkey for it; "Sign in with a
@@ -1058,6 +1073,8 @@ await step(k, `BROUGHT TO A SECOND BROWSER BY ITS KEY, THEN "SIGN OUT" IN HOME'S
         throw new Error(`${String(e?.message ?? e).split("\n")[0]}; the sign-in page's notice: ${said.includes(key) ? "(not repeated: it holds the key)" : `"${said}"`}`);
     });
     hold(`whether the second browser's page still shows the key once ${K} is in the app by it (in a frame's text, or in a field)`, await showsSecret(l, key), false, true);
+    // (Its log was never emptied: every line since that browser was made is in it.)
+    hold(`whether the second browser's log holds the key, or a piece of it, from before the key was typed until ${K} is in the app by it (a console line, a page error, a refused request)`, logHoldsSecret(l, key), false, true);
     noSecretOn(l);
     check((await sessionSub(l)) === K, `in the second browser, after the key was pasted, the app's session is ${await sessionSub(l)}`);
     const made = prompts(l).create;
