@@ -1,9 +1,9 @@
 # The node program written in C++, its two tools, the tests that start it
-# and what is installed for it are configured only with
-# PSIBASE_BUILD_CPP_NODE (the top CMakeLists.txt). Without it this directory
-# registers the tests of the Python helpers that start no node, and nothing
-# else; the Rust node's entries (rust/CMakeLists.txt) run the node tests of
-# tests/ on psinode-rs.
+# and its install line are configured only with PSIBASE_BUILD_CPP_NODE (the
+# top CMakeLists.txt). Without it this directory registers the tests of the
+# Python helpers that start no node and copies the config template (at the
+# end), and nothing else; the Rust node's entries (rust/CMakeLists.txt) run
+# the node tests of tests/ on psinode-rs.
 if(PSIBASE_BUILD_CPP_NODE)
     if(ENABLE_SSL)
         if (BUILD_STATIC)
@@ -190,10 +190,14 @@ if(Python_Interpreter_FOUND)
     endif()
 endif()
 
-if(PSIBASE_BUILD_CPP_NODE)
-    configure_file(config.in ${ROOT_BINARY_DIR}/share/psibase/config.in COPYONLY)
+# The config template is copied and installed either way: it is data, and
+# the Rust node program reads the same file (share/psibase/config.in under
+# its installation, rust/node/psinode-options/src/options.rs) for a database
+# that has no config file yet.
+configure_file(config.in ${ROOT_BINARY_DIR}/share/psibase/config.in COPYONLY)
 
-    include(GNUInstallDirs)
-    install(FILES config.in DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase COMPONENT ServerData)
+include(GNUInstallDirs)
+install(FILES config.in DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase COMPONENT ServerData)
+if(PSIBASE_BUILD_CPP_NODE)
     install(TARGETS psinode RUNTIME COMPONENT ServerBin)
 endif()
