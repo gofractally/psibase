@@ -2285,4 +2285,6 @@ pub mod service {
 }
 
 #[cfg(test)]
+mod release_fixture;
+#[cfg(test)]
 mod tests;
