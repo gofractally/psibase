@@ -62,7 +62,7 @@ import { keysFacts } from "./keys-here";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { type KeyNow, type KeyRound, isDockRound, keyRound, noKeyWords, passkeyOpened, refreshed, retry, whyOf } from "./key-again";
 import { QUIET_KEY, isQuietRound } from "./quiet";
-import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, leavesNote, passingWords, takesLoginBack, tellsVault } from "./quiet-entry";
+import { type Login, type QuietEntry, afterFailedEntry, forWantOfKey, goesOnUnlessReplaced, goesStraightBack, leavesNote, passingWords, takesLoginBack, tellsVault } from "./quiet-entry";
 import { keyKeptNow, noteTryAgain, pressedAddress, refusedWords, renewedLogIn, replacedWords, takeTryAgain, tryAgainKey } from "./once-more";
 import { causeOf, forgetNotes, noteRound, notesFor, settleArrival, takeNotes } from "./arrival-does";
 import { notSignedOutWords, signOutAll } from "./remove-here";
@@ -83,7 +83,7 @@ import {
     enteredHereAs,
     fetchRecord,
     heldAccounts,
-    keptKeyReplaced,
+    keptKeyOf,
     logoutFor,
     markSignedOut,
     openedHereBy,
@@ -96,6 +96,7 @@ import {
     signsInHere,
     loadDevice,
     loginFor,
+    loginProvingKey,
     tokenFor,
     wayBackHere,
     withWayFor,
@@ -952,8 +953,25 @@ const resumeHandOver = async (): Promise<boolean> => {
         try {
             // (The destination is the app the record was kept for: compared above. And this page's record is told of
             // the login where it is made, as everywhere a sign-in page signs an app in.)
-            await loginFor(destination.app, account);
-            rememberChoice(destination.app, account);
+            // AND OF THE KEY THAT SIGNED IT (device.ts `loginProvingKey`; gofractally/psibase#3411, #3418): the vault's
+            // own page derived it with the passkey, which was not used on this page, so nothing here wrote the two
+            // numbers the record has for the account. THIS LOGIN, THE OWED ONE, IS SIGNED ANEW by the key just
+            // placed: the first try failed for want of the key, which leaves no token kept for the app and the
+            // account, and host:login either makes a login from a kept token or signs it (Host plugin
+            // login/src/kept_token.rs). A login the network took that a key signed proves the key kept here is the
+            // account's present one, and the record then names the network's numbers. ONE MADE FROM A KEPT TOKEN
+            // PROVES NOTHING OF THE KEY: the rule is handed the token kept (`tokenFor`), asks for it just before the
+            // login, and tells the record only where there was none. NOT CLOSED: a token another tab on these pages
+            // keeps between that read and the plugin's own, one call wide (the rule's own words say what it would
+            // cost). This line hands the rule the page's three doings and decides nothing.
+            await loginProvingKey(account, {
+                keysNow: (name) => fetchRecord(siblingOrigin("auth-sig"), name, loadGuestSession()?.token),
+                keptToken: () => tokenFor(destination.app, account),
+                login: async () => {
+                    await loginFor(destination.app, account);
+                    rememberChoice(destination.app, account);
+                },
+            });
         } catch (e) {
             // The key is here and the login was still not made (the account is paused or frozen, or the network
             // refused): said, with the accounts to choose from, as for any login that fails.
@@ -1104,18 +1122,22 @@ const showNotAnApp = (name: string) => {
 /**
  * What this page can say of the key the vault's frame keeps for `account` (once-more.ts, gofractally/psibase#3369):
  * whether one is kept (`vault`), and whether it is one the account no longer has (`replaced`: device.ts
- * `keptKeyReplaced`). The account's key record is read only where the vault keeps a key and this browser's record has
- * the account; where it cannot be read, nothing is said of "replaced".
+ * `keptKeyReplaced`). The account's key record is read only where a key is kept and this browser's record has the
+ * account; where it cannot be read, nothing is said of "replaced". THE RULE IS AWAY FROM THE PAGE, held by a test
+ * (device.ts `keptKeyOf`); this hands it the page's two doors.
+ * `apart`: the vault's frame here does not see the vault's own storage, so its "no" is not the device's and this
+ * page's own record speaks in its place (device.ts `keyKeptOnDevice`; gofractally/psibase#3411). SAID ONLY BY THE
+ * DOCK'S QUIET ROUND (quiet-entry.ts rule 6: `enterApp`, `keptKeyOnDevice`). The roads of once-more.ts do not say
+ * it: there the frame's answer alone decides, as it did.
  */
-const keptKey = async (account: string): Promise<{ vault: boolean | undefined; replaced: boolean }> => {
-    const vault = await vaultKeepsKey(account);
-    const accounts = loadDevice().accounts;
-    const now =
-        vault === true && accounts.some((a) => a.name === account)
-            ? await fetchRecord(siblingOrigin("auth-sig"), account, loadGuestSession()?.token).catch(() => undefined)
-            : undefined;
-    return { vault, replaced: keptKeyReplaced(vault, accounts, account, now) };
-};
+const keptKey = (account: string, apart = false): Promise<{ vault: boolean | undefined; replaced: boolean }> =>
+    keptKeyOf(account, apart, {
+        frameKeeps: vaultKeepsKey,
+        keysNow: (name) => fetchRecord(siblingOrigin("auth-sig"), name, loadGuestSession()?.token),
+    });
+
+/** `keptKey` for the dock's quiet round that failed (quiet-entry.ts rule 6, `afterFailedEntry`): told whether the vault's frame here is kept apart, as `enterApp` asks it. */
+const keptKeyOnDevice = async (account: string) => keptKey(account, window.top === window && !(await vaultSharesStorage()));
 
 /** The account the first screen says, IN THIS DOCUMENT, that its keys were replaced (`showReplaced`). */
 let replacedShown: string | undefined;
@@ -1166,7 +1188,14 @@ const enterApp = async (
         // pages are given. (Whether there is a vault's own page to go by is asked only for such a round.)
         // (And for a login that failed for want of the key, in any round: see below.)
         const apart = (tellsVault(round) || forWantOfKey(e)) && window.top === window && !(await vaultSharesStorage());
-        if (!goesOnWithoutLogin(round, apart, e)) {
+        // NOT WHERE THE KEY KEPT HERE WAS REPLACED ELSEWHERE, in the dock's round at an app's place
+        // (gofractally/psibase#3411; quiet-entry.ts rule 6, asked before this one: `goesOnUnlessReplaced`). The node
+        // takes no sign-in made before the key was replaced, so there is no kept login to go on with: the failure is
+        // the caller's below, as in a browser with no vault's own page to go by, and `goToDestination` ends on this
+        // page's screen for that state. (`keptKey` is asked only for such a round, and once more by the caller's rule.)
+        // (AND IT IS TOLD `apart`: once the browser ended the frame here keeps nothing, on any device and every day.
+        // Its "no" is then not the device's, and this page's own record speaks for it. device.ts `keyKeptOnDevice`.)
+        if (!(await goesOnUnlessReplaced(round, { app: destination.app, path: destination.path }, apart, e, () => keptKey(account, apart)))) {
             // NO KEY HERE, IN A ROUND A PERSON PRESSED FOR (gofractally/psibase#3252): the account was made on the
             // vault's own page, which no sign-up reaches by this one, so the vault's frame in this page never had
             // its key. The passkey is not asked for that. THE LOGIN IS OWED (enter.ts `owesLogin`): the visitor
@@ -1385,6 +1414,9 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         show("done");
         await new Promise((r) => setTimeout(r, 900));
     }
+    // (Whether this page's record has the app entered as the account, AS IT STANDS before the login is tried: what
+    // the round was, for the rule below.)
+    const entered = choiceFor(destination.app) === account;
     try {
         // (An account that arrived at this app a moment ago is signed in there already: arrived-list.ts `arrivedAt`.)
         await enterApp(session, account, arrivedAt(arrivedNow, destination.app, account));
@@ -1393,20 +1425,32 @@ const goToDestination = async (session: GuestSession, celebrate: boolean) => {
         // replaced elsewhere, or the network refused). Say so and let the
         // visitor choose.
         console.warn(e);
-        // The vault holds no key for the account in this browser: the
-        // account's passkey puts that right, so it is asked for, as when
-        // the name is typed on the first screen. By itself only once for
-        // one key (`keyAgain`); if that did not help, the failure is said.
-        // "quiet": an app that serves visitors (the network's front page)
-        // sent a signed-in browser here by itself, to be entered with no
-        // question. Nobody asked for anything, so nothing is asked: the
-        // visitor goes back to the page they opened, as a visitor.
-        if (isQuiet()) {
-            window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
-            return;
-        }
-        if (await keyAgain(e, account)) return;
-        go("account", { failed: account });
+        // WHAT THE PAGE DOES THEN IS ONE RULE, held by a test away from the page (quiet-entry.ts `afterFailedEntry`);
+        // this line hands it the round and the page's own doings, and decides nothing.
+        // - The vault holds no key for the account in this browser: the account's passkey puts that right, so it
+        //   is asked for, as when the name is typed on the first screen. By itself only once for one key
+        //   (`keyAgain`); if that did not help, the failure is said.
+        // - "quiet": an app that serves visitors (the network's front page) sent a signed-in browser here by
+        //   itself, to be entered with no question. Nobody asked for anything, so nothing is asked: the visitor
+        //   goes back to the page they opened, as a visitor.
+        // - EXCEPT, in the dock's quiet round at an app's place, where the key kept here was replaced on another
+        //   device (gofractally/psibase#3411): the page sends itself to its screen for that state (`showReplaced`,
+        //   by the line its accounts send a visitor by: account.ts `enter`). Still nothing is asked by itself.
+        //   (What is kept is asked of the DEVICE, as `enterApp` asked it: `keptKeyOnDevice`.)
+        await afterFailedEntry(e, {
+            round: { quiet: isQuiet(), entered },
+            going: { app: destination.app, path: destination.path },
+            account,
+            keptKey: keptKeyOnDevice,
+            tab: window.sessionStorage,
+            pathname: window.location.pathname,
+            enter: enterParams,
+            word: reloginParams,
+            replace: (address) => window.location.replace(address),
+            back: async () => window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`),
+            keyAgain,
+            accounts: (failed) => go("account", { failed }),
+        });
     }
 };
 
@@ -2274,8 +2318,9 @@ const begin = async () => {
     startName.addEventListener("change", onNameChange);
     // THE KEYS OF `account` WERE REPLACED, AND THIS BROWSER'S ARE THE OLD ONES: said on the first screen, with the
     // account's name filled in and its passkey offered. ONE SCREEN FOR THE STATE, whoever found it: the accounts
-    // (sent here with `why=replaced`) and the page an app sent the visitor straight back to (once-more.ts). The
-    // log-in pressed on it is noted as such (`signIn`).
+    // (sent here with `why=replaced`), the page an app sent the visitor straight back to (once-more.ts), and the
+    // dock's quiet round at an app's place (quiet-entry.ts rule 6, sent here the accounts' way). The log-in pressed
+    // on it is noted as such (`signIn`).
     // (The sentence names what that log-in asks for: the secret key of an account that signs in here with its key,
     // the key file of one whose key was brought in from a key file, the passkey of every other. once-more.ts
     // `replacedWords`, by device.ts `wayBackHere`.)

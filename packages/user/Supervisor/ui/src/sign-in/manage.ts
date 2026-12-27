@@ -20,6 +20,7 @@ import {
     noteTerminal,
     rememberOnDevice,
     removeDoors,
+    replaceKeyHere,
     sameKey,
     wayBackHere,
 } from "./device";
@@ -148,11 +149,17 @@ export const runManageStep = async (ctx: PageContext) => {
         asOwner(name, "Replacing the key your devices sign with.", async (unlocked, keys, record) => {
             const seq = record.active.seq + 1n;
             const next = await accountKeys(unlocked, name, record.owner.seq, seq);
-            await owner(name, keys, record, "setActive", { active: spec(next.active) });
-            await new Promise((r) => setTimeout(r, 1200));
-            const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
-            await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
-            rememberOnDevice(entry, false);
+            // THE ORDER IS ONE RULE, held by a test away from the page (device.ts `replaceKeyHere`;
+            // gofractally/psibase#3411): this browser's record is told as soon as the network took the new key, and
+            // only then come the wait and the vault's frame. This line hands it the page's doings.
+            await replaceKeyHere(
+                { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() },
+                {
+                    push: () => owner(name, keys, record, "setActive", { active: spec(next.active) }),
+                    settled: () => new Promise((r) => setTimeout(r, 1200)),
+                    adopt: () => adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active }),
+                },
+            );
             return signedOutOthers(name);
         }, "rotate");
 
