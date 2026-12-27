@@ -596,7 +596,7 @@ describe("every host session a sign-in page begins is one the dock's sign-out en
             // (In the same function: nothing ends it, and no other way out, between the two.)
             expect(on.slice(0, entered), String(call)).not.toMatch(/\n {4}\};|\breturn\b/);
         }
-        expect(source("main.ts")).toMatch(/enterApp: async \(account, signedIn\) => \{\s*if \(signedIn && account\) await tellVaultChosen\(destination\.app, account\);\s*await enterApp\(session, account, signedIn\);\s*\},/);
+        expect(source("main.ts")).toMatch(/enterApp: async \(account, signedIn\) => \{\s*if \(signedIn && account\) await personChose\(destination\.app, account, isQuiet\);\s*await enterApp\(session, account, signedIn\);\s*\},/);
         // device.ts: the three calls hand on the app they were given, and name none themselves.
         expect(source("device.ts")).toMatch(/export const loginFor = async \(app: string, account: string\) => \{/);
     });

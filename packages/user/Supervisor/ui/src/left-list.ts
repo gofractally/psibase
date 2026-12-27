@@ -207,13 +207,25 @@ export const takeKeyStands = (): string[] => {
 // "this browser left the dock": no account, nothing secret.
 // THE ONE DIFFERENCE: NOTHING TAKES IT ONCE. The other three are for the sign-in pages, and the first of those to
 // start takes them away. This one is for the probe, which is asked at every start: IT STANDS UNTIL IT IS DROPPED BY
-// NAME, and it is dropped in one place, the frame under the asker's own page where it finds the asker entered as an
-// account again (host/frame.ts `enter`, by host/entered-as.ts `askerEntered`).
+// NAME, and it is dropped in two kinds of place (gofractally/psibase#3452):
+//   - THE FRAME under the asker's own page, where it finds the asker entered as an account again (host/frame.ts
+//     `enter`, by host/entered-as.ts `askerEntered`): by whichever road the person came back.
+//   - THE PERSON'S OWN DOING, before any frame has entered (by host/entered-as.ts `askerEnteredByPerson`): on a sign-in
+//     page, where the person chose an account for the asker (a log-in they pressed for; an account made, recovered or
+//     brought in; a row pressed: sign-in/passkey.ts `personChose`), and in the arriving frame, where a sign-up ends in
+//     the asker and its host has its session (arrive.ts `finish`). The dock's page names the account from the node's
+//     word before the frame under it enters: a tab that left the dock then, or a browser that ended, never reached the
+//     frame's drop, and the note stood over somebody who had logged in.
 // WHO SAYS IT: the dock's sign-out that the frame does (host/sign-out.ts `signOutOf`, wired in
 // host/sign-out-frame.ts), and the sign-in page where it ends the dock's session at the person's press
 // (`noteLeftByPress`).
 // THE LIMIT: A NOTE THAT IS LOST (thirty days; sooner in a browser that shortens what a script writes) is a yes of
 // the probe again, once a tab: the tab goes through the sign-in page and comes back, as before this note was kept.
+// AND THE LIMIT THE OTHER WAY, WHICH STAYS: the dock entered BY ITSELF as another account of this browser that is in
+// front (the person pressed the dock's own "Sign in", and nothing on a sign-in page). There is no press on a sign-in
+// page, so nothing is dropped there. If that tab leaves the dock before the frame under it has entered, the note
+// stands, and the next start does not bring that account in by itself: the dock shows its signed-out page once more,
+// with its press to sign in.
 const ASKER = secure ? "__Host-ASKERLEFT" : "ASKERLEFT";
 
 const readAskers = (): string[] => {
@@ -246,7 +258,7 @@ export const noteAskerLeft = (asker: string): void => {
 /** For the signed-in page: whether `asker` is noted as left. Asking takes nothing away. */
 export const askerLeft = (asker: string): boolean => readAskers().includes(asker);
 
-/** For the frame under an asker's own page: `asker` is entered as an account again, and its note is dropped. None named: nothing is done. */
+/** For the frame under an asker's own page, and for the places of a person's own doing (the header above): `asker` is entered as an account again, and its note is dropped. None named: nothing is done. */
 export const forgetAskerLeft = (asker: string | undefined): void => {
     const askers = readAskers();
     if (asker !== undefined && askers.includes(asker)) writeAskers(askers.filter((each) => each !== asker));
