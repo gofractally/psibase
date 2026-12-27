@@ -1968,3 +1968,120 @@ fn the_snapshot_interval_is_decided(chain: psibase::Chain) -> Result<(), psibase
     assert_eq!(ended(&chain, id), None);
     Ok(())
 }
+
+// ---------------------------------------------------------------------
+// The chain's limits (plan 18.4).
+
+/// The chain's row of limits, as the node reads it: what a chain that
+/// never wrote one has is the default.
+fn limits(chain: &Chain) -> ConfigRow {
+    chain
+        .kv_get::<ConfigRow, _>(ConfigRow::DB, &config_key())
+        .unwrap()
+        .unwrap_or_default()
+}
+
+/// S25. A LIMIT IS DECIDED, WITHIN ITS FLOOR AND ITS CEILING. Four of the
+/// chain's limits are each a kind of change: the most bytes of a block,
+/// how deep services call, how many services a transaction calls, how
+/// many UI events a block emits. The vote that carries one has Transact
+/// set it, by the route S18 holds, and nothing else of the row changes;
+/// until that vote the row is what it was.
+///
+/// Each has a floor and a ceiling IN THIS SERVICE, both allowed: a value
+/// outside them is refused when it is proposed, in this service's
+/// words, so no decision is ever open that would stop the chain. The
+/// ceiling of the UI events moves with the history events the row
+/// allows (the node takes the two together up to 2^20): a decision that
+/// was within it when opened and is not when its votes are counted ends
+/// as void, and the row is what it was.
+///
+/// Fault it catches: the floor not looked at (a decision is opened, and
+/// can be carried, for a block of 1024 bytes: no transaction that would
+/// raise it again fits).
+#[psibase::test_case(packages("Producers"))]
+fn a_limit_is_decided_within_its_floor_and_ceiling(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    let mut expected = limits(&chain);
+    assert_eq!(expected, ConfigRow::default());
+
+    // Each is decided, and is then the row's.
+    let block = Change::MaxBlockSize(1 << 20);
+    let depth = Change::MaxCallDepth(12);
+    let services = Change::MaxServices(48);
+    let events = Change::MaxUiEvents(4_096);
+    for change in [block, depth, services, events] {
+        let id = propose(&chain, A, change.clone()).get()?;
+        assert_eq!(limits(&chain), expected, "{change:?} before its vote");
+        vote(&chain, B, id, YES).get()?;
+        match change {
+            Change::MaxBlockSize(bytes) => expected.maxBlockSize = bytes,
+            Change::MaxCallDepth(depth) => expected.maxCallDepth = Some(depth),
+            Change::MaxServices(count) => expected.maxServicesPerTransaction = Some(count),
+            Change::MaxUiEvents(count) => expected.maxUiEvents = count,
+            _ => unreachable!(),
+        }
+        assert_eq!(limits(&chain), expected, "{change:?} decided");
+        assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    }
+
+    // The floors and the ceilings: one outside is refused when proposed.
+    let history = expected.maxHistoryEvents;
+    let ui_ceiling = (1 << 20) - history;
+    let bounds: [(fn(u32) -> Change, u32, u32, &str); 4] = [
+        (
+            Change::MaxBlockSize,
+            65_536,
+            8 << 20,
+            "the most bytes of a block",
+        ),
+        (Change::MaxCallDepth, 8, 14, "the call depth"),
+        (
+            Change::MaxServices,
+            16,
+            64,
+            "the most services of a transaction",
+        ),
+        (
+            Change::MaxUiEvents,
+            256,
+            ui_ceiling,
+            "the most UI events of a block",
+        ),
+    ];
+    for (kind, floor, ceiling, what) in bounds {
+        propose(&chain, A, kind(floor - 1))
+            .match_error(&format!("{what} is at least {floor}"))?;
+        propose(&chain, A, kind(ceiling + 1))
+            .match_error(&format!("{what} is at most {ceiling}"))?;
+    }
+    // (and the ends themselves are proposed)
+    for (kind, floor, ceiling, _) in bounds {
+        propose(&chain, A, kind(floor)).get()?;
+        propose(&chain, A, kind(ceiling)).get()?;
+    }
+    assert_eq!(limits(&chain), expected);
+
+    // The ceiling of the UI events moves: the decision for the ceiling
+    // is open with one yes (proposed again, it is that decision), and
+    // the row is given one more history event.
+    let id = propose(&chain, A, Change::MaxUiEvents(ui_ceiling)).get()?;
+    assert_eq!(decision(&chain, id).map(|open| open.yes), Some(vec![A]));
+    transact::Wrapper::push_from(&chain, PRODUCERS)
+        .runAs(
+            transact::Wrapper::pack_from(STRONG).runAs(
+                transact::Wrapper::pack_from(TRANSACT).setMaxHistoryEvents(history + 1),
+                vec![],
+            ),
+            vec![],
+        )
+        .get()?;
+    expected.maxHistoryEvents = history + 1;
+    assert_eq!(limits(&chain), expected);
+    vote(&chain, B, id, YES).get()?;
+    assert_eq!(ended(&chain, id), Some((VOID, 2, 0)));
+    assert_eq!(limits(&chain), expected);
+    Ok(())
+}
