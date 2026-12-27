@@ -1,0 +1,543 @@
+scalar AccountNumber
+
+type Query {
+  """
+  The producers in force with their form of consensus, how many
+  yes a change needs, the most producers a set may name, and
+  the set that is decided and has not taken over. Answered to
+  any account that is signed in.
+  """
+  network: Network
+  """
+  One candidate. None: the account is not registered. Answered
+  to any account that is signed in.
+  """
+  candidate(
+    "the candidate's account."
+    account: AccountNumber!
+  ): Candidate
+  """
+  The candidates, in the order of their accounts' numbers, a
+  page at a time. Answered to any account that is signed in.
+  """
+  candidates(
+    "how many, 100 at most; 100 when not given."
+    first: Int
+    """
+    the page begins after this account (the `next` of
+    the page before).
+    """
+    after: AccountNumber
+  ): CandidatePage
+  """
+  One open decision, with its votes as they count now. None:
+  no decision of that number is open. Answered to a producer in
+  force, and to the candidate the decision would admit; anybody
+  else is refused, whether or not the number is open.
+  """
+  decision(
+    "the decision's number."
+    id: Int!
+  ): Decision
+  """
+  The open decisions, in the order of their numbers (32 at
+  most), each with its votes as they count now. Answered to a
+  producer in force; anybody else is refused.
+  """
+  decisions: [Decision!]
+  """
+  How the last decisions ended (32 at most), the highest number
+  first. Counts, no accounts. Answered to any account that is
+  signed in.
+  """
+  results: [Result!]
+  """
+  One release that is named, whole. None: no release of this
+  id is named (it was decided, or its time passed, or it never
+  was). Answered to any account that is signed in.
+  """
+  release(
+    "the release's id, 32 bytes."
+    id: [Int!]!
+  ): Release
+  """
+  The releases that are named (8 at most), each whole, in the
+  order of their ids. Answered to any account that is signed
+  in.
+  """
+  releases: [Release!]
+  """
+  An upgrade that was made, or a going back: what each of its
+  accounts ran before. None: no upgrade of this number is kept
+  (the number is no upgrade's, or its result has left the last
+  32). Answered to any account that is signed in.
+  """
+  upgrade(
+    "the number of the upgrade's decision."
+    result: Int!
+  ): UpgradeMade
+  """
+  What an account runs by a decision of the producers, and the
+  folder it ran before that. None: no decision has made
+  anything for the account. Answered to any account that is
+  signed in.
+  """
+  running(
+    "the account asked about."
+    account: AccountNumber!
+  ): Running
+  """
+  What the producers set by a decision, each with the value in
+  force and the least and the most a decision may set now.
+  Answered to any account that is signed in.
+  """
+  settings: Settings
+  """
+  What an account says of the node it offers or runs. None: it
+  has said nothing. Answered to any account that is signed in.
+  """
+  card(
+    "the account asked about."
+    account: AccountNumber!
+  ): Card
+  """
+  An account a decision of the producers froze, with the auth
+  service that was taken from it. None: no decision froze it
+  (that nobody can act as an account is not this: an account
+  may have been made so, and no decision unfreezes it).
+  Answered to any account that is signed in.
+  """
+  frozen(
+    "the account asked about."
+    account: AccountNumber!
+  ): Frozen
+  """
+  What the account that asks is: a producer in force, a
+  registered candidate, both or neither.
+  """
+  me: Me
+}
+
+"The producers of the network as they are now."
+type Network {
+  "The form of consensus in force: BFT, or else CFT."
+  bft: Boolean!
+  """
+  How many of the producers in force must say yes for a change
+  to be made.
+  """
+  needed: Int!
+  "The most producers a set may name."
+  maxProducers: Int!
+  "The producers in force, in their order."
+  producers: [Seat!]!
+  """
+  The set that is decided and has not taken over, if there is
+  one.
+  """
+  pending: Pending
+}
+
+"""
+A producer's seat: the account, and the key its node signs its
+blocks with.
+"""
+type Seat {
+  """
+  The producer's account. It votes by this account, not by the
+  key.
+  """
+  account: AccountNumber!
+  """
+  The service that checks the key's signatures. The account
+  with no name (number 0) for a seat with no key.
+  """
+  keyService: AccountNumber!
+  """
+  The key's id: the SHA-256 of its packed claim, the id the
+  service's events carry for the key.
+  """
+  keyId: [Int!]!
+  """
+  The key, as the service that checks it takes it. Empty for a
+  seat with no key.
+  """
+  key: [Int!]!
+  "What the account says of its node, if it has said anything."
+  card: Card
+}
+
+"""
+What an account says of the node it offers or runs. It is what
+the account says: nothing of it is checked against anything.
+"""
+type Card {
+  "The address other nodes connect to."
+  peer: String!
+  "Who runs the node."
+  operator: String!
+  "The country it runs in: two capital letters. Empty: not said."
+  country: String!
+  "Its operator's own web site."
+  site: String!
+  "How its operator is reached."
+  contact: String!
+  """
+  The node software it runs: the three numbers of its version.
+  Three zeros: not said.
+  """
+  software: [Int!]!
+}
+
+"""
+A set of producers that is decided and has not taken over. It
+takes over when the block it is pending from is final; until then
+it changes nothing.
+"""
+type Pending {
+  "The block that decided it."
+  sinceBlock: Int!
+  "Its form of consensus: BFT, or else CFT."
+  bft: Boolean!
+  "Its producers, in their order."
+  producers: [Seat!]!
+}
+
+"An account that has registered to produce blocks."
+type Candidate {
+  "The candidate's account."
+  account: AccountNumber!
+  "The address of its node."
+  endpoint: String!
+  """
+  The service that checks its key's signatures. The account
+  with no name (number 0) for a candidate with no key.
+  """
+  keyService: AccountNumber!
+  """
+  The key's id: the SHA-256 of its packed claim, the id the
+  service's events carry for the key.
+  """
+  keyId: [Int!]!
+  """
+  The key, as the service that checks it takes it. Empty for a
+  candidate with no key.
+  """
+  key: [Int!]!
+  "It has shown that its node holds the key."
+  proven: Boolean!
+  """
+  It has registered a key for finality by one aggregated
+  signature.
+  """
+  finality: Boolean!
+  "It is a producer in force."
+  producer: Boolean!
+  "What the account says of its node, if it has said anything."
+  card: Card
+}
+
+"One page of the candidates."
+type CandidatePage {
+  """
+  The candidates of the page, in the order of their accounts'
+  numbers.
+  """
+  candidates: [Candidate!]!
+  """
+  The account to give as `after` for the next page. None: these
+  were the last.
+  """
+  next: AccountNumber
+}
+
+"""
+An open decision of the producers: one change, and the votes on
+it as they count now.
+"""
+type Decision {
+  "Its number."
+  id: Int!
+  """
+  The number of the kind of its change (0: admit, 1: remove,
+  2: set, 3: the most producers, 4: the time between snapshots;
+  more kinds may follow). What a reader that does not know the
+  kind shows of the change.
+  """
+  kind: Int!
+  "The change it decides."
+  change: Change!
+  "The producer that opened it."
+  proposer: AccountNumber!
+  "When it was opened: the block's time, in seconds."
+  proposed: Int!
+  "It is open while the block's time is before this, in seconds."
+  expires: Int!
+  "The producers in force that said yes."
+  yes: [AccountNumber!]!
+  "The producers in force that said no."
+  no: [AccountNumber!]!
+  "How many yes make the change, of the producers in force."
+  needed: Int!
+}
+
+"""
+A registered candidate joins the producers, with the key it has
+registered.
+"""
+type Admit {
+  "The candidate."
+  account: AccountNumber!
+}
+
+"A producer leaves."
+type Remove {
+  "The producer."
+  account: AccountNumber!
+}
+
+"""
+The whole set and the form of consensus. A producer in force
+keeps the key in force; a candidate takes the key it has
+registered.
+"""
+type Set {
+  "BFT, or else CFT."
+  bft: Boolean!
+  "The producers, in their order."
+  producers: [AccountNumber!]!
+}
+
+"The most producers a set may name."
+type MaxProducers {
+  "The new maximum."
+  most: Int!
+}
+
+"The time between snapshots."
+type SnapshotInterval {
+  "In seconds; 0: no snapshots."
+  seconds: Int!
+}
+
+"""
+Every account of a named release runs the code and shows the
+pages the release names for it.
+"""
+type Upgrade {
+  "The release's id: the SHA-256 of what it says."
+  release: [Int!]!
+}
+
+"""
+Every account of an applied upgrade goes back to what it ran
+before.
+"""
+type GoBack {
+  "The number of the upgrade's result."
+  result: Int!
+}
+
+"The most bytes of a block."
+type MaxBlockSize {
+  bytes: Int!
+}
+
+"How deep one service may call into another."
+type MaxCallDepth {
+  depth: Int!
+}
+
+"The most services one transaction may call."
+type MaxServices {
+  services: Int!
+}
+
+"The most UI events one block may emit."
+type MaxUiEvents {
+  events: Int!
+}
+
+"An account is frozen."
+type Freeze {
+  account: AccountNumber!
+}
+
+"A frozen account is unfrozen."
+type Unfreeze {
+  account: AccountNumber!
+}
+
+"How a decision ended."
+type Result {
+  "Its number."
+  id: Int!
+  "The number of the kind of its change, as a decision has it."
+  kind: Int!
+  "The change it decided."
+  change: Change!
+  """
+  1: the change was made. 2: refused (too many said no for it
+  ever to carry). 3: expired. 4: its proposer took it back.
+  5: void (its change stopped being possible).
+  """
+  outcome: Int!
+  "How many of the producers then in force had said yes."
+  yes: Int!
+  "How many of the producers then in force had said no."
+  no: Int!
+  """
+  The block it ended in. A change of the producers that was
+  made is pending from this block.
+  """
+  block: Int!
+  "That block's time, in seconds."
+  at: Int!
+}
+
+"A release that is named: what a decision to upgrade is for."
+type Release {
+  """
+  Its id: the SHA-256 of what it says. A vote for it is for
+  exactly this.
+  """
+  id: [Int!]!
+  """
+  The folder it was published as (the digest of its content
+  id): where anybody reads all of it.
+  """
+  folder: [Int!]!
+  "What its publisher calls it."
+  label: String!
+  """
+  The node software it says it needs: the three numbers of a
+  version.
+  """
+  node: [Int!]
+  "Its accounts, in the order of their numbers."
+  accounts: [AccountRelease!]!
+  "The producer that named it."
+  by: AccountNumber!
+  "When it was named: the block's time, in seconds."
+  named: Int!
+  """
+  It is past, and named again before it is decided, once the
+  block's time reaches this, in seconds. None: a decision for
+  it is open, and it stays while that is.
+  """
+  until: Int
+}
+
+"""
+What a release says of one account: the folder it runs (its
+pages and its code), and each code file of it with its hash.
+"""
+type AccountRelease {
+  account: AccountNumber!
+  "The digest of the folder's content id."
+  folder: [Int!]!
+  code: [CodeFile!]!
+}
+
+"""
+One code file a release sets: the file `name` of the account's
+folder is the code of the account (`sub` 0) or of its numbered
+sub-account, and `hash` is what that account then runs.
+"""
+type CodeFile {
+  sub: Int!
+  name: String!
+  hash: [Int!]!
+}
+
+"An upgrade that was made, by the number of its decision."
+type UpgradeMade {
+  "The number of its decision."
+  result: Int!
+  "The id of the release it made. None: it was a going back."
+  release: [Int!]
+  "That release's label. Empty for a going back."
+  label: String!
+  """
+  For each account it moved, in their order, what the account
+  ran before: what a going back from it returns to.
+  """
+  before: [Before!]!
+}
+
+"What one account ran before an upgrade."
+type Before {
+  account: AccountNumber!
+  """
+  What the upgrade made before it said of the account. None:
+  no decision had made anything for it, and there is nothing
+  to go back to.
+  """
+  was: AccountRelease
+}
+
+"What an account runs by a decision."
+type Running {
+  account: AccountNumber!
+  "The folder it runs (the digest of its content id)."
+  folder: [Int!]!
+  code: [CodeFile!]!
+  "The folder it ran before that, which its files still keep."
+  before: [Int!]
+}
+
+"What the producers set by a decision, each with its bounds."
+type Settings {
+  """
+  The most producers a set may name. Its least is the number
+  in force.
+  """
+  maxProducers: Limit!
+  "The most bytes of a block."
+  maxBlockSize: Limit!
+  "How deep one service may call into another."
+  maxCallDepth: Limit!
+  "The most services one transaction may call."
+  maxServices: Limit!
+  """
+  The most UI events one block may emit. Its most is what the
+  history events the chain allows leave.
+  """
+  maxUiEvents: Limit!
+}
+
+"""
+A value a decision sets: what is in force, and the least and the
+most a decision may set (both allowed), as the service holds a
+proposal to them now.
+"""
+type Limit {
+  value: Int!
+  least: Int!
+  most: Int!
+}
+
+"An account a decision of the producers froze."
+type Frozen {
+  account: AccountNumber!
+  "The auth service the freeze took from it."
+  was: AccountNumber!
+}
+
+"What the account that asks is."
+type Me {
+  "It is a producer in force: it opens decisions and votes."
+  producer: Boolean!
+  "It is a registered candidate."
+  candidate: Boolean!
+  """
+  The time, in seconds, before which the service refuses it
+  another key of its own (`takeKey`): the block time of the
+  last one it took and the interval after it. Nothing while
+  it has taken none.
+  """
+  ownKeyNotBefore: Int
+}
+
+"One kind of change the producers decide."
+union Change = Admit | Remove | Set | MaxProducers | SnapshotInterval | Upgrade | GoBack | MaxBlockSize | MaxCallDepth | MaxServices | MaxUiEvents | Freeze | Unfreeze

@@ -1,0 +1,15 @@
+[package]
+name = "producers-client-api"
+description = "The interface of the producers' client plugin: the producers, the candidates, the decisions and the releases, read live, and what an account asks of the service"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../../user"
+
+# NO CHAIN CRATE: a terminal view (wasm32-unknown-unknown) links this
+# crate. What the service types (a change, a card, a release, a key's
+# claim) crosses this interface as the bytes the service packs.
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
