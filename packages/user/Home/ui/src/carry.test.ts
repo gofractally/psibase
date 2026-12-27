@@ -875,3 +875,168 @@ describe("A PRESS OF THE PERSON IN THE DOCK'S OWN UI IS SAID TO THE SUPERVISOR (
         expect([...posted, ...nobody.posted]).toEqual([]);
     });
 });
+
+describe("A PAGE THAT ONLY THE STACK OF ROLES FRAMES, WHILE THE STACK IN USE IS CONFIRMED AGAIN: answered, not left waiting (`carrying`)", () => {
+    // THE FAULT THIS HOLDS (gofractally/psibase#3431): for that long the dock does not speak for such a page, and what
+    // the page asked was dropped in silence. A call of the page library has no timer: it never ended.
+    // (`auth-multi` is such a page's app. THE WINDOW: `serves` says no for it, and the rule handed in says "answered".)
+    const inWindow = (more: Partial<Parameters<typeof carrier>[0]> = {}) => {
+        const dock = made("alice", { carrying: (app) => (app === "auth-multi" ? "answered" : "dropped"), ...more });
+        dock.unserved.add("auth-multi");
+        return dock;
+    };
+    it("a `call` is told AT ONCE that there is no answer, and NOTHING of it goes to the supervisor: on the channel the page had opened before, too", () => {
+        const { carry, told, posted, unserved } = made("alice", { carrying: () => "answered" });
+        carry.from(1, "auth-multi", ask("open"));
+        unserved.add("auth-multi");
+        expect(carry.from(1, "auth-multi", ask("call", { id: 7, method: "members", args: "{}" }))).toBe(true);
+        expect(told).toEqual([{ page: 1, message: { type: MESSAGE, channel: "c1", payload: { kind: "reply", id: 7, ok: false, source: "host", code: "unavailable", message: NOT_CARRIED } } }]);
+        expect(posted).toEqual([{ type: REQUEST, channel: "auth-multi:1:c1", action: "open", view: "auth-multi" }]);
+    });
+    it("so is each other request that waits: a live query is ended; the network's name, a seal, an unseal and the record of what was sent have none", () => {
+        const { carry, told } = inWindow();
+        carry.from(1, "auth-multi", ask("live", { id: 1, query: new Uint8Array([1]) }));
+        carry.from(1, "auth-multi", ask("network-name", { id: 2 }));
+        carry.from(1, "auth-multi", ask("seal", { id: 3, name: "n", data: "00", as: "alice" }));
+        carry.from(1, "auth-multi", ask("unseal", { id: 4, name: "n", data: "00", as: "alice" }));
+        carry.from(1, "auth-multi", ask("signed", { id: 5, as: "alice" }));
+        expect(told.map((t) => t.message.payload)).toEqual([
+            { kind: "live-end", id: 1, message: NOT_CARRIED },
+            { kind: "network-name", id: 2, ok: false, message: NOT_CARRIED },
+            { kind: "seal", id: 3, ok: false, code: "unavailable", message: NOT_CARRIED },
+            { kind: "seal", id: 4, ok: false, code: "unavailable", message: NOT_CARRIED },
+            { kind: "signed", id: 5, ok: false, code: "unavailable", message: NOT_CARRIED },
+        ]);
+    });
+    it("NOTHING IS POSTED in the window, whatever the page asks on the channel it has (a `close` and a `live-stop` are not either)", () => {
+        const { carry, posted, unserved } = made("alice", { carrying: () => "answered" });
+        carry.from(1, "auth-multi", ask("open"));
+        unserved.add("auth-multi");
+        for (const action of ["open", "call", "live", "live-stop", "network-name", "seal", "unseal", "signed", "close", "session", "accounts"]) carry.from(1, "auth-multi", ask(action, { id: 3, method: "m", args: "{}", query: new Uint8Array([1]), name: "n", data: "00", as: "alice" }));
+        expect(posted).toHaveLength(1);
+    });
+    it("the channel the page had is the page's still: after the confirm its calls are carried on it", () => {
+        const { carry, posted, unserved } = made("alice", { carrying: () => "answered" });
+        carry.from(1, "auth-multi", ask("open"));
+        unserved.add("auth-multi");
+        carry.from(1, "auth-multi", ask("call", { id: 1, method: "members", args: "{}" }));
+        unserved.delete("auth-multi");
+        carry.confirmed();
+        carry.from(1, "auth-multi", ask("call", { id: 2, method: "members", args: "{}" }));
+        expect(posted.slice(1)).toEqual([{ type: REQUEST, channel: "auth-multi:1:c1", action: "call", id: 2, method: "members", args: "{}" }]);
+    });
+    it("WHO IS SIGNED IN (`session`, `accounts`) is HELD to the confirm, never said with a guess; the dock speaks for the page then: the answer it gives every such page", async () => {
+        let confirm: (who: string) => void = () => undefined;
+        const later = new Promise<string>((go) => (confirm = go));
+        const { carry, told, unserved } = inWindow({ shownTo: () => later });
+        carry.from(1, "auth-multi", ask("session", { id: 1 }));
+        carry.from(1, "auth-multi", ask("accounts", { id: 2 }));
+        expect(told).toEqual([]);
+        unserved.delete("auth-multi");
+        confirm("alice");
+        await later;
+        await Promise.resolve();
+        expect(told.map((t) => t.message.payload)).toEqual([
+            { kind: "session", id: 1, user: "alice", accounts: ["alice"] },
+            { kind: "accounts", id: 2, accounts: ["alice"] },
+        ]);
+    });
+    it("and where the dock does NOT speak for the page at the confirm, who is signed in is not said: what a request not carried is answered", async () => {
+        let confirm: (who: string) => void = () => undefined;
+        const later = new Promise<string>((go) => (confirm = go));
+        const { carry, told } = inWindow({ shownTo: () => later });
+        carry.from(1, "auth-multi", ask("session", { id: 1 }));
+        carry.from(1, "auth-multi", ask("accounts", { id: 2 }));
+        confirm("alice");
+        await later;
+        await Promise.resolve();
+        expect(told.map((t) => t.message.payload)).toEqual([
+            { kind: "session", id: 1, unavailable: true },
+            { kind: "accounts", id: 2, accounts: [] },
+        ]);
+    });
+    it("THE DOCK CARRIES FOR NOBODY NOW (`parted`): in the window too who is signed in is not held and not said, as for a page the dock speaks for", () => {
+        // (The stack is never confirmed here: an answer that waited for it would not come.)
+        const { carry, told, state } = inWindow({ shownTo: () => new Promise<string>(() => undefined) });
+        state.parted = true;
+        carry.from(1, "auth-multi", ask("session", { id: 1 }));
+        expect(told.map((t) => t.message.payload)).toEqual([{ kind: "session", id: 1, unavailable: true }]);
+    });
+    it("a page the dock does not speak for that the rule says is DROPPED is told nothing and has nothing carried, as before", () => {
+        const { carry, told, posted, unserved } = made("alice", { carrying: () => "dropped" });
+        unserved.add("evil");
+        for (const action of ["open", "session", "accounts", "call", "live", "network-name", "seal"]) carry.from(1, "evil", ask(action, { id: 1, method: "m", args: "{}" }));
+        expect([told, posted]).toEqual([[], []]);
+    });
+    it("and so is every page the dock does not speak for where no rule is handed in", () => {
+        const { carry, told, posted, unserved } = made("alice");
+        unserved.add("evil");
+        for (const action of ["open", "session", "accounts", "call", "live", "network-name", "seal"]) carry.from(1, "evil", ask(action, { id: 1, method: "m", args: "{}" }));
+        expect([told, posted]).toEqual([[], []]);
+    });
+    it("GIVING IS `serves` ALONE: a rule that said `carried` for a page the dock does not speak for has nothing carried, and the page is told nothing", () => {
+        const { carry, told, posted, unserved } = made("alice", { carrying: () => "carried" });
+        unserved.add("evil");
+        for (const action of ["open", "session", "call"]) carry.from(1, "evil", ask(action, { id: 1, method: "m", args: "{}" }));
+        expect([told, posted]).toEqual([[], []]);
+    });
+    it("and a page the dock speaks for is carried whatever the rule says", () => {
+        for (const says of ["answered", "dropped"] as const) {
+            const { carry, posted, told } = made("alice", { carrying: () => says });
+            carry.from(1, "tokens", ask("open"));
+            carry.from(1, "tokens", ask("call", { id: 1, method: "balances", args: "{}" }));
+            expect([says, posted.map((p) => p.action), told]).toEqual([says, ["open", "call"], []]);
+        }
+    });
+    it("an `open` in the window is KEPT: nothing is posted for it, and the page is told nothing", () => {
+        const { carry, posted, told } = inWindow();
+        carry.from(1, "auth-multi", ask("open"));
+        expect([posted, told]).toEqual([[], []]);
+    });
+    it("at the confirm it is posted, where the dock then speaks for the page; what the page asks after that is carried on it", () => {
+        const { carry, posted, unserved } = inWindow();
+        carry.from(1, "auth-multi", ask("open"));
+        unserved.delete("auth-multi");
+        carry.confirmed();
+        carry.from(1, "auth-multi", ask("call", { id: 1, method: "members", args: "{}" }));
+        expect(posted).toEqual([
+            { type: REQUEST, channel: "auth-multi:1:c1", action: "open", view: "auth-multi" },
+            { type: REQUEST, channel: "auth-multi:1:c1", action: "call", id: 1, method: "members", args: "{}" },
+        ]);
+    });
+    it("ONCE: it is not kept past the confirm (the page closes the channel, and a later confirm opens nothing)", () => {
+        const { carry, posted, unserved } = inWindow();
+        carry.from(1, "auth-multi", ask("open"));
+        unserved.delete("auth-multi");
+        carry.confirmed();
+        carry.from(1, "auth-multi", ask("close"));
+        carry.confirmed();
+        expect(posted.map((p) => p.action)).toEqual(["open", "close"]);
+    });
+    it("ONE FOR A PAGE: a second `open` in the window replaces the first, and each page has its own", () => {
+        const { carry, posted, unserved } = inWindow();
+        carry.from(1, "auth-multi", ask("open", {}, "c1"));
+        carry.from(1, "auth-multi", ask("open", {}, "c2"));
+        carry.from(2, "auth-multi", ask("open", {}, "c9"));
+        unserved.delete("auth-multi");
+        carry.confirmed();
+        expect(posted.map((p) => p.channel)).toEqual(["auth-multi:1:c2", "auth-multi:2:c9"]);
+    });
+    it("the dock does not speak for the page at the confirm: the kept `open` is FORGOTTEN, nothing is posted and the page is told nothing; a later confirm does not bring it back", () => {
+        const { carry, posted, told, unserved } = inWindow();
+        carry.from(1, "auth-multi", ask("open"));
+        carry.confirmed();
+        expect([posted, told]).toEqual([[], []]);
+        unserved.delete("auth-multi");
+        carry.confirmed();
+        expect(posted).toEqual([]);
+    });
+    it("a page that went away meanwhile: nothing is posted for it", () => {
+        const { carry, posted, unserved } = inWindow();
+        carry.from(1, "auth-multi", ask("open"));
+        carry.gone(1);
+        unserved.delete("auth-multi");
+        carry.confirmed();
+        expect(posted).toEqual([]);
+    });
+});
