@@ -302,8 +302,8 @@ impl Release {
 #[crate::service(name = "producers", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{Card, Change};
-    use crate::{services::transact::ServiceMethod, AccountNumber, Claim, Producer};
+    use super::{Card, Change, Release};
+    use crate::{services::transact::ServiceMethod, AccountNumber, Checksum256, Claim, Producer};
 
     #[derive(
         Debug,
@@ -435,6 +435,28 @@ mod service {
     /// (`regCandidate`), a producer or not.
     #[action]
     fn setCard(card: Card) {
+        unimplemented!();
+    }
+
+    /// Names a release, so that it can be decided
+    /// ([`Change::Upgrade`](super::Change::Upgrade)), and returns its id
+    /// ([`Release::id`](super::Release::id)). Nothing runs it yet. A
+    /// release that is named already (the same bytes) is the same
+    /// release: nothing is written; but one that is past its time is
+    /// named anew, by this sender and from now.
+    ///
+    /// The sender is a producer in force. Refused, with the reason:
+    /// what is no release ([`Release::refused`](super::Release::refused));
+    /// an account of it that `root` does not own, or one whose code it
+    /// sets that is no account; a folder of it the file store does not
+    /// have whole; and where 8 releases are named.
+    ///
+    /// A named release is erased when the decision for it ends, however
+    /// it ends. With no decision open for it, it is past its time a
+    /// week after it was named: no decision is opened for it then, and
+    /// the actions that come after erase it.
+    #[action]
+    fn nameRelease(release: Release) -> Checksum256 {
         unimplemented!();
     }
 

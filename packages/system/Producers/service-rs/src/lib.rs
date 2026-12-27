@@ -114,7 +114,7 @@ pub fn key_id(claim: &psibase::Claim) -> psibase::Checksum256 {
 #[psibase::service_tables]
 #[allow(non_snake_case)]
 pub mod tables {
-    use producers_core::{Card, Change};
+    use producers_core::{Card, Change, Release};
     use psibase::*;
 
     #[table(name = "CandidateInfoTable", index = 0)]
@@ -371,6 +371,43 @@ pub mod tables {
             self.account
         }
     }
+
+    /// A RELEASE THAT IS NAMED (`nameRelease`), whole: what a decision
+    /// to upgrade (`Change::Upgrade`) is for, by `id`, which is
+    /// `release.id()`. `by`, `named`: who named it, and the time of that
+    /// block in seconds. `until`: the time it is PAST, a week after it
+    /// was named, or `u32::MAX` while a decision for it is open. There
+    /// are 8 at most. Erased when the decision for it ends, however it
+    /// ends, and by the actions that come after it is past its time
+    /// (`retire_expired`).
+    #[table(name = "ReleaseTable", index = 9)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct NamedRelease {
+        pub id: Checksum256,
+        pub release: Release,
+        pub by: AccountNumber,
+        pub named: u32,
+        pub until: u32,
+    }
+    impl NamedRelease {
+        #[primary_key]
+        fn pk(&self) -> Checksum256 {
+            self.id
+        }
+        /// The first to pass its time first.
+        #[secondary_key(1)]
+        fn by_until(&self) -> (u32, Checksum256) {
+            (self.until, self.id)
+        }
+    }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -383,14 +420,15 @@ pub mod service {
     use crate::tables::*;
     use crate::{key_id, tally};
     use producers_core::{
-        change_bytes, Card, Change, ProducersUi, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED,
-        MAX_ENDPOINT, MAX_EVENTS, MAX_SET, MIN_UI_EVENTS, NO, NONE, OWN_KEY_INTERVAL, REFUSED,
-        SERVICES, VOID, WITHDRAWN, YES,
+        change_bytes, AccountRelease, Card, Change, ProducersUi, Release, APPLIED, BLOCK_SIZE,
+        CALL_DEPTH, EXPIRED, MAX_ENDPOINT, MAX_EVENTS, MAX_SET, MIN_UI_EVENTS, NO, NONE,
+        OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID, WITHDRAWN, YES,
     };
+    use psibase::files_format::Cid;
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::{self, ServiceMethod};
-    use psibase::services::{verify_bls, verify_k1};
+    use psibase::services::{auth_delegate, ipfs, verify_bls, verify_k1};
     use psibase::*;
     use psio::pssz::BoundedString;
 
@@ -400,13 +438,23 @@ pub mod service {
     const LIFETIME: u32 = 604_800;
     /// The results kept.
     const MAX_RESULTS: usize = 32;
-    /// The most decisions past their time that one action retires.
+    /// The most decisions and named releases past their time that one
+    /// action retires, together.
     const MAX_RETIRED_PER_ACTION: usize = 2;
+    /// The most releases named at a time.
+    const MAX_NAMED: usize = 8;
+    /// Of a named release: it is not past its time while a decision for
+    /// it is open.
+    const NEVER: u32 = u32::MAX;
     const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
     const NO_REGISTRATION: &str = "only an account that has registered a node says who runs it";
     const NO_DECISION_FROZE: &str = "was not frozen by a decision of the producers";
+    const NOT_A_PRODUCER_TO_NAME: &str = "only a producer in force names a release";
+    const NOT_NAMED: &str = "no release of this id is named";
+    const PAST_ITS_TIME: &str =
+        "this release was named a week ago and not decided: it is named again first";
     const BY_DECISIONS: &str = "the producers are changed by their own decisions";
     // (of a kind that is declared and not built yet: gone with the last)
     const NOT_DECIDED_HERE_YET: &str = "this kind of change is not decided here yet";
@@ -1110,7 +1158,14 @@ pub mod service {
                 Some(_) => Ok(()),
                 None => Err(format!("{account} {NO_DECISION_FROZE}")),
             },
-            Change::Upgrade { .. } | Change::GoBack(_) => Err(NOT_DECIDED_HERE_YET.into()),
+            // (a release that is named, and not past its time: one whose
+            // decision is open is not)
+            Change::Upgrade { release } => match ReleaseTable::read().get_index_pk().get(release) {
+                Some(named) if named.until > now.at => Ok(()),
+                Some(_) => Err(PAST_ITS_TIME.into()),
+                None => Err(NOT_NAMED.into()),
+            },
+            Change::GoBack(_) => Err(NOT_DECIDED_HERE_YET.into()),
         }
     }
 
@@ -1342,12 +1397,22 @@ pub mod service {
             at: result.at,
         }
         .emit_public();
+        // A named release goes with the decision for it, however that
+        // ended.
+        if let Change::Upgrade { release } = &decision.change {
+            if let Some(named) = ReleaseTable::read().get_index_pk().get(release) {
+                forget(&named);
+            }
+        }
     }
 
     // Retires decisions whose time has passed, the first to pass first,
-    // `most` at most: the work one action does for those before it.
+    // and then named releases that are past theirs, the same: `most` at
+    // most of both together. The work one action does for those before
+    // it.
     fn retire_expired(most: usize, now: &InForce) {
-        for _ in 0..most {
+        let mut left = most;
+        while left > 0 {
             let Some(decision) = DecisionTable::read()
                 .get_index_by_expiry()
                 .range(..=(now.at, u32::MAX))
@@ -1356,6 +1421,15 @@ pub mod service {
                 break;
             };
             retire(&decision, true, EXPIRED, now);
+            left -= 1;
+        }
+        let past: Vec<NamedRelease> = ReleaseTable::read()
+            .get_index_by_until()
+            .range(..=(now.at, [0xff; 32]))
+            .take(left)
+            .collect();
+        for named in &past {
+            forget(named);
         }
     }
 
@@ -1378,6 +1452,15 @@ pub mod service {
             decision.yes = votes.yes;
             decision.no = votes.no;
             DecisionTable::read_write().put(&decision).unwrap();
+            // Opened here, for a release: that is not past its time
+            // while the decision is open.
+            if let (false, Change::Upgrade { release }) = (stored, &decision.change) {
+                let table = ReleaseTable::read_write();
+                if let Some(mut named) = table.get_index_pk().get(release) {
+                    named.until = NEVER;
+                    table.put(&named).unwrap();
+                }
+            }
         }
     }
 
@@ -1655,6 +1738,129 @@ pub mod service {
             card,
         }
         .emit_public();
+    }
+
+    // ------------------------------------------------------------------
+    // Releases.
+
+    // Whether a decision reaches `account`: `root` owns it now, which is
+    // the road of `as_owned`. `Err` says what is true of it otherwise.
+    fn reached(account: AccountNumber) -> Result<(), String> {
+        // (3: its owner may act as the account. `auth-delg` answers that
+        // of an account that is on it and has this owner, in one call.)
+        if auth_delegate::Wrapper::call().mayAct(account, ROOT) == 3 {
+            return Ok(());
+        }
+        somebody_acts_as(account)?;
+        Err(format!("{account} is not owned by root"))
+    }
+
+    // Whether what a release says of one account can be made as things
+    // stand: a decision reaches the account, and each account whose code
+    // it sets is one (no decision makes an account) and is not the
+    // producers' joint account, which is a numbered sub-account of this
+    // service's.
+    fn takes(of: &AccountRelease) -> Result<(), String> {
+        reached(of.account)?;
+        for file in &of.code.0 {
+            let target = app_folder::code_account(of.account, file.sub);
+            if target == STRONG {
+                return Err(format!(
+                    "{target} is the producers' joint account: it runs no code"
+                ));
+            }
+            if file.sub != 0 && !accounts::Wrapper::call().exists(target) {
+                return Err(format!("{target} is not an account"));
+            }
+        }
+        Ok(())
+    }
+
+    // The named release `named` goes, and that is said.
+    fn forget(named: &NamedRelease) {
+        ReleaseTable::read_write().remove(named);
+        ProducersUi::ReleaseGone { id: named.id }.emit_public();
+    }
+
+    /// Names a release, so that it can be decided (`Change::Upgrade`),
+    /// and returns its id (`Release::id`: the SHA-256 of its packing).
+    /// Nothing runs it yet. A release that is named already (the same
+    /// bytes) is the same release: nothing is written or said; but one
+    /// that is past its time is named anew, by this sender and from now.
+    ///
+    /// The sender is a producer in force. Refused, with the reason: what
+    /// is no release (`Release::refused`); an account of it that `root`
+    /// does not own, so that no decision reaches it; a code file for an
+    /// account that is none, or for the producers' joint account; a
+    /// folder of it the file store does not have whole; and where
+    /// `MAX_NAMED` releases are named.
+    ///
+    /// A named release is erased when the decision for it ends, however
+    /// it ends. With no decision open for it, it is past its time
+    /// `LIFETIME` after it was named: no decision is opened for it then,
+    /// and the actions that come after erase it (`retire_expired`).
+    #[action]
+    fn nameRelease(release: Release) -> Checksum256 {
+        let sender = get_sender();
+        let now = in_force();
+        check(now.names.contains(&sender), NOT_A_PRODUCER_TO_NAME);
+        if let Some(why) = release.refused() {
+            abort_message(why)
+        }
+        retire_expired(MAX_RETIRED_PER_ACTION, &now);
+        let id = release.id();
+        let table = ReleaseTable::read_write();
+        let held = table.get_index_pk().get(&id);
+        if held.as_ref().is_some_and(|named| named.until > now.at) {
+            return id;
+        }
+        for of in &release.accounts.0 {
+            if let Err(why) = takes(of) {
+                abort_message(&why)
+            }
+        }
+        // Every folder it names is one the file store has whole: its
+        // own, then each account's, asked in one call.
+        let text = |folder: &Checksum256| Cid::node(*folder).to_string();
+        let mut folders = vec![text(&release.folder)];
+        folders.extend(release.accounts.0.iter().map(|of| text(&of.folder)));
+        let stored = ipfs::Wrapper::call().stat(folders);
+        for (at, stat) in stored.iter().enumerate() {
+            // (1: a folder)
+            if !stat.as_ref().is_some_and(|stat| stat.kind == 1) {
+                let whose = match at.checked_sub(1) {
+                    Some(at) => {
+                        format!("the folder named for {}", release.accounts.0[at].account)
+                    }
+                    None => "the release's own folder".into(),
+                };
+                abort_message(&format!("{whose} is not one the file store has whole"));
+            }
+        }
+        // (one that is past its time has its record already)
+        if held.is_none() && table.get_index_pk().iter().take(MAX_NAMED).count() >= MAX_NAMED {
+            abort_message(&format!(
+                "{MAX_NAMED} releases are named: one is decided, or its week passes, first"
+            ));
+        }
+        let label = release.label.clone();
+        table
+            .put(&NamedRelease {
+                id,
+                release,
+                by: sender,
+                named: now.at,
+                until: now.at.saturating_add(LIFETIME),
+            })
+            .unwrap();
+        ProducersUi::ReleaseNamed {
+            id,
+            label,
+            by: sender,
+            named: now.at,
+        }
+        .emit_public();
+        id
     }
 
     #[action]
