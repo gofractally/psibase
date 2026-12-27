@@ -3194,11 +3194,14 @@ fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), 
 // ---------------------------------------------------------------------
 // An upgrade (plan 18.3, 18.12, 18.13).
 
-/// Table 10: what the service last made for an account, and the folder
+/// Table 10: what the service last made for an account (the account,
+/// its folder and its code, as the release said them), and the folder
 /// the account ran before that, which its files still keep.
 #[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
 struct Running {
-    made: AccountRelease,
+    account: AccountNumber,
+    folder: [u8; 32],
+    code: BoundedList<CodeOf, 4>,
     before: Option<[u8; 32]>,
 }
 
@@ -3389,7 +3392,9 @@ fn an_upgrade_moves_its_accounts_together(chain: psibase::Chain) -> Result<(), p
     // decision's number: nothing this service made.
     let made = |of: &AccountRelease, before| {
         Some(Running {
-            made: of.clone(),
+            account: of.account,
+            folder: of.folder,
+            code: of.code.clone(),
             before,
         })
     };
