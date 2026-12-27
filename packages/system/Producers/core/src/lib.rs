@@ -460,6 +460,52 @@ mod tests {
         }
     }
 
+    /// A KEY IS SHOWN AS TWELVE LETTERS AND DIGITS, never as hex: the
+    /// first 60 bits of its id, five bits a sign, the most significant
+    /// first, in the 32 signs that leave out the letters read as
+    /// another sign (I, L, O, U). Whoever shows a key (a page, the
+    /// terminal) shows these, in three groups of four.
+    ///
+    /// Fault it catches: an alphabet with a look-alike in it (the
+    /// usual base 32 has I, L and O: two operators reading a key to
+    /// each other compare signs one of them cannot tell apart).
+    #[test]
+    fn a_key_is_shown_as_twelve_letters_and_digits() {
+        let id = |first: [u8; 8]| {
+            let mut id = [0xee; 32];
+            id[..8].copy_from_slice(&first);
+            id
+        };
+        let shown = |first| String::from_utf8(fingerprint(&id(first)).to_vec()).unwrap();
+        // Every sign, in its order: 0 to 31 in three ids.
+        assert_eq!(
+            shown([0x00, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xbf]),
+            "0123456789AB"
+        );
+        assert_eq!(
+            shown([0x63, 0x5c, 0xf8, 0x46, 0x53, 0xa5, 0x6d, 0x70]),
+            "CDEFGHJKMNPQ"
+        );
+        assert_eq!(
+            shown([0xa5, 0x6d, 0x7c, 0x67, 0x5b, 0xe7, 0x7d, 0xf0]),
+            "MNPQRSTVWXYZ"
+        );
+        assert_eq!(shown([0; 8]), "000000000000");
+        assert_eq!(shown([0xff; 8]), "ZZZZZZZZZZZZ");
+        // 60 bits and no more: the low half of the eighth byte, and
+        // every byte after it, is not shown.
+        assert_eq!(shown([0, 0, 0, 0, 0, 0, 0, 0x0f]), "000000000000");
+        assert_eq!(shown([0, 0, 0, 0, 0, 0, 0, 0x10]), "000000000001");
+        // The id of the key that is no key (the empty claim's).
+        let none = psibase::sha256(&psio::to_pssz(&psibase::Claim::default()));
+        assert_eq!(fingerprint(&none).len(), 12);
+        // In groups, as it is shown.
+        assert_eq!(
+            fingerprint_text(&id([0x00, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xbf])),
+            "0123-4567-89AB"
+        );
+    }
+
     /// A READER READS AN EVENT OF A KIND ADDED AFTER IT WAS BUILT. The two
     /// events that carry a change carry the kind's number beside it and
     /// the change as bytes of its own, which the reader of the event does
