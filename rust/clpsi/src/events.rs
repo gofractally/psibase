@@ -18,6 +18,12 @@
 //!   live", and the next attempt waits longer;
 //! - the chain switched forks (`EventsReset`), or the node no longer keeps
 //!   the blocks since the answer (`EventsGap`): the socket stays.
+//!
+//! WHO IS ASKING: a connection's first message names the token the session
+//! holds then, and so does every query's ([`query_request`]). A query the
+//! node answers 401 is the sign-in's matter and ends nothing here: the
+//! driver renews the sign-in and asks the same number again, on this
+//! connection (`driver/renewal.rs`).
 
 use crate::node::{Node, Socket};
 use futures_util::{SinkExt, StreamExt};
@@ -208,6 +214,9 @@ pub enum Event {
         block: u32,
         status: u16,
         body: Vec<u8>,
+        /// The token the query's message named ([`query_request`]): the
+        /// node's answer is its word on that one.
+        carried: Option<String>,
     },
     Events {
         sub: u32,
@@ -230,17 +239,32 @@ struct Wanted {
     query: Vec<u8>,
     content_type: Option<String>,
     sent: bool,
+    /// The token the query's message named when it was last sent.
+    carried: Option<String>,
 }
 
 fn pack(request: &EventSocketRequest) -> Message {
     Message::Binary(psio::to_pssz(request).into())
 }
 
-/// What is sent for a subscription: the query as the node is to make it.
-fn query_request(sub: u32, wanted: &Wanted) -> anyhow::Result<EventSocketRequest> {
+/// What is sent for a subscription: the query as the node is to make it,
+/// AND WHO IS ASKING IT (`token`: the one the session holds when the query
+/// is sent; none where it holds none). A node reads a token that comes
+/// with a query as the socket's own from then on, and drops nothing the
+/// socket has: so a token given at a renewal reaches a living socket with
+/// the next query, and no connection is made anew for it. And a token the
+/// node no longer takes costs that one query its answer (401), where the
+/// token on a message of its own would close the socket for every
+/// subscription on it.
+fn query_request(
+    sub: u32,
+    wanted: &Wanted,
+    token: Option<String>,
+) -> anyhow::Result<EventSocketRequest> {
     let service =
         AccountNumber::from_exact(&wanted.service).map_err(|_| anyhow::anyhow!("not a service"))?;
     Ok(EventSocketRequest {
+        token,
         query: Some(EventQueryRequest {
             sub,
             service,
@@ -255,10 +279,18 @@ fn query_request(sub: u32, wanted: &Wanted) -> anyhow::Result<EventSocketRequest
     })
 }
 
-async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyhow::Result<()> {
-    let request = query_request(sub, wanted)?;
+/// Sends the query of a subscription, with the token `node` holds now.
+async fn send_query(
+    node: &Node,
+    socket: &mut Socket,
+    sub: u32,
+    wanted: &mut Wanted,
+) -> anyhow::Result<()> {
+    let token = node.token.get();
+    let request = query_request(sub, wanted, token.clone())?;
     socket.send(pack(&request)).await?;
     wanted.sent = true;
+    wanted.carried = token;
     Ok(())
 }
 
@@ -323,7 +355,7 @@ pub async fn run(
                 command = commands.recv() => match command {
                     None => return,
                     Some(Command::Subscribe { sub, service, target, query, content_type }) => {
-                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false });
+                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false, carried: None });
                     }
                     Some(Command::Unsubscribe { sub }) => { wanted.remove(&sub); }
                 },
@@ -381,7 +413,7 @@ async fn serve(
         return closed(&error);
     }
     for (sub, want) in wanted.iter_mut() {
-        if let Err(error) = send_query(socket, *sub, want).await {
+        if let Err(error) = send_query(node, socket, *sub, want).await {
             return closed(&error);
         }
     }
@@ -392,15 +424,17 @@ async fn serve(
                 None => return Ended::Shutdown,
                 Some(Command::Subscribe { sub, service, target, query, content_type }) => {
                     // One subscription per service on a socket: a new one
-                    // replaces the old, which is over.
+                    // replaces the old, which is over. THE SAME NUMBER
+                    // ASKED AGAIN is no new one: its query goes once more
+                    // (with the token held now), and nothing is over.
                     let replaced: Vec<u32> =
-                        wanted.iter().filter(|(_, w)| w.service == service).map(|(sub, _)| *sub).collect();
+                        wanted.iter().filter(|(old, w)| **old != sub && w.service == service).map(|(sub, _)| *sub).collect();
                     for old in replaced {
                         wanted.remove(&old);
                         let _ = events.send(Event::Ended { sub: old, reason: failure(kind::HOST, "replaced by a newer subscription") });
                     }
-                    let mut want = Wanted { service, target, query, content_type, sent: false };
-                    if let Err(error) = send_query(socket, sub, &mut want).await {
+                    let mut want = Wanted { service, target, query, content_type, sent: false, carried: None };
+                    if let Err(error) = send_query(node, socket, sub, &mut want).await {
                         wanted.insert(sub, want);
                         return closed(&error);
                     }
@@ -449,9 +483,10 @@ async fn serve(
                 match message {
                     EventSocketMessage::Subscribed(_) => {}
                     EventSocketMessage::Result(result) => {
-                        if wanted.contains_key(&result.sub) {
+                        if let Some(want) = wanted.get(&result.sub) {
                             let _ = events.send(Event::Answer {
                                 sub: result.sub, block: result.block, status: result.status, body: result.body,
+                                carried: want.carried.clone(),
                             });
                         }
                     }
@@ -498,6 +533,52 @@ pub(crate) mod tests {
         psio::from_pssz::<EventSocketRequest>(message)
             .map(|request| request.token)
             .map_err(|error| format!("no message of the event socket's: {error}"))
+    }
+
+    /// What a client's message asks of the node, read as the node reads
+    /// it: the token it names, the number of the query it asks, and the
+    /// services whose subscriptions it lets go of. None: no message of the
+    /// event socket's.
+    pub(crate) fn what_a_message_asks(
+        message: &[u8],
+    ) -> Option<(Option<String>, Option<u32>, Vec<String>)> {
+        let request = psio::from_pssz::<EventSocketRequest>(message).ok()?;
+        let let_go = request.unsubscribe.unwrap_or_default();
+        Some((
+            request.token,
+            request.query.map(|query| query.sub),
+            let_go.iter().map(|service| service.to_string()).collect(),
+        ))
+    }
+
+    /// What a node says on the event socket, for a test that plays the
+    /// node's end: that a subscription was taken, at `block`.
+    pub(crate) fn nodes_subscribed(block: u32) -> Message {
+        let said = EventSocketMessage::Subscribed(EventsSubscribed { block });
+        Message::Binary(psio::to_pssz(&said).into())
+    }
+
+    /// The node's answer to the query `sub`, read at `block`.
+    pub(crate) fn nodes_answer(sub: u32, block: u32, status: u16, body: &[u8]) -> Message {
+        let said = EventSocketMessage::Result(QueryResult {
+            sub,
+            block,
+            status,
+            body: body.to_vec(),
+        });
+        Message::Binary(psio::to_pssz(&said).into())
+    }
+
+    /// The events of `block` for the subscription `sub` (each a packed
+    /// event body, handed on as it lies), with the block's time.
+    pub(crate) fn nodes_events(sub: u32, block: u32, time: u32, events: &[&[u8]]) -> Message {
+        let said = EventSocketMessage::OfBlock(EventsOfBlock {
+            block,
+            sub,
+            events: events.iter().map(|event| event.to_vec()).collect(),
+            time,
+        });
+        Message::Binary(psio::to_pssz(&said).into())
     }
 
     #[test]
@@ -814,8 +895,9 @@ pub(crate) mod tests {
             query: b"{ mine }".to_vec(),
             content_type: None,
             sent: false,
+            carried: None,
         };
-        let sent = query_request(17, &text).unwrap().query.unwrap();
+        let sent = query_request(17, &text, None).unwrap().query.unwrap();
         let nodes = NodesQueryRequest {
             sub: 17,
             service: AccountNumber::from_exact("forum").unwrap(),
@@ -843,8 +925,9 @@ pub(crate) mod tests {
             query: body.clone(),
             content_type: Some("application/x-pql".into()),
             sent: false,
+            carried: None,
         };
-        let packed = psio::to_pssz(&query_request(18, &pql).unwrap());
+        let packed = psio::to_pssz(&query_request(18, &pql, None).unwrap());
         let read: EventSocketRequest = psio::from_pssz(&packed).unwrap();
         let query = read.query.unwrap();
         assert_eq!(
@@ -861,7 +944,8 @@ pub(crate) mod tests {
             &Wanted {
                 service: "Not A Service".into(),
                 ..pql
-            }
+            },
+            None
         )
         .is_err());
     }

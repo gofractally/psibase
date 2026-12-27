@@ -3061,16 +3061,32 @@ impl Driver {
                 block,
                 status,
                 body,
+                carried,
             } => {
                 if status == 200 {
                     self.told_of = self.told_of.max(block);
                 }
                 let applied = self.floor(None);
+                let Some(entry) = self.subs.get(&sub) else {
+                    return;
+                };
+                let (call, command) = (entry.call, entry.command.clone());
+                // 401, BY THE STATUS ALONE: the node does not take the token
+                // the query's message named. That is the sign-in's matter
+                // and no refusal of the service's: the subscription stays,
+                // its plugin is told nothing, and the query goes the road
+                // of a refused read ([`Driver::query_not_taken`]).
+                if let (401, Some(command)) = (status, command) {
+                    return self.query_not_taken(sub, call, command, carried);
+                }
+                // (Any other answer to a query that was asked again for the
+                // sign-in: answered, the node's word on the token that ask
+                // carried.)
+                self.query_answered(call, status == 200, &carried);
                 let Some(entry) = self.subs.get_mut(&sub) else {
                     return;
                 };
                 let floor = applied.max(entry.at_least);
-                let call = entry.call;
                 if status != 200 {
                     let app = entry.app.clone();
                     self.subs.remove(&sub);
@@ -12318,6 +12334,7 @@ pub(crate) mod tests {
             block: 46,
             status: 200,
             body: b"{}".to_vec(),
+            carried: None,
         });
         driver.settle();
         expected.push(update(46, Some(b"{}"), &[], None));
@@ -12331,6 +12348,7 @@ pub(crate) mod tests {
             block: 47,
             status: 200,
             body: b"{}".to_vec(),
+            carried: None,
         });
         driver.settle();
         expected.push(update(47, Some(b"{}"), &[], Some(DAY + 47)));
@@ -12852,6 +12870,7 @@ pub(crate) mod tests {
             block: 0,
             status: 500,
             body: aborted.into_bytes(),
+            carried: None,
         });
         driver.settle();
         let by_subscription = plugin

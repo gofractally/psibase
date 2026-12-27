@@ -29,10 +29,24 @@
 //!   of the home's to renew. As before: `not-signed-in`.
 //!
 //! WHICH REQUESTS: a client plugin's reads of its own service (`query`,
-//! `read`, `read_at`: [`Driver::read_answered`]), and a transaction the
-//! node did not try for want of a session ([`Driver::push_answered`]).
-//! The renewal itself is one sign-in at a time in a driver: what is
-//! refused while it is made waits for it, and each is sent again once.
+//! `read`, `read_at`: [`Driver::read_answered`]), a transaction the node
+//! did not try for want of a session ([`Driver::push_answered`]), and a
+//! query on the event socket that the node answers 401
+//! ([`Driver::query_not_taken`]). The renewal itself is one sign-in at a
+//! time in a driver: what is refused while it is made waits for it, and
+//! each is sent again once.
+//!
+//! A QUERY ON THE EVENT SOCKET names the token the session holds when it
+//! is sent (`events.rs`), and the node's answer 401 to it, by the status
+//! alone, goes the road of a refused read, in every step and under the
+//! same bounds, with the subscription in the read's place. ASKED AGAIN
+//! means the same query, under the same number, ON THE SAME CONNECTION,
+//! with the token held then: the plugin's call stays open, is told nothing
+//! meanwhile and has ONE answer, and no other subscription on the socket
+//! is touched. Where it ends in the sign-in the plugin is told in the
+//! read's kind and sentence, and the app's next subscription is held back
+//! as after any that came to nothing. Every other status is the service's
+//! word, as before.
 //!
 //! A TRANSACTION THE NODE DID NOT TRY FOR WANT OF A SESSION
 //! ([`crate::node::PushAnswer::NoSession`]) goes the road of a refused
@@ -140,6 +154,7 @@
 
 use super::{told_the_plugin, Driver, Msg, Signed};
 use crate::config::{Home, Session, WhichSignIn};
+use crate::events;
 use crate::node::{Node, PushAnswer, QueryRefused};
 use crate::vaultd::VaultClient;
 use anyhow::{anyhow, Result};
@@ -208,6 +223,14 @@ enum Sent {
     /// And the node's words for not trying it, which its plugin is told
     /// where there is no sign-in to renew for it.
     Push(Signed, String),
+    /// A query on the event socket: its subscription's number, the
+    /// broker's number of the plugin's call it answers, and the command
+    /// that asked it, which the socket is given again.
+    Query {
+        sub: u32,
+        call: u64,
+        command: events::Command,
+    },
 }
 
 /// With whose token a read was sent again.
@@ -301,24 +324,7 @@ impl Driver {
             .is_some_and(QueryRefused::of_the_sign_in);
         if !of_the_sign_in {
             if result.is_ok() {
-                let of_the_given = carried == self.renewal.given;
-                match again {
-                    // This process's own, with the token given: the node
-                    // takes it. The verdict, and the stop is lifted.
-                    Some(Again::OurOwn) if of_the_given => {
-                        self.renewal.stop = None;
-                        self.renewal.no_verdict = false;
-                    }
-                    // Its own, with a token given BEFORE the last renewal:
-                    // no word on the token given since.
-                    Some(Again::OurOwn) => {}
-                    // A token of the home's file: the node takes a token
-                    // again, which lifts the stop. No verdict on the given
-                    // one: the send did not carry it.
-                    Some(Again::TheFiles) => self.renewal.stop = None,
-                    // A first send: nothing of any token.
-                    None => {}
-                }
+                self.taken(again, &carried);
             }
             return self.done(call.id, result.map_err(told_the_plugin));
         }
@@ -378,8 +384,77 @@ impl Driver {
         }
     }
 
+    /// THE NODE ANSWERED WHAT WAS REFUSED FOR THE SIGN-IN AND SENT AGAIN (a
+    /// read, or a query on the event socket): its word that it takes the
+    /// token THAT SEND CARRIED (`carried`). `again`: whose token the send
+    /// went with; none: a first send, which says nothing of any token.
+    fn taken(&mut self, again: Option<Again>, carried: &Option<String>) {
+        let of_the_given = *carried == self.renewal.given;
+        match again {
+            // This process's own, with the token given: the node takes
+            // it. The verdict, and the stop is lifted.
+            Some(Again::OurOwn) if of_the_given => {
+                self.renewal.stop = None;
+                self.renewal.no_verdict = false;
+            }
+            // Its own, with a token given BEFORE the last renewal: no word
+            // on the token given since.
+            Some(Again::OurOwn) => {}
+            // A token of the home's file: the node takes a token again,
+            // which lifts the stop. No verdict on the given one: the send
+            // did not carry it.
+            Some(Again::TheFiles) => self.renewal.stop = None,
+            // A first send: nothing of any token.
+            None => {}
+        }
+    }
+
+    /// A QUERY ON THE EVENT SOCKET WAS ANSWERED 401: the node does not
+    /// take the token the query's message named (`carried`). By the status
+    /// alone: a service's own 401 to a query is read the same way, as it
+    /// is at a read. This goes the road of a read refused for the sign-in,
+    /// with the subscription kept as it was asked for ([`Sent::Query`]):
+    ///
+    /// - a query asked once: the sign-in is renewed and the query asked
+    ///   again ([`Driver::not_taken`]);
+    /// - one asked again with a token taken from the home's file: the
+    ///   same, and this time by this process's own sign-in;
+    /// - one asked again with the token this process's own sign-in was
+    ///   given: its plugin is told, nothing more is signed for it, and THE
+    ///   RENEWAL DID NOT HELP ([`Driver::did_not_help`]).
+    pub(super) fn query_not_taken(
+        &mut self,
+        sub: u32,
+        call: u64,
+        command: events::Command,
+        carried: Option<String>,
+    ) {
+        let sent = Sent::Query { sub, call, command };
+        match self.renewal.again.remove(&call) {
+            None => self.not_taken(sent, carried, false),
+            Some(Again::TheFiles) => self.not_taken(sent, carried, true),
+            Some(Again::OurOwn) => {
+                self.did_not_help(carried);
+                self.tell_not_taken(sent)
+            }
+        }
+    }
+
+    /// A QUERY ON THE EVENT SOCKET HAS AN ANSWER THAT IS NOT THE SIGN-IN'S
+    /// (any status but 401). Where the query was asked again for the
+    /// sign-in and is ANSWERED now (`answered`: 200), that is the node's
+    /// word on the token the ask carried, as a read's is
+    /// ([`Driver::taken`]); any other status says nothing of a token.
+    pub(super) fn query_answered(&mut self, call: u64, answered: bool, carried: &Option<String>) {
+        let again = self.renewal.again.remove(&call);
+        if answered {
+            self.taken(again, carried);
+        }
+    }
+
     /// THE NODE DID NOT TAKE THE TOKEN a read went with (`carried`), or a
-    /// transaction (`sent`: which, as it was sent).
+    /// transaction, or a query on the event socket (`sent`: which, as it
+    /// was sent).
     /// `with_the_files`: the read was sent again already, with a token
     /// taken from the home's file, and that is the one refused now.
     ///
@@ -507,7 +582,7 @@ impl Driver {
             Renewed::Refused => {
                 for sent in waiting {
                     let replaced = match &sent {
-                        Sent::Read(_) => {
+                        Sent::Read(_) | Sent::Query { .. } => {
                             anyhow!("{}", failure(kind::KEY_REPLACED, super::KEY_WAS_REPLACED))
                         }
                         Sent::Push(..) => untried(kind::KEY_REPLACED, super::KEY_WAS_REPLACED),
@@ -529,10 +604,12 @@ impl Driver {
 
     /// A read is made again, as the plugin made it, with the token this
     /// client holds now; a transaction is pushed again, the bytes that
-    /// were signed, with that token ([`Driver::push_signed`]). Whose token
-    /// that is, is kept with the number of the plugin's call ([`Again`]):
-    /// what becomes of a refusal of this send goes by it
-    /// ([`Driver::read_answered`], [`Driver::push_answered`]).
+    /// were signed, with that token ([`Driver::push_signed`]); a query on
+    /// the event socket is asked again there, under its number, and names
+    /// that token (`events.rs`). Whose token that is, is kept with the
+    /// number of the plugin's call ([`Again`]): what becomes of a refusal
+    /// of this send goes by it ([`Driver::read_answered`],
+    /// [`Driver::push_answered`], [`Driver::query_not_taken`]).
     fn send_again(&mut self, sent: Sent) {
         let held = self.node.token.get();
         let own = held.is_some() && held == self.renewal.given;
@@ -553,16 +630,25 @@ impl Driver {
                 ));
                 self.push_signed(signed)
             }
+            Sent::Query { sub, call, command } => {
+                // Its plugin let go of the subscription while the sign-in
+                // was made: nothing is asked for it.
+                if !self.subs.contains_key(&sub) {
+                    return;
+                }
+                self.renewal.again.insert(call, how);
+                let _ = self.events_socket().send(command);
+            }
         }
     }
 
     /// The plugin is told that the network no longer takes the sign-in
-    /// what it sent went with: a read in the browser host's words
-    /// ([`not_taken`]); a transaction in the same kind and words, and that
-    /// nothing was applied ([`untried`]).
+    /// what it sent went with: a read, and a query on the event socket, in
+    /// the browser host's words ([`not_taken`]); a transaction in the same
+    /// kind and words, and that nothing was applied ([`untried`]).
     fn tell_not_taken(&mut self, sent: Sent) {
         let why = match &sent {
-            Sent::Read(_) => not_taken(),
+            Sent::Read(_) | Sent::Query { .. } => not_taken(),
             Sent::Push(..) => untried(kind::NOT_SIGNED_IN, crate::node::SIGN_IN_NOT_TAKEN),
         };
         self.ended(sent, why)
@@ -570,12 +656,13 @@ impl Driver {
 
     /// THERE IS NO SIGN-IN TO RENEW for what the node refused: nobody is
     /// signed in, the request carried no token, or the session names no
-    /// key. A read: `not-signed-in`, as before. A transaction: as every
-    /// "not tried" is told, in the node's own words
-    /// ([`Driver::push_ended`]): no sign-in of this session's ended.
+    /// key. A read, and a query on the event socket: `not-signed-in`, as a
+    /// read before. A transaction: as every "not tried" is told, in the
+    /// node's own words ([`Driver::push_ended`]): no sign-in of this
+    /// session's ended.
     fn nothing_to_renew(&mut self, sent: Sent) {
         match sent {
-            Sent::Read(_) => self.tell_not_taken(sent),
+            Sent::Read(_) | Sent::Query { .. } => self.tell_not_taken(sent),
             Sent::Push(signed, said) => self.push_ended(signed, Ok(PushAnswer::NoSession(said))),
         }
     }
@@ -583,6 +670,13 @@ impl Driver {
     /// WHAT WAS SENT ENDS HERE, and its plugin is told `why`. A
     /// transaction's end is told as every end of one is ([`Msg::Done`]):
     /// where it was sent in the background, its person is told there, once.
+    /// A QUERY ON THE EVENT SOCKET: its subscription is over, as one the
+    /// node refused is: the socket is told to let go of it, and the app's
+    /// next subscription is held back on the host's schedule
+    /// ([`super::retry_after`]). Where its plugin let go of it meanwhile,
+    /// all that was done then and nobody holds the call: what `why` says
+    /// of the key is the terminals' all the same, as at a read
+    /// ([`Driver::done`]).
     fn ended(&mut self, sent: Sent, why: anyhow::Error) {
         match sent {
             Sent::Read(call) => self.done(call.id, Err(why)),
@@ -590,6 +684,15 @@ impl Driver {
                 id: signed.id,
                 result: Err(why),
             }),
+            Sent::Query { sub, call, .. } => {
+                if let Some(entry) = self.subs.remove(&sub) {
+                    if let Some(socket) = &self.socket {
+                        let _ = socket.send(events::Command::Unsubscribe { sub });
+                    }
+                    self.sub_failed(&entry.app);
+                }
+                self.done(call, Err(why))
+            }
         }
     }
 
@@ -783,11 +886,12 @@ mod tests {
         HeldBack, HEAD_LINE, HELD_BACK,
     };
     use crate::views::tests::Fake;
-    use psibase_client_plugin::envelope::ERROR;
+    use psibase_client_plugin::envelope::{CANCEL, ERROR};
     use psibase_client_plugin::host;
     use psibase_client_plugin::stamp::Stamped;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+    use tokio_tungstenite::tungstenite::Message;
 
     /// The token alice's session began with. The node of these tests no
     /// longer takes it.
@@ -1007,6 +1111,17 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|token| request.contains(&format!("authorization: bearer {token}")))
+        }
+
+        /// Whether the node takes `token` now, as a message of the event
+        /// socket names one. (A message that names none is played as one
+        /// whose token is not taken: no query of these tests is to name
+        /// none.)
+        fn takes(&self, token: &Option<String>) -> bool {
+            let taken = self.0.lock().unwrap();
+            token
+                .as_ref()
+                .is_some_and(|token| taken.iter().any(|begins| token.starts_with(begins)))
         }
     }
 
@@ -3497,6 +3612,873 @@ mod tests {
                     2
                 )
             ]
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A query on the event socket
+
+    /// What a test's node got on an event socket.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Got {
+        /// A connection's first message: who is asking (the token it named).
+        Hello(Option<String>),
+        /// A query: its subscription's number, and the token its message
+        /// named.
+        Query(u32, Option<String>),
+        /// The subscriptions of these services, let go of.
+        LetGo(Vec<String>),
+        /// Anything else.
+        Other,
+    }
+
+    impl Got {
+        fn hello(token: &str) -> Got {
+            Got::Hello(Some(token.to_string()))
+        }
+        fn query(sub: u32, token: &str) -> Got {
+            Got::Query(sub, Some(token.to_string()))
+        }
+        fn let_go(service: &str) -> Got {
+            Got::LetGo(vec![service.to_string()])
+        }
+    }
+
+    /// What a test has of its node's event sockets, played
+    /// ([`the_sockets_are_played`]).
+    struct Sockets {
+        /// What the node got, in the order it came, each with its
+        /// connection (0: the first a client opened).
+        got: std::sync::Arc<std::sync::Mutex<Vec<(usize, Got)>>>,
+        /// What the test said of the node's next queries.
+        next: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<(u16, &'static str)>>>,
+        /// What the test has the node say on the connection that lives.
+        say: tokio::sync::mpsc::UnboundedSender<Message>,
+    }
+
+    impl Sockets {
+        /// What the node got on its event sockets, in the order it came.
+        fn got(&self) -> Vec<(usize, Got)> {
+            self.got.lock().unwrap().clone()
+        }
+
+        /// The queries among it: each with its connection, its
+        /// subscription's number and the token its message named.
+        fn queries(&self) -> Vec<(usize, u32, Option<String>)> {
+            let queries = self.got().into_iter().filter_map(|(connection, got)| {
+                let Got::Query(sub, token) = got else {
+                    return None;
+                };
+                Some((connection, sub, token))
+            });
+            queries.collect()
+        }
+
+        /// THE NEXT QUERIES THE NODE GETS, in the order it gets them, are
+        /// answered with the status and the words `said`, whatever token
+        /// each names: a service's own word. The queries after them by
+        /// the token again.
+        fn the_next_queries_get(&self, said: &[(u16, &'static str)]) {
+            *self.next.lock().unwrap() = said.iter().copied().collect();
+        }
+
+        /// The node says `message` on the connection that lives.
+        fn says(&self, message: Message) {
+            let _ = self.say.send(message);
+        }
+    }
+
+    /// A query as [`Sockets::queries`] tells it: on the first connection,
+    /// under the number `sub`, naming `token`.
+    fn asked(sub: u32, token: &str) -> (usize, u32, Option<String>) {
+        (0, sub, Some(token.to_string()))
+    }
+
+    /// THE NODE'S END OF EVERY EVENT SOCKET OF A TEST IS PLAYED, as far as
+    /// these tests go as a node's event service plays it. A connection's
+    /// first message (the hello) is answered that its subscription was
+    /// taken, at block 67, WHOEVER IT NAMES: a hello's token is not judged
+    /// here. A QUERY is answered at block 68: [`ANSWER`] where its message
+    /// names a token the node takes (`takes`, as the test says THEN); and
+    /// where not, status 401, `invalid_token`, WITH THE SOCKET LEFT OPEN
+    /// and every other subscription on it as it was. Or with the status
+    /// and the words the test said for its next queries
+    /// ([`Sockets::the_next_queries_get`]). Whatever else comes is taken
+    /// and not answered. One connection is played at a time, in the order
+    /// they were opened: the next when the one before is over.
+    fn the_sockets_are_played(played: &mut Played, takes: &Takes) -> Sockets {
+        use futures_util::{SinkExt, StreamExt};
+        let (_, none) = tokio::sync::mpsc::unbounded_channel();
+        let mut sockets = std::mem::replace(&mut played.sockets, none);
+        let (say, mut said) = tokio::sync::mpsc::unbounded_channel::<Message>();
+        let node = Sockets {
+            got: Default::default(),
+            next: Default::default(),
+            say,
+        };
+        let (got, next, takes) = (node.got.clone(), node.next.clone(), takes.clone());
+        tokio::spawn(async move {
+            let mut connection = 0;
+            while let Some(mut socket) = sockets.recv().await {
+                let mut first = true;
+                loop {
+                    // (From the client: Ok. From the test, to be said: Err.)
+                    let came = tokio::select! {
+                        message = socket.next() => Ok(message),
+                        message = said.recv() => Err(message),
+                    };
+                    let message = match came {
+                        Ok(Some(Ok(message))) if message.is_binary() => message.into_data(),
+                        Ok(Some(Ok(_))) => continue,
+                        Ok(_) => break,
+                        Err(Some(message)) => {
+                            if socket.send(message).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(None) => return,
+                    };
+                    let Some((token, query, let_go)) = events::tests::what_a_message_asks(&message)
+                    else {
+                        continue;
+                    };
+                    let (what, answer) = match query {
+                        Some(sub) => {
+                            let said = next.lock().unwrap().pop_front();
+                            let (status, body) = match said {
+                                Some((status, words)) => (status, words.as_bytes()),
+                                None if takes.takes(&token) => (200, ANSWER),
+                                None => (401, &b"invalid_token"[..]),
+                            };
+                            let answer = events::tests::nodes_answer(sub, 68, status, body);
+                            (Got::Query(sub, token), Some(answer))
+                        }
+                        None if first => {
+                            (Got::Hello(token), Some(events::tests::nodes_subscribed(67)))
+                        }
+                        None if !let_go.is_empty() => (Got::LetGo(let_go), None),
+                        None => (Got::Other, None),
+                    };
+                    first = false;
+                    got.lock().unwrap().push((connection, what));
+                    if let Some(answer) = answer {
+                        if socket.send(answer).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                connection += 1;
+            }
+        });
+        node
+    }
+
+    /// THE DRIVER OPENS ITS EVENT SOCKET and runs until the node got the
+    /// connection's hello.
+    async fn the_socket_is_opened(driver: &mut Driver, node: &Sockets) {
+        driver.events_socket();
+        let end = Instant::now() + Duration::from_secs(60);
+        while node.got().is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// As [`a_session_at_its_node`], for a session the driver noted, WITH
+    /// THE NODE'S EVENT SOCKETS PLAYED ([`the_sockets_are_played`]) AND THE
+    /// DRIVER'S OPEN: the node got its hello, which named the token the
+    /// session began with. (A test whose node is to take that token no
+    /// longer says so after this: the connection was made while it did.)
+    async fn a_session_with_its_socket(
+        name: &str,
+        locked: bool,
+        sign_in: SignIn,
+        takes: &Takes,
+    ) -> (Driver, Fake, OwnHome, Played, Sockets) {
+        let (mut driver, plugin, home, mut played) =
+            a_session_at_its_node(name, locked, sign_in, takes, true).await;
+        let node = the_sockets_are_played(&mut played, takes);
+        the_socket_is_opened(&mut driver, &node).await;
+        (driver, plugin, home, played, node)
+    }
+
+    /// ANOTHER APP'S PLUGIN in the driver's broker: bank's.
+    fn banks_plugin(driver: &mut Driver) -> Fake {
+        let bank = Fake::default();
+        assert!(driver.broker.add_plugin("bank", Box::new(bank.clone())));
+        driver.settle();
+        bank
+    }
+
+    /// `app`'s plugin subscribes to a query of its own service, as its
+    /// request `number`.
+    fn subscribes(driver: &mut Driver, plugin: &Fake, app: &str, number: u64) {
+        asks_host(
+            driver,
+            plugin,
+            app,
+            None,
+            number,
+            "subscribe",
+            &(a_query(),),
+        );
+    }
+
+    /// ONE THING A PLUGIN'S SUBSCRIPTION WAS TOLD: an update (its block,
+    /// its answer where it has one, its events), or its end, in the
+    /// failure's words whole.
+    type Told = std::result::Result<(u32, Option<Vec<u8>>, Vec<Vec<u8>>), String>;
+
+    /// A subscription's first answer, as the node of these tests gives
+    /// it: [`ANSWER`], read at block 68, and no events.
+    fn the_first_answer() -> Told {
+        Ok((68, Some(ANSWER.to_vec()), Vec::new()))
+    }
+
+    /// What the plugin's subscription `number` was told, in the order it
+    /// came, as it stands now.
+    fn what_it_was_told(plugin: &Fake, number: u64) -> Vec<Told> {
+        let told = plugin.replies(number).into_iter().map(|(how, said)| {
+            if how == ERROR {
+                return Err(psio::from_pssz::<String>(&said).unwrap_or_default());
+            }
+            psio::from_pssz::<host::Update>(&said)
+                .map(|update| (update.block, update.answer, update.events))
+                .map_err(|_| "what it was told is no update".to_string())
+        });
+        told.collect()
+    }
+
+    /// THE DRIVER RUNS UNTIL THE PLUGIN'S SUBSCRIPTION `number` WAS TOLD
+    /// `things` THINGS: what it was told, in the order it came. OR UNTIL
+    /// THE NODE GOT MORE sign-ins, or more queries on its event sockets,
+    /// than `most` allows (sign-ins, queries): then it ends at once, with
+    /// "past the bound" after what the subscription was told by then.
+    async fn told(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        things: usize,
+        played: &Played,
+        node: &Sockets,
+        most: (usize, usize),
+    ) -> Vec<Told> {
+        let end = Instant::now() + Duration::from_secs(60);
+        while plugin.replies(number).len() < things && Instant::now() < end {
+            if count(&played.lines, LOGIN_LINE) > most.0 || node.queries().len() > most.1 {
+                let mut told = what_it_was_told(plugin, number);
+                told.push(Err("past the bound".to_string()));
+                return told;
+            }
+            driver.step(Duration::from_millis(50)).await;
+        }
+        what_it_was_told(plugin, number)
+    }
+
+    /// THE DRIVER RUNS UNTIL A SIGN-IN OF ITS RENEWAL IS UNDER WAY: begun,
+    /// on its thread, and its answer not yet with the driver. Whether one
+    /// came to be. NOTHING RUNS BETWEEN THE REFUSAL THAT BEGAN IT AND THIS
+    /// RETURN, and the node that is to answer it is played on the test's
+    /// own thread: so the sign-in has not got anywhere yet, and what the
+    /// test does next comes before its answer.
+    async fn a_sign_in_is_under_way(driver: &mut Driver) -> bool {
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.renewal.waiting.is_none() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        driver.renewal.waiting.is_some()
+    }
+
+    /// THE DRIVER RUNS UNTIL THE SIGN-IN UNDER WAY HAS ITS ANSWER, and
+    /// what waited for it was sent again or told: the token the session
+    /// holds then.
+    async fn the_sign_in_is_over(driver: &mut Driver) -> Option<String> {
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.renewal.waiting.is_some() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        driver.node.token.get()
+    }
+
+    /// How many subscriptions of `app` came to nothing by the host's
+    /// count: its next one is held back on the host's schedule for as
+    /// many. None: none did, and its next goes out at once.
+    fn held_back(driver: &Driver, app: &str) -> Option<u32> {
+        driver.failed_subs.get(app).map(|(failures, _)| *failures)
+    }
+
+    /// THE HOME'S SESSION FILE SAYS ANOTHER ACCOUNT: `user`, signed in on
+    /// the tests' network with a key of that name, by the sign-in
+    /// `number`, with `token`.
+    fn the_home_says_of(home: &OwnHome, user: &str, token: &str, number: u64) {
+        Session {
+            api: Some("http://psibase.localhost:1/".to_string()),
+            chain: Some("c0ffee".to_string()),
+            user: Some(user.to_string()),
+            token: Some(token.to_string()),
+            key: Some(user.to_string()),
+            sign_in: Some(number),
+            ..Session::default()
+        }
+        .save(&Home(home.0.clone()))
+        .unwrap();
+    }
+
+    /// EVERY QUERY NAMES THE TOKEN THE SESSION HOLDS WHEN IT IS SENT. The
+    /// socket's connection named the token the session began with, and
+    /// bank's query names it too. Another terminal of the home renews the
+    /// sign-in and the look takes its token: shop's query, asked after,
+    /// names THAT one, ON THE SAME CONNECTION, and is answered. Nothing is
+    /// signed. THE FAULT: a query that names no token, which the node
+    /// asks as the connection's first message said, whatever was renewed
+    /// since.
+    #[tokio::test]
+    async fn every_query_on_the_event_socket_names_the_token_the_session_holds_then() {
+        let takes = Takes::of(&[OLD, "another-terminals"]);
+        let (mut driver, plugin, home, played, node) =
+            a_session_with_its_socket("q-names", false, SignIn::Gives, &takes).await;
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (0, 1)).await;
+        the_home_says(&home, "another-terminals", 4);
+        let over = driver.look_at_session();
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 2)).await;
+        assert_eq!(
+            (
+                banks,
+                over,
+                shops,
+                node.got(),
+                count(&played.lines, LOGIN_LINE)
+            ),
+            (
+                vec![the_first_answer()],
+                false,
+                vec![the_first_answer()],
+                vec![
+                    (0, Got::hello(OLD)),
+                    (0, Got::query(1, OLD)),
+                    (0, Got::query(2, "another-terminals"))
+                ],
+                0
+            )
+        );
+    }
+
+    /// A QUERY THE NODE ANSWERS 401 IS ASKED AGAIN AFTER ONE QUIET RENEWAL,
+    /// ON THE SAME CONNECTION. Bank's subscription lives: it was answered
+    /// while the node took the session's token. That token's time ends,
+    /// and shop's query, which names it, is answered 401. The host signs
+    /// in again, once, and asks the same query again under the same
+    /// number, with the token the node gave. Shop's plugin has ONE update,
+    /// its answer, and is told nothing else; nobody is led anywhere; the
+    /// home's file has the new token and the number of the sign-in it had.
+    /// No second connection is made, and bank's subscription is not
+    /// touched: an event of bank's that the node says after reaches bank's
+    /// plugin. THE FAULT: the plugin told `refused` (401), as before; the
+    /// query asked again as a new subscription, which ends its own; the
+    /// socket made anew for the renewal, which ends every subscription
+    /// that lives on it.
+    #[tokio::test]
+    async fn a_query_the_node_answers_401_is_asked_again_once_after_one_quiet_renewal() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, home, played, node) =
+            a_session_with_its_socket("q-renewed", false, SignIn::Gives, &takes).await;
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let lives = told(&mut driver, &bank, 1, 1, &played, &node, (0, 1)).await;
+        // The token's time is over.
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 3)).await;
+        // An event of bank's, in the block after.
+        node.says(events::tests::nodes_events(
+            1,
+            69,
+            1_800_000_069,
+            &[b"paid"],
+        ));
+        let banks = told(&mut driver, &bank, 1, 2, &played, &node, (1, 3)).await;
+        let file = Session::load(&Home(home.0.clone()));
+        let renewed = Some("alices-renewed-1".to_string());
+        assert_eq!(
+            (
+                lives,
+                shops,
+                what_it_was_told(&plugin, 1),
+                banks,
+                node.got(),
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver),
+                driver.node.token.get(),
+                (file.token, file.sign_in)
+            ),
+            (
+                vec![the_first_answer()],
+                vec![the_first_answer()],
+                vec![the_first_answer()],
+                vec![the_first_answer(), Ok((69, None, vec![b"paid".to_vec()]))],
+                vec![
+                    (0, Got::hello(OLD)),
+                    (0, Got::query(1, OLD)),
+                    (0, Got::query(2, OLD)),
+                    (0, Got::query(2, "alices-renewed-1"))
+                ],
+                1,
+                (false, false, false),
+                renewed.clone(),
+                (renewed, Some(4))
+            )
+        );
+    }
+
+    /// A QUERY REFUSED AGAIN AFTER THE RENEWAL IS TOLD, AND THE RENEWALS
+    /// STOP. The node takes no token. Shop's query is answered 401; the
+    /// host signs in, once, and asks it again with the token the node
+    /// gave; that is answered 401 too. The plugin is told that the network
+    /// no longer takes the sign-in, and the terminal is told so (which
+    /// brings up its sign-in screen). THE NEXT REFUSED QUERY IS TOLD AT
+    /// ONCE (bank's: another app's goes out at once): it is asked once and
+    /// nothing is signed. THE FAULT: a query asked again as often as the
+    /// node refuses it.
+    #[tokio::test]
+    async fn a_query_refused_again_after_the_renewal_is_told_and_the_renewals_stop() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-no-help", false, SignIn::Gives, &takes).await;
+        takes.now(&[]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 2)).await;
+        let first = (shops, led_to(&driver), count(&played.lines, LOGIN_LINE));
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (1, 3)).await;
+        let next = (banks, led_to(&driver), count(&played.lines, LOGIN_LINE));
+        let ended = (vec![Err(NOT_TAKEN.to_string())], (false, false, true), 1);
+        assert_eq!(
+            (first, next, node.queries()),
+            (
+                ended.clone(),
+                ended,
+                vec![
+                    asked(1, OLD),
+                    asked(1, "alices-renewed-1"),
+                    asked(2, "alices-renewed-1")
+                ]
+            )
+        );
+    }
+
+    /// A TOKEN OF THE HOME'S FILE THAT THE NODE DOES NOT TAKE EITHER IS NO
+    /// END FOR A QUERY: this process has signed nothing yet. Another
+    /// terminal renewed the sign-in a while ago, and that token's time is
+    /// over too. The query is asked with the token it had (401), again
+    /// with the file's (401); THEN THIS PROCESS SIGNS IN, ONCE, and the
+    /// query is asked a third time and answered. Nobody is led anywhere.
+    /// THE FAULT: the plugin told `not-signed-in` for what one sign-in
+    /// mends.
+    #[tokio::test]
+    async fn a_query_refused_with_the_files_token_is_renewed_for_by_one_sign_in_and_answered() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, home, played, node) =
+            a_session_with_its_socket("q-the-files", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        the_home_says(&home, "another-terminals", 4);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 3)).await;
+        assert_eq!(
+            (
+                shops,
+                node.queries(),
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver),
+                driver.node.token.get().as_deref()
+            ),
+            (
+                vec![the_first_answer()],
+                vec![
+                    asked(1, OLD),
+                    asked(1, "another-terminals"),
+                    asked(1, "alices-renewed-1")
+                ],
+                1,
+                (false, false, false),
+                Some("alices-renewed-1")
+            )
+        );
+    }
+
+    /// WITH THE KEY LOCKED A REFUSED QUERY SIGNS NOTHING, AND NOBODY IS
+    /// ASKED FOR IT. The plugin is told that the network no longer takes
+    /// the sign-in; the terminal is told so (which brings up its sign-in
+    /// screen); its person is asked no question; the key is still locked;
+    /// the node was asked nothing a signing begins with (no head) and for
+    /// no sign-in; and the query went once. THE FAULT: a sign-in tried
+    /// with a key that is locked, and no terminal led to the sign-in.
+    #[tokio::test]
+    async fn with_a_locked_key_a_refused_query_signs_nothing_and_the_terminal_leads_to_the_sign_in()
+    {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-locked", true, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 1)).await;
+        assert_eq!(
+            (
+                shops,
+                led_to(&driver),
+                driver.vault.is_unlocked("alice"),
+                count(&played.lines, HEAD_LINE),
+                count(&played.lines, LOGIN_LINE),
+                node.queries()
+            ),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                (false, false, true),
+                false,
+                0,
+                0,
+                vec![asked(1, OLD)]
+            )
+        );
+    }
+
+    /// ONLY A 401 IS THE SIGN-IN'S. A query the node answers 403, and one
+    /// it answers 500, are told as refused, with the status and the
+    /// answer's words, as before: nothing is signed, nothing is asked
+    /// again and nobody is led anywhere. THE FAULT: every answer that is
+    /// no success taken for the sign-in's, and signed in for.
+    #[tokio::test]
+    async fn a_query_refused_403_or_500_is_told_as_refused_and_makes_no_sign_in() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-own-words", false, SignIn::Gives, &takes).await;
+        node.the_next_queries_get(&[(403, "not yours"), (500, "the service failed")]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 1)).await;
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (0, 2)).await;
+        assert_eq!(
+            (
+                shops,
+                banks,
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver),
+                node.queries()
+            ),
+            (
+                vec![Err(
+                    "refused: the node refused the query (403): not yours".to_string()
+                )],
+                vec![Err(
+                    "refused: the node refused the query (500): the service failed".to_string()
+                )],
+                0,
+                (false, false, false),
+                vec![asked(1, OLD), asked(2, OLD)]
+            )
+        );
+    }
+
+    /// A QUERY ANSWERED ON ITS ASK AGAIN IS THE VERDICT ON THE TOKEN IT
+    /// NAMED, as a read's answer is. Shop's query is refused, the host
+    /// signs in, and the query asked again with the token the node gave is
+    /// answered: the node takes that token. When ITS time is over, a read
+    /// refused with it IS RENEWED FOR, by one new sign-in, and answered.
+    /// THE FAULT: no verdict from the query's answer, so that the read is
+    /// sent once more with the same token, refused, and ends in the stop
+    /// and the sign-in screen, where a renewal mends it.
+    #[tokio::test]
+    async fn a_query_answered_on_its_ask_again_is_the_verdict_on_the_token_it_named() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-verdict", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 2)).await;
+        // That token's time is over in its turn; the node takes the next.
+        takes.now(&["alices-renewed-2"]);
+        reads(&mut driver, &plugin, 2, "query");
+        let read = answered_within(&mut driver, &plugin, 2, &played.lines, (2, 2)).await;
+        assert_eq!(
+            (
+                shops,
+                read,
+                count(&played.lines, LOGIN_LINE),
+                led_to(&driver)
+            ),
+            (
+                vec![the_first_answer()],
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                2,
+                (false, false, false)
+            )
+        );
+    }
+
+    /// ONE SIGN-IN FOR A READ AND A QUERY REFUSED TOGETHER. A read is at
+    /// the node, unanswered, when shop's query is answered 401 and the
+    /// sign-in begins. The node then answers the read 401 too, WHILE THE
+    /// SIGN-IN IS UNDER WAY: the read waits for that sign-in with the
+    /// query. ONE sign-in is made; each is sent again once, and each is
+    /// answered. THE FAULT: a sign-in for each of them.
+    #[tokio::test]
+    async fn a_read_and_a_query_refused_together_are_renewed_for_by_one_sign_in_between_them() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_with_its_socket("q-together", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        takes.the_next_reads_go(&[Then::Held]);
+        reads(&mut driver, &plugin, 1, "query");
+        let held = the_read_held_back(&mut driver, &mut played).await;
+        subscribes(&mut driver, &plugin, "shop", 2);
+        let under_way = a_sign_in_is_under_way(&mut driver).await;
+        let_go(held, false).await;
+        let read = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+        let shops = told(&mut driver, &plugin, 2, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (
+                under_way,
+                read,
+                shops,
+                count(&played.lines, LOGIN_LINE),
+                count(&played.lines, READ_LINE),
+                node.queries()
+            ),
+            (
+                true,
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                vec![the_first_answer()],
+                1,
+                2,
+                vec![asked(1, OLD), asked(1, "alices-renewed-1")]
+            )
+        );
+    }
+
+    /// A SUBSCRIPTION ITS PLUGIN LET GO OF WHILE THE SIGN-IN WAS MADE IS
+    /// NOT ASKED AGAIN. Shop's query is answered 401 and the sign-in
+    /// begins; the plugin lets go of the subscription; the sign-in has its
+    /// answer. Nothing is asked for that subscription: what the node gets
+    /// next on the socket is bank's query, asked after, with the token the
+    /// node gave. And shop's plugin was told nothing of it. THE FAULT: the
+    /// query asked again for a subscription nobody holds.
+    #[tokio::test]
+    async fn a_subscription_let_go_of_while_the_sign_in_is_made_is_not_asked_again() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-let-go", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let under_way = a_sign_in_is_under_way(&mut driver).await;
+        asks_host(&mut driver, &plugin, "shop", None, 0, CANCEL, &1u64);
+        let holds = the_sign_in_is_over(&mut driver).await;
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (
+                under_way,
+                holds.as_deref(),
+                banks,
+                what_it_was_told(&plugin, 1),
+                node.got(),
+                count(&played.lines, LOGIN_LINE)
+            ),
+            (
+                true,
+                Some("alices-renewed-1"),
+                vec![the_first_answer()],
+                vec![],
+                vec![
+                    (0, Got::hello(OLD)),
+                    (0, Got::query(1, OLD)),
+                    (0, Got::let_go("shop")),
+                    (0, Got::query(2, "alices-renewed-1"))
+                ],
+                1
+            )
+        );
+    }
+
+    /// A RENEWAL THE NODE REFUSES TELLS A SUBSCRIPTION THAT THE KEY WAS
+    /// REPLACED. Shop's query is answered 401, and the node answers the
+    /// renewal's sign-in "Login failed". The plugin is told that the key
+    /// was replaced, in a read's words; the terminal is told so (which
+    /// brings up its sign-in screen); the query went once; and the app's
+    /// next subscription is held back on the host's schedule, as after
+    /// any that came to nothing. THE FAULT: a subscription told in a
+    /// transaction's words (that nothing was applied); one that ends in
+    /// the sign-in and is asked for again as fast as its plugin asks.
+    #[tokio::test]
+    async fn a_renewal_the_node_refuses_tells_a_subscription_that_the_key_was_replaced() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-replaced", false, SignIn::Refuses, &takes).await;
+        takes.now(&[]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 1)).await;
+        assert_eq!(
+            (
+                shops,
+                led_to(&driver),
+                count(&played.lines, LOGIN_LINE),
+                node.queries(),
+                held_back(&driver, "shop")
+            ),
+            (
+                vec![Err(REPLACED.to_string())],
+                (false, true, false),
+                1,
+                vec![asked(1, OLD)],
+                Some(1)
+            )
+        );
+    }
+
+    /// A RENEWAL THAT COULD NOT BE MADE TELLS THE SUBSCRIPTION, LETS GO OF
+    /// IT AT THE NODE, AND IS TRIED AGAIN AT THE NEXT REFUSED QUERY. The
+    /// node answers the renewal's sign-in with a failure of its own (503).
+    /// Shop's plugin is told that the network no longer takes the sign-in,
+    /// and the socket lets go of shop's subscription: it is not asked for
+    /// again when the socket next connects, with nobody there to be told.
+    /// No terminal is led anywhere and the token is as it was. Bank's
+    /// query, refused after, makes a sign-in again. THE FAULT: a
+    /// subscription told in a transaction's words; one that ended and is
+    /// still the socket's.
+    #[tokio::test]
+    async fn a_renewal_that_could_not_be_made_tells_the_subscription_and_lets_go_of_it() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-not-made", false, SignIn::Fails, &takes).await;
+        takes.now(&[]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 1)).await;
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (2, 2)).await;
+        // (What the node got up to bank's query: what came for shop's
+        // subscription came before it.)
+        let got: Vec<(usize, Got)> = node.got().into_iter().take(4).collect();
+        assert_eq!(
+            (
+                shops,
+                banks,
+                led_to(&driver),
+                count(&played.lines, LOGIN_LINE),
+                driver.node.token.get().as_deref(),
+                got
+            ),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                vec![Err(NOT_TAKEN.to_string())],
+                (false, false, false),
+                2,
+                Some(OLD),
+                vec![
+                    (0, Got::hello(OLD)),
+                    (0, Got::query(1, OLD)),
+                    (0, Got::let_go("shop")),
+                    (0, Got::query(2, OLD))
+                ]
+            )
+        );
+    }
+
+    /// WHERE THERE IS NO SIGN-IN TO RENEW A REFUSED QUERY IS TOLD, AND
+    /// NOTHING IS SIGNED. The session names no key. Shop's query, which
+    /// named the session's token, is answered 401: its plugin is told that
+    /// the network no longer takes the sign-in, in a read's words; no
+    /// sign-in is made, though the node would give one; no terminal is led
+    /// anywhere; the query went once; and the app's next subscription is
+    /// held back on the host's schedule. THE FAULT: a subscription with
+    /// nothing to renew told in a transaction's words (that nothing was
+    /// applied).
+    #[tokio::test]
+    async fn a_query_refused_where_the_session_names_no_key_is_told_and_nothing_is_signed() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("q-no-key", false, SignIn::Gives, &takes).await;
+        driver.key = None;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 1)).await;
+        assert_eq!(
+            (
+                shops,
+                led_to(&driver),
+                count(&played.lines, LOGIN_LINE),
+                node.queries(),
+                held_back(&driver, "shop")
+            ),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                (false, false, false),
+                0,
+                vec![asked(1, OLD)],
+                Some(1)
+            )
+        );
+    }
+
+    /// A RENEWAL THE NODE REFUSES LEADS TO THE SIGN-IN THOUGH THE
+    /// SUBSCRIPTION IT WAS MADE FOR WAS LET GO OF MEANWHILE. Shop's query
+    /// is answered 401 and the sign-in begins; the plugin lets go of the
+    /// subscription; the node answers the sign-in "Login failed". Nobody
+    /// holds a call that could be told, and the key was replaced all the
+    /// same: the terminal is told so (which brings up its sign-in screen),
+    /// as where a read waited for the sign-in. One sign-in was made. THE
+    /// FAULT: the node's word on the key dropped with the subscription,
+    /// and the terminal left as it was.
+    #[tokio::test]
+    async fn a_refused_renewal_leads_to_the_sign_in_though_its_subscription_was_let_go_of() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, _home, played, _node) =
+            a_session_with_its_socket("q-let-go-replaced", false, SignIn::Refuses, &takes).await;
+        takes.now(&[]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let under_way = a_sign_in_is_under_way(&mut driver).await;
+        asks_host(&mut driver, &plugin, "shop", None, 0, CANCEL, &1u64);
+        the_sign_in_is_over(&mut driver).await;
+        assert_eq!(
+            (under_way, led_to(&driver), count(&played.lines, LOGIN_LINE)),
+            (true, (false, true, false), 1)
+        );
+    }
+
+    /// A QUERY NEVER NAMES A TOKEN OF ANOTHER ACCOUNT THAN THE SESSION'S.
+    /// A query's token becomes the socket's own at the node, so the one
+    /// holder a query reads must only ever hold a token of the account the
+    /// connection was made for. This session is alice's, with her key,
+    /// and the home's file says BOB's sign-in (which the driver noted).
+    /// Another terminal renews bob's sign-in: the look ends nothing, takes
+    /// nothing, and alice's query names her own token. THE FAULT: the
+    /// file's token taken by the look whoever it is of, and named to the
+    /// node on alice's socket.
+    #[tokio::test]
+    async fn a_query_never_names_a_token_of_another_account_than_the_sessions() {
+        let takes = Takes::of(&[OLD]);
+        let (mut driver, plugin, home, mut played) =
+            a_session_at_its_node("q-guard", false, SignIn::Gives, &takes, false).await;
+        the_home_says_of(&home, "bob", "bobs-session", 9);
+        driver.note_session();
+        let node = the_sockets_are_played(&mut played, &takes);
+        the_socket_is_opened(&mut driver, &node).await;
+        the_home_says_of(&home, "bob", "bobs-renewed", 9);
+        let over = driver.look_at_session();
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 1)).await;
+        assert_eq!(
+            (over, driver.node.token.get().as_deref(), shops, node.got()),
+            (
+                false,
+                Some(OLD),
+                vec![the_first_answer()],
+                vec![(0, Got::hello(OLD)), (0, Got::query(1, OLD))]
+            )
         );
     }
 }
