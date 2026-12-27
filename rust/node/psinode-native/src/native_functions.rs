@@ -260,8 +260,12 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// still has. In a block that announces the verify services, no change of
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
-/// one. The genesis block sets both: of the change a put of that block
-/// asks for, nothing is asked here.
+/// one. The genesis block sets both, and its services side is the node's
+/// to write too: the change a put of that block asks for has the verify
+/// services and their limits as in office (none), and the node writes
+/// those of the state into it where the block ends. Of its claims
+/// nothing is asked here: they name verify services the consensus in
+/// office does not have yet.
 ///
 /// THE CONSENSUS IN OFFICE IS NOT A SERVICE'S TO WRITE
 /// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). A put
@@ -285,7 +289,11 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// exempt, limits put in office by one of its services were asked by
 /// nothing as long as they were in office, and a node that loaded the
 /// block's state held them where a node that followed the chain's
-/// headers held none.
+/// headers held none. And a verify service listed in the change of such
+/// a put, for an account the block did not touch, was announced without
+/// its code being looked up: with no code row and the hash of stored
+/// code, the block's end passed and the header carried no code, so that
+/// no state could be made of it.
 fn verify_status_change(
     tc: &TransactionContext,
     value: &[u8],
@@ -293,7 +301,7 @@ fn verify_status_change(
 ) -> Result<()> {
     use crate::header_validation::{
         check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
-        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
+        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN, SERVICES_NOT_WRITTEN,
     };
     let bc = &tc.block_context;
     let status: StatusRow = psio::from_pssz_trusted(value);
@@ -307,11 +315,24 @@ fn verify_status_change(
             CURRENT_NOT_WRITTEN,
         )
     };
-    // A chain's first block: that, and nothing else of the put. (The
-    // row's debug status is held to the genesis record where the block
-    // ends, and the first change of a chain sets both sides.)
+    // A chain's first block: that, and that the change it asks for has
+    // the verify services and their limits as in office. (The first
+    // change of a chain sets both sides, and the node writes that one
+    // where the block ends. The claims of a first block's change name
+    // verify services the consensus in office does not have yet, so
+    // nothing is asked of them here; the row's debug status is held to
+    // the genesis record where the block ends.)
     if bc.is_genesis_block.get() {
-        return in_office_as_it_was();
+        in_office_as_it_was()?;
+        return check_as(
+            status
+                .consensus
+                .next
+                .as_ref()
+                .is_none_or(|next| !services_differ(&status.consensus.current, &next.consensus)),
+            Cause::Argument,
+            SERVICES_NOT_WRITTEN,
+        );
     }
     // The chain's debug status is the genesis record's for good
     check_as(

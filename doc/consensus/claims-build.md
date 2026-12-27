@@ -5296,10 +5296,10 @@ node asks them is below ("What a check costs a node").
       writes the verify services and the limits of the state into it; and with no
       producers in office the block is final by itself, however many producers it
       names, so the block after it begins with the change in office. Of the CHANGE a
-      first block's put asks for, nothing is asked, as before (`header-v2.md`, L5, 3:
-      the first change of a chain sets both sides), and the row's debug status is
-      held to the genesis record where the block ends: in a first block the
-      consensus in office is the one thing the check of the put asks.
+      first block's put asks for, one thing is asked (the next point): that its
+      verify services and their limits are as in office. Its claims are not asked
+      about, and the row's debug status is held to the genesis record where the block
+      ends.
       SHOWN BY RUNS, before the rule was built, of a node made to refuse every put of
       a first block that changes `consensus.current`: the boots of the tests of the
       stored system services; the chains the tests of a service boot from the package
@@ -5311,6 +5311,32 @@ node asks them is below ("What a check costs a node").
       checked by the chain's `verify-k1`, a block of the other under the first's
       signature is refused, a block of the other under its own is taken, and an
       account the first block did not name makes no block.
+    - THE VERIFY SERVICES OF A FIRST BLOCK'S CHANGE ARE THE NODE'S TO ANNOUNCE TOO
+      (gofractally/psibase#3430). In every other block the change of a put has the
+      verify services and their limits as in office (`header-v2.md`, L5: refused as
+      a change of both sides). A first block's put was not asked, and where the block
+      ended the node took the services its change listed as the list it starts from
+      (`update_auth_services`): an entry of that list for an account the block did
+      not touch was kept without its code being looked up. SEEN BY A RUN before the
+      rule: a first block whose service listed an account with no code row, under the
+      hash of a stored verify code. The put was taken and the block's end passed; the
+      header announced that account and the state's verify service and carried the
+      code of neither; and no state is made of such a header (`Missing required
+      code`), by the node that made the block or by a node that is sent it.
+      THE RULE: in a first block too such a put is refused, as `a service does not
+      write the verify services of a change: the node announces them from the state`
+      (`a_first_blocks_service_does_not_write_the_verify_services_of_its_change`:
+      an account with no code row under the hash of stored code and under a hash of
+      none, a verify service exactly as the state has it, limits; each alone and
+      with producers asked for too). The words are the first block's own: in every
+      other block the refusal is that of a change of both sides, and the first change
+      of a chain does set both, the services' side by the node's hand. NOT ASKED of a
+      first block's change, and the one difference left: its claims
+      (`header-v2.md`, L5, 2), which name verify services that the state has and the
+      consensus in office does not have yet. A boot's keyed producers pass: the two
+      producers of the test above are both under keys of `verify-k1`, which the
+      genesis transaction stores, and `Producers` hands the services' side of the
+      change back as it is in office.
     - No service of the repository makes such a put, in any block. `Producers` writes
       the change (`consensus.next`), `Transact` the root of events of the header being
       built (`current.eventMerkleRoot`, which is the row's block header and not its
@@ -7573,8 +7599,10 @@ step, from this text and the vector files:
 - a service's put of the status row that changes the consensus in office refused, in
   the words of 4.3 ("The status row is not a way in"), where the put's change is
   checked, after the chain's debug status and before anything is asked of the change;
-  and IN A CHAIN'S FIRST BLOCK TOO, where it is the one thing asked of the put (that
-  program's check of the put returns at once there, as the Rust one did);
+  and IN A CHAIN'S FIRST BLOCK TOO, with one thing more asked there and nothing else:
+  that the put's change has the verify services and their limits as in office, in the
+  first block's own words (4.3; that program's check of the put returns at once in a
+  first block, as the Rust one did);
 - the limits (4.3, "B2a to B2d" and "Where limits are held"). THE FLOOR OF THE STACK AT
   THE WRITE of a row of limits is WRITTEN in the native node program written in C++ and
   NOT COMPILED (`verifyWasmConfigRow`, `checkStackFloor`, the two floors as the numbers
