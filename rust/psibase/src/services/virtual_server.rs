@@ -52,7 +52,10 @@
 //! account; if the call aborts, the set fails and nothing is named. The
 //! service does not call `transact` to turn itself on, and it is not
 //! told when it is no longer named: a set to none, or to another service,
-//! calls nobody but the new one.
+//! calls nobody but the new one. NONE IS THE NULL ACCOUNT, in what is set
+//! and in what `getBillingService` answers: a chain starts with none and
+//! needs no billing service, and while none is named `transact` makes no
+//! call of this list, at a block's start or in a transaction.
 //!
 //! A billing service holds its start action to this:
 //!
@@ -76,8 +79,8 @@
 //!   is named and from nobody else. What is stored between `true` and
 //!   `false` is the system's own, charged to no payer (`finishTx`'s
 //!   `system`).
-//! - `transact::getBillingService() -> Option<AccountNumber>`: anybody
-//!   may ask.
+//! - `transact::getBillingService() -> AccountNumber`: anybody may ask.
+//!   The null account where none is named.
 //! - `cpu-limit::setCpuLimit(limit_ns: Option<u64>)`, in the run mode
 //!   `rpc`: another run limit for the transaction it is asked about
 //!   (`setBillableAcc`), in the place of the default that `transact`

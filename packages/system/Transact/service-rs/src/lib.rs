@@ -695,18 +695,22 @@ pub mod service {
     }
 
     // Names the service that bills, or none (see `BillingServiceTable`).
-    // Sent by this account alone: whoever may act as `transact` decides who
-    // bills, and no service turns itself on.
+    // THE NULL ACCOUNT SAYS NONE, and is the one form of it: it takes the
+    // row away, and no row is kept that names nobody. (A chain starts with
+    // none; it needs no billing service.) Sent by this account alone:
+    // whoever may act as `transact` decides who bills, and no service
+    // turns itself on.
     //
     // THE FIRST CALL: a service that is named is called here, once, after
     // the row is written (`start_billing`). None calls nobody, and the
     // service that billed is not told. What is set already is left as it
     // is: nothing is written and nobody is called.
     #[action]
-    fn setBillingService(service: Option<AccountNumber>) {
+    fn setBillingService(service: AccountNumber) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
         crate::state::recurse();
+        let service = (service.value != 0).then_some(service);
         if service == billing_service() {
             return;
         }
@@ -723,10 +727,11 @@ pub mod service {
         }
     }
 
+    // The service that bills, or the null account where none is named.
     #[action]
-    fn getBillingService() -> Option<AccountNumber> {
+    fn getBillingService() -> AccountNumber {
         let _entered = enter();
-        billing_service()
+        billing_service().unwrap_or_default()
     }
 
     // Sets the default run limit, in nanoseconds (see `RunLimitTable`).

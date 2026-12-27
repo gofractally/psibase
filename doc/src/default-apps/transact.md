@@ -305,10 +305,13 @@ other account's:
 
 ## The billing service
 
-Transact names no billing service in its code: it calls the account its row names
-(`setBillingService`, sent by the account `transact` alone), and calls nobody where no row is.
-What a billing service is called with, each call's arguments, and the start action every
-billing service answers are listed in one place, the head of
+A chain needs no billing service, and starts with none. Transact names no billing service in
+its code: it calls the account its row names (`setBillingService`, sent by the account
+`transact` alone, which on a booted chain answers to the producers), and calls nobody where no
+row is: not at a block's start, not in a transaction, and nothing is asked of `cpu-limit`. The
+null account says none, in what is set and in what `getBillingService` answers: set, it takes
+the row away. What a billing service is called with, each call's arguments, and the start
+action every billing service answers are listed in one place, the head of
 `rust/psibase/src/services/virtual_server.rs`: a billing service is written against that list,
 with no change to Transact.
 

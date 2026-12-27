@@ -356,14 +356,18 @@ mod service {
     /// None calls nobody. A set from one service to another calls the new
     /// one only. A set that names the service that is set already changes
     /// nothing and calls nobody.
+    ///
+    /// THE NULL ACCOUNT SAYS NONE, and is the one form of it, here and in
+    /// what `getBillingService` answers: it takes the row away, and no
+    /// row is kept that names nobody.
     #[action]
-    fn setBillingService(service: Option<AccountNumber>) {
+    fn setBillingService(service: AccountNumber) {
         unimplemented!()
     }
 
-    /// The service that bills, if one is set
+    /// The service that bills, or the null account where none is named
     #[action]
-    fn getBillingService() -> Option<AccountNumber> {
+    fn getBillingService() -> AccountNumber {
         unimplemented!()
     }
 

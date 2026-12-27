@@ -1213,37 +1213,43 @@ namespace SystemService
    }
 
    // Names the service that bills, or none (see `BillingServiceTable`).
-   // Sent by this account alone: whoever may act as `transact` decides who
-   // bills, and no service turns itself on.
+   // THE NULL ACCOUNT SAYS NONE, and is the one form of it: it takes the
+   // row away, and no row is kept that names nobody. (A chain starts with
+   // none; it needs no billing service.) Sent by this account alone:
+   // whoever may act as `transact` decides who bills, and no service
+   // turns itself on.
    //
    // THE FIRST CALL: a service that is named is called here, once, after
    // the row is written. None calls nobody, and the service that billed is
    // not told. What is set already is left as it is: nothing is written
    // and nobody is called.
-   void Transact::setBillingService(std::optional<psibase::AccountNumber> service)
+   void Transact::setBillingService(psibase::AccountNumber service)
    {
       check(getSender() == getReceiver(), "Wrong sender");
       auto _ = recurse();
 
-      if (service == billingService())
+      std::optional<AccountNumber> named;
+      if (service != AccountNumber{})
+         named = service;
+      if (named == billingService())
          return;
 
       auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
-      if (service)
-         table.put({*service});
+      if (named)
+         table.put({*named});
       else
          table.erase({});
       // (before the call: asked from inside its start who bills, the
       // service is told its own account)
-      billingServiceCache = service;
+      billingServiceCache = named;
       billingServiceRead  = true;
-      if (!service)
+      if (!named)
          return;
 
       // The start action of the billing interface. If it aborts, this
       // action does, and nothing of it is kept: no service is named that
       // did not start.
-      to<VirtualServer>(*service).startBilling();
+      to<VirtualServer>(*named).startBilling();
 
       // The service is told from HERE on, the return of its start action:
       // what the transaction stored up to here is not told at its
@@ -1265,9 +1271,10 @@ namespace SystemService
       }
    }
 
-   std::optional<psibase::AccountNumber> Transact::getBillingService()
+   // The service that bills, or the null account where none is named
+   psibase::AccountNumber Transact::getBillingService()
    {
-      return billingService();
+      return billingService().value_or(AccountNumber{});
    }
 
    // Sets the default run limit, in nanoseconds (see `RunLimitTable`).

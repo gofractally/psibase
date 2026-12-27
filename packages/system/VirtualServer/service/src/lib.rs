@@ -437,7 +437,7 @@ mod service {
             Transact::SERVICE,
             "[startBilling] Unauthorized"
         );
-        if Transact::call().getBillingService() != Some(SERVICE) {
+        if Transact::call().getBillingService() != SERVICE {
             abort_message(
                 "[startBilling] transact has not named this service as the one that bills",
             );

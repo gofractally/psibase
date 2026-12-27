@@ -566,10 +566,14 @@ namespace SystemService
       /// None calls nobody. A set from one service to another calls the new
       /// one only. A set that names the service that is set already changes
       /// nothing and calls nobody.
-      void setBillingService(std::optional<psibase::AccountNumber> service);
+      ///
+      /// THE NULL ACCOUNT SAYS NONE, and is the one form of it, here and in
+      /// what `getBillingService` answers: it takes the row away, and no
+      /// row is kept that names nobody.
+      void setBillingService(psibase::AccountNumber service);
 
-      /// The service that bills, if one is set
-      std::optional<psibase::AccountNumber> getBillingService();
+      /// The service that bills, or the null account where none is named
+      psibase::AccountNumber getBillingService();
 
       /// Sets the default run limit, in nanoseconds
       /// (gofractally/psibase#3471).
