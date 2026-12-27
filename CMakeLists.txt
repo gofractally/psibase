@@ -2309,13 +2309,98 @@ psibase_package(
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore
 )
 
+# BaseNames: THE ACCOUNTS THAT CODE OF THE BASE ANSWERS TO BY NAME. A plugin lets a caller of
+# the name through with no question to the person, or a page gives a page at the name
+# standing. The name must then be the network's on every chain, the smallest too, whether or
+# not the package that serves the account is installed: else whoever registers the name first
+# has the standing.
+# No service. As with every package, a boot makes each account on auth-delg and gives it the
+# owner root; a later install makes it the installer's. Where a package of the same set makes
+# the account too (packages and supervisor in Minimal; config, home, explorer, profiles and
+# branding in the larger sets) the two agree: the same auth service and the same owner, and
+# the second newAccount (matchExisting) changes nothing.
+# No look-alike spellings here. The index step gives ReservedNames this package's file with
+# the others, so the sets that have ReservedNames hold each of these names and its look-alikes
+# through it, and a name here needs no line in rust/reserved-names/generic-names.txt.
+# Above each name: who answers to it, as file:line.
+# NOT HERE: a name beginning `x-` (the accounts service gives that prefix to nobody who asks),
+# and `namemarket` (gofractally/psibase#3441; a line of generic-names.txt).
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/BaseNames.psi
+    NAME BaseNames
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Holds the account names that the base system answers to"
+    PACKAGE_DEPENDS Accounts AuthDelegate
+    ACCOUNTS
+        # The network's settings app. A caller of this name is let through by the plugins at
+        #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
+        #   packages/system/Producers/plugin/src/lib.rs:222
+        #   packages/system/StagedTx/plugin/src/lib.rs:118
+        #   packages/system/Transact/plugin/transact/src/lib.rs:276
+        #   packages/system/VirtualServer/plugin/src/lib.rs:61
+        #   packages/user/Branding/plugin/src/lib.rs:38
+        #   packages/user/Packages/plugin/src/lib.rs:211
+        config
+        # The dock. Let through by the plugins at
+        #   packages/system/AuthDelegate/plugin/src/logic.rs:25
+        #   packages/system/AuthSig/plugin/src/lib.rs:451
+        #   packages/system/MultiAuth/plugin/src/lib.rs:129
+        # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:245
+        home
+        # Let through by the plugins at
+        #   packages/system/SetCode/plugin/src/lib.rs:90
+        #   packages/system/VirtualServer/plugin/src/lib.rs:181
+        explorer
+        # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
+        #   packages/user/Home/ui/src/asks.ts:25
+        profiles
+        # Let through by packages/user/Sites/plugin/src/lib.rs:68
+        branding
+        # Let through by the plugins at
+        #   packages/system/SetCode/plugin/src/lib.rs:52
+        #   packages/system/Transact/plugin/transact/src/lib.rs:256
+        #   packages/user/Sites/plugin/src/lib.rs:68
+        # (made by Packages, which is in this set: none of the three packages names it)
+        packages
+        # Let through by the plugins at
+        #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29
+        #   packages/system/AuthSig/plugin/src/lib.rs:205
+        #   packages/system/Transact/plugin/admin/src/lib.rs:57
+        #   packages/system/VirtualServer/plugin/src/lib.rs:295
+        #   packages/user/Host/plugin/login/src/lib.rs:36
+        #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32
+        # (made by Supervisor, which this set reaches through two dependency lines only)
+        supervisor
+        # The landing page's name, rust/psibase_client_plugin/src/card.rs:38, which client
+        # plugins compare the caller with and pages name:
+        #   packages/user/Tokens/client-plugin/src/plugin.rs:2604
+        #   packages/user/Hosts/client-plugin/src/lib.rs:328
+        #   packages/user/Supervisor/ui/src/supervisor.ts:125
+        #   packages/user/Home/ui/src/desk.ts:631
+        www
+        # Pages only:
+        #   packages/user/Vault/ui/src/passkey/invite.ts:30
+        #   packages/user/Home/ui/src/asks.ts:28
+        #   packages/user/Supervisor/ui/src/host/view-accounts.ts:18
+        invite
+        # Pages only:
+        #   packages/user/Home/ui/src/asks.ts:24
+        #   packages/user/Supervisor/ui/src/host/view-accounts.ts:15
+        contacts
+        # Pages only. The terminal page: a page at this account may say which app it is the
+        # view of.
+        #   packages/user/Home/ui/src/carry.ts:193
+        #   packages/user/Supervisor/ui/src/host/shell.ts:54
+        cli
+)
+
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Minimal.psi
     NAME Minimal
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Minimum packages for a functional chain"
     PACKAGE_DEPENDS Accounts AuthDelegate AuthAny AuthNone CpuLimit CommonApi Db Packages Producers HttpServer
-                    SetCode Transact VirtualServer
+                    SetCode Transact VirtualServer BaseNames
 )
 
 psibase_package(
@@ -2377,7 +2462,7 @@ function(write_package_index target dir reserve)
 endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
@@ -2397,6 +2482,7 @@ install(
           ${SERVICE_DIR}/AuthSig.psi
           ${SERVICE_DIR}/AuthSigService.psi
           ${SERVICE_DIR}/Base64.psi
+          ${SERVICE_DIR}/BaseNames.psi
           ${SERVICE_DIR}/Branding.psi
           ${SERVICE_DIR}/BrotliSvc.psi
           ${SERVICE_DIR}/ClientData.psi

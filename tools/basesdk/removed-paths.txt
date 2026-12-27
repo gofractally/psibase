@@ -113,6 +113,7 @@ packages/user/Cli/
 # service and NFTs, and with all seven signature checkers. These ten package folders
 # hold none of the 40, and no crate that stays depends on them. Those not yet sorted
 # (BrotliCodec, Identity, SimpleService, WebCrypto) go to psinet with the rest.
+# (41 packages since BaseNames joined Minimal: a package of the build list, with no folder.)
 # The last tree of next that holds them: ca1951cb05.
 packages/system/AuthRecover/
 packages/system/WsAuth/
