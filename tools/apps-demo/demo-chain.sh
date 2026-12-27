@@ -1,8 +1,9 @@
 #!/bin/bash
 # A chain on which the network's front page, the dock, shows the network's
 # apps (gofractally/psibase#2438): one Rust node (psinode-rs), DevDefault,
-# sign-up by the development provider, billing ON as the boot leaves it (a
-# new account is given fuel at sign-up).
+# billing ON as the boot leaves it. An account is made with the psibase tool
+# over the node's socket (`psibase create`), and fuel.sh beside this script
+# gives it fuel.
 #
 #   demo-chain.sh <build-dir> <port> <chain-dir>
 #
@@ -38,7 +39,7 @@ def walk(x):
     elif isinstance(x, list):
         for v in x: walk(v)
 walk(json.load(sys.stdin))' > "$DIR/psi-token" || true
-echo "token: #$(cat "$DIR/psi-token") is the network's token; billing is on; sign-up gives a new account fuel"
+echo "token: #$(cat "$DIR/psi-token") is the network's token; billing is on; fuel.sh gives an account fuel"
 echo "home:  https://home.$PSIBASE_HOST:$PORT/"
 for app in ipfs profiles; do echo "       https://$app.$PSIBASE_HOST:$PORT/"; done
 echo "stop:  kill \$(cat $DIR/psinode.pid)"

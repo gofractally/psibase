@@ -1,9 +1,8 @@
 #!/bin/bash
 # Gives an account fuel on a chain booted by demo-chain.sh, from the
 # treasury the boot gave the first producer (as packages/user/Ipfs/live/fuel.sh).
-# Billing is on there: sign-up gives a new account one standard buffer of
-# fuel, which pays for small files; a transaction that carries two parts of
-# a large file (2 MiB) costs more than that buffer holds.
+# Billing is on there, and an account made with `psibase create` has no
+# fuel of its own.
 #
 #   fuel.sh <build-dir> <chain-dir> <account> [amount in ten-thousandths of psi, default 1000000000 = 100,000.0000]
 #
