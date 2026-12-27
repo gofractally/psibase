@@ -75,11 +75,11 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // word for the frame it made, for every frame: what a page says of a view
 // is not passed on, and no channel goes out with a mark of the page's.
 //
-// WHAT THE DOCK ASKS FOR ITSELF, FOR ITS BAR (the "one bar": the account's
-// fuel under its name, and in the account's panel its balance of the
-// system token). Both are the account's own figures, which a service
-// answers only to the account itself; the dock's page holds no token and
-// asks no host for them. It asks THE APP THAT OWNS THE FIGURE, through the
+// WHAT THE DOCK ASKS FOR ITSELF (the account's panel: the keys that
+// changed, its roles; the account's settings file). These are the
+// account's own, which a service answers only to the account itself; the
+// dock's page holds no token and asks no host for them. It asks THE APP
+// THAT OWNS THE VALUE, through the
 // one supervisor, as that app's own view would: on a channel of the dock's
 // own that it opens as the view of that app (`ask`), a READ method of the
 // app's client plugin, and nothing else. No page's channel is used and no
@@ -485,8 +485,8 @@ export const carrier = (deps: {
     serves(app: string): boolean;
     /**
      * Whether THE DOCK ITSELF may ask `app`'s plugin a question of its own (`ask`): an app this network's store lists,
-     * installed or not (the account's fuel and balance are read of the apps that own them; the store is asked what it
-     * lists). Wider than `serves`, and no page can reach it: these channels are the dock's own (`dock/<app>`).
+     * installed or not (the store is asked what it lists), and the few the dock names (asks.ts `dockMayAsk`). Wider
+     * than `serves`, and no page can reach it: these channels are the dock's own (`dock/<app>`).
      */
     asks(app: string): boolean;
     /** Whether the dock carries for no page now: this device's supervisor is not entered as the dock's account (main.ts `apart`). */

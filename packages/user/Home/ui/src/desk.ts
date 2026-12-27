@@ -298,19 +298,6 @@ export const leftTheList = (desk: Desk, loaded: Iterable<string>, mayShow: (app:
     return gone;
 };
 
-/**
- * FUEL AS ONE NUMBER: how full the account's fuel is, in whole percent of its capacity, rounded DOWN (a tank that is
- * not full never reads 100) and held to 0..100. Both amounts are whole numbers of the billing token's smallest unit,
- * in decimal digits, as the resource service's plugin says them (`fuel()`: `balance`, `capacity`). Undefined: the
- * figures are not such numbers, or there is no capacity to be a share of; nothing is guessed.
- */
-export const fuelPercent = (balance: unknown, capacity: unknown): number | undefined => {
-    if (typeof balance !== "string" || typeof capacity !== "string" || !/^\d{1,30}$/.test(balance) || !/^\d{1,30}$/.test(capacity)) return undefined;
-    const [have, full] = [BigInt(balance), BigInt(capacity)];
-    if (full === 0n) return undefined;
-    return Number(have >= full ? 100n : (have * 100n) / full);
-};
-
 /** What an app says of itself, as the dock shows it: its words, cut short, one line. */
 export const said = (title: unknown): string =>
     typeof title === "string"

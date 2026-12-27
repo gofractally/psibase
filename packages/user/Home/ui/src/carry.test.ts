@@ -454,18 +454,18 @@ describe("userOfState", () => {
     });
 });
 
-describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the system token's balance)", () => {
+describe("THE DOCK'S OWN QUESTION of an app's plugin", () => {
     it("opens a channel of its own as that app's view, once, and asks a method by name; the answer is the plugin's", async () => {
         const { carry, posted } = made();
-        const fuel = carry.ask("vserver", "fuel");
-        const again = carry.ask("vserver", "fuel");
-        expect(posted[0]).toEqual({ type: REQUEST, channel: "dock/vserver", action: "open", view: "vserver" });
+        const stock = carry.ask("shop", "stock");
+        const again = carry.ask("shop", "stock");
+        expect(posted[0]).toEqual({ type: REQUEST, channel: "dock/shop", action: "open", view: "shop" });
         expect(posted.filter((m) => m.action === "open")).toHaveLength(1);
         const calls = posted.filter((m) => m.action === "call");
-        expect(calls.map((m) => [m.channel, m.method, m.args])).toEqual([["dock/vserver", "fuel", "{}"], ["dock/vserver", "fuel", "{}"]]);
-        carry.back(back("dock/vserver", { kind: "reply", id: calls[0].id, ok: true, json: '{"enabled":true,"balance":"72","capacity":"100"}' }));
-        carry.back(back("dock/vserver", { kind: "reply", id: calls[1].id, ok: false, source: "plugin", message: "an account's fuel is its own to see" }));
-        await expect(fuel).resolves.toEqual({ enabled: true, balance: "72", capacity: "100" });
+        expect(calls.map((m) => [m.channel, m.method, m.args])).toEqual([["dock/shop", "stock", "{}"], ["dock/shop", "stock", "{}"]]);
+        carry.back(back("dock/shop", { kind: "reply", id: calls[0].id, ok: true, json: '{"open":true,"left":"72","of":"100"}' }));
+        carry.back(back("dock/shop", { kind: "reply", id: calls[1].id, ok: false, source: "plugin", message: "an account's stock is its own to see" }));
+        await expect(stock).resolves.toEqual({ open: true, left: "72", of: "100" });
         await expect(again).rejects.toThrow("its own to see");
     });
     it("no page can speak on such a channel or be told what comes back on it: a page's channel is never named so", async () => {
@@ -481,7 +481,7 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
     });
     it("THE SUPERVISOR'S LIST OF OUTSIDE HOSTS is read and changed on that channel, unopened, with ids no call of the dock's has", async () => {
         const { carry, posted, told } = made();
-        const fuel = carry.ask("ipfs", "x").catch(() => undefined);
+        const plain = carry.ask("ipfs", "x").catch(() => undefined);
         const call = posted.find((m) => m.action === "call")!;
         const list = carry.outside("ipfs", "outside-list");
         const add = carry.outside("ipfs", "outside-add", { via: "ipfs", host: "x-files.nordhost.example", shown_ms: 2400 });
@@ -506,7 +506,7 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
         await expect(remove).resolves.toEqual({ ok: true, lines: undefined });
         // The plugin call on the same channel is still its own.
         carry.back(back("dock/ipfs", { kind: "reply", id: call.id, ok: true, json: "{}" }));
-        await fuel;
+        await plain;
         expect(told).toEqual([]);
         // Nobody signed in, or not an app: nothing is sent, and the answer is a refusal.
         const nobody = made(null);
@@ -516,38 +516,38 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
     });
     it("asks nothing for nobody, or of an app the dock does not speak for", async () => {
         const nobody = made(null);
-        await expect(nobody.carry.ask("vserver", "fuel")).rejects.toThrow();
+        await expect(nobody.carry.ask("shop", "stock")).rejects.toThrow();
         const { carry, posted, unasked } = made();
-        unasked.add("vserver");
-        await expect(carry.ask("vserver", "fuel")).rejects.toThrow();
-        await expect(carry.ask("NOT AN APP", "fuel")).rejects.toThrow();
+        unasked.add("shop");
+        await expect(carry.ask("shop", "stock")).rejects.toThrow();
+        await expect(carry.ask("NOT AN APP", "stock")).rejects.toThrow();
         expect(posted).toEqual([]);
         expect(nobody.posted).toEqual([]);
     });
     it("a state on such a channel says who the dock is entered as; another session, or another account, ends what was asked", async () => {
         const { carry, posted, devices } = made();
-        const first = carry.ask("vserver", "fuel");
-        carry.back(back("dock/vserver", { kind: "state", state: { user: "alice", status: "live", session: 4 } }));
+        const first = carry.ask("shop", "stock");
+        carry.back(back("dock/shop", { kind: "state", state: { user: "alice", status: "live", session: 4 } }));
         expect(devices).toEqual(["alice"]);
-        carry.back(back("dock/vserver", { kind: "state", state: { user: "alice", status: "live", session: 5 } }));
+        carry.back(back("dock/shop", { kind: "state", state: { user: "alice", status: "live", session: 5 } }));
         await expect(first).rejects.toThrow("the session ended");
-        const second = carry.ask("vserver", "fuel");
+        const second = carry.ask("shop", "stock");
         carry.forgetOwn();
         await expect(second).rejects.toThrow("the account changed");
-        expect(posted[posted.length - 1]).toEqual({ type: REQUEST, channel: "dock/vserver", action: "close" });
+        expect(posted[posted.length - 1]).toEqual({ type: REQUEST, channel: "dock/shop", action: "close" });
         // (Asked again afterwards: the channel is opened again.)
-        void carry.ask("vserver", "fuel").catch(() => undefined);
+        void carry.ask("shop", "stock").catch(() => undefined);
         expect(posted.filter((m) => m.action === "open")).toHaveLength(2);
         carry.forgetOwn();
     });
     it("an event of that app's plugin on the dock's channel tells the dock to ask again, and carries nothing", () => {
         const { carry } = made();
         let heard = 0;
-        carry.on("vserver", "billed", () => void heard++);
-        void carry.ask("vserver", "fuel").catch(() => undefined);
-        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1 }));
-        carry.back(back("dock/vserver", { kind: "event", name: "network", json: "{}", session: 1 }));
-        carry.back(back("vserver:1:c1", { kind: "event", name: "billed", json: "{}", session: 1 }));
+        carry.on("shop", "sold", () => void heard++);
+        void carry.ask("shop", "stock").catch(() => undefined);
+        carry.back(back("dock/shop", { kind: "event", name: "sold", json: "{}", session: 1 }));
+        carry.back(back("dock/shop", { kind: "event", name: "network", json: "{}", session: 1 }));
+        carry.back(back("shop:1:c1", { kind: "event", name: "sold", json: "{}", session: 1 }));
         expect(heard).toBe(1);
         carry.forgetOwn();
     });
@@ -556,12 +556,12 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
     it("THE BLOCK THE HOST SAYS AN EVENT IS OF reaches the handler; what is not a block is none", () => {
         const { carry } = made();
         const heard: (number | undefined)[] = [];
-        carry.on("vserver", "billed", (block) => void heard.push(block));
-        void carry.ask("vserver", "fuel").catch(() => undefined);
-        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: 6759 }));
-        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1 }));
-        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: "6759" }));
-        carry.back(back("dock/vserver", { kind: "event", name: "billed", json: "{}", session: 1, block: -1 }));
+        carry.on("shop", "sold", (block) => void heard.push(block));
+        void carry.ask("shop", "stock").catch(() => undefined);
+        carry.back(back("dock/shop", { kind: "event", name: "sold", json: "{}", session: 1, block: 6759 }));
+        carry.back(back("dock/shop", { kind: "event", name: "sold", json: "{}", session: 1 }));
+        carry.back(back("dock/shop", { kind: "event", name: "sold", json: "{}", session: 1, block: "6759" }));
+        carry.back(back("dock/shop", { kind: "event", name: "sold", json: "{}", session: 1, block: -1 }));
         expect(heard).toEqual([6759, undefined, undefined, undefined]);
         carry.forgetOwn();
     });

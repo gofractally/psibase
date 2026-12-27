@@ -11,8 +11,6 @@ const watching = <T>(watch: Watch<T>) => {
 };
 /** Everything watched, by its name. */
 const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>][] = [
-    ["fuel", (h) => h.fuel],
-    ["money", (h) => h.money(1)],
     ["changedKeys", (h) => h.changedKeys],
     ["rolesOf", (h) => h.rolesOf("alice1")],
     ["apps", (h) => h.apps("", "")],
@@ -33,10 +31,7 @@ describe("the dummy's sample: one person's dock", () => {
     it("every value is answered inside the call that opens it, as followed and confirmed, from the sample", () => {
         const { hooks, data } = hooksDummy();
         const got = (watch: Watch<unknown>) => watching(watch).items;
-        expect(got(hooks.fuel)).toEqual([{ pending: false, followed: true, data: data.fuel }]);
-        expect(got(hooks.money(1))).toEqual([{ pending: false, followed: true, data: { amount: "40.0000", label: "psi" } }]);
-        expect(got(hooks.money(2))[0].data).toBeNull();
-        expect(got(hooks.changedKeys)[0].data).toEqual(data.changedKeys);
+        expect(got(hooks.changedKeys)).toEqual([{ pending: false, followed: true, data: data.changedKeys }]);
         expect(got(hooks.rolesOf("alice1"))[0].data).toEqual(data.roles.alice1);
         expect(got(hooks.rolesOf("bakery5"))[0].data).toEqual([]);
         expect((got(hooks.featured)[0].data as { name: string }[]).map((card) => card.name)).toEqual(["Forum", "Exchange"]);
@@ -96,11 +91,11 @@ describe("each value in each state a view must draw (put)", () => {
     });
     it("a value put in a state says nothing to who watches another, or to a watch that was stopped", () => {
         const dummy = hooksDummy();
-        const fuel = watching(dummy.hooks.fuel);
+        const keys = watching(dummy.hooks.changedKeys);
         const apps = watching(dummy.hooks.featured);
         apps.stop();
         dummy.put("featured", "pending");
-        expect([fuel.items.length, apps.items.length]).toEqual([1, 1]);
+        expect([keys.items.length, apps.items.length]).toEqual([1, 1]);
     });
     it.each(ONCE)("%s, read once: failed with its reason; not answered yet", async (name, read) => {
         const dummy = hooksDummy();
@@ -155,14 +150,15 @@ describe("what the person does changes the sample, and whoever watches is handed
         dummy.membersChanged("auth-multi", 42);
         expect(members.items.map((item) => item.data)).toEqual([{ block: 41 }, {}]);
         // As at the start: the sample, every value answered, nothing done; whoever watches is handed it.
-        dummy.data.fuel.balance = "1";
-        dummy.put("fuel", { error: "It could not be read." });
-        open[0].items[open[0].items.length - 1].error?.retry();
-        dummy.put("fuel", "pending");
+        const provider = open[WATCHED.findIndex(([name]) => name === "provider")];
+        dummy.data.providers.dave4 = "https://moved.example";
+        dummy.put("provider", { error: "It could not be read." });
+        provider.items[provider.items.length - 1].error?.retry();
+        dummy.put("provider", "pending");
         void dummy.hooks.adoptKey(dummy.data.changedKeys.keys[0]);
-        expect([dummy.done.length, dummy.data.changedKeys.keys.length, dummy.retried]).toEqual([1, 0, ["fuel"]]);
+        expect([dummy.done.length, dummy.data.changedKeys.keys.length, dummy.retried]).toEqual([1, 0, ["provider"]]);
         dummy.reset();
-        expect(open[0].items[open[0].items.length - 1]).toEqual({ pending: false, followed: true, data: { enabled: true, token: 1, balance: "7200000", capacity: "10000000" } });
+        expect(provider.items[provider.items.length - 1]).toEqual({ pending: false, followed: true, data: "https://other.example" });
         expect([dummy.data.account, dummy.data.changedKeys.keys.length, dummy.done, dummy.retried]).toEqual(["alice1", 1, [], []]);
     });
 });
