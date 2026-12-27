@@ -2381,10 +2381,12 @@ psibase_package(
         #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32
         # (made by Supervisor, which this set reaches through two dependency lines only)
         supervisor
-        # The landing page's name, rust/psibase_client_plugin/src/card.rs:38, which client
-        # plugins compare the caller with:
-        #   packages/user/Tokens/client-plugin/src/plugin.rs:2604
-        #   packages/user/Hosts/client-plugin/src/lib.rs:328
+        # The front page's old name. No plugin answers to it any more (the landing app of a
+        # card is `home`). What still sends people to the page at this name, until it is
+        # mended: the redirect that the network's own name is given, and the default pages'
+        # link to the network's home.
+        #   packages/user/Branding/service/src/lib.rs:211
+        #   packages/user/CommonApi/common/default-pages/page.js:15
         www
         # Pages only: the vault's page opens a channel to the page at this name,
         #   packages/user/Vault/ui/src/passkey/invite.ts:30
