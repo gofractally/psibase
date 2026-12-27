@@ -89,6 +89,19 @@
   {"name": "the type externref as the result of an if", "wasm": "0061736d01000000010401600000030201000a0c010a0000046f0005000b1a0b", "verdict": "accept"},
   {"name": "the type externref as the type of a select that states one", "wasm": "0061736d01000000010401600000030201000a09010700001c016f1a0b", "verdict": "accept"},
   {"name": "the type externref as a parameter of a function type that no function has", "wasm": "0061736d0100000001080260000060016f00030201000a040102000b", "verdict": "accept"},
+  {"name": "the type f32 as the type of a group of no locals", "wasm": "0061736d01000000010401600000030201000a06010401007d0b", "verdict": "refuse", "text": "the type f32: a claim's code may hold none"},
+  {"name": "the type f64 as the type of a group of no locals", "wasm": "0061736d01000000010401600000030201000a06010401007c0b", "verdict": "refuse", "text": "the type f64: a claim's code may hold none"},
+  {"name": "the type v128 as the type of a group of no locals", "wasm": "0061736d01000000010401600000030201000a06010401007b0b", "verdict": "refuse", "text": "the type v128: a claim's code may hold none"},
+  {"name": "a table of funcref", "wasm": "0061736d01000000040401700001", "verdict": "accept"},
+  {"name": "the type funcref as the type of an element segment kept for the code to use (flags 5)", "wasm": "0061736d01000000090701057001d0700b", "verdict": "accept"},
+  {"name": "the type funcref as the type of an element segment put into a table (flags 6)", "wasm": "0061736d01000000040401700001090b01060041000b7001d0700b", "verdict": "accept"},
+  {"name": "the type funcref as the type of an element segment that declares (flags 7)", "wasm": "0061736d01000000090701077001d0700b", "verdict": "accept"},
+  {"name": "the operator 0xd0 (ref.null) of funcref", "wasm": "0061736d010000000104016000000302010005030100010a0801060000d070000b", "verdict": "accept"},
+  {"name": "the operator 0xd1 (ref.is_null)", "wasm": "0061736d010000000104016000000302010005030100010a0701050000d1000b", "verdict": "accept"},
+  {"name": "the operator 0xd2 (ref.func)", "wasm": "0061736d01000000010401600000030201000503010001090501030001000a0801060000d200000b", "verdict": "accept"},
+  {"name": "the operator 0x25 (table.get)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a08010600002500000b", "verdict": "accept"},
+  {"name": "the operator 0x26 (table.set)", "wasm": "0061736d010000000104016000000302010004040170000105030100010a08010600002600000b", "verdict": "accept"},
+  {"name": "no float, no vector and no atomic operator: funcref in a table, its null, ref.is_null, ref.func, table.set and table.get, each reached", "wasm": "0061736d0100000001040160000003020100040401700001090501030001000a14011200d070d11a4100d200260041002500d11a0b", "verdict": "accept"},
   {"name": "a feature list that names simd128 and no vector operator or type anywhere", "wasm": "0061736d01000000010401600000030201000a040102000b001a0f7461726765745f6665617475726573012b0773696d64313238", "verdict": "accept"}
  ]
 }
