@@ -128,11 +128,13 @@ pub struct EngineOptions {
     /// The dedicated native stack the outermost call into wasm on a thread
     /// runs on; zero runs wasm on the calling thread's stack.
     pub native_stack: u64,
-    /// The compiled code counts what it executes (wasmtime's fuel: one for
-    /// each wasm instruction but `nop`, `drop`, `block` and `loop`), and a
-    /// store stops when what it was given is used up. The engines of the
-    /// index threads (`psinode-native/INDEX-THREADS.md`); off for every
-    /// other, whose code and artifacts are as they were.
+    /// The compiled code counts what it executes (wasmtime's fuel, by the
+    /// table `costs` names: by the engine's own, one for each wasm operator
+    /// but `nop`, `drop`, `block`, `loop`, `return`, `unreachable`, `else`
+    /// and `end`), and a store stops when what it was given is used up. The
+    /// engines of the index threads (`psinode-native/INDEX-THREADS.md`) and
+    /// the engine that runs a claim's code; off for every other, whose code
+    /// and artifacts are as they were.
     pub fuel: bool,
     /// With `fuel`: what one operator counts ([`Costs`]).
     pub costs: Costs,
@@ -200,7 +202,7 @@ pub mod claim_draws {
 /// and worst times t, what a budget of B units bounds is B times the
 /// largest t/w. Weights that follow the worst row make that factor 1 ns;
 /// any flatter table makes it the largest t there is (a call through a
-/// table: 57 ns), and so lets a hostile checker run that much longer
+/// table: 58 ns), and so lets a hostile checker run that much longer
 /// against the count of the same honest one. An honest checker's loads
 /// are from memory at hand and its jumps are foreseen, and it counts 16
 /// and 8 for them all the same: its count is several times what its time
@@ -209,8 +211,8 @@ pub mod claim_draws {
 /// them. The usual cost is not what the count is for.
 ///
 /// WHAT THE BOUND IS OF: the two hosts measured, by the rows of that test.
-/// The two highest rows stand at 0.957 (a load, on the arm64 host) and
-/// 0.959 (`br_table`, on the x86-64 host) of a nanosecond a unit, so
+/// The two highest rows stand at 0.965 (a load, on the arm64 host) and
+/// 0.995 (`br_table`, on the x86-64 host) of a nanosecond a unit, so
 /// another machine of the same kinds may pass 1. `if` at 8 and `br_if` at
 /// 4 are what a jump costs that the processor could not foresee (5 to 6 ns
 /// on the x86-64 host), and honest code pays it on every jump, foreseen or
@@ -311,9 +313,12 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
         V128Load32Zero V128Load64Zero
         V128Load8Lane V128Load16Lane V128Load32Lane V128Load64Lane);
     // Every store the engine names, as the loads are and for the reason
-    // said with them. (The atomic operators that read, change and write
-    // are neither here nor with the loads: no code this table counts has
-    // one.)
+    // said with them. (Of the atomic operators on a memory the 7 loads
+    // and the 7 stores carry these weights. The 49 that read, change and
+    // write (42 `rmw`, 7 `cmpxchg`), the two waits, the notify, the fence
+    // and the 35 on globals, tables and heap objects are in neither list
+    // and count 1. No code this table counts has any of them: an operator
+    // of the prefix 0xFE is refused where code is admitted for a claim.)
     weigh!(STORE;
         I32Store I64Store F32Store F64Store
         I32Store8 I32Store16 I64Store8 I64Store16 I64Store32
@@ -338,10 +343,15 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
     weigh!(TABLE_GROW; TableGrow);
     weigh!(MEMORY_GROW; MemoryGrow);
     weigh!(MEMORY_FILL; MemoryFill);
-    // A grow costs nothing by its size. What an instance may grow to is
-    // bounded by the limits its code is held to, and the pages cost nothing
-    // more until they are written, which is counted. With a unit for each
-    // page or element the count would hang on the engine's compiler: it
+    // A grow costs nothing by its size IN THIS TABLE. What an instance may
+    // grow to is bounded by the limits its code is held to. A page a
+    // `memory.grow` is granted is paid besides, to the node and not by
+    // this table: the node charges every 64 KiB page an instance holds,
+    // those it grew by among them (`claim_draws`;
+    // doc/consensus/claims-build.md, 4.1, "Memory"). An element a
+    // `table.grow` is granted is paid by nothing but the operator's
+    // weight. With a unit for each page or element in this table the
+    // count would hang on the engine's compiler: it
     // counts them after the grow, and so only where it is granted, EXCEPT
     // where it sees their number as a constant of at most 128, which it
     // counts before, also for a grow that is then refused
@@ -390,8 +400,8 @@ impl EngineOptions {
         }
     }
 
-    /// The same engine with fuel counted, one for every operator
-    /// ([`Costs::EveryOperator`]).
+    /// The same engine with fuel counted by the table of a claim's run:
+    /// every operator counts, 1 or its weight ([`Costs::EveryOperator`]).
     pub fn metered_every_operator(self) -> EngineOptions {
         EngineOptions {
             fuel: true,
@@ -1915,7 +1925,7 @@ mod tests {
 
     /// The cost vector file as the node's table makes it.
     fn cost_vector_text() -> String {
-        let about = "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing, and but the ones that weigh more (every load 4; the integer div and rem 4; the integer popcnt 4; CallIndirect and ReturnCallIndirect 4; TableInit 2; ElemDrop 8; TableGrow 16; MemoryGrow 32; MemoryFill 128). An entry is one byte: no weight can be over 255. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. `node`: what the node draws from the same gas besides, which the engine does not count: `call` for each call to the node but `abortMessage`, before the call is looked at; `byteCopied` for each byte the node copies out of or into the caller's memory; `byteHashed` for each byte `sha256` hashes, in place of `byteCopied`; and for each page of `pageBytes` bytes that an instance of verify code holds (those its memory is made with and those it grows by, each once) the chain's `setup` divided by `pagesASetup`, rounded down. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.";
+        let about = "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing, and but the ones that weigh more (every load 16 and every store 16, the 7 atomic loads and the 7 atomic stores among them, while every other atomic operator counts 1; every call 64: Call, ReturnCall, CallIndirect, ReturnCallIndirect, CallRef, ReturnCallRef; If 8; BrIf 4; BrTable 8; MemoryCopy 32; MemoryInit 8; TableCopy 4; TableInit 4; the integer div and rem 4; the integer popcnt 4; ElemDrop 8; TableGrow 16; MemoryGrow 32; MemoryFill 128). An entry is one byte: no weight can be over 255. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. `node`: what the node draws from the same gas besides, which the engine does not count: `call` for each call to the node but `abortMessage`, before the call is looked at; `byteCopied` for each byte the node copies out of or into the caller's memory; `byteHashed` for each byte `sha256` hashes, in place of `byteCopied`; and for each page of `pageBytes` bytes that an instance of verify code holds (those its memory is made with and those it grows by, each once) the chain's `setup` divided by `pagesASetup`, rounded down. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.";
         let [operators, by_size] = cost_entries(&every_operator_cost());
         let mut out = String::from("{\n");
         out += &format!("  \"about\": {},\n", quoted(about));

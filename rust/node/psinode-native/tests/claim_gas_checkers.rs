@@ -1,11 +1,12 @@
 //! WHAT THE STANDARD CHECKERS USE, IN THE GAS OF A CLAIM'S RUN
 //! (`doc/consensus/claims.md`, section 7; `claims-build.md`, 4.1): one
 //! accepted and one refused check of each stored checker, run by the node
-//! as it runs verify code, on the engines that count one for every
-//! operator; and then, for each checker, other keys in both forms a key
-//! has and every kind of refusal. The counts are printed and pinned: the
-//! chain's limit for a transaction's proofs is set from them, and what a
-//! signer states for a check is made from the largest by one rule
+//! as it runs verify code, on the engines that count a claim's gas (every
+//! operator the code executes, at 1 or at its weight); and then, for each
+//! checker, other keys in both forms a key has and every kind of refusal.
+//! The counts are printed and pinned: the chain's limit for a
+//! transaction's proofs is set from them, and what a signer states for a
+//! check is made from the largest by one rule
 //! (`psibase::need_by_the_rule`).
 //!
 //! The modules are `tests/data/verify-{k1,r1,bls,384}-service.wasm`, the
