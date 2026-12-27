@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { toHex } from "../../../../../../external/psio/js/src/hex";
 import { bytes, fixedBytes, record, u64 } from "../../../../../../external/psio/js/src/types";
-import { sharedTables, validateSharedRow } from "./device-policy";
+import { maxInlineValue, maxSharedValue, sharedTables, validateSharedRow } from "./device-policy";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
-import { createSharedTables, type SharedLink, type SharedStatus, type SharedTableOptions } from "./shared-sync";
+import { createSharedTables, SharedFrame, type SharedLink, type SharedStatus, type SharedTableOptions } from "./shared-sync";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 
 type Device = ReturnType<typeof createSharedTables>;
@@ -263,7 +263,9 @@ describe("the versioned shared namespace", () => {
         expect(await carol.tables.get("mail", table, "07")).toBeNull();
         expect(await raw.get("mail", table, "07")).toBe("11");
         expect(await raw.get("mail", table, "08")).toBe("99");
-        expect(changed).not.toHaveBeenCalled();
+        expect(changed).toHaveBeenCalledTimes(3);
+        expect(changed).toHaveBeenCalledWith("mail", [table], new Map([[table, ["07"]]]));
+        expect(changed).toHaveBeenCalledWith("chat", [table], new Map([[table, ["07"]]]));
         const hostile = link(alice, carol);
         await wait(() => hostile.state.includes("error"));
         expect(hostile.traffic.flat().length).toBeLessThanOrEqual(2);
@@ -305,8 +307,163 @@ describe("the versioned shared namespace", () => {
             await expect(d.tables.apply("mail", [write("07", "00", "shared/v1/" + suffix)])).rejects.toThrow();
         }
         await expect(d.tables.get("mail", "\0data:" + table, "07")).rejects.toThrow();
-        await expect(d.tables.apply("mail", [write("07", "00".repeat(40961), table)])).rejects.toThrow();
+        await expect(d.tables.apply("mail", [write("07", "00".repeat(maxSharedValue + 1), table)])).rejects.toThrow();
         await expect(d.tables.apply("mail", [write("01".repeat(513), "00", table)])).rejects.toThrow();
         expect(await d.tables.get("mail", table, "07")).toBeNull();
+    });
+});
+
+describe("shared envelopes over multiple frames", () => {
+    const table = "shared/v1/Envelope";
+    const set = (d: Device, value: string | null, key = "04") =>
+        d.tables.apply("chat", [write(key, value, table)]);
+    const read = (d: Device, key = "04") => d.tables.get("chat", table, key);
+    const sealed = "02".repeat(maxInlineValue) + "35".repeat(maxInlineValue) + "FF";
+
+    it("commits a maximum row once and acknowledges the full write while the other peer sends a row", async () => {
+        const changed = vi.fn();
+        const a = device(), b = device({ changed });
+        const pair = link(a, b);
+        await pair.synced();
+        const start = pair.traffic.map((frames) => frames.length);
+        const key = "A1".repeat(512);
+        const large = "FE".repeat(maxSharedValue - 1) + "01";
+        await Promise.all([set(a, large, key), set(b, sealed)]);
+        await pair.synced();
+        expect(await read(b, key)).toBe(large);
+        expect(await read(a)).toBe(sealed);
+        expect(changed).toHaveBeenCalledOnce();
+        expect(changed).toHaveBeenCalledWith("chat", [table], new Map([[table, [key]]]));
+        for (const [i, size] of [maxSharedValue, sealed.length / 2].entries()) {
+            const frames = pair.traffic[i].slice(start[i]);
+            expect(frames.every((data) => data.length <= 48 * 1024)).toBe(true);
+            expect(frames.length).toBe(Math.ceil(size / maxInlineValue) + 1);
+        }
+        pair.close();
+        const again = link(a, b);
+        await again.synced();
+        expect(again.traffic.flat().reduce((bytes, frame) => bytes + frame.length, 0)).toBeLessThan(512);
+    });
+
+    it("batches inline rows on either side of a fragmented row", async () => {
+        const a = device(), b = device();
+        await a.tables.apply("chat", Array.from({ length: 64 }, (_, i) =>
+            write(i.toString(16).padStart(2, "0"), i === 32 ? sealed : "41", table)));
+        const pair = link(a, b);
+        await pair.synced();
+        expect(await read(b, "20")).toBe(sealed);
+        expect(await read(b, "3F")).toBe("41");
+        const payloads = pair.traffic[0].slice(2).map((frame) => SharedFrame.decode(frame))
+            .filter((frame) => frame.rows.some((row) => row.value));
+        expect(payloads.map((frame) => frame.rows.length)).toEqual([32, 1, 1, 1, 31]);
+    });
+
+    it("invalidates only the owner’s worker after the IndexedDB commit", async () => {
+        vi.stubGlobal("IDBKeyRange", fakeKeyRange);
+        const { idb } = fakeIndexedDb();
+        const changed = vi.fn(), unrelated = vi.fn();
+        const owner = device({ backend: indexedDbBackend("test", "alice", idb), changed });
+        const carol = device({ user: "carol", backend: indexedDbBackend("test", "carol", idb), changed: unrelated });
+        const home = device({ backend: indexedDbBackend("test", "alice", idb) });
+        const remote = device();
+        const pair = link(home, remote);
+        await pair.synced();
+        await set(remote, sealed);
+        await pair.synced();
+        await wait(() => changed.mock.calls.length === 1);
+        expect(changed).toHaveBeenCalledWith("chat", [table], new Map([[table, ["04"]]]));
+        expect(await read(owner)).toBe(sealed);
+        expect(await read(carol)).toBeNull();
+        expect(unrelated).not.toHaveBeenCalled();
+    });
+
+    it("keeps the old row on interruption, then requests the complete row on reconnect", async () => {
+        const changed = vi.fn();
+        const a = device(), b = device({ changed });
+        await set(a, "01");
+        const pair = link(a, b);
+        await pair.synced();
+        changed.mockClear();
+        const sent = pair.traffic[1].length;
+        const receive = pair.right.receive;
+        let stopped = false;
+        pair.right.receive = async (data) => {
+            await receive(data);
+            pair.close();
+            stopped = true;
+        };
+        await set(a, sealed);
+        await wait(() => stopped);
+        expect(pair.state).toEqual(["syncing", "syncing"]);
+        expect(pair.traffic[1]).toHaveLength(sent);
+        expect(await read(b)).toBe("01");
+        expect(changed).not.toHaveBeenCalled();
+        await link(a, b).synced();
+        expect(await read(b)).toBe(sealed);
+        expect(changed).toHaveBeenCalledOnce();
+    });
+
+    it("rechecks the stamp after assembly so newer local tombstones win", async () => {
+        const a = device(), b = device();
+        const pair = link(a, b);
+        await pair.synced();
+        const receive = pair.right.receive;
+        let replaced = false;
+        pair.right.receive = async (data) => {
+            await receive(data);
+            if (!replaced) {
+                replaced = true;
+                await set(b, "33");
+                await set(b, null);
+            }
+        };
+        await set(a, sealed);
+        await pair.synced();
+        expect(replaced).toBe(true);
+        expect(await read(a)).toBeNull();
+        expect(await read(b)).toBeNull();
+    });
+
+    it.each(["offset", "total", "limit", "app", "table", "key", "stamp", "size", "inline", "id"])(
+        "rejects a mismatched %s before any write or notification", async (field) => {
+            const changed = vi.fn();
+            const a = device(), b = device({ changed });
+            const pair = link(a, b);
+            await pair.synced();
+            const receive = pair.right.receive;
+            pair.right.receive = async (data) => {
+                const packet = SharedFrame.decode(data);
+                const part = packet.part!;
+                const row = packet.rows[0];
+                if (field === "limit") part.total = maxSharedValue + 1;
+                else if (part.offset === 0) return receive(data);
+                else if (field === "offset") part.offset = 0;
+                else if (field === "total") ++part.total;
+                else if (field === "app") packet.app = "mail";
+                else if (field === "table") packet.table += "s";
+                else if (field === "key") row.key = Uint8Array.of(1);
+                else if (field === "stamp") ++row.stamp.clock;
+                else if (field === "size") row.value = Uint8Array.of(1);
+                else if (field === "inline") packet.part = null;
+                else if (field === "id") ++packet.id;
+                return receive(SharedFrame.encodeChecked(packet));
+            };
+            await set(a, sealed);
+            await wait(() => pair.state[1] === "error");
+            expect(await read(b)).toBeNull();
+            expect(changed).not.toHaveBeenCalled();
+        },
+    );
+
+    it("validates the complete payload once before accepting an assembled row", async () => {
+        const validate = vi.fn<NonNullable<SharedTableOptions["validate"]>>(() => false);
+        const a = device(), b = device({ validate });
+        const pair = link(a, b);
+        await pair.synced();
+        await set(a, sealed);
+        await wait(() => pair.state[1] === "error");
+        expect(validate).toHaveBeenCalledOnce();
+        expect(validate.mock.calls[0][3]).toHaveLength(sealed.length / 2);
+        expect(await read(b)).toBeNull();
     });
 });

@@ -1,21 +1,25 @@
 import { toHex } from "../../../../../../external/psio/js/src/hex";
 import { boundedList, fixedBytes, optional, record, u8, u32 } from "../../../../../../external/psio/js/src/types";
 
+import { isSharedTable, maxInlineValue, maxSharedValue } from "./device-policy";
 import { createSharedStore, nameType, pageSize, Row, type Changes, type SharedRow, type SharedTableOptions } from "./shared-store";
 
 export type { SharedTableOptions };
 export type SharedStatus = "syncing" | "synced" | "error";
 export type SharedLink = { receive(data: Uint8Array): Promise<void>; close(): void };
 
+const protocolVersion = 2;
 const header = record("SharedHello", { version: u8, chain: nameType, user: nameType });
 const summary = record("SharedSummary", { digest: optional(fixedBytes(32)) });
 const page = record("SharedIndexPage", { previous: fixedBytes(32), app: nameType, table: nameType, rows: boundedList(Row, pageSize) });
-const frame = record("SharedFrame", {
+const fragment = record("SharedFragment", { total: u32, offset: u32 }, { fixed: true });
+export const SharedFrame = record("SharedFrame", {
     kind: u8, id: u32, app: nameType, table: nameType,
-    rows: boundedList(Row, pageSize), want: boundedList(u8, pageSize),
+    rows: boundedList(Row, pageSize), want: boundedList(u8, pageSize), part: optional(fragment),
 });
 const OFFER = 1, DELTA = 2, ACK = 3, READY = 4;
 const maxFrame = 48 * 1024;
+type Incoming = { app: string; table: string; row: SharedRow; data: Uint8Array; next: number };
 type Peer = SharedLink & { push(change: Changes): void };
 
 export function createSharedTables(options: SharedTableOptions) {
@@ -33,6 +37,7 @@ export function createSharedTables(options: SharedTableOptions) {
         let names: { app: string; table: string }[] = [];
         let sent = 0, received = 0, busy = false, applying = false;
         const pending = new Map<string, { app: string; table: string; keys: Set<string> }>();
+        let incoming: Incoming | undefined;
         let reply: ((want: number[]) => void) | undefined;
         let status: SharedStatus | undefined;
         const update = () => {
@@ -44,6 +49,7 @@ export function createSharedTables(options: SharedTableOptions) {
             closed = true;
             peers.delete(peer);
             pending.clear();
+            incoming = undefined;
             reply?.([]);
             reply = undefined;
         }
@@ -59,7 +65,24 @@ export function createSharedTables(options: SharedTableOptions) {
         }
         const request = async (kind: number, app: string, table: string, rows: SharedRow[]) => {
             const id = ++sent;
-            const bytes = frame.encodeChecked({ kind, id, app, table, rows, want: [] });
+            const value = rows.length === 1 ? rows[0].value : null;
+            let bytes: Uint8Array;
+            if (value && value.length > maxInlineValue) {
+                const total = value.length;
+                let offset = 0;
+                const piece = () => SharedFrame.encodeChecked({
+                    kind, id, app, table, want: [], part: { total, offset },
+                    rows: [{ ...rows[0], value: value.subarray(offset, offset + maxInlineValue) }],
+                });
+                while (offset + maxInlineValue < total) {
+                    await transmit(piece());
+                    if (closed) return [];
+                    offset += maxInlineValue;
+                }
+                bytes = piece();
+            } else {
+                bytes = SharedFrame.encodeChecked({ kind, id, app, table, rows, want: [], part: null });
+            }
             const waiting = new Promise<number[]>((resolve) => { reply = resolve; });
             await transmit(bytes);
             const want = await waiting;
@@ -69,20 +92,29 @@ export function createSharedTables(options: SharedTableOptions) {
         };
         async function pushRows(app: string, table: string, keys: string[]) {
             if (!keys.length || closed) return;
-            const rows = await store.read(app, table, keys);
             let bytes = 0, batch: SharedRow[] = [];
-            for (const row of rows) {
-                const size = row.key.length + (row.value?.length ?? 0) + 64;
-                if (bytes + size > maxFrame - 1024) {
+            const readSize = isSharedTable(app, table) ? 4 : pageSize;
+            for (let i = 0; i < keys.length && !closed; i += readSize) {
+                const rows = await store.read(app, table, keys.slice(i, i + readSize));
+                for (const row of rows) {
                     if (closed) return;
-                    await request(DELTA, app, table, batch);
-                    batch = [];
-                    bytes = 0;
+                    const size = row.key.length + (row.value?.length ?? 0) + 64;
+                    const large = (row.value?.length ?? 0) > maxInlineValue;
+                    if (batch.length && (large || bytes + size > maxFrame - 1024)) {
+                        await request(DELTA, app, table, batch);
+                        if (closed) return;
+                        batch = [];
+                        bytes = 0;
+                    }
+                    if (large) {
+                        await request(DELTA, app, table, [row]);
+                    } else {
+                        batch.push(row);
+                        bytes += size;
+                    }
                 }
-                batch.push(row);
-                bytes += size;
             }
-            if (!closed) await request(DELTA, app, table, batch);
+            if (batch.length && !closed) await request(DELTA, app, table, batch);
         }
         async function flush() {
             if (busy || closed || !ready) return;
@@ -124,7 +156,7 @@ export function createSharedTables(options: SharedTableOptions) {
             }
             names = [];
             if (closed) return;
-            await transmit(frame.encodeChecked({ kind: READY, id: 0, app: "", table: "", rows: [], want: [] }));
+            await transmit(SharedFrame.encodeChecked({ kind: READY, id: 0, app: "", table: "", rows: [], want: [], part: null }));
             if (closed) return;
             ready = true;
             await flush();
@@ -134,7 +166,7 @@ export function createSharedTables(options: SharedTableOptions) {
             if (!hello) {
                 if (!header.validate(data).ok) throw new Error("invalid sync hello");
                 const first = header.decode(data);
-                if (first.version !== 1 || first.chain !== options.chain || first.user !== options.user)
+                if (first.version !== protocolVersion || first.chain !== options.chain || first.user !== options.user)
                     throw new Error("wrong sync identity");
                 hello = true;
                 await prepared;
@@ -150,28 +182,53 @@ export function createSharedTables(options: SharedTableOptions) {
                 void catchUp(!!digest && !!other && digest.every((b, i) => b === other[i])).catch(fail);
                 return;
             }
-            if (!frame.validate(data).ok) throw new Error("invalid sync frame");
-            const { kind, id, app, table, rows, want } = frame.decode(data);
+            if (!SharedFrame.validate(data).ok) throw new Error("invalid sync frame");
+            const { kind, id, app, table, rows, want, part } = SharedFrame.decode(data);
             if (kind === ACK || kind === READY) {
-                if (app || table || rows.length) throw new Error("invalid sync response");
+                if (app || table || rows.length || part) throw new Error("invalid sync response");
                 if (kind === ACK) {
                     if (!reply || id !== sent) throw new Error("unexpected sync response");
                     reply(want);
                     reply = undefined;
                 } else {
-                    if (remoteReady || id || want.length) throw new Error("unexpected sync ready");
+                    if (incoming || remoteReady || id || want.length) throw new Error("unexpected sync ready");
                     remoteReady = true;
                     update();
                 }
                 return;
             }
-            if ((kind !== OFFER && kind !== DELTA) || (kind === OFFER && remoteReady) || id !== ++received || want.length)
+            if ((kind !== OFFER && kind !== DELTA) || (kind === OFFER && remoteReady) || id !== received + 1 || want.length)
                 throw new Error("unexpected sync request");
             applying = true;
             update();
+            if (part) {
+                const { total, offset } = part;
+                const row = rows[0];
+                if (kind !== DELTA || !isSharedTable(app, table) || rows.length !== 1 || !row.value ||
+                    total <= maxInlineValue || total > maxSharedValue || offset >= total ||
+                    row.value.length !== Math.min(total - offset, maxInlineValue))
+                    throw new Error("invalid sync fragment");
+                if (!incoming) {
+                    if (offset !== 0) throw new Error("missing sync fragment");
+                    incoming = { app, table, row, data: new Uint8Array(total), next: 0 };
+                }
+                const first = incoming.row;
+                if (app !== incoming.app || table !== incoming.table || total !== incoming.data.length ||
+                    offset !== incoming.next || toHex(row.key) !== toHex(first.key) ||
+                    row.stamp.clock !== first.stamp.clock || toHex(row.stamp.writer) !== toHex(first.stamp.writer))
+                    throw new Error("inconsistent sync fragment");
+                incoming.data.set(row.value, offset);
+                incoming.next += row.value.length;
+                if (incoming.next < total) return;
+                rows[0] = { ...first, value: incoming.data };
+                incoming = undefined;
+            } else if (incoming) {
+                throw new Error("incomplete sync row");
+            }
+            ++received;
             const missing = await store.accept(app, table, rows, kind === OFFER, peer, () => !closed);
             if (closed) return;
-            void transmit(frame.encodeChecked({ kind: ACK, id, app: "", table: "", rows: [], want: missing })).catch(fail);
+            void transmit(SharedFrame.encodeChecked({ kind: ACK, id, app: "", table: "", rows: [], want: missing, part: null })).catch(fail);
             applying = false;
             update();
         }
@@ -203,7 +260,7 @@ export function createSharedTables(options: SharedTableOptions) {
             throw error;
         });
         update();
-        void prepared.then(() => transmit(header.encodeChecked({ version: 1, chain: options.chain, user: options.user }))).catch(fail);
+        void prepared.then(() => transmit(header.encodeChecked({ version: protocolVersion, chain: options.chain, user: options.user }))).catch(fail);
         return peer;
     }
     return {

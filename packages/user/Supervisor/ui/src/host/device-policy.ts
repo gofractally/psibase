@@ -4,11 +4,14 @@ import { appNamePattern } from "../../../../../shared-ui/lib/account-form";
 
 export const sharedPrefix = "shared/v1/";
 export const maxSharedKey = 512;
-export const maxSharedValue = 40 * 1024;
+export const maxInlineValue = 40 * 1024;
+export const maxSharedValue = 2 * 1024 * 1024;
 
 export const isSharedTable = (app: string, table: string) =>
     appNamePattern.test(app) && table.startsWith(sharedPrefix) &&
     /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(table.slice(sharedPrefix.length));
+
+export const sharedValueLimit = (app: string, table: string) => isSharedTable(app, table) ? maxSharedValue : maxInlineValue;
 
 // Keep this wire schema and size checks in sync with Contacts' Kept and clean().
 const Kept = record("Kept", { account: utf8, nickname: utf8, note: utf8, added_at: u64 });
@@ -37,7 +40,7 @@ export const sharedTables: Readonly<Record<string, readonly string[]>> =
 
 export function validateSharedRow(app: string, table: string, key: Uint8Array, value: Uint8Array | null): boolean {
     try {
-        if (key.length > maxSharedKey || (value && value.length > maxSharedValue)) return false;
+        if (key.length > maxSharedKey || (value && value.length > sharedValueLimit(app, table))) return false;
         return policy.get(app)?.get(table)?.(key, value) ?? isSharedTable(app, table);
     } catch {
         return false;

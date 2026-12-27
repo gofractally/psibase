@@ -1,7 +1,7 @@
 import { fromHex, toHex } from "../../../../../../external/psio/js/src/hex";
 import { boundedBytes, boundedList, boundedUtf8, fixedBytes, optional, record, u64 } from "../../../../../../external/psio/js/src/types";
 
-import { isSharedTable, maxSharedKey as maxKey, maxSharedValue as maxValue, sharedPrefix } from "./device-policy";
+import { isSharedTable, maxInlineValue, maxSharedKey as maxKey, sharedPrefix, sharedValueLimit } from "./device-policy";
 import { clientTable, createTableStore, webLocks, type indexedDbBackend, type memoryBackend, type Write } from "./tables";
 
 export type SharedTableOptions = {
@@ -18,7 +18,7 @@ export const nameType = boundedUtf8(128);
 const memoryUsers = new WeakMap<SharedTableOptions["backend"], { chain: string; user: string }>();
 const keyType = boundedBytes(maxKey);
 const Stamp = record("SharedStamp", { clock: u64, writer: fixedBytes(16) }, { fixed: true });
-export const Row = record("SharedRow", { key: keyType, stamp: Stamp, value: optional(boundedBytes(maxValue)) });
+export const Row = record("SharedRow", { key: keyType, stamp: Stamp, value: optional(boundedBytes(maxInlineValue)) });
 export type SharedRow = ReturnType<typeof Row.decode>;
 export type Changes = { app: string; table: string; keys: string[] };
 const Invalidate = record("SharedInvalidation", { app: nameType, table: nameType, keys: boundedList(keyType, pageSize) });
@@ -29,7 +29,13 @@ const dataTable = (app: string, table: string) => {
     // Keep unrelated, unstamped rows under old literal names private even after an app opts in.
     return "\0data:" + table;
 };
-const asKey = (key: Uint8Array) => toHex(key).toUpperCase();
+function hex(bytes: Uint8Array): string {
+    if (bytes.length <= maxInlineValue) return toHex(bytes).toUpperCase();
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += maxInlineValue)
+        chunks.push(toHex(bytes.subarray(i, i + maxInlineValue)).toUpperCase());
+    return chunks.join("");
+}
 const stamp = (value: string) => Stamp.decode(fromHex(value));
 const newer = (incoming: SharedRow["stamp"], saved: string | null) => {
     if (!saved) return true;
@@ -77,17 +83,17 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
                 channel.postMessage(Invalidate.encodeChecked({ app, table, keys: keys.slice(i, i + pageSize).map(fromHex) }));
         }
         send(change, source);
-        if ((source || fromTab) && !isSharedTable(app, table)) changed?.(app, [table], new Map([[table, keys]]));
+        if (source || fromTab) changed?.(app, [table], new Map([[table, keys]]));
     };
     if (channel) channel.onmessage = ({ data }) => {
         if (!(data instanceof Uint8Array) || data.length > 48 * 1024 || !Invalidate.validate(data).ok) return;
         const { app, table, keys } = Invalidate.decode(data);
         if (!shares(app, table) || !keys.length || (validate && !keys.every((key) => validate(app, table, key, null)))) return;
-        notify({ app, table, keys: keys.map(asKey) }, undefined, true);
+        notify({ app, table, keys: keys.map(hex) }, undefined, true);
     };
 
     const check = (app: string, table: string, key: Uint8Array, value: Uint8Array | null) => {
-        if (!shares(app, table) || key.length > maxKey || (value && value.length > maxValue) ||
+        if (!shares(app, table) || key.length > maxKey || (value && value.length > sharedValueLimit(app, table)) ||
             (validate && !validate(app, table, key, value))) throw new Error("invalid shared row");
     };
     const tables: typeof raw = {
@@ -110,6 +116,7 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
                     if (w.table.startsWith(sharedPrefix)) throw new Error("backend does not support shared tables");
                     return w;
                 }
+                const maxValue = sharedValueLimit(app, w.table);
                 if (w.key.length > 2 * maxKey || (w.value?.length ?? 0) > 2 * maxValue ||
                     (w.expect?.length ?? 0) > 2 * maxValue) throw new Error("oversized shared row");
                 const key = w.key.toUpperCase();
@@ -200,7 +207,7 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
     }
     async function accept(app: string, table: string, rows: SharedRow[], offer: boolean, source: object, active: () => boolean) {
         if (!shares(app, table) || !rows.length) throw new Error("unknown shared table");
-        const keys = rows.map((r) => asKey(r.key));
+        const keys = rows.map((r) => hex(r.key));
         if (new Set(keys).size !== keys.length) throw new Error("duplicate shared keys");
         for (const r of rows) {
             if (r.stamp.clock < 1n || r.stamp.clock >= 1n << 63n || (offer && r.value !== null))
@@ -213,7 +220,7 @@ export function createSharedStore(options: SharedTableOptions, send: (change: Ch
             if (offer || !indices.length || closed || !active()) return offer ? indices : [];
             const writes = indices.flatMap((i) => {
                 const row = rows[i];
-                return [write(dataTable(app, table), keys[i], row.value === null ? null : asKey(row.value)),
+                return [write(dataTable(app, table), keys[i], row.value === null ? null : hex(row.value)),
                     write(meta(table), keys[i], toHex(Stamp.encodeChecked(row.stamp)), old[i])];
             });
             if (await raw.apply(app, writes)) {
