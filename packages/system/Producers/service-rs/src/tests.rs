@@ -3190,3 +3190,319 @@ fn a_release_is_named_before_it_is_decided(chain: psibase::Chain) -> Result<(), 
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------
+// An upgrade (plan 18.3, 18.12, 18.13).
+
+/// Table 10: what the service last made for an account, and the folder
+/// the account ran before that, which its files still keep.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Running {
+    made: AccountRelease,
+    before: Option<[u8; 32]>,
+}
+
+fn running(chain: &Chain, account: AccountNumber) -> Option<Running> {
+    chain
+        .kv_get(DbId::Service, &(PRODUCERS, 10u16, 0u8, account))
+        .unwrap()
+}
+
+/// What an account ran before an upgrade: nothing this service made, or
+/// that.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Before {
+    account: AccountNumber,
+    was: Option<AccountRelease>,
+}
+
+/// Table 11: an upgrade that was made, under the number of its decision:
+/// the release (none: a going back) with its label, and what each of its
+/// accounts ran before.
+#[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
+struct Upgraded {
+    result: u32,
+    release: Option<[u8; 32]>,
+    label: BoundedString<32>,
+    before: Vec<Before>,
+}
+
+fn upgraded(chain: &Chain, result: u32) -> Option<Upgraded> {
+    chain
+        .kv_get(DbId::Service, &(PRODUCERS, 11u16, 0u8, result))
+        .unwrap()
+}
+
+/// The folder `account`'s code entry names as its pages, if it has one.
+fn pages_of(chain: &Chain, account: AccountNumber) -> Option<[u8; 32]> {
+    chain
+        .kv_get::<CodeEntriesRow, _>(DbId::Native, &code_entries_key(account))
+        .unwrap()?
+        .entries
+        .iter()
+        .find(|entry| entry.kind == SITE_KIND)
+        .map(|entry| entry.hash)
+}
+
+/// What `account`'s own address answers for its front page, as a browser
+/// asks: the status and the body.
+fn front_page(chain: &Chain, account: AccountNumber) -> (u16, String) {
+    let reply = chain
+        .http(&HttpRequest {
+            host: format!("{account}.psibase.io"),
+            method: "GET".into(),
+            target: "/".into(),
+            contentType: "".into(),
+            body: Vec::new().into(),
+            headers: Vec::new(),
+        })
+        .unwrap();
+    (
+        reply.status,
+        String::from_utf8_lossy(&reply.body).into_owned(),
+    )
+}
+
+/// What a release says of one account: its folder in `out`, and its code
+/// files as they are in that folder.
+fn of_account(
+    out: &Published,
+    account: AccountNumber,
+    code: &[(u8, &str, &[u8])],
+) -> AccountRelease {
+    AccountRelease {
+        account,
+        folder: out.of(account),
+        code: BoundedList(
+            code.iter()
+                .map(|(sub, name, module)| code_file(*sub, name, module))
+                .collect(),
+        ),
+    }
+}
+
+/// A release of `accounts` (put in the order of their numbers here).
+fn release_of(out: &Published, label: &str, mut accounts: Vec<AccountRelease>) -> Release {
+    accounts.sort_by_key(|of| of.account.value);
+    Release {
+        folder: out.folder,
+        label: BoundedString(label.into()),
+        node: None,
+        accounts: BoundedList(accounts),
+    }
+}
+
+/// S32. AN UPGRADE MOVES ITS ACCOUNTS TOGETHER. The vote that decides an
+/// upgrade makes, in its own transaction and as each account of the
+/// release in turn: the folder a path of the account's own files, the
+/// account's consent to exactly the code the release names, the folder
+/// deployed (the code set), and its pages published. Before that vote
+/// nothing of it runs; after it every account runs what the release
+/// names, this service among them (it upgrades itself and goes on
+/// deciding). What each account ran before is kept under the decision's
+/// number, and the named release goes.
+///
+/// A CODE FILE THAT IS NOT THE CODE THE RELEASE NAMES is not run: the
+/// deciding vote is refused whole (by SetCode, which has the account's
+/// consent for the named hash and for no other; and in this service's
+/// words where the account runs the folder's code already, so that
+/// nothing would have been set), and nothing changed for the accounts
+/// before it in the release either. The decision stays open.
+///
+/// Faults it catches: the second account skipped (the accounts of a
+/// release run mixed); consent given for whatever the folder holds (the
+/// producers vote for one hash and another runs); a release taken as
+/// made whose named code the account does not run.
+#[psibase::test_case(packages("Producers"))]
+fn an_upgrade_moves_its_accounts_together(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B, C], false)?;
+    chain.new_account(X)?;
+    let wren = account!("wren");
+    owned_by_root(&chain, wren)?;
+    let query = PRODUCERS.with_subaccount(Subaccount(1));
+    let (service0, query0) = (module_of(&chain, PRODUCERS), module_of(&chain, query));
+    let ran = (code_of(&chain, PRODUCERS), code_of(&chain, query));
+    assert!(ran.0.is_some() && ran.1.is_some());
+    let pages = (pages_of(&chain, PRODUCERS), pages_of(&chain, wren));
+    assert_eq!(pages.1, None);
+
+    // THE RELEASE, published by anybody: this service with its query
+    // service, and wren.
+    let (service1, query1) = (marked(&service0, b"service 1"), marked(&query0, b"query 1"));
+    let wren1 = marked(&service0, b"wren 1");
+    let mut tree = app_folder(
+        PRODUCERS,
+        &[(SERVICE_FILE, &service1), (QUERY_FILE, &query1)],
+        "<p>producers 1</p>",
+    );
+    tree.extend(app_folder(wren, &[(SERVICE_FILE, &wren1)], "<p>wren 1</p>"));
+    let out = publish(&chain, X, "/release-1", &tree);
+    let of_producers = of_account(
+        &out,
+        PRODUCERS,
+        &[(0, SERVICE_FILE, &service1), (1, QUERY_FILE, &query1)],
+    );
+    let of_wren = of_account(&out, wren, &[(0, SERVICE_FILE, &wren1)]);
+    let release = release_of(&out, "1", vec![of_producers.clone(), of_wren.clone()]);
+    let id = name_release(&chain, A, &release).get()?;
+    let change = Change::Upgrade { release: id };
+    let open = propose(&chain, A, change.clone()).get()?;
+
+    // ONE YES OF THREE: nothing of it runs.
+    let nothing_yet = |when: &str| {
+        assert_eq!(
+            (code_of(&chain, PRODUCERS), code_of(&chain, query)),
+            ran,
+            "{when}"
+        );
+        assert_eq!(code_of(&chain, wren), None, "{when}");
+        assert_eq!(
+            (pages_of(&chain, PRODUCERS), pages_of(&chain, wren)),
+            pages,
+            "{when}"
+        );
+        assert_eq!(
+            (running(&chain, PRODUCERS), running(&chain, wren)),
+            (None, None),
+            "{when}"
+        );
+        assert_eq!(upgraded(&chain, open), None, "{when}");
+    };
+    nothing_yet("with one yes");
+    assert_ne!(front_page(&chain, wren).1, "<p>wren 1</p>");
+    said(&chain);
+
+    // THE DECIDING VOTE: every account runs it.
+    let (block, at) = here(&chain);
+    vote(&chain, B, open, YES).get()?;
+    assert_eq!(
+        (code_of(&chain, PRODUCERS), code_of(&chain, query)),
+        (Some(deployed(&service1)), Some(deployed(&query1)))
+    );
+    assert_eq!(code_of(&chain, wren), Some(deployed(&wren1)));
+    assert_eq!(
+        (pages_of(&chain, PRODUCERS), pages_of(&chain, wren)),
+        (Some(out.of(PRODUCERS)), Some(out.of(wren)))
+    );
+    assert_eq!(front_page(&chain, wren), (200, "<p>wren 1</p>".into()));
+    // What each runs is kept, and what each ran before under the
+    // decision's number: nothing this service made.
+    let made = |of: &AccountRelease, before| {
+        Some(Running {
+            made: of.clone(),
+            before,
+        })
+    };
+    assert_eq!(running(&chain, PRODUCERS), made(&of_producers, None));
+    assert_eq!(running(&chain, wren), made(&of_wren, None));
+    let before: Vec<Before> = release
+        .accounts
+        .0
+        .iter()
+        .map(|of| Before {
+            account: of.account,
+            was: None,
+        })
+        .collect();
+    assert_eq!(
+        upgraded(&chain, open),
+        Some(Upgraded {
+            result: open,
+            release: Some(id),
+            label: BoundedString("1".into()),
+            before,
+        })
+    );
+    // It is said as any decision is, and the named release goes.
+    assert_eq!(ended(&chain, open), Some((APPLIED, 2, 0)));
+    assert_eq!(named(&chain, &id), None);
+    assert_eq!(
+        said(&chain),
+        vec![
+            to(
+                block,
+                &[A, B, C],
+                ProducersUi::Voted {
+                    id: open,
+                    voter: B,
+                    vote: YES
+                }
+            ),
+            to_anybody(block, decided(open, &change, (APPLIED, 2, 0), block, at)),
+            to_anybody(block, ProducersUi::ReleaseGone { id }),
+        ]
+    );
+
+    // THE SERVICE THAT UPGRADED ITSELF GOES ON DECIDING: the next
+    // release is named, proposed and voted on by its new code.
+    //
+    // A CODE FILE THAT IS NOT THE CODE NAMED. The second release gives
+    // both accounts other code, and names for the LAST of them a hash
+    // that is not its file's.
+    let (service2, wren2) = (
+        marked(&service0, b"service 2"),
+        marked(&service0, b"wren 2"),
+    );
+    let mut tree = app_folder(
+        PRODUCERS,
+        &[(SERVICE_FILE, &service2), (QUERY_FILE, &query1)],
+        "<p>producers 2</p>",
+    );
+    tree.extend(app_folder(wren, &[(SERVICE_FILE, &wren2)], "<p>wren 2</p>"));
+    let out2 = publish(&chain, X, "/release-2", &tree);
+    let mut wrong = release_of(
+        &out2,
+        "2",
+        vec![
+            of_account(
+                &out2,
+                PRODUCERS,
+                &[(0, SERVICE_FILE, &service2), (1, QUERY_FILE, &query1)],
+            ),
+            of_account(&out2, wren, &[(0, SERVICE_FILE, &wren2)]),
+        ],
+    );
+    wrong.accounts.0.last_mut().unwrap().code.0[0].hash = deployed(b"other code");
+    let wrong_id = name_release(&chain, A, &wrong).get()?;
+    let second = propose(&chain, A, Change::Upgrade { release: wrong_id }).get()?;
+    assert_eq!(second, open + 1);
+    said(&chain);
+    let as_made = |when: &str| {
+        assert_eq!(
+            (code_of(&chain, PRODUCERS), code_of(&chain, query)),
+            (Some(deployed(&service1)), Some(deployed(&query1))),
+            "{when}"
+        );
+        assert_eq!(code_of(&chain, wren), Some(deployed(&wren1)), "{when}");
+        assert_eq!(
+            (pages_of(&chain, PRODUCERS), pages_of(&chain, wren)),
+            (Some(out.of(PRODUCERS)), Some(out.of(wren))),
+            "{when}"
+        );
+        assert_eq!(
+            running(&chain, PRODUCERS),
+            made(&of_producers, None),
+            "{when}"
+        );
+        assert_eq!(running(&chain, wren), made(&of_wren, None), "{when}");
+    };
+    vote(&chain, B, second, YES).match_error("the account must have authorised this code")?;
+    as_made("after the vote for a hash that is not the file's");
+    assert_eq!(upgraded(&chain, second), None);
+    assert_eq!(decision(&chain, second).map(|open| open.yes), Some(vec![A]));
+    assert!(named(&chain, &wrong_id).is_some());
+    assert_eq!(said(&chain), vec![]);
+
+    // The account runs the folder's code already, and the release names
+    // another hash for it: nothing would be set, so SetCode is not
+    // asked. Refused in this service's words.
+    let mut same = release_of(&out, "1 again", vec![of_wren.clone()]);
+    same.accounts.0[0].code.0[0].hash = deployed(b"other code");
+    let same_id = name_release(&chain, A, &same).get()?;
+    let third = propose(&chain, A, Change::Upgrade { release: same_id }).get()?;
+    vote(&chain, B, third, YES)
+        .match_error("the folder named for wren does not hold the code named for wren")?;
+    as_made("after the vote for a hash the account does not run");
+    assert_eq!(upgraded(&chain, third), None);
+    Ok(())
+}
