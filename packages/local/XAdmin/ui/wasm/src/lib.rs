@@ -706,7 +706,7 @@ mod tests {
     // for each signing and hands it to the builder; the builder puts it
     // into the claim and takes nothing else in its place. Both builders
     // that send as the producer's account are held to it: the payment
-    // ("Pay the miner's pot") and the making of the sign-up account ("Open
+    // ("Pay the account") and the making of the sign-up account ("Open
     // sign-up" pressed by hand).
 
     /// Two ids of code as a node lists them: any 8 bytes that are not all zero.

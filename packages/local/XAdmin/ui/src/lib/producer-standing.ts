@@ -2,7 +2,7 @@
 // this node (the account is on auth-delegate, answering to the key in the
 // node's vault), or handed over to keys of the person's own (on auth-sig,
 // with a record there). The admin page's bootstrap acts (Open sign-up, Pay
-// the account, Pay the miner's pot) are transactions as that account
+// the account) are transactions as that account
 // signed by the node's vault: the chain refuses them after the hand-over,
 // so the page reads this and does not offer them.
 
