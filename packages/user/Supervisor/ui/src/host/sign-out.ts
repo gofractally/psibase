@@ -27,7 +27,13 @@
 // True only when all were done. Anything else: false, and the page visits
 // the sign-in page, which asks the visitor and does it there.
 //
-// WHERE STEP 1 FAILS NOTHING MORE IS DONE: the app's session stands, and nothing may say that it does not.
+// WHERE STEP 1 FAILS NOTHING MORE IS DONE: the app's session may stand, and nothing may say that it does not.
+// BUT ONE THING: THE NOTE OF AN ARRIVAL (step 4) IS DROPPED ALL THE SAME. That note says nothing of the session. It
+// is a pass, good for five minutes: the next sign-in page that starts lists the account as one that has just
+// arrived, makes it the current one and records the app as entered as it, and asks for no sign-in. Step 1 can fail
+// with half of it done (`endSession`: the plugins' logout, then the host's cookie, and either can reject), and the
+// person pressed "Log out": the page they are sent to must not take them for somebody who has just arrived. What
+// that page then knows of the app is what its own record says, and its question ends the session on a press.
 // WHERE STEP 2 FAILS (the vault's frame did not say it was done) STEPS 3 AND 4 AND ALL THAT FOLLOWS BELOW ARE DONE ALL
 // THE SAME, and the answer is false (gofractally/psibase#3400). By then the key store's part is done and the app's
 // session is over. Once the sign-out stopped there: the record went on saying the app is entered, nothing was noted,
@@ -230,7 +236,15 @@ export const signOutOf = async (origin: string, doors: SignOutDoors, mine: strin
         // (Read before the key store's part, which may be what removes it: who the sign-in pages say the app is entered as.)
         const before = doors.record();
         const recorded = before === null ? undefined : enteredAsIn(before, app);
-        const said = await doors.logout(origin);
+        let said: string | undefined | void;
+        try {
+            said = await doors.logout(origin);
+        } catch (e) {
+            // THE KEY STORE'S PART FAILED, AND THE NOTE OF AN ARRIVAL GOES ALL THE SAME (the header, at step 1). For
+            // the dock, with the account the sign-in pages' record names: the key store gave no word of it.
+            doors.arrived(app, app === DOCK_APP ? recorded : undefined);
+            throw e;
+        }
         // THE ACCOUNT THAT LEAVES, for the dock and no other app: the key store's word, else the sign-in pages'.
         const account = app === DOCK_APP ? (typeof said === "string" && isAccountName(said) ? said : recorded) : undefined;
         // THE VAULT'S STEP, AND WHATEVER COMES OF IT THE REST IS DONE (the header says why; gofractally/psibase#3400):
