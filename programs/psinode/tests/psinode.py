@@ -732,58 +732,106 @@ class API:
                 pass
         return None
 
-    def register_candidates(self, producers, provers=None, creator='accounts', keys=[]):
+    def register_candidates(self, producers, provers=None, creator='accounts', keys=[], in_force=()):
         '''
-        What the Producers service asks of a producer with a key before it
-        takes it into a set: the account registers as a candidate with a
-        proof that it holds the key (regCandidate). For each producer of
-        `producers` (the json form) that has a key: its account is made
-        if there is none (auth-any; by the accounts service's own account,
-        which may make a name of any length: the tests' producers have
-        names of one letter; `keys` sign that transaction: once the
-        producers have keys, that account's actions need them),
-        a node that holds the key proves it, and the account registers.
-        A producer whose key no node holds is left as it is: the service
-        refuses the set.
+        What the Producers service asks of an account before the
+        producers can take it into a set: it is a registered candidate
+        (regCandidate), and a key it has is registered with the proof
+        that it holds it. For each producer of `producers` (the json
+        form): its account is made if there is none (auth-any; by the
+        accounts service's own account, which may make a name of any
+        length: the tests' producers have names of one letter; `keys`
+        sign that transaction: once the producers have keys, that
+        account's actions need them). One with a key: a node that holds
+        the key proves it and the account registers with the key and
+        the proof; a producer whose key no node holds is left as it is,
+        and the service refuses a set that names it. One with no key
+        registers with none, unless it is one of `in_force` (the
+        producers in force, who keep their seats without registering).
         '''
-        keyed = [p for p in producers if p['auth'].get('service')]
-        # A producer with no key is an account too (auth-any): what the
-        # producers' account may do is asked of the producers' accounts,
-        # and a producer whose name is no account's is not counted, so a
-        # set of such names could not be changed again.
+        no_key = {'service': '', 'rawData': ''}
         for p in producers:
+            name = p['name']
             if not p['auth'].get('service'):
-                self.push_action(creator, 'accounts', 'newAccount', {'name': p['name'], 'authService': 'auth-any', 'mode': 0}, keys=keys)
-        if not keyed:
-            return
-        for p in keyed:
-            name, claim = p['name'], {'service': p['auth']['service'], 'rawData': p['auth']['rawData']}
+                # A producer with no key is an account too (auth-any): a
+                # producer whose name is no account's has no vote, so a
+                # set of such names could not be changed again.
+                self.push_action(creator, 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 0}, keys=keys)
+                if name not in in_force:
+                    self.push_action(name, 'producers', 'regCandidate', {'endpoint': '', 'claim': no_key, 'proof': ''})
+                continue
+            claim = {'service': p['auth']['service'], 'rawData': p['auth']['rawData']}
             proof = self.prove_candidate_key(name, claim, provers)
             if proof is None:
                 continue
             self.push_action(creator, 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 0}, keys=keys)
             self.push_action(name, 'producers', 'regCandidate', {'endpoint': '', 'claim': claim, 'proof': proof})
 
-    def set_producers(self, prods, algorithm=None, provers=None):
+    def producers_change_ended(self, token=None, timeout=120):
         '''
-        Pushes a transaction to set the block producers. A producer with
-        a key is registered as a candidate first (register_candidates;
-        `provers`: more nodes to ask for the proof of a key).
+        Waits until no change of the producers is pending: the service
+        takes one change of consensus at a time, and refuses the next
+        while a set that was decided has not taken over.
+
+        Raise TimeoutError if the timeout (seconds) expires first
+        '''
+        for i in range(timeout * 2):
+            if self.producers_network(token)['pending'] is None:
+                return
+            time.sleep(0.5)
+        raise TimeoutError('a change of the producers is still pending')
+
+    def set_producers(self, prods, algorithm=None, provers=None, keys=[], token=None):
+        '''
+        Makes the block producers `prods`, by the producers' own acts
+        (the service has no action that sets them from outside):
+
+        - each account registers as a candidate, a key with the proof
+          of the node that holds it (register_candidates; `provers`:
+          more nodes to ask for the proof of a key);
+        - a producer in force that is to have another key takes it
+          itself (takeKey): alone, one producer at a time, each after
+          the change before it has ended, and each at most once a day;
+        - if the names, their order or the algorithm are to be other
+          than those in force, the producers in force decide the set
+          (propose): as many of them as the set in force needs say yes,
+          each by proposing the same change, which is one decision.
+
         prods should be a list whose elements are any of
         - The name of a producer
         - A Node object
         - A json dict of the form {"name":<name>, "auth":{"service":<verify service>,"rawData":<hex string>}}
         algorithm should be either "cft" or "bft". If algorithm is None, the current consensus algorithm will be used.
+
+        Every action is sent as the producer's own account, signed with
+        `keys` (none for the open accounts of a test chain). `token`:
+        as for get_producers. Returns the trace of the last transaction
+        pushed, or None if there was nothing to change. The set the
+        producers decided is pending when this returns.
         '''
+        if algorithm not in (None, 'cft', 'bft'):
+            raise ValueError('algorithm is "cft" or "bft"')
         producers = [_get_producer_claim(p) for p in prods]
-        self.register_candidates(producers, provers=provers)
-        if algorithm is None:
-            return self.push_action('producers', 'producers', 'setProducers', {'producers': producers})
-        elif algorithm == 'cft':
-            mode = 'CftConsensus'
-        elif algorithm == 'bft':
-            mode = 'BftConsensus'
-        return self.push_action('producers', 'producers', 'setConsensus', {'consensus':{mode: {'producers': producers}}})
+        network = self.producers_network(token)
+        seats = {seat['account']: seat for seat in network['producers']}
+        self.register_candidates(producers, provers=provers, keys=keys, in_force=seats)
+        result = None
+        for p in producers:
+            seat = seats.get(p['name'])
+            if seat is None or not p['auth'].get('service'):
+                continue
+            if seat['keyService'] == p['auth']['service'] and bytes(seat['key']) == bytes.fromhex(p['auth']['rawData']):
+                continue
+            self.producers_change_ended(token)
+            result = self.push_action(p['name'], 'producers', 'takeKey', {}, keys=keys)
+        names = [p['name'] for p in producers]
+        bft = network['bft'] if algorithm is None else algorithm == 'bft'
+        if names != list(seats) or bft != network['bft']:
+            self.producers_change_ended(token)
+            change = {'Set': {'bft': bft, 'producers': names}}
+            for voter in list(seats)[:network['needed']]:
+                result = self.push_action(voter, 'producers', 'propose', {'change': change}, keys=keys)
+        return result
 
     # Queries
     def graphql(self, service, query, token=None):
@@ -902,37 +950,55 @@ class API:
         return {'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence)), 'flags': flags | API.SEQUENCED,
                 'refBlockIndex': head['refBlockIndex'], 'claimBudget': 0}
 
-    def get_producers(self, token=None):
+    def ask_producers(self, query, token=None):
         '''
-        Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.
+        The answer of the producers' query service to `query` (GraphQL
+        text to the service's `/graphql`, which `http` answers for a
+        service that publishes a pql schema).
 
-        The producers' query service answers only an account that is
-        signed in. `token` is the login token of any account
-        (services.Transact.login). Without one this signs in as the
-        account that made the head block, which on a test chain is an
-        open account (auth-any) whatever its block key, and keeps the
-        token for the next call; a token that is refused is replaced once.
-        A chain whose producers' accounts answer to keys needs `token`.
-
-        The query is GraphQL text to the service's `/graphql`, which
-        `http` answers for a service that publishes a pql schema.
+        The service answers only an account that is signed in. `token`
+        is the login token of any account (services.Transact.login).
+        Without one this signs in as the account that made the head
+        block, which on a test chain is an open account (auth-any)
+        whatever its block key, and keeps the token for the next call;
+        a token that is refused is replaced once. A chain whose
+        producers' accounts answer to keys needs `token`.
         '''
-        def ask(token):
-            network = self.graphql('producers', '{ network { producers { account } pending { producers { account } } } }', token=token)['network']
-            seats = lambda consensus: [seat['account'] for seat in consensus['producers']]
-            return (seats(network), seats(network['pending']) if network['pending'] else [])
         if token is not None:
-            return ask(token)
+            return self.graphql('producers', query, token=token)
         kept = getattr(self, '_producers_reader', None)
         if kept is not None:
             try:
-                return ask(kept)
+                return self.graphql('producers', query, token=kept)
             except (GraphQLError, requests.exceptions.HTTPError):
                 self._producers_reader = None
         # (services imports this module: imported here, when it is used)
         from services import Transact
         self._producers_reader = Transact(self).login(self.get_block_header()['producer'])
-        return ask(self._producers_reader)
+        return self.graphql('producers', query, token=self._producers_reader)
+
+    def get_producers(self, token=None):
+        '''
+        Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.
+
+        `token`: see ask_producers.
+        '''
+        network = self.ask_producers('{ network { producers { account } pending { producers { account } } } }', token)['network']
+        seats = lambda consensus: [seat['account'] for seat in consensus['producers']]
+        return (seats(network), seats(network['pending']) if network['pending'] else [])
+
+    def producers_network(self, token=None):
+        '''
+        The set in force as the producers' query service answers it:
+        `bft`, `needed` (how many yes a change needs), `producers` (in
+        their order; each `account`, `keyService` and `key`, the key's
+        bytes as a list of numbers, empty for no key) and `pending`
+        (None, or `sinceBlock` of the set that was decided and has not
+        taken over).
+
+        `token`: see ask_producers.
+        '''
+        return self.ask_producers('{ network { bft needed producers { account keyService key } pending { sinceBlock } } }', token)['network']
 
     def get_block_header(self, num=-1):
         '''Returns the header for a given blocknum. A negative num will return blocks from the end of the chain. -1 is the head block.'''
