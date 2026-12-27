@@ -10,12 +10,14 @@
 //! every charge reads anyway and written with the row a block's start
 //! writes anyway: no row, no read and no write is the adjuster's own.
 //!
-//! THE ARITHMETIC IS THE `diff-adj` SERVICE'S, LINE FOR LINE
-//! (`packages/user/DiffAdjust/service/src/lib.rs`), where these records
-//! were kept and from where this service called for every price: the
-//! same operations on the same types in the same order, 64-bit floats
-//! among them, so that every value is the one that service gave. Its
-//! tests are this file's (`tests/adjuster.rs`), with their figures.
+//! THE ARITHMETIC IS THE `diff-adj` SERVICE'S, LINE FOR LINE (it stood
+//! in `packages/user/DiffAdjust/service/src/lib.rs`; the package left
+//! the tree when nothing called it any more, and is in its history),
+//! where these records were kept and from where this service called
+//! for every price: the same operations on the same types in the same
+//! order, 64-bit floats among them, so that every value is the one that
+//! service gave. Its tests are this file's (`tests/adjuster.rs`), with
+//! their figures.
 //! What is not here is what a record of another service needed and a
 //! record of one's own does not: the record's number, the account that
 //! may report use, the NFT that may change the settings. What changed:
@@ -32,6 +34,8 @@
 //! * A SETTING THAT IS REFUSED IS AN ERROR TO THE CALLER, in the words
 //!   that service aborted with, so that the refusals are tested as the
 //!   arithmetic is. The callers in this service abort with them.
+//! * THE LOOP OF A FALL COUNTS ITS ROUNDS, beside the value it gives,
+//!   so that a test holds their bound (`apply_decrease`).
 //!
 //! The value is called a difficulty and its parts keep the names that
 //! service gave them, so that the two can be read side by side.

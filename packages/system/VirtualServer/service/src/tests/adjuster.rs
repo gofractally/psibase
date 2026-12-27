@@ -2,13 +2,14 @@
 //! (gofractally/psibase#2599).
 //!
 //! THE FIRST ELEVEN ARE THE TESTS OF THE SERVICE THE ARITHMETIC WAS TAKEN
-//! FROM (`diff-adj`: `packages/user/DiffAdjust/service/src/tests/`, its
-//! `adjustment.rs`, `limits.rs` and `windows.rs`), one for one, in their
-//! order, under the names they have there and WITH THEIR FIGURES: the
-//! same settings, the same use reported at the same seconds, the same
-//! values expected. That is what shows the arithmetic did not move. Read
-//! the two side by side; what differs is what a record of one's own does
-//! not have:
+//! FROM (`diff-adj`: they stood in
+//! `packages/user/DiffAdjust/service/src/tests/`, its `adjustment.rs`,
+//! `limits.rs` and `windows.rs`; the package has left the tree and is in
+//! its history), one for one, in their order, under the names they had
+//! there and WITH THEIR FIGURES: the same settings, the same use
+//! reported at the same seconds, the same values expected. That is what
+//! shows the arithmetic did not move. Read the two side by side; what
+//! differs is what a record of one's own does not have:
 //! * a chain there is a clock here: an operation is handed the time of
 //!   the block it would be in, and `start_block` is that block's
 //!   successor, a second later, as the tester's is;

@@ -597,9 +597,7 @@ TEST_CASE("the packages of a chain's start are recorded with the handle of their
 // tree installs a package on a chain that is already running.
 //
 // Mailbox is not one of a chain's first packages, nor a package any of them
-// needs (DiffAdjust is one of the first: the default sets list it, though
-// billing keeps its own price adjusters and needs it no more, so a new chain
-// has it already), and it has a service and a query service on a subaccount
+// needs, and it has a service and a query service on a subaccount
 // of it. After install: the package is recorded with the handle of the file it
 // came from, and the query service answers at the service's own host (a
 // subaccount has no host: its base account names it as its server).

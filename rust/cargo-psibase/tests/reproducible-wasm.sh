@@ -7,9 +7,10 @@
 # Copies the Rust sources of the tree into two directories of different
 # length and depth, builds the same services in each from nothing, and
 # compares the files:
-#   diff-adjust, r-diff-adjust   a service and its query service, from the
+#   profiles, r-profiles         a service and its query service, from the
 #                                workspace packages/user (psibase and psio
-#                                are path crates outside it)
+#                                are path crates outside it; profiles-core
+#                                is a crate of the workspace both hold)
 #   repro-dup                    rust/test_reproducible: its graph holds one
 #                                crate in two versions, which must not get
 #                                the same crate id (the build fails if
@@ -148,7 +149,7 @@ build()
 {
     "$cargo_psibase" --psitest "$psitest" \
         --manifest-path "$1/packages/user/Cargo.toml" --target-dir "$2" \
-        -p diff-adjust -p r-diff-adjust build > "$3" 2>&1 &&
+        -p profiles -p r-profiles build > "$3" 2>&1 &&
     "$cargo_psibase" --psitest "$psitest" \
         --manifest-path "$1/rust/test_reproducible/service/Cargo.toml" --target-dir "$2" \
         -p repro-dup build >> "$3" 2>&1 ||
@@ -181,7 +182,7 @@ else
     echo "the configured wrapper was started $(wc -l < "$work/previous-wrapper.log" | tr -d ' ') times"
 fi
 
-for file in diff-adjust.wasm r-diff-adjust.wasm repro-dup.wasm
+for file in profiles.wasm r-profiles.wasm repro-dup.wasm
 do
     a=$first_target/wasm32-wasip1/release/$file
     b=$second_target/wasm32-wasip1/release/$file
@@ -199,7 +200,7 @@ done
 # No path of this machine in a module. (Searched as bytes: a path in a
 # module is in its data, as it is.)
 user=$(id -un)
-for file in diff-adjust.wasm r-diff-adjust.wasm repro-dup.wasm
+for file in profiles.wasm r-profiles.wasm repro-dup.wasm
 do
     for module in "$first_target/wasm32-wasip1/release/$file" "$second_target/wasm32-wasip1/release/$file"
     do
