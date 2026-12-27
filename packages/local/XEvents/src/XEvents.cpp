@@ -5,6 +5,7 @@
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 #include <algorithm>
@@ -213,7 +214,15 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
    }
    // A page of another site opens no socket here. A page of one of this
    // network's hosts does, and so does a client that names no origin.
-   if (request.getHeader("origin") && allowCorsSubdomains(request).empty())
+   // WHICH HOST AN ORIGIN NAMES IS READ HERE AS THE RULE BETWEEN TWO APPS'
+   // HOSTS READS IT (http_detail::originOfNetwork;
+   // gofractally/psibase#3424): the page that is kept below is held by
+   // that rule to what it may ask (recv). Read here by another function,
+   // as it was, a hand-written `Origin: https://other.example/.<root>`
+   // was a host of the network at this door and another site to the
+   // rule: let in as a page, and then held as none.
+   const auto named = request.getHeader("origin");
+   if (named && !http_detail::originOfNetwork(*named, to<XHttp>().rootHost(request.host)))
       return text(HttpStatus::badRequest, "Cross-origin request refused");
 
    // NOTHING OF THIS REQUEST SAYS WHO THE SOCKET IS. No session is read
@@ -232,7 +241,7 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
    // held to what the page's own request to that service's host is held
    // to (recv). A client that names no origin is no page.
    std::string origin;
-   if (auto named = request.getHeader("origin"))
+   if (named)
       origin = std::string{*named};
    to<XHttp>().accept(*socket, *reply);
    auto table = open<EventSocketTable>();
