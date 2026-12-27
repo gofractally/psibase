@@ -376,17 +376,20 @@ export class Supervisor implements AppInterface {
      * ONLY IN A CALL THE SUPERVISOR MAKES AS ITS OWN PAGE (the app is the supervisor's and there is no embedder): the
      * sign-in page's, and the frame's own calls under an app's page: `seedFromVault`'s take-up, `seedFromDock`'s
      * log-in under the dock, and `arrivedAs` in an app's entering page. Never in an app's page's call, never under a
-     * prompt's embedder. So the row given up is the supervisor host's, never an app's. ONLY WHERE THE QUESTION FAILED
-     * AND THE PLUGINS' HOST HEARD the node refuse, with its sign that the token was passed over, a request that went
-     * out under that very token (plugin/plugin-host.ts `sendRequestNow`; host/passed-over.ts). Nothing else teaches
-     * anything: a bare 401, a 403, a 5xx and a request that could not be made fail as before, and no word of a
-     * plugin's is read.
+     * prompt's embedder. So the row given up is the supervisor host's, never an app's. ONLY WHERE THE PLUGINS' HOST
+     * HEARD, DURING THE QUESTION, the node's sign that the token was passed over on the answer to a request that went
+     * out under that very token (plugin/plugin-host.ts `sendRequestNow`; host/passed-over.ts). WHETHER THE QUESTION
+     * FAILED OR WAS ANSWERED: where nobody else pays, the node refuses such a request, and the question fails; at a
+     * door that answers everybody it serves the request as nobody's, and the question is answered. That answer was
+     * made for nobody: it is not used. Nothing else teaches anything: an answer with no sign (a bare 401, a 403, a
+     * 5xx) and a request that could not be made are the question's own outcome, as before, and no word of a plugin's
+     * is read.
      *
      * THEN: host:login gives the token up (`givenUp`); the token is read anew (none, or one another tab's log-in kept
      * since), so that the loader's downloads and the page's events no longer go under the dead one; and the question
      * is asked ONCE more, with no listener: whatever it answers or throws is the preparation's. With no kept token the
      * request goes out under the page's own session, where it has one. Where host:login could not be asked, the first
-     * failure is the preparation's and nothing is asked again.
+     * outcome (the failure, or the answer) is the preparation's and nothing is asked again.
      *
      * THE PLUGINS ARE NOT DISPOSED BETWEEN THE TWO ASKINGS: a request the node refused is an error VALUE that each
      * export on the road returned, not a trap, so the instances are as they were.
@@ -398,15 +401,18 @@ export class Supervisor implements AppInterface {
 
         const heard: string[] = [];
         this.tokenPassedOver = (authorization) => void heard.push(authorization);
-        let first: unknown;
+        let first: { answered: string[] } | { failed: unknown };
         try {
-            return ask();
+            first = { answered: ask() };
         } catch (failure) {
-            first = failure;
+            first = { failed: failure };
         } finally {
             this.tokenPassedOver = undefined;
         }
-        if (!heard.includes(`Bearer ${kept}`) || !this.givenUp(app, kept)) throw first;
+        if (!heard.includes(`Bearer ${kept}`) || !this.givenUp(app, kept)) {
+            if ("failed" in first) throw first.failed;
+            return first.answered;
+        }
         const token = this.getActiveQueryToken();
         setQueryToken(token);
         ownEventsTokenIs(token);
@@ -578,8 +584,8 @@ export class Supervisor implements AppInterface {
     requestUnanswered?: () => void;
     /**
      * Set for the one question of a preparation, in a call the supervisor makes as its own page (`authServices`): told
-     * by the plugins' host that the node passed a plugin's own token over and refused the request (plugin-host.ts
-     * `sendRequestNow`), with the `Authorization` the plugin had set.
+     * by the plugins' host that the node passed a plugin's own token over, whatever it answered the request
+     * (plugin-host.ts `sendRequestNow`), with the `Authorization` the plugin had set.
      */
     tokenPassedOver?: (authorization: string) => void;
 

@@ -1,15 +1,16 @@
-// A PLUGIN'S REQUEST THAT THE NODE REFUSED BECAUSE ITS TOKEN IS OVER IS TOLD TO THE SUPERVISOR (plugin-host.ts
-// `sendRequestNow`, `Supervisor.tokenPassedOver`; gofractally/psibase#3440).
+// A PLUGIN'S REQUEST WHOSE TOKEN THE NODE PASSED OVER IS TOLD TO THE SUPERVISOR (plugin-host.ts `sendRequestNow`,
+// `Supervisor.tokenPassedOver`; gofractally/psibase#3440).
 //
 // A plugin's request goes out under the token host:auth keeps for the app, where it keeps one, and under the page's
-// own session where the plugin set none. The node passes a token over that is no session any more and, where nobody
-// else pays, refuses the request: a 401 that carries the node's sign for it (host/passed-over.ts). The code that
-// sends the request has the status and the answer's headers in hand, and says ONE WORD to the supervisor: the
-// `Authorization` THE PLUGIN ITSELF set, and only where all of this holds:
+// own session where the plugin set none. The node passes a token over that is no session any more, serves the
+// request as one that came without it, and puts its sign on whatever answer that request gets (host/passed-over.ts):
+// a 401 where nobody else pays, a 200 at a door that answers everybody. The code that sends the request has the
+// answer's headers in hand, and says ONE WORD to the supervisor: the `Authorization` THE PLUGIN ITSELF set, and only
+// where all of this holds:
 //   - the request went to a host of this network;
 //   - the plugin set an `Authorization` of its own (a request the page's own session was put on is the page's);
-//   - the answer is a 401 with the sign (a bare 401 is refused the same and says nothing of a token; a 200 with
-//     the sign was answered).
+//   - the answer carries the sign, WHATEVER ITS STATUS (a bare 401 or 403 says nothing of a token: a request with no
+//     token is refused so, and so does a service refuse in words of its own).
 // What the supervisor does with the word is its own (supervisor.ts `authServices`). The plugin is handed the answer
 // as it was: nothing of it changes.
 //
@@ -111,9 +112,19 @@ describe("what the supervisor is told of a plugin's request that the node refuse
         expect({ status, left, told }).toEqual({ status: 401, left: [PAGES], told: [] });
     });
 
-    it("THE SIGN ON A 200 (somebody else paid: the request was answered): nothing is told", () => {
+    it("A BARE 403 under the plugin's own token (the service's own word about the request): nothing is told", () => {
+        const status = asked(INSIDE, KEPT, 403, null);
+        expect({ status, left, told }).toEqual({ status: 403, left: [KEPT], told: [] });
+    });
+
+    it("THE SIGN ON A 200 (a door that answers everybody: the request was served as nobody's): the supervisor is told once, with that token, and the plugin is handed the 200 as ever", () => {
         const status = asked(INSIDE, KEPT, 200, SIGN);
-        expect({ status, left, told }).toEqual({ status: 200, left: [KEPT], told: [] });
+        expect({ status, left, told }).toEqual({ status: 200, left: [KEPT], told: [KEPT] });
+    });
+
+    it("THE SIGN ON A 403: the supervisor is told once, with that token, and the plugin is handed the 403 as ever", () => {
+        const status = asked(INSIDE, KEPT, 403, SIGN);
+        expect({ status, left, told }).toEqual({ status: 403, left: [KEPT], told: [KEPT] });
     });
 
     it("A HOST OUTSIDE THE NETWORK that answers 401 with the sign: nothing is told", () => {
