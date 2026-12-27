@@ -141,6 +141,92 @@ mod service {
         out
     }
 
+    /// Opens this service's own range of the service database in each of
+    /// the three modes: a row written in each of the two tables and one
+    /// under a prefix that is no table (opened for both), a second row
+    /// under that prefix through a handle that only writes, and the
+    /// tables' rows read back through tables opened for reading only. Six
+    /// opens, of three prefixes. Returns what was read: `n` twice.
+    #[action]
+    fn several(n: u32) -> Vec<u32> {
+        NumberTable::new().put(&Number { n }).unwrap();
+        OwnedTable::new().put(&Owned { owner: n, item: n }).unwrap();
+        psibase::kv_put(&scratch(n), &0u8, &n);
+        let prefix = psibase::psio::to_key(&(psibase::get_service(), 1000u16, n));
+        let only_writes = KvHandle::new(DbId::Service, &prefix, KvMode::Write);
+        psibase::kv_put(&only_writes, &1u8, &n);
+        let mut out = Vec::new();
+        out.extend(NumberTable::read().get_index_pk().get(&n).map(|r| r.n));
+        out.extend(
+            OwnedTable::read()
+                .get_index_pk()
+                .get(&(n, n))
+                .map(|r| r.item),
+        );
+        out
+    }
+
+    /// After [several]: opens `prefix` of the service database for
+    /// reading, whoever's it is, and reads the row at `key`.
+    #[action]
+    fn read_at(n: u32, prefix: Vec<u8>, key: Vec<u8>) -> Option<Vec<u8>> {
+        several(n);
+        let handle = KvHandle::new(DbId::Service, &prefix, KvMode::Read);
+        psibase::kv_get_bytes(&handle, &key)
+    }
+
+    /// After [several]: opens `prefix` of the service database for reading
+    /// and writing, whoever's it is, and writes `value` at `key`.
+    #[action]
+    fn write_at(n: u32, prefix: Vec<u8>, key: Vec<u8>, value: Vec<u8>) {
+        several(n);
+        let handle = KvHandle::new(DbId::Service, &prefix, KvMode::ReadWrite);
+        psibase::kv_put_bytes(&handle, &key, &value);
+    }
+
+    /// Writes two rows under each of `count` prefixes of the write-only
+    /// database, which is not the service database: each prefix is opened
+    /// for its first row, then each again for its second. Meanwhile `held`
+    /// handles of this service's own range of the service database stay
+    /// open, in the three modes in turn.
+    #[action]
+    fn logs(count: u32, held: u32) {
+        let live: Vec<KvHandle> = (0..held)
+            .map(|i| {
+                let prefix = psibase::psio::to_key(&(psibase::get_service(), 1000u16, i));
+                let mode = match i % 3 {
+                    0 => KvMode::Read,
+                    1 => KvMode::Write,
+                    _ => KvMode::ReadWrite,
+                };
+                KvHandle::new(DbId::Service, &prefix, mode)
+            })
+            .collect();
+        for round in 0..2u8 {
+            for i in 0..count {
+                let prefix = psibase::psio::to_key(&(psibase::get_service(), 2000u16, i));
+                let log = KvHandle::new(DbId::WriteOnly, &prefix, KvMode::Write);
+                psibase::kv_put(&log, &round, &i);
+            }
+        }
+        drop(live);
+    }
+
+    /// [several], then an abort with `text`.
+    #[action]
+    fn fail_after(n: u32, text: String) {
+        several(n);
+        psibase::abort_message(&text)
+    }
+
+    /// [several], then a call of this service that aborts: the nested
+    /// dispatch ends in the abort while this one waits on it.
+    #[action]
+    fn nested_fail(n: u32, text: String) {
+        several(n);
+        Wrapper::call().fail_after(n + 1, text);
+    }
+
     fn bounds(lo: u32, lo_included: bool, hi: u32) -> (Bound<u32>, Bound<u32>) {
         let lo = if lo_included {
             Bound::Included(lo)
@@ -309,6 +395,229 @@ fn a_table_opened_by_two_actions_of_a_transaction(
         Wrapper::push(&chain).backward(300, true, 309).get()?,
         (300..310).rev().collect::<Vec<u32>>()
     );
+    Ok(())
+}
+
+/// A transaction of these actions, pushed: its trace.
+#[cfg(test)]
+fn pushed(chain: &psibase::Chain, actions: Vec<psibase::Action>) -> psibase::TransactionTrace {
+    let mut trx = psibase::Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&psibase::SignedTransaction {
+        transaction: psibase::psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    chain.start_block();
+    trace
+}
+
+// gofractally/psibase#3345: the tables of a service cost one call to the db
+// service in each mode they are opened in, in a whole transaction: however
+// many prefixes, however many actions, and a call of the service by itself.
+#[psibase::test_case(packages("TestPackage"))]
+fn the_tables_of_a_service_cost_one_call_to_db_in_each_mode(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::{Push, ServiceWrapper};
+    let trace = pushed(
+        &chain,
+        vec![
+            Wrapper::pack().several(400),
+            Wrapper::pack().several(401),
+            Wrapper::pack().nested(3, 402),
+        ],
+    )
+    .ok()?;
+    // One for reading, one for writing, one for both
+    assert_eq!(tx_db_opens(&trace), 3);
+
+    // THE NEXT TRANSACTION STARTS WITH NOTHING KEPT. It runs in an instance
+    // of its own and asks again, as the first did. (Had it met the
+    // instance of the transaction before, it would have asked nothing,
+    // and used handles of a context that is gone.)
+    let next = pushed(
+        &chain,
+        vec![Wrapper::pack().several(410), Wrapper::pack().several(411)],
+    )
+    .ok()?;
+    assert_eq!(tx_db_opens(&next), 3);
+
+    assert_eq!(
+        Wrapper::push(&chain).backward(400, true, 499).get()?,
+        [411, 410, 405, 404, 403, 402, 401, 400]
+    );
+    Ok(())
+}
+
+/// The row [several] wrote under its prefix that is no table: the prefix,
+/// the key under it, and the value.
+#[cfg(test)]
+fn scratch_row(n: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    (
+        psibase::psio::to_key(&(Wrapper::SERVICE, 1000u16, n)),
+        psibase::psio::to_key(&0u8),
+        psibase::psio::to_pssz(&n),
+    )
+}
+
+// A prefix that is not under the service's own account is asked of the db
+// service as before, and answered by it: the handle of the service's own
+// range answers for nothing else, though that range is open in every mode
+// when the prefix is asked for.
+#[psibase::test_case(packages("TestPackage"))]
+fn a_prefix_outside_the_services_own_range_is_asked_of_db(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::Push;
+    let (own, key, value) = scratch_row(500);
+
+    // The 7 bytes this account shares with the accounts beside it: the db
+    // service lets it read there. Its own row is found under them.
+    let mut rest = own[7..].to_vec();
+    rest.extend_from_slice(&key);
+    let shared = Wrapper::push(&chain).read_at(500, own[..7].to_vec(), rest.clone());
+    assert_eq!(shared.get()?, Some(value.clone()));
+    assert_eq!(tx_db_opens(&shared.trace), 3 + 1);
+
+    // The account beside it (the same but for the last bit): read by the
+    // same rule, and nothing is there. The handle of its own range would
+    // have found its own row at this key.
+    let beside = psibase::AccountNumber::new(Wrapper::SERVICE.value ^ 1);
+    let theirs = psibase::psio::to_key(&(beside, 1000u16, 500u32));
+    let read = Wrapper::push(&chain).read_at(500, theirs.clone(), key.clone());
+    assert_eq!(read.get()?, None);
+    assert_eq!(tx_db_opens(&read.trace), 3 + 1);
+
+    // Written, neither is the service's: the db service refuses both
+    let no_write = format!(
+        "{} cannot write to another service's prefix",
+        Wrapper::SERVICE
+    );
+    Wrapper::push(&chain)
+        .write_at(500, theirs, key.clone(), b"other".to_vec())
+        .match_error(&no_write)?;
+    Wrapper::push(&chain)
+        .write_at(500, own[..7].to_vec(), rest, b"other".to_vec())
+        .match_error(&no_write)?;
+    // (its own row is what it was)
+    assert_eq!(
+        Wrapper::push(&chain).read_at(500, own, key).get()?,
+        Some(value)
+    );
+
+    // An account that shares nothing with it: not read either
+    let other = psibase::psio::to_key(&(psibase::services::transact::SERVICE, 0u16));
+    Wrapper::push(&chain)
+        .read_at(500, other, Vec::new())
+        .match_error(&format!(
+            "{} cannot read from another service's prefix",
+            Wrapper::SERVICE
+        ))?;
+    Ok(())
+}
+
+// More prefixes than are kept that are not of the service's own range (of
+// the write-only database here): each is asked of the db service and takes
+// the place of the oldest kept, as before. With the service's own range
+// open in the three modes and 44 handles of its own held, the service
+// stays within the 64 handles the node allows, and every handle reaches
+// its own prefix.
+#[psibase::test_case(packages("TestPackage"))]
+fn more_prefixes_than_are_kept_outside_the_services_own_range(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::{Push, ServiceWrapper};
+    let result = Wrapper::push(&chain).logs(40, 44);
+    result.get()?;
+    // The own range in three modes; each of the 40 twice, since its
+    // place was taken before it was opened again
+    assert_eq!(tx_db_opens(&result.trace), 3 + 2 * 40);
+    for i in 0..40u32 {
+        for round in 0..2u8 {
+            let key = psibase::psio::to_key(&(Wrapper::SERVICE, 2000u16, i, round));
+            assert_eq!(
+                chain.kv_get_bytes(psibase::DbId::WriteOnly, &key),
+                Some(psibase::psio::to_pssz(&i)),
+                "prefix {i}, row {round}"
+            );
+        }
+    }
+
+    // AS BEFORE, WHAT IS KEPT OF ANOTHER DATABASE IS CLOSED WHERE THE
+    // ACTION ENDS: the second action asks for its ten prefixes again (each
+    // once: ten are kept while an action runs). Its own range it does not
+    // ask for again.
+    let trace = pushed(
+        &chain,
+        vec![Wrapper::pack().logs(10, 3), Wrapper::pack().logs(10, 3)],
+    )
+    .ok()?;
+    assert_eq!(tx_db_opens(&trace), 3 + 10 + 10);
+    Ok(())
+}
+
+// An action that aborts fails its transaction, whether it is the action
+// itself or a call of the service by itself that it waits on. Nothing of
+// it is left, and the transaction after it opens its tables as a first one
+// does.
+#[psibase::test_case(packages("TestPackage"))]
+fn the_transaction_after_one_that_aborted(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::{Push, ServiceWrapper};
+    pushed(
+        &chain,
+        vec![
+            Wrapper::pack().several(600),
+            Wrapper::pack().fail_after(601, "as asked".to_string()),
+        ],
+    )
+    .match_error("as asked")?;
+    pushed(
+        &chain,
+        vec![
+            Wrapper::pack().several(602),
+            Wrapper::pack().nested_fail(603, "from within".to_string()),
+        ],
+    )
+    .match_error("from within")?;
+    assert_eq!(
+        Wrapper::push(&chain).backward(600, true, 699).get()?,
+        [] as [u32; 0]
+    );
+
+    let next = pushed(&chain, vec![Wrapper::pack().several(610)]).ok()?;
+    assert_eq!(tx_db_opens(&next), 3);
+    assert_eq!(Wrapper::push(&chain).backward(600, true, 699).get()?, [610]);
+    Ok(())
+}
+
+// Where nothing may be written (the run mode of a query), a table opened
+// for reading is read as before: the service's own range is asked of the db
+// service for reading there, not for more. A table opened for writing is
+// refused there, in the node's words, as before.
+#[psibase::test_case(packages("TestPackage"))]
+fn a_table_is_read_where_nothing_may_be_written(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::{Push, ServiceWrapper};
+    Wrapper::push(&chain).put(vec![700, 701]).get()?;
+    chain.finish_block();
+
+    let read = chain.run_action(
+        psibase::RunMode::RPC,
+        true,
+        Wrapper::pack().backward(700, true, 799),
+    );
+    assert_eq!(read.error_text(), None);
+    let rows: Vec<u32> = psibase::psio::from_pssz(&read.action_traces[0].raw_retval).unwrap();
+    assert_eq!(rows, [701, 700]);
+
+    let written = chain.run_action(psibase::RunMode::RPC, true, Wrapper::pack().put(vec![702]));
+    written.match_error("database cannot be written in subjective context")?;
     Ok(())
 }
 
