@@ -1,4 +1,25 @@
 #!/usr/bin/env python3
+# THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
+# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
+# is turned by reading. WHY, by reading (it was not run here), three things
+# this tree does not carry:
+#  1. www's two modules. It refuses to start without them, and
+#     rust/clpsi/dev-build.sh cannot make them here (no www crates).
+#  2. MONEY. An account it makes with `create` is funded by
+#     `genesis.release` (`welcome`) and claims that from `genesis`; the
+#     boot script it calls (tools/page-load/boot-chain.sh) pushes to
+#     `genesis` too. No package of this tree makes `genesis`.
+#  3. THE HOME SCREEN AS www's VIEW, in more phases than give `--dev www=`.
+#     C6 gives none and waits for the Invite card (`until:Invite`), for the
+#     bar `www`, and for the view's words before it presses `s`
+#     (`until:another_account s`); C18 waits for the view's "block #" on
+#     the signed-out page. This line has no www and no Invite.
+# WHAT WAITS for the day it is turned: the home screen of this line is
+# clpsi's own list, whose bar names the key `s` in as many words as it has
+# room for. At this script's own width (headless, 100 columns, no way back
+# named in the corner) the bar reads "s another account" with somebody
+# signed in, whether or not the vault has an account to switch to; at 80
+# columns it reads "s account".
 """clpsi against a real node, with nobody at the keyboard.
 
 Boots a chain from a built tree's runtime pieces, makes and funds two

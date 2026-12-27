@@ -1057,7 +1057,8 @@ impl App {
     }
 
     /// The home screen's keys: an app by its row or its number; `u`: the
-    /// next account of the vault; `o`: sign out; `q`: leave.
+    /// next account of the vault; `o`: sign out; `s`: the client's sign-in
+    /// screen (signing in, or as another account); `q`: leave.
     fn home_key(&mut self, driver: &mut Driver, key: &Key) {
         use term::numbered::{self, Meant};
         let count = self.available.len();
@@ -1096,6 +1097,12 @@ impl App {
             ("o", _) if !driver.user.is_empty() => {
                 driver.terminal(self.seat).switch = Some(None);
                 driver.terminal(self.seat).quit = true;
+            }
+            // (The person's own key on the client's own list, as a press on
+            // the bar's account is: no view asked.)
+            ("s", _) => {
+                let signin = self.sign_in_screen(driver, driver.accounts(), "");
+                self.signin = Some(signin);
             }
             _ => {}
         }
@@ -1303,7 +1310,8 @@ impl App {
     }
 
     /// The home screen, as a frame: clpsi draws it as a view draws its own.
-    fn home(&self, driver: &Driver) -> term::Frame {
+    /// `accounts`: those the vault has a key for.
+    fn home(&self, driver: &Driver, accounts: &[String]) -> term::Frame {
         let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
         let mut runs = Vec::new();
         let mut line = |y: u16, text: String, fg: term::Color, style: u16| {
@@ -1364,7 +1372,6 @@ impl App {
             );
         }
         let below = HOME_FIRST_ROW + (last - offset).max(1) as u16 + 1;
-        let accounts = driver.accounts();
         let who = if driver.user.is_empty() {
             "nobody is signed in".to_string()
         } else {
@@ -1406,7 +1413,22 @@ impl App {
                 ],
             );
         }
-        let home;
+        // The way out is always said, and is always the client's.
+        let leave = if self.presenting.is_some() {
+            "F1 back, undecided".to_string()
+        } else if self.signin.is_some() {
+            "Esc back  Ctrl-C leaves".to_string()
+        } else if self.direct {
+            "Ctrl-C leaves".to_string()
+        } else if self.at_home() {
+            match &self.back {
+                Some(back) => format!("F1 back to {back}  Ctrl-C leaves"),
+                None => "Ctrl-C leaves".to_string(),
+            }
+        } else {
+            "Esc back  F1 or ^G home  Ctrl-C leaves".to_string()
+        };
+        let (home, keys);
         let chooser = self.chooser.as_ref().filter(|_| {
             driver
                 .question(self.seat)
@@ -1437,25 +1459,16 @@ impl App {
                         .unwrap_or(""),
                 ),
                 None => {
-                    home = self.home(driver);
-                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
+                    let accounts = driver.accounts();
+                    home = self.home(driver, &accounts);
+                    keys = home_hint(
+                        screen::hint_room(self.size.0, &leave),
+                        !driver.user.is_empty(),
+                        next_account(&accounts, &driver.user).is_some(),
+                    );
+                    ("home", Some(&home), keys.as_str())
                 }
             },
-        };
-        // The way out is always said, and is always the client's.
-        let leave = if self.presenting.is_some() {
-            "F1 back, undecided".to_string()
-        } else if self.signin.is_some() {
-            "Esc back  Ctrl-C leaves".to_string()
-        } else if self.direct {
-            "Ctrl-C leaves".to_string()
-        } else if self.at_home() {
-            match &self.back {
-                Some(back) => format!("F1 back to {back}  Ctrl-C leaves"),
-                None => "Ctrl-C leaves".to_string(),
-            }
-        } else {
-            "Esc back  F1 or ^G home  Ctrl-C leaves".to_string()
         };
         // A second clpsi of this user: it has a broker and plugin instances
         // of its own, so what it shows is its own reading. Said where no
@@ -1505,6 +1518,67 @@ fn next_account(accounts: &[String], current: &str) -> Option<String> {
             .cloned(),
         None => others.first().map(|a| a.to_string()),
     }
+}
+
+/// The words of the home screen's keys, the widest row first: the list's
+/// own, `u`, `s` where somebody is signed in, `s` where nobody is, `o`.
+/// From row to row words are dropped from the right of a key's own, down
+/// to its letter; `q quit` stands in every row.
+const HOME_KEYS: [[&str; 5]; 7] = [
+    [
+        "↑↓ Enter, or a number: open an app",
+        "u switch account",
+        "s another account",
+        "s sign in",
+        "o sign out",
+    ],
+    [
+        "↑↓ Enter or a number: open",
+        "u switch",
+        "s another account",
+        "s sign in",
+        "o sign out",
+    ],
+    [
+        "↑↓ Enter or a number: open",
+        "u switch",
+        "s account",
+        "s sign in",
+        "o sign out",
+    ],
+    [
+        "↑↓ Enter: open",
+        "u switch",
+        "s account",
+        "s sign in",
+        "o sign out",
+    ],
+    ["↑↓ Enter: open", "u", "s", "s sign in", "o sign out"],
+    ["↑↓ Enter: open", "u", "s", "s", "o"],
+    ["↑↓ Enter", "u", "s", "s", "o"],
+];
+
+/// THE HOME SCREEN'S KEYS FOR THE CLIENT'S BAR, in as many words as `room`
+/// cells hold ([`HOME_KEYS`]: the first row that fits, so that the bar cuts
+/// nothing off). It names every key that acts now and no other: `s`
+/// always (the client's sign-in screen); `u` where the vault has an account
+/// to switch to (`switches`); `o` where somebody is signed in.
+fn home_hint(room: usize, signed_in: bool, switches: bool) -> String {
+    let worded = |[list, u, another, sign_in, o]: &[&str; 5]| {
+        let u = switches.then_some(*u);
+        let keys = match signed_in {
+            true => [Some(*list), u, Some(*another), Some(*o)],
+            false => [Some(*list), Some(*sign_in), u, None],
+        };
+        let mut line = keys.into_iter().flatten().collect::<Vec<_>>().join("   ");
+        line.push_str("   q quit");
+        line
+    };
+    HOME_KEYS
+        .iter()
+        .map(worded)
+        .find(|line| line.chars().count() <= room)
+        .unwrap_or_else(|| worded(&HOME_KEYS[HOME_KEYS.len() - 1]))
 }
 
 fn key_of(event: ct::KeyEvent) -> Option<Key> {
@@ -2659,6 +2733,245 @@ mod tests {
                 false,
                 false
             )
+        );
+    }
+
+    /// A terminal `cols` wide at clpsi's own list, of the apps `shop` and
+    /// `bank`, with `user` signed in ("": nobody). `back`: the person came
+    /// to the list from `shop` by the home key, so there is a way back.
+    fn at_the_list(
+        name: &str,
+        user: &str,
+        cols: u16,
+        back: bool,
+    ) -> (Driver, crate::driver::tests::OwnHome, App) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        let (mut driver, _plugin, home) =
+            crate::driver::tests::a_driver_at(dir, true, user, "shop");
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let listed = vec!["shop".to_string(), "bank".to_string()];
+        let mut app = App::new(&mut driver, 1, false, listed, "psibase.test", (cols, 24));
+        if back {
+            driver.open_view(1, "shop", Box::new(Fake::default()));
+            app.open = vec!["shop".to_string()];
+            app.front = Some("shop".to_string());
+            app.settle(&mut driver);
+            press(&mut app, &mut driver, &["F1"]);
+        }
+        (driver, home, app)
+    }
+
+    /// The keys the client's bar names at the foot of the screen, beside
+    /// its own corner (`leave`).
+    fn keys_named(app: &App, driver: &Driver, leave: &str) -> String {
+        let text = app.grid(driver).to_text();
+        let foot = text.lines().last().unwrap_or_default().trim();
+        foot.strip_suffix(leave).unwrap_or(foot).trim().to_string()
+    }
+
+    /// ON CLPSI'S OWN LIST THE KEY `s` BRINGS UP THE CLIENT'S SIGN-IN SCREEN,
+    /// where nobody is signed in and where somebody is; the screen's own
+    /// first sentence says which. THE FAULT: the key not taken.
+    #[test]
+    fn on_clpsis_own_list_the_key_s_brings_up_the_clients_sign_in_screen() {
+        const NOBODY: &str = "Nobody is signed in at this terminal.";
+        const ANOTHER: &str =
+            "alice is signed in at this terminal; signing in as another account ends that session.";
+        let pressed = |name: &str, user: &str| {
+            let (mut driver, _home, mut app) = at_the_list(name, user, 100, false);
+            let before = bar(&app, &driver);
+            press(&mut app, &mut driver, &["s"]);
+            let shown = app.grid(&driver).to_text();
+            let says: Vec<&str> = [NOBODY, ANOTHER]
+                .into_iter()
+                .filter(|sentence| shown.contains(sentence))
+                .collect();
+            (before, bar(&app, &driver), says)
+        };
+        assert_eq!(
+            (pressed("tui-s-nobody", ""), pressed("tui-s-alice", "alice")),
+            (
+                (
+                    "clpsi  home │ not signed in".to_string(),
+                    "clpsi  sign in │ not signed in".to_string(),
+                    vec![NOBODY]
+                ),
+                (
+                    "clpsi  home │ alice".to_string(),
+                    SIGN_IN.to_string(),
+                    vec![ANOTHER]
+                )
+            )
+        );
+    }
+
+    /// The states of the home screen's keys: whether somebody is signed in,
+    /// whether the vault has an account to switch to, and the keys that act
+    /// then, in the order the bar names them.
+    const KEY_STATES: [(bool, bool, &str); 4] = [
+        (true, true, "usoq"),
+        (true, false, "soq"),
+        (false, true, "suq"),
+        (false, false, "sq"),
+    ];
+
+    /// THE HOME SCREEN'S KEYS ARE NEVER CUT, AND THE BAR NAMES EVERY KEY THAT
+    /// ACTS AND NO OTHER. The rooms are those of a terminal of 80 and of
+    /// 100 columns, each with no way back and with a way back to `shop`,
+    /// and of 80 columns with a way back to an app of the longest name an
+    /// account can have. In each room and each state the words fit, end
+    /// with `q quit`, and name `s`, `u` where the vault has an account to
+    /// switch to, and `o` where somebody is signed in. THE FAULTS: the
+    /// widest wording in a narrower room; `o sign out` named where nobody
+    /// is signed in.
+    #[test]
+    fn the_home_screens_keys_fit_every_room_and_name_each_key_that_acts_and_no_other() {
+        let rooms = [
+            screen::hint_room(80, "Ctrl-C leaves"),
+            screen::hint_room(100, "Ctrl-C leaves"),
+            screen::hint_room(80, "F1 back to shop  Ctrl-C leaves"),
+            screen::hint_room(100, "F1 back to shop  Ctrl-C leaves"),
+            screen::hint_room(80, "F1 back to abcdefghijklmnopqr  Ctrl-C leaves"),
+        ];
+        let mut faults = Vec::new();
+        for (signed_in, switches, acting) in KEY_STATES {
+            for room in rooms {
+                let line = home_hint(room, signed_in, switches);
+                // (The key each part begins with, after the list's own words.)
+                let named: String = line
+                    .split("   ")
+                    .skip(1)
+                    .filter_map(|part| part.chars().next())
+                    .collect();
+                let fits = line.chars().count() <= room;
+                if !(fits && line.ends_with("   q quit") && named == acting) {
+                    faults.push((signed_in, switches, room, line));
+                }
+            }
+        }
+        assert_eq!(faults, Vec::<(bool, bool, usize, String)>::new());
+    }
+
+    /// A ROOM OF 95 CELLS SHOWS EVERY WORD, in each state. THE FAULT: a
+    /// narrower wording where the widest fits.
+    #[test]
+    fn a_room_of_95_cells_shows_every_word_of_the_home_screens_keys() {
+        let whole: Vec<String> = KEY_STATES
+            .iter()
+            .map(|(signed_in, switches, _)| home_hint(95, *signed_in, *switches))
+            .collect();
+        assert_eq!(
+            whole,
+            [
+                "↑↓ Enter, or a number: open an app   u switch account   s another account   o sign out   q quit",
+                "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit",
+                "↑↓ Enter, or a number: open an app   s sign in   u switch account   q quit",
+                "↑↓ Enter, or a number: open an app   s sign in   q quit",
+            ]
+        );
+    }
+
+    /// WHERE THE VAULT HAS AN ACCOUNT TO SWITCH TO, the words in the rooms
+    /// of a terminal of 100 and of 80 columns, each with no way back and
+    /// with a way back to `shop`: the widest wording that fits, `u` named
+    /// in it. At 100 columns with no way back somebody signed in still
+    /// reads "s another account". THE FAULTS: the widest wording in a
+    /// narrower room; the narrowest where a wider one fits; `o sign out`
+    /// named where nobody is signed in.
+    #[test]
+    fn with_an_account_to_switch_to_the_home_screens_keys_are_the_widest_that_fit_the_room() {
+        let rooms = [
+            screen::hint_room(100, "Ctrl-C leaves"),
+            screen::hint_room(100, "F1 back to shop  Ctrl-C leaves"),
+            screen::hint_room(80, "Ctrl-C leaves"),
+            screen::hint_room(80, "F1 back to shop  Ctrl-C leaves"),
+        ];
+        let worded = |signed_in: bool| rooms.map(|room| home_hint(room, signed_in, true));
+        assert_eq!(
+            (worded(true), worded(false)),
+            (
+                [
+                    "↑↓ Enter or a number: open   u switch   s another account   o sign out   q quit",
+                    "↑↓ Enter: open   u switch   s account   o sign out   q quit",
+                    "↑↓ Enter: open   u switch   s account   o sign out   q quit",
+                    "↑↓ Enter: open   u   s   o sign out   q quit",
+                ]
+                .map(String::from),
+                [
+                    "↑↓ Enter, or a number: open an app   s sign in   u switch account   q quit",
+                    "↑↓ Enter or a number: open   s sign in   u switch   q quit",
+                    "↑↓ Enter or a number: open   s sign in   u switch   q quit",
+                    "↑↓ Enter: open   s sign in   u switch   q quit",
+                ]
+                .map(String::from),
+            )
+        );
+    }
+
+    /// ON THE SCREEN, at 80 and at 100 columns, with no way back and with
+    /// one, where somebody is signed in and where nobody is: the foot of
+    /// the screen names the home screen's keys whole, beside the client's
+    /// own corner. (This test's vault holds no key: `u` does not act and is
+    /// not named.) THE FAULTS: as for the two tests above.
+    #[test]
+    fn the_bar_names_the_home_screens_keys_whole_at_80_and_100_columns_with_and_without_a_way_back()
+    {
+        const LEAVE: &str = "Ctrl-C leaves";
+        const BACK: &str = "F1 back to shop  Ctrl-C leaves";
+        let named = |user: &str, cols: u16, back: bool| {
+            let name = format!("tui-keys-{user}-{cols}-{back}");
+            let (driver, _home, app) = at_the_list(&name, user, cols, back);
+            keys_named(&app, &driver, if back { BACK } else { LEAVE })
+        };
+        assert_eq!(
+            [
+                named("alice", 80, false),
+                named("alice", 100, false),
+                named("alice", 80, true),
+                named("alice", 100, true),
+                named("", 80, false),
+                named("", 100, false),
+                named("", 80, true),
+                named("", 100, true),
+            ],
+            [
+                "↑↓ Enter or a number: open   s account   o sign out   q quit",
+                "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit",
+                "↑↓ Enter: open   s   o sign out   q quit",
+                "↑↓ Enter or a number: open   s account   o sign out   q quit",
+                "↑↓ Enter, or a number: open an app   s sign in   q quit",
+                "↑↓ Enter, or a number: open an app   s sign in   q quit",
+                "↑↓ Enter: open   s sign in   q quit",
+                "↑↓ Enter, or a number: open an app   s sign in   q quit",
+            ]
+        );
+    }
+
+    /// ON THE SCREEN `u` IS NAMED WHERE THE VAULT HAS AN ACCOUNT TO SWITCH
+    /// TO, AND ONLY THERE. alice is signed in, at 100 columns: with her own
+    /// key alone in the vault the bar does not name `u`; with a key of
+    /// carla beside it, it does. THE FAULT: the bar not told what the
+    /// vault has.
+    #[test]
+    fn on_clpsis_own_list_the_bar_names_u_only_where_the_vault_has_an_account_to_switch_to() {
+        let named = |name: &str, other: Option<&str>| {
+            let (mut driver, home, app) = at_the_list(name, "alice", 100, false);
+            crate::driver::tests::has_a_locked_key(&mut driver, &home);
+            if let Some(other) = other {
+                driver.vault().generate(other, "a passphrase").unwrap();
+            }
+            keys_named(&app, &driver, "Ctrl-C leaves")
+        };
+        assert_eq!(
+            [
+                named("tui-u-alone", None),
+                named("tui-u-carla", Some("carla"))
+            ],
+            [
+                "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit",
+                "↑↓ Enter or a number: open   u switch   s another account   o sign out   q quit",
+            ]
         );
     }
 

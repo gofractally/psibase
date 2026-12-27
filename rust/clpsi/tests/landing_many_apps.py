@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+# THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
+# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
+# is turned by reading. WHY, by reading (it was not run here):
+#  - its parts order, number, press and scroll are asked of www's view (the
+#    bar `www`; the view's own line "s signs in as another account   o
+#    signs out"), given with `--dev www=`. This tree has no www crates, so
+#    rust/clpsi/dev-build.sh cannot make that view here.
+#  - `contacts` is among the views it adds, and this tree has no Contacts
+#    package; it holds "at least eleven apps are listed", a count that
+#    leans on which views were built: a candidate that it falls short
+#    here (not counted by a run).
+# Its last part (`own_home`, clpsi's own list) is this line's whole case,
+# and runs only after the others. It is turned, and RUN in the same commit,
+# when a base node and a base-built clpsi are named.
 """The landing page on a terminal (www's view) with MORE THAN NINE APPS,
 through `clpsi open --headless`, against a node that is already running.
 

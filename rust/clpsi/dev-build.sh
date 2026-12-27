@@ -1,4 +1,14 @@
 #!/bin/bash
+# THIS SCRIPT IS HEAD'S (the line that carries every app). ON THIS LINE, THE
+# BASE, IT CANNOT RUN, and no line below was turned for this line: nothing
+# is turned by reading. WHY, by reading (it was not run here): it builds
+# the crates contacts-client-plugin, www-client-plugin, www-cli-view and
+# contacts-cli-view, and packages/user of this tree has no such crates (its
+# Cargo.lock names none), so it stops at the first of them (`set -e`).
+# What it lays out is what the scripts under tests/ that give `--dev www=`
+# are run with; the head of each says what else it needs. It is turned, and
+# RUN in the same commit, when a base node and a base-built clpsi are named.
+#
 # Builds clpsi and the modules it is tried with, and puts the modules where
 # `--dev` finds them:
 #

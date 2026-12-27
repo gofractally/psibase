@@ -155,6 +155,10 @@ rust/clpsi/dev-build.sh            # clpsi + the tokens modules + the echo test 
 
 (`TARGET` chooses where cargo builds; the tree needs `external/psio`.)
 
+On this line (the base) `dev-build.sh` cannot run as it is: it builds the
+modules of `www` and `contacts`, and this tree has no such crates. Its head
+says so, and when it is turned.
+
 ## Test
 
 ```sh
@@ -167,6 +171,14 @@ cd packages/system/VirtualServer/client-plugin && cargo test --target "$(rustc -
 rust/clpsi/tests/wallet_test.py [--tcp]                    # against a real node; see its header
 rust/clpsi/tests/pty_test.py                               # the interactive terminal in a real pseudo-terminal, against a real node; see its header
 ```
+
+On this line (the base) the scripts are head's and cannot run:
+`wallet_test.py` and `tests/sign_in_phase.py` (which it runs), `pty_test.py`
+and `landing_many_apps.py`. They need what this tree does not carry: the
+modules of `www` (the home screen they wait for is its view), an account
+`genesis` that funds the accounts they make, and, for the count of
+`landing_many_apps.py`, the view of `contacts`. The head of each says which;
+none was turned by reading. What follows describes them as they are on head.
 
 `wallet_test.py` boots a chain from `$CLPSI_NODE` (psinode, the `psibase`
 tool, the packages), makes and funds two accounts, and checks the runtime
@@ -478,7 +490,10 @@ wallet says "bob sent you 5.0000 psi"), clpsi shows it on its title bar
 until that app is in front again.
 
 `u` on the home screen signs in as the next account of the vault, `o` signs
-out. One session is one user: the session ends, and another begins with a
+out, `s` brings up the client's sign-in screen (signing in where nobody is
+signed in; as another account where somebody is). The bar at the foot names
+the keys that act, in as many words as it has room for. One session is one
+user: the session ends, and another begins with a
 new broker and new instances of every plugin and view. A view asks for the
 same with the client's services (`term::ask_client()`): `identity()` (who,
 where, who else could be), `switch_to(account)`, `sign_out()`; and
@@ -637,6 +652,9 @@ CLPSI_PORT=8777 CLPSI_CHAIN=/tmp/clpsi-test-chain CLPSI_PRIVATE=1 python3 rust/c
 
 (`pty_test.py` uses `ps -o tty=`, `ps -o stat=` and `pgrep -P`, which procps has; Python 3.9
 or later for `os.pidfd_open`.)
+
+(On this line, the base, `dev-build.sh` and the two scripts of that block cannot run: see
+"Test".)
 
 ## The broker process (stage 1 of "the terminal's host is a process of its own")
 
