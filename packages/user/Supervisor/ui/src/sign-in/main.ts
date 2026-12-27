@@ -1059,12 +1059,13 @@ const TRY_AGAIN_KEY = tryAgainKey(destination.app);
  * PRESS: it is noted for the one load that follows, which is a round they
  * pressed for and makes the app's login anew (`loginAnew`).
  * (Of an account that signs in here with its secret key the sentence says the
- * key, not a passkey: device.ts `signsInHere`.)
+ * key, not a passkey; of one whose key was brought in from a key file, the key
+ * file: device.ts `wayBackHere`.)
  */
 const showRefused = (account: string, keyKept: boolean | undefined) => {
     document.title = `Signed in · ${rootName}`;
     $("refused-title").textContent = `You are signed in as ${account}`;
-    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept, signsInHere(account));
+    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept, wayBackHere(account));
     $("refused-detail").hidden = false;
     $("btn-refused-retry").textContent = "Try again";
     $("btn-refused-retry").onclick = () => {
@@ -1772,8 +1773,8 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         if (e instanceof NoPasskeyChosen) {
             // The browser found nothing to use, or the visitor closed its dialog.
             if (wanted) {
-                // (Only what this browser knows of the account is said: no-passkey.ts.)
-                setNotice(noPasskeyNotice(wanted.name, signsInHere(wanted.name)));
+                // (Only what this browser knows of the account is said: no-passkey.ts, by device.ts `wayBackHere`.)
+                setNotice(noPasskeyNotice(wanted.name, wayBackHere(wanted.name)));
                 offerOwnAccount(wanted.name);
                 return;
             }
@@ -1782,8 +1783,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
             // No passkey was used for a name that is an account: say what
             // it needs, and how someone whose account it is can go on.
             // ("Needs the passkey it was created with" ONLY where this browser knows a passkey of the account; for
-            // a name it knows nothing of, where an account made with a secret key signs in: no-passkey.ts.)
-            setNotice(noPasskeyNotice(wanted.name, signsInHere(wanted.name)));
+            // a name it knows nothing of, where an account made with a secret key signs in; for one whose key was
+            // brought in from a key file, that: no-passkey.ts, by device.ts `wayBackHere`.)
+            setNotice(noPasskeyNotice(wanted.name, wayBackHere(wanted.name)));
             offerOwnAccount(wanted.name);
             return;
         }

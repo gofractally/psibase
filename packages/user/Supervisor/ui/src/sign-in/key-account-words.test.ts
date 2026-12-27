@@ -126,6 +126,11 @@ describe("what the first screen says when no passkey was used for a name that is
     it("THE ACCOUNT SIGNS IN HERE WITH ITS KEY (the person asked for the passkey all the same): it says so, and claims no passkey", () => {
         expect(noPasskeyNotice("kay", "key")).toBe("No passkey was used. kay signs in here with its secret key.");
     });
+    // (gofractally/psibase#3409. Reached where the person asked for another way than the account's own: the first
+    // screen's "Other options". "Log in" opens the form for its key file.)
+    it("THE ACCOUNT'S KEY WAS BROUGHT IN FROM A KEY FILE: it says so, and claims no passkey and no secret key typed", () => {
+        expect(noPasskeyNotice("kit", "key-file")).toBe("No passkey was used. kit signs in here with its key file.");
+    });
 });
 
 describe("what the page says while it sends the person to the vault's page (`sendingWords`)", () => {

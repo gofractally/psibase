@@ -68,6 +68,9 @@
 // rule 0 holds for it as for any other; its screen says "secret key" where a
 // passkey's account reads "passkey", and so does the screen of rule 3. A
 // passkey's sentences are word for word what they were.
+// AND AN ACCOUNT WHOSE KEY WAS BROUGHT IN FROM A KEY FILE (device.ts
+// `wayBackHere`; gofractally/psibase#3409) has no passkey here: both screens
+// say "key file" of it.
 //
 // WHERE THE PAGE CANNOT SAY (the key record could not be read, there is
 // none, this browser's record does not have the account, or the key it
@@ -79,7 +82,7 @@
 //   from a key file): this browser's numbers say nothing of that key, so the
 //   page does not say "replaced" of it. Where its SIGNING key was replaced
 //   all the same, rules 1 and 3 are as before: the app's session is ended
-//   for a login that fails, and the screen of rule 3 says the passkey is not
+//   for a login that fails, and the screen of rule 3 says the key file is not
 //   needed. The vault's frame answering for the key the record names now
 //   would end that too.
 // - This browser's numbers speak for the last key THIS PAGE had the vault
@@ -93,7 +96,7 @@
 //   is kept and the login fails all the same (the node does not answer), the
 //   session is ended and none is made, as before. A login made while the
 //   kept one stands is host:login's to offer.
-import type { SignsInBy, WayBack } from "../opened-by";
+import type { WayBack } from "../opened-by";
 
 /** What the page does with a visitor an app sent straight back, the node honouring this browser's own session. */
 export type OnceMore = "anew" | "goes-on" | "stops";
@@ -112,10 +115,13 @@ export const onceMore = (retried: boolean, keyKept: boolean | undefined): OnceMo
  * where none is, "Try again" asks for it, and nothing is said in that
  * sentence's place. `by`: how the account signs in on this browser
  * (../opened-by.ts). Of an account that signs in here with its secret key
- * the sentence says the key, and nothing of a passkey.
+ * the sentence says the key, and nothing of a passkey. And of an account
+ * whose key was brought in from a key file (`key-file`: device.ts
+ * `wayBackHere`; gofractally/psibase#3409) it says the key file: that
+ * account has no passkey here.
  */
-export const refusedWords = (host: string, keyKept: boolean | undefined, by: SignsInBy): string =>
-    `${host} did not accept the sign-in and sent you back here.${keyKept === true ? ` Your ${by === "key" ? "secret key" : "passkey"} is not needed again.` : ""}`;
+export const refusedWords = (host: string, keyKept: boolean | undefined, by: WayBack): string =>
+    `${host} did not accept the sign-in and sent you back here.${keyKept === true ? ` Your ${by === "key-file" ? "key file" : by === "key" ? "secret key" : "passkey"} is not needed again.` : ""}`;
 
 /**
  * RULE 0'S SCREEN, IN WORDS: the first screen's line for `account`, whose
