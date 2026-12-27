@@ -3,8 +3,7 @@
 // An account is not made here: it is signed up for through a sign-in
 // provider (signup.ts: provider, username, passkey), from the first screen
 // or from the accounts' own button for it. In particular no account is
-// made here from one the visitor already has: a new account has to be
-// funded, and that is for an app that has the wallet. This step is for
+// made here from one the visitor already has. This step is for
 // someone who has a passkey's session:
 //
 //   - choosing which of their accounts an app is entered as;
@@ -164,9 +163,7 @@ export const runAccountStep = async (ctx: PageContext) => {
     // Which account to use on this app: one the browser lists, one that
     // exists and is not listed (logged in to by its name), or a new one
     // through the sign-in provider. Nothing here makes an account from one
-    // the visitor already has: a new account has to be funded (its fuel,
-    // and what it starts with), which is for an app that has the wallet
-    // to do, and not for the page that signs in.
+    // the visitor already has.
     /** The person pressed the chooser's "Other options": its log-in rows ask for the secret key (chooser-row.ts). This page load's; not kept. */
     let otherWay = false;
     /**

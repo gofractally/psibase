@@ -295,9 +295,7 @@ const forgetPasskeyHint = () => {
 // The first screen logs in, and only that: its button only ever says
 // "Log in". An account is made through a sign-in provider, with the
 // buttons under it (signup.ts), whoever the visitor is. This page does not
-// make an account from an account the visitor already has: a new account
-// has to be funded, which is the work of an app that has the wallet, and
-// not of the page that signs in.
+// make an account from an account the visitor already has.
 //
 // "LOG IN TO ANOTHER ACCOUNT" (`step=account&intent=login`, from the
 // accounts' own button): the same form and the same `signIn`, for an

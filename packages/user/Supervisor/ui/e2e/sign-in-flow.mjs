@@ -21,8 +21,7 @@
 //     be none, and is not turned into a sign-up;
 //   - a further account is made as a first one is, through the sign-in
 //     provider, from the accounts' own button, and gets a passkey of its
-//     own; the sign-in page makes no account from one the visitor has
-//     (a new account has to be funded, which an app with the wallet does);
+//     own; the sign-in page makes no account from one the visitor has;
 //   - a passkey is only ever asked for on the vault's host;
 //   - signing in is a name and one passkey prompt, with no account chooser
 //     and no password field for a passkey that needs none;

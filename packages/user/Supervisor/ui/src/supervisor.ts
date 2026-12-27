@@ -1579,7 +1579,7 @@ export class Supervisor implements AppInterface {
     // transaction of this origin takes (`withTransactionLock`), and within
     // a round, from `start-tx` to the push, it is synchronous code. What
     // could still differ is what a plugin called DURING that code adds to
-    // the open transaction (a sender hook, a latch, the refill): that is
+    // the open transaction (a sender hook, a latch): that is
     // exactly what this comparison catches (host-submit.test.ts: an action
     // appended, prepended, missing or changed is not pushed).
     //
@@ -2085,8 +2085,8 @@ export class Supervisor implements AppInterface {
                         //     transaction it stands for is seen here only
                         //     packed, when `finish-tx` hands it over to be
                         //     sent. So anything a round added that the
-                        //     check did not see (a sender hook, a latch, a
-                        //     refill) is caught at the door, and the
+                        //     check did not see (a sender hook, a latch)
+                        //     is caught at the door, and the
                         //     signature of a transaction that fails the
                         //     comparison is never sent. That a signature
                         //     for it exists at all, for a moment, in this
