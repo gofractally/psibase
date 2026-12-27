@@ -1350,6 +1350,13 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
 /// action is the library's (`make_verify`), and so is what takes the hash
 /// off it (`verify_run_names`): what the Rust node puts into the trace and
 /// what it hands the code.
+///
+/// THE CODE IS HANDED THE CLAIM IN ITS PLAIN FORM, WHATEVER THE TRANSACTION
+/// CARRIED. One case is made from a transaction whose claim has a longer
+/// fixed part (`transaction`, and `carried`, the claim's bytes in it): the
+/// action the library makes for that transaction's claim (`make_verify_of`,
+/// which the Rust node calls) is the file's, and its arguments hold the
+/// claim packed from what was read, not the bytes that were carried.
 #[test]
 fn the_entry_to_a_claims_code_is_the_files_bytes() {
     let file = vectors("code-hash.json");
@@ -1357,7 +1364,8 @@ fn the_entry_to_a_claims_code_is_the_files_bytes() {
     let verify = psibase::MethodNumber::from("verifySys");
     assert_eq!(verify.value.to_le_bytes().to_vec(), hex(&entry["method"]));
     let nobody = psibase::AccountNumber::default();
-    let (mut seen, mut begins_with_zero) = (0, 0);
+    let (mut seen, mut begins_with_zero, mut from_a_transaction) = (0, 0, 0);
+    let holds = |all: &[u8], part: &[u8]| all.windows(part.len()).any(|at| at == part);
     for case in cases(entry, "cases") {
         let name = case["name"].as_str().unwrap();
         let code = hash(&case["codeHash"]);
@@ -1405,12 +1413,33 @@ fn the_entry_to_a_claims_code_is_the_files_bytes() {
         // And packed again it is the file's bytes: the node's other
         // builder of the arguments packs this record.
         assert_eq!(psio::to_pssz(&read), args, "{name}: args packed back");
+        // A case made from a transaction: the action for its claim is
+        // the file's, in whatever form the transaction carries the claim.
+        if let Some(transaction) = case.get("transaction") {
+            let transaction = hex(transaction);
+            let carried = hex(&case["carried"]);
+            let plain = psio::to_pssz(&claim);
+            assert_ne!(carried, plain, "{name}: carried in a longer form");
+            assert!(holds(&transaction, &carried), "{name}: carried");
+            let of = psibase::make_verify_of(&transaction, &[proof.clone()], &signed, 0)
+                .unwrap_or_else(|| panic!("{name}: the transaction is not read"));
+            assert_eq!(
+                psio::to_pssz(&of),
+                hex(&case["action"]),
+                "{name}: the action for the transaction's claim"
+            );
+            assert!(holds(&of.rawData, &plain), "{name}: the plain form");
+            assert!(!holds(&of.rawData, &carried), "{name}: not as carried");
+            from_a_transaction += 1;
+        }
         seen += 1;
         begins_with_zero += usize::from(code[..8] == [0u8; 8]);
     }
-    assert_eq!(seen, 4);
+    assert_eq!(seen, 5);
     // (a hash whose first eight bytes are zero names code as any other)
     assert!(begins_with_zero >= 1);
+    // (and one case is a claim that a transaction carries in a longer form)
+    assert_eq!(from_a_transaction, 1);
 }
 
 /// Code is one Brotli stream and nothing else (doc/consensus/claims.md,
