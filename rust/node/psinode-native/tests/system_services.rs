@@ -6476,6 +6476,115 @@ fn start_bytes_in(bc: &BlockContext) -> Option<Vec<u8>> {
         .map(|row| row.to_vec())
 }
 
+// WHAT A BILLING SERVICE STORES IN A CALL OF THE INTERFACE IS THE SYSTEM'S
+// OWN (gofractally/psibase#3478). Three calls of the interface are made
+// inside a transaction's storage window, before its first action has
+// returned: `prestartTx`, `setBillableAcc` and `useNetSys`. What the
+// service stores in any of them is no account's use of disk: it is told
+// with the settlement's `system`, and the first root action is told to
+// have stored what the action stored, here nothing. (A billing service
+// that brings its figures up to the block being built does it in the
+// first call a block makes of it, which is `prestartTx`: were that the
+// first action's, the first payer of each block would be charged for the
+// service's own rows.) The calls after the window (`useCpuSys`,
+// `finishTx`, `sysStored`) are the system's by where they stand.
+
+/// The key of the row [`stores_in`] stores, below the service's own.
+const STORED_KEY: &str = "stored";
+
+/// A BILLING SERVICE THAT STORES IN ONE CALL: called `call`, it stores a
+/// row of its own, of 100 bytes, always the same row (through the handle
+/// a service starts with). Every other call, its start among them,
+/// returns nothing.
+fn stores_in(call: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "{STORED_KEY}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    (if (i64.eq (local.get $method) (i64.const {call}))
+      (then (drop (call $kvPut (i32.const 0) (i32.const 16) (i32.const {key_size})
+        (i32.const 256) (i32.const 100) (i32.const 0)))))))"#,
+        call = MethodNumber::from(call).value as i64,
+        key_size = STORED_KEY.len(),
+    ))
+    .unwrap()
+}
+
+/// On a chain whose billing service stores its row in `call`: the
+/// transaction in which the row is made is settled with the row in the
+/// system's bytes, to the byte, and with nothing stored by its one action.
+fn what_a_billing_service_stores_in(call: &str) {
+    let name = format!("billing-stores-{call}");
+    let more = vec![("biller", 0, stores_in(call))];
+    let mut chain = chain_with_billers_and_transact_on(&name, more, None, Some("auth-any"));
+    // (to a time at which the records of the boot's transactions have
+    // expired, and two transactions, which remove them: no record expires
+    // in the blocks below)
+    let bc = chain.block_at(100);
+    bc.call_start_block().unwrap();
+    chain.finish(bc);
+    for _ in 0..2 {
+        a_block_and_a_transaction_expiring(&mut chain, 10);
+    }
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("biller"))
+        ),
+        Ok(Vec::new())
+    );
+    let key = [psio::to_key(&account("biller")), STORED_KEY.into()].concat();
+    let row = |chain: &Chain| {
+        let bc = chain.block();
+        let row = bc.db.kv_get_raw(DbId::Service, &key).unwrap();
+        row.map(|row| row.len())
+    };
+    assert_eq!(row(&chain), None, "{call}: its start stores nothing");
+
+    // THE TRANSACTION IN WHICH THE SERVICE MAKES ITS ROW
+    let (with_row, user) = settled_in_a_block(&mut chain, "biller");
+    assert_eq!(row(&chain), Some(100), "{call}: the row is made");
+    assert_eq!(
+        user,
+        psibase::StorageUsage::default(),
+        "{call}: the one action stored nothing, and the service's row is not its"
+    );
+    // ... and one in which the row is written again as it lies: nothing
+    // is stored by that, and what is left is a transaction's own
+    let (own, user) = settled_in_a_block(&mut chain, "biller");
+    assert_eq!(user, psibase::StorageUsage::default(), "{call}");
+    assert_eq!(
+        with_row - own,
+        psibase::storage_cost(key.len() as u64, 100) as i128,
+        "{call}: the row is told as the system's, to the byte"
+    );
+}
+
+// FAULTS each fails from: the call made outside the span in which the
+// system works on its own account, so that what the service stores there
+// is told as the first action's and charged to its payer; the bytes told
+// to nobody.
+#[test]
+fn what_a_billing_service_stores_in_prestart_tx_is_the_systems_own() {
+    what_a_billing_service_stores_in("prestartTx");
+}
+
+#[test]
+fn what_a_billing_service_stores_in_set_billable_acc_is_the_systems_own() {
+    what_a_billing_service_stores_in("setBillableAcc");
+}
+
+#[test]
+fn what_a_billing_service_stores_in_use_net_sys_is_the_systems_own() {
+    what_a_billing_service_stores_in("useNetSys");
+}
+
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
 // (gofractally/psibase#2720; the C++ service's cases are "Transact applied:
 // ..." in packages/system/Transact/test/Transact-test.cpp). `applied` names
