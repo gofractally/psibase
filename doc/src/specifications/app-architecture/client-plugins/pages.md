@@ -138,7 +138,7 @@ plugin for the user's data and have any app's actions signed without a question.
 ### The terminal in a page: `cli.<network>`
 
 There is none. An app's terminal view (`/cli/cli.wasm`) is drawn by `clpsi` (the
-[terminal host](terminal.md)) and by no page. `cli` is a name the network holds on every
-chain, the smallest too (the package `BaseNames`): an account with no code, and no site of
-the base's. A page served at that origin is an app's page like any other: it speaks for
-`cli` and for no other app.
+[terminal host](terminal.md)) and by no page. The name `cli` has no standing. The base makes
+no account of that name: it is a reserved name (a line of
+`rust/reserved-names/generic-names.txt`). Whoever holds it on a network, a page served at
+that origin is an app's page like any other: it speaks for `cli` and for no other app.
