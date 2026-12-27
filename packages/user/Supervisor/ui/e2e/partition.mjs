@@ -31,12 +31,18 @@
 // it does not: after the vault was locked by its holder (the pair's second case, and that case again with the person
 // leaving the question and making the round by the note's press, the frame's notes made older than a minute); after
 // the account's signing key was replaced on another device (two browsers, a passkey with a typed password: once for
-// an account made in the browser whose key goes, once for an account that only LOGGED IN there, and in both THE
-// QUESTION COMES BEFORE THE PASSKEY IS ASKED FOR); and
-// after a sign-out in Home's own menu, where the step holds that the person is left at a passkey question with
+// an account made in the browser whose key goes; and twice for an account that only LOGGED IN there, in the tab of
+// the log-in and in a tab that never used the passkey. In all three THE QUESTION COMES FIRST. WHAT FOLLOWS THE
+// PERSON'S YES IS THE VAULT'S TEN-MINUTE RULE: inside ten minutes of the passkey's last use on the way through the
+// sign-in page in that tab the yes is enough, and otherwise the passkey is asked for, once, and the page then shows);
+// and after a sign-out in Home's own menu, where the step holds that the person is left at a passkey question with
 // nothing pushed, and says which road came. What is not reached by a person here is said at the walk's end as NOT
 // REACHED, with the unit test that holds it (Supervisor ui src/sign-in/dock-round-note.test.ts). A `relogin=<name>`
 // address typed by hand asks for nothing here either.
+// A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK (the walk's last step): the account's name typed on
+// the sign-in page's first screen and "Log in" pressed, on the way into the wallet at its own address, in a browser
+// new to the account, whose device has its passkey (the second browser of the first of those two rounds): the vault's
+// own page SHOWS which app can now use which account, once, and asks nothing.
 //
 // ONE PART NEEDS A PAGE THAT IS NOT ON THE NETWORK (OUTSIDE_PAGE,
 // outside-page.mjs): a window of another site, which posts to the frames
@@ -49,13 +55,12 @@
 // is walked and before a browser is started.
 import crypto from "node:crypto";
 
-import { openLines } from "./open-lines.mjs";
 import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
 
 // BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
 // here, with the reason (outside-page.mjs).
 const OUTSIDE_PAGE = outsidePageOrEnd("partition.mjs");
-const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, held, openOn, person, prompts, rand, readableName, root, scriptsAskedAgain, sessionSub, signOutEverywhere, snap, spelled, step, visible, wallet, welcome } = await import("./signin-lib.mjs");
+const { PROVIDER, S, SIGN_IN, T, accounts, app, browser, buttonSays, carryOn, check, done, equip, held, openOn, person, prompts, rand, readableName, root, scriptsAskedAgain, sessionSub, signOutEverywhere, snap, spelled, step, visible, wallet, welcome } = await import("./signin-lib.mjs");
 
 const SWITCH = "psibase-vault.test.partitioned";
 const VAULT = `${S}://vault.${root}`;
@@ -78,28 +83,28 @@ accounts({ A, B, C1, C2, D, E, F, G, H });
 // (After a sign-up, which ends in Home, an account's first entry into another app takes no passkey: the vault's own
 // page hands its frame under the sign-in pages the account's signing key in the visit in which it gives Home's pages
 // theirs, gofractally/psibase#3252. The three checks that were open for it are held as every other.)
-/** The check that is open for gofractally/psibase#3407 (the step "AFTER A SIGN-OUT"). */
-const TAKEN_AFTER_SIGN_OUT = "signed-out-elsewhere-taken-to-the-sign-in-page";
 const OPEN_CHECKS = {
     // OPEN (open-lines.mjs; gofractally/psibase#2905, which decides who leads the visitor there): a press in the wallet
     // that needs a key its pages do not hold, or one that no longer stands, leads nowhere; the person is told and left
     // on the page.
     "no-key-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with no key for \S+ under the wallet's pages: led nowhere, the page is still \/issuer$/] },
     "vault-locked-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with \S+'s vault locked: led nowhere, the page is still \/issuer$/] },
-    // OPEN (gofractally/psibase#3407): a tab of Home at the wallet's place that learns of a sign-out made in another
-    // tab is left there. The wallet's own page comes up for nobody and says where to sign in; it does not ask the dock
-    // for the round, so nobody is taken to the sign-in page.
-    [TAKEN_AFTER_SIGN_OUT]: { issue: "3407", says: [/^after a sign-out made in another tab, the tab at the wallet's place in Home was not taken to the sign-in page with nobody's press within \d+ ms: it stands at \/@\S+$/] },
 };
 openOn(OPEN_CHECKS);
+// (HELD, AND NO LONGER ON THAT LIST: a tab of Home at the wallet's place that learns of a sign-out made in another tab
+// is taken to the sign-in page with nobody's press. It was open for gofractally/psibase#3407, which is mended: inside
+// the dock the wallet's page for nobody asks the dock for the sign-in round. The first hold line of the step "AFTER A
+// SIGN-OUT".)
 
 // THE WRONG-EXPECTATION LINES (PLANTS=1), in the form of manage-keys.mjs beside this file, for the lines of the step
-// "AFTER A SIGN-OUT" that are made by `hold` and `heldOpen`: each is held as it is, and with PLANTS=1 a wrong
-// expectation is held too, in the same comparison at the same line, which must then turn red; the walk says so of
-// each and goes on. Such a walk ends well only if every wrong expectation was reached and turned its line red
-// (`wrongEnd`). WHAT THAT SHOWS, AND WHAT NOT: a line that held what is right is red for another expectation by
-// construction, so the run shows which of these lines it REACHED and what was read at each; and the open check's two
-// judgements, which are real. It does not show that a fault of the pages would be seen at them.
+// "AFTER A SIGN-OUT", which are made by `hold`, and for the one line of each of the two steps "ITS KEY WENT" of the
+// account that only logged in which holds what follows the person's yes (`hold`: each end of the ten-minute rule has
+// the other end as its wrong expectation): each is held as it is, and with PLANTS=1 a wrong expectation is held too,
+// in the same comparison at the same line, which must then turn red; the walk says so of each and goes on. Such a
+// walk ends well only if every wrong expectation was reached and turned its line red (`wrongEnd`). WHAT THAT SHOWS,
+// AND WHAT NOT: a line that held what is right is red for another expectation by construction, so the run shows
+// which of these lines it REACHED and what was read at each. It does not show that a fault of the pages would be seen
+// at them.
 const PLANTS = process.env.PLANTS === "1";
 /** Each wrong expectation that was held: its line, in words, and whether it turned red. */
 const wrong = [];
@@ -111,24 +116,6 @@ const hold = (what, found, wanted, fault) => {
     const red = !same(found, fault);
     wrong.push({ what, red });
     console.log(`     WRONG EXPECTATION, ${what}: ${JSON.stringify(fault)} held in place of ${JSON.stringify(wanted)}: ${red ? "RED at this line, as it must be" : "NOT RED: THIS LINE HOLDS NOTHING"}`);
-};
-/**
- * `held` (signin-lib.mjs), for a check on the walk's list of open ones, WITH ITS TWO WRONG LISTS, each judged by a list
- * of its own (open-lines.mjs), which leaves the run's list as it is: the same failure against a list that names other
- * words (`otherWords`), which must not come back open ("NOT AS LISTED"); and the check as if it held, against the
- * walk's own list, which must not come back open either ("NO LONGER OPEN").
- */
-const heldOpen = (id, ok, what, otherWords) => {
-    held(id, ok, what);
-    if (!PLANTS) return;
-    for (const [plant, judged] of [
-        [`the open check ${id}, failing as it does, against a list that says ${otherWords.map(String).join(", ")}`, openLines({ [id]: { ...OPEN_CHECKS[id], says: otherWords } }).judge(id, ok ? [] : [what])],
-        [`the open check ${id}, were it to hold, against the walk's own list`, openLines(OPEN_CHECKS).judge(id, [])],
-    ]) {
-        const red = !judged.open;
-        wrong.push({ what: plant, red });
-        console.log(`     WRONG EXPECTATION, ${plant}: ${red ? `RED at this line, as it must be ("${(judged.fails[0] ?? "").slice(0, 40)}...")` : "NOT RED: THIS LINE HOLDS NOTHING"}`);
-    }
 };
 /** For the walk's end with PLANTS=1: every wrong expectation that was held, RED or NOT RED, and whether the run ends well for them (at least one was held, and each turned its line red). */
 const wrongEnd = () => {
@@ -2516,14 +2503,16 @@ const signsInHome = async (p, name) => {
 /**
  * THE CHANGE WAS MADE UNDER THE STANDING PAGE (`changed`: when): what Home's page does BY ITSELF in the 3 s after it,
  * before anything is pressed; and, where it did nothing, "Create token" is pressed and what comes of that
- * (`whatComes`). Gives what came, and whether it came before the press.
+ * (`whatComes`). Gives what came, whether it came before the press, and, where the press was made, the walk's own
+ * clock as it was (`pressedAt`).
  */
 const afterTheChange = async (p, page, inHome, n, changed) => {
     const unasked = await whatComes(p, page, inHome, n, { since: changed, within: 3000 });
     if (unasked.kind !== "nothing") return { came: unasked, pressed: false };
     check(atHome(p.page) && p.visited.length === 0, `in the 3 s after the change the tab went by ${route(p)} and is at ${p.page.url()}`);
+    const pressedAt = Date.now();
     await createToken(page);
-    return { came: await whatComes(p, page, inHome, n), pressed: true };
+    return { came: await whatComes(p, page, inHome, n), pressed: true, pressedAt };
 };
 /**
  * THE CHANGE WAS MADE UNDER THE STANDING PAGE, AND "Create token" IS PRESSED AT ONCE: with no look first at what
@@ -3074,15 +3063,16 @@ const notReached = [
 // transaction left the browser from the sign-out on). WHERE THE DOCK'S ROUND WITH THE REQUEST CAME and the vault's
 // own page was reached, it ASKED, once, for Home and this account: the still-asked case, walked. Where it did not
 // come, the walk's last lines say so and name the unit test that holds the case.
-// FIRST, WITH NOTHING PRESSED, ONE LINE THAT IS OPEN (gofractally/psibase#3407; `TAKEN_AFTER_SIGN_OUT`): the first tab
-// learns of the sign-out made in the other, and somebody at a place that needs an account is to be taken to the
-// sign-in page and brought back, with nobody's press. The wallet's own page comes up for nobody there and says where
-// to sign in instead; it does not ask the dock for the round. The tab is given TAKEN_MS for the round (where one
-// comes it comes as the page learns who is there: no press is waited for), and the line says where the tab stands.
-// THEN THE STEP'S OWN SUBJECT IS WALKED BEHIND THAT FAULT: where Home's bar still shows its call for nobody ("Sign
-// up / Sign in": the bar's own control, by its words), that is among what is pressed in turn, and it starts the dock's
-// round to the sign-in page. Once the page is mended the tab is at the sign-in page before anything is pressed, the
-// call is not there to press, and the open line, which then HOLDS, fails the step until it is taken off the list.
+// FIRST, WITH NOTHING PRESSED, ONE LINE IS HELD (it was open for gofractally/psibase#3407, which is mended): the first
+// tab learns of the sign-out made in the other, and somebody at a place that needs an account is taken to the sign-in
+// page, with nobody's press. Inside the dock the wallet's own page, come up for nobody, asks the dock for the sign-in
+// round (Tokens ui src/components/sign-in-card.tsx), and the dock makes it, once for a place (Home ui arrive.ts
+// `visitorRound`). The tab is given TAKEN_MS for the round (it comes as the page learns who is there: no press is
+// waited for), and the line says where the tab stands.
+// THEN THE STEP'S OWN SUBJECT IS WALKED FROM WHERE THE TAB WAS TAKEN: what each page offers a person on the way to the
+// transaction is pressed in turn. Home's bar's call for nobody ("Sign up / Sign in": the bar's own control, by its
+// words) is among what is pressed wherever the tab is in Home as nobody; behind the held line that is only where the
+// tab came back there, and the step's line names it where it was pressed.
 /** How long the first tab is given to be taken to the sign-in page by itself after the sign-out in the other tab. */
 const TAKEN_MS = 10000;
 /** The words of Home's bar where nobody is signed in (Home ui arrive.ts `SIGN_CALL`). */
@@ -3120,14 +3110,18 @@ await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs
         // FROM HERE ON: what leaves the browser is counted, and the device answers no passkey question by itself.
         const from = e.requests.length;
         await passkeysAnswer(e, false);
-        // THE OPEN LINE (gofractally/psibase#3407): with nothing pressed, the first tab is at the sign-in page within
+        // HELD (gofractally/psibase#3407, mended): with nothing pressed, the first tab is at the sign-in page within
         // TAKEN_MS of the sign-out made in the other tab (by the walk's own record of this tab's addresses).
         for (const since = Date.now(); Date.now() - since < TAKEN_MS && !firstAsked(e).asked; ) await tab.waitForTimeout(200);
         const taken = !!firstAsked(e).asked;
         const stands = new URL(tab.url());
-        const standsAt = stands.host === `home.${root}` ? stands.pathname : stands.href.slice(0, 120);
+        // (Where the tab stands, in words: Home's own place, or another host's first name and its path. Never what an address asks.)
+        const standsAt = stands.host === `home.${root}` ? stands.pathname : `${stands.host.split(".")[0]}${stands.pathname}`;
         told.push(`in the ${TAKEN_MS} ms after it, with nothing pressed in the first tab: ${taken ? "the tab was taken to the sign-in page" : `the tab was taken nowhere, and stands at ${standsAt}`}`);
-        heldOpen(TAKEN_AFTER_SIGN_OUT, taken, `after a sign-out made in another tab, the tab at the wallet's place in Home was not taken to the sign-in page with nobody's press within ${TAKEN_MS} ms: it stands at ${standsAt}`, [/^after a sign-out made in another tab, the tab was taken to the vault's own page$/]);
+        // (Wrong expectation: the tab left where it stood, at the wallet's place in Home, under a bar that says "Sign
+        // up / Sign in" and over a page of the wallet's that says where to sign in and asks the dock for nothing: what
+        // a person saw before gofractally/psibase#3407 was mended.)
+        hold(`after a sign-out made in another tab, whether the tab at the wallet's place in Home was taken to the sign-in page with nobody's press within ${TAKEN_MS} ms (it stands at ${standsAt})`, taken, true, false);
         const did = [];
         let asked = false;
         let typed = false;
@@ -3276,9 +3270,28 @@ const typesPassword = (p, password) => {
 // own sheet, which names neither, comes after their yes. Held by the tab's road: a visit of the vault's page at which
 // it ASKED stands earlier than the first visit of the vault's passkey page (`askedBeforePasskey`). A question that
 // comes once, but only after the passkey was used, is red at that line.
+// (THE PASSKEY IS NEEDED HERE BECAUSE NOTHING IT UNLOCKED IS HELD FOR THIS TAB: the account was made by a sign-up, in
+// the vault's own window, which hands the sign-in page no handle of it. Where a passkey was used on the way through
+// the sign-in page in the same tab less than ten minutes before, the vault's own page needs none: the two steps after
+// this one, of an account that only logged in here.)
 // THE TWO BROWSERS HAVE A PASSKEY WITH A TYPED PASSWORD: a passkey of the walk's device that is copied to another
 // window no longer gives its secret, and the vault's page then asks for the passkey's password, which a passkey that
 // gives its secret never had. A person's two devices have no such limit.
+// AND THE OTHER DEVICE'S OWN WAY IN IS A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK: that browser
+// is new to the account (its device has the passkey, and its storage nothing), and the person there types the
+// account's name on the sign-in page's first screen, on the way into the wallet at its own address, and presses
+// "Log in". What the vault's own page did on that way is read as that browser arrives (`typedLogIn`), TOLD in this
+// step's line, and HELD IN A STEP OF ITS OWN, the walk's last: this step is about the round that follows the log-in.
+/**
+ * What the other device's typed log-in into the wallet met (set in the step below, as that browser arrives): what the
+ * vault's own page did on the way, the tab's road, and how often the node was asked to keep a note that an account was
+ * chosen for an app, and to give one up.
+ */
+let typedLogIn;
+/** `typedLogIn`'s road and notes, in words. */
+const typedLogInRoad = () => `the road, visit by visit: ${typedLogIn.road}; the node was asked ${typedLogIn.kept} time(s) to keep a note that an account was chosen for an app, and ${typedLogIn.givenUp} time(s) to give one up`;
+/** What the vault's own page did at `typedLogIn`, in words. */
+const typedLogInMet = () => `the vault's own page ${typedLogIn.grants.map((one) => `${one.kind === "asked" ? "ASKED" : "SHOWED"} "${one.title}"`).join(", then ") || "neither asked nor showed"}`;
 const g = await visitor("G", false);
 const g2 = await visitor("G2", false);
 await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in Home; then ${G}'s signing key is replaced ON ANOTHER DEVICE (a second browser with the same passkey: "Sign out other devices") while Home's page stands at the wallet in the first, and "Create token" is pressed there: the transaction is not sent, Home takes the tab by itself by its own round, THE VAULT'S OWN PAGE ASKS, once, AND BEFORE THE PASSKEY IS ASKED FOR, the passkey is used once, and the tab is back at the same place with keys that stand; done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND, and is held against the rule in the step after the pair`, async () => {
@@ -3299,6 +3312,14 @@ await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in 
     } finally {
         entering();
     }
+    // (WHAT THAT LOG-IN MET, read as the other device arrives and before it does anything more: `typedLogIn`, above.
+    // That browser's record is whole here: it was made for this step, and no step began in its window.)
+    typedLogIn = {
+        grants: g2.grants.map(({ kind, title }) => ({ kind, title })),
+        road: roadSaid(g2),
+        kept: transit(g2, "chosen").filter((r) => r.method === "PUT").length,
+        givenUp: transit(g2, "chosen/take").filter((r) => r.method === "POST").length,
+    };
     await g2.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/&account=${G}`);
     await g2.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     await g2.page.locator('#view-manage button:has-text("Sign out other devices")').first().click({ timeout: T });
@@ -3353,7 +3374,7 @@ await step(g, `ITS KEY WENT: ${G} signs up and creates a token in the wallet in 
         not = String(err?.message ?? err).split("\n")[0];
     }
     if (not) notAsRuled.push(`${which}: ${not}`);
-    return `the key was replaced on the other device. ${said}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS; and done again in Home: the token is created with the present key, the passkey not asked for again, and Home let its mark go"}`;
+    return `the other device was logged in to by the name typed, on the way into ${wallet} (TOLD HERE, and held in the walk's last step): ${typedLogInMet()}; ${typedLogInRoad()}. Then the key was replaced on the other device. ${said}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS; and done again in Home: the token is created with the present key, the passkey not asked for again, and Home let its mark go"}`;
 });
 
 /**
@@ -3375,70 +3396,137 @@ const preparing = async (what, run) => {
 // AT A LOG-IN, on the sign-in page itself: the state of an account a person uses on a second device. The other browser
 // then replaces the signing key ("Sign out other devices"), and what this one keeps, in the vault's own storage, under
 // the sign-in pages and under Home's pages, is the key from before.
-// THE ROUND, AND WHAT IS HELD OF IT, ARE THE STEP ABOVE'S: the transaction is not sent, Home takes the tab by itself by
-// its own round with the frame's request, THE VAULT'S OWN PAGE ASKS, ONCE, AND BEFORE THE PASSKEY IS ASKED FOR, the
-// passkey is used once, and the tab is back at the same place with keys that stand; done again, the token is created.
+// WHAT IS HELD OF EVERY SUCH ROUND (`keyWentWhereLoggedIn`): the transaction is not sent, Home takes the tab by itself
+// by its own round with the frame's request, THE VAULT'S OWN PAGE ASKS, ONCE, FOR HOME AND THIS ACCOUNT, AND BEFORE
+// ANY PASSKEY IS ASKED FOR, and the tab is back at the same place with a copy of the keys under Home's pages.
+// WHAT FOLLOWS THE PERSON'S YES IS THE VAULT'S TEN-MINUTE RULE (Vault ui src/enter/page.ts `ownCopy`, that page's step
+// 1; src/passkey/held.ts). A log-in on the sign-in page uses the passkey on the vault's passkey page. What it unlocked
+// is kept in the vault's own storage for ten minutes, and the tab keeps its handle for as long (Supervisor ui
+// src/sign-in/passkey.ts `lastHandle`), which the sign-in page hands to the vault's own page in every round. INSIDE
+// THOSE TEN MINUTES the vault's own page makes the account's PRESENT key from it, with the network's numbers: THE YES
+// IS ENOUGH, the passkey is not asked for again, and no screen is only shown. ONCE THEY ARE OVER, OR IN A TAB THAT
+// KEEPS NO SUCH HANDLE, the yes is followed by the passkey, ONCE, and the page then shows which app can now use which
+// account.
+// TWO STEPS, ONE FOR EACH END:
+//   - THE TAB OF THE LOG-IN, the first. It holds the rule BY THE WALK'S OWN CLOCK, read as the passkey is asked for
+//     at the log-in in this tab (`passkeyAskedIn`) and as "Create token" is pressed (`afterTheChange`). UNDER 9
+//     MINUTES between the two: HELD, the passkey is not asked for and no screen is only shown. OVER 11 MINUTES: HELD,
+//     the passkey once, and then shown. BETWEEN: TOLD, NOT HELD (the pages count their ten minutes from a moment
+//     after the walk's first reading and look at them a moment after its second: a minute either side is left to
+//     that). The time between the two is told in every case, and so is the age of the tab's own note
+//     (`handleNoteAge`: an instrument, and nothing the step holds).
+//   - A TAB THAT NEVER USED THE PASSKEY, the second: the key is replaced in the other browser ONCE MORE, and the same
+//     press is made in a NEW tab of this one, which keeps no handle (held, in the step's preparation). HELD: the
+//     passkey once, and then shown. Whether the passkey's request named the passkey wanted is told, not held.
+// (THE ACCOUNT MADE IN THIS BROWSER, the step above, is at that second end too, and is held there: see its own words.)
+// AND "DONE AGAIN IN HOME" IS TRIED IN EVERY CASE in which the tab is back at the wallet, whatever the lines before
+// it said, and HELD: the token is created, with the key that was placed, which the network takes only if it is the
+// account's present one, and the passkey is not asked for again.
 // TOLD, NOT HELD: the road visit by visit (`roadSaid`), and how often the node was asked in the round to keep a note
-// that the account was chosen for an app, and to give one up (nobody pressed for Home in this round: Home took the
+// that the account was chosen for an app, and to give one up (nobody pressed for Home in these rounds: Home took the
 // tab by itself).
 // WHAT IS DONE BEFORE THE KEY GOES IS THE WALK'S OWN PREPARATION (`preparing`): a failure there says so.
-const h = await visitor("H", false);
-const h2 = await visitor("H2", false);
-await step(h, `ITS KEY WENT, AND THE ACCOUNT WAS NOT MADE IN THIS BROWSER: ${H} signs up in ANOTHER browser; this one LOGS IN as ${H} on the sign-in page with the same passkey, on the way into Home, and creates a token in the wallet in Home; then ${H}'s signing key is replaced in the other browser ("Sign out other devices") while Home's page stands at the wallet in this one, and "Create token" is pressed here: the transaction is not sent, Home takes the tab by itself by its own round, THE VAULT'S OWN PAGE ASKS, once, AND BEFORE THE PASSKEY IS ASKED FOR, the passkey is used once, and the tab is back at the same place with keys that stand; done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND (with the road visit by visit, and how often the node was asked to keep a note that the account was chosen: told, not held), and is held against the rule in the step after the pair`, async () => {
-    const which = "the key replaced on another device, for an account that logged in here";
-    const { page, inHome, n } = await preparing(`${H} made in the other browser, logged in to in this one on the sign-in page, and a token created in the wallet in Home`, async () => {
-        // THE OTHER BROWSER makes the account: its sign-up ends in Home there.
-        await signedUpInHome(h2, H);
-        check(h2.password, "the passkey's password was not shown at the sign-up");
-        // THIS BROWSER: the same passkey, its password typed; LOGGED IN on the sign-in page, on the way into Home.
-        for (const credential of (await h2.cdp.send("WebAuthn.getCredentials", { authenticatorId: h2.authenticatorId })).credentials) await h.cdp.send("WebAuthn.addCredential", { authenticatorId: h.authenticatorId, credential });
-        const entering = atGrantPage(h);
+/**
+ * "Sign out other devices" IS PRESSED FOR `name` IN `other`'s BROWSER, on the sign-in page's own screen for the
+ * account, and the passkey's password typed where it is asked for: the account's signing key is replaced there, and
+ * every other device keeps the key from before.
+ */
+const keyReplacedIn = async (other, name, password) => {
+    await other.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/&account=${name}`);
+    await other.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    await other.page.locator('#view-manage button:has-text("Sign out other devices")').first().click({ timeout: T });
+    const replacing = typesPassword(other, password);
+    try {
+        await other.page.waitForFunction(() => (document.getElementById("mg-notice")?.textContent ?? "").includes("Other devices can no longer sign") && document.getElementById("view-manage")?.hidden === false, null, { timeout: 90000 });
+    } finally {
+        replacing();
+    }
+};
+/**
+ * THE WALK'S OWN CLOCK AS A PASSKEY IS ASKED FOR IN `p`'s TAB WHILE `run` RUNS: read as the page says that it asks
+ * the device (the line every page of a visitor writes before it does, signin-lib.mjs `person`). The last time, where
+ * it asked more than once; nothing where it never asked.
+ */
+const passkeyAskedIn = async (p, run) => {
+    const tab = p.page;
+    let at;
+    const heard = (said) => {
+        if (said.text().startsWith("PASSKEY_PROMPT get ")) at = Date.now();
+    };
+    tab.on("console", heard);
+    try {
+        await run();
+    } finally {
+        tab.off("console", heard);
+    }
+    return at;
+};
+/**
+ * HOW OLD THE TAB'S OWN NOTE OF WHAT A PASSKEY LAST UNLOCKED IS, in ms (Supervisor ui src/sign-in/passkey.ts
+ * `lastHandle`: the tab's own storage under the sign-in pages), read through the supervisor's frame under Home's page
+ * as the sign-in page's other notes are (`signInNotes`). null: the tab keeps none. ONLY THE NOTE'S TIME LEAVES THE
+ * PAGE: the handle it keeps is not read out. THE WALK'S INSTRUMENT: a step says by it which end of the ten-minute rule
+ * a take walked, and holds by it only that a new tab keeps none.
+ */
+const handleNoteAge = async (tab) =>
+    (await supervisorUnderHome(tab)).evaluate((key) => {
         try {
-            await h.page.goto(`${SIGN_IN}?app=home&path=%2F`);
-            await welcome(h.page);
-            await h.page.fill("#start-name", H);
-            await buttonSays(h.page, "Log in");
-            await h.page.click("#btn-create");
-            await carryOn(h, H, { host: `home.${root}`, password: h2.password });
-            await arrived(h.page, "home");
-        } finally {
-            entering();
+            const at = JSON.parse(window.sessionStorage.getItem(key) ?? "null")?.at;
+            return typeof at === "number" ? Date.now() - at : null;
+        } catch {
+            return null;
         }
-        check((await sessionSub(h, "home")) === H, `after the log-in, Home's session in this browser is ${await sessionSub(h, "home")}`);
-        return signsInHome(h, H);
-    });
-    await preparing(`"Sign out other devices" pressed for ${H} in the other browser`, async () => {
-        await h2.page.goto(`${SIGN_IN}?step=manage&app=${wallet}&path=/&account=${H}`);
-        await h2.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
-        await h2.page.locator('#view-manage button:has-text("Sign out other devices")').first().click({ timeout: T });
-        const replacing = typesPassword(h2, h2.password);
-        try {
-            await h2.page.waitForFunction(() => (document.getElementById("mg-notice")?.textContent ?? "").includes("Other devices can no longer sign") && document.getElementById("view-manage")?.hidden === false, null, { timeout: 90000 });
-        } finally {
-            replacing();
-        }
-    });
+    }, "psibase.sign-in.last-handle.v1");
+/** The two ends of the ten-minute rule as the walk holds them, by its own clock: under the first the yes is enough, over the second the passkey follows it. */
+const YES_UNDER_MS = 9 * 60 * 1000;
+const PASSKEY_OVER_MS = 11 * 60 * 1000;
+/** What followed the person's yes in a key round, as the two ends of the rule count it. */
+const followed = (asked, made, shown, shownAfterPasskey) => ({ "the passkey asked for": asked, "a passkey made": made, "screens the vault's own page only showed": shown, "of them after the passkey's page": shownAfterPasskey });
+/** THE YES IS ENOUGH: no passkey, and nothing only shown. */
+const YES_IS_ENOUGH = followed(0, 0, 0, 0);
+/** THEN THE PASSKEY: asked for once, none made, and the page shows once, after it. */
+const THEN_THE_PASSKEY = followed(1, 0, 1, 1);
+/** `followed`, as the round in `p`'s tab went: the passkey's requests (`prompts`), and what the vault's own page only showed, by where in the tab's road that was. */
+const followedIn = (p) => {
+    const passkeyPage = p.visited.findIndex((u) => pageOf(u) === "vault/passkey.html");
+    const shown = p.grants.filter((g) => g.kind === "shown");
+    return followed(prompts(p).get, prompts(p).create, shown.length, passkeyPage < 0 ? 0 : shown.filter((g) => g.visit > passkeyPage).length);
+};
+/**
+ * THE ROUND AFTER THE KEY WENT, FOR THE ACCOUNT THAT ONLY LOGGED IN HERE (the two steps below): from the moment the key
+ * was replaced in the other browser. `at`: the wallet's page in Home in `p`'s tab (`signsInHome`). What Home's page
+ * does by itself is looked at, "Create token" is pressed, and what comes is read (`afterTheChange`), the vault's own
+ * page and the passkey's password answered as a person does. Then, noted under `which` where it is not so:
+ *   - WHAT IS HELD OF EVERY SUCH ROUND (the words above the steps), the question first among it;
+ *   - WHAT FOLLOWED THE YES, by `ruleAt`, which is given the walk's clock at the press and says which end of the
+ *     ten-minute rule is held (`wanted`, with the other end as `fault`: `hold`), or that none is (`said` alone);
+ *   - AND DONE AGAIN IN HOME, tried wherever the tab is back at the wallet, whatever the lines before it said.
+ * Gives the step's words (`line`), and whether done again in Home went through (`signs`).
+ */
+const keyWentWhereLoggedIn = async (p, name, password, { page, inHome, n }, which, ruleAt) => {
     const changed = Date.now();
-    h.log.length = 0;
-    h.visited.length = 0;
-    h.grants.length = 0;
-    h.requests.length = 0;
-    const stop = atGrantPage(h);
-    const typing = typesPassword(h, h2.password);
+    p.log.length = 0;
+    p.visited.length = 0;
+    p.grants.length = 0;
+    p.requests.length = 0;
+    const stop = atGrantPage(p);
+    const typing = typesPassword(p, password);
     let found;
     try {
-        found = await afterTheChange(h, page, inHome, n, changed);
+        found = await afterTheChange(p, page, inHome, n, changed);
     } finally {
         typing();
         stop();
     }
     const { came, pressed } = found;
-    // (The road and the notes, read as the round ends and before anything more is done in Home.)
-    const road = roadSaid(h);
-    const before = askedBeforePasskey(h);
-    const kept = transit(h, "chosen").filter((r) => r.method === "PUT").length;
-    const givenUp = transit(h, "chosen/take").filter((r) => r.method === "POST").length;
-    const said = `${await foundSaid(h, page, n, found)}; THE ROAD, VISIT BY VISIT: ${road}; TOLD, NOT HELD: in the round the node was asked ${kept} time(s) to keep a note that an account was chosen for an app, and ${givenUp} time(s) to give one up`;
+    // (The road, the counts and the notes, read as the round ends and before anything more is done in Home.)
+    const road = roadSaid(p);
+    const before = askedBeforePasskey(p);
+    const did = followedIn(p);
+    const kept = transit(p, "chosen").filter((r) => r.method === "PUT").length;
+    const givenUp = transit(p, "chosen/take").filter((r) => r.method === "POST").length;
+    const rule = ruleAt(found.pressedAt ?? changed);
+    const said = `${await foundSaid(p, page, n, found)}; THE ROAD, VISIT BY VISIT: ${road}; AFTER THE YES: ${JSON.stringify(did)}. ${rule.said}. TOLD, NOT HELD: in the round the node was asked ${kept} time(s) to keep a note that an account was chosen for an app, and ${givenUp} time(s) to give one up`;
     let not;
     try {
         check(pressed, "Home's page moved by itself before anything was pressed");
@@ -3447,29 +3535,150 @@ await step(h, `ITS KEY WENT, AND THE ACCOUNT WAS NOT MADE IN THIS BROWSER: ${H} 
         check(came.asked.why === "no-key", `the round's address says its cause as ${JSON.stringify(came.asked.why)}, and this device has no key the network takes`);
         check(came.back, "the tab did not come back to the same place in Home");
         check(/^[A-Za-z0-9_-]{111}$/.test(came.enter), `the frame's request in the round's address is ${came.enter.length} characters`);
-        // THE PASSKEY, ONCE: it makes the vault take the account's present key.
-        check(prompts(h).get === 1 && prompts(h).create === 0, `the passkey was asked for ${prompts(h).get} time(s), and made ${prompts(h).create} time(s)`);
-        // THE QUESTION BEFORE THE PASSKEY: it is what the person meets first, not the passkey's own sheet. (Held FIRST
-        // of the two lines here, and second in the step above: see there.)
-        const questions = h.grants.filter((q) => q.kind === "asked");
-        check(before, `the vault's own page did not ask BEFORE the passkey was asked for (it asked ${questions.length} time(s) on the way; the road, visit by visit: ${road}): where the key went the question comes before the passkey`);
-        // AND ONCE, for Home and this account: the vault's own copy needed the passkey in this visit.
-        check(questions.length === 1 && questions[0].title.includes(`home.${rootName}`) && questions[0].title.includes(H), `the vault's own page asked ${questions.length} time(s) on the way (${questions.map((q) => `"${q.title}"`).join(", ") || "nothing"}): where the key went it asks once, for Home and this account`);
-        const placed = grantsIn(await vaultKeeps(h), HOME);
+        // THE QUESTION FIRST: it is what the person meets first, before any passkey is asked for. (Held FIRST of the two
+        // lines here, and second in the step of the account made in this browser: see there.)
+        const questions = p.grants.filter((q) => q.kind === "asked");
+        check(before, `the vault's own page did not ask BEFORE the passkey was asked for (it asked ${questions.length} time(s) on the way; the road, visit by visit: ${road}): where the key went the question comes first`);
+        // AND ONCE, for Home and this account.
+        check(questions.length === 1 && questions[0].title.includes(`home.${rootName}`) && questions[0].title.includes(name), `the vault's own page asked ${questions.length} time(s) on the way (${questions.map((q) => `"${q.title}"`).join(", ") || "nothing"}): where the key went it asks once, for Home and this account`);
+        // WHAT FOLLOWED THE YES: the end of the ten-minute rule this round is at, where it is at one.
+        if (rule.wanted) hold(rule.what, did, rule.wanted, rule.fault);
+        const placed = grantsIn(await vaultKeeps(p), HOME);
         check(placed.length === 1 && placed[0].app === "home", "no copy for Home is under Home's pages after the round");
-        check((await keyMarks(h.page)).includes(H), "Home's tab does not keep the account as taken after the round");
-        // (Signed with the PRESENT key: the network takes it.)
-        await doneAgainInHome(h, page, H, n);
+        check((await keyMarks(p.page)).includes(name), "Home's tab does not keep the account as taken after the round");
     } catch (err) {
         not = String(err?.message ?? err).split("\n")[0];
     }
     if (not) notAsRuled.push(`${which}: ${not}`);
-    return `${H} was made in the other browser and logged in to here; its key was replaced on the other. ${said}. ${not ? `NOT AS THE RULE SAYS: ${not}` : "AS THE RULE SAYS; and done again in Home: the token is created with the present key, the passkey not asked for again, and Home let its mark go"}`;
+    // DONE AGAIN IN HOME, IN EVERY CASE IN WHICH THE TAB IS BACK AT THE WALLET, whatever was noted above: the token is
+    // created with the key that was placed (the network takes it: it is the present one), the passkey is not asked for
+    // again, and Home lets its mark go. Noted in a line of its own where it is not so.
+    let again = "DONE AGAIN IN HOME WAS NOT TRIED: the tab is not back at the wallet in Home";
+    let signs = false;
+    if (came.kind === "taken" && came.back) {
+        try {
+            await doneAgainInHome(p, page, name, n);
+            signs = true;
+            again = "AND DONE AGAIN IN HOME: the token is created with the present key, the passkey not asked for again, and Home let its mark go";
+        } catch (err) {
+            const why = String(err?.message ?? err).split("\n")[0];
+            notAsRuled.push(`${which}, done again in Home: ${why}`);
+            again = `DONE AGAIN IN HOME, NOT AS THE RULE SAYS: ${why}`;
+        }
+    }
+    return { line: `${said}. ${not ? `THE ROUND, NOT AS THE RULE SAYS: ${not}` : "THE ROUND, AS THE RULE SAYS"}. ${again}`, signs };
+};
+/** Whether the first of the two steps below ended with this device signing in Home: the second begins only then. */
+let loggedInSigns = false;
+const h = await visitor("H", false);
+const h2 = await visitor("H2", false);
+await step(h, `ITS KEY WENT, AND THE ACCOUNT WAS NOT MADE IN THIS BROWSER: ${H} signs up in ANOTHER browser; this one LOGS IN as ${H} on the sign-in page with the same passkey, on the way into Home, and creates a token in the wallet in Home; then ${H}'s signing key is replaced in the other browser ("Sign out other devices") while Home's page stands at the wallet in this one, and "Create token" is pressed here, IN THE TAB OF THE LOG-IN: the transaction is not sent, Home takes the tab by itself by its own round, THE VAULT'S OWN PAGE ASKS, once, AND BEFORE ANY PASSKEY IS ASKED FOR; THEN, INSIDE TEN MINUTES OF THE LOG-IN'S PASSKEY IN THIS TAB, THE YES IS ENOUGH (the passkey is not asked for again, and no screen is only shown), AND OTHERWISE THE PASSKEY IS ASKED FOR, once, and the page then shows; the tab is back at the same place with keys that stand, and done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND (with the walk's own clock, the road visit by visit, and how often the node was asked to keep a note that the account was chosen: told, not held), and is held against the rule in the step after the pair`, async () => {
+    const which = "the key replaced on another device, for an account that logged in here";
+    /** The walk's own clock as the passkey was asked for at the log-in, in this tab (`passkeyAskedIn`). */
+    let usedAt;
+    const at = await preparing(`${H} made in the other browser, logged in to in this one on the sign-in page, and a token created in the wallet in Home`, async () => {
+        // THE OTHER BROWSER makes the account: its sign-up ends in Home there.
+        await signedUpInHome(h2, H);
+        check(h2.password, "the passkey's password was not shown at the sign-up");
+        // THIS BROWSER: the same passkey, its password typed; LOGGED IN on the sign-in page, on the way into Home.
+        for (const credential of (await h2.cdp.send("WebAuthn.getCredentials", { authenticatorId: h2.authenticatorId })).credentials) await h.cdp.send("WebAuthn.addCredential", { authenticatorId: h.authenticatorId, credential });
+        const entering = atGrantPage(h);
+        try {
+            usedAt = await passkeyAskedIn(h, async () => {
+                await h.page.goto(`${SIGN_IN}?app=home&path=%2F`);
+                await welcome(h.page);
+                await h.page.fill("#start-name", H);
+                await buttonSays(h.page, "Log in");
+                await h.page.click("#btn-create");
+                await carryOn(h, H, { host: `home.${root}`, password: h2.password });
+                await arrived(h.page, "home");
+            });
+        } finally {
+            entering();
+        }
+        check(usedAt !== undefined, "the walk did not see the passkey asked for at the log-in, in this tab: its clock has nothing to count the ten minutes from");
+        check((await sessionSub(h, "home")) === H, `after the log-in, Home's session in this browser is ${await sessionSub(h, "home")}`);
+        return signsInHome(h, H);
+    });
+    await preparing(`"Sign out other devices" pressed for ${H} in the other browser`, () => keyReplacedIn(h2, H, h2.password));
+    // (TOLD, NOT HELD: how old the tab's own note of what the passkey unlocked is as the key goes.)
+    const note = await handleNoteAge(h.page).catch(() => undefined);
+    const round = await keyWentWhereLoggedIn(h, H, h2.password, at, which, (pressedAt) => {
+        const between = pressedAt - usedAt;
+        const clock = `THE WALK'S OWN CLOCK: the log-in's passkey was asked for in this tab ${between} ms before "Create token" was pressed; the tab's own note of what a passkey last unlocked, as the key went: ${note === undefined ? "could not be read" : note === null ? "the tab keeps none" : `${note} ms old`}`;
+        if (between < YES_UNDER_MS) return { said: `${clock}. UNDER 9 MINUTES, so HELD: the yes is enough, the passkey is not asked for again and no screen is only shown`, what: `what followed the yes, ${between} ms after the log-in's passkey in this tab (under 9 minutes: the yes is enough)`, wanted: YES_IS_ENOUGH, fault: THEN_THE_PASSKEY };
+        if (between > PASSKEY_OVER_MS) return { said: `${clock}. OVER 11 MINUTES, so HELD: the yes is followed by the passkey, once, and the page then shows`, what: `what followed the yes, ${between} ms after the log-in's passkey in this tab (over 11 minutes: the passkey, once, and then shown)`, wanted: THEN_THE_PASSKEY, fault: YES_IS_ENOUGH };
+        return { said: `${clock}. BETWEEN 9 AND 11 MINUTES, so what followed the yes is TOLD AND NOT HELD` };
+    });
+    loggedInSigns = round.signs;
+    return `${H} was made in the other browser and logged in to here; its key was replaced on the other. ${round.line}`;
 });
 
-await step(f, "HOME'S OWN PAIR, AND WHAT FOLLOWS IT, ARE AS THE RULE SAYS: where this device could not sign, the transaction was not sent, Home took the tab by itself, once, by its own round, and brought it back to the same place with keys that stand, the vault's own page asking only where it must; done again, it went through; a round that went well bought the next, a round that was left bought none and the note's press made it; an address typed by hand asked for nothing; and after a sign-out the person was left at a passkey question with nothing sent", async () => {
+// ITS KEY WENT ONCE MORE, IN A TAB THAT NEVER USED THE PASSKEY: the other end of the ten-minute rule, made on purpose
+// (the words above the step before this one). The tab of the log-in is closed and A NEW TAB of the same browser is
+// opened at the wallet in Home: Home is the account there too (the browser's session, and the keys under Home's pages
+// that the round before placed), a token is created, and THE NEW TAB KEEPS NO NOTE OF WHAT A PASSKEY UNLOCKED (held,
+// in the step's preparation: `handleNoteAge`). Then the other browser replaces the signing key ONCE MORE, and "Create
+// token" is pressed in the new tab. Home takes a tab by itself once for an account (the tab's own list), and this tab
+// was never taken. HELD: the vault's own page asks, once, and before the passkey is asked for; THE PASSKEY IS USED
+// ONCE; the page then SHOWS; the tab is back at the same place; done again, the token is created with the present
+// key. TOLD, NOT HELD: whether the passkey's request named the passkey wanted (`narrowed`, in the round's words).
+// (THE WALK'S DEVICE: a passkey is one page's there, so the new tab is given the device's passkeys as a sign-up's
+// window is, signup-steps.mjs `equip`, and the walk's ears. A person's browser has one device for every tab.)
+// NOT BEGUN where the step before ended with this device not signing in Home (`loggedInSigns`): what a new tab would
+// meet there is another state, and the step says so and walks nothing.
+await step(h, `ITS KEY WENT ONCE MORE, IN A TAB THAT NEVER USED THE PASSKEY: ${H}, which only logged in to this browser, is at the wallet in Home in A NEW TAB of it (the tab of the log-in is closed) and creates a token there; then ${H}'s signing key is replaced in the other browser once more ("Sign out other devices"), and "Create token" is pressed in the new tab: the transaction is not sent, Home takes the tab by itself by its own round, THE VAULT'S OWN PAGE ASKS, once, AND BEFORE THE PASSKEY IS ASKED FOR, THE PASSKEY IS USED ONCE, the page then SHOWS, and the tab is back at the same place with keys that stand; done again, the token is created. WHAT COMES IS TOLD HERE AS IT IS FOUND (with the road visit by visit, and whether the passkey's request named the passkey wanted: told, not held), and is held against the rule in the step after the pair`, async () => {
+    const which = "the key replaced on another device once more, in a tab that never used the passkey";
+    if (!loggedInSigns) return notBegun(which, "in the tab of the log-in, the step before this one, done again in Home did not go through: what this device signs with is not known, and a new tab would not begin where this step must");
+    const at = await preparing(`a new tab of this browser at the wallet in Home as ${H}, a token created there, and no note in the tab of what a passkey unlocked`, async () => {
+        const first = h.page;
+        const tab = await h.context.newPage();
+        Object.assign(h, await equip(h, tab, false, { cdp: h.cdp, authenticatorId: h.authenticatorId }));
+        h.page = tab;
+        await first.close();
+        const stands = await signsInHome(h, H);
+        check((await sessionSub(h, "home")) === H, `in the new tab, Home's session in this browser is ${await sessionSub(h, "home")}`);
+        const note = await handleNoteAge(h.page);
+        check(note === null, `the new tab keeps a note of what a passkey unlocked, ${note} ms old: it is not a tab that never used the passkey`);
+        return stands;
+    });
+    await preparing(`"Sign out other devices" pressed for ${H} in the other browser once more`, () => keyReplacedIn(h2, H, h2.password));
+    const round = await keyWentWhereLoggedIn(h, H, h2.password, at, which, () => ({
+        said: "THIS TAB NEVER USED THE PASSKEY (it keeps no note of what one unlocked), so HELD: the yes is followed by the passkey, once, and the page then shows",
+        what: "what followed the yes, in a tab that never used the passkey (the passkey, once, and then shown)",
+        wanted: THEN_THE_PASSKEY,
+        fault: YES_IS_ENOUGH,
+    }));
+    return `${H}'s key was replaced on the other browser once more, and the press was made in a new tab of this one. ${round.line}`;
+});
+
+await step(f, "HOME'S OWN PAIR, AND WHAT FOLLOWS IT, ARE AS THE RULE SAYS: where this device could not sign, the transaction was not sent, Home took the tab by itself, once, by its own round, and brought it back to the same place with keys that stand, the vault's own page asking only where it must; where the account's key had been replaced on another device it asked first, and then, inside ten minutes of the passkey's last use in that tab, the person's yes was enough, and otherwise their passkey was asked for, once; done again, it went through; a round that went well bought the next, a round that was left bought none and the note's press made it; an address typed by hand asked for nothing; and after a sign-out the person was left at a passkey question with nothing sent", async () => {
     check(notAsRuled.length === 0, notAsRuled.join(" | "));
     return "all of them";
+});
+
+// A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK: THE VAULT'S OWN PAGE SHOWS, AND DOES NOT ASK. The
+// person typed the account's name on the sign-in page's first screen and pressed "Log in", on the way into the wallet
+// at its own address, in a browser new to the account, whose device has its passkey: the other device of the step
+// "ITS KEY WENT", where the log-in is made and what it met is read (`typedLogIn`). The press is their choice of the
+// account for the app, and the sign-in page says so to the vault's own page, which then SHOWS "<app> can now use
+// <account>", once, and asks nothing.
+// THE SIGN-IN PAGE SAYS IT ONLY FOR A LOG-IN A PERSON PRESSED FOR (Supervisor ui src/sign-in/main.ts `signIn`,
+// once-more.ts `pressedLogIn`): where it asks for the passkey by itself nobody chose anything, and the vault's own
+// page asks what it asks. So the press has to say that it is one. A first screen whose "Log in" did not say it would
+// leave the person who has just chosen with "Let <app> use <account>?": this line is red then, at "ASKED".
+// HELD HERE, IN A STEP OF ITS OWN AND THE WALK'S LAST: the step in which the log-in is made is about the round that
+// follows it, and a step that fails ends the walk, so a failure of this line costs no other line its judgement. (And
+// what the log-in met is told in that step's line, where that step ends: a walk that ends between the two has said it.)
+// TOLD, NOT HELD: the road, visit by visit, and how often the node was asked to keep a note that an account was
+// chosen for an app, and to give one up.
+await step(g2, `A LOG-IN A PERSON PRESSED FOR, INTO AN APP THAT IS NOT THE DOCK: in a browser new to ${G}, whose device has ${G}'s passkey, ${G}'s name was typed on the sign-in page's first screen and "Log in" pressed, on the way into ${wallet} at its own address (the other device of the step "ITS KEY WENT", where that was done): the vault's own page SHOWS that ${wallet} can now use ${G}, once, and ASKS nothing`, async () => {
+    const { grants } = typedLogIn;
+    check(
+        grants.length === 1 && grants[0].kind === "shown" && grants[0].title === `${wallet}.${rootName} can now use ${G}`,
+        `${typedLogInMet()}, where it shows "${wallet}.${rootName} can now use ${G}", once, and asks nothing: the person pressed for this log-in (${typedLogInRoad()})`,
+    );
+    return `it showed that, once, and asked nothing. TOLD, NOT HELD: ${typedLogInRoad()}`;
 });
 
 // (With PLANTS=1: the wrong-expectation lines, and a run in which one of them was not reached or not red fails.)
