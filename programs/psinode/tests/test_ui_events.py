@@ -20,6 +20,9 @@ import testutil
 import unittest
 import urllib3
 import websockets
+# (named for itself: `import websockets` alone does not load it in every
+# version of the module, and a case run alone would not find it)
+import websockets.exceptions
 from name import account_to_number
 from predicates import *
 from services import AuthSig, Transact

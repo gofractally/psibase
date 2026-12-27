@@ -160,6 +160,9 @@ set_tests_properties(RecentBlocksTests PROPERTIES TIMEOUT 120)
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE
     PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json"
+    # The rows of an account's code entries (native table 34), each as a
+    # put record of a delta
+    PSIBASE_CODE_ENTRIES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/code-entries.json"
     # `events-root`: the rows of an events database and its root
     PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
@@ -210,6 +213,9 @@ target_compile_definitions(PsizamTests PRIVATE
     PSIBASE_HOST_API_TABLE="${ROOT_SOURCE_DIR}/doc/consensus/host-api.json"
     PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json"
     PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json"
+    # The rows of an account's code entries (native table 34), each as a
+    # service's put: the Rust node runs the same file.
+    PSIBASE_CODE_ENTRIES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/code-entries.json"
     # The byte forms of index requests and the known answers of the host
     # function sha256, written by the Rust node's test index_bytes_vectors.
     PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
