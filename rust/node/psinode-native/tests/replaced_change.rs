@@ -2813,3 +2813,160 @@ fn a_put_is_asked_with_the_nodes_own_number_of_the_block() {
         Some(producers(&["a", "b"], None))
     );
 }
+
+/// A CHANGE TAKEN BACK IN THE BLOCK THAT ASKED FOR IT WAS NEVER ASKED FOR
+/// (doc/consensus/header-v2.md, L6: "A change asked for in the block
+/// being built is not announced yet; the same block may ask again"). A
+/// change is pending from the block whose header announces it, and a
+/// header is made where the block ends, from the row as the block leaves
+/// it. So until then a service that asked for a change may ask for
+/// another in its place, or for none: the block announces what the row
+/// holds when it ends, and a change that was taken back leaves nothing
+/// behind. (Once a header has announced a change, the same put in a later
+/// block is refused: "a change of consensus is pending",
+/// `a_block_asked_for_producers_and_a_verify_service_announces_the_producers`.)
+///
+/// What the run shows.
+///
+/// - A later block that is asked for producers and then for none: both
+///   puts are taken, the row is to the byte the row the node began the
+///   block with, and the block announces nothing. A node that is sent the
+///   header takes it. The block after it begins with no change pending.
+/// - That block is asked for producers, for none, and for other
+///   producers: it announces the last, numbered for itself, and a node
+///   that is sent the header takes it.
+/// - A block in which a verify service is installed, asked for producers
+///   and then for none: it announces the verify service, with its code,
+///   as a block does that was asked for no producers (L5: a block that
+///   is asked for a change of the producers announces nothing of the
+///   verify services; this one, where it ends, is not).
+/// - A chain's first block, asked for producers and then for none: the
+///   node makes the block's change where the block ends, with the block's
+///   own producer as the one producer, as for a first block that was
+///   asked for nothing.
+#[test]
+fn a_change_taken_back_in_the_block_that_asked_for_it_was_never_asked_for() {
+    let x = verify_code(1);
+    let status_of = |bc: &Rc<BlockContext>| -> StatusRow {
+        bc.db
+            .kv_get(StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("a status row")
+    };
+    let three = |bc: &Rc<BlockContext>| {
+        Producing::ask(bc, |consensus| {
+            consensus.data = producers(&["a", "b", "c"], None)
+        })
+    };
+    // The row with no change asked for, whatever it has now.
+    let none = |bc: &Rc<BlockContext>| {
+        let mut row = status_of(bc);
+        row.consensus.next = None;
+        Put::Status(row)
+    };
+
+    // Asked for and taken back, and nothing else.
+    let mut node = Producing::new("change-taken-back");
+    let state2 = node.chain.get_head_state().clone();
+    let bc = node.start();
+    let begun = status_of(&bc);
+    let bytes = Producing::status_bytes(&bc);
+    assert_eq!(begun.consensus.next, None);
+    assert_eq!(
+        node.try_put(&bc, &[three(&bc)]),
+        Ok(()),
+        "block 3: producers are asked for"
+    );
+    assert_eq!(
+        status_of(&bc).consensus.next.map(|next| next.blockNum),
+        Some(3)
+    );
+    assert_eq!(
+        node.try_put(&bc, &[none(&bc)]),
+        Ok(()),
+        "block 3: the change is taken back"
+    );
+    assert_eq!(Producing::status_bytes(&bc), bytes);
+    let (header3, state3) = node.finish(bc);
+    let state3 = state3.expect("block 3 is produced");
+    assert_eq!(header3.newConsensus, None);
+    assert_eq!(
+        state3.next_producers_block_num,
+        state2.next_producers_block_num
+    );
+    node.follow(&state2, &header3).unwrap();
+    assert_eq!(node.stored_head(), 3);
+
+    // The block after it: no change is pending, and one may be asked for.
+    // Asked for, taken back, and another asked for: the last is announced.
+    let bc = node.start();
+    let begun4 = status_of(&bc);
+    assert_eq!(begun4.consensus.next, None);
+    assert_eq!(begun4.consensus.current, begun.consensus.current);
+    node.put(&bc, &[three(&bc)]);
+    node.put(&bc, &[none(&bc)]);
+    assert_eq!(status_of(&bc).consensus.next, None);
+    let two = Producing::ask(&bc, |consensus| {
+        consensus.data = producers(&["a", "b"], None)
+    });
+    assert_eq!(
+        node.try_put(&bc, &[two]),
+        Ok(()),
+        "block 4: other producers are asked for after the first were taken back"
+    );
+    let (header4, state4) = node.finish(bc);
+    let state4 = state4.expect("block 4 is produced");
+    assert_eq!(
+        header4
+            .newConsensus
+            .as_ref()
+            .map(|announced| &announced.data),
+        Some(&producers(&["a", "b"], None))
+    );
+    assert_eq!(services(&header4), []);
+    assert_eq!(state4.next_producers_block_num, 4);
+    node.follow(&state3, &header4).unwrap();
+    assert_eq!(node.stored_head(), 4);
+
+    // With a verify service installed in the block: the block ends as one
+    // that was asked for no producers, and announces the service.
+    let mut node = Producing::new("change-taken-back-x");
+    let state2 = node.chain.get_head_state().clone();
+    let bc = node.start();
+    node.put(&bc, &Producing::verify_service("verify-x", &x));
+    node.put(&bc, &[three(&bc)]);
+    assert_eq!(
+        node.try_put(&bc, &[none(&bc)]),
+        Ok(()),
+        "block 3, a verify service installed: the change is taken back"
+    );
+    let (header3, state3) = node.finish(bc);
+    assert!(state3.is_some(), "block 3 is produced");
+    assert_eq!(services(&header3), [account("verify-x")]);
+    assert_eq!(code_hashes(&header3), Some(vec![stored_hash(&x)]));
+    assert_eq!(names(&header3), 1);
+    node.follow(&state2, &header3).unwrap();
+
+    // A chain's first block: the node's own change of the block is what
+    // the block ends with.
+    let node = Producing::with_first_block("first-block-taken-back", |node, bc| {
+        assert!(status_of(bc).consensus.next.is_some());
+        node.put(bc, &[three(bc)]);
+        assert_eq!(
+            node.try_put(bc, &[none(bc)]),
+            Ok(()),
+            "the first block: the change is taken back"
+        );
+        assert_eq!(status_of(bc).consensus.next, None);
+    });
+    assert_eq!(node.stored_head(), 2);
+    let head = node.chain.get_head_state().clone();
+    assert_eq!(
+        head.info
+            .header
+            .newConsensus
+            .as_ref()
+            .map(|announced| &announced.data),
+        Some(&producers(&["a"], None))
+    );
+}
