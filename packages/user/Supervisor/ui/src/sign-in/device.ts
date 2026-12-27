@@ -739,7 +739,7 @@ export interface KeptKeyDoors {
  * WHAT IS KEPT HERE FOR `account`, AND WHETHER IT IS A KEY THE ACCOUNT NO LONGER HAS (main.ts `keptKey`).
  * `vault`: the frame's own answer, as it gave it. `replaced`: `keptKeyReplaced`, of what is kept ON THE DEVICE
  * (`keyKeptOnDevice`). `apart`: the frame does not see the vault's own storage; the caller says so only for the rule
- * that asks it of the device (quiet-entry.ts rule 6), and false leaves everything by the frame's answer alone.
+ * that asks it of the device (quiet-entry.ts rule 7), and false leaves everything by the frame's answer alone.
  * The account's key record is read only where a key is kept on the device and this browser's record has the
  * account; where it cannot be read, nothing is said of "replaced". A frame that cannot be asked at all is the
  * caller's failure.

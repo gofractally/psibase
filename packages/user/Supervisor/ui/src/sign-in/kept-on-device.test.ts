@@ -1,5 +1,5 @@
 // WHAT IS KEPT ON THE DEVICE, where the vault's frame under the sign-in page is kept apart from the vault's own
-// storage (quiet-entry.ts rule 6; gofractally/psibase#3411).
+// storage (quiet-entry.ts rule 7; gofractally/psibase#3411).
 //
 // The frame says THAT it keeps a key of the account. In a browser where it sees the vault's own storage, that is the
 // vault's word. In one that keeps a framed page's storage apart (Safari) it speaks for itself alone, and once the
@@ -166,7 +166,7 @@ describe("`keptKeyOf` WHERE THE FRAME SEES THE VAULT'S OWN STORAGE, and the fram
     });
 });
 
-describe("THROUGH RULE 6, on a device that keeps the vault's storage apart and whose browser ended (an iPhone's everyday state)", () => {
+describe("THROUGH RULE 7, on a device that keeps the vault's storage apart and whose browser ended (an iPhone's everyday state)", () => {
     const quiet = { quiet: true, entered: true };
     const place = { app: "home", path: "/@tokens/send" };
     const noKey = new Error("No key for this account is kept in this browser (PUB_K1_5hLq4aBcDeFg…). Sign in again.");

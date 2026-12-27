@@ -1127,7 +1127,7 @@ const showNotAnApp = (name: string) => {
  * (device.ts `keptKeyOf`); this hands it the page's two doors.
  * `apart`: the vault's frame here does not see the vault's own storage, so its "no" is not the device's and this
  * page's own record speaks in its place (device.ts `keyKeptOnDevice`; gofractally/psibase#3411). SAID ONLY BY THE
- * DOCK'S QUIET ROUND (quiet-entry.ts rule 6: `enterApp`, `keptKeyOnDevice`). The roads of once-more.ts do not say
+ * DOCK'S QUIET ROUND (quiet-entry.ts rule 7: `enterApp`, `keptKeyOnDevice`). The roads of once-more.ts do not say
  * it: there the frame's answer alone decides, as it did.
  */
 const keptKey = (account: string, apart = false): Promise<{ vault: boolean | undefined; replaced: boolean }> =>
@@ -1136,7 +1136,7 @@ const keptKey = (account: string, apart = false): Promise<{ vault: boolean | und
         keysNow: (name) => fetchRecord(siblingOrigin("auth-sig"), name, loadGuestSession()?.token),
     });
 
-/** `keptKey` for the dock's quiet round that failed (quiet-entry.ts rule 6, `afterFailedEntry`): told whether the vault's frame here is kept apart, as `enterApp` asks it. */
+/** `keptKey` for the dock's quiet round that failed (quiet-entry.ts rule 7, `afterFailedEntry`): told whether the vault's frame here is kept apart, as `enterApp` asks it. */
 const keptKeyOnDevice = async (account: string) => keptKey(account, window.top === window && !(await vaultSharesStorage()));
 
 /** The account the first screen says, IN THIS DOCUMENT, that its keys were replaced (`showReplaced`). */
@@ -1189,7 +1189,7 @@ const enterApp = async (
         // (And for a login that failed for want of the key, in any round: see below.)
         const apart = (tellsVault(round) || forWantOfKey(e)) && window.top === window && !(await vaultSharesStorage());
         // NOT WHERE THE KEY KEPT HERE WAS REPLACED ELSEWHERE, in the dock's round at an app's place
-        // (gofractally/psibase#3411; quiet-entry.ts rule 6, asked before this one: `goesOnUnlessReplaced`). The node
+        // (gofractally/psibase#3411; quiet-entry.ts rule 7, asked before this one: `goesOnUnlessReplaced`). The node
         // takes no sign-in made before the key was replaced, so there is no kept login to go on with: the failure is
         // the caller's below, as in a browser with no vault's own page to go by, and `goToDestination` ends on this
         // page's screen for that state. (`keptKey` is asked only for such a round, and once more by the caller's rule.)
@@ -2319,7 +2319,7 @@ const begin = async () => {
     // THE KEYS OF `account` WERE REPLACED, AND THIS BROWSER'S ARE THE OLD ONES: said on the first screen, with the
     // account's name filled in and its passkey offered. ONE SCREEN FOR THE STATE, whoever found it: the accounts
     // (sent here with `why=replaced`), the page an app sent the visitor straight back to (once-more.ts), and the
-    // dock's quiet round at an app's place (quiet-entry.ts rule 6, sent here the accounts' way). The log-in pressed
+    // dock's quiet round at an app's place (quiet-entry.ts rule 7, sent here the accounts' way). The log-in pressed
     // on it is noted as such (`signIn`).
     // (The sentence names what that log-in asks for: the secret key of an account that signs in here with its key,
     // the key file of one whose key was brought in from a key file, the passkey of every other. once-more.ts

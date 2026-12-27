@@ -1,4 +1,4 @@
-// A device that was signed out from another one, and the dock's quiet round (quiet-entry.ts rule 6;
+// A device that was signed out from another one, and the dock's quiet round (quiet-entry.ts rule 7;
 // gofractally/psibase#3411): where the key kept here was replaced elsewhere, the round ends on the sign-in page's own
 // screen for that state, and everywhere else it goes back as it did.
 //
@@ -43,7 +43,7 @@ type Facts = {
     /** What `keyAgain` answers in a round a person pressed for. */
     keyAgain: boolean;
 };
-/** Everything rule 6 asks for holds. */
+/** Everything rule 7 asks for holds. */
 const all: Facts = { round: quiet, going: place, account: "alice", failure: noKey, vault: true, now: elsewhere, enter: {}, keyAgain: true };
 
 /** A page that is played: what it was told to do, in order, and the tab's storage as it is left. */
@@ -288,10 +288,10 @@ describe("the address the page sends itself to, and its arrival there", () => {
 });
 
 // A BROWSER THAT KEEPS THE VAULT'S STORAGE APART (Safari). There the round that could not make its login for want of
-// the key goes on without one, by the vault's own page (rule 2, gofractally/psibase#3208). Rule 6 is asked before it.
+// the key goes on without one, by the vault's own page (rule 2, gofractally/psibase#3208). Rule 7 is asked before it.
 //
 // NOT HELD HERE: the page's own line that asks it (main.ts `enterApp`'s catch). No test loads that page's main module.
-describe("RULE 6 IS ASKED BEFORE RULE 2 where the vault's storage is kept apart (`goesOnUnlessReplaced`)", () => {
+describe("RULE 7 IS ASKED BEFORE RULE 2 where the vault's storage is kept apart (`goesOnUnlessReplaced`)", () => {
     /** What `enterApp` is answered, and how often the vault's frame was asked for it. `apart`: there is a vault's own page to go by. */
     const answered = async (facts: Partial<Facts> & { apart?: boolean } = {}) => {
         const is = { ...all, apart: true, ...facts };
@@ -309,7 +309,7 @@ describe("RULE 6 IS ASKED BEFORE RULE 2 where the vault's storage is kept apart 
     /** The failure is the caller's, as where rule 2 never held; the vault's frame is not asked for that. */
     const notOn = { goesOn: false, asks: 0 };
 
-    it("ALL OF RULE 6 HOLDS: the round does NOT go on without a login. The failure is the caller's, and its rule ends on the screen", async () => {
+    it("ALL OF RULE 7 HOLDS: the round does NOT go on without a login. The failure is the caller's, and its rule ends on the screen", async () => {
         expect(await answered()).toEqual({ goesOn: false, asks: 1 });
         expect((await played()).does).toBe("replaced");
     });

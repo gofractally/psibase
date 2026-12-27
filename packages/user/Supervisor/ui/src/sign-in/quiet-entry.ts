@@ -213,7 +213,7 @@ export const goesStraightBack = (quiet: boolean, session: boolean): boolean => q
  */
 export const passingWords = (arrival: boolean, host?: string): [heading: string, line: string] => [arrival ? "One moment" : "Welcome back", host ? `Opening ${host}` : ""];
 
-// ------------------------------------------------------------------ rule 6
+// ------------------------------------------------------------------ rule 7
 
 /** Where a round is going, as the address says it and destination.ts took it: the app, and the path with its query. */
 export interface Going {
@@ -238,7 +238,7 @@ export const appPlaceInDock = (path: string): boolean => {
 };
 
 /**
- * RULE 6, ALL OF IT BUT THE KEY: whether the vault's frame is asked what it keeps for the account. Nobody pressed
+ * RULE 7, ALL OF IT BUT THE KEY: whether the vault's frame is asked what it keeps for the account. Nobody pressed
  * for the round, this page's record had the app entered as the account, the app is the dock, the path is an app's
  * place in it, and the login failed for want of the key.
  */
@@ -246,18 +246,18 @@ export const asksOfKeptKey = (round: QuietEntry, going: Going, failure: unknown)
     round.quiet && round.entered && going.app === DOCK_APP && appPlaceInDock(going.path) && forWantOfKey(failure);
 
 /**
- * RULE 6: whether the round ends on this page's screen for a kept key that was replaced, and not back at the dock.
+ * RULE 7: whether the round ends on this page's screen for a kept key that was replaced, and not back at the dock.
  * `replaced`: the vault's frame keeps a key of the account and it is one the account no longer has (device.ts
  * `keptKeyReplaced`, which is false wherever one of its facts is missing).
  */
 export const staysForReplaced = (round: QuietEntry, going: Going, failure: unknown, replaced: boolean): boolean => asksOfKeptKey(round, going, failure) && replaced;
 
 /**
- * RULE 6 IS ASKED BEFORE RULE 2 (main.ts `enterApp`): whether the round goes on although the app's login could not
- * be made. AS RULE 2 SAYS, EXCEPT IN RULE 6'S OWN STATE: there the round does not go on, the failure is the caller's,
+ * RULE 7 IS ASKED BEFORE RULE 2 (main.ts `enterApp`): whether the round goes on although the app's login could not
+ * be made. AS RULE 2 SAYS, EXCEPT IN RULE 7'S OWN STATE: there the round does not go on, the failure is the caller's,
  * and the caller's rule (`afterFailedEntry`) ends on the screen, as in a browser with no vault's own page to go by.
  * `keptKey`: what the vault's frame under this page keeps for the account (main.ts `keptKey`). It is asked only where
- * rule 2 holds and all of rule 6 but the key does; where it cannot be asked, the round goes on as it did.
+ * rule 2 holds and all of rule 7 but the key does; where it cannot be asked, the round goes on as it did.
  */
 export const goesOnUnlessReplaced = async (round: QuietEntry, going: Going, apart: boolean, failure: unknown, keptKey: () => Promise<{ replaced: boolean }>): Promise<boolean> => {
     if (!goesOnWithoutLogin(round, apart, failure)) return false;
@@ -309,7 +309,7 @@ export interface EntryPage {
  * THE APP'S LOGIN COULD NOT BE MADE ON THE WAY INTO IT (main.ts `goToDestination`): what the page does.
  *
  * - A ROUND NOBODY PRESSED FOR goes back to the page the visitor opened, with nothing asked: "back". EXCEPT by rule
- *   6: the quiet round's note for the tab goes and the page sends itself to its screen for a kept key that was
+ *   7: the quiet round's note for the tab goes and the page sends itself to its screen for a kept key that was
  *   replaced: "replaced". Nothing else is done there: nobody is sent on to the app, and no passkey is asked for. The
  *   vault is asked only where the rest of the rule holds; where it cannot be asked, back.
  * - A ROUND A PERSON PRESSED FOR is as it was: the account's passkey by the page's own guard ("key-again"), and
