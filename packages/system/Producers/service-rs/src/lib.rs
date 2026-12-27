@@ -344,6 +344,33 @@ pub mod tables {
             self.account
         }
     }
+
+    /// AN ACCOUNT A DECISION FROZE (`Change::Freeze`), with the auth
+    /// service that was taken from it. Written when the freeze is made
+    /// and erased when a decision unfreezes the account: `Unfreeze` is
+    /// for an account that has this record and for no other. (That
+    /// nobody can act as an account is not this: an account may have
+    /// been made so, and no decision gives it an auth service.)
+    #[table(name = "FrozenTable", index = 8)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Frozen {
+        pub account: AccountNumber,
+        pub was: AccountNumber,
+    }
+    impl Frozen {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -379,6 +406,7 @@ pub mod service {
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
     const NO_REGISTRATION: &str = "only an account that has registered a node says who runs it";
+    const NO_DECISION_FROZE: &str = "was not frozen by a decision of the producers";
     const BY_DECISIONS: &str = "the producers are changed by their own decisions";
     // (of a kind that is declared and not built yet: gone with the last)
     const NOT_DECIDED_HERE_YET: &str = "this kind of change is not decided here yet";
@@ -1011,7 +1039,8 @@ pub mod service {
                 if now.names.contains(name) {
                     return Err(format!("{} is already a producer", name));
                 }
-                seat_of_candidate(*name).map(|_| ())
+                seat_of_candidate(*name)?;
+                somebody_acts_as(*name)
             }
             Change::Remove(name) => {
                 if !now.names.contains(name) {
@@ -1038,6 +1067,7 @@ pub mod service {
                     // (a producer in force keeps its seat)
                     if !now.names.contains(name) {
                         seat_of_candidate(*name)?;
+                        somebody_acts_as(*name)?;
                     }
                 }
                 if now.aggregate_finality && !*bft {
@@ -1076,41 +1106,61 @@ pub mod service {
                 )
             }
             Change::Freeze(account) => freezable(*account, now),
-            Change::Unfreeze(account) => match frozen(*account) {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(format!("{account} is not frozen")),
-                Err(none) => Err(none),
+            Change::Unfreeze(account) => match frozen_by_decision(*account) {
+                Some(_) => Ok(()),
+                None => Err(format!("{account} {NO_DECISION_FROZE}")),
             },
             Change::Upgrade { .. } | Change::GoBack(_) => Err(NOT_DECIDED_HERE_YET.into()),
         }
     }
 
-    // Whether `account` is frozen; `Err` where it is no account. Asked
-    // of the accounts service, which freezes an account by giving it the
-    // auth service that takes no transaction: an account that has
-    // another is not frozen. (No service reads another's rows, and the
-    // accounts service has no action that says "frozen": an account
-    // that was MADE with that auth service reads as frozen here. To
-    // freeze it changes nothing, and so does to unfreeze it.)
-    fn frozen(account: AccountNumber) -> Result<bool, String> {
+    // The auth service of `account`; `Err` where it is no account. Asked
+    // of the accounts service (no service reads another's rows).
+    fn auth_of(account: AccountNumber) -> Result<AccountNumber, String> {
         match accounts::Wrapper::call().getAccount(account) {
-            Some(row) => Ok(row.authService == AUTH_NONE),
+            Some(row) => Ok(row.authService),
             None => Err(format!("{account} is not an account")),
         }
+    }
+
+    // NOBODY CAN ACT AS an account whose auth service is the one that
+    // takes no transaction. That is what is true of it, whoever made it
+    // so: a decision that froze it (it then has a record here), or its
+    // making. `Err` where nobody can act as `account`, or it is none.
+    //
+    // Asked of whoever would become a producer: the producers' joint
+    // account asks each producer's account in turn, and one that cannot
+    // answer stops every joint act (gofractally/psibase#3450).
+    fn somebody_acts_as(account: AccountNumber) -> Result<(), String> {
+        if auth_of(account)? == AUTH_NONE {
+            return Err(format!("nobody can act as {account}"));
+        }
+        Ok(())
+    }
+
+    // The record of `account` as a decision froze it, if one did.
+    fn frozen_by_decision(account: AccountNumber) -> Option<Frozen> {
+        FrozenTable::read().get_index_pk().get(&account)
     }
 
     // Whether a decision may freeze `account`. Not the accounts the road
     // of a decision runs through (`as_owned`: `root`, the joint account,
     // this service's own, and the accounts service's, which is the one
     // that unfreezes): a decision that froze one of them could not be
-    // undone by any other. Not a producer, in force or in a set that is
-    // decided and waiting: its vote is counted, so it is removed first.
+    // undone by any other. Not an account nobody can act as already: one
+    // a decision froze, or one that is so for another reason, which no
+    // decision would then give back what it had. Not a producer, in
+    // force or in a set that is decided and waiting: its vote is
+    // counted, so it is removed first.
     fn freezable(account: AccountNumber, now: &InForce) -> Result<(), String> {
         if [ROOT, STRONG, get_service(), ACCOUNTS].contains(&account) {
             return Err(format!("{account} is not frozen by a decision"));
         }
-        if frozen(account)? {
-            return Err(format!("{account} is frozen already"));
+        if auth_of(account)? == AUTH_NONE {
+            return Err(match frozen_by_decision(account) {
+                Some(_) => format!("{account} is frozen already"),
+                None => format!("nobody can act as {account} already"),
+            });
         }
         if now.names.contains(&account) || next_producers().iter().any(|p| p.name == account) {
             return Err(format!("{account} is a producer: it is removed first"));
@@ -1212,11 +1262,28 @@ pub mod service {
             Change::MaxUiEvents(count) => {
                 as_owned(transact::Wrapper::pack_from(transact::SERVICE).setMaxUiEvents(*count));
             }
+            // What is taken from the account is kept here, and leaves
+            // with the unfreeze: the accounts service keeps its own
+            // record to put it back from, which no other service reads.
             Change::Freeze(account) => {
+                let was = auth_of(*account).unwrap_or_else(|none| abort_message(&none));
                 as_owned(accounts::Wrapper::pack_from(ACCOUNTS).freeze(vec![*account], None));
+                FrozenTable::read_write()
+                    .put(&Frozen {
+                        account: *account,
+                        was,
+                    })
+                    .unwrap();
             }
             Change::Unfreeze(account) => {
+                let Some(record) = frozen_by_decision(*account) else {
+                    abort_message(&format!("{account} {NO_DECISION_FROZE}"))
+                };
                 as_owned(accounts::Wrapper::pack_from(ACCOUNTS).unfreeze(vec![*account], None));
+                if let Err(still) = somebody_acts_as(*account) {
+                    abort_message(&still)
+                }
+                FrozenTable::read_write().remove(&record);
             }
             Change::Upgrade { .. } | Change::GoBack(_) => abort_message(NOT_DECIDED_HERE_YET),
         }

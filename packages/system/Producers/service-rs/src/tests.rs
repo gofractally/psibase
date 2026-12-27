@@ -2188,7 +2188,10 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     refused(Change::Unfreeze(Y), &format!("yolanda {NO_DECISION_FROZE}"))?;
     let nobody = account!("nobodys");
     refused(Change::Freeze(nobody), "nobodys is not an account")?;
-    refused(Change::Unfreeze(nobody), &format!("nobodys {NO_DECISION_FROZE}"))?;
+    refused(
+        Change::Unfreeze(nobody),
+        &format!("nobodys {NO_DECISION_FROZE}"),
+    )?;
     // An account MADE so that nobody can act as it: no decision froze
     // it, so none unfreezes it, and none freezes what is so already.
     let made = account!("madeso");
@@ -2196,7 +2199,10 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
         .newAccount(made, AUTH_NONE, NewAccountMode::RequireNew)
         .get()?;
     assert_eq!(auth_service_of(&chain, made), AUTH_NONE);
-    refused(Change::Unfreeze(made), &format!("madeso {NO_DECISION_FROZE}"))?;
+    refused(
+        Change::Unfreeze(made),
+        &format!("madeso {NO_DECISION_FROZE}"),
+    )?;
     refused(Change::Freeze(made), "nobody can act as madeso already")?;
     assert_eq!(taken_from(&chain, made), None);
     refused(Change::Freeze(B), "bob is a producer: it is removed first")?;
