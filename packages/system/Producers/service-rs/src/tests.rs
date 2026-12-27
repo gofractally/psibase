@@ -1890,6 +1890,11 @@ fn producers_reach_a_root_owned_account_by_two_run_as(
     assert_eq!(auth_service_of(&chain, ROOT), AUTH_DELEGATE);
     assert_eq!(owner_of(&chain, ROOT), Some(STRONG));
     assert_eq!(auth_service_of(&chain, STRONG), PRODUCERS);
+    // (This service's own account is one of those `root` owns: what the
+    // producers decide for a system account's code, they decide for
+    // this app's too.)
+    assert_eq!(auth_service_of(&chain, PRODUCERS), AUTH_DELEGATE);
+    assert_eq!(owner_of(&chain, PRODUCERS), Some(ROOT));
     assert_eq!(snapshot_interval(&chain), Some(0));
 
     // One `runAs`, as `transact` at once: this service's account is not
