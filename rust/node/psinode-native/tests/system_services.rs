@@ -4863,6 +4863,311 @@ fn a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_bef
     chain.finish(bc);
 }
 
+// TRANSACT IS TOLD WHICH SERVICE BILLS. Its row names the billing
+// service's account, and no row means that nothing bills: no call is made
+// and nothing is stored for it. One action writes the row,
+// `setBillingService(service)`, with an account or with none, and only the
+// account `transact` sends it. One action reads it, `getBillingService`.
+// The calls Transact makes of a billing service go to the account the row
+// names, and the one action it takes from a billing service
+// (`systemWrite`) it takes from that account alone.
+//
+// NO NAME IS IN THE SERVICE'S CODE. Before this the service called the
+// account `vserver` and took `resMonitoring` and `systemWrite` from that
+// name alone: on a chain where nobody installed a billing service, whoever
+// held the account `vserver` was trusted with both.
+//
+// What these tests show and what they do not: the chain has, at `vserver`
+// AND at `biller`, a module that takes every call, does nothing and answers
+// nothing ([`answers`]); what Transact called is read from a transaction's
+// trace. The Transact is the Rust build. The queue service, which asks a
+// billing service whether a transaction may be offered, has a C++ build
+// only and is not on these chains.
+
+/// The methods of every call of an action of `service` that a
+/// transaction's trace holds, in the order they were made.
+fn calls_of(trace: &psibase::TransactionTrace, service: &str) -> Vec<MethodNumber> {
+    fn within(trace: &psibase::ActionTrace, service: AccountNumber, out: &mut Vec<MethodNumber>) {
+        if trace.action.service == service {
+            out.push(trace.action.method);
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                within(inner, service, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for trace in &trace.action_traces {
+        within(trace, account(service), &mut out);
+    }
+    out
+}
+
+fn methods(names: &[&str]) -> Vec<MethodNumber> {
+    names.iter().map(|name| MethodNumber::from(*name)).collect()
+}
+
+/// The arguments of `setBillingService`: this account, or none.
+fn billing_of(service: Option<&str>) -> Vec<u8> {
+    psio::to_pssz(&(service.map(account),))
+}
+
+/// What `getBillingService` answers, in a block of its own.
+fn billing_service(chain: &mut Chain) -> Option<AccountNumber> {
+    let answer = chain
+        .call_started("alice", "transact", "getBillingService", Vec::new())
+        .expect("getBillingService answers");
+    psio::from_pssz(&answer).unwrap()
+}
+
+/// What stands at the place of Transact's row that names the billing
+/// service (the one row of its table 1), if anything does.
+fn billing_row(chain: &Chain) -> Option<Vec<u8>> {
+    let bc = chain.block();
+    bc.db
+        .kv_get_raw(
+            DbId::Service,
+            &psio::to_key(&(psibase::TRANSACTION_SERVICE, 1u16, 0u8)),
+        )
+        .unwrap()
+        .map(|row| row.to_vec())
+}
+
+/// A chain as [`chain_of_alice`] makes it, with the module that takes
+/// every call ([`answers`]) at `vserver` and at `biller`. Its boot sets
+/// `billing` as the billing service, as the account `transact`, where one
+/// is given.
+fn chain_with_two_billers(name: &str, billing: Option<&str>) -> Chain {
+    let more = vec![("vserver", 0, answers(None)), ("biller", 0, answers(None))];
+    Chain::with_services(name, transact_wasm(), true, more, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let mut actions = vec![
+            action("accounts", "accounts", "init", Vec::new()),
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account("alice"),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            ),
+        ];
+        if billing.is_some() {
+            actions.push(action(
+                "transact",
+                "transact",
+                "setBillingService",
+                billing_of(billing),
+            ));
+        }
+        actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+        push(bc, boot, actions).unwrap();
+    })
+}
+
+/// One block of `chain`: the trace of its start (`startBlock`), and the
+/// trace of one transaction of alice's in it, which is applied.
+fn a_block_and_a_transaction(
+    chain: &mut Chain,
+) -> (psibase::TransactionTrace, psibase::TransactionTrace) {
+    let bc = chain.block();
+    let start = bc.call_start_block().unwrap();
+    let asks = action(
+        "alice",
+        "accounts",
+        "getAuthOf",
+        psio::to_pssz(&(account("alice"),)),
+    );
+    let (trace, result) = bc.push_transaction(signed(tapos_of(chain, 5), vec![asks]), true, true);
+    result
+        .map_err(|e| e.what())
+        .expect("the transaction is applied");
+    chain.finish(bc);
+    (start, trace)
+}
+
+// NO ROW, NO CALL: a chain that set no billing service calls none, though
+// a service stands at `vserver` and another at `biller`, and its
+// transactions run. The clock is not read either (`cpu-limit`).
+// FAULTS this fails from: a call made to the account `vserver` because it
+// is there; a transaction refused for want of a billing service; no
+// action that tells which service bills.
+#[test]
+fn a_chain_that_set_no_billing_service_calls_none() {
+    let mut chain = chain_with_two_billers("billing-none-set", None);
+    assert_eq!(billing_service(&mut chain), None);
+    let (start, trace) = a_block_and_a_transaction(&mut chain);
+    for service in ["vserver", "biller", "cpu-limit"] {
+        assert_eq!(
+            calls_of(&start, service),
+            Vec::new(),
+            "{service}, at the start"
+        );
+        assert_eq!(calls_of(&trace, service), Vec::new(), "{service}");
+    }
+}
+
+// ONLY THE ACCOUNT `transact` SETS THE BILLING SERVICE: every other sender
+// is refused, the service that would be set and the account `vserver`
+// among them, and what was set stays as it was. Set by `transact`, the
+// reading action tells the account; set to none, it tells none again.
+// And the door of before is closed: `resMonitoring`, which the service
+// took from the account `vserver`, turns nothing on.
+// FAULTS this fails from: the action taken from the service that is to
+// bill, or from the name `vserver`; `resMonitoring` still taken; the row
+// kept, with a mark for "off", where none was set.
+#[test]
+fn only_the_account_transact_sets_the_billing_service() {
+    let mut chain = chain_with_two_billers("billing-who-sets", None);
+    assert_eq!(billing_row(&chain), None);
+    for sender in ["alice", "vserver", "biller", "accounts"] {
+        refused_by(
+            "transact",
+            chain.call_started(
+                sender,
+                "transact",
+                "setBillingService",
+                billing_of(Some("biller")),
+            ),
+            "Wrong sender",
+        );
+        assert_eq!(billing_service(&mut chain), None, "{sender}");
+    }
+    assert!(chain
+        .call_started(
+            "vserver",
+            "transact",
+            "resMonitoring",
+            psio::to_pssz(&(true,))
+        )
+        .is_err());
+    assert_eq!(billing_service(&mut chain), None);
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(calls_of(&trace, "vserver"), Vec::new());
+
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("biller"))
+        ),
+        Ok(Vec::new())
+    );
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+    assert!(billing_row(&chain).is_some());
+    // (whoever else asks is still refused, and it stays)
+    refused_by(
+        "transact",
+        chain.call_started("biller", "transact", "setBillingService", billing_of(None)),
+        "Wrong sender",
+    );
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(None)
+        ),
+        Ok(Vec::new())
+    );
+    assert_eq!(billing_service(&mut chain), None);
+    // No row is left: none means that the place of the row is empty.
+    assert_eq!(billing_row(&chain), None);
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(calls_of(&trace, "biller"), Vec::new());
+}
+
+// THE CALLS GO TO THE ACCOUNT THE ROW NAMES, which is not `vserver` here:
+// the same calls as before, in the same order, at the start of a block and
+// in a transaction, and none to `vserver`, which stands beside it.
+// FAULTS this fails from: a call still made to the account `vserver`; a
+// call left out for a service of another name; the block's start not told.
+#[test]
+fn the_calls_of_billing_go_to_the_service_that_is_set() {
+    let mut chain = chain_with_two_billers("billing-by-name", Some("biller"));
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+    let (start, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(
+        calls_of(&start, "biller"),
+        methods(&["notifyBlock", "finishTx"]),
+        "at the start of a block"
+    );
+    assert_eq!(
+        calls_of(&trace, "biller"),
+        methods(&[
+            "prestartTx",
+            "setBillableAcc",
+            "useNetSys",
+            "useCpuSys",
+            "finishTx"
+        ]),
+        "in a transaction"
+    );
+    assert_eq!(calls_of(&start, "vserver"), Vec::new());
+    assert_eq!(calls_of(&trace, "vserver"), Vec::new());
+
+    // Set to another account, the next transaction's calls go there.
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("vserver"))
+        ),
+        Ok(Vec::new())
+    );
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(calls_of(&trace, "biller"), Vec::new());
+    assert_eq!(calls_of(&trace, "vserver").len(), 5);
+}
+
+// `systemWrite` IS TAKEN FROM THE BILLING SERVICE THAT IS SET, AND FROM
+// NOBODY WHERE NONE IS: the mark that what is stored is the system's own
+// and nobody's charge.
+// FAULTS this fails from: the mark taken from the account `vserver`
+// whatever is set; taken from anybody where no billing service is set.
+#[test]
+fn only_the_billing_service_that_is_set_marks_a_system_write() {
+    let on = || psio::to_pssz(&(true,));
+    let mut chain = chain_with_two_billers("billing-system-write", None);
+    for sender in ["vserver", "biller", "alice"] {
+        refused_by(
+            "transact",
+            chain.call_started(sender, "transact", "systemWrite", on()),
+            "Wrong sender",
+        );
+    }
+    assert_eq!(
+        chain.call_started(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(Some("biller"))
+        ),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        chain.call_started("biller", "transact", "systemWrite", on()),
+        Ok(Vec::new())
+    );
+    for sender in ["vserver", "alice", "transact"] {
+        refused_by(
+            "transact",
+            chain.call_started(sender, "transact", "systemWrite", on()),
+            "Wrong sender",
+        );
+    }
+}
+
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
 // (gofractally/psibase#2720; the C++ service's cases are "Transact applied:
 // ..." in packages/system/Transact/test/Transact-test.cpp). `applied` names
