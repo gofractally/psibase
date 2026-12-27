@@ -32,8 +32,14 @@ export default defineConfig((config) => ({
         minify: true,
         sourcemap: false,
         modulePreload: false,
+        // TWO PAGES: the Accounts page, and the approval page (approve.html),
+        // which the site gives under its own name (a name with an extension
+        // is never answered with the single page).
         rollupOptions: {
-            input: { main: path.resolve(appDirectory, "index.html") },
+            input: {
+                main: path.resolve(appDirectory, "index.html"),
+                approve: path.resolve(appDirectory, "approve.html"),
+            },
         },
     },
 }));
