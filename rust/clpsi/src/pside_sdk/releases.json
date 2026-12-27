@@ -21,28 +21,5 @@
         "executable": "96ccff3071c5654976246efb7f45ff05e2c694056a599587c4354f089132ceb7"
       }
     }
-  },
-  {
-    "version": "0.2.0-rc.1",
-    "packs": "v0.1.0-rc.1",
-    "profiles": {
-      "cargo": "20357599b0100bab02ab83b20f73098b5c361cefba366e792b6244efa8b0d753",
-      "cpp": "8f41d465a5ed6743bb9d0f41d359372bc2b6287ac5ffe51b34be646a8d664857",
-      "rust": "ddd80a7c7338e83688412433fe725458146e91aac4b4da85e1433726dfe34aa1",
-      "self": "a5624c129cb7da2a6e810fb7e3dfd09238101a2a142470b64bae9c63bf2581de",
-      "web": "eaded629ecda56449d15237a9435ff1e3b27c465743f3d6dcd1a691dd89efefb"
-    },
-    "targets": {
-      "macos-arm64": {
-        "bytes": 26147369,
-        "archive": "901731dd897ccaf120bfafe03c139e9c1fb6b81d67e25beab25e94f1632b64c9",
-        "executable": "1b17a8c0cbf3857ac396c8df72c700fc49d8629b716f6dc6059886eb8abedcac"
-      },
-      "linux-x86_64": {
-        "bytes": 29685074,
-        "archive": "d70df6e5c0cf056dbc968ba8bb35b0cf65578b0206013359ddb3131feb26ef88",
-        "executable": "586f583071302d0a052e752ec38dfed9f47430ce7073c78d04a4f27959e4e75a"
-      }
-    }
   }
 ]
