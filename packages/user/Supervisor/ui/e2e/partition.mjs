@@ -53,7 +53,6 @@
 // is walked and before a browser is started.
 import crypto from "node:crypto";
 
-import { openLines } from "./open-lines.mjs";
 import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
 
 // BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
@@ -82,28 +81,26 @@ accounts({ A, B, C1, C2, D, E, F, G, H });
 // (After a sign-up, which ends in Home, an account's first entry into another app takes no passkey: the vault's own
 // page hands its frame under the sign-in pages the account's signing key in the visit in which it gives Home's pages
 // theirs, gofractally/psibase#3252. The three checks that were open for it are held as every other.)
-/** The check that is open for gofractally/psibase#3407 (the step "AFTER A SIGN-OUT"). */
-const TAKEN_AFTER_SIGN_OUT = "signed-out-elsewhere-taken-to-the-sign-in-page";
 const OPEN_CHECKS = {
     // OPEN (open-lines.mjs; gofractally/psibase#2905, which decides who leads the visitor there): a press in the wallet
     // that needs a key its pages do not hold, or one that no longer stands, leads nowhere; the person is told and left
     // on the page.
     "no-key-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with no key for \S+ under the wallet's pages: led nowhere, the page is still \/issuer$/] },
     "vault-locked-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with \S+'s vault locked: led nowhere, the page is still \/issuer$/] },
-    // OPEN (gofractally/psibase#3407): a tab of Home at the wallet's place that learns of a sign-out made in another
-    // tab is left there. The wallet's own page comes up for nobody and says where to sign in; it does not ask the dock
-    // for the round, so nobody is taken to the sign-in page.
-    [TAKEN_AFTER_SIGN_OUT]: { issue: "3407", says: [/^after a sign-out made in another tab, the tab at the wallet's place in Home was not taken to the sign-in page with nobody's press within \d+ ms: it stands at \/@\S+$/] },
 };
 openOn(OPEN_CHECKS);
+// (HELD, AND NO LONGER ON THAT LIST: a tab of Home at the wallet's place that learns of a sign-out made in another tab
+// is taken to the sign-in page with nobody's press. It was open for gofractally/psibase#3407, which is mended: inside
+// the dock the wallet's page for nobody asks the dock for the sign-in round. The first hold line of the step "AFTER A
+// SIGN-OUT".)
 
 // THE WRONG-EXPECTATION LINES (PLANTS=1), in the form of manage-keys.mjs beside this file, for the lines of the step
-// "AFTER A SIGN-OUT" that are made by `hold` and `heldOpen`: each is held as it is, and with PLANTS=1 a wrong
-// expectation is held too, in the same comparison at the same line, which must then turn red; the walk says so of
-// each and goes on. Such a walk ends well only if every wrong expectation was reached and turned its line red
-// (`wrongEnd`). WHAT THAT SHOWS, AND WHAT NOT: a line that held what is right is red for another expectation by
-// construction, so the run shows which of these lines it REACHED and what was read at each; and the open check's two
-// judgements, which are real. It does not show that a fault of the pages would be seen at them.
+// "AFTER A SIGN-OUT", which are made by `hold`: each is held as it is, and with PLANTS=1 a wrong expectation is held
+// too, in the same comparison at the same line, which must then turn red; the walk says so of each and goes on. Such
+// a walk ends well only if every wrong expectation was reached and turned its line red (`wrongEnd`). WHAT THAT SHOWS,
+// AND WHAT NOT: a line that held what is right is red for another expectation by construction, so the run shows
+// which of these lines it REACHED and what was read at each. It does not show that a fault of the pages would be seen
+// at them.
 const PLANTS = process.env.PLANTS === "1";
 /** Each wrong expectation that was held: its line, in words, and whether it turned red. */
 const wrong = [];
@@ -115,24 +112,6 @@ const hold = (what, found, wanted, fault) => {
     const red = !same(found, fault);
     wrong.push({ what, red });
     console.log(`     WRONG EXPECTATION, ${what}: ${JSON.stringify(fault)} held in place of ${JSON.stringify(wanted)}: ${red ? "RED at this line, as it must be" : "NOT RED: THIS LINE HOLDS NOTHING"}`);
-};
-/**
- * `held` (signin-lib.mjs), for a check on the walk's list of open ones, WITH ITS TWO WRONG LISTS, each judged by a list
- * of its own (open-lines.mjs), which leaves the run's list as it is: the same failure against a list that names other
- * words (`otherWords`), which must not come back open ("NOT AS LISTED"); and the check as if it held, against the
- * walk's own list, which must not come back open either ("NO LONGER OPEN").
- */
-const heldOpen = (id, ok, what, otherWords) => {
-    held(id, ok, what);
-    if (!PLANTS) return;
-    for (const [plant, judged] of [
-        [`the open check ${id}, failing as it does, against a list that says ${otherWords.map(String).join(", ")}`, openLines({ [id]: { ...OPEN_CHECKS[id], says: otherWords } }).judge(id, ok ? [] : [what])],
-        [`the open check ${id}, were it to hold, against the walk's own list`, openLines(OPEN_CHECKS).judge(id, [])],
-    ]) {
-        const red = !judged.open;
-        wrong.push({ what: plant, red });
-        console.log(`     WRONG EXPECTATION, ${plant}: ${red ? `RED at this line, as it must be ("${(judged.fails[0] ?? "").slice(0, 40)}...")` : "NOT RED: THIS LINE HOLDS NOTHING"}`);
-    }
 };
 /** For the walk's end with PLANTS=1: every wrong expectation that was held, RED or NOT RED, and whether the run ends well for them (at least one was held, and each turned its line red). */
 const wrongEnd = () => {
@@ -3078,15 +3057,16 @@ const notReached = [
 // transaction left the browser from the sign-out on). WHERE THE DOCK'S ROUND WITH THE REQUEST CAME and the vault's
 // own page was reached, it ASKED, once, for Home and this account: the still-asked case, walked. Where it did not
 // come, the walk's last lines say so and name the unit test that holds the case.
-// FIRST, WITH NOTHING PRESSED, ONE LINE THAT IS OPEN (gofractally/psibase#3407; `TAKEN_AFTER_SIGN_OUT`): the first tab
-// learns of the sign-out made in the other, and somebody at a place that needs an account is to be taken to the
-// sign-in page and brought back, with nobody's press. The wallet's own page comes up for nobody there and says where
-// to sign in instead; it does not ask the dock for the round. The tab is given TAKEN_MS for the round (where one
-// comes it comes as the page learns who is there: no press is waited for), and the line says where the tab stands.
-// THEN THE STEP'S OWN SUBJECT IS WALKED BEHIND THAT FAULT: where Home's bar still shows its call for nobody ("Sign
-// up / Sign in": the bar's own control, by its words), that is among what is pressed in turn, and it starts the dock's
-// round to the sign-in page. Once the page is mended the tab is at the sign-in page before anything is pressed, the
-// call is not there to press, and the open line, which then HOLDS, fails the step until it is taken off the list.
+// FIRST, WITH NOTHING PRESSED, ONE LINE IS HELD (it was open for gofractally/psibase#3407, which is mended): the first
+// tab learns of the sign-out made in the other, and somebody at a place that needs an account is taken to the sign-in
+// page, with nobody's press. Inside the dock the wallet's own page, come up for nobody, asks the dock for the sign-in
+// round (Tokens ui src/components/sign-in-card.tsx), and the dock makes it, once for a place (Home ui arrive.ts
+// `visitorRound`). The tab is given TAKEN_MS for the round (it comes as the page learns who is there: no press is
+// waited for), and the line says where the tab stands.
+// THEN THE STEP'S OWN SUBJECT IS WALKED FROM WHERE THE TAB WAS TAKEN: what each page offers a person on the way to the
+// transaction is pressed in turn. Home's bar's call for nobody ("Sign up / Sign in": the bar's own control, by its
+// words) is among what is pressed wherever the tab is in Home as nobody; behind the held line that is only where the
+// tab came back there, and the step's line names it where it was pressed.
 /** How long the first tab is given to be taken to the sign-in page by itself after the sign-out in the other tab. */
 const TAKEN_MS = 10000;
 /** The words of Home's bar where nobody is signed in (Home ui arrive.ts `SIGN_CALL`). */
@@ -3124,14 +3104,18 @@ await step(e, `AFTER A SIGN-OUT, WITH HOME STILL UP IN THE FIRST TAB: ${E} signs
         // FROM HERE ON: what leaves the browser is counted, and the device answers no passkey question by itself.
         const from = e.requests.length;
         await passkeysAnswer(e, false);
-        // THE OPEN LINE (gofractally/psibase#3407): with nothing pressed, the first tab is at the sign-in page within
+        // HELD (gofractally/psibase#3407, mended): with nothing pressed, the first tab is at the sign-in page within
         // TAKEN_MS of the sign-out made in the other tab (by the walk's own record of this tab's addresses).
         for (const since = Date.now(); Date.now() - since < TAKEN_MS && !firstAsked(e).asked; ) await tab.waitForTimeout(200);
         const taken = !!firstAsked(e).asked;
         const stands = new URL(tab.url());
-        const standsAt = stands.host === `home.${root}` ? stands.pathname : stands.href.slice(0, 120);
+        // (Where the tab stands, in words: Home's own place, or another host's first name and its path. Never what an address asks.)
+        const standsAt = stands.host === `home.${root}` ? stands.pathname : `${stands.host.split(".")[0]}${stands.pathname}`;
         told.push(`in the ${TAKEN_MS} ms after it, with nothing pressed in the first tab: ${taken ? "the tab was taken to the sign-in page" : `the tab was taken nowhere, and stands at ${standsAt}`}`);
-        heldOpen(TAKEN_AFTER_SIGN_OUT, taken, `after a sign-out made in another tab, the tab at the wallet's place in Home was not taken to the sign-in page with nobody's press within ${TAKEN_MS} ms: it stands at ${standsAt}`, [/^after a sign-out made in another tab, the tab was taken to the vault's own page$/]);
+        // (Wrong expectation: the tab left where it stood, at the wallet's place in Home, under a bar that says "Sign
+        // up / Sign in" and over a page of the wallet's that says where to sign in and asks the dock for nothing: what
+        // a person saw before gofractally/psibase#3407 was mended.)
+        hold(`after a sign-out made in another tab, whether the tab at the wallet's place in Home was taken to the sign-in page with nobody's press within ${TAKEN_MS} ms (it stands at ${standsAt})`, taken, true, false);
         const did = [];
         let asked = false;
         let typed = false;

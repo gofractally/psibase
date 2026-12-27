@@ -1,12 +1,13 @@
 // publish.mjs: THE FILES PAGE'S "Publish", AS ONE PERSON MEETS IT: in Home, and then at the Files page's own
 // address. A walk on a chain, in Chromium with a virtual passkey device.
 //
-// LAST RUN ON: the rehearsal set (its packages built at 0e8e23331e), the night of 26 Dec 2026, Chromium. (This line
-// is written anew after each run that is kept: which set, and the day.)
+// LAST RUN ON: NO SET, AS IT STANDS NOW. (As it stood before it was restated for the mends of
+// gofractally/psibase#3417 and #3419: the rehearsal set, its packages built at 0e8e23331e, the night of 26 Dec 2026,
+// Chromium.) (This line is written anew after each run that is kept: which set, and the day.)
 // IT NEEDS a set that holds the Files page of d0042c676d or later: the banner of the folder `site` with its one
-// button "Publish", and the Accounts app's question for it. AND IT IS WRITTEN FOR A SET ON WHICH TWO FILED FAULTS
-// ARE OPEN, as they are on that set (gofractally/psibase#3417 and #3419, below): where one of them is mended its
-// open line turns the walk red, and the walk is restated as this head says for that day.
+// button "Publish", and the Accounts app's question for it. AND A SET ON WHICH TWO FILED FAULTS ARE MENDED
+// (gofractally/psibase#3417: Home puts the Accounts app's question up at the first press; #3419: the Accounts app has
+// a page for its question, `approve.html`). On a set without those mends the walk is red at step 4 or step 5.
 //
 // THE PERSON keeps the files of a website in the folder `site` of their files. `<account>.<network>` shows what
 // they PUBLISHED, which is not what is kept until they press Publish; whether Files may publish is the Accounts
@@ -20,23 +21,23 @@
 //       person says theirs: how often, which screen asked and its words are told, not held);
 //    3. Files in Home: the folder `site` is made, an index.html put in it; the banner says nothing is published
 //       and offers Publish;
-//    4. THE ONE PRESS: Publish, by somebody who has not opened the Accounts app's page in this load of Home. The
-//       Accounts app's question is put over the page, in Home's own window: OPEN (#3417). Today no question is
-//       put, Home's bar says that accounts "is not one of your apps", and Files says the question was not
-//       answered. A SECOND PRESS in the same state is told;
-//    5. THE WAY ROUND, told: the bar's "OK"; the dock menu's "Account settings", once; back to Files by the dock's
-//       menu of open apps. Then THE ONE PRESS: Home's window comes up, and under its bar is the Accounts app's
-//       question: OPEN (#3419). Today Home says there that accounts could not show its question, with one press,
-//       "Back to @ipfs"; that press takes the window away, and Files says the question was not answered;
-//    6. THE PERSON'S OWN WAY, which the window names ("you can answer in @accounts itself"): "Account settings"
+//    4. THE ONE PRESS: Publish, by somebody who has not opened the Accounts app's page in this load of Home. HELD:
+//       Home's own window comes up over the page for the Accounts app's question, and takes a press (it was open
+//       for #3417, which is mended: Home asks the store and the chain about that account itself, and then puts
+//       the page up);
+//    5. UNDER THAT WINDOW'S BAR is the Accounts app's question, by the plugin's own words. HELD (it was open for
+//       #3419, which is mended: the Accounts app has a page for it). Then the window is closed by its drawn "×",
+//       nothing answered: the window goes, and Files says the question was not answered;
+//    6. THE PERSON'S OWN WAY to a question that waits, the Accounts app itself: the dock menu's "Account settings"
 //       shows the request that waits as the one thing on the Accounts app's page; "Allow"; back on Files, Publish:
 //       no window and no passkey; the banner says the address shows these files, with a link and no button; the
 //       address shows the index.html; and a browser that is NOBODY, given that address, is taken to the sign-in
 //       page, which names the address it is opening (the account has not made its pages public, and nothing in
 //       this walk does);
 //    7. the file is changed: the banner says the address shows what was published before, and it does;
-//    8. Publish, and "Don't allow" on the Accounts app's page: the next press of Publish asks nothing and says in
-//       one line that the person did not allow it; nothing is published;
+//    8. Publish, Home's window closed again with nothing answered, and "Don't allow" on the Accounts app's own
+//       page: the next press of Publish asks nothing and says in one line that the person did not allow it;
+//       nothing is published;
 //    9. Publish once more, and Home's window is closed by its drawn "×", nothing answered: the page says the
 //       question was not answered and how to be asked again; nothing is published. (Home offers, in its own bar,
 //       to block an app whose request comes less than 2 s after its one before was put up or ended, and a walk
@@ -49,10 +50,11 @@
 //       (with it standing nothing is asked, and the next step is about the question).
 // AT THE PAGE'S OWN ADDRESS:
 //   13. Files at its own address: the file is changed; Publish; the page shows the Accounts app's question as one
-//       line with the one button "Continue", which goes to the Accounts app's question: OPEN (#3419). Today the tab
-//       comes to rest at a page that is not found. THE PERSON'S OWN WAY again: the Accounts app's address typed, the
-//       request the one thing there, "Always trust …" ticked, "Allow"; Files' address typed: the banner still
-//       offers Publish; it is pressed again, and it is published;
+//       line with the one button "Continue", which goes to the Accounts app's question. HELD (it was open for
+//       #3419): the tab comes to rest at a page that shows the question, by the plugin's own words. It is not
+//       answered there. THE PERSON'S OWN WAY again: the Accounts app's address typed, the request the one thing
+//       there, "Always trust …" ticked, "Allow"; Files' address typed: the banner still offers Publish; it is
+//       pressed again, and it is published;
 //   14. the Accounts app's own sign-in in this browser is ended, by the sign-in page's "Log out of
 //       accounts.<network>?" and its press "Log out";
 //   15. Files at its own address: the file is changed; Publish; with the standing word nothing is asked, and the
@@ -66,26 +68,17 @@
 // what such a run shows, and what not). The words held are the pages' own, as the person reads them: the banner's
 // (Ipfs ui src/lib/words.ts), the question's (the Accounts app's plugin), Home's, the sign-in page's.
 //
-// THE THREE OPEN CHECKS (Supervisor ui e2e/open-lines.mjs: red for a FILED fault of a page, printed as OPEN, and the
-// run does not fail for it; holding, or failing with other words, it fails the walk). Each is counted apart from
-// the hold lines, by the list itself: a listed check the walk did not judge fails the walk's end. With PLANTS=1
-// each is judged twice more, against a list of its own each time: failing as it does against other words, and as
-// if it held; neither may come back open.
-//   gofractally/psibase#3417, step 4. Home puts another app's question over the page only for an app it may frame,
-//     and of the Accounts app, which is in nobody's list, it knows that only once the person has asked for that
-//     app's own page in this load of Home. The check holds the question at the first press; its words are Home's
-//     bar and Files' line as the pages say them, the account as any name.
-//   gofractally/psibase#3419, steps 5 and 13. The Accounts app has no page for its question: Home's window (step
-//     5) and the hop "Continue" makes at a page's own address (step 13) both go to an address the node answers
-//     with "Not found". Each check holds THE QUESTION BY THE PLUGIN'S OWN WORDS AND NOTHING OF A LAYOUT: the
+// THREE OF THE HOLD LINES WERE THE WALK'S OPEN CHECKS, each for a filed fault that is mended. No open check is left.
+//   gofractally/psibase#3417, step 4. Home put another app's question over the page only for an app it may frame,
+//     and of the Accounts app, which is in nobody's list, it knew that only once the person had asked for that
+//     app's own page in this load of Home: at a first press its bar said that accounts "is not one of your apps".
+//     The line holds Home's window, up and taking a press, at the first press.
+//   gofractally/psibase#3419, steps 5 and 13. The Accounts app had no page for its question: Home's window (step
+//     5) and the hop "Continue" makes at a page's own address (step 13) both went to an address the node answered
+//     with "Not found". Each line holds THE QUESTION BY THE PLUGIN'S OWN WORDS AND NOTHING OF A LAYOUT: the
 //     sentence, its one line, a box to tick called by the "Always trust …" words, and the two presses "Allow" and
 //     "Don't allow", read from whatever page is there (under the window's bar; anywhere in the tab). Step 6 holds
-//     of that same reading that it lacks nothing where the question IS drawn, on the Accounts app's own page.
-// THE DAY #3417 IS MENDED step 4 is red ("NO LONGER OPEN" with the question's page there; "NOT AS LISTED" without
-// it, Home's window in the bar's place): its check becomes a hold, and the way round of step 5 goes.
-// THE DAY #3419 IS MENDED steps 5 and 13 are red ("NO LONGER OPEN"): each check becomes a hold, and what is "NOT
-// WALKED" below for that issue is walked from the one press: the answer under the window's bar in steps 5 and 8 to
-// 10, and the tab's own way back to Files in step 13.
+//     of that same reading that it lacks nothing where the question is drawn on the Accounts app's own page.
 //
 // WHAT IS PRESSED is what a person can see, where it is drawn: the pages' buttons, and the dock's own menus (the
 // account's, with "Account settings"; the network's, with the apps that are open). TWO THINGS STAND IN for what a
@@ -94,18 +87,18 @@
 //
 // NOT WALKED HERE: a narrow window; WebKit; an account whose name is stored hashed (the name is drawn readable on
 // purpose: its address is `<name>.<network>`); a folder inside `site`; taking pages down; making an account's pages
-// public (no page offers it yet); `psibase files deploy`. AND, WHILE #3419 IS OPEN, what no check can be made of on
-// such a set: the question ANSWERED under the bar of Home's window (the box there, "Allow" and "Don't allow" there;
-// ONE press of Publish that publishes with nothing more pressed; Files' "You did not allow …" at that same press),
-// and the tab coming back to Files by itself after an answer on the page "Continue" goes to.
+// public (no page offers it yet); `psibase files deploy`. AND THE QUESTION ANSWERED WHERE IT IS FIRST SHOWN: under
+// the bar of Home's window (the box there, "Allow" and "Don't allow" there; ONE press of Publish that publishes
+// with nothing more pressed; Files' "You did not allow …" at that same press), and on the page "Continue" goes to
+// at the top of a tab, with that page's way back to Files. In steps 5, 8, 9 and 13 the question is shown and LEFT
+// UNANSWERED, and it is answered on the Accounts app's own page.
 //
 //   PSIBASE_CA=<the DIRECTORY of the walk's CA> PSIBASE_HOST=<the network's name> PLAYWRIGHT_CORE=<a directory that
 //   holds node_modules/playwright-core> WALK=<this file> [PLANTS=1] [SHOTS=<a folder for pictures>]
 //       node <Supervisor ui e2e>/production-signed-log.mjs <build-dir> <https-port>
 //   or, on a chain that is up with sign-up open:   node publish.mjs <https-port>   (signin-lib.mjs says what it takes)
 import { holdLines } from "../../../Supervisor/ui/e2e/hold-lines.mjs";
-import { openLines } from "../../../Supervisor/ui/e2e/open-lines.mjs";
-import { S, SIGN_IN, T, accounts, check, done, held, openOn, person, prompts, readableName, root, sessionSub, signUp, snap, step, toFirstScreen, visible } from "../../../Supervisor/ui/e2e/signin-lib.mjs";
+import { S, SIGN_IN, T, accounts, check, done, person, prompts, readableName, root, sessionSub, signUp, snap, step, toFirstScreen, visible } from "../../../Supervisor/ui/e2e/signin-lib.mjs";
 import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 
 /** The Files app and the Accounts app, by their accounts. */
@@ -117,10 +110,9 @@ const NETWORK = root.replace(/:\d+$/, "");
 
 /**
  * THE HOLD LINES A WHOLE WALK MAKES: the lines of `hold` below, each made once, by counting them. Steps 1 to 3 make
- * 4 (1, 1 and 2); step 4 none (its one line is an open check); then, of steps 5 to 16 in their order: 2, 8, 2, 4,
- * 3, 5, 3, 2, 8, 2, 2 and 3.
+ * 4 (1, 1 and 2); then, of steps 4 to 16 in their order: 1, 3, 8, 2, 4, 3, 5, 3, 2, 9, 2, 2 and 3.
  */
-const HOLDS_WHOLE = 4 + 2 + 8 + 2 + 4 + 3 + 5 + 3 + 2 + 8 + 2 + 2 + 3;
+const HOLDS_WHOLE = 4 + 1 + 3 + 8 + 2 + 4 + 3 + 5 + 3 + 2 + 9 + 2 + 2 + 3;
 const lines = holdLines({ whole: HOLDS_WHOLE });
 const { hold } = lines;
 
@@ -160,66 +152,8 @@ const question = (ticked) => ({ question: QUESTION, does: DOES, always: `${ALWAY
 const WAITS = { request: question(false), tabs: [] };
 const NOTHING_WAITS = { request: null, tabs: TABS };
 
-// ------------------------------------------------------------------ the three open checks
-// This file's head says what each is of. The words of the first: what the one press came to, Home's bar and its
-// presses, and Files' line under the banner, each as the page says it, the account as any name. Of the other two:
-// what stands where the Accounts app's question is held (Home's own words under its window's bar; the page the tab
-// comes to rest at).
-const ASKED_AT_THE_FIRST_PRESS = "publish-in-home-asks-at-the-first-press";
-const SHOWN_IN_HOMES_WINDOW = "publish-in-home-shows-the-question-in-homes-window";
-const SHOWN_AFTER_CONTINUE = "publish-at-own-address-continue-shows-the-question";
-/** The question by the plugin's own words, as an open check names what it holds. */
+/** The question by the plugin's own words, as a line that holds it names what it reads. */
 const ASKS_IN_WORDS = `its sentence, its one line, the box "Always trust …", "Allow" and "Don't allow"`;
-const OPEN_CHECKS = {
-    [ASKED_AT_THE_FIRST_PRESS]: {
-        issue: "3417",
-        says: [
-            /^one press of "Publish" in Home, by somebody who has not opened the Accounts app's page in this load of Home: no question was put over the page; Home's bar says "@ipfs \("Files"\) asked @accounts for something that needs your answer\. @accounts is not one of your apps, so it was not asked and nothing was done\.", with \["OK"\] to press; Files says under its banner "Not published: the question “Accounts needs your OK: Allow ipfs to publish the pages of \S+\?” was not answered\. Press Publish to be asked again\."$/,
-        ],
-    },
-    [SHOWN_IN_HOMES_WINDOW]: {
-        issue: "3419",
-        says: [
-            /^one press of "Publish" in Home, the Accounts app's page opened once before in this load of Home: Home's window came up \("@ipfs \("Files"\) wants to act through @accounts"; "What follows is @accounts's own page\. Only you can answer it\."\), and under its bar, where the Accounts app's question is held \(its sentence, its one line, the box "Always trust …", "Allow" and "Don't allow"\), Home says in its place "@accounts could not show its question here\." "Nothing was decided\. @ipfs goes on without it; you can answer in @accounts itself\.", with \["Back to @ipfs"\] to press$/,
-        ],
-    },
-    [SHOWN_AFTER_CONTINUE]: {
-        issue: "3419",
-        says: [
-            /^"Continue" under Files' banner at its own address: the tab comes to rest at accounts\/approve\.html, where the Accounts app's question is held \(its sentence, its one line, the box "Always trust …", "Allow" and "Don't allow"\); the page there says "Not found"$/,
-        ],
-    },
-};
-openOn(OPEN_CHECKS);
-/** With PLANTS=1: the open checks' wrong lists (two for each check), each in words, and whether it turned red. */
-const openWrong = [];
-/**
- * `held` (signin-lib.mjs), for a check on the walk's list of open ones, WITH ITS TWO WRONG LISTS under PLANTS=1,
- * each judged by a list of its own (open-lines.mjs `openLines`), which leaves the run's list as it is: the same
- * failure against a list that names other words (`otherWords`), which must not come back open ("NOT AS LISTED"); and
- * the check as if it held, against the walk's own list, which must not come back open either ("NO LONGER OPEN").
- * (The form of manage-keys.mjs's `heldOpen`.)
- */
-const heldOpen = (id, ok, what, otherWords) => {
-    held(id, ok, what);
-    if (!lines.plants) return;
-    const tried = [
-        [`the open check ${id}, failing as it does, against a list that says ${otherWords.map(String).join(", ")}`, openLines({ [id]: { ...OPEN_CHECKS[id], says: otherWords } }).judge(id, ok ? [] : [what])],
-        [`the open check ${id}, were it to hold, against the walk's own list`, openLines(OPEN_CHECKS).judge(id, [])],
-    ];
-    for (const [plant, judged] of tried) {
-        const red = !judged.open;
-        openWrong.push({ what: plant, red });
-        console.log(`     WRONG EXPECTATION, ${plant}: ${red ? `RED at this line, as it must be ("${(judged.fails[0] ?? "").slice(0, 40)}...")` : "NOT RED: THIS LINE HOLDS NOTHING"}`);
-    }
-};
-/** For the walk's end with PLANTS=1: the open checks' wrong lists, RED or NOT RED, and whether the run ends well for them (two were judged for each listed check, and every one was red). */
-const openWrongEnd = () => {
-    if (!lines.plants) return { lines: "", well: true };
-    const whole = 2 * Object.keys(OPEN_CHECKS).length;
-    const well = openWrong.length === whole && openWrong.every((one) => one.red);
-    return { lines: `\nTHE OPEN CHECKS' WRONG LISTS (PLANTS=1), two for each of the ${Object.keys(OPEN_CHECKS).length} open checks:${openWrong.map((one) => `\n   ${one.red ? "RED    " : "NOT RED"} ${one.what}`).join("")}\n${well ? `ALL ${whole} TURNED RED.` : `NOT ALL ${whole} WERE JUDGED AND RED: see above.`}`, well };
-};
 
 // ------------------------------------------------------------------ the website's one file, as it is changed
 const HEADINGS = ["the first page", "the second page", "the third page", "the fourth page", "the fifth page"];
@@ -467,9 +401,6 @@ const barAtRest = async (p) => {
         5000,
     );
 };
-/** Whether the bar at rest is cut off by Home's top bar, in words, with the picture's name where it is. */
-const barCut = (bar, picture) =>
-    `Home's bar at rest has its upper edge ${bar.top} px and its first sentence ${bar.firstLine} px from the window's top, and the top bar ends at ${bar.under} px: ${bar.moving ? "IT WAS STILL MOVING after 5 s" : bar.firstLine < bar.under ? `ITS FIRST SENTENCE IS CUT OFF BY THE TOP BAR (picture ${picture.split("/").pop()})` : "nothing of it is under the top bar"}`;
 
 // ------------------------------------------------------------------ what is pressed
 /**
@@ -553,16 +484,16 @@ const STEPS = {
     signedUp: `1. ${A} signs up by passkey and is in Home`,
     before: `2. ${SITE_NAME}, before anything is published: the page "Nothing here yet", naming ${A}`,
     folder: `3. Files in Home: the folder "site" is made and an index.html put in it; the banner says nothing is published and offers Publish`,
-    firstPress: `4. THE ONE PRESS: Publish, by somebody who has not opened the Accounts app's page in this load of Home: the Accounts app's question is put over the page in Home's own window`,
-    wayRound: `5. THE WAY ROUND (told): the bar's "OK", the dock menu's "Account settings" once, back to Files by the dock's menu of open apps. Then THE ONE PRESS: Publish: Home's window comes up with the Accounts app's question under its bar; the window's one press takes it away, and Files says the question was not answered`,
+    firstPress: `4. THE ONE PRESS: Publish, by somebody who has not opened the Accounts app's page in this load of Home: Home's own window comes up over the page for the Accounts app's question`,
+    inTheWindow: `5. Under the bar of that window is the Accounts app's question, by the plugin's own words; the window is closed by its "×", nothing answered: it goes, and Files says the question was not answered`,
     ownWay: `6. THE PERSON'S OWN WAY: "Account settings" shows the request that waits as the one thing on the Accounts app's page; "Allow"; back on Files, Publish: no window and no passkey; the banner says ${SITE_NAME} shows these files, and it does; a browser that is nobody is taken to the sign-in page, which names the address it is opening`,
     changed: `7. the index.html is changed: the banner says ${SITE_NAME} shows what was published before, with the link and Publish; and the address does show that`,
-    declined: `8. Publish, and "Don't allow" on the Accounts app's page: the next press of Publish asks nothing, and the page says in one line that ${A} did not allow it; nothing is published`,
+    declined: `8. Publish, Home's window closed by its "×" with nothing answered, and "Don't allow" on the Accounts app's own page: the next press of Publish asks nothing, and the page says in one line that ${A} did not allow it; nothing is published`,
     closed: `9. Publish once more, and Home's window is closed by its "×", nothing answered: the page says the question was not answered and that Publish asks again; nothing is published`,
     always: `10. the request that waits on the Accounts app's page, "${ALWAYS}" ticked, "Allow"; back on Files, Publish: the banner says ${SITE_NAME} shows these files, and it shows the changed one`,
     unasked: `11. the index.html is changed again, and Publish: NOTHING IS ASKED of ${A}; the banner says ${SITE_NAME} shows these files, and it shows the newest`,
     standing: `12. the Accounts app's address typed: its page lists the standing word of step 10 under Services, and "Remove" takes it away`,
-    ownAddress: `13. Files at its own address: the index.html is changed; Publish; the page shows the Accounts app's question as one line with "Continue"; "Continue" goes to the Accounts app's question. THE PERSON'S OWN WAY: the Accounts app's address typed, the request the one thing there, "${ALWAYS}" ticked, "Allow"; Files' address typed, the banner still offers Publish; pressed again: published`,
+    ownAddress: `13. Files at its own address: the index.html is changed; Publish; the page shows the Accounts app's question as one line with "Continue"; "Continue" goes to a page that shows the Accounts app's question, which is left unanswered there. THE PERSON'S OWN WAY: the Accounts app's address typed, the request the one thing there, "${ALWAYS}" ticked, "Allow"; Files' address typed, the banner still offers Publish; pressed again: published`,
     loggedOut: `14. the Accounts app's own sign-in in this browser is ended: the sign-in page asks "Log out of ${ACCOUNTS}.${NETWORK}?", and "Log out" is pressed`,
     notSignedIn: `15. Files at its own address, the Accounts app not signed in as ${A} in this browser and the standing word of step 13: the index.html is changed; Publish; nothing is asked, and the page says in one line that this browser is not signed in to ${ACCOUNTS} as ${A}; nothing is published`,
     signedInAgain: `16. the Accounts app's address is typed and ${A} says it is the account it is to see; back on Files, Publish: published, with no question`,
@@ -678,36 +609,32 @@ const backToFiles = async () => {
     check(offered?.button === "Publish", `back on Files the banner is ${JSON.stringify(offered)}: Publish is not offered`);
     return `${kept ? `the folder "site" was still open` : `Files showed another place, and the folder "site" was opened again`}, at Home's address ${new URL(a.page.url()).pathname}`;
 };
-/** How often the node answered 404 for an approve page since the step began. */
-const approveNotFound = () => a.log.filter((line) => /\[http 404\] GET \S+\/approve\.html/.test(line)).length;
 /** The page under the bar of Home's window (a frame), while one is shown there; null where none is. */
 const underHomesBar = async () => {
     const drawn = await a.page.$("#ask:not([hidden]) #ask-body iframe:not([hidden])");
     return drawn ? drawn.contentFrame() : null;
 };
-/** What a press of Publish in Home came to where the question is held under the bar of Home's window, in the words of that open check. */
-const windowSaid = (came, shown, lacks) =>
+/** Home's window as it stands (`windowOf`'s reading; null: none is up), in words: its bar, and what is under it, where the Accounts app's question is held. */
+const windowSaid = (shown, lacks) =>
     !shown
-        ? `no window of Home's came; Files says under its banner "${underBanner(came.banner)}"`
-        : `Home's window came up ("${shown.who}"; "${shown.why}"), and under its bar, where the Accounts app's question is held (${ASKS_IN_WORDS}), ${
-              shown.noPage ? `Home says in its place ${shown.noPage.says.map((one) => `"${one}"`).join(" ")}, with ${JSON.stringify(shown.noPage.presses)} to press` : `a page is shown that lacks ${lacks.join(", ") || "none of it"}`
+        ? "no window of Home's is up"
+        : `Home's window is up ("${shown.who}"; "${shown.why}"), and under its bar ${
+              shown.noPage ? `Home says in the question's place ${shown.noPage.says.map((one) => `"${one}"`).join(" ")}, with ${JSON.stringify(shown.noPage.presses)} to press` : `a page is shown that lacks ${lacks.join(", ") || "none of it"}`
           }`;
 /**
- * "Publish" in Home WHILE THE ACCOUNTS APP HAS NO PAGE FOR ITS QUESTION (issue 3419, held open in step 5): Home's
- * window comes up with Home's own words where the question would be. Gives what `publish` gave; anything else
- * coming of the press ends the step, saying what came.
+ * "Publish" in Home, WHERE THE PERSON IS ASKED: Home's window comes up with the Accounts app's page under its bar,
+ * and takes a press. Gives what `publish` gave; anything else coming of the press ends the step, saying what came.
  */
 const publishToTheWindow = async (when) => {
     const came = await publish(a, files);
-    check(!!came.window, `${when}, "Publish" did not bring Home's window with Home's own words in the question's place: ${JSON.stringify({ question: came.question, windowSeen: came.seen, banner: came.banner })}`);
+    check(came.question, `${when}, "Publish" did not bring Home's window with the Accounts app's page under its bar: ${JSON.stringify({ windowSeen: came.seen, window: came.window ?? null, banner: came.banner })}`);
     return came;
 };
 /**
- * HOME'S WINDOW IS LEFT, once it takes a press: by the one press Home draws where the question would be ("back"),
- * or by the window's drawn close ("x"). Gives Files' banner once the window is gone and the press of Publish is
- * over (the last reading either way; null: the window stayed up).
+ * HOME'S WINDOW IS CLOSED BY ITS DRAWN "×", once it takes a press: nothing is answered. Gives Files' banner once
+ * the window is gone and the press of Publish is over (the last reading either way; null: the window stayed up).
  */
-const leaveWindow = async (by) => {
+const closeWindow = async () => {
     await a.page.waitForFunction(
         () => {
             const ask = document.getElementById("ask");
@@ -716,7 +643,7 @@ const leaveWindow = async (by) => {
         null,
         { timeout: T },
     );
-    await a.page.click(by === "x" ? "#ask-x" : '#ask-body .waiting [data-do="ask-close"]');
+    await a.page.click("#ask-x");
     windowLeftAt = Date.now();
     return afterAnswer(a, files);
 };
@@ -744,6 +671,8 @@ const blockOfferOf = (tab) =>
         .catch(() => null);
 /** A told line, printed as it is found: a step that cannot go on after it loses nothing told before. */
 const tell = (line) => console.log(`     told: ${line}`);
+/** The tab as it is at this look: its place, and 300 characters of what it shows. */
+const tabNow = async () => ({ place: placeSaid(a.page.url()), text: ((await a.page.locator("body").innerText().catch(() => "")) ?? "").replace(/\s+/g, " ").trim().slice(0, 300) });
 /** The tab once it rests: the same place and the same words at two looks 1 s apart, 20 s at the most. Its place, and 300 characters of what it shows. */
 const restOf = async () => {
     let before = "";
@@ -791,60 +720,50 @@ await step(a, STEPS.folder, async () => {
 
 await step(a, STEPS.firstPress, async () => {
     const first = await publish(a, files);
+    // (Read only where the window did not come with its page: what Home's bar says then, for the line's own words.)
     const bar = first.question ? null : await barAtRest(a);
-    const picture = bar ? await snap(a, "home-bar-at-rest", { fullPage: false }) : "";
-    // (The two wrong lists: a list that has other words of the bar's, and the check as if it held.)
-    heldOpen(
-        ASKED_AT_THE_FIRST_PRESS,
+    // HELD (it was the walk's open check for gofractally/psibase#3417, which is mended).
+    // (Wrong expectation: no window. Home's bar says that accounts "is not one of your apps, so it was not asked and
+    // nothing was done", with "OK" to press, and Files says under its banner that the question was not answered: what
+    // a person saw at a first press before that issue was mended.)
+    hold(
+        `whether one press of "Publish" in Home, by somebody who has not opened the Accounts app's page in this load of Home, brought Home's window up over the page, with the Accounts app's page under its bar, taking a press (${
+            first.question
+                ? "it did"
+                : `${first.window ? "Home's window came with Home's own words in the page's place" : first.seen ? "Home's window was up, and is not" : "no window of Home's came"}; Home's bar says "${bar?.says ?? "(no bar is up)"}", with ${JSON.stringify(bar?.presses ?? [])} to press; Files says under its banner "${underBanner(first.banner)}"`
+        })`,
         first.question,
-        `one press of "Publish" in Home, by somebody who has not opened the Accounts app's page in this load of Home: no question was put over the page; Home's bar says "${bar?.says ?? "(no bar is up)"}", with ${JSON.stringify(bar?.presses ?? [])} to press; Files says under its banner "${underBanner(first.banner)}"`,
-        [/no question was put over the page; Home's bar says "\(no bar is up\)", with \[\] to press/],
+        true,
+        false,
     );
-    // A SECOND PRESS, nothing else pressed between: told, whatever it comes to.
-    const second = await publish(a, files).catch((e) => ({ failed: e.message.split("\n")[0] }));
-    const again = second.question || second.failed ? null : await barAtRest(a);
-    const secondSaid = second.failed
-        ? `nothing could be read of it (${second.failed.slice(0, 240)})`
-        : second.question
-          ? "THE QUESTION WAS PUT OVER THE PAGE, which the first press did not bring"
-          : `again no question: Home's bar says "${again?.says ?? "(no bar is up)"}", with ${JSON.stringify(again?.presses ?? [])} to press; Files says under its banner "${underBanner(second.banner)}"`;
-    return `TOLD, and held by nothing: ${bar ? barCut(bar, picture) : "no bar of Home's came"}. A SECOND PRESS of Publish, nothing else pressed between: ${secondSaid}`;
+    return `TOLD: while Home's window is up Files' button reads "${first.banner?.button ?? "(no button)"}"`;
 });
 
-await step(a, STEPS.wayRound, async () => {
-    // THE WAY ROUND, told. (1) The bar's one press.
-    const ok = '#bar:not([hidden]) [data-do="refused-ok"]';
-    check(await visible(a.page, ok), `Home's bar offers no "OK" to press: ${JSON.stringify(await barOf(a.page))}`);
-    await a.page.click(ok);
-    const gone = await settle(a, async () => (await barOf(a.page)) === null, (yes) => yes, 5000);
-    // (2) The dock's menu of the account, and its row "Account settings": pressed once.
-    const opened = await accountSettings("request");
-    const openedAt = new URL(a.page.url()).pathname;
-    // (3) Back to Files, by the dock's menu of the apps that are open.
-    const back = await backToFiles();
-    // (4) THE ONE PRESS.
-    const came = await publish(a, files);
-    const shown = came.window ?? (await windowOf(a.page));
-    const lacks = came.question ? await lacksOfQuestion(await underHomesBar()) : [...ALL_OF_IT];
+await step(a, STEPS.inTheWindow, async () => {
+    // THE WINDOW THE ONE PRESS OF STEP 4 BROUGHT, as it stands: nothing was pressed since. The page under its bar says
+    // "One moment" until the plugin has told it the request (Accounts ui src/approve.ts): the question is looked for
+    // until it is there whole, 30 s at the most; the last reading either way, which the hold says.
+    const lacks = (await settle(a, async () => lacksOfQuestion(await underHomesBar()), (least) => least.length === 0)) ?? [...ALL_OF_IT];
+    const shown = await windowOf(a.page);
     await snap(a, "home-window", { fullPage: false });
-    // (The two wrong lists: a list that has other words of Home's in the question's place, and the check as if it held.)
-    heldOpen(SHOWN_IN_HOMES_WINDOW, came.question && lacks.length === 0, `one press of "Publish" in Home, the Accounts app's page opened once before in this load of Home: ${windowSaid(came, shown, lacks)}`, [/Home says in its place "\(nothing\)"/]);
-    const meanwhile = came.banner?.button ?? "(no button)";
-    const notFound = approveNotFound();
-    // THE WINDOW'S ONE PRESS, and what Files says then.
-    const now = await leaveWindow("back");
+    // HELD (it was the walk's open check for gofractally/psibase#3419, which is mended).
+    // (Wrong expectation: none of the question is there. Under the window's bar Home says in its place "@accounts
+    // could not show its question here.", with the one press "Back to @ipfs": what a person saw before that issue was
+    // mended, the Accounts app having no page for its question.)
+    hold(`what the page under the bar of Home's window lacks of the Accounts app's question (${ASKS_IN_WORDS}), after the one press of "Publish" in Home (${windowSaid(shown, lacks)})`, lacks, [], ALL_OF_IT);
+    // THE WINDOW'S DRAWN CLOSE, nothing answered, and what Files says then.
+    const now = await closeWindow();
     // (Wrong expectation: published, with nothing answered.)
-    hold(`the banner after the one press of Home's window, "Back to @${FILES}", nothing answered`, now, banner("none", { asked: NOT_ANSWERED }), banner("same"));
+    hold(`the banner after the window of the first press was closed by its "×", nothing answered`, now, banner("none", { asked: NOT_ANSWERED }), banner("same"));
     // (Wrong expectation: Home's window left up over the page.)
-    hold(`Home's window after its one press`, (await askShown(a.page)) ? "still up" : "gone", "gone", "still up");
-    return `TOLD (the way round, held by nothing): "OK" on Home's bar: the bar is ${gone ? "gone" : "STILL UP"}; the dock menu's "Account settings", pressed once: Home is at ${openedAt}, and the Accounts app's page shows ${opened?.request ? `the request that waits (${opened.request.question}) and ${opened.tabs.length ? `the tabs ${JSON.stringify(opened.tabs)}` : "no tabs"}` : `no request; its tabs: ${JSON.stringify(opened?.tabs ?? null)}`}; back to Files: ${back}. TOLD of the one press: while Home's window was up Files' button read "${meanwhile}"; the node answered 404 for the address of the window's page ${notFound} time(s)`;
+    hold(`Home's window after its "×"`, (await askShown(a.page)) ? "still up" : "gone", "gone", "still up");
 });
 
 await step(a, STEPS.ownWay, async () => {
     const waits = await accountSettings("request");
     // (Wrong expectation: no request on the page: its tabs, as for somebody nothing is asked of.)
     hold(`what the Accounts app's page shows after "Account settings", the question not answered in Home's window`, accountsSaid(waits), WAITS, NOTHING_WAITS);
-    // (Wrong expectation: the reading finds none of it. This is the reading the two open checks of issue 3419 are judged by: here it is held to find the question where one is drawn.)
+    // (Wrong expectation: the reading finds none of it. This is the reading steps 5 and 13 hold the question by: here it is held to find the question on the Accounts app's own page too.)
     hold(`what the reading of the question by the plugin's words alone lacks, of the request on the Accounts app's own page`, await lacksOfQuestion(accountsApp.view()), [], ALL_OF_IT);
     const after = await answer("request-allow");
     // (Wrong expectation: the request still waiting after the press.)
@@ -882,8 +801,8 @@ await step(a, STEPS.changed, async () => {
 
 await step(a, STEPS.declined, async () => {
     await publishToTheWindow("with the file changed");
-    const left = await leaveWindow("back");
-    check(left?.asked === NOT_ANSWERED, `after the one press of Home's window the banner is ${JSON.stringify(left)}: Files does not say the question was not answered`);
+    const left = await closeWindow();
+    check(left?.asked === NOT_ANSWERED, `after Home's window was closed by its "×" the banner is ${JSON.stringify(left)}: Files does not say the question was not answered`);
     const waits = await accountSettings("request");
     // (Wrong expectation: no box to tick: asked every time.)
     hold(`what the Accounts app's page shows after "Account settings", asked again`, accountsSaid(waits), WAITS, { request: { ...question(false), always: null }, tabs: [] });
@@ -901,9 +820,9 @@ await step(a, STEPS.declined, async () => {
 });
 
 await step(a, STEPS.closed, async () => {
-    const came = await publishToTheWindow(`after "Don't allow" was said by one press of Publish`);
+    await publishToTheWindow(`after "Don't allow" was said by one press of Publish`);
     // (Wrong expectation: a close that says it refuses.)
-    hold(`the close of Home's window over the page: what is drawn, and what it is called`, came.window.close, { drawn: "×", called: "Close: nothing is decided" }, { drawn: "×", called: "Don't allow" });
+    hold(`the close of Home's window over the page: what is drawn, and what it is called`, (await windowOf(a.page))?.close ?? null, { drawn: "×", called: "Close: nothing is decided" }, { drawn: "×", called: "Don't allow" });
     await snap(a, "home-window-again", { fullPage: false });
     // HOME'S BAR WITH THE BLOCK OFFER, where it is up: it lies over the window's head (issue 3421), so the person
     // answers it first, "Not now". TOLD, and held by nothing: whether it is up goes by the 2 s of Home's rule.
@@ -916,7 +835,7 @@ await step(a, STEPS.closed, async () => {
         check(gone === true, `5 s after "Not now" Home's bar with the block offer is still up: ${JSON.stringify(await blockOfferOf(a.page))}`);
         tell(`"Not now", pressed: the bar is gone; the window's "×" is pressed next`);
     } else tell(`no bar of Home's with a block offer is up over the window; this press of Publish came ${since} ms after the window before was closed (the walk's own clock); the "×" is pressed at once`);
-    const now = await leaveWindow("x");
+    const now = await closeWindow();
     // (Wrong expectation: the close taken for "Don't allow".)
     hold(`the banner after Home's window was closed by its "×", nothing answered`, now, banner("differs", { asked: NOT_ANSWERED }), banner("differs", { refused: DECLINED }));
     // (Wrong expectation: published all the same.)
@@ -982,7 +901,7 @@ await step(a, STEPS.ownAddress, async () => {
     // (Wrong expectation: the words of the dock, where the question was put on the spot and left unanswered.)
     hold(`the banner after Publish at the page's own address`, came.banner, banner("differs", { asked: SENTENCE, goesOn: "Continue" }), banner("differs", { asked: NOT_ANSWERED }));
     await snap(a, "question-at-own-address");
-    // "CONTINUE", and where the tab comes to rest: the Accounts app's question is held there (open, issue 3419).
+    // "CONTINUE", and where the tab comes to rest: the Accounts app's question is held there.
     a.visited.length = 0;
     await files.click('[data-testid="publish-continue"]');
     const left = await settle(a, async () => new URL(a.page.url()).host !== `${FILES}.${root}`, (yes) => yes);
@@ -996,15 +915,22 @@ await step(a, STEPS.ownAddress, async () => {
         rest = await restOf();
     }
     const road = roadOf(a.visited);
-    const lacks = await lacksInTheTab();
-    // (The two wrong lists: a list that has other words of the page the tab rests at, and the check as if it held.)
-    heldOpen(SHOWN_AFTER_CONTINUE, lacks.length === 0, `"Continue" under Files' banner at its own address: the tab comes to rest at ${rest.place}, where the Accounts app's question is held (${ASKS_IN_WORDS}); the page there says "${rest.text}"`, [/the page there says "\(nothing\)"/]);
+    // The page the tab rests at says "One moment" until the plugin has told it the request (Accounts ui
+    // src/approve.ts): the question is looked for until the tab shows it whole, 30 s at the most; the last reading
+    // either way, with the place and the words of that moment.
+    const lacks = (await settle(a, lacksInTheTab, (least) => least.length === 0)) ?? [...ALL_OF_IT];
+    const stands = await tabNow();
+    // HELD (it was the walk's open check for gofractally/psibase#3419, which is mended).
+    // (Wrong expectation: none of the question is there. The tab rests at a page that says "Not found": what a person
+    // saw before that issue was mended, the Accounts app having no page for its question.)
+    hold(`what the tab lacks of the Accounts app's question (${ASKS_IN_WORDS}) after "Continue" under Files' banner at its own address (it came to rest at ${rest.place} and is at ${stands.place}, where the page says "${stands.text}")`, lacks, [], ALL_OF_IT);
+    // (THE QUESTION IS LEFT UNANSWERED ON THAT PAGE: the walk's head, "NOT WALKED HERE".)
     // THE PERSON'S OWN WAY: the Accounts app's address typed.
     await accountsPage.goto(ACCOUNTS_ADDRESS);
     const asked = await arrive(a, "the Accounts app's page", accountsReady);
     const at = { where: accountsApp.where(), ...placeOf(a) };
     const waits = await accountsAt("request");
-    // (Wrong expectation: nothing waits there: the question was lost with the page that was not found.)
+    // (Wrong expectation: nothing waits there: the question gone with the page that showed it, when the tab left it.)
     hold(`what the Accounts app's page shows, its address typed after "Continue"`, accountsSaid(waits), WAITS, NOTHING_WAITS);
     // (Wrong expectation: the box not ticked by the press.)
     hold(`the request with its box pressed, the Accounts app's address typed`, await tickAlways(), question(true), question(false));
@@ -1072,6 +998,5 @@ await step(a, STEPS.signedInAgain, async () => {
 // ------------------------------------------------------------------ the end
 const count = lines.holdsEnd();
 const wrong = lines.wrongEnd();
-const lists = openWrongEnd();
-await done(`TOLD: on the way to ${SITE_NAME}, opened in a new tab each time it was read, the sign-in page asked which account that address is to see ${siteAskedSaid()}.${count.line}${wrong.lines}${lists.lines}`);
-if (!count.well || !wrong.well || !lists.well) process.exit(1);
+await done(`TOLD: on the way to ${SITE_NAME}, opened in a new tab each time it was read, the sign-in page asked which account that address is to see ${siteAskedSaid()}.${count.line}${wrong.lines}`);
+if (!count.well || !wrong.well) process.exit(1);
