@@ -232,7 +232,15 @@ TEST_CASE("the producers set the call depth")
 
 TEST_CASE("a transaction opens no more services than the producers allow")
 {
-   constexpr std::uint32_t width = 10;
+   // 12 copies, the most this shape can use: nest(12) is the deepest the
+   // call depth allows (the case below holds that number). The first
+   // refused under the least limit and the first under one more must both
+   // be among them, and which they are follows from how many names the
+   // chain's own services take. With 10 copies there was room for both
+   // while those took 7, and none to spare; they take one fewer since
+   // billing keeps its price adjusters itself (gofractally/psibase#2599;
+   // doc/consensus/service-count.md, "The usable number").
+   constexpr std::uint32_t width = 12;
    NestChain               c{width};
    auto                    limit = ConfigRow::servicesPerTransactionFloor;
 
