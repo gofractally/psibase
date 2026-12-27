@@ -2728,6 +2728,80 @@ fn publish_site_answers_only_the_files_apps_own_view() {
     assert!(host.published.is_some());
 }
 
+/// AN ACCOUNT WHOSE NAME IS HASHED PUBLISHES ITS WEBSITE AS ANY OTHER
+/// (gofractally/psibase#2718). The host signs the plugin in with the NAME;
+/// the account is its NUMBER, and the number's own text (`#` and 13
+/// characters) is never that name. The plugin holds the number: what it
+/// hands the Accounts app's plugin is the TEXT OF THE NUMBER, which
+/// Accounts reads back to the number of the account signed in (it compares
+/// numbers, and words its question by the name signed in with); and the
+/// store is told to follow the entry of that number.
+// FAULT: the account is handed over as another text than its number's (the
+// name signed in with, which is no number's text where it is hashed), or
+// as text that does not read back to the account signed in, so that the
+// entry is asked for nobody's account or refused as somebody else's.
+#[test]
+fn an_account_whose_name_is_hashed_is_handed_to_accounts_as_the_text_of_its_number() {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        let mut host = Host::start(user);
+        let kept = keep_site(&mut host, "one");
+        let before = open(&mut host, "/site");
+        assert!(before.mine && before.site, "{user}: {before:?}");
+        assert_eq!(
+            (before.site_kept.as_str(), before.site_shown.as_str()),
+            (kept.as_str(), ""),
+            "{user}"
+        );
+        let sent = host.submitted.len();
+
+        publish_site(&mut host, &kept)
+            .unwrap_or_else(|refusal| panic!("{user} publishes its own website: {refusal}"));
+
+        // Accounts was asked once, about this account by the text of its
+        // number: the name itself only where the number reads back as it.
+        assert_eq!(host.entry_asks.len(), 1, "{user}");
+        let asked = &host.entry_asks[0];
+        assert_eq!(asked.account, written(user), "{user}");
+        assert_eq!(
+            psibase::AccountNumber::from_exact(&asked.account)
+                .ok()
+                .map(|account| account.value),
+            Some(number(user)),
+            "{user}: what Accounts reads the text back to is the account signed in"
+        );
+        let digest = Cid::parse(&kept).unwrap().digest;
+        assert_eq!(
+            (asked.kind, asked.hash.as_slice()),
+            (psibase::SITE_KIND, &digest[..]),
+            "{user}"
+        );
+        // One transaction: the entry, then the store's follow of this
+        // account's entry (a follow of another account's is no transaction
+        // of this host's: `apply` holds its account to the one signed in).
+        assert_eq!(
+            host.submitted[sent..],
+            [vec![
+                "setcode.setEntry".to_string(),
+                "followEntry".to_string()
+            ]],
+            "{user}"
+        );
+        assert_eq!(
+            (host.entry, host.published),
+            (Some(digest), Some(digest)),
+            "{user}"
+        );
+        // The folder says that the address shows what is kept.
+        let after: Opened = host.ok("folder", psio::to_pssz(&()));
+        assert_eq!(
+            (after.site_kept.as_str(), after.site_shown.as_str()),
+            (kept.as_str(), kept.as_str()),
+            "{user}"
+        );
+    }
+}
+
 #[test]
 fn the_plugin_states_its_schema() {
     assert!(!ipfs_client_plugin::__schema().is_empty());
