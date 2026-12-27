@@ -1,0 +1,17 @@
+# What the `producers` service and its readers all say: the kinds of change
+# the producers decide and the service's UI events. The service
+# (../service-rs, a workspace of its own) takes it by path.
+[package]
+name = "producers-core"
+description = "Producers: the changes the producers decide and the service's UI events. Declarations only"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+doctest = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase = { path = "../../../../rust/psibase", version = "0.29.0" }
