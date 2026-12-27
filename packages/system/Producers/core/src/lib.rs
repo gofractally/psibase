@@ -500,7 +500,7 @@ mod tests {
         CodeOf {
             sub,
             name: BoundedString(name.into()),
-            hash: [sub.wrapping_add(1); 32],
+            hash: [sub ^ 0x5a; 32],
         }
     }
 
@@ -689,14 +689,16 @@ mod tests {
 
     /// THE BYTES OF A PROPOSAL OF AN UPGRADE, as a sender in any
     /// language packs the one argument of `propose`: the kind, and the
-    /// 32 bytes of the release's id.
+    /// 32 bytes of the release's id behind their count. (The count is
+    /// one byte wide: an upgrade has no member of a length of its own.)
     #[test]
     fn a_proposal_of_an_upgrade_is_these_bytes() {
         let release: [u8; 32] = core::array::from_fn(|at| at as u8 + 1);
         let mut expected: Vec<u8> = vec![
             2, 0, // of the arguments, two bytes are fixed:
             2, 0, //   where the change begins
-            5, // the kind: an upgrade
+            5,  // the kind: an upgrade
+            32, // of an upgrade, 32 bytes are fixed: the id
         ];
         expected.extend_from_slice(&release);
         assert_eq!(psio::to_pssz(&(Change::Upgrade { release },)), expected);
