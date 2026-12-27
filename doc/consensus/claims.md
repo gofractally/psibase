@@ -1121,10 +1121,15 @@ removed (section 5, "Counted once" and "Code that is already stored"). Built: co
 to the upload that wrote the row; nothing counted at removal.
 
 **Not in this set:** a call by which verify code reads the transaction its claim is of
-(nothing needs it). The producers' own signatures change only in that a producer's claim
-names its checker by `codeId`, which must be code of an account that carries the flag
-`isVerify`; that list stays in the consensus record, and it is the only verify code a header
-ever carries. Checks of producers' signatures are not metered.
+(nothing needs it).
+
+**The producers' own signatures** change in three things, written out as step 5 of
+`claims-build.md` and not built. A producer's claim names its checker by `codeId`, which
+must be code the consensus record lists: the code of an account that carries the flag
+`isVerify`. That code accepts only by returning `true` and is run by the rules of code named
+by its id, as the code of a transaction's claim is. And it calls listed code only. The list
+stays in the consensus record, and it is the only verify code a header ever carries. Checks
+of producers' signatures are not metered.
 
 ## 10. Vector files
 
