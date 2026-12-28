@@ -551,7 +551,6 @@ LISTED = together(
         rust/node/psinode/live/bank_bench.py
         rust/node/psinode/live/delta_attest_live.py
         rust/node/psinode/live/relay_line_live.py
-        rust/node/psitest/compare.py
         rust/node/psitest/tests/run_action.rs
         rust/psibase/src/claims.rs
         rust/psibase/src/native_tables.rs
@@ -685,7 +684,6 @@ LISTED = together(
         packages/system/Db/test/StoredRowVectors.hpp
         packages/system/Producers/src/Producers.cpp
         packages/system/SetCode/test/RSetCode-test.cpp
-        packages/system/Transact/test/Transact-test.cpp
         programs/snapshot/LightValidator.hpp
         programs/snapshot/create-snapshot.cpp
         programs/snapshot/load-snapshot.cpp
@@ -694,7 +692,6 @@ LISTED = together(
         doc/verify-sig/lean/VerifySig.cpp
         libraries/net/test/test_snapshot_tools.cpp
         packages/system/AuthSig/test/src/AuthSig-control-test.cpp
-        packages/system/Transact/test/VerifyFlagsService.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
         rust/clpsi/src/checker.rs
