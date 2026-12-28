@@ -155,9 +155,8 @@ first seen with. Storing code:
 
 Removing the code's bytes does not remove the binding. A claim that names code whose bytes
 are not stored is refused until someone stores the same bytes again.
-(`vectors/code-id.json`: the file of the id and of its binding. No program writes it any
-more, and it leaves the tree with the last test that reads it. What names code from then on
-is in `vectors/code-hash.json`.)
+(The file of the id and of its binding has left the tree with native table 31, which no
+node keeps: `claims-build.md`, H.4. What names code is in `vectors/code-hash.json`.)
 
 **The key and its checker are a pair.** An auth service that stores an account's keys
 (`auth-sig`; `auth-multi` for a member that is a key, built in Rust and run in the node's
@@ -1281,8 +1280,7 @@ be built from the sentence as it stands.
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
 | `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile: 81 modules by their bytes, each with what the check of a claim that names it comes to, accepted with what its run counts (53) or failed (28). Code alone and with a custom section of its author's (27), and nineteen codes of one page with the profile in its two forms and without it (54). Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
-| `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key. Written by no program any more: it stays until the last test that reads it has moved to the file below |
-| `vectors/code-hash.json` | the hash that names code, all 32 bytes; the one action a node enters such code with, as it is entered and as the code is handed it (`claims-build.md`, H.4 and H.5). It takes the place of the file of the id of code, which section 5 above still names |
+| `vectors/code-hash.json` | the hash that names code, all 32 bytes; the one action a node enters such code with, as it is entered and as the code is handed it (`claims-build.md`, H.4 and H.5). It took the place of the file of the id of code |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 

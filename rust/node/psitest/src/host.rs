@@ -185,7 +185,7 @@ fn set_error(trace: &mut TransactionTrace, error: &Error) {
 ///
 /// IN THE RUN MODE `verify` THE RUN IS COUNTED AS A NODE'S OWN PRE-CHECK
 /// OF A CLAIM IS (doc/consensus/claims-build.md, 4.5). The action names
-/// code by its id there, and a run of such code that is not counted has
+/// code by its hash there, and a run of such code that is not counted has
 /// no gas and ends at once (4.4). A test has what the pre-check has, a
 /// claim's action and no transaction, so no budget and no pair: the run
 /// is given what that one is given

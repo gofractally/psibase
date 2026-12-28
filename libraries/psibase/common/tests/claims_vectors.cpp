@@ -1,6 +1,6 @@
 // The rules of doc/consensus/claims.md (gofractally/psibase#3275), held to
 // the three vector files a generator wrote that imports neither node's
-// code: signed-transaction.json, claim-gas.json, code-id.json
+// code: signed-transaction.json, claim-gas.json, code-hash.json
 // (doc/consensus/vectors/claim_vectors.py). The Rust reader of the same
 // files is rust/psibase/tests/claims_vectors.rs; this is the C++ twin
 // (psibase/claims.hpp) held to the same bytes.
@@ -822,47 +822,17 @@ TEST_CASE("claims: the sum over a transaction's claims is as the vectors say")
          std::optional{claim_gas::Refusal::underSetup});
 }
 
-TEST_CASE("claims: the id of code and its binding are as the vectors say")
+// The hash that names code is of the bytes as they are given, whatever
+// they are (`codes` of code-hash.json).
+TEST_CASE("claims: the hash of code is as the vectors say")
 {
-   const auto file = load("code-id.json");
-   for (const auto& c : cases(file, "ids").GetArray())
+   const auto  file  = load("code-hash.json");
+   const auto& codes = cases(file, "codes");
+   for (const auto& c : codes.GetArray())
    {
       INFO(nameOf(c));
-      const auto code     = unhex(member(c, "code"));
-      const auto codeHash = sha256(code.data(), code.size());
-      CHECK(codeHash == hash(member(c, "codeHash")));
-      const auto id      = codeId(codeHash);
-      const auto written = unhex(member(c, "codeId"));
-      REQUIRE(written.size() == id.size());
-      CHECK(std::memcmp(written.data(), id.data(), id.size()) == 0);
+      const auto code = unhex(member(c, "code"));
+      CHECK(sha256(code.data(), code.size()) == hash(member(c, "codeHash")));
    }
-   std::set<std::string> outcomes;
-   for (const auto& c : cases(file, "binding").GetArray())
-   {
-      INFO(nameOf(c));
-      const auto                 put = hash(member(c, "put"));
-      std::optional<Checksum256> bound;
-      if (!member(c, "bound").IsNull())
-      {
-         // The case is about ONE id: what is bound has the id of what is
-         // put.
-         const auto id      = codeId(put);
-         const auto written = unhex(member(member(c, "bound"), "codeId"));
-         REQUIRE(written.size() == id.size());
-         CHECK(std::memcmp(written.data(), id.data(), id.size()) == 0);
-         bound = hash(member(member(c, "bound"), "codeHash"));
-      }
-      const auto refusal = bindCodeId(bound ? &*bound : nullptr, put);
-      CHECK(std::string_view{refusal ? "refused" : "accepted"} == text(member(c, "outcome")));
-      // What the id is bound to afterwards: the code put where it was
-      // accepted, what it was before where it was refused.
-      const auto after = refusal ? bound : std::optional<Checksum256>{put};
-      if (after)
-         CHECK(hash(member(member(c, "after"), "codeHash")) == *after);
-      else
-         CHECK(member(c, "after").IsNull());
-      outcomes.insert(refusal ? std::string{to_string(*refusal)} : std::string{"accepted"});
-   }
-   // accepted, taken and zero
-   CHECK(outcomes.size() == 3);
+   CHECK(codes.Size() == 3);
 }

@@ -155,42 +155,6 @@ namespace psibase
       return id;
    }
 
-   /// Why code may not be stored under its id.
-   enum class CodeIdRefusal
-   {
-      /// The id is 8 zero bytes, which in a claim mean "no code".
-      zero,
-      /// The id is bound to other code, for good.
-      taken,
-   };
-
-   /// The text a node refuses with
-   constexpr std::string_view to_string(CodeIdRefusal refusal)
-   {
-      switch (refusal)
-      {
-         case CodeIdRefusal::zero:
-            return "the code's id is zero, which names no code";
-         case CodeIdRefusal::taken:
-            return "the code's id is bound to other code";
-      }
-      return {};
-   }
-
-   /// May code with the hash `codeHash` be stored, when its id is bound to
-   /// `bound` (null: not bound yet)? Nothing: it may, and the id is bound
-   /// to `codeHash` afterwards, and stays so when the code's bytes are
-   /// removed. Otherwise why not.
-   constexpr std::optional<CodeIdRefusal> bindCodeId(const Checksum256* bound,
-                                                     const Checksum256& codeHash)
-   {
-      if (codeId(codeHash) == CodeId{})
-         return CodeIdRefusal::zero;
-      if (bound && *bound != codeHash)
-         return CodeIdRefusal::taken;
-      return std::nullopt;
-   }
-
    /// The budget for a transaction's proofs: the 16 bits of the header's
    /// `claimBudget` and the chain's limit.
    namespace claim_gas

@@ -143,7 +143,7 @@ if(DEFINED IS_WASM)
             doc/consensus/vectors/signed-transaction.json
             doc/consensus/vectors/signing-head.json
             doc/consensus/vectors/claim-gas.json
-            doc/consensus/vectors/code-id.json
+            doc/consensus/vectors/code-hash.json
             doc/consensus/host-api.json
             packages/system/Transact/test/tx-proof-vectors.json)
         get_filename_component(vector_name ${vector} NAME)
@@ -158,7 +158,7 @@ if(DEFINED IS_WASM)
 
     add_executable(psibase-common-tests ${psibase_common_tests_sources})
     # (PSIBASE_CLAIMS_VECTORS_DIR: signed-transaction.json,
-    # signing-head.json, claim-gas.json and code-id.json are read from it.)
+    # signing-head.json, claim-gas.json and code-hash.json are read from it.)
     target_compile_definitions(psibase-common-tests PRIVATE
         PSIBASE_ACCOUNT_NAME_VECTORS="${psibase_common_tests_vectors}/account-names.json"
         PSIBASE_BLOCK_HEADER_V2_VECTORS="${psibase_common_tests_vectors}/block-header-v2.json"

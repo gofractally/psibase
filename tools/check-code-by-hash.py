@@ -463,12 +463,10 @@ RECORDED = ('the bytes are answers a node gave, recorded as they came, with a cl
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
         doc/consensus/vectors/claim_code_vectors.py
-        doc/consensus/vectors/code-id.json
         doc/consensus/vectors/delta-attest-rules.json
         doc/consensus/vectors/delta-attest-rules.py
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
-        libraries/psibase/common/tests/CMakeLists.txt
         packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/local/XAdmin/ui/src/lib/vault-key.ts
         packages/local/XAdmin/ui/test/create-flow.test.mjs
@@ -502,7 +500,6 @@ LISTED = together(
         packages/system/VerifyFalcon/service/src/tests.rs
         packages/system/VerifyMlDsa/service/src/tests.rs
         packages/system/VerifyP384/service/src/tests.rs
-        packages/system/VirtualServer/service/src/lib.rs
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
@@ -521,7 +518,6 @@ LISTED = together(
         rust/node/psinode-config/capture/log_capture.py
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
-        rust/node/psinode-native/src/native_functions.rs
         rust/node/psinode-native/tests/data/index-block-vectors.txt
         rust/node/psinode-native/tests/index_threads.rs
         rust/node/psinode-native/tests/native_functions.rs
@@ -535,11 +531,9 @@ LISTED = together(
         rust/node/psinode/live/delta_attest_live.py
         rust/node/psinode/live/relay_line_live.py
         rust/node/psitest/compare.py
-        rust/node/psitest/src/host.rs
         rust/node/psitest/tests/run_action.rs
         rust/psibase/src/claims.rs
         rust/psibase/src/native_tables.rs
-        rust/psibase/tests/claims_vectors.rs
         rust/psibase/tests/id_as_account.rs
         tools/roles-demo/roles-demo-check.sh
         tools/roles-demo/roles-demo.sh
@@ -550,8 +544,6 @@ LISTED = together(
         doc/consensus/claims.md
         doc/consensus/cpp-follows.md
         doc/consensus/service-count.md
-        doc/consensus/state-deltas.md
-        doc/consensus/storage-billing.md
         doc/consensus/tail-calls.md
         doc/consensus/vectors/README.md
         doc/consensus/vectors/claim-code-run.json
@@ -579,13 +571,10 @@ LISTED = together(
         packages/system/Transact/plugin/query-auth/src/lib.rs
         packages/system/Transact/plugin/query-auth/wit/impl.wit
         packages/system/Transact/plugin/transact/wit/world.wit
-        packages/system/VirtualServer/service/src/tests/chain.rs
         packages/user/Relay/carrier/src/main.rs
         packages/user/Relay/core/src/lib.rs
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
-        rust/node/psinode-native/src/vm_engine.rs
-        rust/node/psizam/src/admission/mod.rs
         rust/node/psizam/tests/claim_code.rs
         rust/node/psizam/tests/sections_the_engine_reads.rs
         rust/psibase-load/src/bin/psibase-bank.rs
@@ -675,13 +664,9 @@ LISTED = together(
         packages/system/AuthSig/src/RAuthSig.cpp
         packages/system/Transact/src/RTransact.cpp
     '''),
-    listed(SET, 'Hc', TEXT, '''
-        libraries/psibase/common/include/psibase/nativeTables.hpp
-    '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
         doc/verify-sig/diff/gen_cases.cpp
         doc/verify-sig/gen/gen.cpp
-        libraries/psibase/common/tests/claims_vectors.cpp
         libraries/psibase/native/src/TransactionContext.cpp
         libraries/psibase/tester/include/psibase/tester.hpp
         libraries/psibase/tester/src/tester.cpp

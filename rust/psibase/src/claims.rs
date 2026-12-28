@@ -111,40 +111,6 @@ pub fn key_claim(checker: &Checksum256, key: &[u8]) -> crate::Claim {
     }
 }
 
-/// Why code may not be stored under its id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodeIdRefusal {
-    /// The id is 8 zero bytes, which in a claim mean "no code".
-    Zero,
-    /// The id is bound to other code, for good.
-    Taken,
-}
-
-impl std::fmt::Display for CodeIdRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            CodeIdRefusal::Zero => "the code's id is zero, which names no code",
-            CodeIdRefusal::Taken => "the code's id is bound to other code",
-        })
-    }
-}
-
-/// May code with the hash `code_hash` be stored, when its id is bound to
-/// `bound` (`None`: not bound yet)? Where it may, the id is bound to
-/// `code_hash` afterwards, and stays so when the code's bytes are removed.
-pub fn bind_code_id(
-    bound: Option<&Checksum256>,
-    code_hash: &Checksum256,
-) -> Result<(), CodeIdRefusal> {
-    if code_id(code_hash) == [0u8; 8] {
-        return Err(CodeIdRefusal::Zero);
-    }
-    match bound {
-        Some(hash) if hash != code_hash => Err(CodeIdRefusal::Taken),
-        _ => Ok(()),
-    }
-}
-
 // What stored code is (one Brotli stream, read by one decoder, held to the
 // size stated for it) is the crate `psibase_code`: the C++ node links the
 // same code through `psibase_code_c`, so that both nodes give one answer
