@@ -331,7 +331,7 @@ pub enum ErrorType {
 
 **Tests.** Keep logic that does not touch the host in plain functions and test them natively with `#[cfg(test)]` (see `Tokens/plugin/src/logic.rs`).
 
-`plugin/Cargo.toml` needs `crate-type = ["cdylib"]`, `[package.metadata.component] package = "myapp:plugin"`, `target.world = "impl"`, the mapping `"host:types/types" = "psibase_plugin::types"`, and a `target.dependencies` entry for each plugin it imports. Copy `Escrow/plugin/Cargo.toml`. The generated `src/bindings.rs` is committed.
+`plugin/Cargo.toml` needs `crate-type = ["cdylib"]`, `[package.metadata.component] package = "myapp:plugin"`, `target.world = "impl"`, the mapping `"host:types/types" = "psibase_plugin::types"`, and a `target.dependencies` entry for each plugin it imports. Copy `Escrow/plugin/Cargo.toml`. The generated `src/bindings.rs` is not committed: the build writes it, and git ignores it.
 
 ## 4. The UI
 
