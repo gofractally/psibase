@@ -98,7 +98,9 @@ function rustSources(depInfo, projectDir, rootDir) {
 //              record: one that was stopped midway, with its output half
 //              written, is built again whatever its sources are by then.
 //   record() - to be called after the build succeeded: stores the sources'
-//              hashes. A build that failed stores nothing, so the next
+//              hashes, as they were before the build; and, of a file the
+//              build wrote among the sources in `projectDir`, as the build
+//              left it. A build that failed stores nothing, so the next
 //              run builds again.
 //
 // `implied` is for what a source reaches by a path that leaves every
@@ -267,6 +269,27 @@ export function checkBuild(projectDir, buildDirs = [], implied = [], rust) {
         process.exit(1);
       }
     }
+    // What the build wrote among its own sources. The build runs in
+    // `projectDir`: a file that is in a source directory there now, and was
+    // not when the directories were listed, before the build, the build
+    // wrote (cargo-component writes a crate's src/bindings.rs, which is in
+    // no checkout). It is recorded as the build left it. Left out, it is a
+    // file the record does not know at the next run, and the page is built
+    // a second time with nothing changed. A file that was listed keeps the
+    // hash from before the build. A file that comes to a source directory
+    // outside `projectDir` while the build runs is not recorded: another
+    // step or a person wrote it, and the next run builds for it. (In
+    // `projectDir` a person's new file is not told apart from the build's
+    // while the build runs; from its end on it is.)
+    const inProject = (source) => source === projectDir || source.startsWith(projectDir + path.sep);
+    const after = { hashes: new Map(), inputs: new Set() };
+    for (const { source } of buildDirs) {
+      if (inProject(source) && fs.existsSync(source)) calculateFileHashes(source, after);
+    }
+    for (const [file, hash] of after.hashes) {
+      if (!listed.hashes.has(file)) listed.hashes.set(file, hash);
+    }
+    for (const input of after.inputs) listed.inputs.add(input);
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
     fs.writeFileSync(cacheFile, JSON.stringify({
       fileHashes: Object.fromEntries(sourcesNow().hashes)

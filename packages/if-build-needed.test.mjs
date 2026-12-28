@@ -602,3 +602,15 @@ test('an output folder that is removed, or emptied, after a build: the page is b
     assert.equal(runPaired(), 4, `dist was emptied and the page was not built. The script said:\n${said}`);
     assert.equal(runPaired(), 4);
 });
+
+test('a file that comes to a folder of shared sources while a page is built is not taken for the page\'s own: the page is built for it', () => {
+    const root = made();
+    // Another step, or a person, writes into packages/shared-ui while this page's build runs (here the page's
+    // command does it, which the script cannot tell from that). The build may have read the file or not.
+    const build = `node -e "const fs=require('fs');fs.writeFileSync('../../../shared-ui/came-meanwhile.ts','export {};\\n');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/index.html','x');fs.appendFileSync(process.argv[1],'built\\n')" "${path.join(root, 'built-Plain')}"`;
+    const runPlain = () => run(root, 'Plain', { build });
+    assert.equal(runPlain(), 1);
+    assert.equal(runPlain(), 2, `a file that came to a shared folder during the build was recorded as if the page's build had written it. The script said:\n${said}`);
+    assert.match(said, /Rebuilding \(source files changed\):\n +\.\.\/\.\.\/\.\.\/shared-ui\/came-meanwhile\.ts/);
+    assert.equal(runPlain(), 2, 'the page was built a second time for one file');
+});
