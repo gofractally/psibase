@@ -815,6 +815,14 @@ fn a_file_whose_write_only_rows_are_not_those_its_state_names_is_refused() {
             with_row(key.clone(), bytes),
             not_named(&key),
         ));
+    } else {
+        // (Not a fault of the capture: its chain may keep no such chunk.
+        // The case is held on a state made by hand, which has one:
+        // `light_records.rs`, `a_file_that_does_not_give_exactly_…`.)
+        eprintln!(
+            "SKIPPED: the bytes of a chunk a transaction can read, given as a row of the write-only \
+             database: the capture's state names no chunk in that tier, so the case was not run here"
+        );
     }
 
     // A database that holds the good file already.

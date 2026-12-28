@@ -3274,7 +3274,18 @@ mod tests {
             assert_eq!(stored_chunk::read_row(&[]), None);
             assert_eq!(stored_chunk::fault(&hash, &bytes), None, "{name}");
         }
-        for case in json["accepted"].as_array().unwrap() {
+        // What the check passes at the two ends of a chunk's length: no
+        // bytes, and the most a chunk may be. Both are there, and they
+        // are those lengths.
+        let accepted = json["accepted"].as_array().unwrap();
+        assert_eq!(
+            accepted
+                .iter()
+                .map(|case| bytes_of(case).len())
+                .collect::<Vec<_>>(),
+            [0, CHUNK]
+        );
+        for case in accepted {
             let hash = digest_of_hex(&text(&case["hash"])).unwrap();
             assert_eq!(
                 stored_chunk::fault(&hash, &bytes_of(case)),

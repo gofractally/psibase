@@ -1731,7 +1731,16 @@ fn a_chunks_two_rows_are_at_the_keys_the_format_gives_its_small_row_reads_as_siz
     }
     // What the check passes and what it refuses, and the service refuses
     // the same bytes in the same words.
-    for case in json["accepted"].as_array().unwrap() {
+    let accepted = json["accepted"].as_array().unwrap();
+    assert_eq!(
+        accepted
+            .iter()
+            .map(|case| bytes_of(case).len())
+            .collect::<Vec<_>>(),
+        [0, CHUNK],
+        "no bytes, and the most a chunk may be"
+    );
+    for case in accepted {
         let bytes = bytes_of(case);
         let hash = core::digest_of_hex(&text(&case["hash"])).unwrap();
         assert_eq!(stored_chunk::fault(&hash, &bytes), None, "{}", case["name"]);
@@ -1756,7 +1765,9 @@ fn a_chunks_two_rows_are_at_the_keys_the_format_gives_its_small_row_reads_as_siz
                 }],
                 tier,
             ));
-            assert!(said.contains(&says), "{}: {said}", case["name"]);
+            // The whole of what the action is refused with is the
+            // store's words, and nothing before or after them.
+            assert_eq!(said, says, "{}", case["name"]);
         }
     }
     Ok(())

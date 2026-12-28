@@ -310,7 +310,75 @@ fn rs_try_create(dir: &Path, options: Options) -> Result<Vec<u8>, String> {
             .map(|row| row.value.len() as u64)
             .sum::<u64>()
     );
+    assert_write_only_rows_are_the_named_chunks(&dir.display().to_string(), &file);
     Ok(bytes)
+}
+
+/// The rows of the write-only database in a file the Rust program made,
+/// held to the file's OWN state: one for every chunk its rows of `service`
+/// name in the file store's replicated tier and no other, in the order of
+/// the keys, each the chunk's bytes (the length its small row gives, the
+/// hash that names it), all of them after `service` and before `native`.
+///
+/// Every file these tests make by the Rust program passes here. So where
+/// such a file is compared with one that has no such row (a file of the
+/// C++ program, [`without_write_only`]), the rows the comparison leaves
+/// out were judged already, against the state and not against the other
+/// file, which says nothing of them.
+fn assert_write_only_rows_are_the_named_chunks(what: &str, file: &SnapshotFile) {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    let store = psibase::services::ipfs::SERVICE.value;
+    let prefix = stored_chunk::row_prefix(store);
+    let named: Vec<stored_chunk::Row> = file
+        .rows
+        .iter()
+        .filter(|row| row.db == DbId::Service as u32 && row.key.starts_with(&prefix))
+        .map(|row| {
+            let read = stored_chunk::read_row(&row.value)
+                .unwrap_or_else(|| panic!("{what}: a row of the table of chunks is no chunk's"));
+            assert_eq!(
+                row.key,
+                stored_chunk::row_key(store, &read.hash),
+                "{what}: a chunk's small row is under the key of another hash"
+            );
+            read
+        })
+        .filter(|row| row.tier == REPLICATED)
+        .collect();
+    let held: Vec<&psinode_difftest::snapshot_file::Row> = file
+        .rows
+        .iter()
+        .filter(|row| row.db == WRITE_ONLY)
+        .collect();
+    assert_eq!(
+        held.iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
+        named
+            .iter()
+            .map(|row| stored_chunk::data_key(store, &row.hash))
+            .collect::<Vec<_>>(),
+        "{what}: the keys of the file's rows of the write-only database are not those of the chunks its state names, in their order"
+    );
+    for (row, chunk) in held.iter().zip(&named) {
+        assert_eq!(
+            (
+                row.value.len() as u64,
+                stored_chunk::fault(&chunk.hash, &row.value)
+            ),
+            (u64::from(chunk.size), None),
+            "{what}: the bytes under key {} are not that chunk's",
+            row.key
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<String>()
+        );
+    }
+    // Where they are: after every row of `service`, before every other.
+    let mut order: Vec<u32> = file.rows.iter().map(|row| row.db).collect();
+    order.dedup();
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "{what}: the file's databases are not each in one run, in the order of their numbers: {order:?}"
+    );
 }
 
 /// A file without its rows of the write-only database, and how many
@@ -451,7 +519,9 @@ fn assert_same_as_the_cpp_programs(what: &str, ours: &[u8], theirs: &[u8]) {
 /// directory. The capture's file is of whichever node the capture was
 /// made from: the Rust program's (the same file) or the C++ program's
 /// (the same but for the rows of the write-only database, which it has
-/// none of).
+/// none of). In the second case the comparison cannot see those rows of
+/// ours: they are judged where the file was made, against its own state
+/// ([`assert_write_only_rows_are_the_named_chunks`], in `rs_try_create`).
 fn assert_same_as_the_captures(what: &str, ours: &[u8], theirs: &[u8]) {
     if without_write_only(theirs).1 == 0 {
         assert_same_file(what, &without_write_only(ours).0, theirs);
