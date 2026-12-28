@@ -417,14 +417,14 @@ bindings::export!(AuthMulti with_types_in bindings);
 
 #[cfg(test)]
 mod tests {
-    /// THE FAULT: a key of the account claimed under another id than the one the record holds with it
-    /// (the id of the code a checker account holds now, a constant, an account's number), or its bytes
-    /// changed. The ids here are of no checker account's code: they are the record's, and the claims
-    /// carry exactly them, each beside its own key.
+    /// THE FAULT: a key of the account claimed under another hash than the one the record holds with it
+    /// (the hash of the code a checker account holds now, a constant, an account's number, a part of
+    /// the 32 bytes), or its bytes changed. The hashes here are of no checker account's code: they are
+    /// the record's, and the claims carry exactly them, all 32 bytes, each beside its own key.
     #[test]
-    fn the_accounts_own_keys_are_claimed_under_the_ids_the_record_holds() {
-        let first = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
-        let second = [0xe2, 0x9a, 0x04, 0x51, 0x00, 0xb7, 0x66, 0x1c];
+    fn the_accounts_own_keys_are_claimed_under_the_hashes_the_record_holds() {
+        let first: [u8; 32] = std::array::from_fn(|at| 0x8f ^ (at as u8).wrapping_mul(29));
+        let second: [u8; 32] = std::array::from_fn(|at| 0xe2 ^ (at as u8).wrapping_mul(53));
         let record = serde_json::json!({ "members": [
             { "account": "alice", "level": "approve", "checker": null, "key": null },
             { "level": "approve", "checker": first, "key": "0aff10" },

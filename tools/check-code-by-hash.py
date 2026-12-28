@@ -511,7 +511,6 @@ LISTED = together(
         packages/system/MultiAuth/client-plugin/tests/reads.rs
         packages/system/MultiAuth/plugin/src/lib.rs
         packages/system/MultiAuth/plugin/src/logic.rs
-        packages/system/MultiAuth/plugin/tests/logic.rs
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
