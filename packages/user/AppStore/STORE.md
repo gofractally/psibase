@@ -1,76 +1,61 @@
-# The app store, and what an app folder holds for its listing
+# The app store, and what it shows of an app's folder
 
 (gofractally/psibase#2485, first step. An app is a folder and deploying it
 is one transaction: `../Ipfs/APP.md`.)
 
 Every app with a site deployed can have a card in the store and a page of
-its own there. There is no form to fill in: **the listing is part of the
-folder the developer deploys**. Deploying a new folder and listing it
-updates the card and the page.
+its own there. There is no form to fill in: **the store shows an app from
+the description that the app's own folder carries**. Deploying a new
+folder and listing it updates the card and the page.
 
-## The listing, in the app's folder
+## What the store reads of an app's folder
 
-```
-todo-1/
-  psibase.json                  the deploy manifest (APP.md): account, code, site, dependencies
-  profile.json                  the app's profile: name, summary, category, link to the source
-  terms-of-service.md           the app's terms of service, in markdown
-  appstore/
-    listing.md                  the description, in markdown
-    CREDITS.md                  where outside artwork comes from, if any is used
-    img/
-      icon.svg                  the icon (ICONS.md)
-      banner.svg                a wide picture, shown if the network features the app
-      screenshot-1.webp …       screenshots, numbered from 1 without a gap
-  server/ client/ cli/ site/    (as APP.md says)
-```
+**The format of an app folder is written once, in `../Ipfs/APP.md`** ("The
+format of an app folder"): the layout, each file's name and bound, the
+members of `profile.json` and their limits. `profile.json`,
+`terms-of-service.md` and `appstore/` are there the app's own description
+of itself, which any store or dock may read ("The app's own
+description"). They are not this store's own input, and nothing below
+says the format again: it says what THIS store does with each file.
 
-| File | What it is | Bound |
-|---|---|---|
-| `profile.json` | `{ "name", "summary", "category", "links": { "source" } }` (below). Required to be listed | 16 KiB |
-| `terms-of-service.md` | The app's terms of service, in markdown: the app's own words. The app's page then has "Terms of service", which opens them in the store, drawn by the same rules as the description. Absent: no such entry | 32 KiB |
-| `appstore/listing.md` | The product description, in markdown (below) | 32 KiB |
-| `appstore/img/icon.svg` | The icon: a full square of hand-written SVG, which the store cuts to its one shape (`ICONS.md`) | 3,072 bytes |
-| `appstore/img/banner.svg` | A wide SVG, shown at the top of the front page when the network features the app | 6,144 bytes |
-| `appstore/img/screenshot-<n>.webp`, `.png` or `.jpg` | Screenshots `1` to `6`: real captures. The first number that is missing ends them | 262,144 bytes each |
-| `signer.wasm` | Only in the listing of a key type (a verify service, gofractally/psibase#2554): the module that makes its keys and signatures | 1 MiB (one chunk of the file store), stored and decompressed |
+- **`profile.json`**: `name`, `summary` and `category` are the words the
+  app is listed under. The store's action `list` takes them as arguments
+  (below); the command `psibase files list` reads them from the file and
+  sends them. The link to the source on the app's page is `links.source`,
+  which the query service reads from the file: a link that is not `https`
+  to an ordinary host name is not shown.
+- **`psibase.json`**: "Works with" on the app's page is its
+  `dependencies`: the accounts, and each one's `reason`.
+- **`terms-of-service.md`**: the app's page then has "Terms of service",
+  which opens them in the store, drawn by the same rules as the
+  description. Absent: no such entry.
+- **`appstore/listing.md`**: the description on the app's page.
+- **`appstore/img/icon.svg`**: the icon of the card and of the page,
+  which the store cuts to its one shape (`ICONS.md`).
+- **`appstore/img/banner.svg`**: shown at the top of the front page when
+  the network features the app.
+- **`appstore/img/screenshot-<n>.webp`**, `.png` or `.jpg`: the
+  screenshots of the app's page: real captures.
+- **`signer.wasm`**, at the folder's top: only in the listing of a key
+  type (a verify service, gofractally/psibase#2554): the module that
+  makes its keys and signatures. This one file is the store's own and no
+  part of the app folder's format: one chunk of the file store, so at
+  most 1 MiB, stored and decompressed.
 
 Everything but `profile.json` may be left out: the card then shows the
 app's first letter for an icon, and the page has no section for what is
-not there. A file over its bound is treated as absent, and so is an icon
-or a banner that is not drawing only (`ICONS.md`). Other files and other members are passed
-over, so the folder may say more than the store reads.
+not there. A file over its bound (APP.md) is treated as absent, and so is
+an icon or a banner that is not drawing only (`ICONS.md`). Other files
+and other members are passed over, so the folder may say more than the
+store reads.
 
-### `profile.json`
-
-```json
-{
-    "name": "To do",
-    "summary": "A list of things to do, private to each account.",
-    "category": "productivity",
-    "links": {
-        "source": "https://github.com/gofractally/psibase/tree/main/examples/todo"
-    }
-}
-```
-
-| Member | Meaning |
-|---|---|
-| `name` | The app's name, as people are shown it. 1 to 40 bytes, one line |
-| `summary` | One line about it. At most 100 bytes |
-| `category` | One of: `games`, `productivity`, `money`, `social`, `tools`, `media`, `developer`, `network` |
-| `links.source` | Where the source code is. `https` to an ordinary host name, at most 200 characters; anything else is not shown |
-
-"Works with" on the app's page is read from `dependencies` of the manifest
-(the accounts, and each one's `reason`): at most 16.
-
-Every file name above is said once in the code that reads it:
-`query-service/src/listing.rs` (the store) and `rust/psibase/src/app_profile.rs`
-(the command line).
+Every file name above is said once in the code of the store that reads
+it, `query-service/src/listing.rs`.
 
 ### `appstore/listing.md` and `terms-of-service.md`
 
-Plain markdown, shown as text and formatting only:
+How the store draws the two. Plain markdown, shown as text and formatting
+only:
 
 - headings (`#`, `##`, `###`), paragraphs, lists (`-`, `*`, `1.`), fenced
   code, `code`, `**strong**`, `*emphasis*`, and `[links](https://…)`;

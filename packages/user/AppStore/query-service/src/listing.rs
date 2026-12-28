@@ -33,8 +33,8 @@ pub const MAX_REASON: usize = 160;
 /// file of its own, apart from the deploy manifest.
 pub const PROFILE: &str = "profile.json";
 /// The deploy manifest, read here for `dependencies` only: the first of
-/// these the folder has. (`psibase.json` is its settled name; the deploy
-/// command of this tree still writes `app.json`.)
+/// these the folder has. (`psibase.json` is its name; `app.json` is an
+/// earlier name, which nothing of this tree writes any more.)
 pub const MANIFESTS: &[&str] = &["psibase.json", "app.json"];
 /// The app's terms of service, in markdown: the app's own words, shown by
 /// the store under the same rules as the description.
@@ -226,7 +226,7 @@ pub fn shots(row: &Listing) -> Vec<u32> {
         .collect()
 }
 
-/// What the page takes of the folder's `app.json`.
+/// What the page takes of the folder's `profile.json` and `psibase.json`.
 #[derive(Default)]
 pub struct Manifest {
     pub source: String,
@@ -264,7 +264,7 @@ pub fn source_of(text: &str) -> String {
     link(json.get("links").and_then(|l| l.get("source")))
 }
 
-/// The dependencies of an `app.json`.
+/// The dependencies of a `psibase.json`.
 pub fn dependencies_of(text: &str) -> Vec<(AccountNumber, String)> {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
         return Vec::new();
