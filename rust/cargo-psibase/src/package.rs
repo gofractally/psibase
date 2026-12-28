@@ -124,10 +124,24 @@ impl PsibaseMetadata {
     /// The stack the service's module is linked with, in bytes, where
     /// the service names one (`stack-size`). Two values are refused: 0,
     /// and a number that is no multiple of 16 (the stack pointer is kept
-    /// aligned to 16 bytes). Nothing else is judged: whether the stack is
-    /// large enough is the service's own matter.
+    /// aligned to 16 bytes). Whether the stack is large enough is the
+    /// service's own matter.
+    ///
+    /// A SERVICE FLAGGED `isVerify` NAMES ITS STACK. Linked with the
+    /// linker's own stack of 1 MiB its module declares 17 pages of
+    /// memory, and a claim's code is admitted under the limits for
+    /// proofs: 8 pages where a chain wrote none. Such a module builds,
+    /// packs and installs, and is refused only where a transaction first
+    /// carries a claim for it. So the silence is refused here; a service
+    /// that wants the linker's size writes it.
     pub fn stack_size(&self) -> Result<Option<u64>, anyhow::Error> {
         match self.stack_size {
+            None if self.flags.iter().any(|flag| flag == "isVerify") => Err(anyhow!(
+                "flags name isVerify and there is no stack-size: with the linker's \
+                 own stack of 1 MiB the module declares 17 pages of memory, and a \
+                 claim's code is admitted under 8 where a chain wrote no limits for \
+                 proofs. Name the stack in bytes (stack-size = 65536 is one page)"
+            )),
             Some(0) => Err(anyhow!(
                 "stack-size is 0: a stack has a size (a service that names none \
                  gets the linker's default)"
@@ -1335,6 +1349,45 @@ mod tests {
                 serde_json::from_value::<PsibaseMetadata>(json!({ "stack-size": value })).is_err()
             );
         }
+    }
+
+    /// A service flagged `isVerify` that names no stack is refused in
+    /// words; with a stack named, and for a service without the flag,
+    /// nothing changes (gofractally/psibase#3546).
+    #[test]
+    fn a_service_flagged_as_verify_code_names_its_stack() {
+        let meta = |value| serde_json::from_value::<PsibaseMetadata>(value).unwrap();
+        assert_eq!(
+            meta(json!({"flags": ["isVerify"]}))
+                .stack_size()
+                .unwrap_err()
+                .to_string(),
+            "flags name isVerify and there is no stack-size: with the linker's \
+             own stack of 1 MiB the module declares 17 pages of memory, and a \
+             claim's code is admitted under 8 where a chain wrote no limits for \
+             proofs. Name the stack in bytes (stack-size = 65536 is one page)"
+        );
+        // The flag among others, in any place.
+        assert!(meta(json!({"flags": ["isPrivileged", "isVerify"]}))
+            .stack_size()
+            .is_err());
+        // Named: taken as it is, the linker's own size too.
+        for bytes in [16_384u64, 65_536, 1 << 20] {
+            assert_eq!(
+                meta(json!({"flags": ["isVerify"], "stack-size": bytes}))
+                    .stack_size()
+                    .unwrap(),
+                Some(bytes)
+            );
+        }
+        // No such flag: silence stays the linker's default.
+        assert_eq!(
+            meta(json!({"flags": ["isPrivileged"]}))
+                .stack_size()
+                .unwrap(),
+            None
+        );
+        assert_eq!(meta(json!({})).stack_size().unwrap(), None);
     }
 
     #[test]

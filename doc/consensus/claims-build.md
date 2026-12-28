@@ -3909,18 +3909,23 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     five. `verify-br1`, which has a C++ build only, declares one page as the packages
     of a Linux build hold it. A Rust service linked with the linker's own stack of 1
     MiB declares 17 pages and is no longer admitted as a claim's code under the
-    default. (The conformance module of the node's tests declares 22: the four tests
+    default. (The relay's checker, `verify-rly`, was such a service until it named one
+    page, gofractally/psibase#3546; `cargo-psibase` now refuses to build a service
+    flagged `isVerify` that names no `stack-size`.)
+    (The conformance module of the node's tests declares 22: the four tests
     that run it as verify code give their chains limits for proofs that admit it.)
   - THE STATE OF THE TWO BUILDS. `Transact` writes the limits of both tables where a
     chain's boot ends (`finishBoot`). Its Rust build writes each table's own default
     (`a_booted_chain_holds_the_default_limits_of_each_table`, which is RED with the
     stored module of that build until the stored modules are rebuilt, and passes with
     a module built from this tree and named by `PROOF_LIMITS_TRANSACT_WASM`). Its C++
-    build, which is the one the packages hold, has the same lines WRITTEN AND NOT
-    COMPILED (`WasmConfigRow::defaultFor` beside the C++ row type, asked by
-    `Transact.cpp` for each table): until they are compiled and packaged, a chain
-    booted from the packages announces 8 pages in its first block and KEEPS 512 PAGES
-    for proofs from `finishBoot` on. The native node program written in C++ has
+    build, which is the one the packages hold, has the same lines
+    (`WasmConfigRow::defaultFor` beside the C++ row type, asked by `Transact.cpp` for
+    each table). They were written on a machine that did not compile them; every Linux
+    build since compiles and packs them, so a chain booted from the packages holds 8
+    pages for proofs from `finishBoot` on. (Seen 28 Dec at c255d855f1: a test chain
+    booted from the packages refused the relay's checker, then of 17 pages, with
+    `17 is more than 8`.) The native node program written in C++ has
     neither the default of the proofs' table for a missing row nor the ceiling of 512
     yet: that is its catching up, and its tests of the two recorded files fail until
     then.
