@@ -132,7 +132,7 @@
   "service": "vserver",
   "what": "an emit site: the summary",
   "path": "packages/system/VirtualServer/service/src/events.rs",
-  "line": 130,
+  "line": 131,
   "symbol": "pub fn summary(summary: &psibase::services::virtual_server::Summary)"
  },
  {
