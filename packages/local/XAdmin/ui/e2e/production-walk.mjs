@@ -64,11 +64,12 @@
 //                  `admin off`, `auto_https off`, one site for the host and
 //                  `*.<host>` with the certificate the walk has for the host
 //                  (PSIBASE_CA), and everything sent on to the socket
-//                  (`proxyFile`). What the walk and its browser ask of
-//                  <https-port> then goes through the proxy; what the walk
-//                  asks over the socket reaches the node as before. Caddy
-//                  runs on while the node is restarted and is stopped at the
-//                  end BY ITS PID (caddy.pid in the chain directory, beside
+//                  (`proxyFile`; HTTP/1.1 and HTTP/2 over TCP, no UDP port).
+//                  What the walk and its browser ask of <https-port> then
+//                  goes through the proxy; what the walk asks over the
+//                  socket reaches the node as before. Caddy runs on while
+//                  the node is restarted and is stopped at the end BY ITS
+//                  PID (caddy.pid in the chain directory, beside
 //                  psinode.pid); with KEEP_RUNNING=1 it is left running with
 //                  the node and is in the hand-off (`proxy`)
 //   KEEP_RUNNING=1 leave the node running at the end and write the hand-off
@@ -419,10 +420,11 @@ const stopNode = async () => {
  * upgrade to a WebSocket is passed on, and no timer of the proxy's ends such a connection; a request's body has no
  * limit of the proxy's.
  *
- * TWO LINES MORE ARE THE WALK'S OWN: `bind 127.0.0.1` (the walk's node listens on this machine alone, and so does
- * what stands in front of it), and `handle_errors`, which makes the proxy's OWN answer, the 502 while the node is
- * down, one that no browser keeps. Which versions of HTTP the proxy speaks is left as Caddy has it: a browser is
- * offered HTTP/2, and HTTP/3 on the same port over UDP, where the node by itself speaks HTTP/1.1.
+ * THREE LINES MORE ARE THE WALK'S OWN: `bind 127.0.0.1` (the walk's node listens on this machine alone, and so does
+ * what stands in front of it); `handle_errors`, which makes the proxy's OWN answer, the 502 while the node is
+ * down, one that no browser keeps; and `servers { protocols h1 h2 }`, so that the proxy speaks HTTP/1.1 and HTTP/2
+ * and binds NO UDP PORT (Caddy by itself also offers HTTP/3, on the same port's number over UDP). A browser is then
+ * offered HTTP/2, where the node by itself speaks HTTP/1.1.
  */
 export const proxyFile = ({ host, port, cert, key, socket }) => {
     // (A name in the file is one quoted word: what would end the word or be read as something of Caddy's is refused.)
@@ -434,6 +436,9 @@ export const proxyFile = ({ host, port, cert, key, socket }) => {
         "{",
         "\tadmin off",
         "\tauto_https off",
+        "\tservers {",
+        "\t\tprotocols h1 h2",
+        "\t}",
         "}",
         "",
         `https://${host}:${port}, https://*.${host}:${port} {`,
