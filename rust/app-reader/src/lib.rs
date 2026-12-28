@@ -392,6 +392,16 @@ impl App {
         }
     }
 
+    /// The account a part's file is set as the code of, by its whole
+    /// name: the app's own for `[service]`, `<account>+1` for `[query]`,
+    /// `+<N+1>` for `[index.N]`, `+255` for `[validate]`. It is the
+    /// account the part is compiled as, which its schema names: a build
+    /// holds the schema to it. None: the part is nobody's code.
+    pub fn set_as(&self, role: Role) -> Option<String> {
+        let sub = role.code_of()?;
+        Some(format!("{}{sub}", self.account.as_deref()?))
+    }
+
     /// The files that are set as code, and the account each is the code
     /// of (`psibase.json`'s `code`).
     pub fn code(&self) -> Vec<(String, String)> {

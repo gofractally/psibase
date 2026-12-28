@@ -1,7 +1,8 @@
 //! What a description comes to, in words: every part, what it is written
 //! in, where its source is and which file of the folder it becomes; the
-//! libraries; where the pages come from; what is carried as it is; and the
-//! `psibase.json` the build writes.
+//! libraries; where the pages come from; what is carried as it is; what a
+//! build refuses that the reader, which is given names and no bytes,
+//! cannot; and the `psibase.json` the build writes.
 
 use crate::{manifest, App, Language, Origin, Role};
 use alloc::format;
@@ -46,10 +47,9 @@ pub fn plan(app: &App) -> String {
             }
         }
         let file = app.file(unit.role);
-        let becomes = match unit.role.code_of() {
-            Some(sub) => format!(
-                "{file} (the code of {}{sub}), with {} beside it",
-                app.account.as_deref().unwrap_or("the account"),
+        let becomes = match app.set_as(unit.role) {
+            Some(account) => format!(
+                "{file} (the code of {account}), with {} beside it",
                 schema_file(&file)
             ),
             None if unit.role == Role::NodeLocal => {
@@ -134,6 +134,24 @@ pub fn plan(app: &App) -> String {
             "needs",
             format!("{}: {}{by}", dependency.account, dependency.reason),
         );
+    }
+
+    // What is a build's to refuse: it has the bytes, the reader has not.
+    let mut refused: Vec<String> = Vec::new();
+    if !app.code().is_empty() {
+        refused.push(
+            "a code file's schema names another account than the one the file is the code of"
+                .to_string(),
+        );
+    }
+    if !refused.is_empty() {
+        say(
+            "a build",
+            "stops before the folder is made where:".to_string(),
+        );
+        for what in refused {
+            say("", what);
+        }
     }
 
     out.push_str("\npsibase.json, as the build writes it:\n");
