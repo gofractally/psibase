@@ -387,6 +387,16 @@ pub fn get_initial_actions<
             .setOwner(producers::PRODUCER_ACCOUNT_STRONG),
     )?;
 
+    // THE HOST'S ACCOUNT, where the set holds auth-any: its two actions
+    // as one group. A set without auth-any (a boot with a key need not
+    // hold it) has no host accounts and gets none.
+    if service_packages
+        .iter()
+        .any(|s| s.has_service(auth_any::SERVICE))
+    {
+        builder.push(host_account_actions())?;
+    }
+
     // The accounts the packages list are the producers' (root's), but not
     // the producer's own account, whichever package lists its name (a
     // package of reserved names does), nor the account that holds its key:
