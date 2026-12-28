@@ -34,6 +34,7 @@ generic-array = { version = "0.14", default-features = false, features = ["more_
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
 hmac = { version = "0.12", default-features = false, features = ["reset"] }
+indexmap = { version = "2", features = ["serde"] }
 memchr = { version = "2" }
 percent-encoding = { version = "2" }
 psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "chrono"] }
@@ -52,9 +53,12 @@ form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
+indexmap = { version = "2", features = ["serde"] }
 memchr = { version = "2" }
 percent-encoding = { version = "2" }
+proc-macro2 = { version = "1" }
 psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "chrono"] }
+quote = { version = "1" }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
