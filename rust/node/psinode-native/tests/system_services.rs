@@ -13826,6 +13826,79 @@ fn a_block_names_no_gateway() {
     );
 }
 
+// SIGNING OUT EVERYWHERE. `accounts.signOut` moves the sender's own number
+// (`authSequence`) by one and says so to the account (the UI event that
+// every write of the number emits). A sign-in's token is held to the
+// number, so every sign-in of the account made before ends, on every node
+// that has the block. It takes no argument: the account is the sender, and
+// nobody moves another account's number by it. Whatever auth service the
+// account has: the number is the accounts service's own.
+// THAT THE NUMBER MOVES AND IS SAID IS ALL THAT IS SHOWN HERE: no token is
+// made and none is refused.
+#[test]
+fn sign_out_moves_the_senders_number_by_one_and_says_so() {
+    let mut chain = auth_sig_chain_of_one_keyholder("sign-out", &k1_key(55), &k1_key(56));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let everybody = ["alice", "bob", "keyholder"];
+    let numbers = |chain: &mut Chain| everybody.map(|name| auth_sequence_of(chain, name));
+
+    // (the name is kept as it reads, in lower case, and not as a hash)
+    let number = MethodNumber::from("signOut");
+    assert!(!number.is_hashed());
+    assert_eq!(number.to_string(), "signout");
+
+    let before = numbers(&mut chain);
+
+    // alice: her number by one, said to her, and nobody else's
+    assert_eq!(
+        chain.call_started("alice", "accounts", "signOut", Vec::new()),
+        ok
+    );
+    assert_eq!(auth_seq_moved(&chain), [account("alice")]);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 1, before[1], before[2]],
+        "after alice signed out"
+    );
+
+    // again: by one each time
+    assert_eq!(
+        chain.call_started("alice", "accounts", "signOut", Vec::new()),
+        ok
+    );
+    assert_eq!(auth_seq_moved(&chain), [account("alice")]);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 2, before[1], before[2]],
+        "after alice signed out again"
+    );
+
+    // an account whose key decides signs out the same way
+    assert_eq!(
+        chain.call_started("keyholder", "accounts", "signOut", Vec::new()),
+        ok
+    );
+    assert_eq!(auth_seq_moved(&chain), [account("keyholder")]);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 2, before[1], before[2] + 1],
+        "after keyholder signed out"
+    );
+
+    // a sender that is no account: refused, and nothing is said
+    refused_by(
+        "accounts",
+        chain.call_started("zed", "accounts", "signOut", Vec::new()),
+        "account zed does not exist",
+    );
+    assert_eq!(auth_seq_moved(&chain), []);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 2, before[1], before[2] + 1],
+        "after a refusal"
+    );
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
