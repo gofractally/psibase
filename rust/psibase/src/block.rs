@@ -2,6 +2,7 @@
 
 use crate::{AccountNumber, MethodNumber, Seconds, TimePointSec, TimePointSec32, VMOptions};
 use async_graphql::{InputObject, SimpleObject, Union};
+use std::collections::BTreeSet;
 
 // TODO: move
 /// A SHA-256 digest: 32 bytes, hex in JSON (C++ `psibase::Checksum256`).
@@ -716,12 +717,19 @@ impl Consensus {
         services: &'a [BlockHeaderAuthAccount],
         hash: &Checksum256,
     ) -> Option<&'a BlockHeaderAuthAccount> {
-        if *hash == [0; 32] {
-            return None;
-        }
+        Self::listed_code(services).find(|entry| entry.codeHash == *hash)
+    }
+
+    /// WHICH ENTRIES OF A LIST ARE LISTED CODE, in the list's order: those
+    /// of `vmType` 0, under a hash that names code. Said here once:
+    /// [`Consensus::listed_in`] finds one of them by its hash, and the
+    /// claims rule below asks all of them at once.
+    fn listed_code(
+        services: &[BlockHeaderAuthAccount],
+    ) -> impl Iterator<Item = &BlockHeaderAuthAccount> {
         services
             .iter()
-            .find(|entry| entry.vmType == 0 && entry.codeHash == *hash)
+            .filter(|entry| entry.vmType == 0 && entry.codeHash != [0; 32])
     }
 
     /// THE CODE THE RECORD'S CLAIMS NAME: of each producer's `auth`, of its
@@ -733,10 +741,16 @@ impl Consensus {
     /// below is asked of these, and so is whatever holds the code under a
     /// producer's claim in place (doc/consensus/claims-build.md, 5.2). A
     /// member of the record that names code is added here and nowhere else.
+    ///
+    /// What it costs grows with the record and not with its square: a
+    /// hash is known for named before by a set, not by a walk over those
+    /// before it. A node asks this of a record a peer sent before it has
+    /// checked any signature.
     pub fn claimed_code(&self) -> Vec<Checksum256> {
         let mut named: Vec<Checksum256> = Vec::new();
+        let mut seen: BTreeSet<Checksum256> = BTreeSet::new();
         let mut name = |hash: &Checksum256| {
-            if *hash != [0; 32] && !named.contains(hash) {
+            if *hash != [0; 32] && seen.insert(*hash) {
                 named.push(*hash);
             }
         };
@@ -759,10 +773,17 @@ impl Consensus {
     /// The rule is here and nowhere else: a node asks it of a header's
     /// record, of a first block's and of a record a service writes, and a
     /// service asks it of the set it is about to ask for.
+    ///
+    /// The list is read once, into a set of the hashes it holds code
+    /// under, and each claimed hash is asked of the set: the list is not
+    /// walked again for every claim.
     pub fn claims_are_listed(&self) -> bool {
+        let listed: BTreeSet<&Checksum256> = Self::listed_code(&self.services)
+            .map(|entry| &entry.codeHash)
+            .collect();
         self.claimed_code()
             .iter()
-            .all(|hash| self.listed(hash).is_some())
+            .all(|hash| listed.contains(&hash))
     }
 }
 
