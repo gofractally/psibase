@@ -662,14 +662,12 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
             .await
             .context("asking the node which network it is")?,
     };
-    let apps = apps::Apps {
-        engine: wasm::engine()?,
-        dev: context.dev.clone(),
-        node: context.args.clone(),
-        home: context.home.clone(),
-        nobody: false,
-        running: Default::default(),
-    };
+    let apps = apps::Apps::at(
+        wasm::engine()?,
+        context.dev.clone(),
+        context.args.clone(),
+        context.home.clone(),
+    );
     let user = context.session.user.clone().unwrap_or_default();
     let mut driver = Driver::new(
         apps,

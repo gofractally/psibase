@@ -1716,9 +1716,10 @@ const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
 
 /// THE BROKER'S LOADER: an app's client plugin from the app's site (`apps`),
-/// started. It fetches as `apps` does, by the token the holder has, and
-/// renews nothing: a file refused for the sign-in is not the driver's road
-/// of a refused file here (`driver/renewal.rs`).
+/// started. It fetches as `apps` does, by the token the holder has and as
+/// whoever the driver said asks ([`Apps::asked_by_nobody`]), and renews
+/// nothing: a file refused for the sign-in is not the driver's road of a
+/// refused file here (`driver/renewal.rs`).
 ///
 /// A FETCH THAT GOT NO ANSWER ABOUT THE FILE IS MARKED "NOT NOW"
 /// ([`crate::node::no_answer_about_the_file`], [`psibase_broker::not_now`]):
@@ -2384,14 +2385,24 @@ impl Driver {
     /// came with. So a token this driver comes to hold (a quiet renewal,
     /// another terminal's taken at a look) is what each of them sends
     /// next; none keeps a copy.
+    ///
+    /// AND WHO ASKS FOR AN APP'S FILE IS SAID HERE, ONCE: a driver with no
+    /// user says that its apps are asked by nobody
+    /// ([`Apps::asked_by_nobody`]). Every road a file is asked for by has
+    /// it from here: this driver's own ([`Driver::fetched`]), the broker's
+    /// loader ([`loads`]) and the look at what runs ([`Apps::changed`]).
     pub fn new(
-        mut apps: Apps,
+        apps: Apps,
         node: Node,
         home: Home,
         user: &str,
         chain: &str,
         key: Option<String>,
     ) -> Driver {
+        let mut apps = match user.is_empty() {
+            true => apps.asked_by_nobody(),
+            false => apps,
+        };
         apps.node.token = node.token.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
@@ -6412,20 +6423,18 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
         let api = "http://psibase.localhost:1/";
-        let apps = Apps {
-            engine: crate::wasm::engine().unwrap(),
-            dev: HashMap::new(),
-            node: crate::apps::NodeArgs {
+        let apps = Apps::at(
+            crate::wasm::engine().unwrap(),
+            HashMap::new(),
+            crate::apps::NodeArgs {
                 api: api.to_string(),
                 proxy: None,
                 ca: None,
                 local: false,
                 token: Default::default(),
             },
-            home: home.clone(),
-            nobody: false,
-            running: Default::default(),
-        };
+            home.clone(),
+        );
         let mut driver = Driver::new(
             apps,
             Node::new(api, None, None, false).unwrap(),

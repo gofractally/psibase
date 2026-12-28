@@ -1457,8 +1457,8 @@ impl Driver {
     /// the one thing that gets a guest another token is a task on this
     /// driver's own runtime ([`Driver::renew`]), whose one thread is the
     /// one that waits here. A FILE THAT CAME WITH THE NODE'S SIGN IS THE
-    /// ASKER'S THERE: the apps are told that nobody is signed in
-    /// ([`Apps::with`]).
+    /// ASKER'S THERE: the apps were told that nobody is signed in when
+    /// this driver was made ([`Apps::asked_by_nobody`]).
     pub(super) fn fetched<T>(&mut self, fetch: impl Fn(&Apps) -> Result<T>) -> Result<T> {
         self.fetched_and(fetch).0
     }
@@ -1479,7 +1479,7 @@ impl Driver {
                 true => Again::OurOwn,
                 false => Again::TheFiles,
             });
-            let result = fetch(&self.apps.with(carried.clone(), self.user.is_empty()));
+            let result = fetch(&self.apps.with(carried.clone()));
             let refused = result
                 .as_ref()
                 .err()
@@ -9151,6 +9151,161 @@ mod tests {
                 the_tokens_reads_went_with(&played)
             ),
             (the_account(), 0, went_with(&[A_GUESTS]))
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // WHO ASKS FOR AN APP'S FILE IS SAID ONCE, WHERE THE DRIVER IS MADE,
+    // FOR EVERY ROAD A FILE IS ASKED FOR BY: the driver's own
+    // ([`Driver::fetched`]), the broker's loader ([`crate::driver::loads`])
+    // and the look at what runs ([`Apps::changed`]).
+
+    /// A GUEST'S DRIVER, FOR A TEST THAT HAS AN APP'S FILE FETCHED: nobody
+    /// is signed in, the node client holds a guest's token ([`A_GUESTS`]),
+    /// and the node runs apart ([`a_node_apart`]); the apps' own way to
+    /// the node names it too.
+    fn a_guest_that_fetches(name: &str, takes: &Takes) -> (Driver, OwnHome, Played, Apart) {
+        let dir = std::env::temp_dir().join(format!(
+            "clpsi-driver-test-{}-renewal-{name}",
+            std::process::id()
+        ));
+        let (mut driver, _plugin, home) = a_driver_at(dir, false, "", "shop");
+        let (mut node, played, apart) = a_node_apart(Vec::new(), SignIn::Gives, takes.clone());
+        node.token = driver.node.token.clone();
+        node.token.set(Some(A_GUESTS.to_string()));
+        driver.node = node;
+        apps_reach_the_node(&mut driver);
+        (driver, home, played, apart)
+    }
+
+    /// What THE BROKER'S LOADER says of `app`'s client plugin: the loader
+    /// as a driver makes it, of the apps this driver holds
+    /// ([`crate::driver::loads`]).
+    fn the_loader_says(driver: &Driver, app: &str) -> String {
+        let mut loader = crate::driver::loads(driver.apps.clone());
+        match loader(app) {
+            Ok(_) => "it was started".to_string(),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    /// THE DRIVER'S OWN LOOK AT WHAT RUNS, ONCE, where shop's VIEW runs as
+    /// far as the look knows, started from other bytes than its site has
+    /// now: the driver runs until the look has ended. Whether terminal 1
+    /// was told that shop's view is to be started again.
+    async fn the_look_finds_shops_view_changed(driver: &mut Driver) -> bool {
+        let running = crate::apps::Running {
+            hash: [0; 32],
+            etag: None,
+        };
+        let shops = ("shop".to_string(), VIEW_FILE.to_string());
+        driver.apps.running.lock().unwrap().insert(shops, running);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let end = Instant::now() + Duration::from_secs(60);
+        driver.module_check = Duration::ZERO;
+        driver.step(Duration::from_millis(50)).await;
+        driver.module_check = Duration::from_secs(3600);
+        while driver.checking_modules && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        let told = &driver.terminal(1).restarted;
+        told.iter().any(|(app, plugin)| app == "shop" && !plugin)
+    }
+
+    /// What both roads say of the test's module where they TOOK it as
+    /// shop's plugin file: it is the smallest module there is, and no
+    /// plugin.
+    const NO_PLUGIN: &str = "shop does not export `memory`";
+
+    /// A GUEST'S PLUGIN FILE THAT CAME WITH THE SIGN IS READ BY THE LOADER
+    /// AS BY THE DRIVER. Shop's file is answered by a server of its own,
+    /// which serves everybody: it gives the file to a guest whose token
+    /// the node passed over (200, with the sign), twice. Asked by the
+    /// driver's own road and by the broker's loader, the file is taken by
+    /// both and found to be no plugin; each request went out once, with
+    /// the guest's token; no guest's token and no sign-in was asked for.
+    /// THE FAULT: the loader's apps not told that nobody is signed in: the
+    /// plugin of an app that another app calls is "not taken" for a guest,
+    /// for a sign-in nobody made.
+    #[test]
+    fn a_guests_plugin_file_that_came_with_the_sign_is_read_by_the_loader_as_by_the_driver() {
+        let takes = Takes::of(&[GUEST_GIVEN]);
+        takes.the_next_plugin_files_go(&[Then::Says("200 OK", true, A_MODULE); 2]);
+        let (mut driver, _home, played, _apart) = a_guest_that_fetches("f-guest-loader", &takes);
+        let by_the_driver = why_shop_has_no_plugin(&mut driver);
+        let by_the_loader = the_loader_says(&driver, "shop");
+        assert_eq!(
+            (
+                by_the_driver.as_str(),
+                by_the_loader.as_str(),
+                the_tokens_files_were_asked_with(&played),
+                count(&played.lines, GUEST_LINE),
+                sign_ins(&played)
+            ),
+            (NO_PLUGIN, NO_PLUGIN, went_with(&[A_GUESTS, A_GUESTS]), 0, 0)
+        );
+    }
+
+    /// AND BY THE LOOK AT WHAT RUNS. Shop's site gives its view file to a
+    /// guest whose token the node passed over (200, with the sign), twice.
+    /// Asked by the driver's own road the file is there; and the look at
+    /// what runs, which has shop's view as started from other bytes, takes
+    /// the file too and tells the terminal that the view is to be started
+    /// again. Each request went out once, with the guest's token; no
+    /// guest's token and no sign-in was asked for. THE FAULT: the look's
+    /// apps not told that nobody is signed in: a guest's app is never
+    /// found changed, and what runs keeps running.
+    #[tokio::test]
+    async fn a_guests_view_file_that_came_with_the_sign_is_read_by_the_look_as_by_the_driver() {
+        let takes = Takes::of(&[GUEST_GIVEN]);
+        takes.the_next_reads_go(&[Then::Says("200 OK", true, A_MODULE); 2]);
+        let (mut driver, _home, played, _apart) = a_guest_that_fetches("f-guest-look", &takes);
+        let by_the_driver = shop_has_a_view(&mut driver);
+        let by_the_look = the_look_finds_shops_view_changed(&mut driver).await;
+        assert_eq!(
+            (
+                by_the_driver,
+                by_the_look,
+                the_views_tokens(&played),
+                count(&played.lines, GUEST_LINE),
+                sign_ins(&played)
+            ),
+            (true, true, went_with(&[A_GUESTS, A_GUESTS]), 0, 0)
+        );
+    }
+
+    /// A SIGNED-IN PERSON'S FILE THAT CAME WITH THE SIGN IS STILL TAKEN BY
+    /// NEITHER. Alice is signed in; shop's plugin file and its view file
+    /// are given to requests whose token the node passed over (200, with
+    /// the sign). The loader says that the network no longer takes the
+    /// sign-in; the look at what runs finds nothing changed, and the
+    /// terminal is not told to start the view again. Each request went out
+    /// once, with alice's token, and nothing was signed. THE FAULT: a
+    /// signed-in person's apps told that nobody is signed in: what the
+    /// node made for nobody is started as alice's plugin, and taken for
+    /// the app's new view.
+    #[tokio::test]
+    async fn a_signed_in_persons_file_that_came_with_the_sign_is_taken_by_neither_the_loader_nor_the_look(
+    ) {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_plugin_files_go(&[Then::Says("200 OK", true, A_MODULE)]);
+        takes.the_next_reads_go(&[Then::Says("200 OK", true, A_MODULE)]);
+        let (mut driver, _home, played, _apart) =
+            a_session_that_fetches("f-signed-loader", false, SignIn::Gives, &takes);
+        let by_the_loader = the_loader_says(&driver, "shop");
+        let by_the_look = the_look_finds_shops_view_changed(&mut driver).await;
+        let not_taken = format!(
+            "shop has no client plugin: shop/client/client-plugin.wasm: {THE_SIGN_IN_IS_NOT_TAKEN}"
+        );
+        assert_eq!(
+            (
+                by_the_loader,
+                by_the_look,
+                the_tokens_files_were_asked_with(&played),
+                the_views_tokens(&played),
+                sign_ins(&played)
+            ),
+            (not_taken, false, went_with(&[OLD]), went_with(&[OLD]), 0)
         );
     }
 }
