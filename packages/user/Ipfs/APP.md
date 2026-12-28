@@ -627,7 +627,18 @@ never read two ways. What a build then WRITES is held to this list:
    written (`App::dependencies`).
 8. **The shell of an entry.** The page a bundle is put into is
    `index.html` of the pages' `source`, or `index.html` of the app's
-   own folder where there is no `source` (`Pages::shell`).
+   own folder where there is no `source` (`Pages::shell`). Two
+   descriptions of this tree name an entry and have no shell there:
+   `packages/system/AuthDelegate` and `packages/user/Permissions`
+   (`NO_SHELL_YET` in `rust/app-build/tests/app_toml.rs` names them,
+   and that test fails for any other). Their pages are built by the
+   tree's own page build, which needs its page at `ui/index.html` and
+   has it name its scripts from `ui/` (`/src/main.tsx`), so they write
+   no `source`, and their own folder holds no `index.html`. The reader
+   takes both, and its plan says "the bundle's shell: index.html"; a
+   build that bundles has no page to put the bundle into and refuses
+   them for the missing `index.html`, until their pages are laid out as
+   those of `examples/todo` are.
 9. **A handle is held to its shape where it is read.** The handle of a
    library's archive, and of a wasm for the page that is not built
    here, is the text of a content id of the file store (FORMAT.md). The

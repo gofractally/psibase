@@ -14,7 +14,11 @@ source = "src/RAuthDelegate.cpp"
 # The client plugin: the crate in client-plugin/.
 [plugin]
 
-# The pages are bundled from one file, by the toolkit.
+# The pages' script is bundled from one file, by the toolkit. There is no
+# `source`: the pages are laid out for the tree's own page build, with
+# the page at ui/index.html, so a build that bundles finds no shell (it
+# looks for index.html here) and refuses them until they are laid out as
+# the pages of examples/todo are.
 [pages]
 entry = "ui/src/main.ts"
 
