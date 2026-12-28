@@ -1,10 +1,10 @@
-//! The built service, run as the node runs a verify service: `verifySys`
-//! in verify mode with the signed hash, the claim and the proof, and
-//! nothing else. (The rules themselves are held to the published vectors in
+//! The built service, run as the node runs the code of a claim: by its
+//! hash, `verifySys` in verify mode with the signed hash, the claim and the
+//! proof, and nothing else. (The rules themselves are held to the published vectors in
 //! ../../core/tests/vectors.rs.)
 
 use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsaParams};
-use psibase::{account, AccountNumber, Action, MethodNumber, RunMode};
+use psibase::{account, AccountNumber, RunMode};
 use verify_mldsa_core::{SPKI_44, SPKI_65};
 
 const SERVICE: AccountNumber = account!("verify-mld");
@@ -23,25 +23,21 @@ fn signed<P: MlDsaParams>(prefix: &[u8; 22], seed: u8, message: &[u8]) -> (Vec<u
 
 /// What the service answered: nothing, or the text it refused with.
 ///
-/// In verify mode the node finds code by its id and never by an account
+/// In verify mode the node finds code by its hash and never by an account
 /// (a claim's code, doc/consensus/claims-build.md, 3.2): so the action and
-/// the claim name the id of the code the service's account holds on this
-/// chain, read from the chain. The account's number in that place is
-/// refused before any code runs.
+/// the claim name the hash of the code the service's account holds on
+/// this chain, read from the chain. The library forms the action
+/// (`make_verify`); one that names an account is refused before any code
+/// runs.
 fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Option<String> {
     let checker = chain
-        .code_id_of(SERVICE)
+        .code_hash_of(SERVICE)
         .expect("the verify service holds code on this chain");
-    let claim = psibase::key_claim(checker, key);
+    let claim = psibase::key_claim(&checker, key);
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
-        Action {
-            sender: AccountNumber::default(),
-            service: claim.service,
-            method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(*id, claim, proof.to_vec())).into(),
-        },
+        psibase::make_verify(id, &claim, proof),
     );
     trace
         .error

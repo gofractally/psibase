@@ -517,9 +517,6 @@ LISTED = together(
         packages/system/Transact/plugin/query-auth/src/sign_in.rs
         packages/system/Transact/plugin/shared/packed_claim.rs
         packages/system/Transact/plugin/transact/src/lib.rs
-        packages/system/VerifyFalcon/service/src/tests.rs
-        packages/system/VerifyMlDsa/service/src/tests.rs
-        packages/system/VerifyP384/service/src/tests.rs
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
