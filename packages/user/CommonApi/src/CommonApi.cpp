@@ -453,10 +453,18 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
     status.textContent = "Signing in\u2026";
   }, 1000);
 
-  // The visitor IS signed in here (the node set the session when the
-  // sign-in page returned); what failed is the key. Two ways on: once more
-  // from the start with a fresh request, or into the app without the key,
-  // whose own pages say what cannot be done.
+  // Reached on the returning page only, where the vault's frame, asked to
+  // finish, said neither that the key is kept nor that none was needed: it
+  // failed, it did not answer in time, or it asked for one more round on
+  // the page that IS the second round (the first time the page goes round
+  // by itself: the last lines of this script).
+  // The visitor IS signed in here (this page is the node's answer to the
+  // sign-in page's form, and that answer set the session, or left the one
+  // that stood where the form says `visitorOnly`); what failed is the key.
+  // Two ways on: once more from the start with a fresh request, or into
+  // the app without the key. A call there that has to be signed and finds
+  // no key is not sent, and is answered that the visitor's passkey is
+  // needed first (`key-needed`).
   const stop = () => {
     clearTimeout(slow);
     status.textContent = "You are signed in, but this browser did not get your key for this app, so nothing can be sent from it yet.";
