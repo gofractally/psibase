@@ -519,10 +519,10 @@ def self_test():
         ("no entry of the Rust node's crate tests", run(
             entries=[e for e in good_entries if e['name'] != 'rust-node-crates']), 1,
          'there is no ctest entry rust-node-crates'),
-        ('fixtures that require each other end the search', run(entries=good_entries + [
+        ('fixtures that require each other end the search', run(entries=entries_with(
+            'rust-node-crates', FIXTURES_REQUIRED=['rust-node-capture', SMALL, 'A']) + [
             entry('a', ['x'], FIXTURES_SETUP=['A'], FIXTURES_REQUIRED=['B']),
-            entry('b', ['x'], FIXTURES_SETUP=['B'], FIXTURES_REQUIRED=['A']),
-            entry('rust-node-other', ['x'], FIXTURES_REQUIRED=['A'])]), 0, ''),
+            entry('b', ['x'], FIXTURES_SETUP=['B'], FIXTURES_REQUIRED=['A'])]), 0, ''),
         ('an entry that names a module of the small target has its fixture', run(
             entries=good_entries + [entry('echo', ['python3', 'run.py', '/b/WSEcho.wasm'],
                                           FIXTURES_REQUIRED=[SMALL])]), 0, ''),
