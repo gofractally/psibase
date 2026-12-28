@@ -69,6 +69,17 @@
 //!   same key with it uncompressed are compared in the one form
 //!   (`psibase::compressed_key`). A record keeps the bytes it was given.
 //!
+//!   AT A NODE'S GATEWAY THE REQUEST'S SIGN-IN IS ONE MORE THING A MEMBER
+//!   CAN BE MET BY, AND IT IS ONE MEMBER, AS A KEY IS. Where the question
+//!   carries the gateway's bit and a sign-in, a member that is an account
+//!   is asked about for that sign-in with NO claim; for a key it is asked
+//!   about with that key's claim and NO sign-in. So an account that is
+//!   left to its host (`auth-any` with host data) is met there by its own
+//!   sign-in, with no key at all, and never by a key; and one sign-in is
+//!   one approval, whatever accounts it stands behind. With no bit (a
+//!   block, a transaction received from another node) there is no sign-in
+//!   to pair with, whatever the question names (`claims_meet`).
+//!
 //! `checkAuthSys` says yes in exactly those two cases. A View or Propose
 //! member gets no. A transaction with no sufficient claims is accepted
 //! for the account only when it is exactly the one action
@@ -1133,7 +1144,7 @@ pub mod service {
     use crate::events::{self, Event};
     use crate::tables::*;
     use crate::*;
-    use psibase::services::transact::auth_interface::{AuthWrapper, READ_ONLY_FLAG};
+    use psibase::services::transact::auth_interface::{AuthWrapper, GATEWAY_FLAG, READ_ONLY_FLAG};
     use psibase::services::transact::ServiceMethod;
     use psibase::services::{accounts, transact};
     use psibase::*;
@@ -1253,13 +1264,30 @@ pub mod service {
 
     // ---- the direct path -------------------------------------------------
 
-    /// Whether `claims` satisfy at least `needed` Approve members of
-    /// `set`, each by a KEY of its own. `account` is whose set it is.
+    /// Whether what the question came with satisfies at least `needed`
+    /// Approve members of `set`. `account` is whose set it is.
     /// `defined`: the set is a definer's answer, not the stored members.
-    /// `flags` and `signed_in`: what the question came with, passed on
-    /// unchanged to the auth service of a member that is an account. So
-    /// at a node's gateway a member whose account is left to its host is
-    /// met under its own sign-in and no other; in a block as before.
+    ///
+    /// THE THINGS A MEMBER CAN BE PAIRED WITH are each KEY among `claims`
+    /// and, where the question carries the gateway's bit (`GATEWAY_FLAG`
+    /// in `flags`) and a sign-in (`signed_in`), that ONE sign-in. ONE
+    /// THING COUNTS FOR ONE MEMBER.
+    ///
+    /// - A member that is a stored key is paired with a key only.
+    /// - A member that is an account, against a KEY: its auth service is
+    ///   asked with that key's claim alone, `flags` whole and NO sign-in.
+    ///   So an account that is left to its host is never met by a key at
+    ///   a node's gateway; in a block, where there is no bit, it is met
+    ///   by any key as before.
+    /// - A member that is an account, against the SIGN-IN: its auth
+    ///   service is asked with NO claim, `flags` whole and the sign-in.
+    ///   So such an account is met by its own sign-in with no key at
+    ///   all, and one sign-in is one approval, whatever accounts it
+    ///   stands behind.
+    ///
+    /// With no bit there is no sign-in to pair with, whatever `signed_in`
+    /// holds: a block is applied with no gateway, and anybody may send
+    /// this question as an action.
     #[allow(clippy::too_many_arguments)]
     fn claims_meet(
         account: AccountNumber,
@@ -1297,12 +1325,17 @@ pub mod service {
                 None => keys.push((key, vec![claim])),
             }
         }
+        // ONE SIGN-IN IS ONE APPROVER TOO: one more thing to pair with,
+        // after the keys, and only where a node's gateway asks.
+        let sign_in = signed_in.filter(|_| flags & GATEWAY_FLAG != 0);
+        let things = keys.len() + usize::from(sign_in.is_some());
         let approvers: Vec<&Member> = set
             .members
             .iter()
             .filter(|member| member.level == APPROVE)
             .collect();
-        if needed == 0 || keys.is_empty() || approvers.len() < needed {
+        // (no key and no sign-in to pair with: nobody is asked)
+        if needed == 0 || things == 0 || approvers.len() < needed {
             return false;
         }
         // (A DEFINER'S ANSWER MAY HOLD ONE KEY TWICE: the same claim in
@@ -1311,6 +1344,28 @@ pub mod service {
         // with, above: it counts once, for one of them, and the other
         // members of the answer are met as they always are.)
         stack.push(account.value);
+        // What the auth service of a member that is an account says of
+        // ONE thing: these claims and this sign-in, `flags` whole.
+        let asked =
+            |member: AccountNumber, claims: Vec<Claim>, signed_in: Option<AccountNumber>| {
+                unsafe {
+                    if QUESTIONS >= MAX_QUESTIONS {
+                        return false;
+                    }
+                    QUESTIONS += 1;
+                }
+                if !accounts::Wrapper::call().exists(member) {
+                    return false;
+                }
+                let auth = accounts::Wrapper::call().getAuthOf(member);
+                AuthWrapper::call_to(auth).checkAuthSys(
+                    flags,
+                    member,
+                    action.clone(),
+                    claims,
+                    signed_in,
+                )
+            };
         // Whether `claim` is this member's: ITS OWN WHOLE CLAIM, the id and
         // the key.
         let is_of = |member: &Member, claim: &Claim| {
@@ -1324,35 +1379,31 @@ pub mod service {
                 return key == claim
                     && (!defined || is_current_checker(claimed_code_id(claim), &claim.rawData));
             }
-            let Some(member) = member.account else {
-                return false;
-            };
-            unsafe {
-                if QUESTIONS >= MAX_QUESTIONS {
-                    return false;
-                }
-                QUESTIONS += 1;
-            }
-            if !accounts::Wrapper::call().exists(member) {
-                return false;
-            }
-            let auth = accounts::Wrapper::call().getAuthOf(member);
-            AuthWrapper::call_to(auth).checkAuthSys(
-                flags,
-                member,
-                action.clone(),
-                vec![claim.clone()],
-                signed_in,
-            )
+            // A member that is an account, against a key: that key's claim
+            // alone and NO sign-in. The sign-in is a thing of its own, and
+            // it is not counted again behind a key.
+            member
+                .account
+                .is_some_and(|member| asked(member, vec![claim.clone()], None))
+        };
+        // Whether the sign-in is this member's: a member that is an
+        // account, asked with NO claim. A stored key is met by a key only.
+        let signed_in_as = |member: &Member| match (member.account, &member.key) {
+            (Some(member), None) => asked(member, Vec::new(), sign_in),
+            _ => false,
         };
         // A member is met by a key where one of that key's claims is the
-        // member's: no claim that is rightly there is dropped.
-        let met = matching(approvers.len(), keys.len(), needed, &mut |member, key| {
-            keys[key]
-                .1
-                .iter()
-                .any(|claim| is_of(approvers[member], claim))
-        });
+        // member's: no claim that is rightly there is dropped. The thing
+        // after the keys is the sign-in.
+        let met = matching(
+            approvers.len(),
+            things,
+            needed,
+            &mut |member, thing| match keys.get(thing) {
+                Some((_, of_key)) => of_key.iter().any(|claim| is_of(approvers[member], claim)),
+                None => signed_in_as(approvers[member]),
+            },
+        );
         asking().pop();
         met >= needed
     }
@@ -2219,13 +2270,17 @@ pub mod service {
     // ---- what transact and accounts require of an auth service -----------
 
     /// Yes when the transaction is exactly the send of an approved
-    /// proposal of `sender` (it needs no signature), or when `claims`
-    /// satisfy enough Approve members, each by a claim of its own: the
-    /// control rule's number for an action that changes control.
+    /// proposal of `sender` (it needs no signature), or when enough
+    /// Approve members are met, each by a thing of its own: a key among
+    /// `claims` or, at a node's gateway, the request's one sign-in
+    /// (`claims_meet`). The control rule's number for an action that
+    /// changes control.
     ///
     /// `signedIn`: the account whose sign-in the request carries, where a
-    /// node's gateway asks; otherwise none. It and `flags` are passed on
-    /// to a member's own auth service as they came.
+    /// node's gateway asks; otherwise none. It is one thing a member that
+    /// is an account can be met by: that member's own auth service is
+    /// asked about it with no claim. With a key's claim no sign-in is
+    /// named. `flags` are passed on whole each time.
     #[action]
     fn checkAuthSys(
         flags: u32,

@@ -14051,12 +14051,15 @@ fn auth_any_makes_an_account_with_its_host_data_in_one_action() {
 // THE TWO OTHER SERVICES THAT PASS THE QUESTION ON: `producers`, for the
 // producers' joint account, asks each producer's own auth service; and
 // `auth-multi`, for a shared account, asks the auth service of a member
-// that is an account. Each passes both of the gateway's facts on
+// that is an account. `producers` passes both of the gateway's facts on
 // unchanged, the bit of `flags` and whose sign-in the request carries, as
-// `auth-delg` does. So a producer, or a member, whose account is left to
-// its host is counted at a node's gateway under ITS OWN sign-in and no
-// other: not with none, not under the joint or shared account's own, and
-// not under another account's. In a block it is counted as before.
+// `auth-delg` does. `auth-multi` passes the bit on each time and the
+// sign-in as ONE thing a member is met by, asked about with no claim (the
+// tests after this one). So a producer, or a member, whose account is
+// left to its host is counted at a node's gateway under ITS OWN sign-in
+// and no other: not with none, not under the joint or shared account's
+// own, and not under another account's. In a block it is counted as
+// before.
 // The stored Rust modules are asked directly: no road sets the bit yet.
 
 /// What a service that passes the question on answers for `sender`, whose
@@ -14177,10 +14180,10 @@ fn producers_pass_the_gateway_facts_on_to_each_producers_service() {
 }
 
 // A SHARED ACCOUNT. `team` is under `auth-multi` with one member that may
-// approve, the account `hostmember`, and one approval needed. A member
-// that is an account is met by a key of the transaction where its own auth
-// service says yes for that key's claim: so every question here carries
-// one claim, of a key that is nobody's.
+// approve, the account `hostmember`, and one approval needed. Every
+// question here carries one claim, of a key that is nobody's: with no bit
+// the member is met by it (its service asks nothing in a block); with the
+// bit it is met by its own sign-in alone, and the claim counts for nothing.
 #[test]
 fn auth_multi_passes_the_gateway_facts_on_to_a_members_service() {
     let first = k1_key(71);
