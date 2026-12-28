@@ -1233,8 +1233,8 @@ namespace
       return psio::from_pssz<std::string>(trace.actionTraces.front().rawRetval);
    }
 
-   // The node's key for sign-in tokens. An admin may read it, and the
-   // tester's own connection is an admin's.
+   // The node's key for sign-in tokens. It is answered on the node's own
+   // admin connection only, which the tester's is, and never to a session.
    std::vector<char> tokenKey(TestChain& t)
    {
       auto reply = t.get(Transact::service, "/jwt_key");

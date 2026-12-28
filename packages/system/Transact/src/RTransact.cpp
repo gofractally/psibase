@@ -4346,17 +4346,21 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
    }
    else if (target == "/jwt_key" && request.method == "GET")
    {
-      if (!to<XAdmin>().isAdmin(user, socket, forwardedFor(request)))
+      // THE KEY THAT SIGNS EVERY SIGN-IN TOKEN OF THIS NODE. A session
+      // never gets the key that makes sessions. So the one thing asked
+      // here is whether the request came on the node's own admin
+      // connection (XAdmin::isAdmin with no account named: what is left
+      // is the connection), and never who is signed in. One refusal,
+      // whoever asks. No answer names an origin that may read it: no page
+      // is meant to.
+      if (!to<XAdmin>().isAdmin(std::optional<AccountNumber>{}, socket, forwardedFor(request)))
       {
          std::string_view msg = "Not authorized";
-         return HttpReply{.status      = user ? HttpStatus::forbidden : HttpStatus::unauthorized,
+         return HttpReply{.status      = HttpStatus::forbidden,
                           .contentType = "text/html",
-                          .body        = std::vector(msg.begin(), msg.end()),
-                          .headers     = allowCors(request, AccountNumber{"x-admin"})};
+                          .body        = std::vector(msg.begin(), msg.end())};
       }
-      return HttpReply{.contentType = "application/octet-stream",
-                       .body        = getJWTKey(),
-                       .headers     = allowCors(request, AccountNumber{"supervisor"})};
+      return HttpReply{.contentType = "application/octet-stream", .body = getJWTKey()};
    }
    else if (target == "/stats" && request.method == "GET")
    {
