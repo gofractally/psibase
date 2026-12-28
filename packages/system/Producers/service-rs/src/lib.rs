@@ -23,10 +23,12 @@
 //!
 //! `../../src/Producers.cpp` is the C++ form of the tables 0 to 2. It
 //! has none of the decisions yet and still has the doors that took this
-//! service's own account as sender (doc/consensus/cpp-follows.md). One
-//! more difference until that build has moved: here a checker's yes is
-//! the `true` it returns, for a candidate's key and for a finality key
-//! alike (doc/consensus/claims-build.md, 3.3).
+//! service's own account as sender (doc/consensus/cpp-follows.md). IT IS
+//! OUT OF THE BUILD: it reads the code of a claim as an account, where
+//! a claim names its code by the 32 bytes of the code's hash, and it is
+//! not compiled until it is written again
+//! (doc/consensus/claims-build.md, H.9). This is the service a chain
+//! runs.
 
 use psibase::AccountNumber;
 

@@ -12,7 +12,6 @@
 #include <services/system/VerifyBr1.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
-#include <services/test/CheckerStub.hpp>
 #include <services/user/Nft.hpp>
 
 using namespace SystemService;
@@ -107,12 +106,23 @@ namespace
       return fromHex(*document.find(member)->as_string());
    }
 
-   // The claim of a key pair, under the default verify service for the key
-   Claim claimOf(const KeyPair& keys)
+   // The claim of a key pair on this chain: the key under the hash of the
+   // code that the default checker account of the key's type holds here,
+   // read from the chain.
+   Claim claimOf(TestChain& t, const KeyPair& keys)
    {
       const auto& spki = keys.first.data;
-      return Claim{*verifierFor(std::span<const unsigned char>{spki}),
-                   std::vector<char>(spki.begin(), spki.end())};
+      return t.keyClaim(std::span<const unsigned char>{spki});
+   }
+
+   // 32 bytes of a vector's hex, as a hash.
+   Checksum256 hashOf(const psio::json_value& document, std::string_view member)
+   {
+      auto        bytes = hexOf(document, member);
+      Checksum256 result{};
+      REQUIRE(bytes.size() == result.size());
+      std::copy(bytes.begin(), bytes.end(), result.begin());
+      return result;
    }
 
    // What a node that holds the key answers to `psibase prove-key`: the
@@ -142,52 +152,71 @@ TEST_CASE("Producers: a candidate's key is proven when it is registered")
    auto registered        = [&](auto& who)
    { return who.template to<Producers>().getCandidate(who.id).returnVal(); };
 
-   // The bytes signed by the Rust node for POST /native/admin/keys/prove.
-   // Refresh with PSIBASE_WRITE_VECTORS=1 on the consensus_sim candidate_key
-   // proof test, then copy doc/consensus/vectors/candidate-key.json here.
+   // THE VECTOR: the bytes signed by the Rust node for
+   // POST /native/admin/keys/prove. Refresh with PSIBASE_WRITE_VECTORS=1 on
+   // the consensus_sim candidate_key proof test, then copy
+   // doc/consensus/vectors/candidate-key.json here. Its claim names its
+   // code by the 32 bytes of a hash, and the digest holds the claim whole:
+   // what is held to it here is the digest this header makes. Its proof is
+   // of that claim and no other, so nothing is registered with it on this
+   // chain, whose verify-k1 holds the code its own build made.
    auto contents = readWholeFile("candidate-key.json");
    auto vector = psio::from_ijson<psio::json_value>(std::string{contents.data(), contents.size()});
-   Claim claim{AccountNumber{*vector.find("claim")->find("service")->as_string()},
-               fromHex(*vector.find("claim")->find("rawData")->as_string())};
-   auto  account = AccountNumber{*vector.find("account")->as_string()};
-   auto  proof   = hexOf(vector, "proof");
-   REQUIRE(account == alice.id);
-   REQUIRE(claim.service == VerifyK1::service);
-   CHECK(Producers::candidateKeyTag == *vector.find("tag")->as_string());
-   CHECK(psio::to_pssz(claim) == hexOf(vector, "claimPacked"));
    {
+      const auto& given = *vector.find("claim");
+      Claim       claim{hashOf(given, "verifier"), hexOf(given, "rawData")};
+      auto        account = AccountNumber{*vector.find("account")->as_string()};
+      REQUIRE(account == alice.id);
+      CHECK(Producers::candidateKeyTag == *vector.find("tag")->as_string());
+      CHECK(psio::to_pssz(claim) == hexOf(vector, "claimPacked"));
       auto digest   = Producers::candidateKeyDigest(account, claim);
       auto expected = hexOf(vector, "digest");
       CHECK(std::vector<char>(digest.begin(), digest.end()) == expected);
    }
-   REQUIRE(isVerifyService(t, VerifyK1::service));
+
+   // A KEY OF THIS CHAIN: its claim names the code this chain's checker of
+   // the key's type holds (secp256r1: verify-r1), which the record lists.
+   const std::string_view notAccepted = "the claim's code did not accept the proof";
+   const std::string_view notListed =
+       "a producer's claim names code the consensus does not list";
+   auto claim = claimOf(t, frank_keys);
+   auto proof = proofFor(alice.id, claim, frank_keys);
+   REQUIRE(isVerifyService(t, VerifyR1::service));
+   REQUIRE(claim.verifier == t.codeHashOf(VerifyR1::service).value());
 
    // ---- Registering
    // No proof; another signature; a proof made for another account
    CHECK(alice.to<Producers>()
              .regCandidate(std::string{"https://alice"}, claim, none)
-             .failed("signature invalid"));
+             .failed(notAccepted));
    {
       auto other = proof;
       other[5] ^= 1;
       CHECK(alice.to<Producers>()
                 .regCandidate(std::string{"https://alice"}, claim, other)
-                .failed("signature invalid"));
+                .failed(notAccepted));
    }
    CHECK(bob.to<Producers>()
              .regCandidate(std::string{"https://bob"}, claim, proof)
-             .failed("signature invalid"));
-   // A service that verifies nothing, and one that does not exist
-   CHECK(alice.to<Producers>()
-             .regCandidate(std::string{"https://alice"}, Claim{Nft::service, claim.rawData}, proof)
-             .failed("cannot be used for block production"));
-   CHECK(alice.to<Producers>()
-             .regCandidate(std::string{"https://alice"}, Claim{"nosuch"_a, claim.rawData}, proof)
-             .failed("cannot be used for block production"));
+             .failed(notAccepted));
+   // Code that the record does not list (the code of a service that
+   // verifies nothing), and a hash no code has
+   {
+      auto nft = t.codeHashOf(Nft::service);
+      REQUIRE(nft.has_value());
+      CHECK(alice.to<Producers>()
+                .regCandidate(std::string{"https://alice"}, Claim{*nft, claim.rawData}, proof)
+                .failed(notListed));
+      Checksum256 nothing{};
+      nothing[0] = 1;
+      CHECK(alice.to<Producers>()
+                .regCandidate(std::string{"https://alice"}, Claim{nothing, claim.rawData}, proof)
+                .failed(notListed));
+   }
    CHECK(!registered(alice));
    CHECK(!registered(bob));
 
-   // The proof of the vector, for the account of the vector
+   // The key's own proof, for the account it was made for
    REQUIRE(alice.to<Producers>()
                .regCandidate(std::string{"https://alice"}, claim, proof)
                .succeeded());
@@ -215,35 +244,33 @@ TEST_CASE("Producers: a candidate's key is proven when it is registered")
    CHECK(!registered(alice)->proven);
    CHECK(alice.to<Producers>()
              .regCandidate(std::string{"https://alice"}, claim, none)
-             .failed("signature invalid"));
+             .failed(notAccepted));
    REQUIRE(alice.to<Producers>()
                .regCandidate(std::string{"https://alice"}, claim, proof)
                .succeeded());
    CHECK(registered(alice)->proven);
 
-   // ---- The other verify services take the same digest: any 32 bytes,
-   // not only the hash of a transaction.
-   // secp256r1, by verify-r1
+   // ---- A second account's key, and the proofs that are not its own
    {
-      auto r1 = claimOf(dana_keys);
-      REQUIRE(r1.service == VerifyR1::service);
-      REQUIRE(isVerifyService(t, VerifyR1::service));
+      auto r1 = claimOf(t, dana_keys);
+      REQUIRE(r1.verifier == t.codeHashOf(VerifyR1::service).value());
       CHECK(dana.to<Producers>()
                 .regCandidate(std::string{"https://dana"}, r1, proofFor(elena.id, r1, dana_keys))
-                .failed("signature invalid"));
+                .failed(notAccepted));
       CHECK(dana.to<Producers>()
                 .regCandidate(std::string{"https://dana"}, r1, proofFor(dana.id, r1, elena_keys))
-                .failed("signature invalid"));
+                .failed(notAccepted));
       REQUIRE(dana.to<Producers>()
                   .regCandidate(std::string{"https://dana"}, r1, proofFor(dana.id, r1, dana_keys))
                   .succeeded());
       CHECK(registered(dana)->proven);
    }
-   // secp256r1, by verify-br1. The claim names the service, so its proof
-   // is another than the one for verify-r1.
+   // secp256r1, by the code of verify-br1. The claim names its code, so
+   // its proof is another than the one for the code of verify-r1. A key
+   // is registered under code the record lists, and the record lists
+   // this code from the block after the one that gave the account its
+   // flag.
    {
-      auto br1    = claimOf(elena_keys);
-      br1.service = VerifyBr1::service;
       if (!isVerifyService(t, VerifyBr1::service))
       {
          t.addService(VerifyBr1::service, "VerifyBr1.wasm");
@@ -251,86 +278,24 @@ TEST_CASE("Producers: a candidate's key is proven when it is registered")
                      .to<SetCode>()
                      .setFlags(VerifyBr1::service, VerifyBr1::serviceFlags)
                      .succeeded());
+         t.startBlock();
+         t.startBlock();
       }
+      auto held = t.codeHashOf(VerifyBr1::service);
+      REQUIRE(held.has_value());
+      auto br1 = claimOf(t, elena_keys);
+      REQUIRE(br1.verifier != *held);
+      br1.verifier = *held;
       CHECK(elena.to<Producers>()
                 .regCandidate(std::string{"https://elena"}, br1,
-                              proofFor(elena.id, claimOf(elena_keys), elena_keys))
-                .failed("signature invalid"));
+                              proofFor(elena.id, claimOf(t, elena_keys), elena_keys))
+                .failed(notAccepted));
       REQUIRE(elena.to<Producers>()
                   .regCandidate(std::string{"https://elena"}, br1,
                                 proofFor(elena.id, br1, elena_keys))
                   .succeeded());
       CHECK(registered(elena)->proven);
    }
-}
-
-// THE C++ BUILD TAKES A CHECKER'S `true` AND NOTHING ELSE
-// (doc/consensus/claims-build.md, 3.3, "A caller by account takes `true`
-// and nothing else"). The chain runs the Rust build of `producers`, which
-// the case above holds to its checkers. Here the C++ build (Producers.wasm)
-// runs under an account of its own: it keeps its candidates in that
-// account's tables and sets nothing of the chain's consensus. The checker a
-// claim names is code that answers what the proof asks for (CheckerStub).
-// The faults this fails on: a build that takes "the checker did not abort"
-// for "the checker accepted" proves the key for `false`, `02`, `01 00` and
-// for no answer; one that reads the answer and does not look at its value
-// proves it for `false`.
-TEST_CASE("Producers, the C++ build: a key is proven only where its checker answers true")
-{
-   DefaultTestChain t;
-   constexpr auto   cpp = AccountNumber{"producers2"};
-   t.addService(cpp, "Producers.wasm");
-   t.addService(TestService::CheckerStub::service, "CheckerStub.wasm",
-                TestService::CheckerStub::flags);
-   using Answer = TestService::CheckerStub::Answer;
-   using TestService::CheckerStub;
-
-   const auto alice = t.addAccount("alice"_a);
-   auto       to    = [&] { return TestChain::ServiceUser<Producers>(t, alice, cpp, KeyList{}); };
-   auto       proof = [](Answer answer) { return std::vector<char>{static_cast<char>(answer)}; };
-   auto       row   = [&] { return to().getCandidate(alice).returnVal(); };
-
-   // A CANDIDATE'S KEY (`regCandidate`, the checker's `verifySys`)
-   const Claim claim{CheckerStub::service, {'a', ' ', 'k', 'e', 'y'}};
-   auto        reg = [&](Answer answer)
-   { return to().regCandidate(std::string{"https://alice"}, claim, proof(answer)); };
-   const std::string_view noBool = "value returned from verifysys was not serialized as expected";
-
-   CHECK(reg(CheckerStub::answersFalse).failed("the claim's code did not accept the proof"));
-   CHECK(reg(CheckerStub::answersNothing).failed(noBool));
-   CHECK(reg(CheckerStub::answersTwo).failed(noBool));
-   CHECK(reg(CheckerStub::answersTrueAndMore).failed(noBool));
-   // The checker's own abort is the refusal, as before.
-   CHECK(reg(CheckerStub::abortsWithText).failed(CheckerStub::refusal));
-   // An abort whose message is the one byte 01. What this line holds is the
-   // NODE's telling an abort from an answer: a callee's abort ends the
-   // action of a caller by account, whatever the message's bytes are. No
-   // fault of `producers` can fail it (the caller never sees those bytes);
-   // it is here so that the stand-in's every answer is seen at this door.
-   CHECK(reg(CheckerStub::abortsWithTrue).failed(""));
-   CHECK(!row().has_value());
-   // `true`, the one byte 01: registered, and proven
-   REQUIRE(reg(CheckerStub::answersTrue).succeeded());
-   REQUIRE(row().has_value());
-   CHECK(row()->proven);
-   CHECK(row()->claim == claim);
-
-   // A FINALITY KEY (`regFinality`, the checker's `verifyPop`)
-   const Claim finality{CheckerStub::service, {'i', 't', 's', ' ', 'k', 'e', 'y'}};
-   auto        regFinality = [&](Answer answer)
-   { return to().regFinality(std::optional{finality}, proof(answer)); };
-   const std::string_view noBoolPop =
-       "value returned from verifypop was not serialized as expected";
-
-   CHECK(regFinality(CheckerStub::answersFalse)
-             .failed("the claim's code did not accept the proof"));
-   CHECK(regFinality(CheckerStub::answersNothing).failed(noBoolPop));
-   CHECK(regFinality(CheckerStub::answersTwo).failed(noBoolPop));
-   CHECK(regFinality(CheckerStub::answersTrueAndMore).failed(noBoolPop));
-   CHECK(regFinality(CheckerStub::abortsWithText).failed(CheckerStub::refusal));
-   CHECK(!row()->finality.has_value());
-   REQUIRE(regFinality(CheckerStub::answersTrue).succeeded());
-   CHECK(row()->finality == std::optional{finality});
 }
 
 // The producers' authority over a transaction is proven by the producers'

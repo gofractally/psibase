@@ -611,7 +611,7 @@ if(DEFINED WASI_SDK_PREFIX)
     # C++ packages
     set(SERVICES Accounts AuthDelegate AuthAny AuthNone CommonApi
         CpuLimit Db DynLd Events EventIndex Explorer
-        Nop Packages Producers HttpServer Sites RAccounts
+        Nop Packages HttpServer Sites RAccounts
         RAuthSig RAuthDelegate RDynLd REvents RPackages
         RHttpServer RSetCode RTransact SetCode
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
