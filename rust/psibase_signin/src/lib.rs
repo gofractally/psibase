@@ -43,10 +43,12 @@
 //! other program that stretches a password or reads a record. Nothing here
 //! reads a clock, makes a random number or keeps anything.
 
-// (the rules are not written yet: nothing below uses what it is handed)
-#![allow(unused)]
-
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use psio::{PsszPack, PsszUnpack};
+use sha2::Sha256;
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// The `version` of the [`HostData`] this crate writes and reads.
 pub const VERSION: u8 = 1;
@@ -143,8 +145,20 @@ impl HostData {
     /// Reads the bytes `auth-any` keeps. Any account may set any bytes as
     /// its own host data, so these are checked as bytes nobody vouched for.
     pub fn unpacked(bytes: &[u8]) -> Result<Self, Error> {
-        todo!("the sign-in rules are not written yet")
+        let data: Self = psio::from_pssz(bytes).map_err(|_| Error::NotHostData)?;
+        if data.version != VERSION {
+            return Err(Error::UnknownVersion(data.version));
+        }
+        Ok(data)
     }
+}
+
+fn salt(chain: &ChainId, account: u64) -> Vec<u8> {
+    let mut salt = SALT_LABEL.to_vec();
+    salt.push(0);
+    salt.extend_from_slice(chain);
+    salt.extend_from_slice(&account.to_le_bytes());
+    salt
 }
 
 /// What a device sends in place of the password of `account` on `chain`.
@@ -155,12 +169,34 @@ impl HostData {
 /// For a device, a tool, a test. A node never calls it: it is handed the
 /// result. It takes 128 MiB and about a second.
 pub fn stretch(password: &str, chain: &ChainId, account: u64) -> Stretched {
-    todo!("the sign-in rules are not written yet")
+    let cost = scrypt::Params::new(SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P, 32)
+        .expect("the cost above is one scrypt takes");
+    let mut stretched = [0u8; 32];
+    scrypt::scrypt(
+        password.as_bytes(),
+        &salt(chain, account),
+        &cost,
+        &mut stretched,
+    )
+    .expect("32 bytes is a length scrypt gives");
+    stretched
+}
+
+fn hkdf(secret: &Secret, info: &[u8]) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    Hkdf::<Sha256>::new(None, secret)
+        .expand(info, &mut key)
+        .expect("32 bytes is a length HKDF gives");
+    key
+}
+
+fn keyed(key: &[u8; 32]) -> HmacSha256 {
+    <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC takes a key of any length")
 }
 
 /// The key a provider's nodes sign sign-in tokens with and check them by.
 pub fn token_key(secret: &Secret) -> [u8; 32] {
-    todo!("the sign-in rules are not written yet")
+    hkdf(secret, TOKEN_KEY_INFO)
 }
 
 /// What a try at a password came to.
@@ -188,24 +224,50 @@ pub struct RecordKey([u8; 32]);
 
 impl RecordKey {
     pub fn of(secret: &Secret) -> Self {
-        todo!("the sign-in rules are not written yet")
+        Self(hkdf(secret, RECORD_KEY_INFO))
     }
 
     /// The `key` of every record under this key. Not a secret: the chain
     /// holds it.
     pub fn id(&self) -> [u8; 8] {
-        todo!("the sign-in rules are not written yet")
+        let mut mac = keyed(&self.0);
+        mac.update(KEY_ID_LABEL);
+        let whole = mac.finalize().into_bytes();
+        let mut id = [0u8; 8];
+        id.copy_from_slice(&whole[..8]);
+        id
+    }
+
+    fn mac(&self, account: u64, stretched: &Stretched) -> HmacSha256 {
+        let mut mac = keyed(&self.0);
+        mac.update(RECORD_LABEL);
+        mac.update(&[0]);
+        mac.update(&account.to_le_bytes());
+        mac.update(stretched);
+        mac
     }
 
     /// The record of `account`'s password, to be kept as its host data.
     pub fn record(&self, account: u64, stretched: &Stretched) -> PasswordRecord {
-        todo!("the sign-in rules are not written yet")
+        PasswordRecord {
+            key: self.id(),
+            mac: self.mac(account, stretched).finalize().into_bytes().into(),
+        }
     }
 
     /// Is `stretched` the password of `account`, whose host data is `data`?
     /// The two macs are compared in constant time.
     pub fn check(&self, account: u64, stretched: &Stretched, data: &HostData) -> Checked {
-        todo!("the sign-in rules are not written yet")
+        let Some(record) = &data.password else {
+            return Checked::NoPassword;
+        };
+        if record.key != self.id() {
+            return Checked::AnotherKey;
+        }
+        match self.mac(account, stretched).verify_slice(&record.mac) {
+            Ok(()) => Checked::Right,
+            Err(_) => Checked::Wrong,
+        }
     }
 }
 
@@ -221,14 +283,19 @@ pub struct WrongTries {
 /// The seconds to wait after `wrong` wrong tries in a row before the next
 /// try is looked at.
 pub fn wait_after(wrong: u32) -> u64 {
-    todo!("the sign-in rules are not written yet")
+    if wrong < FREE_TRIES {
+        return 0;
+    }
+    // (2^9 seconds is past the longest wait: no larger shift is made)
+    let doubled = FIRST_WAIT << (wrong - FREE_TRIES).min(9);
+    doubled.min(LONGEST_WAIT)
 }
 
 impl WrongTries {
     /// The seconds the account still waits at `now`; 0 where the next try
     /// is looked at. A clock that went back makes the wait no shorter.
     pub fn still_to_wait(&self, now: u64) -> u64 {
-        todo!("the sign-in rules are not written yet")
+        wait_after(self.wrong).saturating_sub(now.saturating_sub(self.last))
     }
 }
 
@@ -260,5 +327,16 @@ pub fn one_try(
     now: u64,
     look: impl FnOnce() -> Checked,
 ) -> (Answer, Option<WrongTries>) {
-    todo!("the sign-in rules are not written yet")
+    let wait = tries.map_or(0, |tries| tries.still_to_wait(now));
+    if wait > 0 {
+        return (Answer::Wait(wait), tries);
+    }
+    match look() {
+        Checked::Right => (Answer::Right, None),
+        Checked::NoPassword => (Answer::Refused(Checked::NoPassword), None),
+        why @ (Checked::Wrong | Checked::AnotherKey) => {
+            let wrong = tries.map_or(0, |tries| tries.wrong).saturating_add(1);
+            (Answer::Refused(why), Some(WrongTries { wrong, last: now }))
+        }
+    }
 }
