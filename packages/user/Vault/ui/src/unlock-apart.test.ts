@@ -228,17 +228,28 @@ const stepsOf = async (place: Place, run: () => Promise<unknown>): Promise<Step[
     return taken;
 };
 
+/**
+ * AN UNLOCK OF ALICE'S VAULT, BEGUN ON THE VAULT'S OWN PAGE: what it holds itself to is read here (passkey/ops.ts
+ * `unlockBegins`, which is what `beginUnlock` reads for the vault's passkey page), and `open` is the opening held to
+ * it, with what the passkey unlocked (`openVaultWith`, which asks nobody whose the passkey is).
+ */
+const unlockBegun = async () => {
+    const { ops } = own;
+    const begun = await ops.unlockBegins("alice");
+    return { open: (kept: Awaited<ReturnType<typeof used>>, fresh: boolean) => ops.openVaultWith(kept, "alice", fresh, begun) };
+};
+
 /** Alice's vault in the vault's own storage, made by her passkey on the vault's page and then locked. */
 const vaultLocked = async () => {
-    expect(await (await own.ops.beginUnlock("alice")).open(await used(own), false)).toBe("created");
+    expect(await (await unlockBegun()).open(await used(own), false)).toBe("created");
     await own.store.lock(ID, false);
     expect(await isOpen()).toBe(false);
 };
 
-describe("THE VAULT'S OWN PAGE OPENS ALICE'S VAULT (passkey/ops.ts `beginUnlock`), and she is signed out in another page's frame, whose storage the browser keeps apart", () => {
+describe("THE VAULT'S OWN PAGE OPENS ALICE'S VAULT (passkey/ops.ts `unlockBegins`, then `openVaultWith`), and she is signed out in another page's frame, whose storage the browser keeps apart", () => {
     it("THE PASSKEY QUESTION IS OPEN AND SHE IS SIGNED OUT THERE, then the passkey is answered: NOTHING IS OPENED, and the answer fails with the sentence. The sign-out touched nothing in this storage (the vault's count of locks is as it was): her epoch is what told. Asked again, the passkey opens the vault", async () => {
         await vaultLocked();
-        const opening = await own.ops.beginUnlock("alice");
+        const opening = await unlockBegun();
         const before = { locks: locks(), epoch: jar.value(EPOCH) };
         // (While the person looks at the passkey sheet.)
         await signOut(elsewhere);
@@ -246,14 +257,14 @@ describe("THE VAULT'S OWN PAGE OPENS ALICE'S VAULT (passkey/ops.ts `beginUnlock`
         const ended = await ending(opening.open(await used(own), true));
         // (Nothing was opened and then locked again: the vault's record was not written.)
         expect({ ended, open: await isOpen(), locksMoved: locks() - before.locks }).toEqual({ ended: LOCKED_MEANWHILE, open: false, locksMoved: 0 });
-        expect(await (await own.ops.beginUnlock("alice")).open(await used(own), true)).toBe("unlocked");
+        expect(await (await unlockBegun()).open(await used(own), true)).toBe("unlocked");
         expect(await isOpen()).toBe(true);
     });
 
     it("THE SIGN-OUT LANDS WHILE THE UNLOCK IS READING WHAT IT HOLDS ITSELF TO (right before the first step of the store that it takes as it begins): it is seen, and the passkey's answer opens nothing", async () => {
         await vaultLocked();
         const landed = rightBefore(own, 1, () => signOut(elsewhere));
-        const opening = await own.ops.beginUnlock("alice");
+        const opening = await unlockBegun();
         expect(landed()).toBe(true);
         const ended = await ending(opening.open(await used(own), true));
         expect({ ended, open: await isOpen() }).toEqual({ ended: LOCKED_MEANWHILE, open: false });
@@ -262,7 +273,7 @@ describe("THE VAULT'S OWN PAGE OPENS ALICE'S VAULT (passkey/ops.ts `beginUnlock`
     it("HER EPOCH WAS THERE WHEN THE QUESTION OPENED AND CANNOT BE READ WHEN IT IS ANSWERED (its cookie is gone): nothing is opened, and the answer fails with the sentence. Missing counts as behind, as it does for a kept key", async () => {
         await vaultLocked();
         expect(own.epoch.presentEpoch("alice")).toBe(1);
-        const opening = await own.ops.beginUnlock("alice");
+        const opening = await unlockBegun();
         jar.remove(EPOCH);
         const ended = await ending(opening.open(await used(own), true));
         expect({ ended, open: await isOpen() }).toEqual({ ended: LOCKED_MEANWHILE, open: false });
@@ -270,7 +281,7 @@ describe("THE VAULT'S OWN PAGE OPENS ALICE'S VAULT (passkey/ops.ts `beginUnlock`
 
     it("THE SIGN-OUT LANDS INSIDE THE OPENING, right before each step of the store that the opening takes: WHAT WAS OPENED IS LOCKED AGAIN, and the opening fails with the sentence", async () => {
         await vaultLocked();
-        const dry = await own.ops.beginUnlock("alice");
+        const dry = await unlockBegun();
         const answer = await used(own);
         const steps = await stepsOf(own, () => dry.open(answer, true));
         expect(steps.length).toBeGreaterThan(1);
@@ -278,7 +289,7 @@ describe("THE VAULT'S OWN PAGE OPENS ALICE'S VAULT (passkey/ops.ts `beginUnlock`
         for (let nth = 1; nth <= steps.length; ++nth) {
             fresh();
             await vaultLocked();
-            const opening = await own.ops.beginUnlock("alice");
+            const opening = await unlockBegun();
             const kept = await used(own);
             const landed = rightBefore(own, nth, () => signOut(elsewhere));
             const ended = await ending(opening.open(kept, true));
@@ -301,8 +312,8 @@ describe("THE VAULT'S OWN PAGE MAKES ALICE'S VAULT (she has none in this browser
     for (const has of HAS) {
         it(`she has ${has} here, THE PASSKEY QUESTION IS OPEN AND SHE IS SIGNED OUT THERE, then the passkey is answered: NO VAULT IS MADE, and the answer fails with the sentence`, async () => {
             await given(has);
-            const opening = await own.ops.beginUnlock("alice");
-            expect(opening.record).toBeUndefined();
+            expect((await own.ops.beginUnlock("alice")).record).toBeUndefined();
+            const opening = await unlockBegun();
             await signOut(elsewhere);
             const ended = await ending(opening.open(await used(own), true));
             expect({ ended, vault: vault() }).toEqual({ ended: LOCKED_MEANWHILE, vault: undefined });
@@ -310,14 +321,14 @@ describe("THE VAULT'S OWN PAGE MAKES ALICE'S VAULT (she has none in this browser
 
         it(`she has ${has} here, and THE SIGN-OUT LANDS INSIDE THE MAKING, right before each step of the store that the making takes: THE VAULT THAT WAS MADE IS LOCKED (a vault that was made is not taken back: its record lies here with its one wrapper and nothing that opens it), the making fails with the sentence, and no key of hers is kept here`, async () => {
             await given(has);
-            const dry = await own.ops.beginUnlock("alice");
+            const dry = await unlockBegun();
             const answer = await used(own);
             const steps = await stepsOf(own, () => dry.open(answer, true));
             expect(steps).toContain("create");
             const said: unknown[] = [];
             for (let nth = 1; nth <= steps.length; ++nth) {
                 await given(has);
-                const opening = await own.ops.beginUnlock("alice");
+                const opening = await unlockBegun();
                 const kept = await used(own);
                 const landed = rightBefore(own, nth, () => signOut(elsewhere));
                 const ended = await ending(opening.open(kept, true));
@@ -334,10 +345,10 @@ describe("THE VAULT'S OWN PAGE MAKES ALICE'S VAULT (she has none in this browser
 describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at her epoch that refuses)", () => {
     it("THE FIRST UNLOCK IN A BROWSER THAT HAS NO EPOCH OF HERS YET makes her vault and leaves it open; locked, it opens again", async () => {
         expect(jar.names()).toEqual([]);
-        expect(await (await own.ops.beginUnlock("alice")).open(await used(own), false)).toBe("created");
+        expect(await (await unlockBegun()).open(await used(own), false)).toBe("created");
         expect(await isOpen()).toBe(true);
         await own.store.lock(ID, false);
-        expect(await (await own.ops.beginUnlock("alice")).open(await used(own), true)).toBe("unlocked");
+        expect(await (await unlockBegun()).open(await used(own), true)).toBe("unlocked");
         expect(await isOpen()).toBe(true);
     });
 
@@ -346,7 +357,7 @@ describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at 
         // (She has none: the cookie that the making of her vault left is gone. An unlock that opens or makes a vault
         // writes it, passkey/ops.ts `stampOf`.)
         jar.remove(EPOCH);
-        const opening = await own.ops.beginUnlock("alice");
+        const opening = await unlockBegun();
         expect(jar.value(EPOCH)).toBeUndefined();
         expect(own.epoch.presentEpoch("alice")).toBe(1);
         expect(await opening.open(await used(own), true)).toBe("unlocked");
@@ -355,7 +366,7 @@ describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at 
 
     it("ANOTHER ACCOUNT IS SIGNED OUT while her passkey question is open (bob, in another page's frame): her vault opens", async () => {
         await vaultLocked();
-        const opening = await own.ops.beginUnlock("alice");
+        const opening = await unlockBegun();
         await signOut(elsewhere, "bob");
         expect(jar.value("__Host-VE-bob")).toBe("2");
         expect(await opening.open(await used(own), true)).toBe("unlocked");
@@ -365,13 +376,13 @@ describe("NO SIGN-OUT OF ALICE: her unlock lands as ever (it is not the look at 
     it("A BROWSER THAT KEEPS NO COOKIE OF THE VAULT'S has no epoch to go by, and it is still not the look at her epoch that refuses (that would say she was signed out): her unlock ends with the sentence that says what the browser did not keep, where her vault is made and where it is there. Nothing is opened, and no cookie is there", async () => {
         const NOT_OPENED = "This browser did not keep what the vault has to remember about alice, so the vault was not opened here.";
         jar.refuses = "writes";
-        expect(await ending((await own.ops.beginUnlock("alice")).open(await used(own), false))).toBe(NOT_OPENED);
-        expect(await ending((await own.ops.beginUnlock("alice")).open(await used(own), true))).toBe(NOT_OPENED);
+        expect(await ending((await unlockBegun()).open(await used(own), false))).toBe(NOT_OPENED);
+        expect(await ending((await unlockBegun()).open(await used(own), true))).toBe(NOT_OPENED);
         expect({ made: vault() !== undefined, open: await isOpen(), cookies: jar.names() }).toEqual({ made: true, open: false, cookies: [] });
     });
 
     it("SHE SIGNS IN ON THE VAULT'S OWN PAGE (`adopt`), the first time in this browser: her vault is open, and her signing key is kept and STANDS by her epoch", async () => {
-        await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"));
+        await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"), true);
         expect({ open: await isOpen(), keys: keysIn(own), stands: await stands(own) }).toEqual({ open: true, keys: 1, stands: true });
     });
 });
@@ -423,7 +434,7 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
                 if (fails !== undefined) throw new Error(fails);
             }
         };
-        const ended = await ending(place.ops.adopt(kept, "alice", 0n, 0n, begun));
+        const ended = await ending(place.ops.adopt(kept, "alice", 0n, 0n, begun, true));
         meanwhile = undefined;
         for (const id of place.rows.keys()) if (id.startsWith("key:")) look(id);
         return { landed, ended, then, lay };
@@ -473,7 +484,7 @@ describe("THE OPENING OF ALICE'S VAULT IS STAMPED BY THE RULE HER KEY IS STAMPED
         vi.spyOn(console, "warn").mockImplementation(() => undefined);
         await vaultLocked();
         const then = own.epoch.presentEpoch("alice");
-        const opening = await own.ops.beginUnlock("alice");
+        const opening = await unlockBegun();
         const kept = await used(own);
         let landed = false;
         meanwhile = async (who, step, id) => {
@@ -532,7 +543,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
     for (const has of HAS) {
         it(`she has ${has}. WHEREVER IN THE SIGN-OUT THE ANSWER ARRIVES (right before each step of the store that the sign-out takes, the last of them after all that this storage held of her was taken away), her sign-in ends with the sentence; and when the sign-out has ended NO KEY OF HERS IS KEPT HERE, THE KEY STORE SIGNS NOTHING WITH IT, and her vault is not open. With no sign-out her key is kept and signs, and her vault is open`, async () => {
             await given(has);
-            await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"));
+            await own.ops.adopt(await used(own), "alice", 0n, 0n, await own.ops.unlockBegins("alice"), true);
             expect({ keys: keysIn(own), open: await isOpen(), signs: await signs() }).toEqual({ keys: 1, open: true, signs: true });
 
             // (The steps of its store that the sign-out takes where she has this, in order.)
@@ -554,7 +565,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
                 const kept = await used(own);
                 let ended: unknown;
                 const landed = rightBefore(sharing, nth, async () => {
-                    ended = await inPlace(own, () => ending(own.ops.adopt(kept, "alice", 0n, 0n, begun)));
+                    ended = await inPlace(own, () => ending(own.ops.adopt(kept, "alice", 0n, 0n, begun, true)));
                 });
                 await signOut(sharing);
                 said.push({ before: steps[nth - 1], landed: landed(), ended, keys: keysIn(own), open: await isOpen(), signs: await signs() });

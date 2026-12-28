@@ -202,7 +202,7 @@ const inApp = async (place: Place, account = ACCOUNT) => {
     };
 };
 /** Whether `account`'s vault is open, asked in the vault's own storage as its pages ask. */
-const vault = (place: Place, account = ACCOUNT) => at(place).session.stateOf(account);
+const vault = (place: Place, account = ACCOUNT) => at(place).session.ownStateOf(account);
 /** The account's vault on this chain as its storage keeps it. */
 const record = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults").get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
 /** A page of the vault starts in `place` (own-page.ts): the accounts whose kept key it took. */
@@ -516,10 +516,19 @@ describe("FRAMES KEPT APART: the frame that is told of a sign-out does not reach
 describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF, a signing key of the account's own kept beside it or none", () => {
     /** What a use of the passkey `secret` is, as the vault's passkey page has it. */
     const usedOf = (secret: number) => ({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" as const });
-    /** The vault's own unlock, as the vault's passkey page does it (`beginUnlock`, then the opening): the vault is opened or made, and no key is kept. */
+    /**
+     * AN UNLOCK OF THE ACCOUNT'S VAULT, BEGUN in `own`: what it holds itself to is read here (passkey/ops.ts
+     * `unlockBegins`, which is what `beginUnlock` reads for the vault's passkey page), and `open` is the opening held
+     * to it, with what the passkey unlocked (`openVaultWith`, which asks nobody whose the passkey is).
+     */
+    const unlockBegun = async (own: Place) => {
+        const begun = await own.ops.unlockBegins(ACCOUNT);
+        return { open: (kept: Awaited<ReturnType<Place["passkey"]["unlockWith"]>>, fresh: boolean) => own.ops.openVaultWith(kept, ACCOUNT, fresh, begun) };
+    };
+    /** The vault's own unlock, as the vault's passkey page first tries it (begun, then the opening, the chain unasked): the vault is opened or made, and no key is kept. */
     const opensOnly = async (own: Place, secret = PASSKEY) => {
         at(own);
-        return (await own.ops.beginUnlock(ACCOUNT)).open(await own.passkey.unlockWith(usedOf(secret)), true);
+        return (await unlockBegun(own)).open(await own.passkey.unlockWith(usedOf(secret)), true);
     };
     /** How many signing keys `place` keeps. */
     const keys = (place: Place) => [...rows(place).keys()].filter((id) => id.startsWith("key:")).length;
@@ -682,8 +691,8 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
 
     it("THE EPOCH'S COOKIE IS WRITTEN WHERE A VAULT IS OPENED OR MADE, AND NOT BEFORE: a page that only begins an unlock (all it has is an address with a name in it) leaves no cookie for the name; the passkey that makes the vault leaves it, at 1", async () => {
         const own = await open("own");
-        const begun = await own.ops.beginUnlock(ACCOUNT);
-        await own.ops.unlockBegins(ACCOUNT);
+        await own.ops.beginUnlock(ACCOUNT);
+        const begun = await unlockBegun(own);
         expect(own.epoch.epochs(), "begun, and the passkey not yet answered").toEqual({});
         expect(await begun.open(await own.passkey.unlockWith(usedOf(PASSKEY)), true)).toBe("created");
         expect(own.epoch.epochs()).toEqual({ [ACCOUNT]: 1 });

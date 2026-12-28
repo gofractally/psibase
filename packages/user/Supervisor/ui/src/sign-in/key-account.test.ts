@@ -97,6 +97,7 @@ import {
     signedInAs,
     signsInHere,
     syncAccounts,
+    vaultStepSentOn,
     wayBackHere,
     withWayFor,
 } from "./device";
@@ -290,6 +291,17 @@ describe("THE VAULT'S OTHER PAGES THAT ASK FOR WHAT OPENS AN ACCOUNT are told th
     });
     it("the vault's unlock, for a passkey account and for a name this browser does not list: as it was", () => {
         expect([withWayFor("pat", { do: "vault", account: "pat" }), withWayFor("ned", { do: "vault" })]).toEqual([{ do: "vault", account: "pat" }, { do: "vault" }]);
+    });
+    /** A link of the old kind to this page (`step=vault`), with everything the vault's unlock reads in its own address written into it. */
+    const oldLink = (account: string) => new URLSearchParams({ step: "vault", account, return: "https://home.net.test/", fresh: "1", again: "1", other: "0" });
+    it("A `step=vault` LINK IS SENT ON WITH ITS ACCOUNT AND ITS WAY BACK, AND NOTHING ELSE OF ITS ADDRESS", () => {
+        expect(vaultStepSentOn(oldLink("pat"))).toEqual({ do: "vault", account: "pat", return: "https://home.net.test/" });
+    });
+    it("and, for a key account, with this page's own word of the way: `other=1`", () => {
+        expect(vaultStepSentOn(oldLink("kay"))).toEqual({ do: "vault", account: "kay", return: "https://home.net.test/", other: "1" });
+    });
+    it("a link that names no account and no way back is sent on with neither", () => {
+        expect(vaultStepSentOn(new URLSearchParams({ step: "vault" }))).toEqual({ do: "vault" });
     });
     const grantPage = (byKey: boolean) => new URL(vaultPageAddress("https://vault.net.test", new URLSearchParams(), { account: "kay", app: "home", back: "https://supervisor.net.test/sign-in.html", byKey })).searchParams;
     it("the vault's page on the way into an app (`grant.html`), for a key account: `other=1`", () => {
