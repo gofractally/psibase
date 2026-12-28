@@ -219,9 +219,19 @@ namespace SystemService
       authSeqMoved(name);
    }
 
+   // A FROZEN ACCOUNT KEEPS `auth-none` UNTIL IT IS UNFROZEN. It sends no
+   // transaction of its own, but this action is reached as it by its own
+   // code, which still runs when it is called, and by the primary account
+   // of a numbered sub-account, which Transact lets run any action as it:
+   // either would put an auth service back while the frozen table still
+   // names the account. Asked here and not in assignAuth, which unfreeze
+   // goes through.
    void Accounts::setAuthServ(psibase::AccountNumber authService)
    {
-      assignAuth(getSender(), authService);
+      auto sender = getSender();
+      if (open<FrozenTable>(KvMode::read).get(sender))
+         abortMessage("account " + sender.str() + " is frozen: its auth service cannot be set");
+      assignAuth(sender, authService);
    }
 
    std::optional<Account> Accounts::getAccount(AccountNumber name)

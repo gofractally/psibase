@@ -190,6 +190,10 @@ namespace SystemService
       bool newNamed(std::string name, psibase::AccountNumber authService, NewAccountMode mode);
 
       /// Used to update the auth service used by an account
+      ///
+      /// Aborts while the account is frozen ("account <name> is frozen: its
+      /// auth service cannot be set"): it keeps `auth-none` until `unfreeze`
+      /// gives back the auth service that `freeze` recorded.
       void setAuthServ(psibase::AccountNumber authService);
 
       /// Returns data about an account from the accounts table
