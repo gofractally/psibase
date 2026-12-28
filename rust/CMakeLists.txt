@@ -1457,6 +1457,26 @@ set_tests_properties(rust-node-signup-guest-roads PROPERTIES
     TIMEOUT 1000
 )
 
+# The last step of a sign-in with `ifNoVisitor=1` in its form
+# (gofractally/psibase#3532; programs/psinode/tests/test_sites.py, the C++
+# node's test too), with psinode-rs as the node: the visitor's cookie is set
+# only where the browser has none that stands, and a 200 means that one
+# stands once the answer is taken. One case of that file, and the only entry
+# that runs it where the C++ node is not built. No other case of the file is
+# among the Rust node's entries. This one was entered by reading, and its
+# first run is the first build that registers it.
+add_test(
+    NAME rust-node-accept-session-if-no-visitor
+    COMMAND ${rust_node_python_test} --test test_sites --time-limit 600
+            TestSites.test_accept_session_leaves_a_visitor_cookie_that_stands
+)
+set_tests_properties(rust-node-accept-session-if-no-visitor PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # A query that names the block it wants to be answered at or after
 # (gofractally/psibase#2425; programs/psinode/tests/test_at_least_block.py):
 # held until the block is published or the wait ends, eight at a time for a
