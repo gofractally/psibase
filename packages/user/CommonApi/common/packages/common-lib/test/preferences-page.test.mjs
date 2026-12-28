@@ -65,7 +65,7 @@ const add = (node) => {
 };
 const NEVER = "(max-width: 0px) and (min-width: 1px)";
 
-const { preferences } = await import("../src/preferences.ts");
+const { lacksPreferences, preferences } = await import("../src/preferences.ts");
 
 test("the page's first script has said the scheme on the root before anything else is read", () => {
     assert.equal(preferences.scheme, "dark");
@@ -133,4 +133,21 @@ test("a link that fails is not watched for ever either", () => {
     link.say("error");
     frame();
     assert.equal(frame(), 0);
+});
+
+// WHETHER THIS DEVICE KEEPS NOTHING OF AN ACCOUNT (`lacksPreferences`, which needs a page: its cookies) is read from
+// the record by the account's name, and only an entry of the record's own says "kept": also for an account named
+// `constructor`, a name every object has a member of.
+test("a page may ask for an account's preferences where this device keeps nothing of it: an account named `constructor` as any other", () => {
+    // (The page's cookie keeps alice's and nobody else's.)
+    // FAULT CAUGHT: a member every object has is taken for "kept", and the account's preferences are never asked for.
+    assert.deepEqual(["constructor", "bob"].map((account) => [account, lacksPreferences(account)]), [["constructor", true], ["bob", true]]);
+    const before = document.cookie;
+    try {
+        document.cookie = `psibase-preferences=${encodeURIComponent(JSON.stringify({ now: "alice", of: { ...kept.of, constructor: { appearance: "light" } } }))}`;
+        // FAULT CAUGHT: an entry the record has of its own is not found, and what the device keeps is asked for again.
+        assert.deepEqual(["constructor", "alice"].map((account) => [account, lacksPreferences(account)]), [["constructor", false], ["alice", false]]);
+    } finally {
+        document.cookie = before;
+    }
 });
