@@ -53,10 +53,7 @@
 //! record changes in a member this terminal does not read answers it as
 //! before, and one that changes a member it does read says so
 //! ([`StoredKeys::read`]), and nothing is signed with a stored key until
-//! clpsi is built against its schema. What stands beside a key comes in
-//! the width that schema file gives it and is taken only as a hash's 32
-//! bytes (`whole_hash`): a clpsi built against a schema file of another
-//! width reads no record that holds a key.
+//! clpsi is built against its schema.
 //!
 //! WHERE a claim's checker was taken from is said in clpsi's own log, a line
 //! for each claim ([`TakenFrom`]): whose claim, and the place of the record
@@ -78,8 +75,7 @@ use psibase::{AccountNumber, Checksum256};
 // the file named here. The text is, character for character, the one the
 // library asks at run time (`QUERY` in rust/psibase/src/checkers.rs): the
 // two stand or fall together. The account is a parameter, given as its
-// number; `checker` is the hash stored with a key, in the width the schema
-// file gives it, and taken only where that is 32 bytes (`whole_hash`).
+// number; `checker` is the hash stored with a key, its 32 bytes.
 psio_pql_macros::pql_query! {
     mod question,
     schema = "../../packages/system/AuthSig/schema.bin",
@@ -211,23 +207,6 @@ struct Pair {
     beside: Checksum256,
 }
 
-/// Why a record is not read whose checker beside a key is not 32 bytes
-/// ([`whole_hash`]).
-const NOT_A_HASH: &str = "a key's checker is not the 32 bytes of a hash";
-
-/// WHAT THE PREPARED QUESTION'S READER GAVE BESIDE A KEY, AS A HASH: its 32
-/// bytes as they stand, and NO OTHER FORM IS EVER TAKEN. Bytes of another
-/// width are no hash: none is given, and nothing is filled up or cut.
-///
-/// The width is a parameter because the type the reader gives `checker` is
-/// not written in this program: `pql_query!` takes it from auth-sig's
-/// schema file when clpsi is built. Under a schema file whose `checker` is
-/// not 32 bytes clpsi still builds, and reads no record that holds a key
-/// ([`StoredKeys::read`]).
-fn whole_hash<const WIDTH: usize>(said: [u8; WIDTH]) -> Option<Checksum256> {
-    said.as_slice().try_into().ok()
-}
-
 /// The keys an account's auth-sig record holds, each with what the record
 /// says beside it, AS THE NODE ANSWERED JUST NOW. Made only by reading the
 /// node's answer ([`StoredKeys::read`]): there is no other way to one, so
@@ -264,9 +243,7 @@ impl StoredKeys {
     /// its own words; nothing is guessed from it: bytes that are no answer
     /// to this question, a member the service could not answer, a question
     /// it refused, or a service whose record is of other definitions than
-    /// the question was prepared for. A record that says what stands
-    /// beside a key in another width than a hash's 32 bytes is not read
-    /// either ([`whole_hash`]).
+    /// the question was prepared for.
     pub fn read(account: AccountNumber, answer: &[u8]) -> Result<StoredKeys> {
         use psio::graphql::prepared::Answer;
         let unread = |why: &str| Self::unread(account, why);
@@ -292,30 +269,25 @@ impl StoredKeys {
                 pairs: Vec::new(),
             });
         };
-        // What stands beside each key, as it is said: its 32 bytes
-        // ([`whole_hash`]; a record that says it in another width is not
-        // read), then read by `ClaimChecker::of_record`, and only for the
-        // key that signs.
-        let not_a_hash = || unread(NOT_A_HASH);
+        // What stands beside each key, as it is said: read by
+        // `ClaimChecker::of_record`, and only for the key that signs.
         let mut pairs = vec![
             Pair {
                 place: Place::Owner,
                 key: record.owner.key.0,
-                beside: whole_hash(record.owner.checker).ok_or_else(not_a_hash)?,
+                beside: record.owner.checker,
             },
             Pair {
                 place: Place::Active,
                 key: record.active.key.0,
-                beside: whole_hash(record.active.checker).ok_or_else(not_a_hash)?,
+                beside: record.active.checker,
             },
         ];
-        for prior in record.prior_owners {
-            pairs.push(Pair {
-                place: Place::PriorOwner,
-                key: prior.key.0,
-                beside: whole_hash(prior.checker).ok_or_else(not_a_hash)?,
-            });
-        }
+        pairs.extend(record.prior_owners.into_iter().map(|prior| Pair {
+            place: Place::PriorOwner,
+            key: prior.key.0,
+            beside: prior.checker,
+        }));
         Ok(StoredKeys { account, pairs })
     }
 
@@ -685,44 +657,28 @@ pub(crate) mod tests {
         answered(&packed(owner, active, priors), &[])
     }
 
-    /// A hash as the member a record's `checker` is written into takes it.
-    /// The member has the type the schema file gives it, so the width is
-    /// taken from the member: in 32 bytes it is the hash itself. Under a
-    /// schema file of another width it is as much of the hash as the
-    /// member takes, and the reader under test refuses such a record
-    /// ([`whole_hash`]): a build against such a file reads no stored key,
-    /// and its tests of one are red.
-    fn as_its_member_takes_it<const WIDTH: usize>(hash: Checksum256) -> [u8; WIDTH] {
-        std::array::from_fn(|at| hash.get(at).copied().unwrap_or(0))
-    }
-
-    /// What the question selects of an account with this record, in the
-    /// types the prepared question gives.
-    fn selected(owner: Held, active: Held, priors: Vec<Held>) -> question::DataAccount {
-        question::DataAccount {
+    /// The data of that answer: the packed value of what the question
+    /// selects, for an account with this record.
+    fn packed(owner: Held, active: Held, priors: Vec<Held>) -> Vec<u8> {
+        let account = question::DataAccount {
             owner: question::DataAccountOwner {
                 key: owner.key,
-                checker: as_its_member_takes_it(owner.checker),
+                checker: owner.checker,
             },
             active: question::DataAccountActive {
                 key: active.key,
-                checker: as_its_member_takes_it(active.checker),
+                checker: active.checker,
             },
             prior_owners: priors
                 .into_iter()
                 .map(|prior| question::DataAccountPriorOwners {
                     key: prior.key,
-                    checker: as_its_member_takes_it(prior.checker),
+                    checker: prior.checker,
                 })
                 .collect(),
-        }
-    }
-
-    /// The data of that answer: the packed value of what the question
-    /// selects, for an account with this record.
-    fn packed(owner: Held, active: Held, priors: Vec<Held>) -> Vec<u8> {
+        };
         psio::to_pssz(&question::Data {
-            account: Some(selected(owner, active, priors)),
+            account: Some(account),
         })
     }
 
@@ -898,51 +854,6 @@ pub(crate) mod tests {
             names(&record(held.clone(), held, Vec::new()), &key),
             Ok(hash(ZERO_FIRST))
         );
-    }
-
-    /// WHAT STANDS BESIDE A KEY IS A HASH ONLY IN ITS 32 BYTES. The reader
-    /// the prepared question gives says it in the width the schema file
-    /// has; taken from it are 32 bytes as they stand, and bytes of any
-    /// other width give no hash. THE FAULT: a shorter one filled up with
-    /// zeros, or a longer one cut to its first 32 bytes (a claim would
-    /// then name code that nobody stored beside the key).
-    #[test]
-    fn what_stands_beside_a_key_is_a_hash_only_in_its_32_bytes() {
-        let whole = made_up("code B");
-        let (mut short, mut long) = ([0; 31], [0xff; 33]);
-        short.copy_from_slice(&whole[..31]);
-        long[..32].copy_from_slice(&whole);
-        assert_eq!(
-            [
-                whole_hash(whole),
-                whole_hash(short),
-                whole_hash(long),
-                whole_hash([0x5a; 8]),
-                whole_hash([0u8; 0]),
-            ],
-            [Some(whole), None, None, None, None]
-        );
-    }
-
-    /// A RECORD THAT HOLDS A KEY IS READ ONLY BY A clpsi BUILT AGAINST A
-    /// SCHEMA FILE THAT GIVES WHAT STANDS BESIDE A KEY 32 BYTES: the claim
-    /// then names the record's hash, whole. Built against a file of another
-    /// width, the record is refused in the words below and nothing is
-    /// signed. THE FAULT, under such a file: what the file gives taken for
-    /// a hash (filled up with zeros), or the key taken for one no record
-    /// holds and claimed with the default checker of its type.
-    #[test]
-    fn a_record_that_holds_a_key_is_read_only_where_the_schema_file_gives_32_bytes() {
-        let key = r1(0x11);
-        let held = || pair(&pem(&key), "code B");
-        let width = std::mem::size_of_val(&selected(held(), held(), Vec::new()).owner.checker);
-        let read = match width {
-            32 => Ok(made_up("code B")),
-            _ => Err("alice's keys could not be read from the network \
-                      (a key's checker is not the 32 bytes of a hash): nothing was signed"
-                .to_string()),
-        };
-        assert_eq!(names(&record(held(), held(), Vec::new()), &key), read);
     }
 
     /// THE FAULT: the checker of the ACTIVE pair taken whatever key signs
