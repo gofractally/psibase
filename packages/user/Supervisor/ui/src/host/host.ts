@@ -44,7 +44,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
-import { type KeyNeeded, MAY_ONLY_READ, type NotEntered, keyNeededOf, notEnteredOf, wasSent } from "./failure";
+import { type KeyNeeded, MAY_ONLY_READ, type NotEntered, failedAsRequest, keyNeededOf, notEnteredOf, wasSent } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
@@ -3171,12 +3171,14 @@ export class ClientHost {
                 this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events, time });
         };
         if (!sub.pending && !(answer instanceof Promise)) return send(answer);
-        const failed = () => {
+        // (`error`: what the lookup of the names failed with. Where its request failed as a request, that failure says
+        // nothing of an answer and is the plugin's as it is; anything else is refused in the host's own words.)
+        const failed = (error?: unknown) => {
             if (this.subs.get(number) !== sub) return;
             this.subs.delete(number);
             this.socket?.unsubscribe(number);
             this.subFailed(sub.app);
-            this.fail(sub.call, failure("refused", "the account names for this subscription could not be loaded"));
+            this.fail(sub.call, failedAsRequest(error) ? String((error as Error).message) : failure("refused", "the account names for this subscription could not be loaded"));
         };
         // Bound the backlog if the directory stops answering.
         sub.waiting = (sub.waiting ?? 0) + 1;

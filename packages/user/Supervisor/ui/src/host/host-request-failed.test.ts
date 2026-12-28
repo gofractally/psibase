@@ -16,15 +16,25 @@
 //
 // Which of the two a failure is, is decided by where the request ended, never by a word of the sentence.
 //
-// Two parts: deps.ts alone, on its three roads (a plugin's `read`; the host's own `query`; the network's name,
-// `stamped`); then a real host over the same deps.ts, for each call of a plugin that reads the node through that
-// door. THE NODE IS WRITTEN INTO THE TEST: what `fetch` does with each request.
+// AND `refused` IS NOT PUT OVER A REQUEST'S OWN FAILURE. Two places put words of their own over a failed read of a
+// service's ANSWER, which is read with a lookup of account names at Accounts: a read (pql.ts `graphql`: "the
+// service's answer cannot be read") and a subscription's update (host.ts `next`: "the account names for this
+// subscription could not be loaded"). Where the lookup's request failed as a request, each hands that failure on
+// as it is. They know it by A MARK ON THE FAILURE that the door sets (failure.ts `failedAsRequest`), never by
+// its words.
+//
+// Five parts: deps.ts alone, on its three roads (a plugin's `read`; the host's own `query`; the network's name,
+// `stamped`); a real host over the same deps.ts, for each call of a plugin that reads the node through that door;
+// the mark at the door; then its two readers, a read and a subscription of a service that takes compiled queries
+// (the service of pql.test.ts's fixture). THE NODE IS WRITTEN INTO THE TEST: what `fetch` does with each request.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { accountNumber, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { HostCall } from "./broker";
 import { type Environment, makeDeps } from "./deps";
-import { ClientHost, type HostDeps, toHex } from "./host";
+import { failedAsRequest } from "./failure";
+import { ClientHost, type HostDeps, fromHex, toHex } from "./host";
+import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
 
 const GRAPHQL = "application/graphql";
@@ -190,5 +200,163 @@ describe("a plugin's calls that read the node through that door (host.ts over de
     it.each(CALLS)("%s's plugin's `%s` fails with the kind `host` and the browser's sentence after it as it is", async (app, method, args) => {
         const call = await host();
         expect(await call(app, method, args)).toEqual({ method: "error", value: `host: ${NOT_MADE}` });
+    });
+});
+
+// ------------------------------------------------- the mark at the door
+
+describe("WHICH failure is a request's own is said by a mark on it, set at the door (failure.ts `failedAsRequest`)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** A plugin's read at a node that does `said` with it: whether it failed, and whether its failure carries the mark. */
+    const read = async (said: Said) => {
+        node(said);
+        const { deps } = await given();
+        const error = await deps.read("tokens", GRAPHQL, text("{ balances }")).then(
+            () => undefined,
+            (e: unknown) => e,
+        );
+        return { failed: error instanceof Error, marked: failedAsRequest(error) };
+    };
+
+    // FAULT CAUGHT: the door sets no mark, and whoever comes after it can tell a request's own failure only by its words.
+    it.each<[string, Said]>([
+        ["THE NODE WAS NOT REACHED", "not reached"],
+        ["A 200 WHOSE BODY BROKE OFF", { status: 200, body: "the answer", breaksOff: true }],
+    ])("%s: the failure carries the mark", async (_what, said) => {
+        expect(await read(said)).toEqual({ failed: true, marked: true });
+    });
+
+    // FAULT CAUGHT: an answer of the node carries the mark too, and a refusal of a service is handed on where the
+    // host's own words belong over it.
+    it.each<[string, Said]>([
+        ["A 503", { status: 503, body: "busy" }],
+        ["A 404", { status: 404, body: "The resource '/graphql' was not found" }],
+        ["AN ANSWER WITH THE NODE'S SIGN", { status: 401, body: '{"error":"sign-in required"}', challenges: SIGN }],
+    ])("%s is an answer of the node: its failure carries no mark", async (_what, said) => {
+        expect(await read(said)).toEqual({ failed: true, marked: false });
+    });
+});
+
+// ------------------------- an answer that is read with a lookup of names
+
+/** The fixture's query whose answer names an account (pql.test.ts), and an account whose number does not spell its name: the answer's reader asks Accounts what it is called. */
+const OWNER = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
+const STORED = "abcdefghijklmnopqrstuvwx";
+/** The service's answer to that query, naming that account. */
+const naming = () => {
+    const answer = fromHex(OWNER.answer);
+    new DataView(answer.buffer).setBigUint64(answer.length - 8, accountNumber(STORED), true);
+    return answer;
+};
+/** Accounts' answer that has a name for no account. */
+const NO_NAMES: Said = { status: 200, body: '{"data":{"accountNames":[]}}' };
+
+/**
+ * THE NODE, FOR A SERVICE THAT TAKES COMPILED QUERIES (`forum`): it publishes the fixture's schema and answers a
+ * compiled query with `answer`. ACCOUNTS, asked what an account is called, does `names` with the question. Nothing
+ * else is there.
+ */
+const forum = (answer: Uint8Array, names: Said) => {
+    vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+            if (url === "https://forum.example/pql-schema") return new Response(fromHex(fixture.root), { status: 200 });
+            if (url === "https://forum.example/pql") return new Response(answer as BodyInit, { status: 200 });
+            if (url !== "https://accounts.example/graphql") return new Response("The resource was not found", { status: 404 });
+            if (names === "not reached") throw new TypeError(NOT_MADE);
+            return new Response(names.body, { status: names.status });
+        }),
+    );
+};
+
+describe("a read whose answer is read with a lookup of names (pql.ts `graphql`): `refused` is not put over a request's own failure", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** `forum`'s plugin's read of the query, answered by the service with `answer`: the words it failed with ("answered" if it did not). */
+    const read = async (answer: Uint8Array, names: Said) => {
+        forum(answer, names);
+        const { deps } = await given();
+        return deps.read("forum", GRAPHQL, text(OWNER.text)).then(
+            () => "answered",
+            (e: Error) => e.message,
+        );
+    };
+
+    // FAULT CAUGHT: the reader puts its own words over every failure, and a network that is away while the names are
+    // looked up is told as a refusal that names the service ("refused: forum: the service's answer cannot be read: ...").
+    it("THE LOOKUP'S REQUEST FAILED AS A REQUEST (Accounts was not reached): the read fails with that failure as it is", async () => {
+        expect(await read(naming(), "not reached")).toBe(`host: ${NOT_MADE}`);
+    });
+
+    // FAULT CAUGHT: the reader hands every failure on as it is, and what is wrong with an answer is told in bare
+    // words that name no kind and no service.
+    it.each<[string, Uint8Array, Said, string]>([
+        ["ACCOUNTS ANSWERED, WITH A NAME FOR NO ACCOUNT", naming(), NO_NAMES, "refused: forum: the service's answer cannot be read: Incomplete account name lookup"],
+        ["THE SERVICE'S ANSWER IS BYTES THE READER REFUSES (and Accounts is not asked)", naming().slice(0, 4), "not reached", "refused: forum: the service's answer cannot be read: the answer is not a pql response"],
+    ])("%s: the read is refused in the reader's own words, to the letter", async (_what, answer, names, words) => {
+        expect(await read(answer, names)).toBe(words);
+    });
+});
+
+describe("a subscription whose answer is read with a lookup of names (host.ts `next`): `refused` is not put over a request's own failure", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /**
+     * A host over deps.ts's own compiler, with an event socket that keeps what it is sent and is told what arrives
+     * (as pql.test.ts makes one). `forum`'s plugin subscribes to the query; the service's answer arrives, naming the
+     * account; Accounts does `names` with the lookup. What the plugin's call is answered.
+     */
+    const subscribed = async (names: Said) => {
+        forum(naming(), names);
+        const { deps } = await given();
+        const replies: { id: number; method: string; json: string }[] = [];
+        const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null }[] = [];
+        const arriving: unknown[] = [];
+        const made = new ClientHost({
+            user: "alice",
+            chain: "c0ffee",
+            token: () => "a-token",
+            subscribed: memorySubscribed(),
+            pql: deps.pql,
+            read: deps.read,
+            socket: {
+                codec: { pack: (request: unknown) => request, unpack: () => arriving.shift(), blockEvent: () => undefined },
+                accountNumber: () => 1n,
+                connect: () => {
+                    const socket = { binaryType: "", onopen: null, onmessage: null, onclose: null, onerror: null, send: () => undefined, close: () => undefined };
+                    sockets.push(socket);
+                    return socket;
+                },
+            },
+            now: () => 0,
+            setTimeout: (run: () => void) => queueMicrotask(run),
+            clearTimeout: () => undefined,
+            log: () => undefined,
+        } as unknown as HostDeps);
+        const inner = made as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+        inner.answer = (id, method, json) => void replies.push({ id, method, json });
+        const request = { content_type: GRAPHQL, body: toHex(text(OWNER.text)) };
+        inner.hostCall({ id: 1, from: "forum", app: "forum", origin: "forum", root: 0, own: false, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request }) } as HostCall);
+        for (let i = 0; i < 50 && sockets.length === 0 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 0));
+        sockets[0]?.onopen?.({});
+        // (The service's answer to the subscription, as the socket hands it on: the host's first subscription is number 1.)
+        arriving.push({ type: "result", sub: 1, block: 44, status: 200, body: naming() });
+        sockets[0]?.onmessage?.({ data: new ArrayBuffer(0) });
+        for (let i = 0; i < 50 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 0));
+        const reply = replies[0];
+        return reply && { method: reply.method, value: JSON.parse(reply.json) as unknown };
+    };
+
+    // FAULT CAUGHT: the host puts its own words over every failure of the lookup, and a network that is away is told
+    // to the plugin as a refusal ("refused: the account names for this subscription could not be loaded").
+    it("THE LOOKUP'S REQUEST FAILED AS A REQUEST (Accounts was not reached): the subscription fails with that failure as it is", async () => {
+        expect(await subscribed("not reached")).toEqual({ method: "error", value: `host: ${NOT_MADE}` });
+    });
+
+    // FAULT CAUGHT: the host hands every failure of the lookup on as it is, and the plugin is told the resolver's
+    // bare words, with no kind.
+    it("ACCOUNTS ANSWERED, WITH A NAME FOR NO ACCOUNT: the subscription is refused in the host's own words, to the letter", async () => {
+        expect(await subscribed(NO_NAMES)).toEqual({ method: "error", value: "refused: the account names for this subscription could not be loaded" });
     });
 });

@@ -119,8 +119,10 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     // the answering module's own word (rust/psibase_client_plugin `failure_parts`), and the browser's "the network is
     // away" is no word of a service. WHICH FAILURES ARE THESE is decided by where the request ended, never by a word
     // of the sentence: the two awaits of `send` that are the request (the node was not reached: `fetch` threw; a
-    // 200's body broke off while it came). An answer of the node is not one, whatever its status.
-    const requestFailed = (e: unknown) => new Error(failure("host", String((e as Error)?.message ?? e)));
+    // 200's body broke off while it came). An answer of the node is not one, whatever its status. THE FAILURE CARRIES
+    // THE MARK OF ONE (failure.ts `failedAsRequest`), for those that put words of their own over a failed read of an
+    // answer.
+    const requestFailed = (e: unknown) => Object.assign(new Error(failure("host", String((e as Error)?.message ?? e))), { requestFailed: true });
     // A query AS IT IS, to the door of its content type. (What a plugin or the host asks goes through
     // `post` below, which compiles GraphQL text for a service that takes pql.)
     const send = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number) => {
