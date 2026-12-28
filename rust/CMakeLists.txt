@@ -330,6 +330,20 @@ add_test(
 )
 set_tests_properties(default-build-has-no-tests-unit PROPERTIES TIMEOUT 300)
 
+# The directory the wasm libraries are kept in for every build directory of
+# a machine (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake): which directory
+# it is for each value and environment, and that two build directories
+# configured at once build a library once. A cmake script with a made-up
+# library (tests/cmake/wasm-deps/run.cmake): no compiler, no network, no
+# build is needed. What it makes is in a directory of its own in the build
+# directory, which it removes when every check passes.
+add_test(
+    NAME wasm-deps-directory
+    COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_BINARY_DIR}
+            -P ${CMAKE_SOURCE_DIR}/tests/cmake/wasm-deps/run.cmake
+)
+set_tests_properties(wasm-deps-directory PROPERTIES TIMEOUT 300)
+
 # The build step that prepares a page's queries (web-apps.cmake,
 # psibase_page_queries), on its example (tools/page-queries-example).
 # t-page-queries-example-test: the example page's `tsc` (the generated types
