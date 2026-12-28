@@ -84,6 +84,9 @@ function made({ psio = true, runtime = true } = {}) {
 // Runs the script for `page` as its package.json does; answers how often the page has been built so far
 // (with `refused`, what the script said when it ended in an error). With `stopped` the build is one that
 // was stopped midway: it empties dist, writes a part of it and ends in an error, and so must the script.
+// What the script printed the last time run() started it: a case that fails says with it why the page was built.
+let said = '';
+
 // `at` is where the page is in the tree, `args` what the page's build line names before the command, and
 // `build` a command to run in place of the one here (it adds its line to the same record).
 function run(root, page, { ownSources = false, depfile, refused = false, stopped = false, at = `packages/user/${page}/ui`, args = [], build } = {}) {
@@ -105,6 +108,7 @@ function run(root, page, { ownSources = false, depfile, refused = false, stopped
         [path.join(root, 'packages/if-build-needed.mjs'), ...(ownSources ? ['--own-sources'] : []), ...args, build],
         { cwd: dir, env, encoding: 'utf-8' },
     );
+    said = done.stdout + done.stderr;
     if (refused) {
         assert.notEqual(done.status, 0, `the script built ${page}:\n${done.stdout}`);
         return done.stdout + done.stderr;
@@ -239,17 +243,20 @@ const depInfoOf = (module) => module.replace(/\.wasm$/, '.d');
 
 // Stands for such a page's build. Run in the page's directory:
 //
-//   node build.cjs <module> <list> <record> [<folder>]
+//   node build.cjs <module> <list> <record> [<folder>] [<generated>]
 //
 // For cargo, it writes <module> and, beside it and named as cargo names it, the dep-info file: the files named
 // in <list>, one a line, and before them a file that a build script writes, anew and with other content at
 // every build (cargo lists those too, from the crate's target folder). With no <list> it writes no dep-info
 // file. For the tool that transpiles the module, it writes a file into <folder>, where one is given, anew
-// and with other content at every build. For the bundler, it writes dist. Then it adds a line to <record>.
+// and with other content at every build. For the tool that writes a crate's bindings before cargo compiles
+// (src/bindings.rs, a file git ignores, among the crate's own sources), it writes <generated>, where one is
+// given: the same bytes at every build. For the bundler, it writes dist. Then it adds a line to <record>.
 const STAND_IN = String.raw`
 const fs = require('fs');
 const path = require('path');
-const [built, list, record, folder] = process.argv.slice(2);
+const [built, list, record, folder, generated] = process.argv.slice(2);
+if (generated) fs.writeFileSync(generated, '// Generated. DO NOT EDIT!\n');
 const made = path.resolve(path.dirname(built), 'build/out/made.rs');
 fs.mkdirSync(path.dirname(made), { recursive: true });
 fs.writeFileSync(built, 'module');
@@ -306,10 +313,11 @@ function rustPage(root, { page = 'Rust', at = `packages/user/${page}/ui`, module
     };
 }
 
-// The stand-in as the build command of `page` (with `folder`, one that transpiles the module into that folder),
-// and the script run for the made-up page 'Rust' as its build line would.
-const rustBuild = (root, page, module = MODULE, folder = '') =>
-    `"${process.execPath}" "${path.join(root, 'stand-in/build.cjs')}" "${module}" "${path.join(root, `stand-in/listed-${page}`)}" "${path.join(root, `built-${page}`)}" ${folder}`;
+// The stand-in as the build command of `page` (with `folder`, one that transpiles the module into that folder;
+// with `generated`, one that writes that file among the crate's sources), and the script run for the made-up
+// page 'Rust' as its build line would.
+const rustBuild = (root, page, module = MODULE, folder = '', generated = '') =>
+    `"${process.execPath}" "${path.join(root, 'stand-in/build.cjs')}" "${module}" "${path.join(root, `stand-in/listed-${page}`)}" "${path.join(root, `built-${page}`)}" "${folder}" "${generated}"`;
 const runRust = (root, options = {}) =>
     run(root, 'Rust', { args: ['--rust-dep-info', depInfoOf(MODULE)], build: rustBuild(root, 'Rust'), ...options });
 
@@ -468,11 +476,17 @@ test('the admin page, by its own build line: it is built again when a library it
     const at = 'packages/local/XAdmin/ui';
     const { lib } = rustPage(root, { page: 'XAdmin', at, module });
     // The stand-in writes the folder the line's command transpiles into, as the command does: it is not there
-    // before the first build, and it is other after every build.
+    // before the first build, and it is other after every build. And it writes the crate's bindings, as the
+    // line's cargo-component does: wasm/src/bindings.rs is in no checkout (git ignores it), so the first build
+    // of a tree is the one that brings it (gofractally/psibase#3542).
     const runAdmin = () =>
-        run(root, 'XAdmin', { at, args: named.split(' ').filter(Boolean), build: rustBuild(root, 'XAdmin', module, transpiled) });
+        run(root, 'XAdmin', {
+            at,
+            args: named.split(' ').filter(Boolean),
+            build: rustBuild(root, 'XAdmin', module, transpiled, 'wasm/src/bindings.rs'),
+        });
     assert.equal(runAdmin(), 1);
-    assert.equal(runAdmin(), 1, 'nothing changed, and the admin page was built again: what its build wrote was read as its source');
+    assert.equal(runAdmin(), 1, `nothing changed, and the admin page was built again: what its build wrote was read as its source. The script said:\n${said}`);
     fs.writeFileSync(lib, '#[path = "deep/two words.rs"]\nmod deep;\npub fn library() { deep::deep() }\n');
     assert.equal(runAdmin(), 2, 'the admin page kept the module it built from the library before');
     assert.equal(runAdmin(), 2, 'the admin page was built a second time for one change of the library');
@@ -526,4 +540,65 @@ test('a *.tsbuildinfo file is what a build writes and no source: one that comes,
     // A source beside it is read as before.
     write(root, 'packages/user/CommonApi/common/packages/common-lib/src/index.ts', 'export const changed = 1;\n');
     assert.equal(runPlain(), 2, 'a source of the shared library changed and the page kept its bundle');
+});
+
+// What a build writes among its own sources (gofractally/psibase#3542). The build of this made-up page writes
+// src/made-by-the-build.ts, the same bytes every time, as a tool that generates code before a compiler runs does.
+const writesASource = (root) =>
+    `node -e "const fs=require('fs');fs.writeFileSync('src/made-by-the-build.ts','export const made = 1;\\n');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/index.html','x');fs.appendFileSync(process.argv[1],'built\\n')" "${path.join(root, 'built-Plain')}"`;
+
+test('a file the build writes into a folder of its own sources is recorded with that build: the step started again builds nothing', () => {
+    const root = made();
+    const depfile = path.join(root, 'Plain.d');
+    const runPlain = () => run(root, 'Plain', { build: writesASource(root), depfile });
+    const written = path.join(root, 'packages/user/Plain/ui/src/made-by-the-build.ts');
+    assert.equal(fs.existsSync(written), false);
+    assert.equal(runPlain(), 1);
+    assert.equal(fs.existsSync(written), true, 'the build did not write its file');
+    assert.equal(runPlain(), 1, `nothing changed, and the page was built again at the step's second start. The script said:\n${said}`);
+    assert.match(said, /Not building; No source changes\./);
+    // It is read to decide from then on, so the build system is told of it.
+    assert.ok(fs.readFileSync(depfile, 'utf-8').includes(` ${written} `), 'the file the build wrote is not on the list written for the build system');
+    assert.equal(runPlain(), 1);
+});
+
+test('a real change where a build writes still builds the page: a file added to the folder after the build, a source changed, a source removed', () => {
+    const root = made();
+    const runPlain = () => run(root, 'Plain', { build: writesASource(root) });
+    assert.equal(runPlain(), 1);
+    // By a person, after the build ended: in the same folder the build writes into.
+    write(root, 'packages/user/Plain/ui/src/added-by-hand.ts', 'export const added = 1;\n');
+    assert.equal(runPlain(), 2, `a file that came to a source folder after the build was taken for one the build wrote. The script said:\n${said}`);
+    assert.equal(runPlain(), 2);
+    write(root, 'packages/user/Plain/ui/src/added-by-hand.ts', 'export const added = 2;\n');
+    assert.equal(runPlain(), 3, 'a source changed and the page kept its bundle');
+    fs.rmSync(path.join(root, 'packages/user/Plain/ui/src/added-by-hand.ts'));
+    assert.equal(runPlain(), 4, 'a source was removed and the page kept its bundle');
+    assert.equal(runPlain(), 4);
+});
+
+test('an output folder that is removed, or emptied, after a build: the page is built, and the folder that held it is on the list for the build system', () => {
+    const root = made();
+    rustPage(root);
+    // Two output folders, as the admin page's line has: dist, and the one the line's pair names.
+    const folder = 'made-from-the-module';
+    const page = path.join(root, 'packages/user/Rust/ui');
+    const depfile = path.join(root, 'Rust.d');
+    const runPaired = () =>
+        runRust(root, { args: ['--rust-dep-info', depInfoOf(MODULE), `wasm:${folder}`], build: rustBuild(root, 'Rust', MODULE, folder), depfile });
+    assert.equal(runPaired(), 1);
+    assert.equal(runPaired(), 1);
+    // An output folder is not on the list (it is no source). The folder that holds it is: its time changes
+    // when a folder is removed from it, and the build system starts the step.
+    const list = fs.readFileSync(depfile, 'utf-8');
+    assert.ok(list.includes(` ${page} `), `the page's folder, which holds both output folders, is not on the list:\n${list}`);
+    fs.rmSync(path.join(page, folder), { recursive: true });
+    assert.equal(runPaired(), 2, `the folder the pair names as an output was removed and the page was not built. The script said:\n${said}`);
+    assert.match(said, /Building \(made-from-the-module folder missing or empty\)/);
+    assert.equal(runPaired(), 2);
+    fs.rmSync(path.join(page, 'dist'), { recursive: true });
+    assert.equal(runPaired(), 3, `dist was removed and the page was not built. The script said:\n${said}`);
+    fs.rmSync(path.join(page, 'dist/index.html'));
+    assert.equal(runPaired(), 4, `dist was emptied and the page was not built. The script said:\n${said}`);
+    assert.equal(runPaired(), 4);
 });
