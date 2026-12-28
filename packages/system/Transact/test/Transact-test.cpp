@@ -7267,3 +7267,182 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
    CHECK(asks(Transact::service).failed(refused));
    CHECK(asked() == std::vector<Asked>{});
 }
+
+// WHAT A GATEWAY TELLS TRANSACT (`checkFirstAuth`, `execTrx`). A node runs
+// a transaction that came to it over HTTP twice before it is in any block:
+// it asks whether the first sender's auth service lets it in, and it runs
+// it on trial. Both actions take a last optional argument, `gateway`. A
+// caller that names one says by that alone that a node's gateway asks:
+// every question Transact asks an auth service for that transaction then
+// carries `AuthInterface::gatewayFlag` and the gateway's sign-in. A caller
+// that names none is answered as before, and a block names none.
+// (The cases of the Rust form are in
+// rust/node/psinode-native/tests/system_services.rs:
+// `transact_tells_the_first_senders_auth_service_what_a_gateway_told_it`,
+// `a_trial_holds_every_sender_to_what_the_gateway_told` and
+// `a_block_names_no_gateway`.)
+namespace
+{
+   // The arguments of `checkAuthSys` as Transact packs them for `sender`'s
+   // action `accounts.exists`. (No sign-in named is no fifth argument: a
+   // last member that is absent is left out.)
+   std::vector<char> gatewayQuestion(std::uint32_t                flags,
+                                     AccountNumber                sender,
+                                     std::optional<AccountNumber> signedIn)
+   {
+      return psio::to_pssz(std::tuple(flags, sender,
+                                      ServiceMethod{Accounts::service, MethodNumber{"exists"}},
+                                      std::vector<Claim>{}, std::move(signedIn)));
+   }
+
+   // The arguments of every call of `checkAuthSys` of `service` that a
+   // transaction's trace holds
+   void authQuestionsBelow(const ActionTrace&              trace,
+                           AccountNumber                   service,
+                           std::vector<std::vector<char>>& out)
+   {
+      if (trace.action.service == service && trace.action.method == MethodNumber{"checkAuthSys"})
+         out.push_back(trace.action.rawData);
+      for (const auto& inner : trace.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            authQuestionsBelow(*below, service, out);
+   }
+   std::vector<std::vector<char>> authQuestionsIn(const TransactionTrace& trace,
+                                                  AccountNumber           service)
+   {
+      std::vector<std::vector<char>> out;
+      for (const auto& action : trace.actionTraces)
+         authQuestionsBelow(action, service, out);
+      return out;
+   }
+
+   // `sender` asks accounts whether it is an account
+   Action existsAskedBy(AccountNumber sender)
+   {
+      return transactor<Accounts>{sender, Accounts::service}.exists(sender);
+   }
+
+   // `checkFirstAuth` of a transaction of `actions`, asked by `asker` in a
+   // transaction of its own, with `gateway` packed where the last argument
+   // stands (an optional gateway, or bytes): the trace of the asker's
+   // transaction.
+   TransactionTrace firstAuthAsked(DefaultTestChain&   t,
+                                   AccountNumber       asker,
+                                   std::vector<Action> actions,
+                                   const auto&         gateway)
+   {
+      t.startBlock();
+      const auto trx    = t.makeTransaction(std::move(actions), 5);
+      const auto packed = psio::to_pssz(trx);
+      const auto id     = sha256(packed.data(), packed.size());
+      return t.pushTransaction(
+          t.makeTransaction({Action{.sender  = asker,
+                                    .service = Transact::service,
+                                    .method  = MethodNumber{"checkFirstAuth"},
+                                    .rawData = psio::to_pssz(std::tuple(id, trx, gateway))}}));
+   }
+
+   // Whether a trace ends with Transact's refusal of `sender`'s action
+   // `accounts.exists` for want of authority
+   bool noAuthorityFor(const TransactionTrace& trace, AccountNumber sender)
+   {
+      const auto words = "Authorization for " + sender.str() + " -> accounts::exists failed";
+      return trace.error && trace.error->find(words) != std::string::npos;
+   }
+}  // namespace
+
+// FAULT this keeps out: the bit is not set where a gateway is named, so an
+// account that is left to its host is let in with nobody signed in.
+// FAULT: the gateway's sign-in is not passed on, so the account's own
+// sign-in does not let it in.
+// FAULT: a trial hands the gateway to the first action alone, so a
+// signed-in account carries another account's action behind its own.
+// FAULT: the entry a block's transactions are applied through names a
+// gateway, so a block is refused that every other node applies.
+TEST_CASE("Transact: what a gateway told reaches the auth service of every sender it asks about")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             bob   = t.addAccount("bob"_a);
+   // alice is left to her host; bob is open
+   REQUIRE(t.from(alice).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+
+   constexpr auto readOnly  = AuthInterface::readOnlyFlag;
+   constexpr auto bit       = AuthInterface::gatewayFlag;
+   const auto     nobody    = std::optional<AccountNumber>{};
+   const auto     noGateway = std::optional<Gateway>{};
+   auto           told      = [](std::optional<AccountNumber> signedIn)
+   { return std::optional<Gateway>{Gateway{signedIn}}; };
+
+   // THE FIRST SENDER (`checkFirstAuth`, asked by bob): the sender, what
+   // the gateway told, and whether the sender is let in
+   struct Case
+   {
+      AccountNumber          sender;
+      std::optional<Gateway> gateway;
+      bool                   letIn;
+   };
+   const std::vector<Case> cases{
+       {alice, noGateway, true},  {alice, told(nobody), false}, {alice, told(alice), true},
+       {alice, told(bob), false}, {bob, noGateway, true},       {bob, told(nobody), true},
+       {bob, told(bob), true},    {bob, told(alice), true},
+   };
+   for (const auto& c : cases)
+   {
+      INFO("sender " << c.sender.str() << ", a gateway: " << c.gateway.has_value()
+                     << ", signed in: "
+                     << (c.gateway && c.gateway->signedIn ? c.gateway->signedIn->str() : "nobody"));
+      auto trace = firstAuthAsked(t, bob, {existsAskedBy(c.sender)}, c.gateway);
+      if (!c.letIn)
+      {
+         CHECK(noAuthorityFor(trace, c.sender));
+         continue;
+      }
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+      // The question about the sender is among those of the trace (the
+      // transaction that carries `checkFirstAuth` is bob's own, and
+      // Transact asks about that too), with the bit and the sign-in
+      const auto flags    = c.gateway ? readOnly | bit : readOnly;
+      const auto signedIn = c.gateway ? c.gateway->signedIn : nobody;
+      const auto asked    = authQuestionsIn(trace, AuthAny::service);
+      CHECK(std::ranges::count(asked, gatewayQuestion(flags, c.sender, signedIn)) == 1);
+      // ... and where no gateway is named, no question carries the bit
+      if (!c.gateway)
+         CHECK(std::ranges::count(asked, gatewayQuestion(flags | bit, c.sender, nobody)) == 0);
+   }
+
+   // A TRIAL (`execTrx`) HOLDS EVERY SENDER TO WHAT THE GATEWAY TOLD:
+   // bob's action first, then alice's
+   t.startBlock();
+   const auto both =
+       t.signTransaction(t.makeTransaction({existsAskedBy(bob), existsAskedBy(alice)}, 5));
+   auto tried = [&](std::optional<Gateway> gateway)
+   {
+      transactor<Transact> transact{RTransact::service, Transact::service};
+      Action               act = transact.execTrx(both.transaction, true, std::move(gateway));
+      return psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
+   };
+   // no gateway: it runs
+   {
+      auto trial = tried(noGateway);
+      INFO(trial.error.value_or(""));
+      CHECK(!trial.error);
+   }
+   // a gateway and nobody signed in, or bob (whose own action is the
+   // first): alice's action is not let through
+   CHECK(noAuthorityFor(tried(told(nobody)), alice));
+   CHECK(noAuthorityFor(tried(told(bob)), alice));
+   // under alice's sign-in it runs: bob is open
+   {
+      auto trial = tried(told(alice));
+      INFO(trial.error.value_or(""));
+      CHECK(!trial.error);
+   }
+
+   // A BLOCK NAMES NO GATEWAY: the same transaction is applied
+   auto applied = t.pushTransaction(both);
+   INFO(applied.error.value_or(""));
+   CHECK(!applied.error);
+}

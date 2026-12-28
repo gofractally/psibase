@@ -412,3 +412,63 @@ TEST_CASE("Producers: a keyless test chain is open while its producer's account 
    CHECK(!acts(root, {gary_keys}));
    CHECK(acts(root, {dana_keys}));
 }
+
+// WHAT A NODE'S GATEWAY TELLS IS PASSED ON TO EACH PRODUCER'S SERVICE,
+// unchanged: the bit of `flags` (`AuthInterface::gatewayFlag`) and whose
+// sign-in the request carries (the fifth argument of `checkAuthSys`). So
+// where the one producer's account is left to its host, the producers'
+// joint account is let through at a gateway under THAT PRODUCER'S sign-in
+// and no other: not with none, not under the joint account's own, and not
+// under another account's. Where no gateway asks it is the yes it was, and
+// a transaction of an account the producers rule is applied in a block as
+// before.
+// The service is asked directly: no road sets the bit yet.
+// (The case of the Rust form:
+// `producers_pass_the_gateway_facts_on_to_each_producers_service` of
+// rust/node/psinode-native/tests/system_services.rs.)
+// FAULT this keeps out: no sign-in is passed on, so no sign-in lets the
+// joint account through at a gateway.
+// FAULT: the bit is not passed on, so the producer's service answers as in
+// a block, and a gateway with nobody signed in is told yes.
+TEST_CASE("Producers: a producer left to its host is counted at a gateway under its own sign-in")
+{
+   DefaultTestChain t;
+   auto             root     = ruledBy(t, "ruled", Producers::producerAccountStrong);
+   const auto       producer = AccountNumber{"firstprod"};
+   const auto       joint    = Producers::producerAccountStrong;
+   auto             bob      = t.from(t.addAccount("bob"_a));
+   t.startBlock();
+   REQUIRE(producersOf(statusOf(t).consensus.current) == std::vector<Producer>{keyless(producer)});
+
+   constexpr auto bit    = AuthInterface::gatewayFlag;
+   const auto     nobody = std::optional<AccountNumber>{};
+   auto           asked  = [&](std::uint32_t flags, std::optional<AccountNumber> signedIn)
+   {
+      return bob.to<Producers>()
+          .checkAuthSys(flags, joint, ServiceMethod{}, std::vector<Claim>{}, signedIn)
+          .returnVal();
+   };
+   // The answers, in this order: asked as before; with the bit and nobody
+   // signed in; with the bit and the producer's sign-in; with the bit and
+   // the joint account's own; with the bit and another account's; with no
+   // bit and another account's
+   auto answers = [&](std::uint32_t flags)
+   {
+      return std::vector<bool>{asked(flags, nobody),         asked(flags | bit, nobody),
+                               asked(flags | bit, producer), asked(flags | bit, joint),
+                               asked(flags | bit, bob.id),   asked(flags, bob.id)};
+   };
+   const std::vector<std::uint32_t> before{0, AuthInterface::firstAuthFlag};
+
+   // the producer is open: yes, however it is asked
+   for (auto flags : before)
+      CHECK(answers(flags) == std::vector<bool>{true, true, true, true, true, true});
+
+   // the producer is left to its host
+   REQUIRE(t.from(producer).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+   for (auto flags : before)
+      CHECK(answers(flags) == std::vector<bool>{true, false, true, false, false, true});
+
+   // ... and in a block an account the producers rule sends as before
+   CHECK(acts(root, {}));
+}
