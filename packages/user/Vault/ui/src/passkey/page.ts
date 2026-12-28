@@ -75,7 +75,7 @@ import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readOutcome } from "./invite";
-import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
+import { askCheckers, askHead, cannotSignHere, headReader, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { namedPasskey } from "./named-passkey";
@@ -600,7 +600,10 @@ const signUp = async (via: Channel) => {
     // list of the code that checks a key cannot be read, or has no entry for the key's type, no passkey and no vault
     // is made, and the invite's page says why. A check only: nothing it read is kept, and each signing below reads
     // the list again by itself.
-    const cannot = await cannotSignHere(askCheckers);
+    // AND THE READER OF THE CHAIN'S HEAD MUST HAVE COME (signing.ts `headReader`): this road signs here (`askHead`
+    // below), and the reader is a file of its own that is asked for at this check and waited for by it. Where it did
+    // not come the round ends here too, as for a list that was not answered: never after a passkey was made.
+    const cannot = await cannotSignHere(askCheckers, headReader);
     if (cannot) return endInvite(cannot);
 
     // The one-time key of the vault's frame under the app's page: where
