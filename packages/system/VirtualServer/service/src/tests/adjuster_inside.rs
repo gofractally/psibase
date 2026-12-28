@@ -35,7 +35,7 @@
 //! The arithmetic itself is held in `adjuster.rs`'s own tests
 //! (`tests/adjuster.rs`), which are the old service's.
 
-use super::disk::{ask, block_being_built, buy, pricing, set_params, setup, surge, ALICE};
+use super::disk::{ask, block_being_built, buy, pricing, set_params, setup, surge, ALICE, BOB};
 use super::helpers::{buy_fuel, push_actions, rows_under, ISSUER};
 use crate::tables::tables::{CapacityPricingTable, RateLimitPricingTable};
 use crate::Wrapper;
@@ -937,16 +937,18 @@ fn the_first_billed_transaction_after_the_three_longest_falls_is_applied(
     );
 
     // THE FIRST BILLED TRANSACTION OF THE BLOCK brings the three up, and
-    // the second brings nothing up.
-    let timed = |chain: &Chain| {
+    // the second brings nothing up. Two senders: the same action from one
+    // sender twice in a block is the same transaction, and the second is
+    // refused as a duplicate before anything is billed.
+    let timed = |chain: &Chain, sender: AccountNumber| {
         let started = std::time::Instant::now();
-        let trace = push_actions(chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
+        let trace = push_actions(chain, vec![Wrapper::pack_from(sender).conf_buffer(None)]);
         let took = started.elapsed().as_micros() as u64;
         assert!(trace.error.is_none(), "{:?}", trace.error_text());
         took
     };
-    let first = timed(&chain);
-    let second = timed(&chain);
+    let first = timed(&chain, ALICE);
+    let second = timed(&chain, BOB);
     println!(
         "THREE FALLS AT THEIR LONGEST (199,580 + 199,580 + 199,610 rounds, and 3): the first \
          billed transaction of the block took {first} us, the second, which brings nothing \
