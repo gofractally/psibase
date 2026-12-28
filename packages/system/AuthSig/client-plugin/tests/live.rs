@@ -778,7 +778,7 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
         waits.failure(&item.answer).as_deref(),
         Some(
             "the node's list of this chain's checkers cannot be read: \
-             its 15 bytes are no whole number of 16-byte entries"
+             its 15 bytes are no whole number of 40-byte entries"
         )
     );
     assert_eq!(host.checkers, 1);

@@ -1284,10 +1284,21 @@ TEST_CASE("auth-sig: an account is its record and three index rows")
    CHECK(after.count[3] == before.count[3] + 1);
    CHECK(after.count.size() == 4);
    INFO("bytes of key and value for one account with two keys: " << after.bytes - before.bytes);
-   // (With two keys and a recovery partner: 442, of which the two partner
-   // indexes are 39 bytes each. It was 505 with the index by owner key, 63
-   // bytes more.)
-   CHECK(after.bytes - before.bytes <= 442);
+   // (With two secp256k1 keys and a recovery partner: 484. A row's key
+   // begins with the table's 10 bytes and the index's 1.
+   //   The record, 352: 19 of key (the account, 8) and 333 of value. A
+   //   stored key is 136 of them: 4 of header, the 32 bytes of the hash of
+   //   its checker, 4 of offset, 8 of sequence number and the key's own
+   //   88. The rest is 61: 4 of header, 49 of members and offsets, and the
+   //   partner's 8.
+   //   The index by active key, 60: 51 of key (a hash of the key, 32, and
+   //   the account) and as its value the 9 bytes a record's key has after
+   //   the table's.
+   //   The two partner indexes, 36 each: 27 of key (two accounts) and the
+   //   same 9.
+   // No index holds a checker: its 32 bytes are in the record alone, once
+   // a key.)
+   CHECK(after.bytes - before.bytes <= 484);
    // The partner's two lookups are there; the query by owner key is not.
    auto fields = f.t.post(AuthService::service, "/graphql",
                           GraphQLBody{std::string("{ __schema { queryType { fields { name } } } }")});
