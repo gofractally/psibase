@@ -187,8 +187,19 @@ A request is named by the SHA-256 of its secret: `hash`, 32 BYTES, in
 `create_request` and `revoke_request` and in the sealed envelope. Its secret
 is 32 bytes of the host's randomness, which the maker's client plugin makes
 and keeps on the device; the chain never has it. Neither is text anywhere:
-the service reads no hex, and only a view writes a name or a secret as hex
-digits, for a person to read or to hand to somebody.
+the service reads no text of either. A SECRET has one written form for a
+person: 51 letters and digits that begin with `3` and carry a check
+(`psibase::secret_text`, Favor's line in its table of kinds), not hex. It is
+the form a private key has in wallets with another first byte, so a private
+key pasted where a secret belongs is refused, said to look like one, and
+sent nowhere. THE TERMINAL VIEW writes a secret in that form and reads only
+that form back. THE WEB PAGE IS NOT MOVED TO IT YET: it still shows a
+request's secret as 64 hex digits and takes only that, typed or in a
+request's link (`ui/src/forms.tsx`, `ui/src/links.ts`); its change is the
+page's part of gofractally/psibase#3127 and follows the page's own mend
+(part 2 of gofractally/psibase#3147). Until then a secret copied from one
+view is not read by the other. A request's NAME is never typed or handed
+on; a view shows its first six bytes as hex only to tell two lines apart.
 
 #### Whose a request is, and how long its row lasts
 
@@ -461,8 +472,10 @@ left of a used one is the favor's entry in `history`.
 
 `hash` is the request's name and `secret` its secret: 32 bytes each, in the
 form the host gives a page bytes, never text of the plugin's making. A view
-that shows one to a person writes it as hex digits, and reads a secret a
-person pastes into its bytes before it calls. `amount` `0` is any amount;
+that shows a secret to a person writes it for them, and reads what a person
+pastes into its bytes before it calls: the terminal view in the secret's
+one written form, the web page still as hex digits (see "A request's name"
+above). `amount` `0` is any amount;
 `from` empty is whoever holds the secret. `secret` is set only where this
 device made the request and it has not run out by the chain's time; the
 chain never has it (see "The kept secret: when it is erased").

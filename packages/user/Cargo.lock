@@ -1916,6 +1916,7 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
  "ratatui",
+ "sha2",
 ]
 
 [[package]]

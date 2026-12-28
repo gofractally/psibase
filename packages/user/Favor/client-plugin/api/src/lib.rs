@@ -21,8 +21,9 @@
 //! 16 bytes that the plugin makes from its host's randomness
 //! ([`Quote::reference`], [`Api::reference`]), and an entry's kind one of
 //! seven numbers ([`kind`]). None is text in any record or call; a view
-//! writes bytes as hex digits where a person reads them, and reads a secret
-//! a person pastes into its bytes before it calls.
+//! writes a request's secret for a person in its one written form (51
+//! characters with a check, `psibase::secret_text`; never hex), and reads
+//! what a person pastes into its bytes before it calls.
 //!
 //! An amount that is given or recorded is at most [`MAX_AMOUNT`], which a
 //! page's number holds exactly. Only what CAN FLOW across a tie both of
@@ -183,9 +184,9 @@ pub struct Entry {
 /// entry in `history`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Request {
-    /// Its name: the SHA-256 of its secret, as its 32 bytes. (A view
-    /// that shows one to a person writes it as hex digits; no call takes
-    /// or gives it as text.)
+    /// Its name: the SHA-256 of its secret, as its 32 bytes. (No call
+    /// takes or gives it as text, and nobody types it; a view shows its
+    /// first bytes as a label.)
     pub hash: [u8; 32],
     /// The unit's code.
     pub unit: u16,
