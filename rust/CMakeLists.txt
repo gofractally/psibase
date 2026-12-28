@@ -273,7 +273,10 @@ set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
 
 # The Rust builds of the system services share one target folder and run
 # one at a time (gofractally/psibase#3523): the second builds its own crate
-# and not, once more, the 240 crates all of them use.
+# and not, once more, the 240 crates all of them use. And the packages
+# `cargo-psibase package` builds into one target folder are packed one at
+# a time, in a pool of that folder: started all at once, each would hold
+# one of ninja's places while it waits for cargo's lock on the folder.
 # tools/build-time/check-rust-services.py says what is held to. It reads
 # the build.ninja of the configured build and builds nothing, so the entry
 # is there for a build made with ninja. -unit is the rules' own cases, on

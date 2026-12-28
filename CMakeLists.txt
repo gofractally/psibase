@@ -226,6 +226,17 @@ if(PSIBASE_CARGO_PSIBASE)
     add_custom_target(cargo-psibase DEPENDS "${PSIBASE_CARGO_PSIBASE}")
 else()
     set(PSIBASE_CARGO_PSIBASE ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase)
+    # FIRST INTO ITS TARGET DIRECTORY. <build>/rust is the target directory
+    # of rust/'s workspace, and five other steps build into it: gen-cpp-doc,
+    # md2man, SupervisorWasm, reserved-names and rust. cargo lets one build
+    # at a time into a target directory and gives its lock to whichever asks
+    # first, and every packaging step and every Rust service's build waits
+    # for cargo-psibase. So each of the five is built after it
+    # (`add_dependencies(<step> cargo-psibase)`, beside each of them). That
+    # is an order and no more: nothing of cargo-psibase becomes an input of
+    # theirs, and none of them is made again because cargo-psibase was. Its
+    # cost: asked for alone, one of the five builds cargo-psibase first.
+    # tools/build-time/check-rust-services.py holds a configured build to it.
     ExternalProject_Add(
         cargo-psibase
         SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
@@ -748,6 +759,9 @@ ExternalProject_Add(
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(gen-cpp-doc cargo-psibase)
+add_dependencies(md2man cargo-psibase)
 
 function(ADD_BOOK_FILES path extension)
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}${path} DESTINATION ${CMAKE_CURRENT_BINARY_DIR}${path})
@@ -835,6 +849,8 @@ ExternalProject_Add(SupervisorWasm
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(SupervisorWasm cargo-psibase)
 
 # The signer module of the verify-384 key type (gofractally/psibase#2554):
 # `signer.wasm`, the one program that makes a P-384 public key and proof, in
@@ -3055,6 +3071,8 @@ ExternalProject_Add(
     BUILD_ALWAYS 1
     INSTALL_COMMAND ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(reserved-names cargo-psibase)
 
 # `psibase`, and the terminal client `clpsi` beside it: one cargo command, so
 # what the two share is built once. clpsi runs its vault in a process of its
@@ -3076,6 +3094,8 @@ ExternalProject_Add(
     BUILD_ALWAYS 1
     INSTALL_COMMAND ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(rust cargo-psibase)
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psibase TYPE BIN COMPONENT Client)
 install(FILES ${VERIFY_P384_SIGNER_SHARE}/signer.wasm ${VERIFY_P384_SIGNER_SHARE}/signer-vectors.json
         DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/signers/verify-384 COMPONENT Client)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Rust builds of the system services share one target folder.
+"""The Rust builds of the services, and the target folders they share.
 
 A system service whose Rust build the chain runs is built by
 `cargo-psibase build` from a crate that is a workspace of its own, with a
@@ -40,9 +40,43 @@ ninja is not asked. It fails, naming each one, when
     variables, or they do not name the same SDK for all; or one does not
     take RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS out of its environment.
 
-What it cannot see: a command that names its target folder in a file of
-parameters and not in its own words (the packages that
-`cargo-psibase package` builds are such: cargo-psibase-package.cmake).
+THE PACKAGES. A package `cargo-psibase package` builds
+(cargo_psibase_package, libraries/psibase/sdk/pack_service.cmake) is built
+into the target folder of its workspace, and many are built into one. cargo
+lets one build at a time into a folder; ninja, told nothing, starts every
+one of them at once, and each then holds one of ninja's places while it
+waits for cargo's lock: steps that could run have no place. So the
+packaging steps of one folder are in a pool of their own, which lets one
+run at a time. It fails as well when
+
+10. a packaging step's target folder cannot be read (TARGET_DIR in the
+    file of parameters its command names), or no command of the build is
+    a packaging step (nothing was checked then);
+11. the packaging steps of one folder are in no pool, are not all in one
+    pool, or that pool lets more than one run at a time;
+12. such a pool takes in a step that does not build into the folder (two
+    folders in one pool would wait for each other for nothing);
+13. two other steps that build into such a folder, naming it in their own
+    command, can run at once: neither waits for the other and they are
+    not both in a pool that lets one run. (The client plugins' steps are
+    such. They are ExternalProject steps, which can be given no pool but
+    the console, and are put one after another.)
+
+THE PACKAGER FIRST. cargo-psibase itself is built by `cargo build --bin
+cargo-psibase` into a folder other steps build into as well (the host's
+tools and the modules of rust/: md2man, reserved-names, psibase ...).
+Every packaging step and every service's build waits for cargo-psibase,
+and the step that takes cargo's lock on that folder first is built first.
+So it fails as well when
+
+14. another step that builds into the folder cargo-psibase is built into
+    does not wait for that build. (A build that is given a cargo-psibase
+    has no such step, and this rule nothing to hold.)
+
+What it cannot see: one packaging step of a folder can still wait,
+holding a place, for a step of rule 13 that builds into the same folder
+outside the pool; and what a test entry builds when ctest runs it
+(rs-build-*-tests) is in no build.ninja.
 
 usage: check-rust-services.py BUILD_DIR
        check-rust-services.py --self-test    the rules, on text made here
@@ -63,6 +97,10 @@ NEEDED = ('.wasm', '.schema.json')
 C_COMPILER = ('CC_wasm32_wasip1', 'AR_wasm32_wasip1', 'CFLAGS_wasm32_wasip1')
 UNSET = ('--unset=RUSTFLAGS', '--unset=CARGO_ENCODED_RUSTFLAGS')
 NAME = re.compile(r'^\s*name\s*=\s*"([^"]+)"')
+PACKAGER = 'cargo-psibase-package.cmake'
+PARAMS = '-DPARAMS='
+FOLDER = re.compile(r'^set\(TARGET_DIR \[\[(.+)\]\]\)\s*$', re.MULTILINE)
+WORKDIR = '${cmake_ninja_workdir}'
 
 
 def words(line):
@@ -91,16 +129,21 @@ def words(line):
 
 def statements(text):
     """The build statements of a build.ninja as CMake writes one: for each, its outputs (those
-    named before a `|`), its rule and its variables. And the depth of each pool."""
+    named before a `|`), its rule, its variables, every name it writes and every name it
+    waits for (what it is made from, said or not, and what is only built before it). And
+    the depth of each pool."""
     found, pools, into = [], {}, None
     for line in text.splitlines():
         if line.startswith('build '):
             parts = words(line[len('build '):])
-            head = parts[:parts.index(':')] if ':' in parts else parts
+            colon = parts.index(':') if ':' in parts else len(parts)
+            head, tail = parts[:colon], parts[colon + 1:]
             outputs = head[:head.index('|')] if '|' in head else head
-            rule = parts[parts.index(':') + 1] if ':' in parts[:-1] else ''
+            taken = tail[1:tail.index('|@')] if '|@' in tail else tail[1:]
             into = {}
-            found.append((outputs, rule, into))
+            found.append((outputs, tail[0] if tail else '', into,
+                          [word for word in head if word != '|'],
+                          [word for word in taken if word not in ('|', '||')]))
         elif line.startswith('pool '):
             into = {}
             pools[line[len('pool '):].strip()] = into
@@ -137,6 +180,50 @@ def the_build(parts):
     return None
 
 
+def packaged(parts):
+    """The file of parameters of a command that runs the packaging script ('' when it names
+    none), or None for any other command."""
+    for part in parts:
+        if '-P' in part and any(os.path.basename(word) == PACKAGER for word in part):
+            return ''.join(word[len(PARAMS):] for word in part if word.startswith(PARAMS))
+    return None
+
+
+def the_packager(parts):
+    """The target folder a command builds cargo-psibase itself into, or None."""
+    for part in parts:
+        if (os.path.basename(part[0]) if part else '') == 'cargo' and part[1:2] == ['build'] \
+                and ('--bin', TOOL) in zip(part, part[1:]):
+            return option(part, '--target-dir')
+    return None
+
+
+def node(build, name):
+    """A name of a build.ninja as one path: CMake names a file of the build folder from that
+    folder and, as a second output, by its whole path."""
+    return os.path.normpath(os.path.join(build, name.replace(WORKDIR, '')))
+
+
+def waited_for(build, made):
+    """A function that gives, for a statement (its place in `made`), every statement it waits
+    for: those that write what it takes in, and those they wait for."""
+    maker = {node(build, name): at for at, one in enumerate(made) for name in one[3]}
+    known = {}
+
+    def reached(at):
+        if at not in known:
+            seen, todo = set(), [at]
+            while todo:
+                for name in made[todo.pop()][4]:
+                    before = maker.get(node(build, name))
+                    if before is not None and before not in seen:
+                        seen.add(before)
+                        todo.append(before)
+            known[at] = seen
+        return known[at]
+    return reached
+
+
 def crate_name(manifest, read):
     """The name a manifest gives its crate, or None."""
     text = read(manifest)
@@ -157,6 +244,85 @@ def read_file(path):
         return None
 
 
+def packaging(build, made, pools, read):
+    """The findings of rules 10 to 14, and what was found, in words."""
+    found, packed, own, pooled, packagers = [], {}, {}, {}, []
+    for at, (outputs, _, variables, _, _) in enumerate(made):
+        parts = parts_of(variables.get('COMMAND', ''))
+        called = os.path.basename(outputs[0]) if outputs else '?'
+        pool, params = variables.get('pool'), packaged(parts)
+        if params is None:
+            folders = {option(part, '--target-dir') for part in parts} - {None}
+            for folder in folders:
+                own.setdefault(folder, []).append((called, pool, at))
+            if the_packager(parts) is not None:
+                packagers.append((called, the_packager(parts), at))
+        else:
+            called = called[:-len('.stamp')] if called.endswith('.stamp') else called
+            folder = FOLDER.search(read(params) or '')
+            folders = {folder.group(1)} if folder else None
+            # 10. the folder can be read
+            if folder is None:
+                found.append(f'{called}: the parameters of the packaging step '
+                             f'({params or "it names no file"}) name no target folder')
+            else:
+                packed.setdefault(folder.group(1), []).append((called, pool))
+        if pool is not None:
+            pooled.setdefault(pool, []).append((called, folders))
+    if not packed and not found:
+        found.append(f'no command of the build runs {PACKAGER}: no packaging step was checked')
+
+    reached, told = waited_for(build, made), []
+    for folder, steps in sorted(packed.items()):
+        # 11. one pool, of depth 1
+        loose = [name for name, pool in steps if pool is None]
+        if loose:
+            found.append(f'{len(loose)} of the {len(steps)} packaging steps into {folder} are '
+                         "in no pool, and each holds one of ninja's places while it waits for "
+                         f"cargo's lock on the folder: {' '.join(loose)}")
+        named = sorted({pool for _, pool in steps} - {None})
+        if len(named) > 1:
+            found.append(f'the packaging steps into {folder} are in more than one pool: '
+                         + ' '.join(named))
+        for pool in named:
+            if pools.get(pool) != '1':
+                found.append(f'the pool {pool} of the packaging steps into {folder} lets '
+                             f'{pools.get(pool) or "any number of"} steps run at a time, not one')
+            # 12. the pool is the folder's own
+            others = [name for name, folders in pooled[pool]
+                      if folders is not None and folder not in folders]
+            if others:
+                found.append(f'the pool {pool} of the packaging steps into {folder} also takes '
+                             f'{len(others)} steps that do not build into that folder: '
+                             + ' '.join(others[:6]) + (' ...' if len(others) > 6 else ''))
+        # 13. the other steps into the folder, one after another
+        beside = own.get(folder, [])
+        for place, (one, one_pool, one_at) in enumerate(beside):
+            for two, two_pool, two_at in beside[place + 1:]:
+                if one_pool is not None and one_pool == two_pool and pools.get(one_pool) == '1':
+                    continue
+                if one_at not in reached(two_at) and two_at not in reached(one_at):
+                    found.append(f'{one} and {two} both build into {folder} and can run at '
+                                 'once: neither waits for the other')
+        told.append(f"{len(steps)} packages are packed into {folder}, one at a time (the pool "
+                    f"{' '.join(named)})"
+                    + (f", and {len(beside)} other steps build into it one after another"
+                       if beside else ''))
+    # 14. cargo-psibase's own build is the first into its folder
+    for first, folder, first_at in packagers:
+        after = [(name, at) for name, _, at in own.get(folder, []) if at != first_at]
+        for name, at in after:
+            if first_at not in reached(at):
+                found.append(f'{name} builds into {folder} and does not wait for the build of '
+                             f'{TOOL} there ({first}), which every packaging step and every '
+                             "service's build waits for")
+        told.append(f'{TOOL} is built into {folder} before the {len(after)} other steps that '
+                    'build into it')
+    if not packagers:
+        told.append(f'no step builds {TOOL}')
+    return found, '; '.join(told)
+
+
 def findings(build, text, rules='', read=read_file):
     """Every finding, as text, and what was found when there is none.
 
@@ -166,7 +332,7 @@ def findings(build, text, rules='', read=read_file):
     """
     made, pools = statements(text + '\n' + rules)
     services, others = [], []
-    for outputs, rule, variables in made:
+    for outputs, _, variables, _, _ in made:
         parts = parts_of(variables.get('COMMAND', ''))
         at = the_build(parts)
         if at is None:
@@ -259,7 +425,8 @@ def findings(build, text, rules='', read=read_file):
     summary = (f"{len(services)} services ({' '.join(sorted(crates))}) are built into one "
                f"target folder, {' '.join(folders)}, one at a time (the pool "
                f"{' '.join(named)})")
-    return found, summary
+    more, packages = packaging(build, made, pools, read)
+    return found + more, f'{summary}; {packages}'
 
 
 def check(build):
@@ -275,7 +442,8 @@ def check(build):
         print(line)
     if found:
         print(f'check-rust-services: {len(found)} findings. The services are built by '
-              'cargo_psibase_service (root CMakeLists.txt).')
+              'cargo_psibase_service (root CMakeLists.txt), the packages by '
+              'cargo_psibase_package (libraries/psibase/sdk/pack_service.cmake).')
         return 1
     print(f'check-rust-services: {summary}')
     return 0
@@ -321,24 +489,71 @@ def self_test():
                 f'  DESC = Building {name}\n' + (f'  pool = {pool}\n' if pool else '')
                 + '  restat = 1\n\n')
 
+    user, system = '/b/packages/user/target', '/b/packages/system/target'
+
+    def package(name, folder=user, pool='user', params='TARGET_DIR', into=tree):
+        """A packaging step as CMake writes one, and its file of parameters."""
+        file = f'/b/cargo-packages/{name}.stamp.params.cmake'
+        if params:
+            into[file] = (f'set(MANIFEST [[/s/{name}/Cargo.toml]])\nset({params} [[{folder}]])\n'
+                          f'set(PACKAGE [[{folder}/wasm32-wasip1/release/packages/{name}.psi]])\n')
+        return (f'build cargo-packages/{name}.stamp share/{name}.psi | ${{cmake_ninja_workdir}}'
+                f'cargo-packages/{name}.stamp ${{cmake_ninja_workdir}}share/{name}.psi: '
+                f'CUSTOM_COMMAND /s/{name}/src/lib.rs rust/release/cargo-psibase || '
+                f'cargo-psibase\n  COMMAND = cd /b && /usr/bin/cmake -DPARAMS={file} -P '
+                f'/s/sdk/{PACKAGER} && /usr/bin/cmake -E cmake_transform_depfile Ninja '
+                f'gccdepfile /s /s /b /b /b/cargo-packages/{name}.stamp.d /b/d/{name}.d\n'
+                f'  DESC = Packaging {name}.psi with cargo-psibase\n'
+                + (f'  pool = {pool}\n' if pool else '') + '  restat = 1\n\n')
+
+    def external(name, folder=user, after='', pool=None, tool=''):
+        """A step that names its target folder in its own command (as a client plugins' step
+        does), and the name other steps wait for it by. With `tool`: a program of the
+        host's is built."""
+        return (f'build {name}-stamp/{name}-build | ${{cmake_ninja_workdir}}{name}-stamp/'
+                f'{name}-build: CUSTOM_COMMAND {name}-stamp/{name}-configure'
+                + (f' || {after}' if after else '') + '\n'
+                + (f'  COMMAND = cd /s/rust && cargo build -r --bin {tool} --manifest-path '
+                   f'/s/rust/Cargo.toml --target-dir {folder} && ' if tool else
+                   f'  COMMAND = cd /s/user && cargo build -r --target wasm32-wasip1 '
+                   f'--manifest-path /s/user/Cargo.toml --target-dir {folder} -p {name} && ')
+                + f'/usr/bin/cmake -E touch /b/{name}-stamp/{name}-build\n'
+                + (f'  pool = {pool}\n' if pool else '') + '\n'
+                f'build {name}-done: CUSTOM_COMMAND {name}-stamp/{name}-build\n'
+                f'  COMMAND = cd /b && /usr/bin/cmake -E touch /b/{name}-done\n\n'
+                f'build {name}: phony {name}-done\n\n')
+
+    tools = '/b/rust'
+    packager = external(TOOL, tools, tool=TOOL)
+    packages = (package('Hosts') + package('Nft') + package('AuthDyn', system, 'system')
+                + external('plugins') + external('roles', after='plugins')
+                + external('delegate', after='roles') + packager
+                + external('md2man', tools, after=TOOL, tool='md2man')
+                + external('names', tools, after=TOOL, tool='reserved-names'))
     other = ('build share/Accounts.psi: CUSTOM_COMMAND Accounts.wasm\n'
              '  COMMAND = cd /b && /b/rust/release/cargo-psibase package --target-dir '
-             '/b/packages/system/target\n  restat = 1\n\n'
+             '/b/elsewhere/target\n  restat = 1\n\n'
              'build all: phony share/Accounts.psi\n\n')
-    rules = 'rule CUSTOM_COMMAND\n  command = $COMMAND\n\npool services\n  depth = 1\n\n'
+    rules = ('rule CUSTOM_COMMAND\n  command = $COMMAND\n\npool services\n  depth = 1\n\n'
+             'pool user\n  depth = 1\n\npool system\n  depth = 1\n\n')
     one = statement('one-service', command('one', 'one-service'))
     two = statement('two-service', command('two', 'two-service'))
     query = statement('r-two', command('q', 'r-two'), kinds=KINDS)
 
-    def run(text, rules=rules, tree=tree):
-        return findings(build, '# made here\n\n' + text + other, rules, tree.get)[0]
+    def run(text, rules=rules, tree=tree, packages=packages):
+        return findings(build, '# made here\n\n' + text + packages + other, rules, tree.get)[0]
+
+    def packs(text, rules=rules, tree=tree):
+        """The findings for the services of every case with these packaging steps."""
+        return run(one + two + query, rules, tree, text)
 
     def own(name, folder):
         return statement(name, command(folder, name, target=f'/b/{folder}/target'),
                          at=f'{folder}/target')
 
     cases = [
-        ('three services in one folder, one at a time', run(one + two + query), 0, ''),
+        ('three services in one folder, three packages in two, one at a time in each',
+         run(one + two + query), 0, ''),
         ('no service build at all', run(''), 1, 'nothing was checked'),
         ('a `cargo-psibase package` is not taken for one', run(statement(
             'one-service', command('one', 'one-service', sub='package'))), 1,
@@ -355,10 +570,11 @@ def self_test():
                                           pool='others'),
                           rules + 'pool others\n  depth = 1\n'), 1,
          'in more than one pool: others services'),
-        ('the pool lets two run', run(one + two, rules.replace('depth = 1', 'depth = 2')), 1,
+        ('the pool lets two run', run(one + two, rules.replace(
+            'pool services\n  depth = 1', 'pool services\n  depth = 2')), 1,
          'the pool services lets 2 builds run at a time'),
-        ('the pool is not declared', run(one + two, 'rule CUSTOM_COMMAND\n'), 1,
-         'lets any number of builds run'),
+        ('the pool is not declared', run(one + two, rules.replace(
+            'pool services\n  depth = 1\n', '')), 1, 'lets any number of builds run'),
         ('another command builds into the folder', run(
             one + two + 'build x.stamp: CUSTOM_COMMAND\n  COMMAND = cd /s && cargo build -r '
             '--target-dir /b/services/target\n\n'), 1,
@@ -378,9 +594,8 @@ def self_test():
                 'metadata --locked --format-version 1 --manifest-path /s/two',
                 'metadata --locked --format-version 1 --manifest-path /s/one'))), 1,
          'two-service: no `cargo metadata --locked` of its manifest'),
-        ('a crate without a lock file', findings(
-            build, one + two, rules,
-            {path: text for path, text in tree.items() if path != '/s/two/Cargo.lock'}.get)[0],
+        ('a crate without a lock file', run(one + two, tree={
+            path: text for path, text in tree.items() if path != '/s/two/Cargo.lock'}),
          1, 'two-service: the crate has no Cargo.lock'),
         ('started in another folder', run(one + statement(
             'two-service', command('two', 'two-service', where='/b'))), 1,
@@ -401,15 +616,131 @@ def self_test():
         ('RUSTFLAGS stays in the environment', run(one + statement('two-service', command(
             'two', 'two-service', unset=UNSET[1:]))), 1,
          'two-service: the command does not have --unset=RUSTFLAGS'),
-        ('a manifest that names no crate', findings(
-            build, one + two, rules,
-            {**tree, '/s/two/Cargo.toml': '[workspace]\nmembers = []\n'}.get)[0], 1,
+        ('a manifest that names no crate', run(one + two, tree={
+            **tree, '/s/two/Cargo.toml': '[workspace]\nmembers = []\n'}), 1,
          'names no manifest that gives a crate a name'),
     ]
+
+    # The packaging steps (rules 10 to 13).
+    chain = external('plugins') + external('roles', after='plugins')
+    hosts, nft, dyn = package('Hosts'), package('Nft'), package('AuthDyn', system, 'system')
+    apart = {}
+    cases += [
+        ('no packaging step at all', packs(''), 1, 'no packaging step was checked'),
+        ('the packaging steps are in no pool', packs(
+            package('Hosts', pool=None) + package('Nft', pool=None) + dyn + chain), 1,
+         f'2 of the 2 packaging steps into {user} are in no pool'),
+        ('one of two is in no pool', packs(hosts + package('Nft', pool=None) + dyn), 1,
+         f"1 of the 2 packaging steps into {user} are in no pool, and each holds one of "
+         "ninja's places while it waits for cargo's lock on the folder: Nft"),
+        ('two pools for one folder', packs(
+            hosts + package('Nft', pool='more') + dyn, rules + 'pool more\n  depth = 1\n'), 1,
+         f'the packaging steps into {user} are in more than one pool: more user'),
+        ("a folder's pool lets two run", packs(hosts + nft + dyn, rules.replace(
+            'pool user\n  depth = 1', 'pool user\n  depth = 2')), 1,
+         f'the pool user of the packaging steps into {user} lets 2 steps run at a time'),
+        ("a folder's pool is not declared", packs(hosts + nft + dyn, rules.replace(
+            'pool system\n  depth = 1\n', '')), 1,
+         f'the pool system of the packaging steps into {system} lets any number of steps run'),
+        ('two folders in one pool', packs(hosts + nft + package('AuthDyn', system, 'user')), 2,
+         f'the pool user of the packaging steps into {system} also takes 2 steps that do not '
+         'build into that folder: Hosts Nft'),
+        ("the packaging steps are in the services' pool", packs(
+            package('Hosts', pool='services') + package('Nft', pool='services') + dyn), 1,
+         f'the pool services of the packaging steps into {user} also takes 3 steps that do '
+         'not build into that folder: one-service.wasm two-service.wasm r-two.wasm'),
+        ("a step of no folder is in a folder's pool", packs(
+            hosts + nft + dyn + 'build x.stamp: CUSTOM_COMMAND\n  COMMAND = cd /b && true\n'
+            '  pool = system\n\n'), 1,
+         f'the pool system of the packaging steps into {system} also takes 1 steps that do '
+         'not build into that folder: x.stamp'),
+        ('the parameters of a step are not there', packs(
+            hosts + package('Gone', params='', into=apart) + dyn), 1,
+         'Gone: the parameters of the packaging step (/b/cargo-packages/Gone.stamp.params.cmake) '
+         'name no target folder'),
+        ('the parameters name no target folder', packs(
+            hosts + package('Other', params='TARGET', into=apart) + dyn, tree={**tree, **apart}),
+         1, 'Other: the parameters of the packaging step'),
+        ('a packaging step names no file of parameters', packs(
+            hosts + nft.replace(' -DPARAMS=/b/cargo-packages/Nft.stamp.params.cmake', '')
+            + dyn), 1, 'Nft: the parameters of the packaging step (it names no file)'),
+        ('two other steps into a folder can run at once', packs(
+            hosts + dyn + external('plugins') + external('roles')), 1,
+         f'plugins-build and roles-build both build into {user} and can run at once'),
+        ('the third waits for the first only', packs(
+            hosts + dyn + chain + external('delegate', after='plugins')), 1,
+         f'roles-build and delegate-build both build into {user} and can run at once'),
+        ('the third waits for a step that waits for the second', packs(
+            hosts + dyn + chain + 'build between: phony || roles\n\n'
+            + external('delegate', after='between')), 0, ''),
+        ('the step that waits stands first in the file', packs(
+            hosts + dyn + external('roles', after='plugins') + external('plugins')), 0, ''),
+        ('a step waits by the whole path of what another writes', packs(
+            hosts + dyn + external('plugins') + external('roles', after='/b/plugins-done')), 0,
+         ''),
+        ('a command that copies the packaging script is no packaging step', packs(
+            hosts + nft + dyn + 'build sdk/copied: CUSTOM_COMMAND\n  COMMAND = cd /b && '
+            f'/usr/bin/cmake -E copy /s/sdk/{PACKAGER} /b/sdk/copied\n\n'), 0, ''),
+        ('two other steps in a pool that lets one run need no order', packs(
+            hosts + dyn + external('plugins', pool='user') + external('roles', pool='user')), 0,
+         ''),
+        ('two other steps in a pool that lets two run', packs(
+            hosts + dyn + external('plugins', pool='wide') + external('roles', pool='wide'),
+            rules + 'pool wide\n  depth = 2\n'), 1,
+         f'plugins-build and roles-build both build into {user} and can run at once'),
+        ('two steps into a folder no package is packed into', packs(
+            hosts + dyn + external('plugins', '/b/rust') + external('roles', '/b/rust')), 0, ''),
+    ]
+    # cargo-psibase's own build (rule 14).
+    late = external('md2man', tools, tool='md2man')
+    cases += [
+        ('a tool is built into the folder without waiting for cargo-psibase', packs(
+            hosts + dyn + packager + late), 1,
+         f'md2man-build builds into {tools} and does not wait for the build of {TOOL} there '
+         f'({TOOL}-build)'),
+        ('cargo-psibase waits for the tool', packs(
+            hosts + dyn + external(TOOL, tools, after='md2man', tool=TOOL) + late), 1,
+         f'md2man-build builds into {tools} and does not wait'),
+        ('a tool waits for a tool that waits for cargo-psibase', packs(
+            hosts + dyn + packager + external('md2man', tools, after=TOOL, tool='md2man')
+            + external('names', tools, after='md2man', tool='reserved-names')), 0, ''),
+        ('two of three tools do not wait', packs(
+            hosts + dyn + packager + late + external('names', tools, tool='reserved-names')
+            + external('doc', tools, after=TOOL, tool='gen-cpp-doc')), 2,
+         f'names-build builds into {tools} and does not wait'),
+        ('a module of the same folder, built by a second command of a step', packs(
+            hosts + dyn + packager + external('plugins').replace(
+                ' && /usr/bin/cmake -E touch', f' && cargo build -r -p vault --target-dir {tools}'
+                ' && /usr/bin/cmake -E touch', 1)), 1,
+         f'plugins-build builds into {tools} and does not wait'),
+        ('no step builds cargo-psibase: the tools need no order', packs(
+            hosts + dyn + late + external('names', tools, tool='reserved-names')), 0, ''),
+        ('a tool built into another folder need not wait', packs(
+            hosts + dyn + packager + external('md2man', '/b/elsewhere', tool='md2man')), 0, ''),
+    ]
+
     read = [(words('a$ b c$:d | e: RULE f || g'), ['a b', 'c:d', '|', 'e', ':', 'RULE', 'f', '||',
                                                    'g']),
             (parts_of("cd '/s/a b' && x $$HOME"), [['cd', '/s/a b'], ['x', '$HOME']]),
-            (crate_name('/s/q/Cargo.toml', tree.get), 'r-two')]
+            (crate_name('/s/q/Cargo.toml', tree.get), 'r-two'),
+            (statements('build a b | ${cmake_ninja_workdir}a: R c | d || e f |@ g\n  x = 1\n')[0],
+             [(['a', 'b'], 'R', {'x': '1'}, ['a', 'b', '${cmake_ninja_workdir}a'],
+               ['c', 'd', 'e', 'f'])]),
+            (statements('build all: phony\n')[0], [(['all'], 'phony', {}, ['all'], [])]),
+            (node('/b', '${cmake_ninja_workdir}x/y'), '/b/x/y'),
+            (node('/b', 'x/../y'), '/b/y'),
+            (node('/b', '/s/z'), '/s/z'),
+            (packaged(parts_of('cd /b && cmake -DPARAMS=/b/p.cmake -P /s/' + PACKAGER)),
+             '/b/p.cmake'),
+            (packaged(parts_of('cd /b && cmake -P /s/other.cmake')), None),
+            (the_packager(parts_of(f'cd /s && /x/cargo build -r --bin psibase --bin {TOOL} '
+                                   '--target-dir /b/rust')), '/b/rust'),
+            (the_packager(parts_of('cd /s && cargo build -r --bin md2man --target-dir /b/rust')),
+             None),
+            (the_packager(parts_of(f'cd /s && cargo test --bin {TOOL} --target-dir /b/rust')),
+             None),
+            (the_packager(parts_of(f'cd /s && /b/rust/release/{TOOL} build --bin {TOOL} '
+                                   '--target-dir /b/t')), None)]
     cases.append(('a line of ninja, a command and a manifest are read',
                   [repr(got) for got, wanted in read if got != wanted], 0, ''))
     failed = 0
