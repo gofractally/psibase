@@ -756,3 +756,29 @@ TEST_CASE("set-host-cookie answers another origin 403 before it reads keep")
       }
    }
 }
+
+// A REFUSAL IN PLAIN WORDS IS PLAIN TEXT. `/common/pack/Transaction`
+// takes JSON: a body of another type is refused 415 in words. The refusal
+// is `text/plain` and carries `X-Content-Type-Options: nosniff` (the type
+// the answer names is the type it is taken as); its status, its words
+// and the type it names in `Allow` are as they were.
+//
+// Fails where the refusal names another type or is without the header,
+// and where its status, its words or its `Allow` are others.
+//
+// WRITTEN, NOT BUILT OR RUN.
+TEST_CASE("pack refuses a body that is not JSON in plain text that forbids type guessing")
+{
+   DefaultTestChain t;
+   const auto       reply = t.http(HttpRequest{.host        = supervisorsHost,
+                                               .method      = "POST",
+                                               .target      = "/common/pack/Transaction",
+                                               .contentType = "text/plain",
+                                               .body        = std::vector<char>{'{', '}'}});
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   CHECK(static_cast<int>(reply.status) == 415);
+   CHECK(reply.contentType == "text/plain");
+   CHECK(header(reply, "X-Content-Type-Options") == "nosniff");
+   CHECK(textOf(reply) == "Content-Type must be application/json");
+   CHECK(header(reply, "Allow") == "application/json");
+}
