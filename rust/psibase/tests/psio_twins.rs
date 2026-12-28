@@ -725,7 +725,8 @@ use proxy::service as x_proxy;
 ///   argument, which reads the same four arguments and skips the fifth. So
 ///   the auth services that were not taught the argument are not touched.
 ///
-/// The records below are those of the services that keep four arguments.
+/// The records below are those of the services that keep four arguments,
+/// and at the end that of `producers`, which declares the fifth.
 #[test]
 fn a_last_optional_argument_of_check_auth_sys_is_left_out_when_none_and_skipped_where_not_declared()
 {
@@ -779,7 +780,21 @@ fn a_last_optional_argument_of_check_auth_sys_is_left_out_when_none_and_skipped_
             );
         )*};
     }
-    reads_the_four!(auth_sig, auth_none, credentials, auth_dyn, producers);
+    reads_the_four!(auth_sig, auth_none, credentials, auth_dyn);
+
+    // ... and producers, which passes the question on to each producer's
+    // own service, declares the argument: it reads whose sign-in a call
+    // names, and none in a call as it was before
+    type OfProducers = producers::psio_actions::args::checkAuthSys;
+    psio::validate_pssz::<OfProducers>(&with).unwrap();
+    assert_eq!(
+        psio::from_pssz::<OfProducers>(&with).unwrap().signedIn,
+        Some(bob)
+    );
+    assert_eq!(
+        psio::from_pssz::<OfProducers>(today).unwrap().signedIn,
+        None
+    );
 }
 
 /// THE AUTH INTERFACE DECLARES THE ARGUMENT, and a caller names it. What

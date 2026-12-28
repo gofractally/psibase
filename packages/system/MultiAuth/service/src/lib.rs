@@ -1256,12 +1256,18 @@ pub mod service {
     /// Whether `claims` satisfy at least `needed` Approve members of
     /// `set`, each by a KEY of its own. `account` is whose set it is.
     /// `defined`: the set is a definer's answer, not the stored members.
+    /// `flags` and `signed_in`: what the question came with, passed on
+    /// unchanged to the auth service of a member that is an account. So
+    /// at a node's gateway a member whose account is left to its host is
+    /// met under its own sign-in and no other; in a block as before.
+    #[allow(clippy::too_many_arguments)]
     fn claims_meet(
         account: AccountNumber,
         set: &MemberSet,
         defined: bool,
         needed: usize,
         flags: u32,
+        signed_in: Option<AccountNumber>,
         action: &ServiceMethod,
         claims: &[Claim],
     ) -> bool {
@@ -1336,7 +1342,7 @@ pub mod service {
                 member,
                 action.clone(),
                 vec![claim.clone()],
-                None,
+                signed_in,
             )
         };
         // A member is met by a key where one of that key's claims is the
@@ -1460,7 +1466,10 @@ pub mod service {
             &set,
             record.definer.is_some(),
             set.control as usize,
+            // (inside an action: no gateway asks here, and no sign-in is
+            // named)
             0,
+            None,
             &ServiceMethod {
                 service: SERVICE,
                 method: MethodNumber::from(method),
@@ -2213,12 +2222,17 @@ pub mod service {
     /// proposal of `sender` (it needs no signature), or when `claims`
     /// satisfy enough Approve members, each by a claim of its own: the
     /// control rule's number for an action that changes control.
+    ///
+    /// `signedIn`: the account whose sign-in the request carries, where a
+    /// node's gateway asks; otherwise none. It and `flags` are passed on
+    /// to a member's own auth service as they came.
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: AccountNumber,
         action: ServiceMethod,
         claims: Vec<Claim>,
+        signedIn: Option<AccountNumber>,
     ) -> bool {
         let Some(record) = read::record(sender) else {
             abort_message("sender has no record in auth-multi")
@@ -2242,6 +2256,7 @@ pub mod service {
             record.definer.is_some(),
             needed as usize,
             flags,
+            signedIn,
             &action,
             &claims,
         )

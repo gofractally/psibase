@@ -532,13 +532,19 @@ namespace SystemService
    //   fails.
    // - A change of the producers that is pending changes nothing here:
    //   the producers in force decide until it is.
+   // - What a node's gateway tells is passed on to each producer's
+   //   service unchanged: the bit of `flags`, and `signedIn`, whose
+   //   sign-in the request carries. So at a gateway a producer whose
+   //   account is left to its host is counted under its own sign-in and
+   //   no other; in a block it is counted as before.
    //
    // While the chain has no producers (its first block, which sets the
    // first ones) nothing is needed.
-   bool Producers::checkAuthSys(uint32_t                    flags,
-                                AccountNumber               sender,
-                                ServiceMethod               action,
-                                std::vector<psibase::Claim> claims)
+   bool Producers::checkAuthSys(uint32_t                     flags,
+                                AccountNumber                sender,
+                                ServiceMethod                action,
+                                std::vector<psibase::Claim>  claims,
+                                std::optional<AccountNumber> signedIn)
    {
       if (askingProducers)
          return false;
@@ -558,7 +564,7 @@ namespace SystemService
             if (!account)
                continue;
             Actor<AuthInterface> auth{service, account->authService};
-            if (auth.checkAuthSys(flags, prod.name, action, claims, std::nullopt) &&
+            if (auth.checkAuthSys(flags, prod.name, action, claims, signedIn) &&
                 ++agreeing >= threshold)
                break;
          }
