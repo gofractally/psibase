@@ -12,6 +12,18 @@ const NOT_SOURCE = new Set(['target', '.tmp', 'dist', '.vite-cache', '.svelte-ki
 // shared page library's, in the folder every page is built from).
 const NOT_SOURCE_FILE = /\.tsbuildinfo$/;
 
+// What a tool of the build generates is not a source of the build. Every
+// build writes it again, from sources that are read here themselves: read
+// as a source too, it would differ after the build that follows a change
+// of one of those, and the next run would build once more for nothing.
+// Today that is one file: the bindings cargo-component writes into a
+// crate's folder, src/bindings.rs, from the crate's wit files and its
+// Cargo.toml, before cargo compiles the crate (git ignores the file, and no
+// checkout has it). It is known by its place, directly in a folder named
+// src, where that tool puts it: a bindings.rs anywhere else is a file a
+// person keeps, and is read.
+const GENERATED_FILE = /(^|[\\/])src[\\/]bindings\.rs$/;
+
 // The settings rustup and cargo take from a folder for every build that is
 // started in it or below it: which compiler builds, and for which target
 // and with which flags.
@@ -34,7 +46,13 @@ const RUST_SETTINGS = ['rust-toolchain.toml', 'rust-toolchain', '.cargo/config.t
 //     script wrote;
 //   - outside `rootDir`: what cargo takes from a registry is pinned, by
 //     version and checksum, in the crate's Cargo.lock, which is in the
-//     page's directory.
+//     page's directory;
+//   - a crate's generated bindings (GENERATED_FILE), wherever the crate
+//     is: cargo compiles them, so it lists them, and what they are
+//     generated from is the source. Of the page's own crate that is read
+//     with the page's directory. The wit files of a crate elsewhere are in
+//     no dep-info file: a page whose module is built from such a crate
+//     names that crate's wit folder on its build line.
 //
 // Or answers { refused }, a clause that says why no list is taken from the
 // file: it is not there, it is not such a file, or it was written in
@@ -63,7 +81,7 @@ function rustSources(depInfo, projectDir, rootDir) {
     for (const listed of files) {
       if (!path.isAbsolute(listed)) return { refused: `${name} lists ${listed}, which is not a full path` };
       const file = path.normalize(listed);
-      if (within(projectDir, file) || !within(rootDir, file)) continue;
+      if (within(projectDir, file) || !within(rootDir, file) || GENERATED_FILE.test(file)) continue;
       sources.add(file);
       for (let dir = path.dirname(file); !climbed.has(dir); dir = path.dirname(dir)) {
         climbed.add(dir);
@@ -176,7 +194,7 @@ export function checkBuild(projectDir, buildDirs = [], implied = [], rust) {
       if (fs.statSync(filePath).isDirectory()) {
         if (NOT_SOURCE.has(item) || outputs.has(filePath)) continue;
         calculateFileHashes(filePath, into);
-      } else if (!NOT_SOURCE_FILE.test(item)) {
+      } else if (!NOT_SOURCE_FILE.test(item) && !GENERATED_FILE.test(filePath)) {
         hashFile(filePath, into);
       }
     }
@@ -269,11 +287,12 @@ export function checkBuild(projectDir, buildDirs = [], implied = [], rust) {
         process.exit(1);
       }
     }
-    // What the build wrote among its own sources. The build runs in
-    // `projectDir`: a file that is in a source directory there now, and was
-    // not when the directories were listed, before the build, the build
-    // wrote (cargo-component writes a crate's src/bindings.rs, which is in
-    // no checkout). It is recorded as the build left it. Left out, it is a
+    // What the build wrote among its own sources, of what no rule above
+    // leaves out (NOT_SOURCE, NOT_SOURCE_FILE, GENERATED_FILE, the output
+    // folders): the file of a tool that is not named here. The build runs
+    // in `projectDir`: a file that is in a source directory there now, and
+    // was not when the directories were listed, before the build, the build
+    // wrote. It is recorded as the build left it. Left out, it is a
     // file the record does not know at the next run, and the page is built
     // a second time with nothing changed. A file that was listed keeps the
     // hash from before the build. A file that comes to a source directory

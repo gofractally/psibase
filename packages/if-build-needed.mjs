@@ -7,7 +7,9 @@
 // uses none of them), the libraries and settings every yarn page shares.
 // A folder named as an output (`dist`, and the <output> of a pair) is what
 // the build writes: it is not read as a source, though the page's
-// directory holds it.
+// directory holds it. Nor is a file that a tool of the build generates
+// at every build, in a folder of sources: a crate's src/bindings.rs
+// (build.shared.mjs, GENERATED_FILE). What it is generated from is read.
 // PSIO's TypeScript (external/psio/js/src) is a source of every page that
 // names that path in one of its sources, and of every yarn page that
 // depends on the workspace `psio`.
