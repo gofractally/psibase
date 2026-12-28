@@ -9,7 +9,7 @@ use bindings::{
     host::accounts::api::get_current_user,
     host::{self, types::types::Error},
     permissions,
-    profiles::plugin::types::{Avatar, Profile as PluginProfile},
+    profiles::plugin::types::Profile as PluginProfile,
     transact::plugin::api::add_action_to_transaction,
 };
 
@@ -28,8 +28,6 @@ psibase::define_trust! {
         ",
         Medium => "
             - Update your profile
-            - Upload your avatar
-            - Remove your avatar
         ",
         High => "
             - Read all your contacts
@@ -38,7 +36,7 @@ psibase::define_trust! {
     functions {
         None => [],
         Low => [set, remove],
-        Medium => [set_profile, upload_avatar, remove_avatar],
+        Medium => [set_profile],
         High => [get],
     }
 }
@@ -99,37 +97,6 @@ impl Api for ProfilesPlugin {
         add_action_to_transaction(
             <profiles::action_structs::setProfile as psio::interface::Method>::NAME,
             &packed_profile_args,
-        )
-    }
-
-    fn upload_avatar(avatar: Avatar) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::upload_avatar, vec![])?;
-
-        if avatar.content.len() > profiles::MAX_AVATAR_SIZE {
-            return Err(ErrorType::AvatarTooBig("100KB".to_string()).into());
-        }
-
-        let Some(content_type) = profiles::parse_content_type(&avatar.content_type) else {
-            return Err(ErrorType::InvalidAvatarContentType(avatar.content_type).into());
-        };
-
-        let packed = psio::to_pssz(&profiles::action_structs::uploadAvatar {
-            image: avatar.content,
-            contentType: content_type,
-        });
-
-        add_action_to_transaction(
-            <profiles::action_structs::uploadAvatar as psio::interface::Method>::NAME,
-            &packed,
-        )
-    }
-
-    fn remove_avatar() -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::remove_avatar, vec![])?;
-
-        add_action_to_transaction(
-            <profiles::action_structs::removeAvatar as psio::interface::Method>::NAME,
-            &psio::to_pssz(&profiles::action_structs::removeAvatar {}),
         )
     }
 

@@ -44,6 +44,34 @@ pub fn words_refused(display_name: &str, bio: &str) -> Option<&'static str> {
     None
 }
 
+/// WHERE AN ACCOUNT'S PICTURE IS: a file of the account's OWN files, in the
+/// folder the Files app (`ipfs`) keeps there for this app
+/// (`apps/profiles/`), under this one name. A new picture takes the place
+/// of the one before; nothing else of that folder is a picture.
+pub const PICTURE_FILE: &str = "picture";
+
+/// What kind of picture a file is, BY HOW ITS BYTES BEGIN: the content type
+/// of one of the four kinds a profile's picture may be, none for any other
+/// file. The one rule of every side: the client plugin asks it of what a
+/// person chose before anything is stored, the service asks it of the
+/// stored file when the account says "this is my picture", and the query
+/// service asks it of the bytes it is about to serve (a file's name, and
+/// what anybody says its type is, are never asked). A drawing (SVG) and a
+/// page begin as text and are none of the four.
+pub fn picture_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
 /// THE SERVICE'S UI EVENTS.
 pub mod ui {
     use crate::{MAX_BIO_BYTES, MAX_DISPLAY_NAME_BYTES, MAX_PROVIDER};
@@ -61,7 +89,7 @@ pub mod ui {
         /// the node; a reader that does not hold it drops the event.
         ///
         /// - `display_name`, `bio`: `setProfile` (both, always together).
-        /// - `picture`: `true` after `uploadAvatar` (the account has a
+        /// - `picture`: `true` after `setAvatar` (the account has a
         ///   picture, and it is another than before), `false` after
         ///   `removeAvatar`. The block of the change is the block the
         ///   event is delivered with.

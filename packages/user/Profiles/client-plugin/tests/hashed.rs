@@ -433,7 +433,7 @@ fn the_picture_an_account_just_set_is_where_the_service_serves_it() {
             "profiles",
             VIEW,
             "set_picture",
-            psio::to_pssz(&(b"hello".to_vec(), "image/png".to_string())),
+            psio::to_pssz(&(b"\x89PNG\r\n\x1a\n hello".to_vec(), "image/png".to_string())),
         );
         assert_eq!(set.method, OK, "{user}");
         let applied = host.node.block;

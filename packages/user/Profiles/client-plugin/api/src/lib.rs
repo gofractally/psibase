@@ -92,22 +92,6 @@ pub struct Words {
 /// What the host's file chooser says it is for (`choose_picture`).
 pub const CHOOSE_PICTURE_TITLE: &str = "Choose a picture";
 
-/// What kind of picture a file is, by how it begins: one of the four the
-/// profiles service takes, as its content type; none for any other file.
-pub fn picture_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
 interface! {
     pub trait Api = "profiles" {
         fn login(user: String, service: String, chain: String);
@@ -164,10 +148,18 @@ interface! {
         /// given: both actions, in that order, in the same transaction.
         /// Neither: a failure, and nothing is sent.
         fn save(profile: Option<Words>, provider: Option<String>) -> String;
-        /// The user's own picture: one transaction (the service's
-        /// `uploadAvatar`). Its id. `image` is the picture's BYTES, at
-        /// most 100 KiB of them; `content_type` one of `image/png`,
-        /// `image/jpeg`, `image/webp`, `image/gif`.
+        /// The user's own picture: ONE TRANSACTION, in which the picture
+        /// is stored as a file of the user's own files (the Files app
+        /// writes it, in this app's folder there) and the service is told
+        /// that it is the picture (`setAvatar`). Its id. `image` is the
+        /// picture's BYTES, at most 100 KiB of them, and they begin as a
+        /// PNG, JPEG, WebP or GIF image does (checked here before
+        /// anything is stored; the service checks the stored file by the
+        /// same rule); `content_type` one of `image/png`, `image/jpeg`,
+        /// `image/webp`, `image/gif`. Where the user does not let
+        /// Profiles keep files for them, nothing is sent: a failure in
+        /// this app's own words that says the way to allow it; or, while
+        /// the Files app asks them, its `needs-user`.
         fn set_picture(image: Vec<u8>, content_type: String) -> String;
         /// THE USER CHOOSES A PICTURE FROM THEIR OWN FILES, where the view
         /// has no bytes to hand over (a terminal): the host shows its own
@@ -179,7 +171,10 @@ interface! {
         /// picture was set. False: nothing was chosen.
         fn choose_picture() -> bool;
         /// The user has no picture any more: one transaction (the
-        /// service's `removeAvatar`). Its id.
+        /// service's `removeAvatar`), which also takes the file out of the
+        /// user's files where the Files app can (it is there, and the user
+        /// lets Profiles change its folder). Never refused for the file's
+        /// sake. Its id.
         fn remove_picture() -> String;
         /// AN ACCOUNT'S PREFERRED PROVIDER: the origin of the node at which
         /// it can be reached (`https://node.example`), as the account said

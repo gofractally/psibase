@@ -14,6 +14,9 @@ const ME: &str = include_str!("../../ui/src/queries/me.graphql");
 const DECISIONS: &str = include_str!("../../ui/src/queries/decisions.graphql");
 const REQUEST: &str = include_str!("../../ui/src/queries/request.graphql");
 
+/// A picture the page hands over: a PNG's first bytes, then bytes that are no text.
+const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\x00\xff\x80\x07";
+
 fn kept(name: &str, bytes: &[u8]) {
     let file = file(name);
     if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
@@ -94,7 +97,7 @@ fn the_pages_own_profile_query_and_its_answers() {
         "profiles",
         VIEW,
         "set_picture",
-        psio::to_pssz(&(vec![0u8, 255, 128, 7], "image/png".to_string())),
+        psio::to_pssz(&(PICTURE.to_vec(), "image/png".to_string())),
     );
     let item = host.item(page);
     assert!(item.pending);
@@ -102,7 +105,7 @@ fn the_pages_own_profile_query_and_its_answers() {
     assert_eq!(read["data"]["me"]["displayName"], "Alice L.");
     assert_eq!(
         read["data"]["me"]["unsavedPicture"]["image"],
-        serde_json::json!([0, 255, 128, 7])
+        serde_json::json!(PICTURE)
     );
     kept("me.unconfirmed.answer", &item.answer);
 }

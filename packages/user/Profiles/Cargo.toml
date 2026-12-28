@@ -16,6 +16,8 @@ services = ["profiles"]
 Accounts = "0.29.0"
 Host = "0.29.0"
 HttpServer = "0.29.0"
+# A person's picture is a file of their own files, in this app's folder there.
+Ipfs = "0.29.0"
 Permissions = "0.29.0"
 Sites = "0.29.0"
 Transact = "0.29.0"

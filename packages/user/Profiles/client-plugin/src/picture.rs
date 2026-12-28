@@ -14,7 +14,9 @@
 //!   values). While a live query is open the plugin keeps ONE subscription
 //!   to its service; an event for an account whose row is held replaces
 //!   that row's parts, and the open queries are answered again. An event
-//!   for an account that is not held is dropped. Nothing is read.
+//!   for an account that is not held is dropped. Nothing is read. (An
+//!   event that says a picture changed: when its block is the chain's
+//!   head, see below.)
 //!
 //! WHOSE A ROW IS. An account is a NUMBER, and what is held of an account
 //! is held by its number: the service's event names the account by its
@@ -31,6 +33,25 @@
 //!   of the user's own was applied; a call (`profile`, `profiles`,
 //!   `provider`) reads what it is asked for. Every answer of a live query
 //!   says which of the two it is (`Live::followed`).
+//!
+//! A PICTURE'S NEW ADDRESS WAITS FOR THE HEAD ([`head_is`]). The node sends
+//! a transaction's events when the transaction is applied, before its
+//! block is the chain's head, and the service's host answers a picture's
+//! bytes from the head: a view told at once of a picture changed in block
+//! N asks the picture's address while the head is N-1, is answered the
+//! picture from before (or none) and keeps it. So an update of the
+//! subscription that says the picture of a held account changed (set or
+//! taken down) is put into what is held only when the host says the head
+//! is its block or a later one (`host::subscribe_head`, let go of as soon
+//! as it has said so): ALL of that update, and every update after it in
+//! its turn, so that the name, the words and whether there is a picture
+//! never run ahead of the address. Nothing is read for it and no time is
+//! counted. The user's own change needs no such wait: the host answers a
+//! transaction when its block is published. THIS IS THE PLUGIN'S OWN CURE
+//! UNTIL A READ CAN NAME ITS BLOCK IN THE ADDRESS (gofractally/psibase#3129:
+//! the node then waits for that block itself, as it does for the reads the
+//! host makes, gofractally/psibase#2425). It is taken out then, and not
+//! kept as a second way.
 //!
 //! THE SUBSCRIPTION ([`follow`]). When it ends, for whatever reason, the
 //! plugin subscribes again AT ONCE and keeps no pause of its own: the host
@@ -665,29 +686,33 @@ fn subscription() -> String {
     format!(r#"query {{ provider(account: "{}") }}"#, host::service())
 }
 
+/// What `body` says, if it is an event of this service, as a subscriber
+/// is sent it.
+fn event_of(body: &[u8]) -> Option<ProfilesUi> {
+    let (service, index, data) = event_wire::unpack_body(body)?;
+    if AccountNumber::from_exact(&host::service())
+        .ok()
+        .map(|s| s.value)
+        != Some(service)
+    {
+        return None;
+    }
+    ProfilesUi::decode(1u64 << index, data)
+}
+
 /// One event of the service, as a subscriber is sent it, of `block`: put
 /// into what is held of the account it names. Whether anything held
 /// changed. An event of an account of which nothing is held, an event
 /// that is already in what is held, and what is no event of this service
 /// change nothing.
 fn fold(body: &[u8], block: u32) -> bool {
-    let Some((service, index, data)) = event_wire::unpack_body(body) else {
-        return false;
-    };
-    if AccountNumber::from_exact(&host::service())
-        .ok()
-        .map(|s| s.value)
-        != Some(service)
-    {
-        return false;
-    }
     let Some(ProfilesUi::Changed {
         account,
         display_name,
         bio,
         picture,
         provider,
-    }) = ProfilesUi::decode(1u64 << index, data)
+    }) = event_of(body)
     else {
         return false;
     };
@@ -771,6 +796,58 @@ async fn begin_following(answered: u32) -> bool {
     true
 }
 
+/// Whether `update` says that the picture of an account whose row is
+/// held changed (set or taken down): what is waited with until its block
+/// is the head ([`head_is`]).
+fn says_picture(update: &host::Update) -> bool {
+    update.events.iter().any(|body| {
+        let Some(ProfilesUi::Changed {
+            account,
+            picture: Some(_),
+            ..
+        }) = event_of(body)
+        else {
+            return false;
+        };
+        with(|s| {
+            s.rows
+                .get(&account)
+                .is_some_and(|row| update.block >= row.events_from)
+        })
+    })
+}
+
+/// A PICTURE'S NEW ADDRESS WAITS FOR THE HEAD (the notes at the top):
+/// returns when the host says the chain's head is `block` or a later
+/// one, and follows the head no longer than that. Nothing is read and no
+/// time is counted. False: the head cannot be followed (the connection
+/// it came on is gone), and nothing said that `block` is the head.
+///
+/// The plugin's own cure until a read can name its block in the address
+/// (gofractally/psibase#3129): taken out then, not kept as a second way.
+async fn head_is(block: u32) -> bool {
+    let mut heads = host::subscribe_head();
+    loop {
+        match heads.next().await {
+            Some(Ok(head)) if head.block >= block => return true,
+            Some(Ok(_)) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// No query is open any more: the subscription is let go of. Whether so.
+fn let_go() -> bool {
+    with(|s| {
+        let over = s.readers.is_empty();
+        if over {
+            s.status = Status::Idle;
+            s.follow_from = 0;
+        }
+        over
+    })
+}
+
 /// Follows the service's events for as long as a live query is open: one
 /// subscription, and when it ends the next, at once. THE HOST holds a
 /// subscription until the node can be asked; nothing here pauses, and
@@ -782,21 +859,32 @@ async fn follow() -> Result<()> {
         let mut updates = host::subscribe(subscription());
         loop {
             let update = updates.next().await;
-            // No query is open any more: the subscription is let go of.
-            let over = with(|s| {
-                let over = s.readers.is_empty();
-                if over {
-                    s.status = Status::Idle;
-                    s.follow_from = 0;
-                }
-                over
-            });
-            if over {
+            if let_go() {
                 return Ok(());
             }
             let Some(Ok(update)) = update else {
                 break;
             };
+            // A PICTURE'S NEW ADDRESS WAITS FOR THE HEAD: an update that
+            // says a held account's picture changed is kept back, all of
+            // it and so every update after it, until the host says its
+            // block is the head: only then can the host answer the bytes
+            // the view will ask for. (The plugin's own cure until a read
+            // can name its block in the address, gofractally/psibase#3129:
+            // taken out then, not kept as a second way.)
+            if says_picture(&update) {
+                // The head cannot be followed: nothing says the block is
+                // the head, so nothing of it is said. As the
+                // subscription's own end: what is held is read when
+                // following begins again.
+                if !head_is(update.block).await {
+                    break;
+                }
+                // The last query was closed meanwhile: nobody is told.
+                if let_go() {
+                    return Ok(());
+                }
+            }
             let mut changed = false;
             for body in &update.events {
                 changed |= fold(body, update.block);
