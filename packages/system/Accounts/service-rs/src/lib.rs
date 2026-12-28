@@ -371,9 +371,23 @@ pub mod service {
         crate::ui::AccountsUi::AuthSeqMoved { account }.emit(&[account]);
     }
 
+    // A FROZEN ACCOUNT KEEPS `auth-none` UNTIL IT IS UNFROZEN. It sends no
+    // transaction of its own, but this action is reached as it by its
+    // own code, which still runs when it is called, and by the primary
+    // account of a numbered sub-account, which transact lets run any
+    // action as it: either would put an auth service back while the
+    // frozen table still names the account. Asked here and not in
+    // `assign_auth`, which `unfreeze` goes through.
     #[action]
     fn setAuthServ(authService: AccountNumber) {
-        assign_auth(get_sender(), authService);
+        let sender = get_sender();
+        if FrozenTable::read().get_index_pk().get(&sender).is_some() {
+            abort_message(&format!(
+                "account {} is frozen: its auth service cannot be set",
+                sender
+            ));
+        }
+        assign_auth(sender, authService);
     }
 
     #[action]
