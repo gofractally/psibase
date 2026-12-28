@@ -138,6 +138,16 @@ pub mod auth_interface {
     /// and an auth service that does not declare it reads the other
     /// four: only a service that answers by a sign-in declares it. A
     /// caller names it, as none where it has no sign-in to pass on.
+    ///
+    /// A YES BECAUSE OF `signedIn` NEEDS A YES WITH NO BIT. A block is
+    /// applied with no gateway. So an auth service may answer yes
+    /// because of `signedIn` only where its answer to the same question
+    /// with no `GATEWAY_FLAG` is also yes: the bit and the sign-in only
+    /// ever turn a yes into a no (as `auth-any` does for an account
+    /// that is left to its host). A service that said yes at a gateway
+    /// and no in a block would have a node let in what the block then
+    /// refuses. And whoever sets the bit and names a sign-in of his
+    /// choosing is then told nothing he would not be told with no bit.
     #[action]
     fn checkAuthSys(
         flags: u32,
