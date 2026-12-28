@@ -13822,6 +13822,293 @@ fn a_block_names_no_gateway() {
     );
 }
 
+// THE BOOT'S OWN ACTIONS FOR THE HOST'S ACCOUNT, ON A CHAIN. A boot whose
+// set holds auth-any sends the actions of `psibase::host_account_actions`
+// as one group. Here they are part of the boot of a chain that runs the
+// stored accounts and auth-any modules, exactly as the boot gives them,
+// and the chain is read back: `hosting` is an account on auth-any;
+// auth-any keeps for it the host data of a password account with no
+// password, the bytes the vectors of the sign-in rules have; a node's
+// gateway that names nobody, or another account, is told no about it, and
+// one that names its own sign-in is told yes (which no password makes).
+// On a chain whose boot did not make it, the name is nobody's to make:
+// seven characters.
+// (The fault: the boot sends the first action alone. Then the account is
+// open: no bytes are kept for it, and a gateway that names nobody is told
+// yes.)
+#[test]
+fn a_boots_actions_for_the_hosts_account_leave_it_to_no_sign_in() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    const HOST: &str = "hosting";
+    assert_eq!(account(HOST), psibase::HOST_ACCOUNT);
+    // A chain past its boot with alice and bob; `with_host`: the boot's
+    // own actions for the host's account are part of its boot
+    let booted = |name: &str, with_host: bool| {
+        Chain::with_transact(name, transact_wasm(), true, |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let new = |name: &str| {
+                let mode = NewAccountMode::RequireNew;
+                let arguments = psio::to_pssz(&(account(name), account("auth-any"), mode));
+                action("accounts", "accounts", "newAccount", arguments)
+            };
+            let mut actions = vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("alice"),
+                new("bob"),
+            ];
+            if with_host {
+                actions.extend(psibase::host_account_actions());
+            }
+            actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+            push(bc, boot, actions).unwrap();
+        })
+    };
+    let mut chain = booted("gateway-boot-host", true);
+
+    // an account on auth-any (its number is 1: `setHost` moved it)
+    assert_eq!(
+        account_made(&mut chain, HOST),
+        Some((account("auth-any"), 1))
+    );
+    // ... whose host data is that of a password account with no password
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../psibase_signin/vectors/sign-in.json")).unwrap();
+    let text = vectors["host_data_with_no_password"].as_str().unwrap();
+    let no_password: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect();
+    assert!(!no_password.is_empty());
+    assert_eq!(
+        host_row(&chain, HOST),
+        Some(HostRecord {
+            account: account(HOST),
+            data: no_password.clone(),
+        })
+    );
+
+    // what a gateway is told about a transaction of the account. (With no
+    // gateway the answer is a block's: yes, as for every account that is
+    // left to its host.)
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let cases: [(Option<Option<&str>>, bool); 4] = [
+        (None, true),
+        (Some(None), false),
+        (Some(Some("bob")), false),
+        (Some(Some(HOST)), true),
+    ];
+    for (told, let_in) in cases {
+        let actions = vec![asks_its_auth_service(HOST)];
+        let (trace, answer) = first_auth_checked(&mut chain, actions, told.and_then(gateway_told));
+        let flags = if told.is_some() {
+            READ_ONLY_FLAG | GATEWAY_FLAG
+        } else {
+            READ_ONLY_FLAG
+        };
+        assert_eq!(
+            auth_questions_in(&trace, "auth-any"),
+            vec![auth_question(flags, HOST, asked_action(), &[], told)],
+            "the gateway told {told:?}: the question"
+        );
+        let expected = if let_in {
+            yes.clone()
+        } else {
+            Err(no_authority_for(HOST))
+        };
+        assert_eq!(answer, expected, "the gateway told {told:?}");
+    }
+
+    // A CHAIN WHOSE BOOT DID NOT MAKE IT: the name is refused to whoever
+    // asks for it later, at accounts and through auth-any
+    let mut bare = booted("gateway-boot-no-host", false);
+    assert_eq!(account_made(&mut bare, HOST), None);
+    const TOO_SHORT: &str = "account name must be at least 8 characters: hosting";
+    let asked = psio::to_pssz(&(
+        account(HOST),
+        account("auth-any"),
+        NewAccountMode::RequireNew,
+    ));
+    refused_by(
+        "accounts",
+        bare.call_started("alice", "accounts", "newAccount", asked),
+        TOO_SHORT,
+    );
+    refused_by(
+        "auth-any",
+        new_hosted(&mut bare, "alice", HOST, &no_password),
+        TOO_SHORT,
+    );
+    assert_eq!(account_made(&mut bare, HOST), None);
+    assert_eq!(host_row(&bare, HOST), None);
+}
+
+// THE NEW ARGUMENTS WHERE THEY ARE NOT WELL FORMED: the same three calls
+// for the two forms of a service (for the C++ forms: "Transact: a gateway
+// that is not well formed" of Transact-test.cpp and "auth-any: a fifth
+// argument of the wrong size is refused" of AuthAny-test.cpp), with one
+// expectation each:
+// 1. a `gateway` with a member after `signedIn` that no reader knows yet
+//    is READ: the member a reader knows is taken and the later one is
+//    passed over (a record grows by optional members at its end);
+// 2. a `gateway` that is not in its shortest form is REFUSED. A last
+//    member that is absent is left out by whoever writes the bytes:
+//    nobody signed in is not an absent `signedIn` written in its place,
+//    and no gateway is not an absent `gateway` written in its place;
+// 3. a fifth argument of `checkAuthSys` that is not the eight bytes of an
+//    account is REFUSED.
+// A refusal is the entry's, before the action runs: "invalid argument
+// encoding for <method>: ", and then the codec's own words.
+// (The faults: `checkFirstAuth` declares no `gateway`, and `checkAuthSys`
+// no `signedIn`. Whatever bytes stand in that place are then passed over
+// as a later member is.)
+#[test]
+fn the_new_arguments_are_refused_where_they_are_not_well_formed() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-malformed");
+    // alice is left to her host
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let alice = account("alice").value.to_le_bytes();
+    let not_read = |result: Result<Vec<u8>, String>, method: &str, when: &str| {
+        // (a method is printed as its number reads: in lower case)
+        let words = format!(
+            "invalid argument encoding for {}: ",
+            MethodNumber::from(method)
+        );
+        let text = result.expect_err(when);
+        assert!(text.starts_with(&words), "{when}: {text:?}");
+    };
+
+    // THE GATEWAY. Bytes in the place of the gateway are the gateway as
+    // written: a present gateway packs as its own bytes.
+    let told = Gateway {
+        signedIn: Some(account("alice")),
+    };
+    assert_eq!(psio::to_pssz(&Gateway { signedIn: None }), [0]);
+    assert_eq!(psio::to_pssz(&told), [&[1, 1][..], &alice[..]].concat());
+    let sample = (psibase::Checksum256::default(), Transaction::default());
+    assert_eq!(
+        psio::to_pssz(&(sample.0, sample.1.clone(), psio::to_pssz(&told))),
+        psio::to_pssz(&(sample.0, sample.1, Some(told.clone())))
+    );
+    // `checkFirstAuth` of a transaction of alice's with these bytes where
+    // the gateway stands, asked by bob
+    let checked = |chain: &mut Chain, gateway: Vec<u8>| {
+        let transaction = Transaction {
+            tapos: tapos_of(chain, 5),
+            actions: vec![asks_its_auth_service("alice")],
+            claims: Vec::new(),
+        };
+        let id = psibase::sha256(&psio::to_pssz(&transaction));
+        let arguments = psio::to_pssz(&(id, transaction, gateway));
+        chain.call_started_traced("bob", "transact", "checkFirstAuth", arguments)
+    };
+    let at_gateway = READ_ONLY_FLAG | GATEWAY_FLAG;
+    let question = |told| auth_question(at_gateway, "alice", asked_action(), &[], Some(told));
+    // (the bytes of a gateway as every caller writes it are taken)
+    let (trace, answer) = checked(&mut chain, psio::to_pssz(&told));
+    assert_eq!(answer, yes);
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![question(Some("alice"))]
+    );
+
+    // 1. A LATER MEMBER: read, for the member that is known
+    #[derive(psio::PsszPack)]
+    #[allow(non_snake_case)]
+    struct GatewayOfLater {
+        signedIn: Option<AccountNumber>,
+        more: Option<u32>,
+    }
+    let later = psio::to_pssz(&GatewayOfLater {
+        signedIn: Some(account("alice")),
+        more: Some(7),
+    });
+    // (two members written, the account, then the later member)
+    assert_eq!(
+        later,
+        [&[2, 2, 10][..], &alice[..], &[7, 0, 0, 0][..]].concat()
+    );
+    let (trace, answer) = checked(&mut chain, later);
+    assert_eq!(answer, yes, "a later member beside alice's sign-in");
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![question(Some("alice"))]
+    );
+    let later = psio::to_pssz(&GatewayOfLater {
+        signedIn: None,
+        more: Some(7),
+    });
+    assert_eq!(later, [2, 2, 2, 7, 0, 0, 0]);
+    let (trace, answer) = checked(&mut chain, later);
+    assert_eq!(
+        answer,
+        Err(no_authority_for("alice")),
+        "a later member and nobody signed in"
+    );
+    assert_eq!(auth_questions_in(&trace, "auth-any"), vec![question(None)]);
+
+    // 2. NOT THE SHORTEST FORM: refused, and nothing is asked
+    let longer: [(&str, Vec<u8>); 2] = [
+        // (one member written, and it is absent)
+        ("nobody signed in, written as an absent member", vec![1, 1]),
+        ("no gateway, written as an absent argument", Vec::new()),
+    ];
+    for (when, gateway) in longer {
+        let (trace, answer) = checked(&mut chain, gateway);
+        not_read(answer, "checkFirstAuth", when);
+        assert_eq!(
+            auth_questions_in(&trace, "auth-any"),
+            Vec::<Vec<u8>>::new(),
+            "{when}"
+        );
+    }
+
+    // 3. THE FIFTH ARGUMENT OF `checkAuthSys`, asked of auth-any by bob
+    // with these bytes where the sign-in stands: eight bytes are an
+    // account, and no other size is
+    let asked = |chain: &mut Chain, signed_in: &[u8]| {
+        let (sender, claims) = (account("alice"), Vec::<Claim>::new());
+        let arguments = psio::to_pssz(&(
+            GATEWAY_FLAG,
+            sender,
+            asked_action(),
+            claims,
+            signed_in.to_vec(),
+        ));
+        (
+            arguments.clone(),
+            chain.call_started("bob", "auth-any", "checkAuthSys", arguments),
+        )
+    };
+    let (arguments, answer) = asked(&mut chain, &alice);
+    assert_eq!(
+        arguments,
+        auth_question(
+            GATEWAY_FLAG,
+            "alice",
+            asked_action(),
+            &[],
+            Some(Some("alice"))
+        )
+    );
+    assert_eq!(answer, yes);
+    let nine = [&alice[..], &[0][..]].concat();
+    let wrong: [(&str, &[u8]); 4] = [
+        ("one byte", &alice[..1]),
+        ("four bytes", &alice[..4]),
+        ("seven bytes", &alice[..7]),
+        ("nine bytes", &nine),
+    ];
+    for (when, signed_in) in wrong {
+        let (_, answer) = asked(&mut chain, signed_in);
+        not_read(answer, "checkAuthSys", when);
+    }
+}
+
 // SIGNING OUT EVERYWHERE. `accounts.signOut` moves the sender's own number
 // (`authSequence`) by one and says so to the account (the UI event that
 // every write of the number emits). A sign-in's token is held to the
@@ -14309,6 +14596,105 @@ fn producers_pass_the_gateway_facts_on_to_each_producers_service() {
         BEHIND_IS_LEFT_TO_ITS_HOST,
         "of a producer with host data",
     );
+}
+
+// TWO PRODUCERS, ONE LEFT TO ITS HOST: what one sign-in counts for there.
+// Both producers are needed (two of two). `producers` asks each producer's
+// own service with the request's sign-in and counts every yes: one sign-in
+// is not paired with one producer, as `auth-multi` pairs it with one
+// member. So, with `hostprod` left to its host and seated
+// - beside an OPEN producer: the joint account is let through at a gateway
+//   under `hostprod`'s sign-in and no other;
+// - beside a producer that `hostprod` OWNS (`auth-delg`): that ONE sign-in
+//   is the yes of both, and it lets the joint account through alone. ONE
+//   SIGN-IN COUNTS FOR EVERY PRODUCER IT STANDS BEHIND, as one key does
+//   there in a block;
+// - beside a second producer that is left to its host: no sign-in is both
+//   producers', and at a gateway nothing lets the joint account through.
+// Where no gateway asks, the answer is the yes it was.
+// (The fault: `producers` passes no sign-in on. Then no sign-in lets the
+// joint account through at a gateway.)
+#[test]
+fn producers_count_one_sign_in_for_every_producer_it_stands_behind() {
+    const HOST: &str = "hostprod";
+    const OPEN: &str = "openprod";
+    const OWNED: &str = "ownedprod";
+    const OTHER: &str = "otherprod";
+    const JOINT: &str = "producers+3";
+    /// At a gateway nothing lets it through; yes where no gateway asks
+    const NO_SIGN_IN_IS_BOTH: [bool; 7] = [true, false, false, false, false, false, true];
+    let cases = [
+        (OPEN, BEHIND_IS_LEFT_TO_ITS_HOST, "beside an open producer"),
+        (
+            OWNED,
+            BEHIND_IS_LEFT_TO_ITS_HOST,
+            "beside a producer it owns",
+        ),
+        (
+            OTHER,
+            NO_SIGN_IN_IS_BOTH,
+            "beside a second producer left to its host",
+        ),
+    ];
+    for (second, expected, when) in cases {
+        let mut chain = Chain::with_transact(
+            &format!("gateway-two-producers-{second}"),
+            wat::parse_str(TRANSACT_WAT).unwrap(),
+            true,
+            |_| {},
+        );
+        let zero = AccountNumber::new(0);
+        accounts_to_seat(&mut chain, &[HOST, OPEN, OTHER, "bob"]);
+        // `ownedprod` is an account of auth-delg whose owner is `hostprod`
+        let owned = psio::to_pssz(&(account(OWNED), account(HOST), NewAccountMode::RequireNew));
+        let made = chain.call(HOST, "auth-delg", "newAccount", owned);
+        assert_eq!(made.map(|_| ()), Ok(()));
+        // `hostprod` and `otherprod` are left to their host
+        for left in [HOST, OTHER] {
+            let data = psio::to_pssz(&(vec![1u8, 2, 3],));
+            assert_eq!(
+                chain.call(left, "auth-any", "setHost", data),
+                Ok(Vec::new())
+            );
+        }
+
+        // the two are seated: candidates with no key, and the one producer
+        // in office (the name 0) decides the set alone
+        for name in [HOST, second] {
+            let candidate = psio::to_pssz(&(String::new(), Claim::default(), Vec::<u8>::new()));
+            let registered = producers_act(&mut chain, 0, account(name), "regCandidate", candidate);
+            assert_eq!(registered.answer, Ok(Vec::new()), "{name}");
+        }
+        let set = Change::Set {
+            bft: false,
+            producers: BoundedList(vec![account(HOST), account(second)]),
+        };
+        let decided = producers_act(&mut chain, 0, zero, "propose", psio::to_pssz(&(set,)));
+        decided.answer.expect("the one producer decides the set");
+        a_block_more(&mut chain);
+        a_block_more(&mut chain);
+        assert_eq!(names_in_force(&chain), vec![account(HOST), account(second)]);
+        // (both are needed)
+        assert_eq!(
+            pr(
+                &mut chain,
+                "bob",
+                "getThreshold",
+                psio::to_pssz(&(account(JOINT),))
+            ),
+            Ok(psio::to_pssz(&2u32))
+        );
+
+        passed_on_answers(
+            &mut |question| pr(&mut chain, "bob", "checkAuthSys", question),
+            JOINT,
+            &[],
+            HOST,
+            "bob",
+            expected,
+            when,
+        );
+    }
 }
 
 // A SHARED ACCOUNT. `team` is under `auth-multi` with one member that may
