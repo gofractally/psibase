@@ -9514,7 +9514,11 @@ changed or does not compile. So Hc holds, of each:
   account (the flag asked, the account called), and for `AuthSig.cpp` the pair of a key
   and its checker of 3.3, which that source never got. TO TAKE THEM OUT is the two build
   lines, `AuthSig`'s link line and one test case. TAKEN OUT, to come back with the other
-  half. No package carries either: the package `Producers` carries the Rust service, and
+  half. (DONE FOR `AuthSig`: its build line and its link line, and its name off the list
+  `SERVICES` of the top build file, which only names the files the services' build
+  leaves behind and which no rule installs, packs, cleans or copies by. `Producers`
+  follows with the merge of the producers' app, which changes that folder whole.) No
+  package carries either: the package `Producers` carries the Rust service, and
   no package names `AuthSig.wasm` (by a search). ONE FILE OF A TEST NAMES BOTH MODULES:
   `rust/node/psizam/tests/engine-data/recorded/services.txt`, the recorded list of the
   engines' test (read). That test compares only the modules that are present, and a
