@@ -504,3 +504,24 @@ test('the cargo settings above a page that names a dep-info file are its sources
     }
     assert.equal(run(root, 'Plain'), 1, 'a page that names no dep-info file was built for the settings of cargo');
 });
+
+test('a *.tsbuildinfo file is what a build writes and no source: one that comes, or changes, in a folder a page is built from builds nothing', () => {
+    const root = made();
+    const depfile = path.join(root, 'Plain.d');
+    const runPlain = () => run(root, 'Plain', { depfile });
+    assert.equal(runPlain(), 1);
+    // `tsc -b` writes one beside a tsconfig.json that names no other place for it: the shared library's build
+    // does, into the library's folder, which every page is built from; a page's own build can, into the page.
+    const written = ['packages/user/CommonApi/common/packages/common-lib/tsconfig.tsbuildinfo', 'packages/user/Plain/ui/tsconfig.tsbuildinfo'];
+    for (const file of written) {
+        write(root, file, '{"version":"5.9.3"}\n');
+        assert.equal(runPlain(), 1, `${file} came, and the page was built again`);
+        write(root, file, '{"version":"5.9.3","errors":true}\n');
+        assert.equal(runPlain(), 1, `${file} changed, and the page was built again`);
+    }
+    const list = fs.readFileSync(depfile, 'utf-8');
+    assert.ok(!list.includes('.tsbuildinfo'), `a *.tsbuildinfo file is on the list written for the build system:\n${list}`);
+    // A source beside it is read as before.
+    write(root, 'packages/user/CommonApi/common/packages/common-lib/src/index.ts', 'export const changed = 1;\n');
+    assert.equal(runPlain(), 2, 'a source of the shared library changed and the page kept its bundle');
+});
