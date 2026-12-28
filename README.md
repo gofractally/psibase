@@ -127,7 +127,11 @@ The following are some of the common/useful build flags you can use to configure
 The third-party libraries of the wasm side (zlib, gmp and OpenSSL built, Boost unpacked) are made
 once for every build directory of a machine, in `psibase/wasm-deps` under `$XDG_CACHE_HOME`, else
 under `$HOME/.cache`: `-DPSIBASE_WASM_DEPS_DIR=<directory>` names another directory for them, and
-`-DPSIBASE_WASM_DEPS_DIR=OFF` makes them in each build directory.
+`-DPSIBASE_WASM_DEPS_DIR=OFF` makes them in each build directory. Each of them is built with as
+many jobs as `CMAKE_BUILD_PARALLEL_LEVEL` said when the build directory was first configured,
+else one for each processor; `-DPSIBASE_WASM_DEPS_JOBS=<number>` says another number. CMake stops
+when one of them does not build, and names the log (`wasm/deps/<library>-build.log` in the build
+directory).
 
 The node program written in C++ (`programs/psinode`), its tester and its snapshot tools are built only with `-DPSIBASE_BUILD_CPP_NODE=ON` (the default is `OFF`); on this branch they are not maintained and may not compile.
 

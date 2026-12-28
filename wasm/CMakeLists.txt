@@ -279,21 +279,11 @@ set(ZLIB_SHA256 b3a24de97a8fdbc835b9833169501030b8977031bcb54b3b3ac13740f846ab30
 set(DEP_PREFIX ${CMAKE_BINARY_DIR}/deps)
 
 # The directory the libraries below are kept in for every build directory of
-# a machine (PSIBASE_WASM_DEPS_DIR), and the functions that fetch and build
-# them: download, dep_archive and build_dep.
+# a machine (PSIBASE_WASM_DEPS_DIR), the number of jobs of the build of one
+# (PSIBASE_WASM_DEPS_JOBS, <JOBS> in the scripts below), and the functions
+# that fetch and build them: download, dep_archive and build_dep. A build
+# that fails stops CMake.
 include(${ROOT_SOURCE_DIR}/cmake/WasmDeps.cmake)
-
-# The number of jobs of the builds below. "make -j" without a number starts
-# every job that is ready at once, which for OpenSSL is some hundreds of
-# compilers. It is the number a build was asked to keep to
-# (CMAKE_BUILD_PARALLEL_LEVEL), else the number of processors.
-include(ProcessorCount)
-ProcessorCount(DEP_BUILD_JOBS)
-if("$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" MATCHES "^[1-9][0-9]*$")
-    set(DEP_BUILD_JOBS $ENV{CMAKE_BUILD_PARALLEL_LEVEL})
-elseif(DEP_BUILD_JOBS LESS 1)
-    set(DEP_BUILD_JOBS 1)
-endif()
 
 # The compiler, as far as a library built in the shared directory is filed
 # under it. Where it is and the sysroot are in the library's script; this is

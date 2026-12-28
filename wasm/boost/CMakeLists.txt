@@ -21,29 +21,24 @@ endif()
 set(BOOST_ARCHIVE ${BOOST_DIR}/boost_1_81_0.tar.bz2)
 set(BOOST_EXTRACTED ${BOOST_DIR}/boost_1_81_0)
 
-if(NOT EXISTS ${BOOST_ARCHIVE})
-    message("Downloading ${BOOST_URL}")
-    file(DOWNLOAD ${BOOST_URL} ${BOOST_ARCHIVE}
-        STATUS BOOST_DOWNLOAD_STATUS
-        TIMEOUT 600
-        SHOW_PROGRESS
-        EXPECTED_HASH SHA256=${BOOST_SHA256}
-        TLS_VERIFY ON)
-    list(POP_BACK BOOST_DOWNLOAD_STATUS BOOST_DOWNLOAD_STATUS_MSG)
-    if(NOT BOOST_DOWNLOAD_STATUS EQUAL 0)
-        file(REMOVE ${BOOST_ARCHIVE})
-        message(FATAL_ERROR "Download ${BOOST_URL} failed. ${BOOST_DOWNLOAD_STATUS_MSG}")
-    endif()
-endif()
-
+# The archive is fetched by download (cmake/WasmDeps.cmake): under another
+# name until it is whole and has the hash, and one that is there without the
+# hash is fetched again. An archive that does not unpack stops CMake, and
+# what it left is removed: sources of which a part is missing are not taken.
 if(NOT EXISTS ${BOOST_EXTRACTED})
+    download(${BOOST_URL} ${BOOST_ARCHIVE} ${BOOST_SHA256})
     message("Extracting ${BOOST_ARCHIVE}")
     execute_process(
         WORKING_DIRECTORY ${BOOST_DIR}
         COMMAND tar xf ${BOOST_ARCHIVE}
         RESULT_VARIABLE boost_unpacked
     )
-    if(PSIBASE_WASM_DEPS_DIR AND boost_unpacked EQUAL 0)
+    if(NOT boost_unpacked EQUAL 0)
+        file(REMOVE_RECURSE ${BOOST_EXTRACTED})
+        message(FATAL_ERROR
+            "Boost was not unpacked: tar ended with ${boost_unpacked} on ${BOOST_ARCHIVE}")
+    endif()
+    if(PSIBASE_WASM_DEPS_DIR)
         file(WRITE ${BOOST_DIR}/complete "")
     endif()
 endif()
