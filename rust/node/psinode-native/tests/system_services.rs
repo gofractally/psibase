@@ -9026,9 +9026,11 @@ fn lowest_first(names: &[&str]) -> Vec<AccountNumber> {
 }
 
 /// What runs in every transaction of alice's on these chains, whatever
-/// its action: `transact`; `accounts`, which is asked for her auth
-/// service; that auth service; and the billing service, in its start.
-const RAN_IN_EVERY_TRANSACTION: [&str; 4] = ["transact", "accounts", "auth-any", "biller"];
+/// its action: `transact`; `db`, which it asks for the node's own tables
+/// (the status row is read there); `accounts`, which is asked for her
+/// auth service; that auth service; and the billing service, in its
+/// start.
+const RAN_IN_EVERY_TRANSACTION: [&str; 5] = ["transact", "db", "accounts", "auth-any", "biller"];
 
 // A NESTED CALL: alice's action goes to `outer`, which calls `inner`.
 // Both are named, the one alice never named among them; `bystander` is
