@@ -158,8 +158,8 @@ fn a_partners_lists_are_asked_and_read_page_after_page_as_auth_sigs_own_vector_h
     }
     // What the cases are there for is in what was read: of each list, one
     // read of more than one page and one of no account; a frozen account
-    // with two sets of new keys whose ids are not in a row and whose ids
-    // of the checking code differ; and an account that waits for nobody,
+    // with two sets of new keys, numbered not in a row, whose checkers'
+    // hashes differ; and an account that waits for nobody,
     // in one list and not in the other.
     for list in List::ALL {
         let of_list = || read.iter().filter(move |(of, ..)| *of == list);

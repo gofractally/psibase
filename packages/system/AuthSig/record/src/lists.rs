@@ -308,16 +308,23 @@ mod tests {
 
     const PARTNER: u64 = 7;
 
+    /// A checker for a made-up page: every byte of it `byte`. A page's
+    /// `checker` has the type the schema file gives it, so the width is
+    /// taken from the member this is written into.
+    fn hash<const WIDTH: usize>(byte: u8) -> [u8; WIDTH] {
+        [byte; WIDTH]
+    }
+
     fn node(account: u64) -> q::DataAccountsByPartnerEdgesNode {
         q::DataAccountsByPartnerEdgesNode {
             account,
             owner: q::DataAccountsByPartnerEdgesNodeOwner {
-                checker: [1; 8],
+                checker: hash(1),
                 key: vec![0x11],
                 seq: 1,
             },
             active: q::DataAccountsByPartnerEdgesNodeActive {
-                checker: [2; 8],
+                checker: hash(2),
                 key: vec![0x22],
                 seq: 2,
             },
@@ -341,12 +348,12 @@ mod tests {
         q::DataAccountsByPartnerEdgesNodeRecoveryRequests {
             id,
             owner: q::DataAccountsByPartnerEdgesNodeRecoveryRequestsOwner {
-                checker: [0x10 + n; 8],
+                checker: hash(0x10 + n),
                 key: vec![0x30 + n],
                 seq: 100 + u64::from(id),
             },
             active: q::DataAccountsByPartnerEdgesNodeRecoveryRequestsActive {
-                checker: [0x20 + n; 8],
+                checker: hash(0x20 + n),
                 key: vec![0x40 + n],
                 seq: 200 + u64::from(id),
             },
@@ -510,7 +517,7 @@ mod tests {
 
     /// THE FAULTS THIS CATCHES: a set of new keys read with its two keys
     /// swapped, with a member of another set, or out of the service's
-    /// order; one handed on with a key whose id names no code, for which
+    /// order; one handed on with a key whose hash names no code, for which
     /// the partner would then be asked to let the account back in; and the
     /// record of a listed account read otherwise than one account's record
     /// is.
@@ -532,12 +539,12 @@ mod tests {
             RecoveryRequest {
                 id,
                 owner: Key {
-                    checker: [0x10 + n; 8],
+                    checker: [0x10 + n; 32],
                     key: vec![0x30 + n],
                     seq: 100 + u64::from(id),
                 },
                 active: Key {
-                    checker: [0x20 + n; 8],
+                    checker: [0x20 + n; 32],
                     key: vec![0x40 + n],
                     seq: 200 + u64::from(id),
                 },
@@ -565,19 +572,19 @@ mod tests {
             refused(first().answered(&page(vec![node(3), changed], false, None)))
         };
         assert_eq!(
-            with(|node| node.recovery_requests[1].owner.checker = [0; 8]),
+            with(|node| node.recovery_requests[1].owner.checker = hash(0)),
             NotRecord::NoCode {
                 key: "recoveryRequests.owner"
             }
         );
         assert_eq!(
-            with(|node| node.recovery_requests[0].active.checker = [0; 8]),
+            with(|node| node.recovery_requests[0].active.checker = hash(0)),
             NotRecord::NoCode {
                 key: "recoveryRequests.active"
             }
         );
         assert_eq!(
-            with(|node| node.active.checker = [0; 8]),
+            with(|node| node.active.checker = hash(0)),
             NotRecord::NoCode { key: "active" }
         );
         assert_eq!(

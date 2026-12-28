@@ -67,7 +67,7 @@ pub fn key_of(key: &Value) -> Key {
     Key {
         checker: unhex(text(key, "checker"))
             .try_into()
-            .expect("a checker is 8 bytes"),
+            .expect("a checker is 32 bytes"),
         key: unhex(text(key, "key")),
         seq: member(key, "seq").as_u64().expect("`seq`"),
     }

@@ -637,3 +637,45 @@ pub fn read_with_ids(account: u64, answer: &[u8]) -> Result<Option<WithIds>, Not
         ids,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// THE FAULT THIS CATCHES: a key made from a checker that is not the 32
+    /// bytes of a hash: one of 8 bytes (taken as they are, or filled up
+    /// with zeros), of 31, of 33. Each is refused in the same words, and
+    /// 32 bytes are taken unchanged.
+    #[test]
+    fn a_key_is_made_only_from_a_checker_of_32_bytes() {
+        let not_a_hash = Err(NotRecord::NotAnAnswer(
+            "a key's checker is not the 32 bytes of a hash",
+        ));
+        assert_eq!(key("owner", [7u8; 8], vec![1, 2], 3), not_a_hash);
+        assert_eq!(key("owner", [7u8; 31], vec![1, 2], 3), not_a_hash);
+        assert_eq!(key("owner", [7u8; 33], vec![1, 2], 3), not_a_hash);
+        // (Where every byte handed in is zero as well: the width is said, not "no code".)
+        assert_eq!(key("owner", [0u8; 8], vec![1, 2], 3), not_a_hash);
+
+        let hash: [u8; 32] = core::array::from_fn(|at| 0x40 + at as u8);
+        assert_eq!(
+            key("owner", hash, vec![1, 2], 3),
+            Ok(Key {
+                checker: hash,
+                key: vec![1, 2],
+                seq: 3
+            })
+        );
+        // 32 zero bytes name no code: refused, and the refusal says which key.
+        assert_eq!(
+            key("active", [0u8; 32], vec![1, 2], 3),
+            Err(NotRecord::NoCode { key: "active" })
+        );
+        // What a person reads of the width.
+        assert_eq!(
+            NotRecord::NotAnAnswer("a key's checker is not the 32 bytes of a hash").words(|n| n),
+            "what the account service answered is no answer to the query \
+             (a key's checker is not the 32 bytes of a hash)"
+        );
+    }
+}

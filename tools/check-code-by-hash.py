@@ -503,7 +503,6 @@ LISTED = together(
         packages/system/AuthSig/plugin/src/signer.rs
         packages/system/AuthSig/plugin/src/status.rs
         packages/system/AuthSig/plugin/src/types.rs
-        packages/system/AuthSig/record/tests/common/mod.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
@@ -564,7 +563,6 @@ LISTED = together(
         packages/system/AuthSig/plugin/wit/world.wit
         packages/system/AuthSig/record/src/lib.rs
         packages/system/AuthSig/record/src/lists.rs
-        packages/system/AuthSig/record/tests/lists.rs
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psizam/tests/claim_code.rs
