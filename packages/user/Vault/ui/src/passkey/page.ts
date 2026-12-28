@@ -474,6 +474,12 @@ const create = async () => {
     // cannot, no passkey and no vault is made, and the sign-in page says why, by the code. A check only.
     const stop = await noNewPasskey(isNew, askCheckers);
     if (stop) return leave(stop);
+    // AND NONE FOR A NAME THIS BROWSER ALREADY HOLDS (`heldHere`: its vault or its signing key is here; the look a
+    // sign-up with an invitation takes, `signUp`): a passkey made for a name takes the place of the one a passkey
+    // manager keeps for that name, and a name that is held here is not a new account's. Looked at BEFORE the device is
+    // asked: no passkey and no vault is made, and the visitor goes back with the failure mark alone, no words of this
+    // page's.
+    if (isNew && (await heldHere())) return leave({ pk_error: "failed" });
     const creating = () => screen("Creating your passkey", "Follow the prompt from your device.", true);
     creating();
     $("who").textContent = `For ${account} on ${rootName}`;
@@ -493,9 +499,14 @@ const create = async () => {
     screen("One moment", "Making your keys.", true);
     const unlocked = await got.unlock();
     if (isNew) {
-        // A new account's vault is made with its passkey, before the account
-        // itself: it is there, unlocked, when the account first reaches an app.
-        await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain()).catch((e) => console.warn("The vault was not made:", e));
+        // A NEW ACCOUNT'S PASSKEY PAGE HANDS NOTHING ON UNLESS ITS VAULT WAS MADE IN THIS VISIT. The vault is made with
+        // the passkey, before the account itself, and carries the mark of a new account's making (store.ts
+        // `VaultRecord.provisional`); what this page hands on is all that asking the network for the account needs. So a
+        // making that fails is not passed over: it ends the visit as every failure of this page does (`fail`), and so
+        // does one that answers anything but "created" (a vault of the name was here and was opened, not made).
+        // Nothing is held then, and no handle goes back.
+        const made = await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain());
+        if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
     }
     const described = await holdAndDescribe(unlocked, { passwordUsed, made: isNew ? account : undefined });
     await leaveWith(described.handle);
