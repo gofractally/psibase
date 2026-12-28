@@ -450,7 +450,6 @@ LISTED = together(
         rust/node/psinode-prover/fixtures/prover-check.json
         rust/node/psinode/live/bank_bench.py
         rust/node/psinode/live/delta_attest_live.py
-        rust/node/psinode/live/relay_line_live.py
         rust/node/psinode/tests/consensus_sim/harness.rs
         rust/node/psitest/compare.py
         rust/node/psitest/src/host.rs

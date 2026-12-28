@@ -1138,10 +1138,10 @@ fn published(chain: &Chain, path: &str, mark: &str, accounts: &[AccountNumber]) 
 /// its id, the folder it was published as, its label, the node software
 /// it says it needs, who named it and when, and for each account its
 /// folder and each code file with its hash: what a producer votes for,
-/// to be held against the published folder. One by its id (none for an
-/// id that is not named), and all that are named (8 at most) in the
-/// order of their ids. `until` is the time it is past unless decided;
-/// while a decision for it is open it has none.
+/// to be held against the published folder. One is asked for by `id`
+/// (none for an id that is not named), and all that are named (8 at
+/// most) in the order of their ids. `until` is the time it is past
+/// unless decided; while a decision for it is open it has none.
 ///
 /// Fault it catches: the time a release is past answered while a
 /// decision for it is open (the service keeps the largest number there,
