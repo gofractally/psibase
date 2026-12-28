@@ -394,6 +394,22 @@ pub fn get_initial_actions<
         .iter()
         .any(|s| s.has_service(auth_any::SERVICE))
     {
+        // (The account is made as a new one: a producer or a package's
+        // account of that name would stop the boot part-way.)
+        if initial_producer == HOST_ACCOUNT {
+            return Err(anyhow::anyhow!(
+                "{HOST_ACCOUNT} is the host's own account: the producer needs another name"
+            ));
+        }
+        for s in &service_packages[..] {
+            if s.get_accounts().contains(&HOST_ACCOUNT) {
+                return Err(anyhow::anyhow!(
+                    "the package {} reserves the name {HOST_ACCOUNT}, \
+                     which is the host's own account",
+                    s.name()
+                ));
+            }
+        }
         builder.push(host_account_actions())?;
     }
 
