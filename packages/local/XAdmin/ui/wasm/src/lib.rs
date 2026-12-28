@@ -606,7 +606,7 @@ mod tests {
         let packed = XAdminPlugin::pay(
             producer.into(),
             p256_pem(),
-            AN_ID.to_vec(),
+            A_HASH.to_vec(),
             "payee".into(),
             1,
             5,
@@ -686,7 +686,7 @@ mod tests {
         let refused = XAdminPlugin::pay(
             "payer-limit".into(),
             p256_pem(),
-            AN_ID.to_vec(),
+            A_HASH.to_vec(),
             "payee".into(),
             1,
             5,
@@ -701,19 +701,28 @@ mod tests {
 
     // THE CLAIM NAMES THE CHECKER'S CODE, NEVER ITS ACCOUNT
     // (gofractally/psibase#3412; doc/consensus/claims-build.md, 3.4). The
-    // chain counts a claim for a key only where its 8 bytes are the id of
-    // the code that checks the key. The page reads that id from the node
-    // for each signing and hands it to the builder; the builder puts it
+    // chain counts a claim for a key only where it names the code that
+    // checks the key, by the 32 bytes of that code's hash
+    // (doc/consensus/claims-build.md, H.2). The page reads that hash from the
+    // node for each signing and hands it to the builder; the builder puts it
     // into the claim and takes nothing else in its place. Both builders
     // that send as the producer's account are held to it: the payment
     // ("Pay the account") and the making of the sign-up account ("Open
     // sign-up" pressed by hand).
 
-    /// Two ids of code as a node lists them: any 8 bytes that are not all zero.
-    const AN_ID: CodeId = [0xc7, 0x15, 0x9e, 0x02, 0x4b, 0xd3, 0x60, 0xa8];
-    const ANOTHER_ID: CodeId = [0x01, 0, 0, 0, 0, 0, 0, 0x80];
+    /// Two hashes of code as a node lists them: any 32 bytes that are not
+    /// all zero. The second begins as the first does and ends otherwise.
+    const A_HASH: Checksum256 = [
+        0xc7, 0x15, 0x9e, 0x02, 0x4b, 0xd3, 0x60, 0xa8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
+        0x27, 0x28,
+    ];
+    const ANOTHER_HASH: Checksum256 = [
+        0xc7, 0x15, 0x9e, 0x02, 0x4b, 0xd3, 0x60, 0xa8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80,
+    ];
 
-    /// What a builder is given beside the producer and the id: the rest is the same every time.
+    /// What a builder is given beside the producer and the hash: the rest is the same every time.
     type Builder = fn(&str, Vec<u8>) -> Result<Vec<u8>, String>;
 
     /// The two builders of a transaction as the producer's account, by the names world.wit gives them.
@@ -754,32 +763,31 @@ mod tests {
     /// `AnyPublicKey::from_spki` forms it, whatever the chain's checker
     /// was. The chain counted it for no key and refused every transaction
     /// of the page as the producer's account: "Authorization for prod ->
-    /// tokens::transfer failed". A second fault this holds off: an id kept
-    /// from an earlier building.)
+    /// tokens::transfer failed". Two more this holds off: a hash kept from
+    /// an earlier building, and a hash cut to the bytes it begins with.)
     #[test]
-    fn a_transaction_as_the_producer_claims_its_key_by_the_id_of_the_checkers_code_it_is_given() {
+    fn a_transaction_as_the_producer_claims_its_key_by_the_hash_of_the_checkers_code_it_is_given() {
         let key = producer_spki();
-        let checker_account = verifier_for(&key).unwrap();
         for (name, build) in builders() {
-            for (producer, id) in [("claims-one", AN_ID), ("claims-two", ANOTHER_ID)] {
-                let packed = build(producer, id.to_vec()).unwrap();
+            for (producer, hash) in [("claims-one", A_HASH), ("claims-two", ANOTHER_HASH)] {
+                let packed = build(producer, hash.to_vec()).unwrap();
                 let claims = psio::from_pssz::<Transaction>(&packed).unwrap().claims;
                 assert_eq!(claims.len(), 1, "{name}");
                 assert_eq!(
-                    (claimed_code_id(&claims[0]), &claims[0].rawData[..]),
-                    (id, &key[..]),
+                    (claims[0].verifier, &claims[0].rawData[..]),
+                    (hash, &key[..]),
                     "{name}"
                 );
-                assert_ne!(claims[0].service, checker_account, "{name}");
             }
         }
     }
 
-    /// (The faults: a claim of 8 zero bytes, which names no code; bytes cut
-    /// or padded to 8; the number of the checker's account handed in where
-    /// the id belongs, which builds the claim the chain refuses.)
+    /// (The faults: a claim of 32 zero bytes, which names no code; bytes cut
+    /// or padded to 32; the 8 bytes a claim carried before the whole hash,
+    /// or the number of the checker's account, handed in where the hash
+    /// belongs.)
     #[test]
-    fn what_is_no_id_of_code_builds_nothing() {
+    fn what_is_no_hash_of_code_builds_nothing() {
         let account_number = verifier_for(&producer_spki())
             .unwrap()
             .value
@@ -789,23 +797,27 @@ mod tests {
             for (given, why) in [
                 (
                     Vec::new(),
-                    "the id of the code that checks the producer's key is 0 bytes: an id is 8 bytes",
+                    "the hash of the code that checks the producer's key is 0 bytes: a code's hash is 32 bytes",
                 ),
                 (
-                    AN_ID[..7].to_vec(),
-                    "the id of the code that checks the producer's key is 7 bytes: an id is 8 bytes",
+                    A_HASH[..8].to_vec(),
+                    "the hash of the code that checks the producer's key is 8 bytes: a code's hash is 32 bytes",
                 ),
                 (
-                    [&AN_ID[..], &[0x01]].concat(),
-                    "the id of the code that checks the producer's key is 9 bytes: an id is 8 bytes",
+                    A_HASH[..31].to_vec(),
+                    "the hash of the code that checks the producer's key is 31 bytes: a code's hash is 32 bytes",
                 ),
                 (
-                    vec![0; 8],
-                    "the id of the code that checks the producer's key is 8 zero bytes, which name no code",
+                    [&A_HASH[..], &[0x01]].concat(),
+                    "the hash of the code that checks the producer's key is 33 bytes: a code's hash is 32 bytes",
+                ),
+                (
+                    vec![0; 32],
+                    "the hash of the code that checks the producer's key is 32 zero bytes, which name no code",
                 ),
                 (
                     account_number.clone(),
-                    "the id of the code that checks the producer's key is the number of the account verify-r1: a claim names the code, never the account",
+                    "the hash of the code that checks the producer's key is 8 bytes: a code's hash is 32 bytes",
                 ),
             ] {
                 assert_eq!(build("claims-none", given), Err(why.to_string()), "{name}");
