@@ -13619,6 +13619,2251 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
 }
 
 // ---------------------------------------------------------------------
+// THE GATEWAY CHECK: what a node's own HTTP gateway adds to the question
+// Transact asks an account's auth service (`checkAuthSys`). Two facts: a
+// bit of `flags` that says a node's gateway asks, and a new LAST OPTIONAL
+// argument, `signedIn`: whose sign-in the request carries. An auth service
+// that leaves an account to its host answers by them; every other auth
+// service answers as it did and is not taught the argument.
+
+use psibase::services::transact::auth_interface::GATEWAY_FLAG;
+
+// The bit is one value in both languages (C++ `AuthInterface::gatewayFlag`,
+// packages/system/Transact/include/services/system/Transact.hpp) and is
+// none of the two bits `flags` had.
+const _: () = assert!(GATEWAY_FLAG == 0x2000_0000);
+
+/// No action: what a sign-in asks about
+const NO_ACTION: (AccountNumber, MethodNumber) = (AccountNumber::new(0), MethodNumber::new(0));
+
+/// The arguments of `checkAuthSys`. `signed_in`: the fifth argument as a
+/// caller that names it packs it (`Some(None)`: named, and nobody is signed
+/// in); `None`: the four arguments of a caller that was not taught it.
+fn auth_question(
+    flags: u32,
+    sender: &str,
+    action: (AccountNumber, MethodNumber),
+    claims: &[Claim],
+    signed_in: Option<Option<&str>>,
+) -> Vec<u8> {
+    let (sender, claims) = (account(sender), claims.to_vec());
+    match signed_in {
+        None => psio::to_pssz(&(flags, sender, action, claims)),
+        Some(who) => psio::to_pssz(&(flags, sender, action, claims, who.map(account))),
+    }
+}
+
+/// One question the ways a caller can put it, each with its name: as
+/// before the gateway's facts; with the bit by a caller that was not
+/// taught the argument and passes `flags` on; with the bit and nobody
+/// signed in; with the bit and `sender`'s own sign-in; with the bit and
+/// the sign-in of `other`; and with a sign-in named but no bit, `sender`'s
+/// own and that of `other` (Transact never asks so, but anybody may send
+/// an auth service this call as an action).
+fn the_ways_to_ask(
+    flags: u32,
+    sender: &str,
+    action: (AccountNumber, MethodNumber),
+    claims: &[Claim],
+    other: &str,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let gateway = flags | GATEWAY_FLAG;
+    let ask = |flags, signed_in| auth_question(flags, sender, action, claims, signed_in);
+    vec![
+        ("as before", ask(flags, None)),
+        ("the bit, four arguments", ask(gateway, None)),
+        ("the bit, nobody signed in", ask(gateway, Some(None))),
+        ("the bit, its own sign-in", ask(gateway, Some(Some(sender)))),
+        (
+            "the bit, another's sign-in",
+            ask(gateway, Some(Some(other))),
+        ),
+        ("no bit, its own sign-in", ask(flags, Some(Some(sender)))),
+        ("no bit, another's sign-in", ask(flags, Some(Some(other)))),
+    ]
+}
+
+/// What `service` answers bob for each of these ways to ask, with the
+/// way's name
+fn asked_each_way(
+    chain: &mut Chain,
+    service: &str,
+    ways: Vec<(&'static str, Vec<u8>)>,
+) -> Vec<(&'static str, Result<Vec<u8>, String>)> {
+    ways.into_iter()
+        .map(|(way, question)| {
+            (
+                way,
+                chain.call_started("bob", service, "checkAuthSys", question),
+            )
+        })
+        .collect()
+}
+
+// AN AUTH SERVICE THAT WAS NOT TAUGHT THE FACTS ANSWERS AS BEFORE. The
+// stored modules of auth-none, auth-sig and credentials declare four
+// arguments. Each is asked the same question every way a caller can put
+// it now ([`the_ways_to_ask`]), and answers the same each time: a yes stays
+// a yes, a no a no and a refusal the same refusal. A sign-in buys nothing
+// where a key decides, and a call that carries the fifth argument is taken
+// by a module that does not declare it. (The gateway's carrier rests on
+// that: these services are not touched.)
+#[test]
+fn an_auth_service_not_taught_the_gateway_facts_answers_as_before() {
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let no: Result<Vec<u8>, String> = Ok(psio::to_pssz(&false));
+    let the_same = |chain: &mut Chain,
+                    service: &str,
+                    ways: Vec<(&'static str, Vec<u8>)>,
+                    expected: &Result<Vec<u8>, String>| {
+        for (way, answer) in asked_each_way(chain, service, ways) {
+            assert_eq!(&answer, expected, "{service}, asked {way}");
+        }
+    };
+
+    // A SIGN-IN THAT IS NOT NAMED IS NOT IN THE BYTES: the call of a caller
+    // that names nobody is the call of a caller that was not taught the
+    // argument.
+    assert_eq!(
+        auth_question(GATEWAY_FLAG, "alice", NO_ACTION, &[], Some(None)),
+        auth_question(GATEWAY_FLAG, "alice", NO_ACTION, &[], None)
+    );
+
+    // A chain with `alice` and `bob`, who need no key, and `keyholder`, an
+    // account of auth-sig
+    let (owner, active) = (k1_key(41), k1_key(42));
+    const USER: &str = "keyholder";
+    let mut chain = auth_sig_chain_of_one_keyholder("gateway-untaught", &owner, &active);
+
+    // auth-none: no, to everybody
+    for flags in [
+        0,
+        psibase::services::transact::auth_interface::FIRST_AUTH_FLAG,
+    ] {
+        let ways = the_ways_to_ask(flags, "alice", NO_ACTION, &[], "bob");
+        the_same(&mut chain, "auth-none", ways, &no);
+    }
+
+    // auth-sig: the account's key decides
+    let claim_of = |key: &Key| Claim {
+        verifier: checker(VERIFY_K1_WASM),
+        rawData: key.spki.clone().into(),
+    };
+    // with the key: yes
+    let ways = the_ways_to_ask(0, USER, NO_ACTION, &[claim_of(&active)], "alice");
+    the_same(&mut chain, "auth-sig", ways, &yes);
+    // with no key: no, whoever is signed in
+    let ways = the_ways_to_ask(0, USER, NO_ACTION, &[], "alice");
+    the_same(&mut chain, "auth-sig", ways, &no);
+    // with another key: no
+    let ways = the_ways_to_ask(0, USER, NO_ACTION, &[claim_of(&k1_key(43))], "alice");
+    the_same(&mut chain, "auth-sig", ways, &no);
+    // an account that has no key there: the same refusal
+    let ways = the_ways_to_ask(0, "alice", NO_ACTION, &[], "bob");
+    the_same(
+        &mut chain,
+        "auth-sig",
+        ways,
+        &Err("sender does not have a public key".to_string()),
+    );
+
+    // credentials: the credential's key decides, for `cred-sys` alone
+    let key = k1_key(44);
+    let mut chain = Chain::with_services(
+        "gateway-untaught-credentials",
+        transact_wasm(),
+        true,
+        vec![
+            ("credential", 0, CREDENTIALS_WASM.to_vec()),
+            // (what the service's `init` calls: here it answers nothing)
+            ("nft", 0, answers(None)),
+        ],
+        |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let new = |name: &str, auth: &str| {
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(account(name), account(auth), NewAccountMode::RequireNew)),
+                )
+            };
+            push(
+                bc,
+                boot,
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    new("alice", "auth-any"),
+                    new("bob", "auth-any"),
+                    new("cred-sys", "credential"),
+                    action("credential", "credential", "init", Vec::new()),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ],
+            )
+            .unwrap();
+        },
+    );
+    // alice issues a credential for the key that may send her `spend`
+    let spend = MethodNumber::from("spend");
+    chain
+        .call_started(
+            "alice",
+            "credential",
+            "issue",
+            psio::to_pssz(&(psibase::sha256(&key.spki), None::<u32>, vec![spend])),
+        )
+        .unwrap();
+    let allowed = (account("alice"), spend);
+    let claims = [claim_of(&key)];
+    let ways = the_ways_to_ask(0, "cred-sys", allowed, &claims, "alice");
+    the_same(&mut chain, "credential", ways, &yes);
+    // an action the credential does not allow: the same refusal
+    let other = (account("alice"), MethodNumber::from("keep"));
+    let answers = asked_each_way(
+        &mut chain,
+        "credential",
+        the_ways_to_ask(0, "cred-sys", other, &claims, "alice"),
+    );
+    for (way, answer) in &answers {
+        let refusal = answer.as_ref().expect_err(way);
+        assert!(
+            refusal.contains("not allowed using this credential"),
+            "credential, asked {way}: {refusal}"
+        );
+        assert_eq!(answer, &answers[0].1, "credential, asked {way}");
+    }
+}
+
+// AN ACCOUNT THAT IS LEFT TO ITS HOST. `auth-any` checks nothing on the
+// chain for an account that selects it. It keeps bytes for an account
+// whose host has it do so (`setHost`): the account's "host data". Nothing
+// on the chain looks inside them; that there are any is what counts. The
+// stored Rust module is asked here, through the Rust transact and
+// accounts services.
+
+/// The row `auth-any` keeps for an account with host data, member for
+/// member as the service declares it: it packs the same.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct HostRecord {
+    account: AccountNumber,
+    data: Vec<u8>,
+}
+
+/// Where the row of `name` lies: the service's first table, by the account
+fn host_row_key(name: &str) -> Vec<u8> {
+    psio::to_key(&(account("auth-any"), 0u16, 0u8, account(name)))
+}
+
+/// The row `auth-any` keeps for `name`, as it lies in the database
+fn host_row(chain: &Chain, name: &str) -> Option<HostRecord> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(DbId::Service, &host_row_key(name))
+        .unwrap()
+        .map(|row| psio::from_pssz(&row.to_vec()).unwrap())
+}
+
+/// `sender` has `auth-any` keep `data` for its account
+fn set_host(chain: &mut Chain, sender: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let arguments = psio::to_pssz(&(data.to_vec(),));
+    chain.call_started(sender, "auth-any", "setHost", arguments)
+}
+
+/// What `auth-any` answers bob for `sender`, a question put each way of
+/// [`the_ways_to_ask`] and with each of the bits `flags` had before, against
+/// what it is to answer, in the order of the ways. `when`: said of a
+/// difference.
+fn auth_any_answers(chain: &mut Chain, sender: &str, other: &str, expected: [bool; 7], when: &str) {
+    use psibase::services::transact::auth_interface::{FIRST_AUTH_FLAG, READ_ONLY_FLAG};
+    // (an action and a claim are not looked at: the answers are the same
+    // with them)
+    let spend = (account("tokens"), MethodNumber::from("credit"));
+    let claim = Claim {
+        verifier: checker(VERIFY_K1_WASM),
+        rawData: k1_key(45).spki.clone().into(),
+    };
+    for (flags, action, claims) in [
+        (0, NO_ACTION, vec![]),
+        (FIRST_AUTH_FLAG, spend, vec![claim]),
+        (READ_ONLY_FLAG, spend, vec![]),
+    ] {
+        let ways = the_ways_to_ask(flags, sender, action, &claims, other);
+        let answers = asked_each_way(chain, "auth-any", ways);
+        assert_eq!(answers.len(), expected.len(), "an answer for each way");
+        for ((way, answer), expected) in answers.into_iter().zip(expected) {
+            assert_eq!(
+                answer,
+                Ok(psio::to_pssz(&expected)),
+                "{sender} {when}, flags {flags:#x}, asked {way}"
+            );
+        }
+    }
+}
+
+/// An account with no host data is open: yes, however it is asked
+const OPEN: [bool; 7] = [true; 7];
+
+/// An account with host data, in the order of [`the_ways_to_ask`]: yes as
+/// before (a block, a transaction received from another node); where a
+/// node's gateway asks, no from a caller that names no sign-in, no with
+/// nobody signed in, yes with the account's own sign-in, no with another's;
+/// and where the bit is absent, yes whichever sign-in the call names: the
+/// sign-in is not looked at before the bit.
+const LEFT_TO_ITS_HOST: [bool; 7] = [true, false, false, true, false, true, true];
+
+// THE RULE. Where no gateway asks, yes, whatever sign-in the call names,
+// and nothing is read. Where one asks: an account with no host data is
+// open as it was, and an account with host data is its own sign-in's
+// alone.
+// The row is put in the database by hand first, as the service is to
+// write it, so that the rule is shown apart from `setHost`; then through
+// `setHost`, which is to write that same row.
+#[test]
+fn auth_any_leaves_an_account_with_host_data_to_its_own_sign_in_at_a_gateway() {
+    let mut chain = auth_sig_chain_of_one_keyholder("gateway-auth-any", &k1_key(45), &k1_key(46));
+
+    // nobody has host data: open, both
+    auth_any_answers(&mut chain, "alice", "bob", OPEN, "with no host data");
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "with no host data");
+
+    // alice's row, by hand
+    let row = HostRecord {
+        account: account("alice"),
+        data: vec![1, 2, 3],
+    };
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    bc.db
+        .kv_put_raw(DbId::Service, &host_row_key("alice"), &psio::to_pssz(&row))
+        .unwrap();
+    session.commit().unwrap();
+    chain.finish(bc);
+    auth_any_answers(
+        &mut chain,
+        "alice",
+        "bob",
+        LEFT_TO_ITS_HOST,
+        "with a row put by hand",
+    );
+    // (bob's own sign-in, and alice's, buy bob nothing he had not: open)
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "beside alice's row");
+
+    // The row taken away through the service: open again
+    assert_eq!(set_host(&mut chain, "alice", &[]), Ok(Vec::new()));
+    assert_eq!(host_row(&chain, "alice"), None);
+    auth_any_answers(&mut chain, "alice", "bob", OPEN, "with its data removed");
+
+    // The row written through the service is the row put by hand, and the
+    // rule reads it
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    assert_eq!(host_row(&chain, "alice"), Some(row));
+    auth_any_answers(
+        &mut chain,
+        "alice",
+        "bob",
+        LEFT_TO_ITS_HOST,
+        "with host data",
+    );
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "beside alice's data");
+}
+
+/// What `auth-any` answers bob for the host data of `name` (`getHost`)
+fn host_data_of(chain: &mut Chain, name: &str) -> Option<Vec<u8>> {
+    let arguments = psio::to_pssz(&(account(name),));
+    let answer = chain.call_started("bob", "auth-any", "getHost", arguments);
+    psio::from_pssz(&answer.unwrap()).unwrap()
+}
+
+/// The number of `name` in the accounts service that a sign-in's token is
+/// held to (`authSequence`), as the service answers bob
+fn auth_sequence_of(chain: &mut Chain, name: &str) -> u64 {
+    let arguments = psio::to_pssz(&(account(name),));
+    let answer = chain.call_started("bob", "accounts", "getAccount", arguments);
+    psio::from_pssz::<Option<Account>>(&answer.unwrap())
+        .unwrap()
+        .unwrap()
+        .authSequence
+}
+
+// `setHost` AND `getHost`. The sender's own row and no other; the bytes
+// as they were given, whatever they are; at most 2,048 of them, and more
+// is refused in words that name the bound; no bytes removes the row. Each
+// call that is not refused moves the account's number in the accounts
+// service (`authSequence`), the number a sign-in's token is held to, as a
+// replaced key does.
+// THAT THE NUMBER MOVES IS ALL THAT IS SHOWN HERE: no token is made and
+// none is refused. That no new sign-in is made as an account with host
+// data is the door's (`/login` of r-transact asks with the bit and with
+// nobody signed in): its case is in the C++ tests of that service.
+#[test]
+fn set_host_keeps_the_senders_bytes_and_moves_the_accounts_number() {
+    let mut chain = auth_sig_chain_of_one_keyholder("gateway-set-host", &k1_key(47), &k1_key(48));
+    let (get, sequence) = (host_data_of, auth_sequence_of);
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let kept = |name: &str, data: &[u8]| {
+        Some(HostRecord {
+            account: account(name),
+            data: data.to_vec(),
+        })
+    };
+
+    // (the two names are kept as they read, in lower case, and not as a
+    // hash of them)
+    for name in ["setHost", "getHost"] {
+        let number = MethodNumber::from(name);
+        assert!(!number.is_hashed(), "{name}");
+        assert_eq!(number.to_string(), name.to_lowercase());
+    }
+
+    // nobody has host data
+    assert_eq!(get(&mut chain, "alice"), None);
+    assert_eq!(host_row(&chain, "alice"), None);
+    let (alice_before, bob_before) = (sequence(&mut chain, "alice"), sequence(&mut chain, "bob"));
+
+    // alice's bytes, as they were given: nothing has to be text
+    let first = [0x00, 0xff, 0x7b, 0x22, 0x00];
+    assert_eq!(set_host(&mut chain, "alice", &first), ok);
+    assert_eq!(get(&mut chain, "alice"), Some(first.to_vec()));
+    assert_eq!(host_row(&chain, "alice"), kept("alice", &first));
+    // her row and no other
+    assert_eq!(get(&mut chain, "bob"), None);
+    assert_eq!(host_row(&chain, "bob"), None);
+    // her number moved, and nobody else's
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 1);
+    assert_eq!(sequence(&mut chain, "bob"), bob_before);
+
+    // the bound itself is taken, in place of what was kept
+    let most: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
+    assert_eq!(set_host(&mut chain, "alice", &most), ok);
+    assert_eq!(get(&mut chain, "alice"), Some(most.clone()));
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 2);
+
+    // one byte more is refused, and nothing changes
+    let mut more = most.clone();
+    more.push(7);
+    refused_by(
+        "auth-any",
+        set_host(&mut chain, "alice", &more),
+        "host data is at most 2048 bytes",
+    );
+    assert_eq!(get(&mut chain, "alice"), Some(most.clone()));
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 2);
+
+    // bob's row is bob's
+    assert_eq!(set_host(&mut chain, "bob", &[9]), ok);
+    assert_eq!(host_row(&chain, "bob"), kept("bob", &[9]));
+    assert_eq!(host_row(&chain, "alice"), kept("alice", &most));
+    assert_eq!(sequence(&mut chain, "bob"), bob_before + 1);
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 2);
+
+    // no bytes: the row is removed, not kept empty
+    assert_eq!(set_host(&mut chain, "alice", &[]), ok);
+    assert_eq!(get(&mut chain, "alice"), None);
+    assert_eq!(host_row(&chain, "alice"), None);
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 3);
+    assert_eq!(host_row(&chain, "bob"), kept("bob", &[9]));
+
+    // An account of another auth service: its bytes are kept (they decide
+    // nothing: `auth-any` is not asked about it), and its number stays,
+    // which is its own service's to move.
+    let keyholder_before = sequence(&mut chain, "keyholder");
+    assert_eq!(set_host(&mut chain, "keyholder", &[1]), ok);
+    assert_eq!(get(&mut chain, "keyholder"), Some(vec![1]));
+    assert_eq!(sequence(&mut chain, "keyholder"), keyholder_before);
+}
+
+// A CALL OF `setHost` THAT CHANGES NOTHING MOVES THE NUMBER TOO. The
+// account's number moves on every call that is not refused: with no bytes
+// where there is no row (and there is no row after), and with the bytes
+// that are kept already (and the row is as it was).
+#[test]
+fn set_host_moves_the_accounts_number_also_where_it_changes_nothing() {
+    let mut chain =
+        auth_sig_chain_of_one_keyholder("gateway-set-host-again", &k1_key(53), &k1_key(54));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let before = auth_sequence_of(&mut chain, "alice");
+
+    // no bytes where there is no row: no row after, and the number moved
+    assert_eq!(host_row(&chain, "alice"), None);
+    assert_eq!(set_host(&mut chain, "alice", &[]), ok);
+    assert_eq!(host_row(&chain, "alice"), None);
+    assert_eq!(host_data_of(&mut chain, "alice"), None);
+    assert_eq!(auth_sequence_of(&mut chain, "alice"), before + 1);
+
+    // the bytes that are kept already: the row as it was, and the number
+    // moved
+    let kept = Some(HostRecord {
+        account: account("alice"),
+        data: vec![5, 6],
+    });
+    assert_eq!(set_host(&mut chain, "alice", &[5, 6]), ok);
+    assert_eq!(host_row(&chain, "alice"), kept);
+    assert_eq!(auth_sequence_of(&mut chain, "alice"), before + 2);
+    assert_eq!(set_host(&mut chain, "alice", &[5, 6]), ok);
+    assert_eq!(host_row(&chain, "alice"), kept);
+    assert_eq!(auth_sequence_of(&mut chain, "alice"), before + 3);
+}
+
+/// The arguments of every call of `checkAuthSys` of `service` that a
+/// transaction's trace holds, in the order the calls were made
+fn auth_questions_in(trace: &psibase::TransactionTrace, service: &str) -> Vec<Vec<u8>> {
+    fn within(trace: &psibase::ActionTrace, service: AccountNumber, out: &mut Vec<Vec<u8>>) {
+        if trace.action.service == service
+            && trace.action.method == MethodNumber::from("checkAuthSys")
+        {
+            out.push(trace.action.rawData[..].to_vec());
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                within(inner, service, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for trace in &trace.action_traces {
+        within(trace, account(service), &mut out);
+    }
+    out
+}
+
+// IN A BLOCK TRANSACT ASKS WHAT IT ASKED BEFORE. The auth interface
+// declares the sign-in as a last optional argument, and Transact, which
+// is the caller, names it as none: so the call it makes for a transaction
+// in a block is, byte for byte, the four arguments it was, with no new
+// bit in `flags`. No block's bytes and no block's answer move with the
+// gateway's facts. (The Rust transact; read from the transaction's trace.)
+#[test]
+fn transact_asks_an_auth_service_in_a_block_as_it_asked_before() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let mut chain = chain_of_alice("gateway-transact-asks");
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    // (the transaction's one action, of alice's)
+    let action = (account("accounts"), MethodNumber::from("getAuthOf"));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![auth_question(FIRST_AUTH_FLAG, "alice", action, &[], None)]
+    );
+}
+
+// AN OWNED ACCOUNT FOLLOWS ITS OWNER AT A GATEWAY. An account of
+// `auth-delg` is sent as by whoever its owner's auth service lets through:
+// the service passes the question on to the owner's. It passes both of
+// the gateway's facts on unchanged, the bit of `flags` and whose sign-in
+// the request carries. So where the owner is left to its host, the owned
+// account is sent as, at a node's gateway, under the OWNER's sign-in and
+// no other: not with none, not under another account's, and not under the
+// owned account's own (the owner decides, and the owner is not signed in).
+// In a block the answer is the yes it was.
+// The stored Rust module of auth-delg is asked directly: no road sets the
+// bit yet.
+
+/// A chain past its boot with alice and bob, who need no key, and two
+/// accounts of `auth-delg`: `carolina`, who is alice's, and `davidson`,
+/// who is carolina's.
+fn chain_of_owned_accounts(name: &str) -> Chain {
+    Chain::with_transact(name, transact_wasm(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let new = |name: &str| {
+            let mode = NewAccountMode::RequireNew;
+            let arguments = psio::to_pssz(&(account(name), account("auth-any"), mode));
+            action("accounts", "accounts", "newAccount", arguments)
+        };
+        let owned = |name: &str, owner: &str| {
+            let mode = NewAccountMode::RequireNew;
+            let arguments = psio::to_pssz(&(account(name), account(owner), mode));
+            action("alice", "auth-delg", "newAccount", arguments)
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("alice"),
+                new("bob"),
+                owned("carolina", "alice"),
+                owned("davidson", "carolina"),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    })
+}
+
+/// What `auth-delg` answers bob for `sender`, whose owner at the end of
+/// the line is alice, against what it is to answer: asked as before; with
+/// the bit by a caller that names no sign-in; with the bit and nobody
+/// signed in; with the bit and alice's sign-in; with the bit and
+/// `sender`'s own; with the bit and that of `other`. Each with the bit
+/// `flags` had before, and without. `when`: said of a difference.
+fn auth_delg_answers(
+    chain: &mut Chain,
+    sender: &str,
+    other: &str,
+    expected: [bool; 6],
+    when: &str,
+) {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    for flags in [0, FIRST_AUTH_FLAG] {
+        let gateway = flags | GATEWAY_FLAG;
+        let ask = |flags, signed_in| auth_question(flags, sender, NO_ACTION, &[], signed_in);
+        let ways = vec![
+            ("as before", ask(flags, None)),
+            ("the bit, four arguments", ask(gateway, None)),
+            ("the bit, nobody signed in", ask(gateway, Some(None))),
+            (
+                "the bit, the owner's sign-in",
+                ask(gateway, Some(Some("alice"))),
+            ),
+            ("the bit, its own sign-in", ask(gateway, Some(Some(sender)))),
+            (
+                "the bit, another's sign-in",
+                ask(gateway, Some(Some(other))),
+            ),
+        ];
+        let answers = asked_each_way(chain, "auth-delg", ways);
+        for ((way, answer), expected) in answers.into_iter().zip(expected) {
+            assert_eq!(
+                answer,
+                Ok(psio::to_pssz(&expected)),
+                "{sender} {when}, flags {flags:#x}, asked {way}"
+            );
+        }
+    }
+}
+
+#[test]
+fn auth_delg_passes_the_gateway_facts_on_to_the_owners_service() {
+    let mut chain = chain_of_owned_accounts("gateway-auth-delg");
+
+    // alice is open: so is what she owns, and what that owns
+    auth_delg_answers(&mut chain, "carolina", "bob", [true; 6], "of an open owner");
+    auth_delg_answers(
+        &mut chain,
+        "davidson",
+        "carolina",
+        [true; 6],
+        "of an open owner, at two steps",
+    );
+
+    // alice is left to her host
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    // yes as before; at a gateway, alice's sign-in and no other
+    const THE_OWNERS: [bool; 6] = [true, false, false, true, false, false];
+    auth_delg_answers(
+        &mut chain,
+        "carolina",
+        "bob",
+        THE_OWNERS,
+        "of an owner with host data",
+    );
+    // ... and through two services that pass the question on: carolina,
+    // who stands between, cannot send as davidson either
+    auth_delg_answers(
+        &mut chain,
+        "davidson",
+        "carolina",
+        THE_OWNERS,
+        "of an owner with host data, at two steps",
+    );
+}
+
+// WHAT A GATEWAY TELLS TRANSACT. A node runs a transaction that came to it
+// over HTTP twice before it is in any block: it asks whether the first
+// sender's auth service lets it in (`checkFirstAuth`), and it runs it on
+// trial (`execTrx`). Both actions take a new LAST OPTIONAL argument,
+// `gateway`: a record with one member, `signedIn`, whose sign-in the
+// request carries. A caller that names a gateway says by that alone that a
+// node's gateway asks: Transact then sets the bit in the `flags` of every
+// question it asks an auth service for that transaction and passes the
+// sign-in on with it. A caller that names none is answered as before, and
+// the entry a block's transactions are applied through names none.
+// The stored Rust modules of transact, auth-any and auth-delg; nothing
+// calls the two actions with a gateway yet, so they are sent here as a
+// node sends them.
+
+/// The record of what a gateway tells, as the library every caller links
+/// declares it
+use psibase::services::transact::Gateway;
+
+/// A gateway that tells whose sign-in a request carries: nobody's, or that
+/// of `signed_in`. (No gateway is `None` in its place.)
+fn gateway_told(signed_in: Option<&str>) -> Option<Gateway> {
+    Some(Gateway {
+        signedIn: signed_in.map(account),
+    })
+}
+
+/// The action the transactions of these tests are made of: `sender` asks
+/// the accounts service for its own auth service
+fn asks_its_auth_service(sender: &str) -> Action {
+    let arguments = psio::to_pssz(&(account(sender),));
+    action(sender, "accounts", "getAuthOf", arguments)
+}
+
+/// What [`asks_its_auth_service`] is to an auth service
+fn asked_action() -> (AccountNumber, MethodNumber) {
+    (account("accounts"), MethodNumber::from("getAuthOf"))
+}
+
+/// What Transact refuses a transaction with whose `sender` is not let
+/// through by its auth service
+fn no_authority_for(sender: &str) -> String {
+    // (a method is printed as its number reads: in lower case)
+    let method = MethodNumber::from("getAuthOf");
+    format!("Authorization for {sender} -> accounts::{method} failed")
+}
+
+/// `checkFirstAuth` of a transaction of these actions, asked by bob in a
+/// block after its start and told `gateway`: the trace of the call, and
+/// its answer or the text it failed with.
+fn first_auth_checked(
+    chain: &mut Chain,
+    actions: Vec<Action>,
+    gateway: Option<Gateway>,
+) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
+    let transaction = Transaction {
+        tapos: tapos_of(chain, 5),
+        actions,
+        claims: Vec::new(),
+    };
+    let id = psibase::sha256(&psio::to_pssz(&transaction));
+    let arguments = psio::to_pssz(&(id, transaction, gateway));
+    chain.call_started_traced("bob", "transact", "checkFirstAuth", arguments)
+}
+
+/// A trial run of a transaction of these actions (`execTrx`, as a node
+/// runs what is pushed to it) in a block after its start, told `gateway`:
+/// the trace of the run, and the text it failed with if it did. Nothing
+/// of the run is kept.
+fn tried(
+    chain: &mut Chain,
+    actions: Vec<Action>,
+    gateway: Option<Gateway>,
+) -> (psibase::TransactionTrace, Result<(), String>) {
+    let trx = signed(tapos_of(chain, 5), actions);
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let tc = TransactionContext::new(
+        &bc,
+        Rc::new(SignedTransaction::default()),
+        DbMode::speculative(),
+    );
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let result = tc.exec_non_trx_action(
+        0,
+        Action {
+            sender: AccountNumber::default(),
+            service: psibase::TRANSACTION_SERVICE,
+            method: MethodNumber::from("execTrx"),
+            rawData: psio::to_pssz(&(trx.transaction.clone(), true, gateway)).into(),
+        },
+    );
+    let trace = tc.take_trace();
+    tc.set_failed();
+    drop(session);
+    drop(tc);
+    chain.finish(bc);
+    (trace, result.map_err(|e| e.what()))
+}
+
+// THE FIRST SENDER'S AUTH SERVICE IS TOLD. `checkFirstAuth` with a gateway
+// asks the first sender's auth service with the bit and the gateway's
+// sign-in; with none it asks as it did. So an account that is left to its
+// host is let in at a gateway under its own sign-in alone, an open account
+// is let in as before, and an owned account follows its owner's sign-in
+// through the service that passes the question on.
+// The question itself is read from the trace, by its bytes.
+#[test]
+fn transact_tells_the_first_senders_auth_service_what_a_gateway_told_it() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-first-auth");
+    // alice is left to her host; bob is open; carolina is alice's
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let at_gateway = READ_ONLY_FLAG | GATEWAY_FLAG;
+
+    // (a caller that names no gateway sends the two arguments it sent)
+    let two = (psibase::Checksum256::default(), Transaction::default());
+    assert_eq!(
+        psio::to_pssz(&(two.0, two.1.clone(), None::<Gateway>)),
+        psio::to_pssz(&two)
+    );
+
+    // sender; its auth service; what the gateway told; whether it is let in
+    let cases: [(&str, &str, Option<Option<&str>>, bool); 12] = [
+        ("alice", "auth-any", None, true),
+        ("alice", "auth-any", Some(None), false),
+        ("alice", "auth-any", Some(Some("alice")), true),
+        ("alice", "auth-any", Some(Some("bob")), false),
+        ("bob", "auth-any", None, true),
+        ("bob", "auth-any", Some(None), true),
+        ("bob", "auth-any", Some(Some("bob")), true),
+        ("bob", "auth-any", Some(Some("alice")), true),
+        ("carolina", "auth-delg", None, true),
+        ("carolina", "auth-delg", Some(None), false),
+        ("carolina", "auth-delg", Some(Some("alice")), true),
+        ("carolina", "auth-delg", Some(Some("carolina")), false),
+    ];
+    for (sender, service, told, let_in) in cases {
+        let gateway = told.and_then(gateway_told);
+        let actions = vec![asks_its_auth_service(sender)];
+        let (trace, answer) = first_auth_checked(&mut chain, actions, gateway);
+        let when = format!("{sender}, the gateway told {told:?}");
+        // the one question, of the sender's own service
+        let flags = if told.is_some() {
+            at_gateway
+        } else {
+            READ_ONLY_FLAG
+        };
+        assert_eq!(
+            auth_questions_in(&trace, service),
+            vec![auth_question(flags, sender, asked_action(), &[], told)],
+            "{when}: the question"
+        );
+        let expected = if let_in {
+            yes.clone()
+        } else {
+            Err(no_authority_for(sender))
+        };
+        assert_eq!(answer, expected, "{when}");
+    }
+}
+
+// A TRIAL HOLDS EVERY SENDER TO WHAT THE GATEWAY TOLD, not the first alone:
+// a transaction's later actions are sent as their own senders, and each is
+// asked about with the bit and the same sign-in. So no signed-in account
+// carries an action of another account that is left to its host through a
+// node's gateway behind an action of its own.
+#[test]
+fn a_trial_holds_every_sender_to_what_the_gateway_told() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-trial");
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    // bob's action first, then alice's
+    let both = || vec![asks_its_auth_service("bob"), asks_its_auth_service("alice")];
+    let question = |flags: u32, sender: &str, told: Option<Option<&str>>| {
+        auth_question(flags, sender, asked_action(), &[], told)
+    };
+
+    // no gateway: it runs, asked as before
+    let (trace, result) = tried(&mut chain, both(), None);
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![
+            question(FIRST_AUTH_FLAG, "bob", None),
+            question(0, "alice", None)
+        ]
+    );
+
+    // a gateway and nobody signed in: alice's action is not let through
+    let (trace, result) = tried(&mut chain, both(), gateway_told(None));
+    assert_eq!(result, Err(no_authority_for("alice")));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![
+            question(FIRST_AUTH_FLAG | GATEWAY_FLAG, "bob", Some(None)),
+            question(GATEWAY_FLAG, "alice", Some(None))
+        ]
+    );
+
+    // ... nor under bob's sign-in, whose own action is the first
+    let (_, result) = tried(&mut chain, both(), gateway_told(Some("bob")));
+    assert_eq!(result, Err(no_authority_for("alice")));
+
+    // under alice's sign-in it runs: bob is open
+    let (trace, result) = tried(&mut chain, both(), gateway_told(Some("alice")));
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![
+            question(FIRST_AUTH_FLAG | GATEWAY_FLAG, "bob", Some(Some("alice"))),
+            question(GATEWAY_FLAG, "alice", Some(Some("alice")))
+        ]
+    );
+
+    // alice's action first: refused at the first question
+    let alice_first = || vec![asks_its_auth_service("alice"), asks_its_auth_service("bob")];
+    let (trace, result) = tried(&mut chain, alice_first(), gateway_told(Some("bob")));
+    assert_eq!(result, Err(no_authority_for("alice")));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![question(
+            FIRST_AUTH_FLAG | GATEWAY_FLAG,
+            "alice",
+            Some(Some("bob"))
+        )]
+    );
+}
+
+// A BLOCK NAMES NO GATEWAY. The entry a block's transactions are applied
+// through takes a transaction and nothing of a gateway, so Transact asks
+// for it as before: an account that is left to its host is sent as in a
+// block with no sign-in anywhere, and the question is the four arguments
+// with no new bit. What a node's gateway holds back is held back at that
+// node and in no block.
+#[test]
+fn a_block_names_no_gateway() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-block");
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    // (at a gateway with nobody signed in, the transaction is refused)
+    let (_, result) = tried(
+        &mut chain,
+        vec![asks_its_auth_service("alice")],
+        gateway_told(None),
+    );
+    assert_eq!(result, Err(no_authority_for("alice")));
+    // in a block it is applied
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![auth_question(
+            FIRST_AUTH_FLAG,
+            "alice",
+            asked_action(),
+            &[],
+            None
+        )]
+    );
+}
+
+// THE BOOT'S OWN ACTIONS FOR THE HOST'S ACCOUNT, ON A CHAIN. A boot whose
+// set holds auth-any sends the actions of `psibase::host_account_actions`
+// as one group. Here they are part of the boot of a chain that runs the
+// stored accounts and auth-any modules, exactly as the boot gives them,
+// and the chain is read back: `hosting` is an account on auth-any;
+// auth-any keeps for it the host data of a password account with no
+// password, the bytes the vectors of the sign-in rules have; a node's
+// gateway that names nobody, or another account, is told no about it, and
+// one that names its own sign-in is told yes (which no password makes).
+// On a chain whose boot did not make it, the name is nobody's to make:
+// seven characters.
+// (The fault: the boot sends the first action alone. Then the account is
+// open: no bytes are kept for it, and a gateway that names nobody is told
+// yes.)
+#[test]
+fn a_boots_actions_for_the_hosts_account_leave_it_to_no_sign_in() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    const HOST: &str = "hosting";
+    assert_eq!(account(HOST), psibase::HOST_ACCOUNT);
+    // A chain past its boot with alice and bob; `with_host`: the boot's
+    // own actions for the host's account are part of its boot
+    let booted = |name: &str, with_host: bool| {
+        Chain::with_transact(name, transact_wasm(), true, |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let new = |name: &str| {
+                let mode = NewAccountMode::RequireNew;
+                let arguments = psio::to_pssz(&(account(name), account("auth-any"), mode));
+                action("accounts", "accounts", "newAccount", arguments)
+            };
+            let mut actions = vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("alice"),
+                new("bob"),
+            ];
+            if with_host {
+                actions.extend(psibase::host_account_actions());
+            }
+            actions.push(action("transact", "transact", "finishBoot", Vec::new()));
+            push(bc, boot, actions).unwrap();
+        })
+    };
+    let mut chain = booted("gateway-boot-host", true);
+
+    // an account on auth-any (its number is 1: `setHost` moved it)
+    assert_eq!(
+        account_made(&mut chain, HOST),
+        Some((account("auth-any"), 1))
+    );
+    // ... whose host data is that of a password account with no password
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../psibase_signin/vectors/sign-in.json")).unwrap();
+    let text = vectors["host_data_with_no_password"].as_str().unwrap();
+    let no_password: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect();
+    assert!(!no_password.is_empty());
+    assert_eq!(
+        host_row(&chain, HOST),
+        Some(HostRecord {
+            account: account(HOST),
+            data: no_password.clone(),
+        })
+    );
+
+    // what a gateway is told about a transaction of the account. (With no
+    // gateway the answer is a block's: yes, as for every account that is
+    // left to its host.)
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let cases: [(Option<Option<&str>>, bool); 4] = [
+        (None, true),
+        (Some(None), false),
+        (Some(Some("bob")), false),
+        (Some(Some(HOST)), true),
+    ];
+    for (told, let_in) in cases {
+        let actions = vec![asks_its_auth_service(HOST)];
+        let (trace, answer) = first_auth_checked(&mut chain, actions, told.and_then(gateway_told));
+        let flags = if told.is_some() {
+            READ_ONLY_FLAG | GATEWAY_FLAG
+        } else {
+            READ_ONLY_FLAG
+        };
+        assert_eq!(
+            auth_questions_in(&trace, "auth-any"),
+            vec![auth_question(flags, HOST, asked_action(), &[], told)],
+            "the gateway told {told:?}: the question"
+        );
+        let expected = if let_in {
+            yes.clone()
+        } else {
+            Err(no_authority_for(HOST))
+        };
+        assert_eq!(answer, expected, "the gateway told {told:?}");
+    }
+
+    // A CHAIN WHOSE BOOT DID NOT MAKE IT: the name is refused to whoever
+    // asks for it later, at accounts and through auth-any
+    let mut bare = booted("gateway-boot-no-host", false);
+    assert_eq!(account_made(&mut bare, HOST), None);
+    const TOO_SHORT: &str = "account name must be at least 8 characters: hosting";
+    let asked = psio::to_pssz(&(
+        account(HOST),
+        account("auth-any"),
+        NewAccountMode::RequireNew,
+    ));
+    refused_by(
+        "accounts",
+        bare.call_started("alice", "accounts", "newAccount", asked),
+        TOO_SHORT,
+    );
+    refused_by(
+        "auth-any",
+        new_hosted(&mut bare, "alice", HOST, &no_password),
+        TOO_SHORT,
+    );
+    assert_eq!(account_made(&mut bare, HOST), None);
+    assert_eq!(host_row(&bare, HOST), None);
+}
+
+// THE NEW ARGUMENTS WHERE THEY ARE NOT WELL FORMED: three calls, the same
+// for the two forms of a service (for the C++ forms: "Transact: a gateway
+// that is not well formed" of Transact-test.cpp and "auth-any: a fifth
+// argument of the wrong size is refused" of AuthAny-test.cpp), with one
+// expectation each, a test for each here:
+// 1. a `gateway` with a member after `signedIn` that no reader knows yet
+//    is READ: the member a reader knows is taken and the later one is
+//    passed over (a record grows by optional members at its end);
+// 2. a `gateway` that is not in its shortest form is REFUSED. A last
+//    member that is absent is left out by whoever writes the bytes:
+//    nobody signed in is not an absent `signedIn` written in its place,
+//    and no gateway is not an absent `gateway` written in its place;
+// 3. a fifth argument of `checkAuthSys` that is not the eight bytes of an
+//    account is REFUSED.
+// A refusal is the entry's, before the action runs: "invalid argument
+// encoding for <method>: ", and then the codec's own words. The refusals
+// are asked for about bob, who is open: whatever is read in the argument's
+// place, he is let in, so only the reading of the bytes decides.
+// (The faults: `checkFirstAuth` declares no `gateway`, and `checkAuthSys`
+// no `signedIn`. Whatever bytes stand in that place are then passed over
+// as a later member is.)
+
+/// The entry's refusal of arguments it cannot read, for `method`
+fn not_read(result: Result<Vec<u8>, String>, method: &str, when: &str) {
+    // (a method is printed as its number reads: in lower case)
+    let words = format!(
+        "invalid argument encoding for {}: ",
+        MethodNumber::from(method)
+    );
+    let text = result.expect_err(when);
+    assert!(text.starts_with(&words), "{when}: {text:?}");
+}
+
+/// `checkFirstAuth` of a transaction of `sender`'s, asked by bob, with
+/// these bytes where the gateway stands. Bytes in that place are the
+/// gateway as written: a present gateway packs as its own bytes (held
+/// here for a gateway that every caller writes).
+fn first_auth_checked_with(
+    chain: &mut Chain,
+    sender: &str,
+    gateway: Vec<u8>,
+) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
+    let told = Gateway {
+        signedIn: Some(account("alice")),
+    };
+    let sample = (psibase::Checksum256::default(), Transaction::default());
+    assert_eq!(
+        psio::to_pssz(&(sample.0, sample.1.clone(), psio::to_pssz(&told))),
+        psio::to_pssz(&(sample.0, sample.1, Some(told)))
+    );
+    let transaction = Transaction {
+        tapos: tapos_of(chain, 5),
+        actions: vec![asks_its_auth_service(sender)],
+        claims: Vec::new(),
+    };
+    let id = psibase::sha256(&psio::to_pssz(&transaction));
+    let arguments = psio::to_pssz(&(id, transaction, gateway));
+    chain.call_started_traced("bob", "transact", "checkFirstAuth", arguments)
+}
+
+// 1. A LATER MEMBER IS PASSED OVER, and the member that is known is taken:
+// for alice, who is left to her host, the answer is that of her own
+// sign-in where the gateway names it, and a no where it names nobody.
+#[test]
+fn a_gateway_with_a_later_member_is_read_for_the_member_that_is_known() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-later-member");
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let alice = account("alice").value.to_le_bytes();
+    let at_gateway = READ_ONLY_FLAG | GATEWAY_FLAG;
+    let question = |told| auth_question(at_gateway, "alice", asked_action(), &[], Some(told));
+
+    // (a gateway as every caller writes it: one member, and the account)
+    let told = psio::to_pssz(&Gateway {
+        signedIn: Some(account("alice")),
+    });
+    assert_eq!(told, [&[1, 1][..], &alice[..]].concat());
+    let (trace, answer) = first_auth_checked_with(&mut chain, "alice", told);
+    assert_eq!(answer, yes);
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![question(Some("alice"))]
+    );
+
+    #[derive(psio::PsszPack)]
+    #[allow(non_snake_case)]
+    struct GatewayOfLater {
+        signedIn: Option<AccountNumber>,
+        more: Option<u32>,
+    }
+    let later = psio::to_pssz(&GatewayOfLater {
+        signedIn: Some(account("alice")),
+        more: Some(7),
+    });
+    // (two members written, the account, then the later member)
+    assert_eq!(
+        later,
+        [&[2, 2, 10][..], &alice[..], &[7, 0, 0, 0][..]].concat()
+    );
+    let (trace, answer) = first_auth_checked_with(&mut chain, "alice", later);
+    assert_eq!(answer, yes, "a later member beside alice's sign-in");
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![question(Some("alice"))]
+    );
+
+    let later = psio::to_pssz(&GatewayOfLater {
+        signedIn: None,
+        more: Some(7),
+    });
+    assert_eq!(later, [2, 2, 2, 7, 0, 0, 0]);
+    let (trace, answer) = first_auth_checked_with(&mut chain, "alice", later);
+    assert_eq!(
+        answer,
+        Err(no_authority_for("alice")),
+        "a later member and nobody signed in"
+    );
+    assert_eq!(auth_questions_in(&trace, "auth-any"), vec![question(None)]);
+}
+
+// 2. NOT THE SHORTEST FORM: refused, and nothing is asked.
+#[test]
+fn a_gateway_that_is_not_in_its_shortest_form_is_refused() {
+    let mut chain = chain_of_owned_accounts("gateway-not-shortest");
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    // (the shortest form of a gateway that names nobody is taken)
+    let nobody = psio::to_pssz(&Gateway { signedIn: None });
+    assert_eq!(nobody, [0]);
+    let (_, answer) = first_auth_checked_with(&mut chain, "bob", nobody);
+    assert_eq!(answer, yes);
+
+    let longer: [(&str, Vec<u8>); 2] = [
+        // (one member written, and it is absent)
+        ("nobody signed in, written as an absent member", vec![1, 1]),
+        ("no gateway, written as an absent argument", Vec::new()),
+    ];
+    for (when, gateway) in longer {
+        let (trace, answer) = first_auth_checked_with(&mut chain, "bob", gateway);
+        not_read(answer, "checkFirstAuth", when);
+        assert_eq!(
+            auth_questions_in(&trace, "auth-any"),
+            Vec::<Vec<u8>>::new(),
+            "{when}"
+        );
+    }
+}
+
+// 3. THE FIFTH ARGUMENT OF `checkAuthSys`, asked of auth-any about bob
+// with these bytes where the sign-in stands: eight bytes are an account,
+// and no other size is.
+#[test]
+fn a_fifth_argument_that_is_not_the_bytes_of_an_account_is_refused() {
+    let mut chain = chain_of_owned_accounts("gateway-fifth-argument");
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let alice = account("alice").value.to_le_bytes();
+    let asked = |chain: &mut Chain, signed_in: &[u8]| {
+        let (sender, claims) = (account("bob"), Vec::<Claim>::new());
+        let arguments = psio::to_pssz(&(
+            GATEWAY_FLAG,
+            sender,
+            asked_action(),
+            claims,
+            signed_in.to_vec(),
+        ));
+        (
+            arguments.clone(),
+            chain.call_started("bob", "auth-any", "checkAuthSys", arguments),
+        )
+    };
+    // (eight bytes in that place are the argument: alice's sign-in)
+    let (arguments, answer) = asked(&mut chain, &alice);
+    assert_eq!(
+        arguments,
+        auth_question(
+            GATEWAY_FLAG,
+            "bob",
+            asked_action(),
+            &[],
+            Some(Some("alice"))
+        )
+    );
+    assert_eq!(answer, yes);
+
+    let nine = [&alice[..], &[0][..]].concat();
+    let wrong: [(&str, &[u8]); 4] = [
+        ("one byte", &alice[..1]),
+        ("four bytes", &alice[..4]),
+        ("seven bytes", &alice[..7]),
+        ("nine bytes", &nine),
+    ];
+    for (when, signed_in) in wrong {
+        let (_, answer) = asked(&mut chain, signed_in);
+        not_read(answer, "checkAuthSys", when);
+    }
+}
+
+// SIGNING OUT EVERYWHERE. `accounts.signOut` moves the sender's own number
+// (`authSequence`) by one and says so to the account (the UI event that
+// every write of the number emits). A sign-in's token is held to the
+// number, so every sign-in of the account made before ends, on every node
+// that has the block. It takes no argument: the account is the sender, and
+// nobody moves another account's number by it. Whatever auth service the
+// account has: the number is the accounts service's own.
+// THAT THE NUMBER MOVES AND IS SAID IS ALL THAT IS SHOWN HERE: no token is
+// made and none is refused.
+#[test]
+fn sign_out_moves_the_senders_number_by_one_and_says_so() {
+    let mut chain = auth_sig_chain_of_one_keyholder("sign-out", &k1_key(55), &k1_key(56));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let everybody = ["alice", "bob", "keyholder"];
+    let numbers = |chain: &mut Chain| everybody.map(|name| auth_sequence_of(chain, name));
+
+    // (the name is kept as it reads, in lower case, and not as a hash)
+    let number = MethodNumber::from("signOut");
+    assert!(!number.is_hashed());
+    assert_eq!(number.to_string(), "signout");
+
+    let before = numbers(&mut chain);
+
+    // alice: her number by one, said to her, and nobody else's
+    assert_eq!(
+        chain.call_started("alice", "accounts", "signOut", Vec::new()),
+        ok
+    );
+    assert_eq!(auth_seq_moved(&chain), [account("alice")]);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 1, before[1], before[2]],
+        "after alice signed out"
+    );
+
+    // again: by one each time
+    assert_eq!(
+        chain.call_started("alice", "accounts", "signOut", Vec::new()),
+        ok
+    );
+    assert_eq!(auth_seq_moved(&chain), [account("alice")]);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 2, before[1], before[2]],
+        "after alice signed out again"
+    );
+
+    // an account whose key decides signs out the same way
+    assert_eq!(
+        chain.call_started("keyholder", "accounts", "signOut", Vec::new()),
+        ok
+    );
+    assert_eq!(auth_seq_moved(&chain), [account("keyholder")]);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 2, before[1], before[2] + 1],
+        "after keyholder signed out"
+    );
+
+    // a sender that is no account: refused, and nothing is said
+    refused_by(
+        "accounts",
+        chain.call_started("zed", "accounts", "signOut", Vec::new()),
+        "account zed does not exist",
+    );
+    assert_eq!(auth_seq_moved(&chain), []);
+    assert_eq!(
+        numbers(&mut chain),
+        [before[0] + 2, before[1], before[2] + 1],
+        "after a refusal"
+    );
+}
+
+// AN ACCOUNT MADE WITH ITS HOST DATA, IN ONE ACTION. `auth-any.newAccount`
+// makes an account on auth-any together with its row, so the account is
+// left to its host from the start: a gateway that names no sign-in is told
+// no about it in the block that made it. Made by two actions
+// (`accounts.newAccount`, then its own `setHost`) it is open between them.
+// Empty data, more than the bound and a name that is an account already
+// are refused, and a refusal leaves no account and no row. `newNamed` is
+// the same for a name that is kept by its spelling.
+// The stored Rust module of auth-any, through the Rust accounts service.
+
+/// `sender` has `auth-any` make the account `name` with `data`
+fn new_hosted(chain: &mut Chain, sender: &str, name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let arguments = psio::to_pssz(&(account(name), data.to_vec()));
+    chain.call_started(sender, "auth-any", "newAccount", arguments)
+}
+
+/// The row of `name` in the accounts service, as it answers bob: its auth
+/// service and its number
+fn account_made(chain: &mut Chain, name: &str) -> Option<(AccountNumber, u64)> {
+    let arguments = psio::to_pssz(&(account(name),));
+    let answer = chain.call_started("bob", "accounts", "getAccount", arguments);
+    psio::from_pssz::<Option<Account>>(&answer.unwrap())
+        .unwrap()
+        .map(|row| (row.authService, row.authSequence))
+}
+
+#[test]
+fn auth_any_makes_an_account_with_its_host_data_in_one_action() {
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-any-new", &k1_key(57), &k1_key(58));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    const NEW: &str = "hostedone";
+    let kept = |name: &str, data: &[u8]| {
+        Some(HostRecord {
+            account: account(name),
+            data: data.to_vec(),
+        })
+    };
+
+    // (the two names are kept as they read, in lower case, and not as a
+    // hash of them)
+    for name in ["newAccount", "newNamed"] {
+        let number = MethodNumber::from(name);
+        assert!(!number.is_hashed(), "{name}");
+        assert_eq!(number.to_string(), name.to_lowercase());
+    }
+
+    // THE REFUSALS: no data, more than the bound, a name that is an
+    // account. None leaves an account or a row.
+    refused_by(
+        "auth-any",
+        new_hosted(&mut chain, "alice", NEW, &[]),
+        "no host data: an account made here is left to its host",
+    );
+    let most: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
+    let mut more = most.clone();
+    more.push(7);
+    refused_by(
+        "auth-any",
+        new_hosted(&mut chain, "alice", NEW, &more),
+        "host data is at most 2048 bytes",
+    );
+    // (`keyholder` is on auth-sig and has no host data: none is left
+    // behind for it by a refusal)
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", "keyholder", &[1]),
+        "account already exists",
+    );
+    assert_eq!(account_made(&mut chain, NEW), None);
+    assert_eq!(host_row(&chain, NEW), None);
+    assert_eq!(host_row(&chain, "keyholder"), None);
+    assert_eq!(
+        account_made(&mut chain, "keyholder"),
+        Some((account("auth-sig"), 0))
+    );
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "after a refusal");
+
+    // MADE: on auth-any, with the bytes as they were given
+    let data = [0x00, 0xff, 0x7b, 0x22, 0x00];
+    assert_eq!(new_hosted(&mut chain, "alice", NEW, &data), ok);
+    assert_eq!(
+        account_made(&mut chain, NEW),
+        Some((account("auth-any"), 0))
+    );
+    assert_eq!(host_data_of(&mut chain, NEW), Some(data.to_vec()));
+    assert_eq!(host_row(&chain, NEW), kept(NEW, &data));
+    // ... and left to its host at once: its own sign-in and no other
+    auth_any_answers(
+        &mut chain,
+        NEW,
+        "alice",
+        LEFT_TO_ITS_HOST,
+        "made with host data",
+    );
+    // (nothing of whoever made it: alice is open as she was)
+    assert_eq!(host_row(&chain, "alice"), None);
+    auth_any_answers(&mut chain, "alice", NEW, OPEN, "who made the account");
+
+    // a second time: the name is an account, and its row stays
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", NEW, &[9]),
+        "account already exists",
+    );
+    assert_eq!(host_row(&chain, NEW), kept(NEW, &data));
+
+    // the bound itself is taken
+    assert_eq!(new_hosted(&mut chain, "bob", "hostedtwo", &most), ok);
+    assert_eq!(host_data_of(&mut chain, "hostedtwo"), Some(most.clone()));
+
+    // the rules of `accounts` for a new name hold: a short name is its
+    // own to make, and nothing is kept for it
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", "short", &[1]),
+        "account name must be at least 8 characters: short",
+    );
+    assert_eq!(host_row(&chain, "short"), None);
+
+    // BY ITS SPELLING, for a name that is not its own number
+    const SPELLED: &str = "abcdefghijklmnopqrstuvwx";
+    assert!(account(SPELLED).is_hashed());
+    let named = |name: &str| psio::to_pssz(&(name.to_string(), vec![5u8, 6]));
+    assert_eq!(
+        chain.call_started("alice", "auth-any", "newNamed", named(SPELLED)),
+        ok
+    );
+    assert_eq!(
+        account_made(&mut chain, SPELLED),
+        Some((account("auth-any"), 0))
+    );
+    assert_eq!(host_row(&chain, SPELLED), kept(SPELLED, &[5, 6]));
+    auth_any_answers(
+        &mut chain,
+        SPELLED,
+        "alice",
+        LEFT_TO_ITS_HOST,
+        "made by its spelling",
+    );
+    // ... and a name that is its own number is not taken there
+    refused_by(
+        "auth-any",
+        chain.call_started("alice", "auth-any", "newNamed", named("hostedtri")),
+        "expected a hashed account name",
+    );
+    assert_eq!(account_made(&mut chain, "hostedtri"), None);
+    assert_eq!(host_row(&chain, "hostedtri"), None);
+}
+
+// A SUBACCOUNT OF `auth-any` IS NOBODY'S TO MAKE THERE. `accounts` holds a
+// numbered name to one rule: its sender is the name's base. `auth-any`
+// makes an account by asking `accounts` as itself, so for a numbered name
+// of ITS OWN that rule would pass for whoever asked. It refuses such a
+// name itself, before anything is kept, with the words `accounts` has for
+// a numbered name.
+// FAULT (before this change, found by the second reading of it): any
+// account had `auth-any` make `auth-any+1` to `auth-any+255`, each with
+// host data of the asker's choice.
+#[test]
+fn auth_any_makes_no_subaccount_of_its_own_name() {
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-any-sub", &k1_key(59), &k1_key(60));
+    const WORDS: &str = "Subaccounts can only be created by the primary account";
+    for name in ["auth-any+1", "auth-any+2", "auth-any+255"] {
+        // (the service's own number, with a number of 1 to 255 in its
+        // last byte)
+        assert_eq!(account(name).base(), account("auth-any"));
+        assert!(account(name).is_subaccount());
+        // THE FAULT
+        refused_by(
+            "auth-any",
+            new_hosted(&mut chain, "alice", name, &[1, 2, 3]),
+            WORDS,
+        );
+        assert_eq!(account_made(&mut chain, name), None, "{name}");
+        assert_eq!(host_row(&chain, name), None, "{name}");
+    }
+
+    // A numbered name of ANOTHER account: refused by `accounts` in the
+    // same words, whoever asks, the base itself included (who asks
+    // `accounts` here is `auth-any`, not the base). No row stays.
+    for sender in ["bob", "alice"] {
+        refused_by(
+            "accounts",
+            new_hosted(&mut chain, sender, "alice+1", &[1, 2, 3]),
+            WORDS,
+        );
+        assert_eq!(account_made(&mut chain, "alice+1"), None);
+        assert_eq!(host_row(&chain, "alice+1"), None);
+    }
+
+    // (and a name that is no numbered name is made as before)
+    assert_eq!(
+        new_hosted(&mut chain, "alice", "hostedone", &[1, 2, 3]),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        account_made(&mut chain, "hostedone"),
+        Some((account("auth-any"), 0))
+    );
+}
+
+// WHAT ELSE A NEW NAME IS REFUSED FOR THERE. The rules of `accounts` hold
+// for a name made through `auth-any`: a name that starts with `x-` is not
+// made, by its number or by its spelling. And `newNamed` is `newAccount`
+// in every refusal of the data: none, and more than the bound. A spelling
+// is looked at before the data: one that is no name, or a name that is
+// its own number, is refused for that whatever data comes with it. (No
+// spelling is a numbered name of `auth-any`: a spelling holds no `+`, and
+// a name kept by its spelling is not `auth-any`'s.) None of these leaves
+// an account or a row.
+#[test]
+fn auth_any_refuses_a_new_name_by_its_spelling_as_by_its_number() {
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-any-named", &k1_key(61), &k1_key(62));
+    const FOR_PROVIDERS: &str = "The 'x-' account prefix is reserved for infrastructure providers";
+    const NO_DATA: &str = "no host data: an account made here is left to its host";
+    const TOO_MUCH: &str = "host data is at most 2048 bytes";
+    const NO_SPELLING: &str = "expected a hashed account name";
+    // a name kept by its spelling
+    const SPELLED: &str = "abcdefghijklmnopqrstuvwx";
+    assert!(account(SPELLED).is_hashed());
+    let named = |chain: &mut Chain, name: &str, data: &[u8]| {
+        let arguments = psio::to_pssz(&(name.to_string(), data.to_vec()));
+        chain.call_started("alice", "auth-any", "newNamed", arguments)
+    };
+    let nothing_of = |chain: &mut Chain, name: &str| {
+        assert_eq!(account_made(chain, name), None, "{name}");
+        assert_eq!(host_row(chain, name), None, "{name}");
+    };
+
+    // `x-`: by its number (a name that is its own number) ...
+    const A_PROVIDERS: &str = "x-notify";
+    assert!(!account(A_PROVIDERS).is_hashed());
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", A_PROVIDERS, &[1]),
+        FOR_PROVIDERS,
+    );
+    nothing_of(&mut chain, A_PROVIDERS);
+    // ... and by its spelling
+    const A_PROVIDERS_SPELLED: &str = "x-abcdefghijklmnopqrstuv";
+    assert!(account(A_PROVIDERS_SPELLED).is_hashed());
+    refused_by(
+        "accounts",
+        named(&mut chain, A_PROVIDERS_SPELLED, &[1]),
+        FOR_PROVIDERS,
+    );
+    nothing_of(&mut chain, A_PROVIDERS_SPELLED);
+
+    // `newNamed` with no data, and with more than the bound
+    refused_by("auth-any", named(&mut chain, SPELLED, &[]), NO_DATA);
+    let more = vec![7u8; 2049];
+    refused_by("auth-any", named(&mut chain, SPELLED, &more), TOO_MUCH);
+    nothing_of(&mut chain, SPELLED);
+
+    // a spelling that is no name: a capital, a numbered name, the text of
+    // a number, nothing, and more characters than a name has. Refused for
+    // the spelling, also where the data would be refused too.
+    let no_names = [
+        "Abcdefghijklmnopqrstuvwx",
+        "abcdefghijklmnopqrstuvwx+1",
+        "auth-any+1",
+        "#aaaaaaaaaaaab",
+        "",
+        "abcdefghijklmnopqrstuvwxy",
+    ];
+    for name in no_names {
+        for data in [&[1u8, 2][..], &[], &more] {
+            refused_by("auth-any", named(&mut chain, name, data), NO_SPELLING);
+        }
+    }
+    // (nothing was kept for any of them: the one name that is a number)
+    nothing_of(&mut chain, "abcdefghijklmnopqrstuvwx+1");
+    nothing_of(&mut chain, "auth-any+1");
+    // ... and a name that is its own number, with no data
+    refused_by("auth-any", named(&mut chain, "hostedtri", &[]), NO_SPELLING);
+    nothing_of(&mut chain, "hostedtri");
+
+    // (the spelling with data is made, as before)
+    assert_eq!(named(&mut chain, SPELLED, &[5, 6]), Ok(Vec::new()));
+    assert_eq!(
+        account_made(&mut chain, SPELLED),
+        Some((account("auth-any"), 0))
+    );
+}
+
+// THE TWO OTHER SERVICES THAT PASS THE QUESTION ON: `producers`, for the
+// producers' joint account, asks each producer's own auth service; and
+// `auth-multi`, for a shared account, asks the auth service of a member
+// that is an account. `producers` passes both of the gateway's facts on
+// unchanged, the bit of `flags` and whose sign-in the request carries, as
+// `auth-delg` does. `auth-multi` passes the bit on each time and the
+// sign-in as ONE thing a member is met by, asked about with no claim (the
+// tests after this one). So a producer, or a member, whose account is
+// left to its host is counted at a node's gateway under ITS OWN sign-in
+// and no other: not with none, not under the joint or shared account's
+// own, and not under another account's. In a block it is counted as
+// before.
+// The stored Rust modules are asked directly: no road sets the bit yet.
+
+/// What a service that passes the question on answers for `sender`, whose
+/// authority is that of the account `behind` it (a producer, a member),
+/// against what it is to answer: asked as before; with the bit by a caller
+/// that names no sign-in; with the bit and nobody signed in; with the bit
+/// and the sign-in of `behind`; with the bit and `sender`'s own; with the
+/// bit and that of `other`; and with no bit and the sign-in of `other`.
+/// Each with the bit `flags` had before, and without. `ask` puts a packed
+/// question to the service. `when`: said of a difference.
+fn passed_on_answers(
+    ask: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, String>,
+    sender: &str,
+    claims: &[Claim],
+    behind: &str,
+    other: &str,
+    expected: [bool; 7],
+    when: &str,
+) {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    for flags in [0, FIRST_AUTH_FLAG] {
+        let gateway = flags | GATEWAY_FLAG;
+        let question =
+            |flags, signed_in| auth_question(flags, sender, asked_action(), claims, signed_in);
+        let ways = [
+            ("as before", question(flags, None)),
+            ("the bit, four arguments", question(gateway, None)),
+            ("the bit, nobody signed in", question(gateway, Some(None))),
+            (
+                "the bit, the sign-in of who stands behind",
+                question(gateway, Some(Some(behind))),
+            ),
+            (
+                "the bit, its own sign-in",
+                question(gateway, Some(Some(sender))),
+            ),
+            (
+                "the bit, another's sign-in",
+                question(gateway, Some(Some(other))),
+            ),
+            (
+                "no bit, another's sign-in",
+                question(flags, Some(Some(other))),
+            ),
+        ];
+        for ((way, question), expected) in ways.into_iter().zip(expected) {
+            assert_eq!(
+                ask(question),
+                Ok(psio::to_pssz(&expected)),
+                "{sender} {when}, flags {flags:#x}, asked {way}"
+            );
+        }
+    }
+}
+
+/// Who stands behind is open: yes, however it is asked
+const BEHIND_IS_OPEN: [bool; 7] = [true; 7];
+
+/// Who stands behind is left to its host, in the order of
+/// [`passed_on_answers`]: yes as before; at a gateway, under the sign-in
+/// of who stands behind and no other; and yes where the bit is absent,
+/// whichever sign-in the call names.
+const BEHIND_IS_LEFT_TO_ITS_HOST: [bool; 7] = [true, false, false, true, false, false, true];
+
+// THE PRODUCERS. A chain whose one producer in office is the account
+// `hostprod`; the producers' joint account is asked about. (A chain of the
+// first kind of this file: its services are called directly, and the name
+// 0 makes its blocks.)
+#[test]
+fn producers_pass_the_gateway_facts_on_to_each_producers_service() {
+    let mut chain = Chain::new("gateway-producers");
+    const PRODUCER: &str = "hostprod";
+    const JOINT: &str = "producers+3";
+    let zero = AccountNumber::new(0);
+    accounts_to_seat(&mut chain, &[PRODUCER, "bob"]);
+
+    // `hostprod` is seated: a candidate with no key, and the one producer
+    // in office (the name 0) decides the set alone
+    let candidate = psio::to_pssz(&(String::new(), Claim::default(), Vec::<u8>::new()));
+    let registered = producers_act(&mut chain, 0, account(PRODUCER), "regCandidate", candidate);
+    assert_eq!(registered.answer, Ok(Vec::new()));
+    let set = Change::Set {
+        bft: false,
+        producers: BoundedList(vec![account(PRODUCER)]),
+    };
+    let decided = producers_act(&mut chain, 0, zero, "propose", psio::to_pssz(&(set,)));
+    decided.answer.expect("the one producer decides the set");
+    a_block_more(&mut chain);
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![account(PRODUCER)]);
+
+    let ask = |chain: &mut Chain, expected: [bool; 7], when: &str| {
+        passed_on_answers(
+            &mut |question| pr(chain, "bob", "checkAuthSys", question),
+            JOINT,
+            &[],
+            PRODUCER,
+            "bob",
+            expected,
+            when,
+        )
+    };
+
+    // the producer is open: the producers' account is what it was
+    ask(&mut chain, BEHIND_IS_OPEN, "of an open producer");
+
+    // the producer is left to its host
+    let data = psio::to_pssz(&(vec![1u8, 2, 3],));
+    assert_eq!(
+        chain.call(PRODUCER, "auth-any", "setHost", data),
+        Ok(Vec::new())
+    );
+    ask(
+        &mut chain,
+        BEHIND_IS_LEFT_TO_ITS_HOST,
+        "of a producer with host data",
+    );
+}
+
+// TWO PRODUCERS, ONE LEFT TO ITS HOST: what one sign-in counts for there.
+// Both producers are needed (two of two). `producers` asks each producer's
+// own service with the request's sign-in and counts every yes: one sign-in
+// is not paired with one producer, as `auth-multi` pairs it with one
+// member. So, with `hostprod` left to its host and seated
+// - beside an OPEN producer: the joint account is let through at a gateway
+//   under `hostprod`'s sign-in and no other;
+// - beside a producer that `hostprod` OWNS (`auth-delg`): that ONE sign-in
+//   is the yes of both, and it lets the joint account through alone. ONE
+//   SIGN-IN COUNTS FOR EVERY PRODUCER IT STANDS BEHIND, as one key does
+//   there in a block;
+// - beside a second producer that is left to its host: no sign-in is both
+//   producers', and at a gateway nothing lets the joint account through.
+// Where no gateway asks, the answer is the yes it was.
+// (The fault: `producers` passes no sign-in on. Then no sign-in lets the
+// joint account through at a gateway.)
+#[test]
+fn producers_count_one_sign_in_for_every_producer_it_stands_behind() {
+    const HOST: &str = "hostprod";
+    const OPEN: &str = "openprod";
+    const OWNED: &str = "ownedprod";
+    const OTHER: &str = "otherprod";
+    const JOINT: &str = "producers+3";
+    /// At a gateway nothing lets it through; yes where no gateway asks
+    const NO_SIGN_IN_IS_BOTH: [bool; 7] = [true, false, false, false, false, false, true];
+    let cases = [
+        (OPEN, BEHIND_IS_LEFT_TO_ITS_HOST, "beside an open producer"),
+        (
+            OWNED,
+            BEHIND_IS_LEFT_TO_ITS_HOST,
+            "beside a producer it owns",
+        ),
+        (
+            OTHER,
+            NO_SIGN_IN_IS_BOTH,
+            "beside a second producer left to its host",
+        ),
+    ];
+    for (second, expected, when) in cases {
+        let mut chain = Chain::with_transact(
+            &format!("gateway-two-producers-{second}"),
+            wat::parse_str(TRANSACT_WAT).unwrap(),
+            true,
+            |_| {},
+        );
+        let zero = AccountNumber::new(0);
+        accounts_to_seat(&mut chain, &[HOST, OPEN, OTHER, "bob"]);
+        // `ownedprod` is an account of auth-delg whose owner is `hostprod`
+        let owned = psio::to_pssz(&(account(OWNED), account(HOST), NewAccountMode::RequireNew));
+        let made = chain.call(HOST, "auth-delg", "newAccount", owned);
+        assert_eq!(made.map(|_| ()), Ok(()));
+        // `hostprod` and `otherprod` are left to their host
+        for left in [HOST, OTHER] {
+            let data = psio::to_pssz(&(vec![1u8, 2, 3],));
+            assert_eq!(
+                chain.call(left, "auth-any", "setHost", data),
+                Ok(Vec::new())
+            );
+        }
+
+        // the two are seated: candidates with no key, and the one producer
+        // in office (the name 0) decides the set alone
+        for name in [HOST, second] {
+            let candidate = psio::to_pssz(&(String::new(), Claim::default(), Vec::<u8>::new()));
+            let registered = producers_act(&mut chain, 0, account(name), "regCandidate", candidate);
+            assert_eq!(registered.answer, Ok(Vec::new()), "{name}");
+        }
+        let set = Change::Set {
+            bft: false,
+            producers: BoundedList(vec![account(HOST), account(second)]),
+        };
+        let decided = producers_act(&mut chain, 0, zero, "propose", psio::to_pssz(&(set,)));
+        decided.answer.expect("the one producer decides the set");
+        a_block_more(&mut chain);
+        a_block_more(&mut chain);
+        assert_eq!(names_in_force(&chain), vec![account(HOST), account(second)]);
+        // (both are needed)
+        assert_eq!(
+            pr(
+                &mut chain,
+                "bob",
+                "getThreshold",
+                psio::to_pssz(&(account(JOINT),))
+            ),
+            Ok(psio::to_pssz(&2u32))
+        );
+
+        passed_on_answers(
+            &mut |question| pr(&mut chain, "bob", "checkAuthSys", question),
+            JOINT,
+            &[],
+            HOST,
+            "bob",
+            expected,
+            when,
+        );
+    }
+}
+
+// A SHARED ACCOUNT. `team` is under `auth-multi` with one member that may
+// approve, the account `hostmember`, and one approval needed. Every
+// question here carries one claim, of a key that is nobody's: with no bit
+// the member is met by it (its service asks nothing in a block); with the
+// bit it is met by its own sign-in alone, and the claim counts for nothing.
+#[test]
+fn auth_multi_passes_the_gateway_facts_on_to_a_members_service() {
+    let first = k1_key(71);
+    let (mut chain, mut now) = multi_chain("gateway-auth-multi", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const MEMBER: &str = "hostmember";
+    plain_account(&mut chain, &mut now, MEMBER);
+    multi_team(
+        &mut chain,
+        &mut now,
+        TEAM,
+        &[key_member(genesis_hash(VERIFY_K1_WASM), &first.spki)],
+        1,
+    );
+    members_become(&mut chain, &mut now, &mut nonce, TEAM, &first, &[MEMBER], 1);
+
+    let claim = Claim {
+        verifier: checker(VERIFY_K1_WASM),
+        rawData: k1_key(72).spki.clone().into(),
+    };
+    let ask = |chain: &mut Chain, expected: [bool; 7], when: &str| {
+        passed_on_answers(
+            &mut |question| chain.call_started(MEMBER, "auth-multi", "checkAuthSys", question),
+            TEAM,
+            std::slice::from_ref(&claim),
+            MEMBER,
+            "bob",
+            expected,
+            when,
+        )
+    };
+
+    // the member is open: the shared account is what it was
+    ask(&mut chain, BEHIND_IS_OPEN, "of an open member");
+
+    // the member is left to its host
+    assert_eq!(set_host(&mut chain, MEMBER, &[1, 2, 3]), Ok(Vec::new()));
+    ask(
+        &mut chain,
+        BEHIND_IS_LEFT_TO_ITS_HOST,
+        "of a member with host data",
+    );
+}
+
+// ONE SIGN-IN IS ONE MEMBER, AND IT NEEDS NO KEY. Where a shared account's
+// own transaction is asked about, the things a member can be met by are
+// each KEY among the claims and, where a node's gateway asks and the
+// request carries a sign-in, that ONE sign-in. One thing counts for one
+// member. A member that is a stored key is met by a key only. A member that
+// is an account is asked about for a key with that key's claim alone and NO
+// sign-in named, and for the sign-in with NO claim. So at a gateway an
+// account that is left to its host is never met by a key, and is met by its
+// own sign-in with no claim at all; and one sign-in is one approval,
+// whatever accounts it stands behind (the same person in two capacities
+// approves twice by a proposal, not here). Where no gateway asks there is
+// no sign-in to pair with, whatever the call names: a block is applied
+// with no gateway.
+// FAULTS (before this change, found by the second reading of it): the
+// sign-in went along with every key's question, so one sign-in and two
+// keys that are nobody's were two approvals where the second member is an
+// account the first owns; and a question with no claim was refused before
+// any member was asked, so a member left to its host was not met by its
+// sign-in alone.
+// The stored Rust modules of auth-multi, auth-any and auth-delg.
+
+/// Makes `name` an account that is left to its host
+fn host_account(chain: &mut Chain, now: &mut i64, name: &str) {
+    plain_account(chain, now, name);
+    let data = psio::to_pssz(&(vec![1u8, 2, 3],));
+    let kept = by_itself(chain, now, action(name, "auth-any", "setHost", data));
+    assert_eq!(kept, Ok(Vec::new()));
+}
+
+/// Makes `name` an account of `auth-delg` whose owner is `owner`
+fn owned_account(chain: &mut Chain, now: &mut i64, name: &str, owner: &str) {
+    let mode = NewAccountMode::RequireNew;
+    let arguments = psio::to_pssz(&(account(name), account(owner), mode));
+    let made = by_itself(
+        chain,
+        now,
+        action(owner, "auth-delg", "newAccount", arguments),
+    );
+    assert_eq!(made.map(|_| ()), Ok(()));
+}
+
+/// Makes the shared account `team` whose members are these accounts,
+/// `needed` of them for a send ([`members_become`])
+fn team_of_accounts(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    team: &str,
+    names: &[&str],
+    needed: u8,
+) {
+    let first = k1_key(73);
+    let starts = [key_member(genesis_hash(VERIFY_K1_WASM), &first.spki)];
+    multi_team(chain, now, team, &starts, 1);
+    members_become(chain, now, nonce, team, &first, names, needed);
+}
+
+/// The claim a transaction carries for this K1 key
+fn k1_claim(key: &Key) -> Claim {
+    Claim {
+        verifier: checker(VERIFY_K1_WASM),
+        rawData: key.spki.clone().into(),
+    }
+}
+
+/// Two claims of keys that are nobody's
+fn claims_of_nobody() -> [Claim; 2] {
+    [k1_claim(&k1_key(74)), k1_claim(&k1_key(75))]
+}
+
+/// What `auth-multi` answers about a send of the shared account `team`,
+/// asked outright as anybody may ask it: with these flags, these claims
+/// and this sign-in named (`None`: nobody's)
+fn shared_account_asked(
+    chain: &mut Chain,
+    team: &str,
+    flags: u32,
+    claims: &[Claim],
+    signed_in: Option<&str>,
+) -> Result<bool, String> {
+    let question = auth_question(flags, team, asked_action(), claims, Some(signed_in));
+    chain
+        .call_started(team, "auth-multi", "checkAuthSys", question)
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+}
+
+// THE FIRST FAULT, as the second reading gave it: `team` needs two of its
+// two members, `hostmember`, who is left to its host, and `hostowned`, an
+// account of `auth-delg` that `hostmember` owns. One sign-in as
+// `hostmember` is yes for each of them asked by itself, and it is ONE
+// approval.
+#[test]
+fn auth_multi_counts_one_sign_in_for_one_member() {
+    let (mut chain, mut now) = multi_chain("gateway-multi-one-sign-in", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const EITHER: &str = "teameither";
+    const HOST: &str = "hostmember";
+    const OWNED: &str = "hostowned";
+    host_account(&mut chain, &mut now, HOST);
+    owned_account(&mut chain, &mut now, OWNED, HOST);
+    let both = [HOST, OWNED];
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &both, 2);
+    // (the same two members, one needed)
+    team_of_accounts(&mut chain, &mut now, &mut nonce, EITHER, &both, 1);
+    let [c1, c2] = claims_of_nobody();
+    let two = [c1.clone(), c2];
+    let mut ask = |team: &str, flags: u32, claims: &[Claim], signed_in: Option<&str>| {
+        shared_account_asked(&mut chain, team, flags, claims, signed_in)
+    };
+
+    // THE FAULT: one sign-in and two claims of keys that are nobody's
+    assert_eq!(
+        ask(TEAM, GATEWAY_FLAG, &two, Some(HOST)),
+        Ok(false),
+        "two claims of nobody's and the one sign-in"
+    );
+    // ... and with one such claim, and with none: the sign-in is one
+    // thing, and it is met by one member
+    assert_eq!(
+        ask(TEAM, GATEWAY_FLAG, &[c1.clone()], Some(HOST)),
+        Ok(false),
+        "one claim of nobody's and the one sign-in"
+    );
+    assert_eq!(
+        ask(TEAM, GATEWAY_FLAG, &[], Some(HOST)),
+        Ok(false),
+        "the one sign-in alone"
+    );
+    // (each of the two is met by that sign-in: where one is needed it is
+    // enough, with no claim)
+    assert_eq!(
+        ask(EITHER, GATEWAY_FLAG, &[], Some(HOST)),
+        Ok(true),
+        "one needed"
+    );
+    // (the owned account's own sign-in is nobody's approval: its owner
+    // decides)
+    assert_eq!(
+        ask(EITHER, GATEWAY_FLAG, &two, Some(OWNED)),
+        Ok(false),
+        "one needed, the owned account's sign-in"
+    );
+
+    // IN A BLOCK, AS BEFORE: no gateway asks, each member's service says
+    // yes for any claim, and two keys are two members
+    assert_eq!(ask(TEAM, 0, &two, None), Ok(true), "a block, two claims");
+    assert_eq!(ask(TEAM, 0, &[c1], None), Ok(false), "a block, one claim");
+}
+
+// THE SECOND FAULT: `team` needs its one member, who is left to its host.
+// A transaction of a password account carries no claim and no signature:
+// the member is met by its own sign-in with no claim.
+#[test]
+fn auth_multi_meets_a_host_member_by_its_sign_in_with_no_claim() {
+    let (mut chain, mut now) = multi_chain("gateway-multi-no-claim", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    const OTHER: &str = "otherhost";
+    host_account(&mut chain, &mut now, HOST);
+    host_account(&mut chain, &mut now, OTHER);
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &[HOST], 1);
+    let mut ask = |signed_in: Option<&str>| {
+        shared_account_asked(&mut chain, TEAM, GATEWAY_FLAG, &[], signed_in)
+    };
+
+    // THE FAULT
+    assert_eq!(ask(Some(HOST)), Ok(true), "the member's own sign-in");
+    // nobody's sign-in, another account's, and the shared account's own
+    assert_eq!(ask(None), Ok(false), "nobody signed in");
+    assert_eq!(ask(Some(OTHER)), Ok(false), "another's sign-in");
+    assert_eq!(ask(Some(TEAM)), Ok(false), "the shared account's own");
+}
+
+// A KEY AND A SIGN-IN ARE TWO THINGS: `team` needs two of its two members,
+// `hostmember`, who is left to its host, and a key. The key's claim meets
+// the key, the sign-in meets the account: two approvals. Without the
+// sign-in a second key meets nobody: at a gateway the account is not met
+// by a key.
+#[test]
+fn auth_multi_pairs_a_sign_in_with_one_member_and_a_key_with_another() {
+    let first = k1_key(73);
+    let (mut chain, mut now) = multi_chain("gateway-multi-key-and-sign-in", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    const OTHER: &str = "otherhost";
+    host_account(&mut chain, &mut now, HOST);
+    host_account(&mut chain, &mut now, OTHER);
+    let starts = [key_member(genesis_hash(VERIFY_K1_WASM), &first.spki)];
+    multi_team(&mut chain, &mut now, TEAM, &starts, 1);
+    assert_eq!(
+        accounts_join_the_first_key(&mut chain, &mut now, &mut nonce, TEAM, &first, &[HOST], 2),
+        Some((vec![(Some(account(HOST)), false), (None, true)], 2, 2))
+    );
+    let (of_the_key, [of_nobody, _]) = (k1_claim(&first), claims_of_nobody());
+    let mut ask = |claims: &[Claim], signed_in: Option<&str>| {
+        shared_account_asked(&mut chain, TEAM, GATEWAY_FLAG, claims, signed_in)
+    };
+
+    // the key's claim and the account's sign-in: two
+    let the_key = [of_the_key.clone()];
+    assert_eq!(ask(&the_key, Some(HOST)), Ok(true), "the key, the sign-in");
+    // either alone: one
+    assert_eq!(ask(&the_key, None), Ok(false), "the key alone");
+    assert_eq!(ask(&[], Some(HOST)), Ok(false), "the sign-in alone");
+    // the key and another account's sign-in: one
+    assert_eq!(ask(&the_key, Some(OTHER)), Ok(false), "another's sign-in");
+    // the key and a key that is nobody's, with nobody signed in: at a
+    // gateway the account is not met by a key
+    let two_keys = [of_the_key, of_nobody.clone()];
+    assert_eq!(ask(&two_keys, None), Ok(false), "two keys, no sign-in");
+    // a key that is nobody's and the sign-in: the key member is met by its
+    // own key only
+    assert_eq!(
+        ask(&[of_nobody], Some(HOST)),
+        Ok(false),
+        "nobody's key, the sign-in"
+    );
+}
+
+// WHERE NO GATEWAY ASKS THERE IS NO SIGN-IN TO PAIR WITH, whatever the call
+// names: anybody may send this question as an action, with any sign-in
+// named, and that action runs in a block. And a block is as it was: a
+// member that is left to its host is met there by ANY key's claim (its
+// service asks nothing in a block), as an open account is.
+#[test]
+fn auth_multi_pairs_no_sign_in_where_no_gateway_asks() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let (mut chain, mut now) = multi_chain("gateway-multi-no-bit", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    host_account(&mut chain, &mut now, HOST);
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &[HOST], 1);
+    let [of_nobody, _] = claims_of_nobody();
+    for flags in [0, FIRST_AUTH_FLAG] {
+        let mut ask = |claims: &[Claim], signed_in: Option<&str>| {
+            shared_account_asked(&mut chain, TEAM, flags, claims, signed_in)
+        };
+        // a sign-in named and no claim: no
+        assert_eq!(ask(&[], Some(HOST)), Ok(false), "{flags:#x}, a sign-in");
+        assert_eq!(ask(&[], None), Ok(false), "{flags:#x}, nothing");
+        // one claim of a key that is nobody's: yes, as in a block today
+        let one = [of_nobody.clone()];
+        assert_eq!(ask(&one, None), Ok(true), "{flags:#x}, a claim");
+        assert_eq!(ask(&one, Some(HOST)), Ok(true), "{flags:#x}, both");
+    }
+}
+
+// A MEMBER THAT IS ITSELF A SHARED ACCOUNT is asked as any member that is an
+// account: for the sign-in with no claim, and the sign-in is one thing
+// there too. So one sign-in meets a member account that needs ONE of its
+// members and not one that needs TWO: neither where its two members are
+// each left to its host (`teampair`), nor where the second is an account
+// the first owns (`teamkin`), each of which that sign-in opens.
+#[test]
+fn auth_multi_counts_one_sign_in_once_inside_a_member_that_is_a_shared_account() {
+    let (mut chain, mut now) = multi_chain("gateway-multi-nested", Vec::new());
+    let mut nonce = 0u32;
+    const ONE: &str = "hostone";
+    const TWO: &str = "hosttwo";
+    const OWNED: &str = "hostowned";
+    // (inner account, its members, how many it needs; the account above it)
+    let teams: [(&str, [&str; 2], u8, &str); 3] = [
+        ("teameither", [ONE, TWO], 1, "overeither"),
+        ("teampair", [ONE, TWO], 2, "overpair"),
+        ("teamkin", [ONE, OWNED], 2, "overkin"),
+    ];
+    host_account(&mut chain, &mut now, ONE);
+    host_account(&mut chain, &mut now, TWO);
+    owned_account(&mut chain, &mut now, OWNED, ONE);
+    for (inner, members, needed, over) in teams {
+        team_of_accounts(&mut chain, &mut now, &mut nonce, inner, &members, needed);
+        team_of_accounts(&mut chain, &mut now, &mut nonce, over, &[inner], 1);
+    }
+    let two = claims_of_nobody();
+    // what each inner account and the account above it answer: with the
+    // sign-in alone, and with two claims of nobody's beside it
+    let mut answers = |signed_in: Option<&str>| {
+        teams.map(|(inner, _, _, over)| {
+            [inner, over].map(|team| {
+                let alone = shared_account_asked(&mut chain, team, GATEWAY_FLAG, &[], signed_in);
+                let beside = shared_account_asked(&mut chain, team, GATEWAY_FLAG, &two, signed_in);
+                assert_eq!(alone, beside, "{team} under {signed_in:?}");
+                alone.unwrap()
+            })
+        })
+    };
+    // (either, pair, kin), each as [the inner account, the one above it]
+    let (yes, no) = ([true, true], [false, false]);
+    assert_eq!(answers(Some(ONE)), [yes, no, no], "one sign-in");
+    assert_eq!(answers(Some(TWO)), [yes, no, no], "the other sign-in");
+    assert_eq!(answers(Some(OWNED)), [no, no, no], "the owned account's");
+    assert_eq!(answers(None), [no, no, no], "nobody signed in");
+}
+
+// THROUGH TRANSACT: a shared account's own transaction, as a node's
+// gateway asks about it before it runs it (`checkFirstAuth`) and tries it
+// (`execTrx`). `team` needs its one member, who is left to its host; the
+// transaction carries no claim. Transact asks `auth-multi` with the
+// gateway's two facts, and `auth-multi` asks the member's service for the
+// sign-in with no claim.
+#[test]
+fn a_shared_accounts_send_is_let_in_at_a_gateway_under_a_host_members_sign_in() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    let (mut chain, mut now) = multi_chain("gateway-multi-transact", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    // (who asks, and another account)
+    plain_account(&mut chain, &mut now, "bob");
+    host_account(&mut chain, &mut now, HOST);
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &[HOST], 1);
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let the_send = || vec![asks_its_auth_service(TEAM)];
+
+    // what the gateway told; whether the transaction is let in
+    let cases: [(Option<Option<&str>>, bool); 5] = [
+        (None, false),
+        (Some(None), false),
+        (Some(Some(HOST)), true),
+        (Some(Some(TEAM)), false),
+        (Some(Some("bob")), false),
+    ];
+    for (told, let_in) in cases {
+        let gateway = told.and_then(gateway_told);
+        let (trace, answer) = first_auth_checked(&mut chain, the_send(), gateway);
+        let when = format!("the gateway told {told:?}");
+        // the one question of Transact's, with no claim
+        let flags = if told.is_some() {
+            READ_ONLY_FLAG | GATEWAY_FLAG
+        } else {
+            READ_ONLY_FLAG
+        };
+        assert_eq!(
+            auth_questions_in(&trace, "auth-multi"),
+            vec![auth_question(flags, TEAM, asked_action(), &[], told)],
+            "{when}: the question"
+        );
+        // what the member's service is asked: about the member, with the
+        // flags whole, no claim and the sign-in; with no sign-in, nothing
+        let of_the_member = match told {
+            Some(Some(_)) => vec![auth_question(flags, HOST, asked_action(), &[], told)],
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            auth_questions_in(&trace, "auth-any"),
+            of_the_member,
+            "{when}: the member's question"
+        );
+        let expected = if let_in {
+            yes.clone()
+        } else {
+            Err(no_authority_for(TEAM))
+        };
+        assert_eq!(answer, expected, "{when}");
+    }
+
+    // the trial: it runs under the member's sign-in and under no other
+    let (_, result) = tried(&mut chain, the_send(), gateway_told(None));
+    assert_eq!(result, Err(no_authority_for(TEAM)));
+    let (_, result) = tried(&mut chain, the_send(), gateway_told(Some("bob")));
+    assert_eq!(result, Err(no_authority_for(TEAM)));
+    let (_, result) = tried(&mut chain, the_send(), gateway_told(Some(HOST)));
+    assert_eq!(result, Ok(()));
+}
+
+// ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
 // Rust service of a shared account (packages/system/MultiAuth/service;

@@ -2312,6 +2312,11 @@ pub mod service {
     //   producers'), this service says no. Any other chain of accounts
     //   that does not end is cut by the chain's limit of nested calls.
     // - A change of the producers that is pending changes nothing here.
+    // - What a node's gateway tells is passed on to each producer's
+    //   service unchanged: the bit of `flags`, and `signedIn`, whose
+    //   sign-in the request carries. So at a gateway a producer whose
+    //   account is left to its host is counted under its own sign-in and
+    //   no other; in a block it is counted as before.
     //
     // While the chain has no producers (its first block) nothing is needed.
     #[action]
@@ -2320,6 +2325,7 @@ pub mod service {
         sender: AccountNumber,
         action: ServiceMethod,
         claims: Vec<Claim>,
+        signedIn: Option<AccountNumber>,
     ) -> bool {
         if unsafe { ASKING_PRODUCERS } {
             return false;
@@ -2344,6 +2350,7 @@ pub mod service {
                     prod.name,
                     action.clone(),
                     claims.clone(),
+                    signedIn,
                 ) {
                     agreeing += 1;
                     if agreeing >= needed {

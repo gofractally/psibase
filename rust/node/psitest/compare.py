@@ -170,6 +170,7 @@ RUST_ONLY = {
     ("XSignup-test.wasm", "x-signup: a destination's fragment is cut off and the rest is carried"): CALL_VERIFY,
     ("XSignup-test.wasm", "x-signup: the operator is told what the inviting account holds and how many invites that funds"): CALL_VERIFY,
     ("XKeys-test.wasm", "x-keys asks as an account only for a service that proves it holds the account's key"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys does not ask as an account that is left to its host"): CALL_VERIFY,
     ("Transact-test.wasm", "Test login"): CALL_VERIFY,
     ("Transact-test.wasm", "A guest sign-in is refused where the key's checker account holds code without the verify flag"): CALL_VERIFY,
     # (the same, by reading: the cases of gofractally/psibase#2817 whose account or guest signs in by key)

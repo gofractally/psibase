@@ -222,11 +222,33 @@ namespace
       return supersededRefusal(id, *trx.transaction());
    }
 
-   bool validateTransaction(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
+   // WHO ASKS, at the two looks this node takes at a transaction before it
+   // is in any block (the first sender's auth service, and the trial): what
+   // Transact is told as `gateway`, and tells every auth service it asks.
+   //
+   // `gatewayPush`: a transaction a client pushed to this node over HTTP
+   // (POST /push_transaction, at transact's own host or through an app's,
+   // and a push that was held, when it is tried). The node's gateway asks,
+   // and NOBODY IS SIGNED IN: no sign-in is taken from the request. An
+   // account that is left to its host (auth-any, with host data) sends no
+   // action of such a transaction: its auth service says no to a gateway
+   // with nobody signed in. Every other account is answered as before.
+   //
+   // `noGateway`: what another node sent (`recv`: the gateway of the node
+   // it was pushed to has looked at it, and this node will apply the block
+   // that carries it with no gateway named), and what a service of this
+   // node made itself (`submit`).
+   constexpr std::optional<Gateway> gatewayPush{Gateway{}};
+   constexpr std::optional<Gateway> noGateway{};
+
+   // The first look. `gateway`: who asks (above).
+   bool validateTransaction(const Checksum256&                 id,
+                            psio::pssz_view<SignedTransaction> trx,
+                            const std::optional<Gateway>&      gateway)
    {
       if (auto words = ownRefusal(id, trx))
          abortMessage(*words);
-      return to<Transact>().checkFirstAuth(id, *trx.transaction());
+      return to<Transact>().checkFirstAuth(id, *trx.transaction(), gateway);
    }
 
    // Whether this node has the transaction already: it waits for its
@@ -2263,12 +2285,18 @@ namespace
    static_assert(maxPushedTransactionSize <= maxProofRowPushed,
                  "the proofs of a block are read up to a smaller transaction than can be pushed");
 
-   std::uint64_t scheduleSpeculative(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
+   // The trial. `gateway`: who asks (`gatewayPush`, `noGateway`), as the
+   // first look of this transaction was asked: the trial holds EVERY sender
+   // of the transaction to it, where the first look held the first.
+   std::uint64_t scheduleSpeculative(const Checksum256&                 id,
+                                     psio::pssz_view<SignedTransaction> trx,
+                                     const std::optional<Gateway>&      gateway)
    {
       // The call of execTrx is written into the call of post: one buffer.
       LazyActionBuilder<Transact> transact{RTransact::service, Transact::service};
-      auto runid = to<XRun>().post(RunMode::speculative, transact.execTrx(trx.transaction(), true),
-                                   std::chrono::seconds(1), MethodNumber{"onSpecTrx"});
+      auto                        runid =
+          to<XRun>().post(RunMode::speculative, transact.execTrx(trx.transaction(), true, gateway),
+                          std::chrono::seconds(1), MethodNumber{"onSpecTrx"});
       RTransact{}.open<SpeculativeTransactionTable>().put({id, runid});
       return runid;
    }
@@ -2355,11 +2383,14 @@ namespace
       to<HttpServer>().deferReply(client.socket);
    }
 
+   // `gateway`: who asks, for the trial: what the first look of this
+   // transaction was asked with (`gatewayPush`, `noGateway`).
    // `received`: it came from another producer (recv), which has sent it
    // to every producer: this node does not send it on.
    bool pushTransaction(const Checksum256&                 id,
                         psio::pssz_view<SignedTransaction> trx,
                         bool                               speculate,
+                        const std::optional<Gateway>&      gateway,
                         std::optional<TraceClientInfo>     client   = std::nullopt,
                         bool                               received = false)
    {
@@ -2441,7 +2472,8 @@ namespace
                Session{}.open<LateWaitTable>().put({id});
             continue;
          }
-         auto speculative = speculate ? std::optional{scheduleSpeculative(id, trx)} : std::nullopt;
+         auto speculative =
+             speculate ? std::optional{scheduleSpeculative(id, trx, gateway)} : std::nullopt;
          scheduleVerify(id, trx, false, speculative);
          queued = pending.get(id).has_value();
          Session{}.open<TransactionDataTable>().put(TransactionDataView{id, received, trx});
@@ -2936,8 +2968,9 @@ void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
    // service for every copy that arrived.
    if (isKnown(id, *trx.transaction()))
       return;
-   bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth, std::nullopt, true);
+   // (no gateway named: the node it was pushed to has looked at it)
+   bool enforceAuth = validateTransaction(id, trx, noGateway);
+   pushTransaction(id, trx, enforceAuth, noGateway, std::nullopt, true);
 }
 
 void RTransact::submit(psio::pssz_view<SignedTransaction> trx)
@@ -2946,8 +2979,10 @@ void RTransact::submit(psio::pssz_view<SignedTransaction> trx)
    check(getSender() == AccountNumber{"x-signup"}, "Wrong sender");
    auto packed      = trx.transaction().bytes();
    auto id          = psibase::sha256(packed.data(), packed.size());
-   bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth);
+   // (no gateway named: the node's own service made it, for the account
+   // the node's administrator named, and no request chose its sender)
+   bool enforceAuth = validateTransaction(id, trx, noGateway);
+   pushTransaction(id, trx, enforceAuth, noGateway);
 }
 
 // Looks at the held transactions. Run by x-timer when a block has ended
@@ -3072,8 +3107,12 @@ void RTransact::release(const Checksum256& id)
    // row is still there then, and onRelease, which is given this run's
    // trace, answers whoever waits with it. Whoever waits is in
    // TraceClientTable already.
-   bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth);
+   //
+   // It is a push over HTTP that is tried late, and is asked about as one:
+   // the node's gateway, and nobody signed in. (The account it was held
+   // for is whom the run is billed to and no sender's sign-in.)
+   bool enforceAuth = validateTransaction(id, trx, gatewayPush);
+   pushTransaction(id, trx, enforceAuth, gatewayPush);
 }
 
 void RTransact::onRelease(std::uint64_t id, psio::pssz_view<TransactionTrace> trace)
@@ -3809,8 +3848,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          if (auto words = ownRefusal(id, trx))
             return refused(*words);
          // Accepted, and nothing more is said: not tried yet.
-         bool enforceAuth = validateTransaction(id, trx);
-         pushTransaction(id, trx, enforceAuth);
+         bool enforceAuth = validateTransaction(id, trx, gatewayPush);
+         pushTransaction(id, trx, enforceAuth, gatewayPush);
          PushReply reply{.level   = std::string{levelName(PushLevel::none)},
                          .outcome = std::string{outcomeOk},
                          .id      = hexId(id)};
@@ -3851,8 +3890,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       }
       if (auto words = ownRefusal(id, trx))
          return refused(*words);
-      bool enforceAuth = validateTransaction(id, trx);
-      pushTransaction(id, trx, enforceAuth, std::move(client));
+      bool enforceAuth = validateTransaction(id, trx, gatewayPush);
+      pushTransaction(id, trx, enforceAuth, gatewayPush, std::move(client));
       return {};
    }
 
@@ -4010,16 +4049,21 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          // claim it carries run, up to the cap above, within the limits of
          // a run in the mode verify (doc/consensus/claims-build.md, 3.5).
          //
-         // An account on auth-any asks for no key: a request is signed in
-         // as it with no claim at all, and with claims unless code that
-         // one of them names says no.
+         // THE DOOR ASKS AS A GATEWAY, AND NOBODY IS SIGNED IN YET: the
+         // question carries `gatewayFlag` and no sign-in. An OPEN account
+         // on auth-any asks for no key: a request is signed in as it with
+         // no claim at all, and with claims unless code that one of them
+         // names says no. An account on auth-any that is left to its host
+         // is not signed in here at all: its auth service says no to a
+         // gateway with nobody signed in, and its sign-in is its host's to
+         // give. An auth service that goes by keys does not read the bit.
          auto account = to<Accounts>().getAccount(sender);
          if (!account)
             return make404("Account not found");
          Actor<AuthInterface> auth(RTransact::service, account->authService);
-         auto                 flags = AuthInterface::firstAuthFlag;
+         auto                 flags = AuthInterface::firstAuthFlag | AuthInterface::gatewayFlag;
          if (!auth.checkAuthSys(flags, sender, ServiceMethod{AccountNumber{}, MethodNumber{}},
-                                claims))
+                                claims, std::nullopt))
          {
             return make400("Login failed");
          }

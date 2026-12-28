@@ -779,6 +779,12 @@ namespace SystemService
       // Handles transactions coming over P2P. A transaction that was held
       // for a later block (push_transaction?after=N) is handed on when it
       // is released and not before: `after` does not travel between nodes.
+      //
+      // Transact is told of no gateway for it (`Gateway`): the gateway of
+      // the node it was pushed to has looked at it, and the block that
+      // carries it is applied with none named. What a client pushes to
+      // THIS node (push_transaction) is asked about as a gateway's, with
+      // nobody signed in, at the first look and in the trial.
       void recv(psio::pssz_view<psibase::SignedTransaction> transaction);
       // Takes a transaction from this node's own sign-up service (x-signup),
       // which had the node's sponsor key sign it, and handles it as recv
@@ -792,10 +798,12 @@ namespace SystemService
       // around all of that. x-signup is node-local code that the operator
       // installed, it is reached only through its own HTTP routes, and no
       // chain account can have its name (accounts refuses the `x-` prefix).
+      // No gateway is named for it either: no request chose its sender.
       void submit(psio::pssz_view<psibase::SignedTransaction> transaction);
       // The head has changed, or a held transaction's time is up (x-timer)
       void onHeld(std::uint64_t timer);
-      // Puts a held transaction through what a pushed one goes through
+      // Puts a held transaction through what a pushed one goes through,
+      // asked about as a pushed one is: a gateway's, with nobody signed in
       void release(const psibase::Checksum256& id);
       void onRelease(std::uint64_t id, psio::pssz_view<psibase::TransactionTrace> trace);
       // Callbacks used to track successful/expired transactions

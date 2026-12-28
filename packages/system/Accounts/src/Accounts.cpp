@@ -265,6 +265,21 @@ namespace SystemService
       }
    }
 
+   // SIGNING OUT EVERYWHERE: the sender's own number, by one. A sign-in's
+   // token is held to the number, so every sign-in of the account made
+   // before this ends. No argument: nobody moves another account's number
+   // by it.
+   void Accounts::signOut()
+   {
+      auto name         = getSender();
+      auto accountTable = open<AccountTable>();
+      auto accountRow   = accountTable.getIndex<0>().get(name);
+      check(accountRow.has_value(), "account " + name.str() + " does not exist");
+      ++accountRow->authSequence;
+      accountTable.put(*accountRow);
+      authSeqMoved(name);
+   }
+
    bool Accounts::exists(AccountNumber name)
    {
       return getAccount(name) != std::nullopt;

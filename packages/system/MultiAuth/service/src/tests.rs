@@ -17,7 +17,7 @@ use crate::{EXECUTED, EXPIRED, MAX_CLOSED, MAX_OPEN, MIN_LIFETIME, REJECTED, WIT
 use auth_multi_core::ui::{AuthMultiUi, MemberLevel, Method};
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
-use psibase::services::{accounts, auth_delegate, auth_sig, nft, transact};
+use psibase::services::{accounts, auth_any, auth_delegate, auth_sig, nft, transact};
 use psibase::*;
 
 pub const ALICE: AccountNumber = account!("alice");
@@ -933,7 +933,7 @@ fn the_nodes_first_check_lets_the_unsigned_send_in_only_when_something_is_approv
         chain.run_action(
             RunMode::RPC,
             false,
-            transact::Wrapper::pack_from(ASKER).checkFirstAuth(id, tx),
+            transact::Wrapper::pack_from(ASKER).checkFirstAuth(id, tx, None),
         )
     };
     let the_send = || vec![Wrapper::pack_from(BOARD).sendPreApproved(id)];
@@ -947,6 +947,78 @@ fn the_nodes_first_check_lets_the_unsigned_send_in_only_when_something_is_approv
     // Sent: nothing is approved any more, and it is not let in again.
     ok(send(&chain, BOARD, id));
     refused(first_check(the_send()), &no_authority(BOARD));
+    Ok(())
+}
+
+/// What the node's first check says of an unsigned transaction of
+/// `actions` that came through its gateway with `signed_in` signed in
+/// (`None`: nobody): `transact::checkFirstAuth` with what a gateway tells.
+fn first_check_at_a_gateway(
+    chain: &Chain,
+    actions: Vec<Action>,
+    signed_in: Option<AccountNumber>,
+) -> TransactionTrace {
+    chain.start_block();
+    let mut tx = Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut tx, 2);
+    let id = psibase::sha256(&psio::to_pssz(&tx));
+    let gateway = transact::Gateway {
+        signedIn: signed_in,
+    };
+    chain.run_action(
+        RunMode::RPC,
+        false,
+        transact::Wrapper::pack_from(ASKER).checkFirstAuth(id, tx, Some(gateway)),
+    )
+}
+
+// FAULT: at a node's gateway a member whose account is left to its host
+// (auth-any with host data) is not met by its own sign-in where the
+// transaction carries no claim: no member is asked. Or one sign-in is two
+// approvals where the second member is an account the first owns: the
+// sign-in goes along with every key's question.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn at_a_gateway_one_sign_in_is_one_member_and_needs_no_claim(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    for name in [ALICE, BOB, ASKER] {
+        open_account(&chain, name);
+    }
+    // Carol is alice's. `hostalone` needs alice; `hostpair` needs both.
+    owned_account(&chain, CAROL, ALICE);
+    let (alone, pair) = (account!("hostalone"), account!("hostpair"));
+    role(&chain, alone, &[ALICE], 1);
+    role(&chain, pair, &[ALICE, CAROL], 2);
+    // Alice is left to her host.
+    ok(push(
+        &chain,
+        vec![auth_any::Wrapper::pack_from(ALICE).setHost(vec![1, 2, 3])],
+        &[],
+    ));
+    let check = |team: AccountNumber, signed_in: Option<AccountNumber>| {
+        first_check_at_a_gateway(&chain, vec![mint(team, 741)], signed_in)
+    };
+
+    // One needed: alice's sign-in, with no claim.
+    ok(check(alone, Some(ALICE)));
+    // Nobody's sign-in, another's and the shared account's own are not.
+    refused(check(alone, None), &no_authority(alone));
+    refused(check(alone, Some(BOB)), &no_authority(alone));
+    refused(check(alone, Some(alone)), &no_authority(alone));
+    // Two needed, of alice and the account she owns: her one sign-in is
+    // one approval.
+    refused(check(pair, Some(ALICE)), &no_authority(pair));
+    // In a block no gateway asks: an unsigned transaction of the account
+    // is refused as it was, whoever is signed in anywhere.
+    refused(
+        push(&chain, vec![mint(alone, 742)], &[]),
+        &no_authority(alone),
+    );
+    assert_eq!(issuer_of(&chain, 742), None);
     Ok(())
 }
 
