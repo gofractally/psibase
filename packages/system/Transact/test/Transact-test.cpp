@@ -1688,6 +1688,97 @@ TEST_CASE("A service of the node, which has no account, is a session by the toke
    CHECK(whom(lookup(t, {bearer(token)})) == "x-admin");
 }
 
+// THE NODE'S TOKEN KEY IS ANSWERED ON THE NODE'S OWN ADMIN CONNECTION AND
+// TO NOBODY ELSE. `GET /jwt_key` answers the key that signs every sign-in
+// token of the node, and a session never gets the key that makes
+// sessions. So the route asks one thing, whether the request came on the
+// node's own admin connection, and never who is signed in: the token of
+// an account that is appointed an administrator of the node is refused,
+// and so is the token of the admin service itself, though each is an
+// admin's where a route goes by who is signed in (`/stats`).
+//
+// No answer of the route names an origin that may read it: no page is
+// meant to.
+//
+// WRITTEN, NOT BUILT OR RUN.
+TEST_CASE("The node's token key is answered on the node's own admin connection only, never to a "
+          "session")
+{
+   SignIns f;
+   auto&   t = f.t;
+   // A caller that is no admin by its connection
+   const HttpHeader remote{"X-Forwarded-For", "203.0.113.9"};
+   const HttpHeader fromSupervisor{"Origin", "https://supervisor.psibase.io"};
+   const HttpHeader fromAdminPage{"Origin", "https://x-admin.psibase.io"};
+   auto             ask = [&](std::string target, std::vector<HttpHeader> headers)
+   {
+      return t.http(HttpRequest{.host    = "transact.psibase.io",
+                                .method  = "GET",
+                                .target  = std::move(target),
+                                .headers = std::move(headers)});
+   };
+   auto status = [](const HttpReply& reply) { return static_cast<int>(reply.status); };
+   // The origins an answer says may read it, each followed by a space
+   auto readers = [](const HttpReply& reply)
+   {
+      std::string result;
+      for (const auto& header : reply.headers)
+         if (header.matches("Access-Control-Allow-Origin"))
+            result += header.value + " ";
+      return result;
+   };
+
+   // (c) THE NODE'S OWN ADMIN CONNECTION, which the tester's is: the key,
+   // for no origin to read
+   const auto own = ask("/jwt_key", {});
+   REQUIRE(status(own) == 200);
+   const auto key = own.body;
+   REQUIRE(key.size() == 16);
+   const auto ownForPage = ask("/jwt_key", {fromSupervisor});
+   CHECK(status(ownForPage) == 200);
+   CHECK(readers(ownForPage) == "");
+
+   // (a) AN ACCOUNT THAT IS APPOINTED AN ADMINISTRATOR OF THE NODE
+   const std::string appoint = R"({"account":"alice","admin":true})";
+   REQUIRE(status(t.http(HttpRequest{.host        = "x-admin.psibase.io",
+                                     .method      = "POST",
+                                     .target      = "/admin_accounts",
+                                     .contentType = "application/json",
+                                     .body = std::vector<char>(appoint.begin(), appoint.end())})) ==
+           200);
+   const auto alices = t.login(f.alice, f.getUser);
+   // (her session is an admin's where a route goes by who is signed in)
+   REQUIRE(status(ask("/stats", {remote, bearer(alices)})) == 200);
+   const auto toAlice = ask("/jwt_key", {remote, bearer(alices)});
+   CHECK(status(toAlice) == 403);
+   CHECK(replyText(toAlice) == "Not authorized");
+   CHECK(toAlice.body != key);
+   CHECK(readers(ask("/jwt_key", {remote, bearer(alices), fromSupervisor})) == "");
+
+   // (b) THE ADMIN SERVICE ITSELF, by the token made for it
+   const auto admins = tokenMadeFor(t, AccountNumber{"x-admin"});
+   REQUIRE(status(ask("/stats", {remote, bearer(admins)})) == 200);
+   const auto toAdmin = ask("/jwt_key", {remote, bearer(admins)});
+   CHECK(status(toAdmin) == 403);
+   CHECK(replyText(toAdmin) == "Not authorized");
+   CHECK(toAdmin.body != key);
+
+   // ONE REFUSAL, WHOEVER ASKS: nobody, and an account that is no
+   // administrator, are answered as the two above, for no origin to read
+   const auto bobs     = t.login(f.bob, f.getUser);
+   const auto toNobody = ask("/jwt_key", {remote, fromAdminPage});
+   CHECK(status(toNobody) == 403);
+   CHECK(replyText(toNobody) == "Not authorized");
+   CHECK(readers(toNobody) == "");
+   const auto toBob = ask("/jwt_key", {remote, bearer(bobs)});
+   CHECK(status(toBob) == 403);
+   CHECK(replyText(toBob) == "Not authorized");
+
+   // THE CONNECTION IS WHAT IS ASKED: on the node's own, a token that the
+   // request carries changes nothing
+   CHECK(ask("/jwt_key", {bearer(bobs)}).body == key);
+}
+
 // (ix) A SERVICE THAT HAS AN ACCOUNT. The token `login` makes for it
 // carries the number of the service's own row, read when the token is
 // made: it is a session at once, ends when that number moves, and one
