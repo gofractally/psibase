@@ -660,7 +660,6 @@ LISTED = together(
         packages/system/Producers/src/Producers.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, TEXT, '''
-        libraries/net/test/test_snapshot_tools.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
     '''),
