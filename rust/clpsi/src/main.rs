@@ -1688,6 +1688,14 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 brokerd::attach(&dir, hello, &start).await?
             {
                 if let Some(keep) = keep {
+                    // The new passphrase this terminal lent is kept HERE,
+                    // for the key the broker process names, when a locked
+                    // vault took that key in under it (`keep`): no session
+                    // ends for such a key, so nothing else would keep it.
+                    if let Some(lent) = lent.clone() {
+                        let store = keep::Keep::locate(&context.home);
+                        remote.keeps(Box::new(move |name| store.keep(name, &lent).map(|_| ())));
+                    }
                     // Only a key of this home's vault is answered for.
                     let vault = VaultClient::new(&context.home);
                     remote.lends(Box::new(move |name| {
@@ -1741,6 +1749,11 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         } else {
             tui::interactive(seat).await?
         };
+        // (What this terminal was told to keep during the session and
+        // could not: said now that the screen is the shell's again.)
+        for (name, why) in crate::signin::take_unkept() {
+            eprintln!("clpsi: the passphrase of {name}'s key could not be kept ({why}): when the vault has locked the key, sign in with your browser again");
+        }
         match outcome {
             tui::Outcome::Quit => return Ok(()),
             tui::Outcome::Lost(why) => {

@@ -442,8 +442,10 @@ protects the key at rest, not a session that is open.
   key where the account is managed, in the browser (with its owner key); a terminal that is still signed in then
   shows "<account>'s key was replaced: sign in again".
 - A key that the node does not take for the account (a hand-off of the wrong key) is put
-  aside, and what was kept for it is removed. A new hand-off for an account replaces the key
-  and what was kept for it.
+  aside, and what was kept for it is removed. A new hand-off for an account replaces the key.
+  Where clpsi already keeps a passphrase for that account's key, the new key goes under that
+  one and the store is not written again; a key the hand-off puts aside stays openable under
+  it until the sign-out. Only where nothing is kept is a new passphrase made and kept.
 - The broker process and the vault process never read or write what is kept. The terminal's
   process reads it and LENDS ONE: in its hello, what it keeps for the key the session signs
   with, and for no other key of the vault (a broker process acts for one account), with one
@@ -462,12 +464,20 @@ protects the key at rest, not a session that is open.
   the session, and the terminal's own process opens the next account's key.) No type that
   holds a passphrase is `Debug` (`keep::never_debug` makes a `derive(Debug)` on one a
   compile error), and none is written to the developer's log. When the broker
-  process has put a key under the lent new passphrase, it says so as the session ends, and
-  the terminal's process keeps it then. (Between those two moments, a fraction of a second,
-  the key is under a passphrase that only the two processes' memory holds: a terminal
-  killed exactly then leaves a key that is asked for and cannot be opened once the vault
-  locks; signing in with the browser again replaces it. Where one process does both, a guest
-  signing in or `--private`, the passphrase is kept BEFORE the key is put under it.)
+  process has put a key under the lent new passphrase and the key stays there, it tells
+  its terminal, and the terminal's process keeps the passphrase then, for that key and in
+  place of what it kept for it. Where the node took the sign-in, it says so as the session
+  ends. (Between those two moments, a fraction of a second, the key is under a passphrase
+  that only the two processes' memory holds: a terminal killed exactly then leaves a key
+  that is asked for and cannot be opened once the vault locks; signing in with the browser
+  again replaces it.) Where the vault was LOCKED and took the key in, no node is asked and
+  no session ends for the key: the broker process says so at once, with a `keep` record
+  that carries the key's name and no passphrase, and waits for no answer. (A terminal that
+  has gone before the record reached it leaves the key under a passphrase nobody keeps, as
+  above; a terminal of a clpsi from before this record passes over it, and its key is
+  asked for after the unlock, as it was.) A store that could not be written then is said
+  when the terminal's session ends. Where one process does both, a guest signing in or
+  `--private`, the passphrase is kept BEFORE the key is put under it.
 - NOT changed: the sign-in screen's "I have a key file" still takes a passphrase the user
   types, and so do `clpsi key generate` and `clpsi key import`.
 
