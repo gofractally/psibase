@@ -8640,6 +8640,27 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
         ),
         (Ok(()), answer(Some(id)))
     );
+    // THE SAME KEY UNDER A HASH THAT ONLY BEGINS LIKE ITS CHECKER'S: the
+    // first 8 bytes of the hash of the code `verify-k1` holds, and zeros
+    // after them. All 32 bytes are asked of a current checker, so the
+    // credential is not the active one. (No code has that hash, so the
+    // node refuses the proof; what is shown beside it is the service's
+    // own answer.) It fails where the hashes are compared by their first
+    // bytes.
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let not_held: Result<(), String> =
+        Err("the claim names code this chain does not hold".to_string());
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            look_alike(&k1),
+            active(),
+            &[&key]
+        ),
+        (not_held, answer(None))
+    );
     // THE FAULT: the same key, claimed with code that accepts everything.
     // The node takes the proof (that code said yes); the credential is
     // not the active one.
@@ -8702,6 +8723,51 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
             &[&p256_key]
         ),
         (Ok(()), answer(None))
+    );
+
+    // `checkAuthSys` BY THE SAME RULE, asked as transact asks it: with the
+    // one claim of a transaction whose sender is the credentials' account.
+    // A credential that allows one action of its issuer; the claim for its
+    // key under the hash of the code `verify-k1` holds is taken, and under
+    // a hash that only begins like that one it is refused in the rule's
+    // words. It fails where the hashes are compared by their first bytes:
+    // the look-alike is then taken as the checker's own.
+    let spender = k1_key(35);
+    chain
+        .call_started(
+            "alice",
+            "credential",
+            "issue",
+            psio::to_pssz(&(
+                psibase::sha256(&spender.spki),
+                None::<u32>,
+                vec![MethodNumber::from("ping")],
+            )),
+        )
+        .unwrap();
+    let mut asked = |named: psibase::Checksum256| {
+        chain.call_started(
+            "alice",
+            "credential",
+            "checkAuthSys",
+            psio::to_pssz(&(
+                0u32,
+                account("cred-sys"),
+                psibase::ServiceMethod {
+                    service: account("alice"),
+                    method: MethodNumber::from("ping"),
+                },
+                vec![Claim {
+                    verifier: named,
+                    rawData: spender.spki.clone().into(),
+                }],
+            )),
+        )
+    };
+    assert_eq!(asked(k1), Ok(psio::to_pssz(&true)));
+    assert_eq!(
+        asked(look_alike(&k1)),
+        Err("Claim must name a verifier allowed for its key".to_string())
     );
 }
 
@@ -12230,6 +12296,13 @@ fn auth_multi_refuses_a_new_key_that_names_no_current_checker_of_its_type() {
             "32 zero bytes, which name no code",
             key_member([0; 32], &b.spki),
         ),
+        // (The service asks this one twice over: the library's test of a
+        // current checker, and then the code row to hold, found by the
+        // whole hash. Either alone refuses it in these words.)
+        (
+            "a hash that only begins like the checker's: its first 8 bytes, zeros after",
+            key_member(look_alike(&k1), &b.spki),
+        ),
         (
             "code that accepts everything, under an account the table does not name",
             key_member(yes, &b.spki),
@@ -12617,6 +12690,9 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
     // (a K1 key that the definer answers under the code of the P-256
     // checker)
     let d4 = k1_key(65);
+    // (a K1 key that the definer answers under a hash that only begins
+    // like its checker's)
+    let d5 = k1_key(66);
     let first = genesis_hash(VERIFY_K1_WASM);
     let r1 = genesis_hash(VERIFY_R1_WASM);
     let (yes, br1) = (
@@ -12629,6 +12705,7 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
             key_member(yes, &d2.spki),
             key_member(br1, &d3.spki),
             key_member(r1, &d4.spki),
+            key_member(look_alike(&first), &d5.spki),
         ],
         needed: 1,
         control: 1,
@@ -12729,6 +12806,27 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
         )
         .1,
         no.clone()
+    );
+    // A KEY UNDER A HASH THAT ONLY BEGINS LIKE ITS CHECKER'S: the first 8
+    // bytes of the hash of the code `verify-k1` holds, and zeros after
+    // them. The claim is the definer's to the byte, and it counts for
+    // nothing: all 32 bytes are asked of a current checker. (No code has
+    // that hash, so the node refuses the proof; what is shown beside it
+    // is the service's own answer.) It fails where the hashes are
+    // compared by their first bytes: the key then approves.
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            look_alike(&first),
+            asks_its_auth(TEAM),
+            &[&d5]
+        ),
+        (
+            Err("the claim names code this chain does not hold".to_string()),
+            no.clone()
+        )
     );
 
     // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE. The definer's key, under
@@ -14957,6 +15055,7 @@ fn auth_multi_takes_a_key_in_either_of_its_forms_for_one_key() {
 #[test]
 fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
     let (a, d1, d2, d3) = (k1_key(95), k1_key(96), k1_key(97), k1_key(98));
+    let d4 = k1_key(100);
     let shared = p256_key(99);
     let k1 = genesis_hash(VERIFY_K1_WASM);
     let r1_hash = genesis_hash(VERIFY_R1_WASM);
@@ -14967,8 +15066,10 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
     let nobodys = genesis_hash(&accepts_anything());
     // THE DEFINER'S ANSWER, two of its members needed: a key once; ONE KEY
     // UNDER THE IDS OF ITS TYPE'S TWO CHECKERS; THE SAME WHOLE CLAIM
-    // TWICE; and one key under an id that is no checker's and then under
-    // its checker's.
+    // TWICE; one key under an id that is no checker's and then under
+    // its checker's; and one key under a hash that only BEGINS like its
+    // checker's (its first 8 bytes, zeros after) and then under its
+    // checker's.
     let answer = vec![
         key_member(k1, &d1.spki),
         key_member(r1, &shared.spki),
@@ -14977,6 +15078,8 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         key_member(k1, &d2.spki),
         key_member(nobodys, &d3.spki),
         key_member(k1, &d3.spki),
+        key_member(look_alike(&k1), &d4.spki),
+        key_member(k1, &d4.spki),
     ];
     // (`verify-br1` is a checker of this chain: a P-256 key has two)
     let (mut chain, mut now) = multi_chain_with(
@@ -15009,10 +15112,11 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
 
     let by_r1 = (r1, Signs::P256(&shared));
     let by_br1 = (br1, Signs::P256(&shared));
-    let (by_d1, by_d2, by_d3) = (
+    let (by_d1, by_d2, by_d3, by_d4) = (
         (k1, Signs::K1(&d1)),
         (k1, Signs::K1(&d2)),
         (k1, Signs::K1(&d3)),
+        (k1, Signs::K1(&d4)),
     );
     let no = not_approved(DEFINED, "accounts", "getAuthOf");
     // An ordinary action of the account, by these claims: what the node
@@ -15046,6 +15150,15 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         "the key under its checker's id and a key answered once",
         by(&mut chain, &mut now, &[by_d3, by_d1]),
     ));
+    // (Of the two members of this key the one under its checker's whole
+    // hash is the one that counts and stays. It fails where the hashes
+    // are compared by their first bytes: the look-alike, which stands
+    // first, is then the one that stays, and the key's claim is no
+    // member's.)
+    seen.push((
+        "the key answered under a hash that begins like its checker's, by its checker's",
+        by(&mut chain, &mut now, &[by_d4, by_d1]),
+    ));
 
     // GIVEN BACK TO THE RECORD, which never holds one key twice: each key
     // stays once, under the id it counted by
@@ -15060,6 +15173,7 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         answer[1].clone(),
         answer[3].clone(),
         answer[6].clone(),
+        answer[8].clone(),
     ];
     let record = multi_record(&chain, DEFINED).map(|record| {
         (
@@ -15090,6 +15204,10 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         ("the two repeated keys", taken()),
         (
             "the key under its checker's id and a key answered once",
+            taken(),
+        ),
+        (
+            "the key answered under a hash that begins like its checker's, by its checker's",
             taken(),
         ),
         (
