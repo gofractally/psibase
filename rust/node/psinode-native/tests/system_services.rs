@@ -4356,9 +4356,21 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
 
     // alice offers itself with no key to sign blocks with (a test chain's
     // seat) and a finality key, and the one producer admits it.
-    let did = producers_act(&mut chain, 0, alice, "regCandidate", offers(&Claim::default()));
+    let did = producers_act(
+        &mut chain,
+        0,
+        alice,
+        "regCandidate",
+        offers(&Claim::default()),
+    );
     assert_eq!(did.answer, nothing);
-    let did = producers_act(&mut chain, 0, alice, "regFinality", finality_of(Some(yes_key(1))));
+    let did = producers_act(
+        &mut chain,
+        0,
+        alice,
+        "regFinality",
+        finality_of(Some(yes_key(1))),
+    );
     assert_eq!(did.answer, nothing);
     let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
     assert_eq!(did.answer, Ok(psio::to_pssz(&1u32)));
@@ -4374,7 +4386,13 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
     let answered = producers_act(&mut chain, 0, alice, "regFinality", finality_of(None)).answer;
 
     // AN ADMISSION OF ANOTHER: both producers' yes.
-    let did = producers_act(&mut chain, 0, bob, "regCandidate", offers(&Claim::default()));
+    let did = producers_act(
+        &mut chain,
+        0,
+        bob,
+        "regCandidate",
+        offers(&Claim::default()),
+    );
     assert_eq!(did.answer, nothing);
     let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
     assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
@@ -4435,10 +4453,19 @@ fn a_producer_changes_its_finality_key_only_by_leaving_the_set() {
         "Not a registered candidate",
     );
     for who in [alice, bob] {
-        let did = producers_act(&mut chain, 0, who, "regCandidate", offers(&Claim::default()));
+        let did = producers_act(
+            &mut chain,
+            0,
+            who,
+            "regCandidate",
+            offers(&Claim::default()),
+        );
         assert_eq!(did.answer, nothing);
     }
-    assert_eq!(registers(&mut chain, alice, Some(yes_key(1))).answer, nothing);
+    assert_eq!(
+        registers(&mut chain, alice, Some(yes_key(1))).answer,
+        nothing
+    );
     no(
         registers(&mut chain, bob, Some(yes_key(1))),
         "Finality key already registered by alice",
@@ -4447,7 +4474,10 @@ fn a_producer_changes_its_finality_key_only_by_leaving_the_set() {
 
     // A CANDIDATE WITH NO SEAT changes its key as it likes, and the key
     // it gave up is free.
-    assert_eq!(registers(&mut chain, alice, Some(yes_key(2))).answer, nothing);
+    assert_eq!(
+        registers(&mut chain, alice, Some(yes_key(2))).answer,
+        nothing
+    );
     assert_eq!(registers(&mut chain, bob, Some(yes_key(1))).answer, nothing);
     assert_eq!(registers(&mut chain, bob, None).answer, nothing);
     assert_eq!(finality_registered(&mut chain, alice), Some(yes_key(2)));
@@ -4462,8 +4492,14 @@ fn a_producer_changes_its_finality_key_only_by_leaving_the_set() {
     // IN FORCE: not another key, not none, not the key it has.
     assert_eq!(names_in_force(&chain), vec![zero, alice]);
     no(registers(&mut chain, alice, None), FINALITY_SEATED);
-    no(registers(&mut chain, alice, Some(yes_key(3))), FINALITY_SEATED);
-    no(registers(&mut chain, alice, Some(yes_key(2))), FINALITY_SEATED);
+    no(
+        registers(&mut chain, alice, Some(yes_key(3))),
+        FINALITY_SEATED,
+    );
+    no(
+        registers(&mut chain, alice, Some(yes_key(2))),
+        FINALITY_SEATED,
+    );
     assert_eq!(finality_registered(&mut chain, alice), Some(yes_key(2)));
     assert_eq!(
         seat_in_force(&chain, alice).unwrap().finality,
@@ -4476,10 +4512,16 @@ fn a_producer_changes_its_finality_key_only_by_leaving_the_set() {
     assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
     let did = producers_act(&mut chain, 0, alice, "vote", yes(2));
     assert_eq!(did.answer, nothing);
-    no(registers(&mut chain, alice, Some(yes_key(3))), FINALITY_SEATED);
+    no(
+        registers(&mut chain, alice, Some(yes_key(3))),
+        FINALITY_SEATED,
+    );
     assert_eq!(names_in_force(&chain), vec![zero]);
     // With no seat it registers the other key, and is admitted with it.
-    assert_eq!(registers(&mut chain, alice, Some(yes_key(3))).answer, nothing);
+    assert_eq!(
+        registers(&mut chain, alice, Some(yes_key(3))).answer,
+        nothing
+    );
     let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
     assert_eq!(did.answer, Ok(psio::to_pssz(&3u32)));
     a_block_more(&mut chain);
