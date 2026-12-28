@@ -20,7 +20,10 @@
 //!    store's follow: [crate::publish_actions]) and keeps its place in
 //!    the app store.
 
-use crate::app_folder::{deploy_actions, AppManifest, CodeState, APP_MANIFEST, NODE_LOCAL_FILE};
+use crate::app_folder::{
+    code_account, deploy_actions, AppManifest, CodeState, APP_MANIFEST, NODE_LOCAL_FILE,
+    VALIDATOR_SUB,
+};
 use crate::app_profile::{AppProfile, APP_PROFILE};
 use crate::files_format::{self, Cid, Digest};
 use crate::services::{appstore, ipfs};
@@ -480,6 +483,19 @@ impl StoreOutcome {
             ),
         }
     }
+}
+
+/// What a deploy says of the folder's validator, once the transaction is
+/// in. The validator is the code file that `psibase.json` gives `"+255"`
+/// ([VALIDATOR_SUB]); `code` is the folder's code files, as [deploy] is
+/// given them. None: the folder has no validator, and nothing is said.
+pub fn validator_note(account: AccountNumber, code: &[CodeState]) -> Option<String> {
+    let validator = code.iter().find(|file| file.sub == VALIDATOR_SUB)?;
+    Some(format!(
+        "{} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
+        validator.name,
+        code_account(account, VALIDATOR_SUB)
+    ))
 }
 
 #[cfg(test)]
@@ -1006,6 +1022,86 @@ mod tests {
                 .to_string(),
             "the folder /notes-1 of rdnotes's files has no psibase.json: it is not an app folder"
         );
+    }
+
+    /// WHAT A DEPLOY SAYS OF A VALIDATOR (gofractally/psibase#3538): that
+    /// the file is now the code of the account's sub-account 255, and the
+    /// hash of that code, which is what a claim names it by: the claim's
+    /// `verifier` (doc/consensus/claims.md, sections 2 and 5). The hash is
+    /// the one the chain keeps the code under, and is written as a code's
+    /// hash is written everywhere: its 32 bytes as 64 hex digits, in lower
+    /// case. A folder with no validator gets no such note.
+    // FAULT: the note says the code "is not a validator yet", and that a
+    // claim is checked only by a service that has the verify flag: the
+    // rule from before a claim named its code by the hash.
+    #[test]
+    fn a_deploy_says_the_hash_a_claim_names_the_validator_by() {
+        let file = |path: &str, bytes: &[u8]| (path.to_string(), bytes.to_vec());
+        let files = vec![
+            file(
+                "/psibase.json",
+                br#"{"account":"rdnotes","code":{"server/rdnotes.wasm":"","server/rdnotes-validate.wasm":"+255"}}"#,
+            ),
+            file("/server/rdnotes.wasm", b"\0asm-one"),
+            file("/server/rdnotes.schema.json", b"{}"),
+            file("/server/rdnotes-validate.wasm", b"\0asm-val"),
+            file("/server/rdnotes-validate.schema.json", b"{}"),
+            file("/site/index.html", b"<p>hello</p>"),
+        ];
+        let me = account!("rdnotes");
+        let app = read_folder(me, files.clone(), &[]).unwrap();
+        let id = app.plan.id.to_string();
+        let folder = AppFolder::of_files("/notes-1", &id, app.manifest.unwrap(), &files).unwrap();
+        // What the chain says of each code file before the deploy: none
+        // of the accounts runs code (`set`: false), or each runs the
+        // folder's already.
+        let code = |folder: &AppFolder, set: bool| -> Vec<CodeState> {
+            folder
+                .code
+                .iter()
+                .cloned()
+                .map(|(sub, name, hash)| CodeState {
+                    sub,
+                    name,
+                    hash,
+                    runs: set.then_some(hash),
+                })
+                .collect()
+        };
+
+        // The hash of the validator's code as `setCode` is given it: the
+        // stream of the module, written out (3 bytes that say 8 bytes
+        // follow not compressed, the module, the end). Not the hash of
+        // the file, and not the hash of the service's code.
+        const HASH: &str = "ad2cc93c5d6e89daa56b335771c0d8f57f77b4164e4eb87f6ec8b7f2481f06ef";
+        let stream = [&[0x70, 0x00, 0x10][..], b"\0asm-val", &[0x03]].concat();
+        assert_eq!(
+            files_format::unhex(HASH),
+            Some(files_format::sha256(&stream).to_vec())
+        );
+
+        let said = format!(
+            "server/rdnotes-validate.wasm is now the code of rdnotes+255. A claim names it by the hash of its code (the claim's verifier): {HASH}"
+        );
+        assert_eq!(
+            validator_note(me, &code(&folder, false)).as_deref(),
+            Some(said.as_str())
+        );
+        // The same where the deploy found that code there and set
+        // nothing: it is the code of `+255` either way.
+        assert_eq!(
+            validator_note(me, &code(&folder, true)).as_deref(),
+            Some(said.as_str())
+        );
+
+        // A folder with no validator: no note.
+        let files = two_code_files();
+        let app = read_folder(me, files.clone(), &[]).unwrap();
+        let id = app.plan.id.to_string();
+        let folder = AppFolder::of_files("/notes-1", &id, app.manifest.unwrap(), &files).unwrap();
+        assert_eq!(folder.code.len(), 2);
+        assert_eq!(validator_note(me, &code(&folder, false)), None);
+        assert_eq!(validator_note(me, &[]), None);
     }
 
     #[test]
