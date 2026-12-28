@@ -555,9 +555,11 @@ Two programs of this tree make an app folder, by rules of their own:
   given the file's bytes and the names of the project's files, so the
   toolkit, which builds in a browser, runs the same reader.
   The pages it lays out are a folder of the project taken as it is
-  (`[pages] source`); pages bundled from a file (`[pages] entry`) are
-  the toolkit's to bundle, and this build, which runs no bundler,
-  refuses to make a folder of an app that has them.
+  (`[pages] source`); pages bundled from a file (`[pages] entry`) and
+  a script of the site (`[pages.scripts]`) are the toolkit's to bundle,
+  and this build, which runs no bundler, refuses to make a folder of an
+  app that has either. It makes no wasm for the page (`[module.NAME]`)
+  yet, and refuses an app that has one the same way.
   The build writes `psibase.json` itself, in one fixed layout (the bytes are
   part of the folder's id), and each schema in a fixed layout; it
   compresses the plugin and the terminal view with the file store's own
@@ -582,6 +584,76 @@ letters, digits and hyphens, and that it is not `nodelocal`: a project
 named `service`, `query`, `validate` or `index7` is built into
 `server/service.wasm` and so on, which the tool then refuses by name
 ("named for its kind alone").
+
+### What every build of an `app.toml` must match
+
+More than one program builds from an `app.toml`: the app build of this
+tree, and the toolkit, which builds in a browser. Each reads the file by
+the ONE reader (`rust/app-reader`): the app build links it, and the
+toolkit runs it as a WebAssembly module with no imports
+(`rust/app-reader/module.sh` builds it, and the reader's own text says
+what the module is asked and what it answers). So what the file says is
+never read two ways. What a build then WRITES is held to this list:
+
+1. **The names of the files.** A part's file is the one the reader
+   names (`App::file`): `server/<project>.wasm`,
+   `server/<project>-query.wasm`, `server/<project>-index<N>.wasm`,
+   `server/<project>-validate.wasm`, `server/nodelocal.wasm`,
+   `client/client-plugin.wasm.br`, `cli/cli.wasm.br`. A wasm for the
+   page is `site/NAME.wasm` (`Module::file`). The script bundled from
+   the pages' entry is `site/app.js` (`ENTRY_SCRIPT`), and a script of
+   `[pages.scripts]` is `site/<the name its line gives it>`.
+2. **`psibase.json`, byte for byte.** It is the text the reader gives
+   (`app_reader::manifest`: four spaces a level; `account`, `code`,
+   `site`, `dependencies` in that order; one line break at the end). A
+   build writes that text and makes none of its own.
+3. **Each schema in the one fixed layout** (`schema_layout`,
+   `rust/app-build/src/layout.rs`), beside its code file.
+4. **The plugin and the terminal view compressed by the file store's
+   own function** ("`client/` and `cli/`", above), and **the code under
+   `server/` as it was compiled**.
+5. **`site/_csp` always, and an empty `site/_spa` in single-page
+   mode**, both from the description. A `_csp` or a `_spa` among the
+   pages is refused, not written over.
+6. **Carried as they are**: `profile.json`, `terms-of-service.md` and
+   `appstore/`, where the project has them (`app_reader::CARRIED`).
+7. **The dependencies the build adds**: `http` where there is a query
+   service, `ipfs`, and `setcode` where there is code. Each has the
+   build's sentence unless the app's `[dependencies]` says its own,
+   which then stands in its place. The reader gives them as they are
+   written (`App::dependencies`).
+8. **The shell of an entry.** The page a bundle is put into is
+   `index.html` of the pages' `source`, or `index.html` of the app's
+   own folder where there is no `source` (`Pages::shell`).
+9. **A handle is held to its shape where it is read.** The handle of a
+   library's archive, and of a wasm for the page that is not built
+   here, is the text of a content id of the file store (FORMAT.md). The
+   reader refuses any other text; a build then holds the bytes it has
+   to the handle.
+10. **C++**: the compiler's words are the constants of
+    `rust/app-build/src/cpp.rs`, and a module is what the optimiser
+    leaves, not what the link leaves.
+
+What a compiler makes of the source is not on the list: the bytes of a
+wasm are the compiler's.
+
+**A part that a build cannot build is refused before anything is run,
+by its table's name.** It is never left out of the folder, and no build
+reads the file by a smaller format than another does. The app build
+refuses so the pages it does not bundle and the modules it does not
+make ("Who makes a folder", above).
+
+**What is a build's to refuse.** The reader is given the names of the
+project's files and not their bytes, so three refusals are a build's,
+before the folder is made; the reader's plan says them for each app:
+
+- a code file's schema that names another account than the one the file
+  is the code of (`App::set_as` names that account: the app's own for
+  `[service]`, `+1` for `[query]`, `+<N+1>` for `[index.N]`, `+255` for
+  `[validate]`);
+- a compiled file (`.wasm`) among the source of the pages: "build it as
+  [module.NAME], or name it by its handle";
+- a file among the pages of the name a module or a script becomes.
 
 ### What is not part of the format
 
