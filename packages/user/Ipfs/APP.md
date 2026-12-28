@@ -573,7 +573,10 @@ Two programs of this tree make an app folder, by rules of their own:
   layout (two spaces a level), compresses with another program (Node's
   zlib, at the same quality and window), writes `site/_csp` from the
   manifest and never a `site/_spa`, and copies `profile.json`, the terms
-  and `appstore/` without asking whether they are there.
+  and `appstore/` without asking whether they are there. Its pages are
+  the example's `site/` as it is and, beside it, the page's script,
+  which `tsc` compiles and nothing bundles: the script puts it into the
+  folder as `site/app.js` and writes that name into the shell.
 
 Nothing holds the two to the same bytes, so nothing says they give one
 app the same folder id.

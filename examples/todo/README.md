@@ -36,7 +36,7 @@ An app is an **account** on the chain. The account holds code and files:
 | **Index service** | Not on the chain yet for ordinary apps. See [below](#the-index-service-not-built-yet). | Its account would be the app's with `+2`. | none |
 | **Client plugin** | The app's logic on your own device: turns "add this" into an action. | In the browser and in the terminal: the same file | [`client-plugin/src/lib.rs`](client-plugin/src/lib.rs) |
 | **Terminal view** | The list as a text screen. | In the terminal client | [`cli/src/lib.rs`](cli/src/lib.rs) |
-| **Site** | One web page. | In the browser | [`site/index.html`](site/index.html), [`site/src/todo.ts`](site/src/todo.ts) |
+| **Site** | One web page. | In the browser | [`site/index.html`](site/index.html), [`ui/src/todo.ts`](ui/src/todo.ts) |
 
 The folder:
 
@@ -59,8 +59,11 @@ todo/
   cli/                the terminal view        -> cli/cli.wasm.br
     src/lib.rs
     tests/screen.rs     tests of the screen
-  site/               the page
-    index.html  style.css  src/todo.ts
+  site/               the page, carried as it is  -> site/
+    index.html  style.css
+  ui/                 what the page's script is made from -> site/app.js
+    src/todo.ts
+  app.toml            the same parts, described for a build that reads it
   tools/              two small scripts build.sh uses
 ```
 
@@ -83,7 +86,8 @@ todo.app/
   cli/
     cli.wasm.br             the terminal view: runs under clpsi
   site/                     the pages
-    index.html  style.css  todo.js
+    index.html  style.css   the project's site/
+    app.js                  the page's script
     _csp                    the site's content policy
 ```
 
@@ -648,10 +652,17 @@ an `index/` crate and `index-2.wasm` in `todo.app/`.
 
 ### The site
 
-[`site/index.html`](site/index.html), [`site/src/todo.ts`](site/src/todo.ts),
-[`site/style.css`](site/style.css)
+[`site/index.html`](site/index.html), [`site/style.css`](site/style.css),
+[`ui/src/todo.ts`](ui/src/todo.ts)
 
 - Plain HTML, CSS and TypeScript. No framework and no bundler.
+- `site/` holds what is carried into the folder as it is: the page and its
+  style. `ui/` holds what the page's script is made from. In the folder the
+  script is `site/app.js`, as it is in every app's folder.
+- The page names its script by the file it is made from
+  (`<script type="module" src="/ui/src/todo.ts">`), which is the `entry` of
+  [`app.toml`](app.toml). Whatever builds the folder writes `./app.js` in
+  that place; here that is [`tools/app-folder.mjs`](tools/app-folder.mjs).
 - The page library is not part of the project: every network serves it at
   `/common/common-lib.js`.
 - The page calls `clientPlugin()` and nothing else. It has no `fetch`.
@@ -744,7 +755,7 @@ tools alone**. What stands in the way, and how the build gets past it today:
 | `psio` (how a record becomes bytes) | `psio = "0.1.0"` | Not on crates.io. The psibase build fetches it into `external/psio` of the checkout. |
 | `psibase_client_plugin` (the client plugin and the terminal view) | `psibase_client_plugin = "0.29.0"` | Not on crates.io. It is `rust/psibase_client_plugin` of the checkout. |
 | `cargo-psibase`, `psitest` (build a package, run service tests) | found on `PATH` | Built by the psibase build. The released `cargo-psibase` goes with the released crates. |
-| The page library | imported by the page from `/common/common-lib.js` | Nothing to install: every network serves it. The few types the page uses are declared in [`site/src/common-lib.d.ts`](site/src/common-lib.d.ts). |
+| The page library | imported by the page from `/common/common-lib.js` | Nothing to install: every network serves it. The few types the page uses are declared in [`ui/src/common-lib.d.ts`](ui/src/common-lib.d.ts). |
 | The plugin toolchain | plain `cargo build --target wasm32-wasip1` | Nothing more. A client plugin is a plain wasm module: no component tooling. |
 | The terminal client `clpsi` | used only to run the app | Built from `rust/clpsi` of the checkout. |
 

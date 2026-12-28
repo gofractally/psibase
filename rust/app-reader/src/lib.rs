@@ -14,7 +14,8 @@
 //! [cli]
 //!
 //! [pages]
-//! entry = "site/src/todo.ts"
+//! source = "site"
+//! entry = "ui/src/todo.ts"
 //!
 //! [dependencies]
 //! transact = "runs the actions"
@@ -87,7 +88,7 @@
 //! one file, or both. `source` is a folder whose files are carried as
 //! they are; where neither key is written it is the usual `site/`.
 //! `entry` is the file the pages' script is bundled from, by its path
-//! from the project's folder (`entry = "site/src/todo.ts"`); the
+//! from the project's folder (`entry = "ui/src/todo.ts"`); the
 //! bundling is the toolkit's work. The bundle is put into a page, its
 //! SHELL: `index.html` of `source` where the two are written together,
 //! and `index.html` of the app's own folder where `entry` stands alone
