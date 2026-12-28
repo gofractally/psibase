@@ -658,11 +658,40 @@ fn log_strings_are_the_ones_cpp_logged() {
 /// capture scenarios are known to produce. `ProducerMessage` (2) is not
 /// used by psinode.
 #[test]
-// Waits for the stored fixtures to be captured again by a Rust node whose packages name
-// code by its whole hash: the signed messages of the recordings hold claims of the form before that and are not read (gofractally/psibase#3275).
-// Take this mark out in the commit that lands the capture: a pass is red.
-#[should_panic(expected = "no message of type 42")]
 fn message_type_coverage() {
+    // WITH A FULL CAPTURE (PSINODE_DIFFTEST_CORPUS, written by a node of this tree) the
+    // types are all there: the plain test.
+    if corpus::full_corpus().is_some() {
+        message_types_are_covered();
+        return;
+    }
+    // THE STORED FIXTURES ALONE wait to be captured again by a Rust node whose packages
+    // name code by its whole hash: the signed messages of the recordings hold claims of
+    // the form before that and are not read (gofractally/psibase#3275), so type 42 is
+    // not seen. That is held here as it is, and a pass is red. It was a should_panic
+    // mark on the whole test, which went red wherever a full capture was there too.
+    // Take this half out in the commit that lands the capture.
+    let said = std::panic::catch_unwind(message_types_are_covered)
+        .err()
+        .map(|e| {
+            e.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default()
+        });
+    match said {
+        None => panic!(
+            "the stored fixtures alone hold every required type now: take the half of this \
+             test that waits for the capture out"
+        ),
+        Some(said) => assert!(
+            said.contains("no message of type 42"),
+            "the stored fixtures fail in another way than the one waited for: {said}"
+        ),
+    }
+}
+
+fn message_types_are_covered() {
     let mut seen: BTreeSet<u8> = BTreeSet::new();
     let mut service: BTreeSet<u8> = BTreeSet::new();
     for (_, _, frame) in frames() {
