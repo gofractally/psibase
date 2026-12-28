@@ -80,9 +80,14 @@
 //! there is one part of the policy: its name is of letters, digits and
 //! hyphens, and its text holds no `;`, no line break and no zero byte.
 //!
-//! `[dependencies]`: the services the app needs on the chain, `account =
-//! "why"`. The ones every app needs are written by the build
-//! ([`App::dependencies`]).
+//! `[dependencies]`: what the app needs on the chain, `account = "why"`:
+//! services, and the hosts a page needs (`vault`, `supervisor`), alike.
+//! The ones every app needs are written by the build with a sentence of
+//! its own ([`App::dependencies`]): `http` where there is a query
+//! service, `ipfs`, and `setcode` where there is code. An app that
+//! writes a line for one of those three is taken at its word: its
+//! sentence stands in place of the build's, and the dependency stays
+//! where the build writes it.
 //!
 //! A key or table that is not known is refused, never passed over.
 //!
@@ -326,7 +331,8 @@ impl Pages {
 pub struct Dependency {
     pub account: String,
     pub reason: String,
-    /// The build wrote it: `app.toml` does not name it.
+    /// The build wrote it, sentence and all: `app.toml` does not name
+    /// it.
     pub by_build: bool,
 }
 
@@ -345,7 +351,9 @@ pub struct App {
     pub pages: Option<Pages>,
     /// What it needs on the chain: first what the build writes for every
     /// app (`http` where there is a query service, `ipfs`, `setcode`
-    /// where there is code), then what `app.toml` names, in its order.
+    /// where there is code), each with the build's sentence unless
+    /// `app.toml` says its own; then what else `app.toml` names, in its
+    /// order.
     pub dependencies: Vec<Dependency>,
     /// Which of [`CARRIED`] the project has.
     pub carried: Vec<String>,
@@ -577,19 +585,24 @@ impl Reader<'_> {
         }
         self.names_its_code(&app, account_line, name_line)?;
         app.dependencies = by_build(&app);
-        for (account, reason, line) in written {
-            if app
+        for (account, reason, _) in written {
+            // (the app's own sentence for one the build writes stands in
+            // place of the build's, where the build writes it)
+            match app
                 .dependencies
-                .iter()
-                .any(|d| d.by_build && d.account == account)
+                .iter_mut()
+                .find(|d| d.by_build && d.account == account)
             {
-                return fault(line, format!("[dependencies] names `{account}`, which the build writes itself for this app. Take the line out"));
+                Some(its) => {
+                    its.reason = reason;
+                    its.by_build = false;
+                }
+                None => app.dependencies.push(Dependency {
+                    account,
+                    reason,
+                    by_build: false,
+                }),
             }
-            app.dependencies.push(Dependency {
-                account,
-                reason,
-                by_build: false,
-            });
         }
         Ok(app)
     }
