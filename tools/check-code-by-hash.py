@@ -494,7 +494,6 @@ LISTED = together(
         packages/local/XAdmin/ui/wasm/src/lib.rs
         packages/system/AuthSig/cli-view/src/lib.rs
         packages/system/AuthSig/cli-view/tests/screen.rs
-        packages/system/AuthSig/client-plugin/src/lib.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
@@ -546,9 +545,6 @@ LISTED = together(
         doc/src/specifications/app-architecture/client-plugins/hosts.md
         packages/local/XAdmin/ui/src/lib/open-signup.ts
         packages/local/XAdmin/ui/wasm/wit/world.wit
-        packages/system/AuthSig/client-plugin/api/schema.graphql
-        packages/system/AuthSig/client-plugin/api/src/lib.rs
-        packages/system/AuthSig/client-plugin/api/src/live.rs
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psizam/tests/claim_code.rs
