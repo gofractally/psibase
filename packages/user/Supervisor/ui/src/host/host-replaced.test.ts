@@ -110,7 +110,6 @@ const made = ({ compiler = false } = {}) => {
         void (inner.broker = {
             listen: () => undefined,
             addPlugin: () => nothing,
-            setFuelApp: () => undefined,
             call: taken,
             callShown: taken,
             live: () => {

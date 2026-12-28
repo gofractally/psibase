@@ -32,6 +32,7 @@
 // network was an invite's link had their new account forgotten by the first
 // sign-in page they came to, the one that was to give the app its keys.
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { forgetLeft } from "./left-list";
 import { openedBy } from "./opened-by";
 import { nodeOwn } from "./sign-in/node-own";
 import { markSigned } from "./signed-mark";
@@ -199,8 +200,18 @@ export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
  *     ("Account & keys") reads its list there, and the dock is where the person is known. THE NOTE IS LEFT for a
  *     sign-in page that is a page of its own to settle as before; where that page's storage turns out to be this
  *     same one, it writes the same entry again.
+ *
+ * AND THE NOTE THAT THE APP WAS LEFT IS DROPPED (left-list.ts `forgetLeft`; gofractally/psibase#3409), wherever the
+ * frame's storage is. That note stands until the app's session was ended, which may be a later sign-in page's doing,
+ * and the arrival's session is newer than it: the page that settles the arrival would then take the app up, leave it
+ * in its record and end the session the arrival was given. (The other way round is `forgetArrival`: a "Log out"
+ * after the arrival drops the arrival's note, and its own note of the app stands.) HERE, AND NOT WHERE A SIGN-IN PAGE
+ * SETTLES THE ARRIVAL, because nothing but what the vault's own page left reaches this function: the frame is handed
+ * the account and its sign-in by the vault's frame alone, the node took that sign-in, and the app's host has the
+ * session (arrive.ts `finish`). The page above the frame can ask for that and can supply none of it.
  */
 export const keepArrival = (arrival: Arrival, apart: boolean, dock: boolean, guest?: OwnSession): void => {
+    if (atApp(arrival.app)) forgetLeft(arrival.app);
     const { app, account, credentialId } = arrival;
     // (The kind of the id goes wherever the id goes.)
     const kind = arrival.byKey === undefined ? {} : { byKey: arrival.byKey };

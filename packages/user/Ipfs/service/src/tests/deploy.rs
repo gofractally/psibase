@@ -1467,6 +1467,98 @@ fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
     Ok(())
 }
 
+/// Which of `setcode`'s UI events tells of a change of an account's code
+/// entries (`EntryChanged`): the second, index 1. The service names it by
+/// the bit 2 (`ENTRY_CHANGED_EVENT_BIT`); a change of code is index 0.
+const UI_ENTRY_CHANGED: u8 = 1;
+
+/// `setcode`'s UI events of a change of an account's code entries since
+/// the events were last taken, oldest first, as they were emitted: who may
+/// read each, and its data.
+fn entry_changed_events(chain: &Chain) -> Vec<(event_wire::Audience, Vec<u8>)> {
+    chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == setcode::SERVICE && e.kind == event_wire::Kind::Ui as u32)
+        .filter_map(|emitted| {
+            let (audience, body) = event_wire::unpack(&emitted.event).unwrap();
+            let (_, index, data) = event_wire::unpack_body(body).unwrap();
+            (index == UI_ENTRY_CHANGED).then(|| (audience, data.to_vec()))
+        })
+        .collect()
+}
+
+/// THE BYTES THAT TELL OF A CHANGED CODE ENTRY (gofractally/psibase#3446,
+/// #3374): the data of `setcode`'s UI event `EntryChanged`, as the service
+/// makes it. A page's reader, which is not written in Rust, stands on
+/// these bytes. So what is expected is built here by hand from the three
+/// values, and not by packing the record.
+///
+/// The event is `setcode`'s UI event of index 1, and it goes to everybody.
+/// Its data is 42 bytes:
+///
+/// - 1 byte, the number 41: the record's header. The record may gain
+///   members, and in front of such a record PSSZ writes how many bytes its
+///   fixed part has: the 41 that follow. (The header is one byte while the
+///   record can be no longer than 255 bytes, which is PSSZ's rule for it.)
+/// - 8 bytes: the account, least significant byte first;
+/// - 1 byte: the kind (`psibase::SITE_KIND` for an account's pages);
+/// - 32 bytes: the hash (of an account's pages: the digest of the id of
+///   the folder that is published).
+///
+/// One for a write that changes the account's entries; none for a write
+/// that leaves them as they are.
+#[psibase::test_case(packages("Ipfs", "SetCode"))]
+fn a_changed_code_entry_is_told_in_these_bytes_and_a_write_that_changes_nothing_is_not_told(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, query, _) = app_accounts(&chain);
+    let wasm = app_wasm();
+    let (service1, query1) = (build(&wasm, b"service 1", 0), build(&wasm, b"query 1", 0));
+    release(&chain, alice, "/v1", &service1, &query1, "<p>pages 1</p>");
+    assert_eq!(site_entry(&chain, alice), None);
+    chain.take_events();
+
+    // A DEPLOY, as a tool sends one: her consent for each code file, the
+    // store's deploy, her entry naming the folder, the store's follow.
+    released(
+        &chain,
+        alice,
+        "/v1",
+        vec![
+            auth(alice, alice, &service1),
+            auth(alice, query, &query1),
+            deploy(alice, "/v1", true),
+        ],
+    );
+    // What it published: the folder, which her entry of the pages' kind names.
+    let folder = published(&chain, alice).expect("the deploy published the folder");
+    assert_eq!(folder, entry_at(&chain, alice, "/v1").unwrap().cid);
+    assert_eq!(site_entry(&chain, alice), Some(folder));
+
+    // THE BYTES, each written out: the header, the account, the kind, the hash.
+    let mut bytes = vec![41u8];
+    bytes.extend_from_slice(&alice.value.to_le_bytes());
+    bytes.push(psibase::SITE_KIND);
+    bytes.extend_from_slice(&folder.digest);
+    assert_eq!(bytes.len(), 42);
+    let told = entry_changed_events(&chain);
+    // (What was emitted, printed for whoever writes a reader of it.)
+    for (_, data) in &told {
+        println!("EntryChanged: {} = {} bytes", core::hex(data), data.len());
+    }
+    // Told once, to everybody, in exactly these bytes. (The same transaction
+    // set the code of two accounts: those events are `setcode`'s too, of
+    // index 0, and none of them is taken for this one.)
+    assert_eq!(told, vec![(event_wire::Audience::Public, bytes)]);
+
+    // THE SAME DEPLOY AGAIN leaves her entries as they are: nothing is told.
+    released(&chain, alice, "/v1", vec![deploy(alice, "/v1", true)]);
+    assert_eq!(site_entry(&chain, alice), Some(folder));
+    assert_eq!(entry_changed_events(&chain), vec![]);
+    Ok(())
+}
+
 /// `who`'s consent to `code` for `account`, under that VM type and version.
 fn auth_as(
     who: AccountNumber,

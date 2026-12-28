@@ -1,5 +1,5 @@
-// HOW THE TESTS OF WHAT THIS PAGE SIGNS BY ITSELF READ IT BACK (signup.test.ts: the sign-in; invite.test.ts: the
-// new account's first transaction). The page packs with the shared library's module (common-lib
+// HOW THE TESTS OF WHAT THIS PAGE SIGNS BY ITSELF READ IT BACK (signup.test.ts: the sign-in; checker-label.test.ts:
+// the same, with the derivation's keys). The page packs with the shared library's module (common-lib
 // transaction-bytes.ts); here the same records are declared with psio, as the browser host declares them
 // (packages/user/Supervisor/ui/src/host/transaction.ts), so what the page packed is read back by ANOTHER packer.
 // For tests only: no page imports this file.

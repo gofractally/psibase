@@ -1,5 +1,3 @@
-import { CHOICE_DEFAULTS, type ChoiceFields, SIGNUP_ACCOUNT, canBeMade, coversWords, signupChoices, switchSignupOn } from "@/lib/boot-opening";
-import { signupAdmin } from "@/lib/signup-admin";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -22,15 +20,13 @@ import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
 import { ANSWER, bootSender, prepareBoot } from "@/lib/boot-chain";
-import { type BootView, CANNOT_FINISH, CANNOT_FINISH_AGAIN, bootRun } from "@/lib/boot-run";
+import { type BootView, bootRun } from "@/lib/boot-run";
 import { type PrepProgress, type SetupRun, type SetupView, setupRun, setupView } from "@/lib/boot-setup";
 import { within } from "@/lib/boot-state";
 import {
     bootPackageList,
     chainPackages,
     producerNameRefusal,
-    signupAccountOfBoot,
-    signupAccountRefusal,
 } from "@/lib/chain-packages";
 import { chain } from "@/lib/chain-endpoints";
 import { Step, type StepKey, createSteps } from "@/lib/create-steps";
@@ -87,8 +83,6 @@ export const CreatePage = () => {
     const [nameRefusal, setNameRefusal] = useState("");
     // (The refusal is of ONE name: it is shown only while that name is still the one chosen.)
     const [refusedName, setRefusedName] = useState("");
-    /** Why the network cannot be made with the sign-up account's name as the node has it set (said at Boot). */
-    const [signupRefusal, setSignupRefusal] = useState("");
 
     const blockProducerForm = useForm<z.infer<typeof BlockProducerSchema>>({
         resolver: zodResolver(BlockProducerSchema),
@@ -98,12 +92,6 @@ export const CreatePage = () => {
     });
 
     const { toast } = useToast();
-
-    // THE SIGN-UP CHOICES, asked once, here, with the defaults filled in (src/lib/boot-opening.ts): what the boot
-    // pays the sign-up account and the miner's pot, and the gift the node gives each new person.
-    const [choiceFields, setChoiceFields] = useState<ChoiceFields>({ ...CHOICE_DEFAULTS });
-    /** What the stepper's check and the boot read: the choices as they are when Boot is pressed; nothing where the boot opens no sign-up. */
-    const choicesRef = useRef<ReturnType<typeof signupChoices>>({});
 
     const { data: config } = useConfig();
 
@@ -132,43 +120,22 @@ export const CreatePage = () => {
                 // is refused here, when Boot is pressed: before anything
                 // is set on the node, fetched, built or sent.
                 [Step.PreBootConfirmation]: async () => {
-                    // (Said under the fields themselves, before anything is asked of the node.)
-                    if (choicesRef.current.refusal) return false;
                     let taken: string | undefined;
-                    let signupTaken: string | undefined;
                     try {
-                        const list = bootPackageList(
-                            indexRef.current,
-                            Object.keys(rowsRef.current),
-                            getRequiredPackages,
-                        );
                         taken = producerNameRefusal(
-                            list,
+                            bootPackageList(
+                                indexRef.current,
+                                Object.keys(rowsRef.current),
+                                getRequiredPackages,
+                            ),
                             blockProducerForm.getValues("name"),
                         );
-                        // THE SIGN-UP ACCOUNT'S NAME, as the node has it
-                        // set: the boot's own last step makes it, and a
-                        // name one of the boot's packages holds would stop
-                        // the boot there (src/lib/chain-packages.ts).
-                        if (!taken) {
-                            const setting = await within(ANSWER, "asking how sign-up is set", signupAdmin().config()).then(
-                                (config) => config.inviter,
-                                () => undefined,
-                            );
-                            if (setting !== undefined)
-                                signupTaken = signupAccountRefusal(
-                                    list,
-                                    signupAccountOfBoot(setting, canBeMade, SIGNUP_ACCOUNT),
-                                    blockProducerForm.getValues("name"),
-                                );
-                        }
                     } catch (e) {
                         taken = e instanceof Error ? e.message : String(e);
                     }
                     setNameRefusal(taken ?? "");
                     setRefusedName(taken ? blockProducerForm.getValues("name") : "");
-                    setSignupRefusal(signupTaken ?? "");
-                    return !taken && !signupTaken;
+                    return !taken;
                 },
             }[each.step as string],
         })),
@@ -217,20 +184,6 @@ export const CreatePage = () => {
 
     indexRef.current = index ?? [];
     rowsRef.current = rows;
-
-    // (What the boot will be of: the fields are shown for what it will pay. A set with no token opens no sign-up;
-    // one with no mining service pays no pot.)
-    const bootNames = useMemo(() => {
-        try {
-            return bootPackageList(index ?? [], Object.keys(rows), getRequiredPackages).map((pack) => pack.name);
-        } catch {
-            return [];
-        }
-    }, [index, rows]);
-    const withSignup = bootNames.includes("Genesis");
-    const withPot = bootNames.includes("Mining");
-    const checked = useMemo(() => (withSignup ? signupChoices(choiceFields, withPot) : {}), [withSignup, withPot, choiceFields]);
-    choicesRef.current = checked;
 
     useEffect(() => {
         if (currentStep === Step.PreBootConfirmation) {
@@ -299,7 +252,6 @@ export const CreatePage = () => {
                     blockSigningPubKey,
                     txSigningPubKeyPem: accountKeyPem,
                     compression: isDev ? 4 : 7,
-                    choices: choicesRef.current.choices,
                     onProgress,
                 });
                 setBootedPackages(requiredPackages.map((pack) => pack.name));
@@ -311,15 +263,6 @@ export const CreatePage = () => {
                 prepare,
                 run: (plan, onBoot) => bootRun(plan, bootSender, onBoot),
                 state: bootSender.state,
-                // THE PAGE'S OWN LAST THING, the last step on the screen: the boot made and paid the sign-up account,
-                // and the node's own switch is set, with no prompt (lib/boot-opening.ts). It waits for the node to
-                // see the account, which is seconds; where it cannot be done the set-up ends all the same (Setup,
-                // Sign-up then says so).
-                finish: () =>
-                    within(ANSWER, "switching sign-up on", switchSignupOn(signupAdmin() as never, isDev)).then(
-                        () => undefined,
-                        (e) => console.warn("Sign-up was not switched on after the boot:", e),
-                    ),
                 onView: (now) => {
                     setProgress(now);
                     if (now.boot) setView(now.boot);
@@ -356,8 +299,7 @@ export const CreatePage = () => {
     ]);
     useEffect(() => () => setup.current?.stop(), []);
 
-    // Every transaction of the boot is in a block and the page's last thing is done (the set-up's `finish`, above):
-    // on to the next step, once.
+    // Every transaction of the boot is in a block: on to the next step, once.
     const booted = progress?.done === true;
     useEffect(() => {
         if (!booted || wentOn.current) return;
@@ -400,14 +342,7 @@ export const CreatePage = () => {
                     words={view.failure.words}
                     lines={view.failure.lines}
                     steps={view.steps}
-                    note={
-                        view.failure.cannotFinish
-                            ? view.failure.again
-                                ? CANNOT_FINISH_AGAIN
-                                : CANNOT_FINISH
-                            : "The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
-                    }
-                    cannotFinish={view.failure.cannotFinish}
+                    note="The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
                     onTryAgain={() => void setup.current?.tryAgain()}
                 />
             </SetupWrapper>
@@ -422,7 +357,6 @@ export const CreatePage = () => {
                 <BootLate
                     step={view.late.step}
                     words={view.late.words}
-                    note={view.late.cannotFinish ? CANNOT_FINISH : undefined}
                     steps={view.steps}
                     onTryAgain={() => void setup.current?.tryAgain()}
                 />
@@ -496,16 +430,6 @@ export const CreatePage = () => {
                                     chain: go back and change the name.
                                 </p>
                             )}
-                        {currentStep === Step.PreBootConfirmation &&
-                            signupRefusal && (
-                                <p
-                                    className="text-destructive mb-4 text-sm"
-                                    data-testid="signup-account-refused"
-                                >
-                                    {signupRefusal} Nothing was sent to the
-                                    chain.
-                                </p>
-                            )}
                         {currentStep === Step.PreBootConfirmation && (
                             <InstallationSummary
                                 template={template ?? "prod"}
@@ -513,18 +437,6 @@ export const CreatePage = () => {
                                 rows={rows}
                                 setRows={setRows}
                                 packages={packages}
-                                signup={
-                                    withSignup
-                                        ? {
-                                              fields: choiceFields,
-                                              onChange: (change) => setChoiceFields((was) => ({ ...was, ...change })),
-                                              withPot,
-                                              refusal: checked.refusal,
-                                              ...(checked.choices ? coversWords(checked.choices.covers) : {}),
-                                              covers: checked.choices?.covers,
-                                          }
-                                        : undefined
-                                }
                             />
                         )}
                         {/* THE SET-UP, from the press on: one screen, nothing to press (components/setup-progress.tsx). */}

@@ -86,6 +86,15 @@
                 <div id="tiles"></div>
                 <!-- THE ACCOUNT'S APPS AS A HOME SCREEN: icons on screens that are swiped, folders, a mode in which they are moved (src/launcher.tsx, put here by main.ts `drawLauncher`). -->
                 <div id="launcher-root"></div>
+                <!-- "ADD AN APP": the dock's own row under the home screen (src/add-field.ts, bound by main.ts). She types an account's name and presses "Add". Top to bottom: the label, the one line (it keeps its place when empty), then the field with "Add" beside it. Nothing but her typing fills the field. -->
+                <form id="add-app" novalidate hidden>
+                    <label for="add-app-field">Add an app</label>
+                    <p id="add-app-line"><span id="add-app-said" role="status"></span><button id="add-app-again" type="button" hidden>Try again</button></p>
+                    <div id="add-app-row">
+                        <input id="add-app-field" maxlength="32" enterkeyhint="done" />
+                        <button id="add-app-go" class="press" type="submit" disabled>Add</button>
+                    </div>
+                </form>
                 <!-- THE APP STORE's own list, to find more in (main.ts, "the store"): the screen behind the store's icon, with the way back. -->
                 <section id="store-screen" hidden aria-labelledby="store-head">
                     <button id="store-back" class="st-back" type="button" data-do="store-back"><span aria-hidden="true">‹</span> Home</button>
@@ -127,7 +136,7 @@
                 <div id="ask-body"></div>
             </section>
         </main>
-        <!-- The dock's own question before a window of another network is opened, and its note while one is open. -->
+        <!-- The dock's own question before a window of another network is opened, and its note while one is open. WHILE A REQUEST WINDOW IS UP (`#ask`) IT STANDS IN THAT WINDOW'S OWN COLUMN, over its head, and is back here when the window goes (src/approvals.ts `barPlace`, `putBar`). -->
         <div id="bar" hidden></div>
         <!-- The dock's own line over the App Store's page of an app that is not installed: which app, and where the person was going, as text (src/arrive.ts; README, decision 45). -->
         <div id="carried" role="status" hidden></div>

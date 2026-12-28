@@ -52,7 +52,15 @@ target_link_libraries(boost INTERFACE ${Boost_LIBRARIES})
 # that could acquire it.
 set(PSIBASE_PSIO_EXCLUDE_FROM_ALL ON)
 
-add_subdirectory(../external external)
+# What external/ adds on the native side (the wasm engine, Catch2, rapidjson)
+# is linked only by the node program written in C++ and its tests: without
+# PSIBASE_BUILD_CPP_NODE (the top CMakeLists.txt) it is not configured, and
+# libraries/ and programs/ leave their native C++ targets out too. PSIO is
+# still acquired by libraries/: the wasm project and the Rust side read its
+# source tree.
+if(PSIBASE_BUILD_CPP_NODE)
+    add_subdirectory(../external external)
+endif()
 add_subdirectory(../libraries libraries)
 
 add_subdirectory(../packages packages)

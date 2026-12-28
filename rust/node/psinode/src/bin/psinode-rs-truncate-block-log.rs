@@ -6,8 +6,8 @@
 //! truncate; 1 and the reason when it is refused or fails (the reason says
 //! whether anything was changed); 2 for a wrong command line.
 //!
-//! Not part of an installation: nothing builds it into a package or
-//! starts it, and the node's help does not name it. An operator runs it by
+//! Installed beside the node (component ServerBin of the build). Nothing
+//! starts it, and the node's help does not name it: an operator runs it by
 //! name, on a node that is stopped.
 
 use psinode::truncate_block_log::{truncate_block_log_dir, Options};

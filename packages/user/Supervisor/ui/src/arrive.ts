@@ -50,8 +50,10 @@
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { siblingUrl } from "@psibase/common-lib";
 
+import { askerEnteredByPerson } from "./host/entered-as";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { type GuestProof, keepArrival, redeem } from "./arrived-list";
+import { forgetAskerLeft } from "./left-list";
 import { nodeOwn } from "./sign-in/node-own";
 import { markSigned, vaultSaid } from "./signed-mark";
 import { lifeOf } from "./token-life";
@@ -104,6 +106,12 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         body: JSON.stringify({ name: "SESSION", value: session.access_token, maxAge, httpOnly: true }),
     });
     if (!set.ok) return "nothing";
+    // THE DOCK HAS ITS SESSION, at the end of a sign-up: the person is in it by their own doing, and the standing note
+    // that the dock was left is dropped HERE, at once (host/entered-as.ts `askerEnteredByPerson`; gofractally/
+    // psibase#3452). The dock's page names the account from the node's word before the frame under it has entered, and
+    // a tab that left then never reached that frame's drop. NOT ABOVE: until the node has set the session nobody is in
+    // the dock, and a page that asks with nothing waiting was answered long before this. Another app: nothing.
+    forgetAskerLeft(askerEnteredByPerson(app, account, true, false));
 
     // THE GUEST: the passkey's guest login, which the vault's page signed for the supervisor, exchanged here for a
     // session that names no account. The network-wide visitor identity is set from IT and never from an account's

@@ -166,13 +166,20 @@ namespace SystemService
    using TransactStatusTable = psibase::Table<TransactStatus, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(TransactStatusTable)
 
-   struct ResMonitoringConfig
+   // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names the
+   // account of the service this one tells of every block and every
+   // transaction, and which alone may mark a span of writes as the
+   // system's. NO ROW IS NO BILLING: no call is made, nothing is stored
+   // for it. The name of no billing service is written in this service's
+   // code: only `setBillingService` writes the row, and only this account
+   // sends it.
+   struct BillingService
    {
-      bool enabled = false;
+      psibase::AccountNumber service;
    };
-   PSIO_REFLECT(ResMonitoringConfig, enabled)
-   using ResMonitoringConfigTable = psibase::Table<ResMonitoringConfig, psibase::SingletonKey{}>;
-   PSIO_REFLECT_TYPENAME(ResMonitoringConfigTable)
+   PSIO_REFLECT(BillingService, service)
+   using BillingServiceTable = psibase::Table<BillingService, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(BillingServiceTable)
 
    // The block `startBlock` last ran in: how a transaction's check tells
    // that the block it is in was started. (The block a transaction names
@@ -343,6 +350,20 @@ namespace SystemService
    using SnapshotInfoTable = psibase::Table<SnapshotInfo, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(SnapshotInfoTable)
 
+   // THE DEFAULT RUN LIMIT (gofractally/psibase#3471). The one row holds
+   // the time, in nanoseconds, that this service gives the run of a
+   // transaction whose authority it checks, until the billing service sets
+   // another for it. NO ROW IS THE STARTING VALUE of the code
+   // (`Transact::defaultRunLimitNs`). Only `setRunLimit` writes the row,
+   // and only this account sends it.
+   struct RunLimit
+   {
+      std::uint64_t nanoseconds;
+   };
+   PSIO_REFLECT(RunLimit, nanoseconds)
+   using RunLimitTable = psibase::Table<RunLimit, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(RunLimitTable)
+
    /// All transactions enter the chain through this service
    ///
    /// This privileged service dispatches top-level actions to other
@@ -362,12 +383,18 @@ namespace SystemService
       static constexpr uint64_t serviceFlags = psibase::CodeRow::isPrivileged;
 
       using Tables = psibase::ServiceTables<TransactStatusTable,
-                                            ResMonitoringConfigTable,
+                                            BillingServiceTable,
                                             BlockSummaryTable,
                                             AppliedTrxTable,
                                             CallbacksTable,
                                             EventIndexerTable,
-                                            SnapshotInfoTable>;
+                                            SnapshotInfoTable,
+                                            RunLimitTable>;
+
+      /// The default run limit where the row is absent: 200 ms
+      static constexpr std::uint64_t defaultRunLimitNs = 200'000'000;
+      /// The least the row may be set to: 50 ms
+      static constexpr std::uint64_t leastRunLimitNs = 50'000'000;
 
       /// This action enables the boot procedure to be split across multiple blocks
       ///
@@ -515,20 +542,71 @@ namespace SystemService
       bool checkFirstAuth(psibase::Checksum256                   id,
                           psio::pssz_view<psibase::Transaction> transaction);
 
-      /// Enable/disable resource monitoring
-      void resMonitoring(bool enable);
+      /// Names the service that bills, or none (gofractally/psibase#3467).
+      ///
+      /// While one is named, this service tells it of every block
+      /// (`notifyBlock`) and of every transaction (`prestartTx`,
+      /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
+      /// `sysStored`: the interface `VirtualServer` declares, sent to the
+      /// account named here), and takes `systemWrite` from it alone.
+      /// While none is named it makes none of these calls and stores
+      /// nothing for them: a chain that never sends this has no billing.
+      ///
+      /// The sender must be `transact` itself. No service turns itself on.
+      ///
+      /// THE FIRST CALL. A service that is named is called here, once, in
+      /// this action, after the row is written: `startBilling`, the start
+      /// action of the billing interface. What a billing service is called
+      /// with, and what it must hold its start to, is listed in one place:
+      /// the head of `rust/psibase/src/services/virtual_server.rs`. If the
+      /// start action aborts the set fails with it. What the transaction
+      /// stored up to the return of the start action is not told at its
+      /// settlement; what it stores after is.
+      ///
+      /// None calls nobody. A set from one service to another calls the new
+      /// one only. A set that names the service that is set already changes
+      /// nothing and calls nobody.
+      ///
+      /// THE NULL ACCOUNT SAYS NONE, and is the one form of it, here and in
+      /// what `getBillingService` answers: it takes the row away, and no
+      /// row is kept that names nobody.
+      void setBillingService(psibase::AccountNumber service);
 
-      /// Returns true if resource monitoring is enabled
-      bool isResMonitoring();
+      /// The service that bills, or the null account where none is named
+      psibase::AccountNumber getBillingService();
+
+      /// Sets the default run limit, in nanoseconds
+      /// (gofractally/psibase#3471).
+      ///
+      /// THE DEFAULT RUN LIMIT is the time the run of a transaction is
+      /// given. This service arms it (the host call `setMaxCpuTime`, which
+      /// costs a block nothing) for every transaction whose authority it
+      /// checks, before that check, with or without a billing service: not
+      /// for the transactions of a chain's first block, nor for the node's
+      /// own transaction at the start of a block. A billing service that
+      /// is named (`setBillingService`) may set another limit for the
+      /// transaction it is asked about (`CpuLimit::setCpuLimit`), longer
+      /// or shorter; the limit set last holds.
+      ///
+      /// It is 200,000,000 (200 ms) until this is sent. The sender must be
+      /// `transact` itself. A limit under 50,000,000 (50 ms) is refused:
+      /// the transaction that sets it again runs under it too.
+      ///
+      /// The limit acts only where a block is being produced and is no
+      /// rule of blocks: a node that applies a block applies none.
+      void setRunLimit(std::uint64_t nanoseconds);
+
+      /// The default run limit, in nanoseconds
+      std::uint64_t getRunLimit();
 
       /// Marks what is stored from here on as the system's own, not the
       /// transaction's payer's (`enable`), until it is called again with
       /// `false` or the transaction's last action returns
-      /// (gofractally/psibase#2437). The resource service brackets with it
+      /// (gofractally/psibase#2437). The billing service brackets with it
       /// the taking of a fuel escrow and the credit row that makes: what
       /// is stored between the two calls is accounted on the capacity
-      /// curve and charged to nobody. Callable only by the VirtualServer
-      /// service.
+      /// curve and charged to nobody. Callable only by the service that
+      /// bills (`setBillingService`); by nobody where none is set.
       void systemWrite(bool enable);
 
       /// Indicates whether the caller has outstanding work
@@ -596,8 +674,10 @@ namespace SystemService
                 method(runAs, action, allowedActions),
                 method(isAuth, actions, authorizers),
                 method(checkFirstAuth, id, transaction),
-                method(resMonitoring, enable),
-                method(isResMonitoring),
+                method(setBillingService, service),
+                method(getBillingService),
+                method(setRunLimit, nanoseconds),
+                method(getRunLimit),
                 method(systemWrite, enable),
                 method(setWork, work),
                 method(getTransaction),
@@ -680,15 +760,26 @@ namespace SystemService
       return *summary;
    }  // getBlockSummary()
 
+   // The chain's claim gas record (psibase/nativeTables.hpp, ClaimGasRow):
+   // the one row of native table 32, or, where there is none, the record
+   // of a chain that never set a pair. One row read.
+   inline psibase::claim_gas::Record claimGasRecord()
+   {
+      auto row =
+          psibase::Native::tables(psibase::KvMode::read).open<psibase::ClaimGasTable>().get({});
+      return (row ? *row : psibase::ClaimGasRow{}).record();
+   }
+
    // What a signer reads before it signs (psibase/claims.hpp,
    // SigningHead), from the status row and the node's record of recent
    // blocks. Before there is a head: the record of no block, usable for
    // the transactions of the genesis block (index 0, nothing named).
-   // THE PAIR IS THE DEFAULT ONE WHATEVER THE CHAIN'S ROW HOLDS: this
-   // build does not read the claim gas record (native table 32) yet. The
-   // Rust build answers the pair in force for the block the answer names
-   // (doc/consensus/claims-build.md, 4.2, "The head a signer reads", and
-   // 4.9 for what this build is to do).
+   // THE PAIR IS THE ONE IN FORCE FOR THE BLOCK THE ANSWER NAMES
+   // (claim_gas::inForce), which is what a transaction that names that
+   // block is held to (doc/consensus/claims-build.md, 4.2, "The head a
+   // signer reads"): the pair before the last change where the block
+   // named is before the block that changed it. As the Rust build answers
+   // it (`signing_head`, service-rs/src/state.rs).
    inline psibase::SigningHead signingHead()
    {
       auto& stat = getOptionalStatus();
@@ -696,18 +787,23 @@ namespace SystemService
          return {};
       auto record =
           psibase::Native::tables(psibase::KvMode::read).open<psibase::RecentBlockTable>();
+      const auto  gas  = claimGasRecord();
       const auto& head = *stat->head;
-      return psibase::signingHead(
-          head.header.blockNum, head.blockId,
-          std::chrono::floor<psibase::Seconds>(head.header.time), head.header.commitNum,
-          psibase::claim_gas::defaultPair,
-          [&](std::uint8_t slot) -> std::optional<psibase::Checksum256>
-          {
-             auto row = record.get(slot);
-             if (!row)
-                return std::nullopt;
-             return row->blockId;
-          });
+      auto        named =
+          psibase::signingHead(head.header.blockNum, head.blockId,
+                               std::chrono::floor<psibase::Seconds>(head.header.time),
+                               head.header.commitNum, gas.current,
+                               [&](std::uint8_t slot) -> std::optional<psibase::Checksum256>
+                               {
+                                  auto row = record.get(slot);
+                                  if (!row)
+                                     return std::nullopt;
+                                  return row->blockId;
+                               });
+      const auto pair     = psibase::claim_gas::inForce(gas, named.refBlockNum);
+      named.claimGasLimit = pair.limit;
+      named.claimGasSetup = pair.setup;
+      return named;
    }
 
    inline bool isStartBlock(psio::pssz_view<psibase::Action> act)

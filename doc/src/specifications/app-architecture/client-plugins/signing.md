@@ -12,17 +12,19 @@ the transaction.) The claims and whose word each is: the page's app `p` (the ori
 browser recorded for the page that asked), the user `u` (who the host runs as), the opener
 (the plugin that submitted: the broker's), and the broker's fields about the
 transaction: `confirm`, `under` (the service whose plugin submitted under a standing
-permission, set only when that is why nobody is asked) and `fuel` (how many leading actions
-the broker itself obtained from the fuel app's plugin), and `joined` (the other services
+permission, set only when that is why nobody is asked) and `joined` (the other services
 whose plugins added actions with the user's approval). No plugin can set any of them.
+(The broker's code can also put actions of a fuel app first and count them, `fuel`. The
+browser host names no fuel app and takes no such count; the terminal does both:
+[terminal status](terminal-status.md#fuel-and-assembly).)
 
 A transaction for a page of `p` as `u` is signed if and only if every action's sender is
-`u`, the legacy key store has `p` entered as `u`, at least one action is not fuel, the fuel prefix
-(if any) passes the [fuel checks](fuel.md#what-the-host-checks), and EXACTLY ONE of:
+`u`, the legacy key store has `p` entered as `u`, there is at least one action, and
+EXACTLY ONE of:
 
-- **OWN**: `confirm` false, no `under` or joined services; every non-fuel action
+- **OWN**: `confirm` false, no `under` or joined services; every action
   belongs to `p` or a service it represents (see [restricted services](#restricted-services)).
-- **STANDING**: `confirm` false, `under` = `s` (not `p`); every non-fuel action's service
+- **STANDING**: `confirm` false, `under` = `s` (not `p`); every action's service
   is `s`; `s` is not on the denylist; the legacy key store has `s` entered as `u` too (_a kept grant
   needs its app's session_: this is where the one-app-logout condition is enforced for a
   transaction). `under` is the broker's word that `s`'s own plugin built every action and
@@ -35,9 +37,7 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
   short-lived grant for exactly the bytes about to be signed.
 - **BACKGROUND**: for a transaction NO PAGE ASKED FOR, and for no other (the host's own
   mark, set only where no page's call is at the root): `confirm` false, `under` = `p`
-  itself, nothing joined, no evidence; NO fuel prefix (`fuel` 0: nothing buys fuel while
-  nobody is there, until an app has a fuel budget of its own, gofractally/psibase#2531;
-  where a refill would be needed it is refused and the plugin is told it needs fuel);
+  itself, nothing joined, no evidence;
   every action's service is `p`; `p` is not on the denylist; nothing is published with
   it; and the user has "Background transactions" switched ON for `p` on this device, read
   at that moment from the host's own record, which no plugin and no page of an app can
@@ -157,9 +157,7 @@ under another app's page without the user.
 _Nothing is added after the check._ The check answers the exact list of actions it allowed,
 and whoever signs compares what it is about to send with that list, action for action and
 byte for byte (expiration, tapos and claims are the signer's and are outside the
-comparison). In the browser, while the [legacy bridge](browser.md#signing-and-the-legacy-bridge) packs the transaction: the legacy `finish-tx` would
-ask the legacy resource plugin to add a refill of its own; for a host transaction that call
-is answered "nothing to add" (the fuel is already the checked prefix), and the transaction
+comparison). In the browser, while the [legacy bridge](browser.md#signing-and-the-legacy-bridge) packs the transaction: the transaction
 that is pushed is unpacked and compared with the checked list before it leaves; one that
 differs is not sent, and exactly one push must have been seen to pass that comparison: a
 legacy plugin that sent nothing, or sent by a path the comparison does not see, has not sent

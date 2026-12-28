@@ -328,7 +328,7 @@ impl App {
                     let runs = vec![
                         line(
                             1,
-                            format!("{service} cannot be shown here"),
+                            about(service, "cannot be shown here"),
                             term::indexed(11),
                             term::style::BOLD,
                         ),
@@ -396,7 +396,7 @@ impl App {
         self.front = None;
         if let Some(home) = self.home.clone() {
             if let Err(error) = self.open(driver, &home) {
-                self.notice = format!("{home} could not be opened: {error:#}");
+                self.notice = not_opened(&home, &error);
                 self.home = None;
             }
         }
@@ -416,7 +416,7 @@ impl App {
         if self.at_home() {
             if let Some(back) = self.back.take() {
                 if let Err(error) = self.open(driver, &back) {
-                    self.notice = format!("{back} could not be opened: {error:#}");
+                    self.notice = not_opened(&back, &error);
                 }
             }
         } else {
@@ -647,9 +647,9 @@ impl App {
             let known = driver.term(self.seat).listed.contains(&app)
                 || self.home.as_deref() == Some(app.as_str());
             if !known {
-                self.notice = format!("{app} has no view for a terminal");
+                self.notice = about(&app, "has no view for a terminal");
             } else if let Err(error) = self.open(driver, &app) {
-                self.notice = format!("{app} could not be opened: {error:#}");
+                self.notice = not_opened(&app, &error);
                 self.go_home(driver);
             }
         }
@@ -697,14 +697,19 @@ impl App {
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                     driver.tell_view(self.seat, &app, "resize", psio::to_pssz(&(cols, rows)));
                     driver.settle();
-                    self.notice = format!(
-                        "{app} was updated on the network: {} started again",
-                        if plugin { "it was" } else { "its view was" }
+                    self.notice = about(
+                        &app,
+                        format_args!(
+                            "was updated on the network: {} started again",
+                            if plugin { "it was" } else { "its view was" }
+                        ),
                     );
                 }
                 Err(error) => {
-                    self.notice =
-                        format!("{app} was updated, and its view does not start: {error:#}")
+                    self.notice = about(
+                        &app,
+                        format_args!("was updated, and its view does not start: {error:#}"),
+                    )
                 }
             }
         }
@@ -1143,7 +1148,7 @@ impl App {
         };
         self.home_selected = index;
         if let Err(error) = self.open(driver, &service) {
-            self.notice = format!("{service} could not be opened: {error:#}");
+            self.notice = not_opened(&service, &error);
             self.front = None;
         }
     }
@@ -1300,11 +1305,12 @@ impl App {
         self.told.front().filter(|_| self.signin.is_none())
     }
 
-    /// What the bar calls what is in front.
+    /// What the bar calls what is in front: an app by the name the list
+    /// reads it by.
     fn bar_name(&self) -> String {
         match (&self.signin, &self.front) {
             (Some(_), _) => "sign in".to_string(),
-            (None, Some(service)) => service.clone(),
+            (None, Some(service)) => psibase_client_plugin::apps::name_of(service).to_string(),
             (None, None) => "home".to_string(),
         }
     }
@@ -1337,6 +1343,16 @@ impl App {
         };
         line(1, heading, 15, term::style::BOLD);
         let digits = count.to_string().len();
+        // (The names' column: two cells wider than the longest name of the
+        // list, and 14 at least. What is said of an open app stands after
+        // it, in one column in every row.)
+        use psibase_client_plugin::apps::name_of;
+        let names = self
+            .available
+            .iter()
+            .map(|service| name_of(service).chars().count())
+            .max()
+            .map_or(14, |longest| (longest + 2).max(14));
         if self.available.is_empty() {
             line(
                 HOME_FIRST_ROW,
@@ -1350,9 +1366,9 @@ impl App {
             let open = self.open.iter().any(|o| o == service);
             let mark = if i == self.home_selected { "▸" } else { " " };
             // (By the name a person reads, where the app has one: the one list, psibase_client_plugin::apps.)
-            let name = psibase_client_plugin::apps::name_of(service);
+            let name = name_of(service);
             let text = format!(
-                "{mark} {:>digits$}  {name:<14}{}",
+                "{mark} {:>digits$}  {name:<names$}{}",
                 i + 1,
                 if open {
                     "open, live in the background"
@@ -1422,7 +1438,10 @@ impl App {
             "Ctrl-C leaves".to_string()
         } else if self.at_home() {
             match &self.back {
-                Some(back) => format!("F1 back to {back}  Ctrl-C leaves"),
+                Some(back) => format!(
+                    "F1 back to {}  Ctrl-C leaves",
+                    psibase_client_plugin::apps::name_of(back)
+                ),
                 None => "Ctrl-C leaves".to_string(),
             }
         } else {
@@ -1449,7 +1468,7 @@ impl App {
             }
             (None, front) => match front {
                 Some(service) => (
-                    service.as_str(),
+                    psibase_client_plugin::apps::name_of(service),
                     driver.term(self.seat).frames.get(service),
                     driver
                         .term(self.seat)
@@ -1503,6 +1522,17 @@ impl App {
 const HOME_FIRST_ROW: u16 = 3;
 /// The lines the home screen keeps under its list: an empty one and the two of the accounts.
 const HOME_BELOW: u16 = 3;
+
+/// What the client says about an app: the app by the name the list reads
+/// it by, then `what`.
+fn about(app: &str, what: impl std::fmt::Display) -> String {
+    format!("{} {what}", psibase_client_plugin::apps::name_of(app))
+}
+
+/// That an app could not be opened, and why.
+fn not_opened(app: &str, error: &anyhow::Error) -> String {
+    about(app, format_args!("could not be opened: {error:#}"))
+}
 
 /// The account after `current` among those the vault has a key for.
 fn next_account(accounts: &[String], current: &str) -> Option<String> {
@@ -2972,6 +3002,268 @@ mod tests {
                 "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit",
                 "↑↓ Enter or a number: open   u switch   s another account   o sign out   q quit",
             ]
+        );
+    }
+
+    /// A terminal of 100 columns at clpsi's own list of the apps `listed`,
+    /// alice signed in. `open`: those open behind the list; the person came
+    /// to the list from the first of them by the home key.
+    fn at_a_list_of(
+        name: &str,
+        listed: &[&str],
+        open: &[&str],
+    ) -> (Driver, crate::driver::tests::OwnHome, App) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        let (mut driver, _plugin, home) =
+            crate::driver::tests::a_driver_at(dir, true, "alice", "shop");
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let listed = listed.iter().map(|app| app.to_string()).collect();
+        let mut app = App::new(&mut driver, 1, false, listed, "psibase.test", (100, 24));
+        for view in open {
+            driver.open_view(1, view, Box::new(Fake::default()));
+        }
+        app.open = open.iter().map(|app| app.to_string()).collect();
+        if let Some(front) = open.first() {
+            app.front = Some(front.to_string());
+            app.settle(&mut driver);
+            press(&mut app, &mut driver, &["F1"]);
+        }
+        (driver, home, app)
+    }
+
+    /// The rows of clpsi's own list as the screen has them, from its first
+    /// column on.
+    fn rows_read(app: &App, driver: &Driver) -> Vec<String> {
+        let text = app.grid(driver).to_text();
+        text.lines()
+            .skip_while(|line| !line.trim_start().starts_with("Your apps"))
+            .skip(1)
+            .take_while(|line| !line.trim_start().starts_with("Accounts: "))
+            .filter(|line| !line.trim().is_empty())
+            .map(String::from)
+            .collect()
+    }
+
+    /// ON CLPSI'S OWN LIST AN APP READS BY THE NAME A PERSON KNOWS IT BY,
+    /// which the one list of names gives (psibase_client_plugin's apps.txt),
+    /// never by its account's name where it has one there: the five apps
+    /// clpsi looks at unasked, handed over as an open hands them, read
+    /// Wallet, Files, Resources, Accounts, Sign-in & security. THE FAULT:
+    /// a row drawn by the account's name.
+    #[test]
+    fn on_clpsis_own_list_an_app_reads_by_the_name_a_person_knows_it_by() {
+        let listed = ["tokens", "ipfs", "vserver", "accounts", "auth-sig"];
+        let (driver, _home, app) = at_a_list_of("tui-rows-named", &listed, &[]);
+        assert_eq!(
+            rows_read(&app, &driver),
+            [
+                "  ▸ 1  Wallet",
+                "    2  Files",
+                "    3  Resources",
+                "    4  Accounts",
+                "    5  Sign-in & security",
+            ]
+        );
+    }
+
+    /// WHAT THE LIST SAYS OF AN APP THAT IS OPEN STANDS TWO CELLS AFTER THE
+    /// LONGEST NAME SHOWN, IN ONE COLUMN IN EVERY ROW: the wallet and the
+    /// sign-in app are open, and the second's name is 18 letters. THE FAULT:
+    /// the names' column 14 cells wide whatever the names are, so that the
+    /// long name runs into what is said of it.
+    #[test]
+    fn what_the_list_says_of_an_open_app_stands_clear_of_the_longest_name_in_one_column() {
+        let listed = ["tokens", "auth-sig"];
+        let (driver, _home, app) = at_a_list_of("tui-rows-open", &listed, &listed);
+        assert_eq!(
+            rows_read(&app, &driver),
+            [
+                "  ▸ 1  Wallet              open, live in the background",
+                "    2  Sign-in & security  open, live in the background",
+            ]
+        );
+    }
+
+    /// A LIST OF SHORT NAMES KEEPS ITS NAMES' COLUMN OF 14 CELLS: what is
+    /// said of an open app starts where it did before the column followed
+    /// the names. THE FAULT: the column two cells wider than the longest
+    /// name and no wider.
+    #[test]
+    fn a_list_of_short_names_keeps_its_names_column_of_14_cells() {
+        let listed = ["bank", "shop"];
+        let (driver, _home, app) = at_a_list_of("tui-rows-short", &listed, &listed);
+        assert_eq!(
+            rows_read(&app, &driver),
+            [
+                "  ▸ 1  bank          open, live in the background",
+                "    2  shop          open, live in the background",
+            ]
+        );
+    }
+
+    /// THE NAMES' COLUMN KEEPS ITS PLACE WHILE A LONG LIST SCROLLS: its width
+    /// is counted over every row of the list, in view or not. Three apps in
+    /// a window of two rows, the wallet and the files app open: with the
+    /// 18-letter name scrolled out, and with it in view, what is said of an
+    /// open app stands in the same column. THE FAULT: the width counted over
+    /// the rows in view.
+    #[test]
+    fn the_names_column_keeps_its_place_while_the_list_scrolls() {
+        let listed = ["tokens", "ipfs", "auth-sig"];
+        let (mut driver, _home, mut app) = at_a_list_of("tui-rows-scroll", &listed, &listed[..2]);
+        app.resize(&mut driver, (100, 10));
+        let before = rows_read(&app, &driver);
+        press(&mut app, &mut driver, &["Down", "Down"]);
+        assert_eq!(
+            [before, rows_read(&app, &driver)],
+            [
+                [
+                    "  ▸ 1  Wallet              open, live in the background",
+                    "    2  Files               open, live in the background",
+                ],
+                [
+                    "    2  Files               open, live in the background",
+                    "  ▸ 3  Sign-in & security",
+                ],
+            ]
+        );
+    }
+
+    /// THE CLIENT'S BAR NAMES THE APP IN FRONT AS THE LIST DOES: the sign-in
+    /// app (the account `auth-sig`) reads "Sign-in & security" on its row,
+    /// and on the bar when it is in front. THE FAULT: the bar by the
+    /// account's name.
+    #[test]
+    fn the_bar_names_the_app_in_front_as_the_list_does() {
+        let listed = ["auth-sig"];
+        let (mut driver, _home, mut app) = at_a_list_of("tui-bar-named", &listed, &listed);
+        let rows = rows_read(&app, &driver);
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(
+            (rows, bar(&app, &driver)),
+            (
+                vec!["  ▸ 1  Sign-in & security  open, live in the background".to_string()],
+                "clpsi  Sign-in & security │ alice".to_string()
+            )
+        );
+    }
+
+    /// THE WAY-BACK CORNER NAMES THE APP AS THE LIST DOES: at the list, come
+    /// to from the sign-in app, the corner reads "F1 back to Sign-in &
+    /// security", and at 100 columns the home screen's keys stand whole
+    /// beside it. THE FAULT: the corner by the account's name.
+    #[test]
+    fn the_way_back_corner_names_the_app_as_the_list_does() {
+        let listed = ["auth-sig"];
+        let (driver, _home, app) = at_a_list_of("tui-corner-named", &listed, &listed);
+        assert_eq!(
+            keys_named(
+                &app,
+                &driver,
+                "F1 back to Sign-in & security  Ctrl-C leaves"
+            ),
+            "↑↓ Enter: open   s account   o sign out   q quit"
+        );
+    }
+
+    /// A PRESS ON THE BAR LANDS ON WHAT IS DRAWN THERE: with the sign-in app
+    /// in front, a press on the last letter of its name as the bar draws it
+    /// brings nothing up, and a press on the last cell of the account brings
+    /// up the client's sign-in screen. THE FAULT: the bar's regions counted
+    /// by the account's name while the bar draws the list's.
+    #[test]
+    fn a_press_on_the_bar_lands_on_the_name_as_the_bar_draws_it() {
+        let listed = ["auth-sig"];
+        let (mut driver, _home, mut app) = at_a_list_of("tui-bar-press", &listed, &listed);
+        press(&mut app, &mut driver, &["F1"]);
+        let text = app.grid(&driver).to_text();
+        let drawn = text.lines().next().unwrap_or_default().to_string();
+        let cells: Vec<char> = drawn.chars().collect();
+        let last_cell_of = |what: &str| {
+            let what: Vec<char> = what.chars().collect();
+            cells
+                .windows(what.len())
+                .position(|at| at == what.as_slice())
+                .map(|from| (from + what.len() - 1) as u16)
+        };
+        let name = last_cell_of("Sign-in & security");
+        if let Some(x) = name {
+            app.mouse(&mut driver, "down", x, 0);
+        }
+        let on_the_name = app.signin.is_some();
+        if let Some(x) = last_cell_of("│ alice @ psibase.test") {
+            app.mouse(&mut driver, "down", x, 0);
+        }
+        assert_eq!(
+            (name.is_some(), on_the_name, app.signin.is_some()),
+            (true, false, true),
+            "{drawn}"
+        );
+    }
+
+    /// `app` is given with `--dev` from a folder that holds no module: it
+    /// does not open, and nothing is asked of a node for it.
+    fn has_no_module(driver: &mut Driver, home: &crate::driver::tests::OwnHome, app: &str) {
+        driver
+            .apps
+            .dev
+            .insert(app.to_string(), home.0.join("no-module"));
+    }
+
+    /// What the client's notice says before its first colon.
+    fn notice_begins(app: &App) -> String {
+        app.notice.split(':').next().unwrap_or_default().to_string()
+    }
+
+    /// WHAT THE CLIENT SAYS ABOUT AN APP THAT DOES NOT OPEN NAMES IT AS THE
+    /// LIST DOES: the row "Sign-in & security" is pressed and its app has no
+    /// module. THE FAULT: the notice by the account's name.
+    #[test]
+    fn an_app_that_does_not_open_is_named_as_the_list_names_it() {
+        let (mut driver, home, mut app) = at_a_list_of("tui-notice-open", &["auth-sig"], &[]);
+        has_no_module(&mut driver, &home, "auth-sig");
+        let rows = rows_read(&app, &driver);
+        press(&mut app, &mut driver, &["Enter"]);
+        assert_eq!(
+            (rows, notice_begins(&app)),
+            (
+                vec!["  ▸ 1  Sign-in & security".to_string()],
+                "Sign-in & security could not be opened".to_string()
+            )
+        );
+    }
+
+    /// AN APP A VIEW ASKS FOR THAT IS NOT LISTED IS NAMED AS THE LIST WOULD
+    /// NAME IT: the view in front asks, after the person's key, for the
+    /// sign-in app, which this terminal does not list. THE FAULT: the notice
+    /// by the account's name.
+    #[test]
+    fn an_app_asked_for_that_has_no_view_is_named_as_the_list_names_it() {
+        let (mut driver, _plugin, _home, mut app, shop, _bank) = at_two_views("tui-notice-view");
+        press(&mut app, &mut driver, &["x"]);
+        will_ask_to_open(&shop, "auth-sig");
+        poked(&mut app, &mut driver, "shop");
+        assert_eq!(app.notice, "Sign-in & security has no view for a terminal");
+    }
+
+    /// AN APP THAT WAS UPDATED ON THE NETWORK AND WHOSE VIEW DOES NOT START
+    /// IS NAMED AS THE LIST NAMES IT: the sign-in app is open, its plugin
+    /// was started again, and its view has no module now. THE FAULT: the
+    /// notice by the account's name.
+    #[test]
+    fn an_app_updated_whose_view_does_not_start_is_named_as_the_list_names_it() {
+        let listed = ["auth-sig"];
+        let (mut driver, home, mut app) = at_a_list_of("tui-notice-updated", &listed, &listed);
+        has_no_module(&mut driver, &home, "auth-sig");
+        driver
+            .terminal(1)
+            .restarted
+            .push_back(("auth-sig".to_string(), true));
+        app.settle(&mut driver);
+        assert_eq!(
+            notice_begins(&app),
+            "Sign-in & security was updated, and its view does not start"
         );
     }
 

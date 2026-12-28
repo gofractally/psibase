@@ -98,6 +98,35 @@ const boxOf = (page, selector) =>
 const cellOf = (page, key) => boxOf(page, `#track .slot[data-key="${key}"]`);
 /** The cell of an item has come to rest where `left` says (the others making room is a slide, not a jump). */
 const restsAt = (page, key, left) => until(page, ([key, left]) => Math.abs(document.querySelector(`#track .slot[data-key="${key}"]`).getBoundingClientRect().left - left) < 1, [key, left]);
+/**
+ * WHAT A CELL IS MOVED BY (gofractally/psibase#3408): the cells under `within` (the screens' track, an open folder's
+ * grid), how many there are, and those that have a transform of their own. Under a cell that is moved by a transform,
+ * WebKit on iOS gives assistive technology the icon a size that grows with its column and row; placed by `left` and
+ * `top` each icon reads as its cell. THIS HOLDS THE MECHANISM, in any engine: the frames WebKit itself gives are read
+ * in an iPhone simulator, not by this walk.
+ */
+const cellsMoved = (page, within) =>
+    page.evaluate((within) => {
+        const cells = [...document.querySelectorAll(`${within} .slot`)];
+        const moved = cells.filter((slot) => {
+            const style = getComputedStyle(slot);
+            return style.transform !== "none" || (style.translate ?? "none") !== "none";
+        });
+        return { cells: cells.length, moved: moved.map((slot) => slot.dataset.key) };
+    }, within);
+/**
+ * A cell is listened to from now on: the properties of ITS OWN that begin to be eased (a `transitionrun` of the cell
+ * itself, not of what is in it). Read later with `jsonValue()`. A cell that jumps to its new place says nothing.
+ */
+const easedOf = (page, key) =>
+    page.evaluateHandle((key) => {
+        const slot = document.querySelector(`#track .slot[data-key="${key}"]`);
+        const eased = [];
+        slot.addEventListener("transitionrun", (event) => {
+            if (event.target === slot) eased.push(event.propertyName);
+        });
+        return eased;
+    }, key);
 const noGhost = (page) => until(page, () => !document.querySelector(".lx-air .ghost"));
 const tipShown = (page) => until(page, () => !document.getElementById("lx-tip").hidden);
 
@@ -311,6 +340,8 @@ export async function wide(t) {
     const row = await page.evaluate(() => [...document.querySelectorAll("#track .slot")].slice(0, 9).map((slot) => Math.round(slot.getBoundingClientRect().top)));
     check(row.length < 9 || (row.slice(0, 8).every((top) => top === row[0]) && row[8] > row[0]), "eight icons across, the ninth starts the second row");
     check((await cellOf(page, first[0])).width <= 136.5, "an icon's cell is no wider than the largest cell (136)");
+    const placed = await cellsMoved(page, "#track");
+    check(placed.cells === first.length && placed.moved.length === 0, `no icon's cell is moved by a transform: each is placed by where it stands (${placed.cells} cells; moved by one: ${placed.moved.join(" ") || "none"})`);
     check((await keeps()) === 0, "nothing has been handed to be kept");
     const [a, b, c] = first;
 
@@ -392,10 +423,13 @@ export async function wide(t) {
     const third = await cellOf(page, c);
     down = await holdDown(t, icon(a), `${t.names[a]}'s icon`);
     if (down) {
+        const heard = await easedOf(page, b);
         // (The same press goes on: long-press, then move. To the far side of the third.)
         await page.mouse.move(third.left + third.width * 0.86, third.y, { steps: 24 });
         const made = (await restsAt(page, b, cell.left)) && (await restsAt(page, c, second.left));
         check(made, `as ${t.names[a]} is dragged past them, ${t.names[b]} and ${t.names[c]} move over to make room`);
+        const eased = await heard.jsonValue();
+        check(eased.includes("left"), `and ${t.names[b]} slides there: its cell's place is eased, not set at once (eased of the cell: ${eased.join(" ") || "nothing"})`);
         const ghost = await boxOf(page, ".lx-air .ghost");
         check(Boolean(ghost) && Math.abs(ghost.x - (third.left + third.width * 0.86)) < third.width / 2 + 1 && Math.abs(ghost.y - third.y) < third.height / 2 + 1, "the icon follows the pointer");
         check(same(await order(page), now), "while it is in the air the document's order is the layout's (only the places change)");
@@ -439,6 +473,8 @@ export async function wide(t) {
         check(field.open && field.focused && field.value === "Folder" && field.from === 0 && field.to === 6, `the new folder is open and its name, "Folder", is ready to be typed over (${JSON.stringify(field)})`);
         check(Boolean(await seen(t, "#folder-name", "the folder's name")), "the name is in sight");
         check(same(await inFolderOrder(page), [outer, inner]), `it holds the two: ${t.names[outer]}, then ${t.names[inner]}`);
+        const inside = await cellsMoved(page, "#folder-grid");
+        check(inside.cells === 2 && inside.moved.length === 0, `in the open folder too no cell is moved by a transform (${inside.cells} cells; moved by one: ${inside.moved.join(" ") || "none"})`);
         // ---- it is named ----
         await page.keyboard.type("Money");
         check((await page.evaluate(() => document.getElementById("folder-name").value)) === "Money", "typing names it");

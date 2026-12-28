@@ -917,6 +917,121 @@ mod tests {
         );
     }
 
+    /// WHO MAY ACT AS `transact` ON A BOOTED CHAIN: THE PRODUCERS, AND
+    /// NOBODY ELSE. Transact takes its settings from its own account alone
+    /// (which service bills, `setBillingService`, is one: a chain starts
+    /// with none, "until producers set it"). This holds whose account that
+    /// is once the boot is over, by the boot's own actions:
+    ///
+    /// * the account `transact` is given the owner `root`;
+    /// * `root` is made on auth-delegate and given the owner `producers+3`
+    ///   (`producers::PRODUCER_ACCOUNT_STRONG`). That account is no person's:
+    ///   it stands for THE PRODUCERS' STRONG THRESHOLD, and the producers'
+    ///   service answers for it when enough producers authorize, each by
+    ///   its own account: more than two thirds of them where the chain
+    ///   runs BFT, more than half where it runs CFT. (`producers+2` is the
+    ///   weak one, a third rounded up or one producer: not this.)
+    /// * no action of the boot gives either of the two another owner or
+    ///   another auth service.
+    ///
+    /// In every form of the producer's own account. The rule is not a
+    /// set's: the boot gives `root` every account a package lists, by one
+    /// loop over the packages it was handed, and names no set of packages.
+    ///
+    /// What this does not read: a set's real packages (the package here
+    /// lists the account as the Transact package does, and has no
+    /// service), and that the account is on auth-delegate where it holds a
+    /// service: the accounts service puts every service's account there
+    /// when it starts (`init`), not the boot.
+    /// FAULTS this fails from: `transact` left with no owner, or given
+    /// another; `root` given the weak threshold, a producer's own account
+    /// or no owner; the boot setting another auth service for either.
+    #[test]
+    fn transact_answers_to_root_and_root_to_the_producers_strong_threshold() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let key = AnyPublicKey {
+            key: Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        };
+        // (the name the comment above gives it)
+        assert_eq!(
+            "producers+3".parse::<AccountNumber>().unwrap(),
+            producers::PRODUCER_ACCOUNT_STRONG
+        );
+        let forms = [
+            ProducerAccount::Open,
+            ProducerAccount::Key(&key),
+            ProducerAccount::HeldByNode(&key),
+        ];
+        for form in forms {
+            let mut packages = [
+                package("Accounts", "network"),
+                package_of_accounts("Transact", &["transact"]),
+            ];
+            let (_, groups) = create_boot_transactions_as(
+                &None,
+                form,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            let actions: Vec<Action> = groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions)
+                .flat_map(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                })
+                .collect();
+            // Every owner the boot gives an account, in order
+            let owners = |of: AccountNumber| -> Vec<AccountNumber> {
+                let set_owner = auth_delegate::Wrapper::pack_from(of).setOwner(of);
+                actions
+                    .iter()
+                    .filter(|a| {
+                        (a.sender, a.service, a.method)
+                            == (set_owner.sender, set_owner.service, set_owner.method)
+                    })
+                    .map(|a| psio::from_pssz::<(AccountNumber,)>(&a.rawData).unwrap().0)
+                    .collect()
+            };
+            assert_eq!(owners(transact::SERVICE), vec![producers::ROOT]);
+            assert_eq!(
+                owners(producers::ROOT),
+                vec![producers::PRODUCER_ACCOUNT_STRONG]
+            );
+            // `root` is made on auth-delegate, once
+            let made = accounts::Wrapper::pack().newAccount(
+                producers::ROOT,
+                auth_delegate::SERVICE,
+                accounts::NewAccountMode::RequireNew,
+            );
+            let made_so = actions
+                .iter()
+                .filter(|a| {
+                    (a.sender, a.service, a.method, &a.rawData)
+                        == (made.sender, made.service, made.method, &made.rawData)
+                })
+                .count();
+            assert_eq!(made_so, 1);
+            // and neither is put on another auth service by the boot
+            for of in [transact::SERVICE, producers::ROOT] {
+                assert!(!actions.iter().any(|a| {
+                    a.sender == of
+                        && a.service == accounts::SERVICE
+                        && a.method == method!("setAuthServ")
+                }));
+            }
+        }
+    }
+
     /// A node's own services are no part of a chain's boot: the node would
     /// refuse their code in a transaction, part-way through a boot that
     /// can then never be finished. The boot is refused before its first

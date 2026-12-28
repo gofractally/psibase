@@ -1,8 +1,8 @@
 // THE ONE CONTRACT between Home's page and whatever answers it for the apps' client plugins.
 //
-// Everything the dock shows of another app's state (the fuel, the balance, the account's apps, the store's list, the
-// keys that changed, the settings file, the roles, a caller's provider) and everything it does there for the person
-// (add an app, settle a changed key, write the settings) goes through a `HomeHooks` and through nothing else. There
+// Everything the dock shows of another app's state (the store's list, the keys that
+// changed, the settings file, the roles, a caller's provider) and everything it does there for the person
+// (settle a changed key, write the settings) goes through a `HomeHooks` and through nothing else. There
 // are two: `hooks-live.ts` (the plugins, through the dock's one supervisor) and `hooks-dummy.ts` (sample data in
 // memory: a mock and the unit tests of a view). Which one a build has is the build's choice (`#hooks`); the page never
 // asks which.
@@ -46,10 +46,6 @@ export interface Receipt {
 /** Something watched: `onItem` is handed each answer; the function returned stops it (nothing is handed after). */
 export type Watch<T> = (onItem: (now: Live<T>) => void) => () => void;
 
-/** The account's fuel: whether the network bills at all, the token it bills in, and two whole numbers of that token's smallest unit, in digits. */
-export type Fuel = { enabled: boolean; token: number; balance: string; capacity: string };
-/** A balance as its app writes it, with the token's own decimals ("40.0000"), and the token's name ("psi"). */
-export type Money = { amount: string; label: string };
 /** A page of the store's list, and whether the list goes on. */
 export type StoreList = { cards: StoreCard[]; more: boolean };
 /** Somebody's key that is no longer the one this device last used: both keys as their fingerprints; `answer`: it is the account's own answer (it may be dismissed). */
@@ -79,7 +75,7 @@ export type BackgroundSaid = { ok: true } | { ok: false; why: BackgroundWhy };
 /**
  * An app submitted a transaction in the background (`dock-background-acted`): the supervisor's number for its host,
  * the app, when the network's answer was known (ms since 1970), the fuel it used (a whole number of the fuel token's
- * smallest unit, in digits, as `Fuel` has them; "": THE ANSWER DOES NOT SAY, and nothing is shown of fuel), whether
+ * smallest unit, in digits; "": THE ANSWER DOES NOT SAY, and nothing is shown of fuel), whether
  * the network applied it, and the app's own plain words for what it did (120 characters at most; none to show: "").
  */
 export type BackgroundActed = { kind: "dock-background-acted"; session: number; app: string; at: number; fuel: string; applied: boolean; words: string };
@@ -233,18 +229,14 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
      */
     began(account: string | null): void;
 
-    // ---- the bar and the account's panel ----
-    fuel: Watch<Fuel>;
-    /** The account's balance of `token`. Null: not known (the wallet has no such token, or the token has no name). */
-    money(token: number): Watch<Money | null>;
+    // ---- the account's panel ----
     changedKeys: Watch<ChangedKeys>;
     /** The accounts `who` (the person, or the role in use) may act as: the rows reached directly from `who`. */
     rolesOf(who: string): Watch<Role[]>;
     /** Each change of members the plugin of the auth service `service` tells of. Nothing is handed until one is heard. */
     members(service: string): Watch<MembersChange>;
 
-    // ---- the account's apps and the store ----
-    myApps: Watch<StoreCard[]>;
+    // ---- the store (which apps are the account's is one of its own settings: `settingsFile`, grid.ts) ----
     /** The store's list for a category ("": all) and the start of a name ("": any), its first page. */
     apps(category: string, search: string): Watch<StoreList>;
     featured: Watch<StoreCard[]>;
@@ -268,9 +260,6 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     myHosts(): Promise<string[]>;
 
     // ---- what the person does ----
-    addApp(account: string): Promise<Receipt>;
-    /** The app leaves the account's apps (the store's own action, as the account). */
-    removeApp(account: string): Promise<Receipt>;
     /** The new key is used from here on. Refused with no words: it is no longer the key that was shown. */
     adoptKey(key: Pick<ChangedKey, "account" | "app" | "now">): Promise<Receipt>;
     /** The key in use stays in use, and this one is not listed again. Refused with no words: as for `adoptKey`. */

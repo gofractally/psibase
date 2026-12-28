@@ -28,10 +28,9 @@ export const ProducerAccountContent = () => {
                     <p className="text-muted-foreground text-sm">
                         Hand it to your own passkey so that you can act as it
                         in Home: upgrade apps, change settings. After this,
-                        this page can no longer open sign-up, pay the sign-up
-                        account or pay the miner&apos;s pot for you: do those
-                        first; afterwards you send as the producer account
-                        from your Wallet.
+                        this page can no longer open sign-up or pay the
+                        sign-up account for you: do those first; afterwards
+                        you send as the producer account from your Wallet.
                     </p>
                     <div>
                         <TakeProducerAccount producer={producer} size="sm" label={takeLabel(producer)} />

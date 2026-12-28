@@ -17,7 +17,7 @@ import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { keyNeededOf } from "./host/failure";
 import { fakeIndexedDb } from "./host/idb-fake";
-import { KEY_PLAIN, NO_ARGUMENTS, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
+import { KEY_PLAIN, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
@@ -54,9 +54,6 @@ vi.mock("./guest-session", async (original) => ({
 
 // The sealed record of who another app is entered as (the app that keeps a permission).
 const sealed = vi.hoisted(() => ({ users: {} as Record<string, string | undefined> }));
-// The host's tables on this device: what the resource app's plugin keeps of the user's auto-fill setting (one row).
-const kept = vi.hoisted(() => ({ row: null as string | null }));
-vi.mock("./host/tables", () => ({ indexedDbBackend: () => () => ({ get: async () => kept.row }) }));
 vi.mock("./host/session-reader", () => ({
     readSession: async (app: string) => ({ ok: true, session: { user: sealed.users[app] ?? null, accounts: [] }, names: undefined }),
 }));
@@ -82,8 +79,7 @@ type Call = { plugin: string; method: string; params: unknown[]; caller: string 
 /**
  * A supervisor whose plugins record what they are asked. `failAt`: the add
  * that throws (from 0). `finish`: what the legacy `finish-tx` does with the
- * actions that were added (default: it asks the legacy resource plugin for
- * a refill, as the real one does, then signs and pushes exactly them).
+ * actions that were added (default: it signs and pushes exactly them).
  */
 type Added = { sender: string; service: string; method: string; data: Uint8Array };
 /** Evidence as the legacy plugin holds it once added: the claim as it is packed, and its proof. */
@@ -266,10 +262,7 @@ const supervisorWith = (
                 // /common/tapos/head inside `finish-tx` is handed to this: plugin/plugin-host.ts). Where the
                 // reading gave no head the call ends here.
                 if (signer.readsHead) supervisor.headForSigning();
-                // The legacy refill, asked as the real finish-tx asks it: of the SERVICE the plugin's
-                // namespace `virtual-server` maps to on a network (the account `vserver`), as seen on a chain.
                 askedAhead();
-                supervisor.call({ service: "vserver", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: [user] } as never);
                 (finish ?? ((list, pushIt) => pushIt(list)))(added, push, carried, { sign, send });
             }
             return null;
@@ -289,11 +282,6 @@ const supervisorWith = (
         }),
         // The key store: it answers a signature for whatever it is asked to sign with.
         plugin("webcrypto", "plugin", (method) => (method === "sign" ? SIGNATURE.slice() : null)),
-        // The legacy resource plugin: asked for a refill, it would add one to the open transaction.
-        plugin("vserver", "plugin", () => {
-            added.push({ sender: user ?? "", service: "tokens", method: "transfer", data: new Uint8Array([9]) });
-            return null;
-        }),
     ];
     vi.spyOn(supervisor as unknown as { doPreload: () => Promise<void> }, "doPreload").mockImplementation(async function (
         this: Supervisor,
@@ -327,12 +315,11 @@ const txCalls = (calls: Call[]) => calls.filter((c) => c.plugin.startsWith("tran
 /** A transaction as the host hands it over: the broker's words with the actions. */
 const tx = (
     actions: { service: string; method: string; data: Uint8Array }[],
-    words: { confirm?: boolean; under?: string; fuel?: number; evidence?: Evidence[] } = {},
+    words: { confirm?: boolean; under?: string; evidence?: Evidence[] } = {},
 ) => ({
     actions,
     confirm: words.confirm ?? false,
     under: words.under,
-    fuel: words.fuel ?? 0,
     opener: "tokens",
     ...(words.evidence ? { evidence: words.evidence } : {}),
 });
@@ -345,23 +332,6 @@ const signedTransaction = (
     checker: Uint8Array = KEY_CHECKER,
 ) => packSignedTransaction(transactionFor(actions, evidence, key, checker), [...(key ? [signature] : []), ...evidence.map((e) => e.proof)]);
 const n = (name: string) => accountNumber(name)!;
-const refill = [
-    {
-        service: "tokens",
-        method: "transfer",
-        data: packTransfer({
-            token: 1,
-            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
-            amount: 801n,
-            memo: "Refilling resource buffer",
-            data: new Uint8Array(0),
-            flags: 0,
-            terms: 0,
-        }),
-    },
-    { service: "vserver", method: "refresh_res", data: NO_ARGUMENTS },
-];
 
 describe("Supervisor.hostSubmit", () => {
     beforeEach(() => {
@@ -440,9 +410,8 @@ describe("Supervisor.hostSubmit", () => {
         // Two transactions left, one for each signing; both have exactly the checked actions.
         expect(pushed).toHaveLength(2);
         for (const sent of pushed) expect(actionsOf(transactionOfSigned(sent))).toEqual(actionsOf(packTransaction(actions.map((a) => ({ sender: "alice", ...a })))));
-        // The second making began again from `start-tx`, and the legacy refill stayed off throughout.
+        // The second making began again from `start-tx`.
         expect(txCalls(calls).filter((m) => m === "start-tx").length).toBeGreaterThanOrEqual(2);
-        expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
         // Nothing of the submit is left open.
         expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
         expect(queryRoundsOpen()).toBe(false);
@@ -473,12 +442,10 @@ describe("Supervisor.hostSubmit", () => {
         expect(pushed).toEqual([]);
     });
 
-    it("THE SIGNED TRANSACTION'S ACTION LIST EQUALS THE CHECKED LIST EXACTLY: the legacy refill is switched off and nothing is added", async () => {
-        const { supervisor, calls, pushed } = supervisorWith("alice");
+    it("THE SIGNED TRANSACTION'S ACTION LIST EQUALS THE CHECKED LIST EXACTLY: nothing is added", async () => {
+        const { supervisor, pushed } = supervisorWith("alice");
         const actions = [action("tokens", "transfer"), action("tokens", "burn")];
         await supervisor.hostSubmit(ORIGIN, "alice", tx(actions));
-        // The legacy resource plugin was never called, though finish-tx asked for a refill.
-        expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
         const sent = actionsOf(transactionOfSigned(pushed[0]));
         expect(sent).toEqual(actionsOf(packTransaction(actions.map((a) => ({ sender: "alice", ...a })))));
     });
@@ -512,22 +479,7 @@ describe("Supervisor.hostSubmit", () => {
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not the one that was checked/);
     });
 
-    it("the legacy refill is switched off under either name of the resource plugin's service, and only for its `transact` interface's `auto-fill-gas-tank`", async () => {
-        const asked: string[] = [];
-        const { supervisor, calls, pushed } = supervisorWith("alice", -1, (added, push) => {
-            for (const service of ["vserver", "virtual-server"])
-                asked.push(String(supervisor.call({ service, plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: ["alice"] } as never)));
-            // Any other call of that plugin is delivered as ever.
-            supervisor.call({ service: "vserver", plugin: "plugin", intf: "billing", method: "fill-gas-tank", params: [] } as never);
-            push(added.slice(0, 1));
-        });
-        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
-        expect(asked).toEqual(["undefined", "undefined"]);
-        expect(calls.filter((c) => c.plugin === "vserver:plugin").map((c) => c.method)).toEqual(["fill-gas-tank"]);
-        expect(pushed).toHaveLength(1);
-    });
-
-    it("the guard is this transaction's only: afterwards a legacy call's refill and push are as before", async () => {
+    it("the guard is this transaction's only: afterwards a legacy call's push is as before", async () => {
         const { supervisor, calls } = supervisorWith("alice");
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         // No host transaction is open: any request passes, of any content.
@@ -540,21 +492,6 @@ describe("Supervisor.hostSubmit", () => {
         expect((failing.supervisor as unknown as { hostTx: unknown }).hostTx).toBeUndefined();
         expect((supervisor as unknown as { hostTx: unknown }).hostTx).toBeUndefined();
         void calls;
-    });
-
-    it("a LEGACY transaction keeps its refill: with no host transaction open, the call finish-tx makes reaches the legacy resource plugin", async () => {
-        // The same supervisor, plugins and call; the only difference is that no host transaction is open
-        // (here: the guard is taken away in the middle of one, which is what every legacy entry looks like).
-        const holder: { supervisor?: InstanceType<typeof Supervisor> } = {};
-        const made = supervisorWith("alice", -1, () => {
-            (holder.supervisor as unknown as { hostTx: unknown }).hostTx = undefined;
-            holder.supervisor!.call({ service: "vserver", plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: ["alice"] } as never);
-        });
-        holder.supervisor = made.supervisor;
-        // (This test's finish-tx pushes nothing, and took the guard away: the host transaction itself fails, as it must.)
-        await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not sent through the checked door/);
-        // Asked twice by this test's finish-tx: once under the guard (not delivered), once without (delivered).
-        expect(made.calls.filter((c) => c.plugin === "vserver:plugin").map((c) => c.method)).toEqual(["auto-fill-gas-tank"]);
     });
 
     // THE PUBLICATION SUFFIX (host/consent.ts): the user's keys, added by the host after what the plugins built. This
@@ -753,44 +690,6 @@ describe("Supervisor.hostSubmit", () => {
         // Never for an account-control service, whatever its plugin said.
         sealed.users = { "auth-sig": "alice" };
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("auth-sig", "setKey")], { under: "auth-sig" }))).rejects.toThrow(/never signed under a standing permission/);
-    });
-
-    it("FUEL: a prefix of the pinned shape is signed with the page's own actions, and what is pushed has it first", async () => {
-        // The node's answers: the billing token (the resource service), and the account's first fuel in whole
-        // units (the token service's history). The device keeps nothing: on, up to the first fuel.
-        let first = "1000";
-        kept.row = null;
-        const fetched = vi.fn(async (_url: unknown, init?: { body?: unknown }) => ({
-            ok: true,
-            json: async () => ({ data: { depsFor: null } }),
-            text: async () =>
-                String(init?.body).includes("history(")
-                    ? JSON.stringify({ data: { history: { edges: [{ node: { transfer: { tokenId: 1, to: { trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0" }, amount: first } } }] } } })
-                    : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 } } }),
-        }));
-        vi.stubGlobal("fetch", fetched);
-        const { supervisor, pushed, calls } = supervisorWith("alice");
-        // (The page is symbol's here: the wallet's transfer in the prefix is another service's.)
-        const origin = "http://symbol.psibase.localhost:8080";
-        await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
-        expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.service)).toEqual([n("tokens"), n("vserver"), n("symbol")]);
-        expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
-        // The same actions not marked as fuel are another service's, unasked.
-        await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")]))).rejects.toThrow(/another service/);
-        // More than the top-up level allows (a first fuel of 1000 units: 801 passes; of 800, it does not).
-        first = "800";
-        await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(
-            /more than the user's auto-fill setting allows/,
-        );
-        // The user's own level on this device (405000 units, below 35%) stands over the first fuel: 801 passes again.
-        kept.row = "13000123082e0600000000007bf2ec40a2010000";
-        await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
-        expect(pushed).toHaveLength(2);
-        // Turned off on this device (the same row, `on` false): no refill is signed.
-        kept.row = "13000023082e0600000000007bf2ec40a2010000";
-        await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(/has not turned auto-fill on/);
-        kept.row = null;
-        expect(pushed).toHaveLength(2);
     });
 
     describe("EVIDENCE (a plugin's `submit_with`)", () => {
@@ -1509,8 +1408,8 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         expect(pushed).toEqual([]);
     });
 
-    it("THE STATE IS ONE FOR THE WHOLE SUBMIT: while the vault is asked the legacy refill stays off and a push is still compared; afterwards both are as before", async () => {
-        const { supervisor, calls } = signingSupervisor("alice");
+    it("THE STATE IS ONE FOR THE WHOLE SUBMIT: while the vault is asked a push is still compared; afterwards the state is gone", async () => {
+        const { supervisor } = signingSupervisor("alice");
         const answer = deferred<typeof SIGNED>();
         vault.request.mockReturnValue(answer.promise);
         const submit = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
@@ -1526,7 +1425,6 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         // That refused push was seen: the submit does not end as if one transaction had passed.
         await expect(submit).rejects.toThrow(/one transaction is sent|not sent through the checked door/);
         expect(state()).toBeUndefined();
-        expect(calls.filter((c) => c.plugin === "vserver:plugin")).toEqual([]);
     });
 
     it("QUEUE: with a submit waiting on the vault, a legacy call and a second submit that are issued run only after the first has finished", async () => {

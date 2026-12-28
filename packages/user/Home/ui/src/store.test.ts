@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cardOf, cardsOf, categoriesOf, dockOf, keepDock, keptDock, namedOf, pictureOf, searchOf } from "./store";
+import { calledBy, cardOf, cardsOf, categoriesOf, namedOf, pictureOf, searchOf } from "./store";
 
 const card = (account: string, more: Record<string, unknown> = {}) => ({ account, name: "", line: "", category: "", icon: "", banner: "", control: "", added: 0, pre_added: false, published: 0, updated: 0, ...more });
 const CANDIDATES = [
@@ -19,17 +19,19 @@ describe("the store's answers, as the dock takes them", () => {
         expect(pictureOf("https://evil.example/", "alice")).toBe("");
     });
 
-    it("the dock is the account's apps in the store's order: a listing's own words, or the network's name for an app with no listing; one with neither is left out", () => {
+    it("a list of cards names each account once, and a card with no name of its own names no app", () => {
         const cards = cardsOf([card("tokens", { name: "Wallet", line: "Send and receive.", icon: "/listing/tokens/icon?v=b1", pre_added: true }), card("contacts", { pre_added: true }), card("bridge", { pre_added: true }), card("nobody", { pre_added: true }), card("tokens", { name: "Twice" })]);
         expect(cards.map((c) => c.account)).toEqual(["tokens", "contacts", "bridge", "nobody"]);
-        const dock = dockOf(cards, CANDIDATES, "alice");
-        expect(dock).toEqual([
-            { app: "tokens", name: "Wallet", about: "Send and receive.", icon: "/proxy/appstore/listing/tokens/icon?v=b1" },
-            { app: "contacts", name: "Contacts", about: "Accounts you named." },
-            CANDIDATES.find((c) => c.app === "bridge"),
-        ]);
         expect(namedOf(cards[1], "alice")).toBeUndefined();
-        expect(namedOf(cards[0], "alice")?.name).toBe("Wallet");
+        expect(namedOf(cards[0], "alice")).toEqual({ app: "tokens", name: "Wallet", about: "Send and receive.", icon: "/proxy/appstore/listing/tokens/icon?v=b1" });
+    });
+
+    it("what the dock calls an app: the listing's own words where the store named it, else the network's name for it, else nothing (calledBy)", () => {
+        const listing = { app: "tokens", name: "Coins", about: "As its listing says.", icon: "/proxy/appstore/listing/tokens/icon?v=b1" };
+        const called = calledBy(new Map([["tokens", listing]]), CANDIDATES);
+        expect(called("tokens")).toEqual(listing);
+        expect(called("contacts")).toEqual({ app: "contacts", name: "Contacts", about: "Accounts you named." });
+        expect(called("shop")).toBeUndefined();
     });
 
     it("only the store's own categories are shown, and a search is asked only if it can be", () => {
@@ -37,18 +39,5 @@ describe("the store's answers, as the dock takes them", () => {
         expect(searchOf("  for ")).toBe("for");
         expect(searchOf('a") { x }')).toBe("");
         expect(searchOf("x".repeat(41))).toBe("");
-    });
-
-    it("the device keeps the last answer per account, and gives back only what it could have kept", () => {
-        const dock = [{ app: "tokens", name: "Wallet", about: "", icon: "/proxy/appstore/listing/tokens/icon?v=b1" }, { app: "contacts", name: "Contacts", about: "x" }];
-        const kept = keepDock(null, "alice", dock);
-        expect(keptDock(kept, "alice")).toEqual(dock);
-        expect(keptDock(kept, "bob")).toBeUndefined();
-        expect(keptDock(JSON.stringify({ alice: [{ app: "tokens", name: "Wallet", icon: "https://evil.example/x" }, { app: "x y", name: "Bad" }, { app: "forum", name: "" }] }), "alice")).toEqual([{ app: "tokens", name: "Wallet", about: "" }]);
-        expect(keptDock("not json", "alice")).toBeUndefined();
-        let all: string | null = null;
-        for (let i = 0; i < 20; i++) all = keepDock(all, `acct${i}`, dock);
-        expect(Object.keys(JSON.parse(all!) as object).length).toBe(12);
-        expect(keptDock(all, "acct19")).toEqual(dock);
     });
 });

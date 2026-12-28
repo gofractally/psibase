@@ -28,6 +28,11 @@ clpsi -a https://psibase.example checkers verify-r1                  # one check
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
 alone); a node whose certificate the system's trust store accepts needs no `--ca`.
 
+No request to the node follows a redirect. A node address that only redirects, or an app's name
+whose host only redirects to another app's (the network's own name does), is refused with
+`<host> redirected: a redirect is not followed`. Where it leads is not shown: that is text the
+answering server chose.
+
 `clpsi checkers` touches nothing under the home: it names its node with `-a` every time (the
 remembered network is not looked for), needs no sign-in and no vault, and sends no token. It prints the node's list of key checkers (`GET /common/checkers`) as the node
 gave it, a line `<account> <16 hex digits>` for each entry, the id's 8 bytes in their order; with
@@ -228,7 +233,12 @@ tty each time and would not have this; it brings a dependency (`filedescriptor`)
 
 F1 (or Ctrl-G) is the way home: from any app to the landing page, and from
 the landing page back to the app you came from. It is clpsi's own key: no
-view is sent it. Esc is the view's: back one level, and at an app's top
+view is sent it. clpsi's bar names the app in front, and the corner at the
+foot the app F1 goes back to, as the home screen's list names it: by the
+name a person reads, not by its account's. So do clpsi's own notices about
+an app (that it could not be opened, that it has no view for a terminal,
+that it was updated on the network). Esc is the view's: back one
+level, and at an app's top
 level out to the landing page (a view that does nothing with Esc twice is
 left by clpsi). The pointer works too: on clpsi's bar, `clpsi` is the home
 key and the account opens the sign-in screen; in a view, what the view
@@ -481,8 +491,11 @@ view (asked of each candidate's site: those named with `--dev`, and
 tokens, ipfs, vserver, accounts, auth-sig; the chain keeps no list of such
 apps yet), and the accounts whose keys the vault holds. Any other app is
 opened by naming it (`clpsi <app>`), or listed where it is named with
-`--dev`: that is the road meanwhile. An app is opened by its row or
-its number; `F1` comes back to the home screen. Every app that was opened
+`--dev`: that is the road meanwhile. A row reads the name a person knows
+the app by, where the one list of names has one
+(`rust/psibase_client_plugin/apps.txt`), and its account's name where it
+has none. An app is opened by its row or its number; `F1` comes back to the
+home screen. Every app that was opened
 stays live behind the one in front: its plugin keeps its tables current,
 its view keeps its place. When a plugin in the background emits the event
 `notice(text)` (the convention for "the user would want to know": the

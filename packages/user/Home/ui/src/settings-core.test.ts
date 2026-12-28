@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { openSettings } from "../../../CommonApi/common/packages/common-lib/src/settings";
+import { HOME_SETTINGS, type HomeSettings, cleanSettings, closed, opened, read } from "./desk";
+import { frontAfter, listWith } from "./grid";
 import { ownPage } from "./own-page";
-import { SECTIONS, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
+import { SECTIONS, deskFor, settingsAddress, settingsAt, settingsCopy, settingsStoreFor, shownFor } from "./settings-core";
+import { whatGoes } from "./what-goes";
 
 const ROLE = [{ account: "acme1", level: "active" }] as unknown as Parameters<typeof settingsStoreFor>[1];
 
@@ -71,6 +75,78 @@ describe("where the settings the frame shows are kept on this device", () => {
         expect(inRole).toBe("home.settings.v1.alice7/roles/acme1");
         expect(inRole).not.toBe(settingsStoreFor("alice7", []));
         expect(inRole).not.toBe(settingsStoreFor("bob8", ROLE));
+    });
+});
+
+/** What a device keeps, as `localStorage` does. */
+const device = () => {
+    const kept = new Map<string, string>();
+    return { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, text: string) => void kept.set(key, text) };
+};
+/** The dock's settings of `person` as themselves, or in the role of `path`, as the dock opens them: over this device's copy alone. */
+const settingsOf = (storage: ReturnType<typeof device>, person: string, path: typeof ROLE) =>
+    openSettings<HomeSettings>({ account: person, app: "home", name: "preferences", defaults: HOME_SETTINGS, clean: cleanSettings, cache: settingsCopy(storage, person, path) });
+
+describe("this device's copy of the settings of the account in use (settingsCopy)", () => {
+    it("IT IS BOUND WHEN THE SETTINGS ARE OPENED: a role entered afterwards moves neither what is kept nor what is read", () => {
+        const storage = device();
+        const path = [...ROLE.slice(0, 0)];
+        const copy = settingsCopy(storage, "alice1", path);
+        // (The role is entered after the person's settings were opened: whoever holds the path sees the role now.)
+        path.push(...ROLE);
+        copy.write("the person's");
+        storage.setItem(settingsStoreFor("alice1", ROLE), "the role's");
+        expect([storage.getItem(settingsStoreFor("alice1", [])), copy.read()]).toEqual(["the person's", "the person's"]);
+    });
+
+    it("AN APP ADDED IN A ROLE is on that role's list on this device, and not on the person's own", () => {
+        const storage = device();
+        const inRole = settingsOf(storage, "alice1", ROLE);
+        inRole.set({ apps: listWith(inRole.get().apps ?? [], "shop") });
+        expect([settingsOf(storage, "alice1", ROLE).get().apps, settingsOf(storage, "alice1", []).get().apps]).toEqual([["shop"], undefined]);
+    });
+
+    it("A WRITE NEVER CROSSES: pressed as the person and kept after a role was entered, it is in the person's list; and the other way round", () => {
+        const storage = device();
+        const own = settingsOf(storage, "alice1", []);
+        const inRole = settingsOf(storage, "alice1", ROLE);
+        // (The person's press, kept when the role's settings were opened after theirs; then the role's own.)
+        own.set({ apps: ["notes"] });
+        inRole.set({ apps: ["shop"] });
+        expect([settingsOf(storage, "alice1", []).get().apps, settingsOf(storage, "alice1", ROLE).get().apps]).toEqual([["notes"], ["shop"]]);
+    });
+});
+
+describe("the desk in use (deskFor)", () => {
+    it("ENTERING A ROLE CHANGES NOTHING OF WHAT THE PERSON HAS OPEN AS THEMSELVES: the role's list is held against the role's own desk, and the app that was in front is in front again, in its place, when the role is left", () => {
+        const stored = read(null);
+        const own = deskFor(stored, "alice1", []);
+        opened(own, "shop", "/cart");
+        opened(own, "notes", "/today");
+        // (A role is entered whose list has no "shop", which was in front: the home screen, and "shop" is put down.)
+        const roleHas = (app: string) => app === "notes";
+        const role = deskFor(stored, "alice1", ROLE);
+        const entered = frontAfter({ app: "shop", at: "/cart", listed: true }, { has: roleHas, left: undefined, place: (app) => role.routes[app] });
+        // (What main.ts `dropGone` does with the desk in use: what `whatGoes` names goes from it. Everything else is known, and no reason.)
+        const gone = whatGoes(
+            { storeSaid: true, blocked: [], offer: undefined, refused: undefined, open: role.open, places: Object.keys(role.routes), loaded: [], front: undefined, onTop: [] },
+            { inDock: roleHas, sessionAuth: { answer: undefined }, stack: { inUse: true, confirmed: true, auth: [] }, networksOwn: () => false },
+        ).desk;
+        for (const app of gone) closed(role, app);
+        // (The role is left: the person's own desk and list are in use again.)
+        const back = deskFor(stored, "alice1", []);
+        const left = frontAfter(undefined, { has: (app) => app === "shop" || app === "notes", left: entered.put, place: (app) => back.routes[app] });
+        expect({ inRole: [entered.front, role.open, gone], after: [back.open, back.routes, left.front] }).toEqual({
+            inRole: [undefined, [], []],
+            after: [["shop", "notes"], { shop: "/cart", notes: "/today" }, { app: "shop", at: "/cart" }],
+        });
+    });
+
+    it("the desk of a person in a role is theirs in that role: not another person's in it, and not theirs in another role", () => {
+        const stored = read(null);
+        opened(deskFor(stored, "alice1", ROLE), "shop", "/cart");
+        const OTHER = [{ account: "club2", level: "active" }] as unknown as typeof ROLE;
+        expect([deskFor(stored, "alice1", ROLE).open, deskFor(stored, "bob22", ROLE).open, deskFor(stored, "alice1", OTHER).open]).toEqual([["shop"], [], []]);
     });
 });
 

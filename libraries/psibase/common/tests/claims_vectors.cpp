@@ -8,9 +8,17 @@
 // Read here beyond what the Rust reader has today: the `header` cases of
 // signed-transaction.json (the 13 packed bytes, each way) and every packed
 // transaction, unpacked and packed back to the same bytes.
+//
+// And a fourth file, signing-head.json, which no generator wrote: the Rust
+// test rust/psibase/tests/signing_head_cases.rs makes its bytes with the
+// format's packer (the head a signer reads, as a record that gains a
+// member).
 
 #include <psibase/block.hpp>
 #include <psibase/claims.hpp>
+#include <psibase/nativeTables.hpp>
+
+#include <psio/key.hpp>
 
 #include <catch2/catch_all.hpp>
 #include <rapidjson/document.h>
@@ -291,6 +299,65 @@ TEST_CASE("claims: the head a signer reads packs to the 67 bytes of the vectors,
    }
    // one head names a final block, one does not
    CHECK(finals.size() == 2);
+}
+
+// The head as a record that gains a member (gofractally/psibase#3481):
+// doc/consensus/vectors/signing-head.json, whose bytes the format's packer
+// made (rust/psibase/tests/signing_head_cases.rs writes the file; its
+// second test is the Rust twin of this one). A member the head gains is an
+// optional with one slot in the fixed part and its value after the fixed
+// part (the pSSZ specification, sections 7.2 and 7.3). The format's reader
+// reads the eight members of today from a head that has such a member,
+// present or absent, and refuses bytes whose slots are not offsets. A
+// reader by place does neither, and the 67 bytes of today do not tell the
+// two apart: these three cases do.
+TEST_CASE("claims: a head that gained a member is read, and slots that are not offsets are refused")
+{
+   const auto               file = load("signing-head.json");
+   std::vector<std::string> names;
+   for (const auto& c : cases(file, "cases").GetArray())
+   {
+      INFO(nameOf(c));
+      names.push_back(nameOf(c));
+      const auto packed  = unhex(member(c, "packed"));
+      const auto outcome = text(member(c, "outcome"));
+      if (outcome == "refused")
+      {
+         CHECK(!psio::validate_pssz<SigningHead>(packed).ok());
+#ifndef COMPILING_WASM
+         CHECK_THROWS(psio::from_pssz<SigningHead>(packed));
+#endif
+         continue;
+      }
+      REQUIRE(outcome == "accepted");
+      const auto   written = text(member(c, "headTime"));
+      std::int64_t seconds = 0;
+      const auto   end = std::from_chars(written.data(), written.data() + written.size(), seconds);
+      REQUIRE(end.ec == std::errc{});
+      REQUIRE(end.ptr == written.data() + written.size());
+      const auto index = n32(member(c, "refBlockIndex"));
+      REQUIRE(index <= 0xff);
+      REQUIRE(member(c, "isFinal").IsBool());
+      const SigningHead head{.headNum       = n32(member(c, "headNum")),
+                             .headTime      = TimePointSec{Seconds{seconds}},
+                             .refBlockIndex = static_cast<std::uint8_t>(index),
+                             .refBlockNum   = n32(member(c, "refBlockNum")),
+                             .refBlockId    = hash(member(c, "refBlockId")),
+                             .isFinal       = member(c, "isFinal").GetBool(),
+                             .claimGasLimit = n64(member(c, "claimGasLimit")),
+                             .claimGasSetup = n64(member(c, "claimGasSetup"))};
+      // The eight members the case gives, whatever the head gained
+      REQUIRE(psio::validate_pssz<SigningHead>(packed).ok());
+      CHECK(psio::from_pssz<SigningHead>(packed) == head);
+      CHECK(head.namesItsBlock());
+   }
+   // The three cases, by name: a case the file gains is given its place here
+   const std::vector<std::string> expected{
+       "an added member is present",
+       "an added member is absent",
+       "four bytes more in the fixed part that are not offsets",
+   };
+   CHECK(names == expected);
 }
 
 // What a sign-in's one action carries (LoginData) and the action's name
@@ -670,6 +737,43 @@ TEST_CASE("claims: the limit in force and when it may change are as the vectors 
    CHECK(claim_gas::inForce(second, std::nullopt) == claim_gas::Pair{20, 2});
    // (a block before the last change is no time for another)
    CHECK(!claim_gas::mayChange(second, 699));
+}
+
+// THE CLAIM GAS RECORD'S ROW (native table 32, psibase/nativeTables.hpp)
+// is the bytes the file says: its number, its key, the record of a chain
+// with no row, and a row whose two pairs differ. The Rust library's row is
+// held to the same members of the same file
+// (`the_claim_gas_row_is_the_bytes_the_vectors_say`,
+// rust/psibase/tests/claims_vectors.rs), so the two rows are one form.
+TEST_CASE("claims: the claim gas row is the bytes the vectors say")
+{
+   const auto  file  = load("claim-gas.json");
+   const auto& table = member(file, "table");
+   CHECK(n32(member(table, "number")) == claimGasTable);
+   const auto key = psio::to_key(ClaimGasRow::key());
+   CHECK(std::vector<char>(key.begin(), key.end()) == unhex(member(table, "key")));
+
+   // No row: the default pair as both pairs, never changed
+   const auto& first = member(table, "default");
+   CHECK(ClaimGasRow{}.record() == record(first));
+   CHECK(psio::to_pssz(ClaimGasRow{}) == unhex(member(first, "value")));
+
+   // A row: its members one after the other, 36 bytes, and back
+   const auto& example = member(table, "row");
+   const auto  held    = record(example);
+   CHECK(!(held.current == held.previous));
+   const ClaimGasRow row{.limit         = held.current.limit,
+                         .setup         = held.current.setup,
+                         .previousLimit = held.previous.limit,
+                         .previousSetup = held.previous.setup,
+                         .changeBlock   = held.changeBlock};
+   CHECK(std::vector<char>(key.begin(), key.end()) == unhex(member(example, "key")));
+   const auto value = unhex(member(example, "value"));
+   CHECK(value.size() == 36);
+   CHECK(psio::to_pssz(row) == value);
+   REQUIRE(psio::validate_pssz<ClaimGasRow>(value).ok());
+   CHECK(psio::from_pssz<ClaimGasRow>(value) == row);
+   CHECK(row.record() == held);
 }
 
 TEST_CASE("claims: the sum over a transaction's claims is as the vectors say")

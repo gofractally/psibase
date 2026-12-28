@@ -35,10 +35,10 @@ tests):
   how its own plugin said the user allowed it, `once` or `standing`, on that plugin's word). An
   action another app's plugin adds WITHOUT that word is asked about in the terminal and
   refused in a browser, as before: the wallet's `deposit_into`, `withdraw_from` and
-  `accept_into`, and every joining method of nft and sites, are such today. The rule,
-  what the host now trusts, and the list of every such method are in
+  `accept_into`, and every joining method of nft and sites, are such today. The rule and
+  what the host trusts are in
   `packages/user/Supervisor/SHARED-TRANSACTION.md`; `rust/psibase_broker/tests/allowed_sites.rs`
-  holds the list of the lines that say the word. See `packages/user/Tokens/client-plugin/README.md`.
+  holds the list of every such method and of the lines that say the word. See `packages/user/Tokens/client-plugin/README.md`.
 
 - tokens' node queries are connections: `mine`,
   `heldByMe` and `ownedTokens`, with stored keys token-first;

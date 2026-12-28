@@ -152,9 +152,20 @@ actions may use is the limit less those names. Some of them are first
 called *after* the actions (on the default test chain `events`): a
 transaction whose actions fit can still fail there, at a chain service,
 with the limit's message. On the default test chain 6 names are counted
-before and during the first action that writes (`transact`, `vserver`,
-`accounts`, `cpu-limit`, `auth-any`, and the action's own service) and 1
-after; the vectors pin them. At the default limit of 32 that leaves a
+before and during the first action that writes (`transact`, `db`,
+`vserver`, `accounts`, `auth-any`, and the action's own service) and 1
+after; the vectors pin them. (`cpu-limit`, which a trace shows among them,
+is not counted: it is asked in RPC mode only, see "Calls in another run
+mode".) On a chain that names no billing service `vserver` is not called
+either, and nothing is asked of `cpu-limit`: 5 names are counted there
+before and during the first action that writes (`transact`, `db`,
+`accounts`, `auth-any`, and the action's own service), and none of the
+chain's own is called in another run mode. (That is read from the code of
+`transact`, which makes every call to a billing service, and its one call
+to `cpu-limit`, only where its row names a billing service; `db` it calls
+itself, before any of them. The vectors are of the default test chain,
+which names `vserver`: no vector is of a chain without.) At the default
+limit of 32 the default test chain leaves a
 transaction's actions 25 names beyond the first action's own service. (They
 were 7 and 24 while billing called another service, `diff-adj`, for its
 prices: billing keeps its price adjusters in its own rows since
@@ -236,10 +247,19 @@ is therefore not objective, and:
   transaction, not which services may run in one;
 - those names have one count of their own for the transaction (RPC and
   callback together), bounded by `numExecutionMemories` of the transaction
-  wasm configuration. The chain's own services use it too (opening a table
-  is a call in RPC mode to `db`: 1 name on the default chain). Reaching the
-  bound fails the call on the producer, which then does not include the
-  transaction;
+  wasm configuration. The chain's own services use it too: where a chain
+  names a billing service, `transact` asks `cpu-limit` in RPC mode for the
+  time the run took, in every transaction whose authority is checked, and
+  the billing service of the package set asks it there for a run limit.
+  That is 1 name on the default chain; where no billing service is named,
+  nothing is asked of `cpu-limit` and it is no name: 0 names there.
+  (Opening a table is not such a call. A service's own rows are opened
+  from the two handles it starts with, which is no call at all; for every
+  other open a service asks `db`, or `x-db` for a database of the node's
+  own, without a run-mode flag, and that name is counted like any service
+  called.) Reaching
+  the bound fails the call on the producer, which then does not include
+  the transaction;
 - the codes a service asks from inside such a call (rule 5) are counted
   with those names, against that bound.
 

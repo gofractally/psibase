@@ -17,6 +17,8 @@
 //!   set (gofractally/psibase#2679).
 //! * `marked`: marked UI events leave a node only when their block is
 //!   irreversible, and how long that takes (gofractally/psibase#2856).
+//! * `message_without_a_block`: whose verify services check a producer's
+//!   message that names no block, and the claims that no set has.
 //!
 //! Every run is reproducible: `SIM_SEED=<n>` reruns a test with the seed a
 //! failure printed; `SIM_LOG=1` prints the nodes' log with virtual time and
@@ -49,6 +51,7 @@ mod harness;
 mod joint;
 mod joint_view_change;
 mod marked;
+mod message_without_a_block;
 mod named_block;
 mod regressions;
 mod routing;

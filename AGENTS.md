@@ -10,7 +10,6 @@ psibase is a protocol and node (`psinode`) for self-hosted web applications. Thi
 | `rust/` | Rust SDK, tools (`cargo-psibase`), `clpsi` terminal client, client-plugin runtime, broker and vault |
 | `rust/node/` | Rust node, a Cargo workspace of its own with its own `Cargo.lock` |
 | `packages/` | Apps: services, query services, client plugins, pages and terminal views |
-| `apps/` | Chain apps outside `packages/` |
 | `doc/src/` | Specifications (`specifications/`) and development guides (`development/`) |
 | `doc/consensus/` | Consensus documents, and `paths.txt`, which lists the consensus paths |
 | `tools/` | Checks and helpers |
