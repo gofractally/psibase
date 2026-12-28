@@ -7,11 +7,11 @@
 
 #![cfg(unix)]
 
+mod script;
+
 use app_build::{build, read, steps, Role};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -131,9 +131,6 @@ fn an_app_with_a_part_that_is_not_compiled_yet() {
 
 // ---- with a script in the builder's place ---------------------------------
 
-/// One at a time: a script that was just written is run.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
 /// A project made for one test, with a script in the builder's place.
 struct Project(PathBuf);
 
@@ -151,16 +148,15 @@ impl Project {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
-        let script = dir.join("builder");
-        fs::write(
-            &script,
-            format!(
+        // (run at once, by a test that is one thread of several:
+        // tests/script says how it is written)
+        script::write(
+            &dir.join("builder"),
+            &format!(
                 "#!/bin/sh\nbeside=$(dirname \"$0\")\npwd -P >> \"$beside/ran-in\"\n\
                  echo \"$*\" >> \"$beside/ran-with\"\n{does}\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         Project(dir)
     }
 
@@ -214,9 +210,6 @@ const TWO_SERVICES: &[(&str, &str)] = &[
 /// parts, and its module and schema are copied under the name of its kind.
 #[test]
 fn each_service_is_built_in_its_own_folder_and_copied_by_its_kind() {
-    let _one = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|held| held.into_inner());
     let project = Project::new("two", TWO_SERVICES, LEAVES_A_MODULE);
     let said = project.build().unwrap();
     assert_eq!(
@@ -261,9 +254,6 @@ fn each_service_is_built_in_its_own_folder_and_copied_by_its_kind() {
 /// A builder that fails: the app is not built, whatever the builder left.
 #[test]
 fn a_builder_that_fails() {
-    let _one = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|held| held.into_inner());
     let project = Project::new("fails", TWO_SERVICES, &format!("{LEAVES_A_MODULE}\nexit 3"));
     let why = project.build().unwrap_err();
     assert!(why.starts_with("[service] was not built: `"), "{why}");
@@ -282,9 +272,6 @@ fn a_builder_that_fails() {
 /// A builder that ends well and leaves no module where one belongs.
 #[test]
 fn a_builder_that_leaves_no_module() {
-    let _one = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|held| held.into_inner());
     let project = Project::new("nothing", TWO_SERVICES, "exit 0");
     let why = project.build().unwrap_err();
     assert!(why.starts_with("[service] was built, and "), "{why}");
@@ -298,9 +285,6 @@ fn a_builder_that_leaves_no_module() {
 /// compile: not even the parts it could.
 #[test]
 fn nothing_is_run_for_an_app_that_is_refused() {
-    let _one = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|held| held.into_inner());
     let project = Project::new(
         "refused",
         &[

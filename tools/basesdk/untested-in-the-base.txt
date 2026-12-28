@@ -90,10 +90,3 @@ what:  That the amounts the page counts new people with, and the limits it sets 
 why:   packages/local/XAdmin/ui/test/signup-count.test.mjs read the sources of the packages
        Invite and Genesis, which left. Owed where those services live. (The most an invite
        gives now also stands in this tree, in XSignupAsksInvite.hpp.)
-
-path:  rust/psibase/src/services/ws_auth.rs
-what:  That the Rust view of the service has the method and parameter names of the C++
-       service.
-why:   libraries/psibase/common/tests/rust_twins.cpp included the header of the package
-       WsAuth, which left; its row of the recorded names left with it. Owed where that
-       service lives, or the view leaves this library.

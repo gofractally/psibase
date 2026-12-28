@@ -1494,11 +1494,8 @@ mod service {
     /// fuel and half as tokens.
     #[action]
     fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
-        assert_eq!(
-            get_sender(),
-            psibase::services::invite::SERVICE,
-            "Unauthorized"
-        );
+        // (`invite`: the account of the Invite package, which is not in the base)
+        assert_eq!(get_sender(), account!("invite"), "Unauthorized");
         // (A payment to the inviter must never fail: it is an account
         // that exists, and not this service, whose balance pays.)
         assert!(

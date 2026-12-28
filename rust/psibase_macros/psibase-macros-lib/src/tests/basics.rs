@@ -309,6 +309,34 @@ mod tests {
     }
 
     #[test]
+    // A crate's test module holds the tester's host functions once: they
+    // are exported by their names, so a second copy is a symbol defined
+    // twice ("symbol `abortMessage` is already defined"). The crate's own
+    // service brings them; a service the crate only calls
+    // (`dispatch = false`) brings none.
+    fn the_tester_host_functions_come_with_the_service_that_dispatches() {
+        use quote::quote;
+
+        let copies = |attr: proc_macro2::TokenStream| {
+            let before = quote! {
+                mod service {
+                    #[action]
+                    fn add(a: i32, b: i32) -> i32 {
+                        a + b
+                    }
+                }
+            };
+            service_macro_impl(attr, before, &method_number)
+                .to_string()
+                .matches("fn abortMessage")
+                .count()
+        };
+        assert_eq!(copies(quote! {}), 1);
+        assert_eq!(copies(quote! { name = "mine", dispatch = true }), 1);
+        assert_eq!(copies(quote! { name = "another", dispatch = false }), 0);
+    }
+
+    #[test]
     fn schema_tables_follow_source_order() {
         use crate::service_tables_macro::service_tables_macro_impl;
         use quote::quote;
