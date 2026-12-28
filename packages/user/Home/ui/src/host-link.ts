@@ -11,6 +11,8 @@
 // clock.
 //
 // THE PAGE'S OWN HOST is the one behind the dock's channel to its OWN plugin (`down`): the one sign of "no network".
+// THE SIGN IS PLAIN WORDS (`networkWords`), said only while that host is not connected: under the account's name on
+// the bar, as the account button's short reason (`accountReason`), and as the first line of the account's panel.
 //
 // WHAT A VALUE'S PLACE SHOWS (`placeShows`): while the page's host, or the host that answers the value, is not
 // connected (`dark`), the value AS LAST SEEN, whatever its watch said meanwhile; connected, a watch that failed
@@ -51,6 +53,15 @@ export const hostLink = (own: string) => {
     };
 };
 export type HostLink = ReturnType<typeof hostLink>;
+
+/** "No network", in words, while the page's own host is not connected (`down`); connected: nothing is said (""). */
+export const networkWords = (down: boolean): string => (down ? "No network" : "");
+
+/**
+ * THE ACCOUNT BUTTON'S SHORT REASON (its tip, and the end of its label), where its name has no room for words: the
+ * notice of the account's keys first (`notice`; "": none), then "no network"; BOTH where both are true; "": neither.
+ */
+export const accountReason = (notice: string, down: boolean): string => [notice, networkWords(down)].filter((words) => words !== "").join(" ");
 
 /** What the place of a watched value shows: "cant" (the reason and "Try again") or "value" (the value as last seen, or nothing yet). `dark`: a host it depends on is not connected. */
 export const placeShows = (failed: string | undefined, dark: boolean): "cant" | "value" => (failed !== undefined && !dark ? "cant" : "value");

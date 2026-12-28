@@ -82,9 +82,26 @@ cut, so the sets with the reserved names hold them and their look-alikes once no
 makes them. Only tests name `nft` or `terms`. `appstore` (8): anybody may take it on a chain
 without the store; nothing of the smallest set asks it (the dock does, where the store is).
 
-THE BROWSER SIDE'S (files that are no test, walk or document, naming `vserver` / `tokens`)
-browser  Supervisor ui/src: 5 / 6. supervisor.ts named the billing plugin to switch the legacy
-         refill off: cut, since nothing calls it once the transact plugin's import is cut
-browser  Home: 7 / 6, and 2 name `appstore`. The Host plugins: 0 / 1
+THE BROWSER SIDE'S. A count is the number of files these two commands list, at the top of the
+tree (the name as a quoted string of code; written out for the first folder):
+  git grep -l -F '"vserver"' -- packages/user/Supervisor/ui/src ':(exclude)*.test.ts' \
+      ':(exclude)*.test.tsx' ':(exclude)*.json' ':(exclude)*.md' ':(exclude)*/e2e/*'
+  git grep -l -F '"tokens"' -- packages/user/Supervisor/ui/src ':(exclude)*.test.ts' \
+      ':(exclude)*.test.tsx' ':(exclude)*.json' ':(exclude)*.md' ':(exclude)*/e2e/*'
+Left out by those patterns: the pages' tests (*.test.ts, *.test.tsx), *.json, the documents
+(*.md) and every e2e folder (the walks). NOT left out: comments, and a test inside a source
+file (a search cannot tell them). The other folders: packages/user/Home, packages/user/Host,
+packages/user/Vault. A line carries what the search finds on the commit that changes it.
+browser  Supervisor ui/src: 0 / 1. supervisor.ts named the billing plugin to switch the legacy
+         refill off: cut, since nothing calls it once the transact plugin's import is cut.
+         The host named `vserver` as the app that kept a person's level up, loaded its plugin
+         and the wallet's for that, and signed their two actions in front of a page's
+         transaction by a rule of their own (host/consent.ts): cut. No action leads a
+         transaction by another rule than its branch's. host/host.ts asked `vserver`
+         whether the network bills before it published a person's keys, and waited where
+         that was not answered: cut. Only the key directory is asked. sign-in/device.ts
+         entered `tokens` as whoever the browser is signed in as, with no question: cut.
+         Only the dock is entered so; every other app asks which account it is to see
+browser  Home: 3 / 6, and 2 by the same command for "appstore". Host: 0 / 1
 browser  Vault: 0 / 0. Its passkey page signed a new account's first transaction, two actions
          of `tokens`, for the invitation's page that opened it: cut. It signs no transaction now

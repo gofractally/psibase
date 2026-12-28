@@ -1168,7 +1168,9 @@ the libraries follow: an open point.
 ### The head a signer reads
 
 ```
-SigningHead   1 byte    66: the size of the members that follow (the record may gain members)
+SigningHead   1 byte    66: the size of the fixed part, which follows. Today the fixed
+                        part is the eight members. A member the record gains adds one
+                        byte to it, a slot; the member's value follows the fixed part
               4 bytes   headNum        u32
               8 bytes   headTime       i64, whole seconds: count an expiration from this
               1 byte    refBlockIndex  the block to name
@@ -1179,7 +1181,7 @@ SigningHead   1 byte    66: the size of the members that follow (the record may 
               8 bytes   claimGasSetup  u64   setup
 ```
 
-67 bytes, `application/octet-stream`. The node names the newest final block while its record
+67 bytes today, `application/octet-stream`. The node names the newest final block while its record
 still holds it (the head is less than 128 blocks past it), otherwise the head itself, with
 `isFinal` 0 unless the head is that final block: a signature for a block that is not final is
 no signature on a fork without it. The service Transact answers it (action `signingHead`): the

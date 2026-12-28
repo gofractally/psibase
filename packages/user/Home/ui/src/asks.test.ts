@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { dockMayAsk, isThroughHome, mayAskApps, pathThroughHome, throughHome, whoOf } from "./asks";
+import { dockMayAsk, mayAskApps, throughHome, whoOf } from "./asks";
 import { byId } from "./brand-core";
 import { listAddress } from "./downloads-core";
-import { type StoreCard, dockOf, keepDock, keptDock, namedOf, pictureOf } from "./store";
+import { type StoreCard, namedOf, pictureOf } from "./store";
 
 const WALLET: StoreCard = { account: "tokens", name: "Wallet", line: "Send and receive.", category: "money", icon: "/listing/tokens/icon?v=b1", preAdded: true };
 const VISITORS = [null, undefined, ""] as const;
@@ -33,23 +33,9 @@ describe("a visitor's Home asks nothing of other apps", () => {
         expect(pictureOf(WALLET.icon, "alice")).toBe("/proxy/appstore/listing/tokens/icon?v=b1");
         for (const nobody of VISITORS) {
             expect(pictureOf(WALLET.icon, nobody), String(nobody)).toBe("");
-            expect(dockOf([WALLET], [], nobody)).toEqual([{ app: "tokens", name: "Wallet", about: "Send and receive." }]);
             expect(namedOf(WALLET, nobody)).toEqual({ app: "tokens", name: "Wallet", about: "Send and receive." });
         }
         expect(namedOf(WALLET, "alice")?.icon).toBe("/proxy/appstore/listing/tokens/icon?v=b1");
-    });
-
-    it("what the device kept of an account's dock gives its pictures back to that account and to nobody else", () => {
-        const dock = dockOf([WALLET], [], "alice");
-        const kept = keepDock(null, "alice", dock);
-        expect(keptDock(kept, "alice")).toEqual(dock);
-        // (A copy kept under no account's name, however it came to be there: no picture is asked for from it.)
-        const stray = JSON.stringify({ "": dock });
-        expect(keptDock(stray, "")?.every((app) => app.icon === undefined)).toBe(true);
-        expect(isThroughHome(dock[0].icon, "appstore", "/listing/tokens/")).toBe(true);
-        expect(isThroughHome("/proxy/appstore-evil/listing/tokens/icon", "appstore", "/listing/tokens/")).toBe(false);
-        expect(isThroughHome("https://evil.example/proxy/appstore/listing/tokens/icon", "appstore", "/listing/tokens/")).toBe(false);
-        expect(pathThroughHome(dock[0].icon!, "appstore")).toBe("/listing/tokens/icon?v=b1");
     });
 
     it("the network's profile and the downloads have no address for a visitor either", () => {

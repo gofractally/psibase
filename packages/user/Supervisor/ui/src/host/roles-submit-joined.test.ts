@@ -26,23 +26,23 @@ const checkedFor = (actions: ReturnType<typeof publish>, user: string) => ({ bra
 describe("a transaction several apps' plugins built, in a role: what the dock is handed", () => {
     // THE FAULT: such a transaction is refused whole, as it was (publishing an app account's pages from a developer's seat).
     it("is handed over", () => {
-        expect("no" in sent({ actions: publish(), fuel: 0, joined: ACCOUNTS })).toBe(false);
+        expect("no" in sent({ actions: publish(), joined: ACCOUNTS })).toBe(false);
     });
     // THE FAULT: an action is named by its service where that service names a front, and the sheet says "Added by setcode".
     it("each action says whose plugin added it, a fronted service's as its front", () => {
-        expect(handed({ actions: publish(), fuel: 0, joined: ACCOUNTS }).actions.map((a) => a.by)).toEqual(["files", "accounts"]);
+        expect(handed({ actions: publish(), joined: ACCOUNTS }).actions.map((a) => a.by)).toEqual(["files", "accounts"]);
     });
     // THE FAULT: a choice the person told the adding app to remember is refused (or its word dropped on the way).
     it("a choice the adding app remembered is handed like one given now, and how it was allowed rides with the list", () => {
-        expect(handed({ actions: publish(), fuel: 0, joined: [{ service: "accounts", how: "standing" }] }).joined).toEqual([{ service: "accounts", how: "standing" }]);
+        expect(handed({ actions: publish(), joined: [{ service: "accounts", how: "standing" }] }).joined).toEqual([{ service: "accounts", how: "standing" }]);
     });
     // THE FAULT: what the door did not pass is handed to the dock.
     it("what the door did not pass is not handed", () => {
-        expect(sent({ actions: publish(), fuel: 0, joined: ACCOUNTS }, "files", () => false)).toEqual({ no: NOT_THE_CHECKED });
+        expect(sent({ actions: publish(), joined: ACCOUNTS }, "files", () => false)).toEqual({ no: NOT_THE_CHECKED });
     });
     // THE FAULT: the door is asked about the request's own bytes, which are then changed before they are handed on.
     it("the door is asked about the very copy that is handed", () => {
-        const t = { actions: publish(), fuel: 0, joined: ACCOUNTS };
+        const t = { actions: publish(), joined: ACCOUNTS };
         let asked: readonly { data: Uint8Array }[] = [];
         const got = handedInRole(t, "files", (actions) => ((asked = actions), true));
         t.actions[1].data[0] = 9;
@@ -50,50 +50,52 @@ describe("a transaction several apps' plugins built, in a role: what the dock is
     });
     // THE FAULT: an action of an app that neither is the page's nor said it added one goes to the dock.
     it("an action of an app that is neither the page's nor on the list is not handed", () => {
-        expect(sent({ actions: [...publish(), act("tokens", "credit", 5)], fuel: 0, joined: ACCOUNTS })).toEqual({ no: NOT_THE_CHECKED });
+        expect(sent({ actions: [...publish(), act("tokens", "credit", 5)], joined: ACCOUNTS })).toEqual({ no: NOT_THE_CHECKED });
     });
     // THE FAULT: the list names an app that added nothing, and the dock shows it as having added.
     it("a list that names an app with no action is not handed", () => {
-        expect(sent({ actions: publish(), fuel: 0, joined: [...ACCOUNTS, { service: "tokens", how: "once" }] })).toEqual({ no: NOT_THE_CHECKED });
+        expect(sent({ actions: publish(), joined: [...ACCOUNTS, { service: "tokens", how: "once" }] })).toEqual({ no: NOT_THE_CHECKED });
     });
     // THE FAULT: the page's own app is listed as having added to its own send.
     it("a list that names the page's own app is not handed", () => {
-        expect(sent({ actions: publish(), fuel: 0, joined: [...ACCOUNTS, { service: "files", how: "once" }] })).toEqual({ no: NOT_THE_CHECKED });
+        expect(sent({ actions: publish(), joined: [...ACCOUNTS, { service: "files", how: "once" }] })).toEqual({ no: NOT_THE_CHECKED });
     });
     // THE FAULT: a list whose entry is not a name and a word is passed on as it came.
     it("a list that cannot be read is not handed", () => {
-        expect(sent({ actions: publish(), fuel: 0, joined: [{ service: "accounts" }] })).toEqual({ no: NOT_THE_CHECKED });
+        expect(sent({ actions: publish(), joined: [{ service: "accounts" }] })).toEqual({ no: NOT_THE_CHECKED });
     });
     // THE FAULT: one app is listed twice, and the dock counts two that added.
     it("a list that names an app twice is not handed", () => {
-        expect(sent({ actions: publish(), fuel: 0, joined: [...ACCOUNTS, { service: "accounts", how: "standing" }] })).toEqual({ no: NOT_THE_CHECKED });
+        expect(sent({ actions: publish(), joined: [...ACCOUNTS, { service: "accounts", how: "standing" }] })).toEqual({ no: NOT_THE_CHECKED });
     });
-    // THE FAULT: the person's own refill is unwound through the role.
-    it("the fuel prefix is left out", () => {
-        const fuel = [act("tokens", "transfer", 7), act("vserver", "refresh_res")];
-        expect(handed({ actions: [...fuel, ...publish()], fuel: 2, joined: ACCOUNTS }).actions.map((a) => a.service)).toEqual(["files", "setcode"]);
+    // THE FAULT: actions in front of a send are left out of what is handed by a count the send carries (a rule of
+    // their own), and the dock's sheet shows less than the door was asked about.
+    it("two actions of other services in front are judged as any action is: nothing is handed, a count on the send or none", () => {
+        const led = { actions: [act("ledger", "transfer", 7), act("meter", "refill"), ...publish()], joined: ACCOUNTS };
+        const marked = { ...led, fuel: 2 } as Parameters<typeof handedInRole>[0];
+        expect([sent(led), sent(marked)]).toEqual([{ no: NOT_THE_CHECKED }, { no: NOT_THE_CHECKED }]);
     });
     // THE FAULT: evidence rides a role's send because other apps' actions are now let through.
     it("with evidence attached nothing is handed, whoever else added an action", () => {
-        expect(sent({ actions: publish(), fuel: 0, joined: ACCOUNTS, evidence: [{}] })).toEqual({ no: "a transaction with evidence attached cannot be sent in a role" });
+        expect(sent({ actions: publish(), joined: ACCOUNTS, evidence: [{}] })).toEqual({ no: "a transaction with evidence attached cannot be sent in a role" });
     });
     // THE FAULT: what another app's plugin built under its own kept permission is refused in a role, where it was handed before.
     it("what another app's plugin built under its own permission is handed, as that app's", () => {
-        expect(handed({ actions: [act("tokens", "credit", 5)], fuel: 0, under: "tokens" }, "wallet").actions.map((a) => a.by)).toEqual(["tokens"]);
+        expect(handed({ actions: [act("tokens", "credit", 5)], under: "tokens" }, "wallet").actions.map((a) => a.by)).toEqual(["tokens"]);
     });
     // THE FAULT: the app under whose permission it goes is not said to have added, and the dock takes its actions for the page's app's own.
     it("the app under whose own permission it was built is on the list, as one whose choice was kept", () => {
-        expect(handed({ actions: [act("tokens", "credit", 5)], fuel: 0, under: "tokens" }, "wallet").joined).toEqual([{ service: "tokens", how: "standing" }]);
+        expect(handed({ actions: [act("tokens", "credit", 5)], under: "tokens" }, "wallet").joined).toEqual([{ service: "tokens", how: "standing" }]);
     });
     // `under` NAMING THE PAGE'S OWN APP is the shape of a send no page asked for (a background send). While a role is in
     // use it does not come here: the frame refuses it before the door, and without its mark the door refuses it (below).
     // THE FAULT: it is taken for the app's own send and handed to the dock, and what nobody asked for is unwound in a role.
     it("a send under the page's own app's kept permission is not handed, whatever the door is said to have answered", () => {
-        expect(sent({ actions: [act("ex", "cancel", 1)], fuel: 0, under: "ex" }, "ex")).toEqual({ no: NOT_THE_CHECKED });
+        expect(sent({ actions: [act("ex", "cancel", 1)], under: "ex" }, "ex")).toEqual({ no: NOT_THE_CHECKED });
     });
     // THE FAULT: an app's own send, which no other app added to, is given a list.
     it("an app's own send names no app that added", () => {
-        expect(handed({ actions: [act("files", "publish", 1)], fuel: 0 }).joined).toEqual([]);
+        expect(handed({ actions: [act("files", "publish", 1)] }).joined).toEqual([]);
     });
     it("other apps' actions are no reason by themselves not to hand over", () => {
         expect(whyNotHanded({ joined: ACCOUNTS })).toBeUndefined();
@@ -123,7 +125,7 @@ describe("what the door passed, compared where a role's send is handed on (passe
 });
 
 describe("what the dock is asked with, for the account the plugin that made the send was told (forDock)", () => {
-    const t = () => ({ actions: publish(), fuel: 0, joined: ACCOUNTS });
+    const t = () => ({ actions: publish(), joined: ACCOUNTS });
     // THE FAULT: what a plugin made with no role told is handed to the dock, to be unwound as a role's.
     it("a plugin told no role: the dock is asked with nothing", () => {
         expect(forDock(t(), "files", "alice", undefined, checkedFor(publish(), "alice")).actions).toEqual([]);
@@ -146,8 +148,8 @@ describe("what the dock is asked with, for the account the plugin that made the 
 // page, with THE DOOR'S OWN ANSWER for it (consent.ts `checkSubmit`, nothing of this file's making), is handed over.
 // (Where it IS reached, above: the bytes are not the door's, or the list does not fit the actions.)
 describe("what the door itself passed is handed in a role, whichever way it passed", () => {
-    const stores: ConsentStores = { enteredAs: async () => "alice", autoFill: async () => ({ ok: false, why: "not read here" }) };
-    const road = (page: string, actions: HostTransaction["actions"], more: Partial<HostTransaction> = {}): [string, HostTransaction] => [page, { actions, confirm: false, under: undefined, fuel: 0, opener: page, ...more }];
+    const stores: ConsentStores = { enteredAs: async () => "alice" };
+    const road = (page: string, actions: HostTransaction["actions"], more: Partial<HostTransaction> = {}): [string, HostTransaction] => [page, { actions, confirm: false, under: undefined, opener: page, ...more }];
     const roads: Record<string, [string, HostTransaction]> = {
         // THE FAULT: only a send other apps added to is handed, and an app's own is taken for one whose list is missing.
         "an app's own send": road("files", [act("files", "publish", 1)]),
@@ -177,7 +179,7 @@ describe("the dock is asked with who added what", () => {
         const d: RoleDoors = { post: (m) => void posted.push(m), hear: () => () => undefined, timer: () => () => undefined };
         return { d, posted };
     };
-    const ask = (t: Parameters<typeof handedInRole>[0] = { actions: publish(), fuel: 0, joined: ACCOUNTS }) => {
+    const ask = (t: Parameters<typeof handedInRole>[0] = { actions: publish(), joined: ACCOUNTS }) => {
         const to = doors();
         const h = handed(t);
         void submitInRole(to.d, "files", "alice", h.actions, "team", h.joined);
@@ -201,11 +203,11 @@ describe("the dock is asked with who added what", () => {
     });
     // THE FAULT: an app's own send is moved too, and a dock that does not know the new place takes no send in a role at all.
     it("an app's own send is handed where it always was, each action with the app", () => {
-        expect(ask({ actions: [act("files", "publish", 1)], fuel: 0 }).actions).toEqual([{ service: "files", method: "publish", data: "01", by: "files" }]);
+        expect(ask({ actions: [act("files", "publish", 1)] }).actions).toEqual([{ service: "files", method: "publish", data: "01", by: "files" }]);
     });
     // THE FAULT: an app's own send is given an empty list of apps that added, which a dock reads as a send other apps added to.
     it("an app's own send goes with no list", () => {
-        expect("joined" in ask({ actions: [act("files", "publish", 1)], fuel: 0 })).toBe(false);
+        expect("joined" in ask({ actions: [act("files", "publish", 1)] })).toBe(false);
     });
     it("it is still the one question, of the one kind", () => {
         expect(ask().type).toBe(ROLES_SUBMIT);

@@ -4,7 +4,10 @@
 // (packages/user/Ipfs/core, rust/psibase/src/site_files.rs) reads the same
 // files.
 //
-// Native only (it reads files of the source tree).
+// Built for wasm too (psibase-common-tests under the build's tester; the
+// build copies the two files beside it). There a refusal ends the program
+// instead of throwing, so the line that expects one is the native build's
+// alone (#ifndef COMPILING_WASM).
 #include <psibase/MethodNumber.hpp>
 #include <psibase/siteFiles.hpp>
 
@@ -185,8 +188,10 @@ TEST_CASE("a folder's id is the id the IPFS tools give it")
       }
       if (v.HasMember("refused"))
       {
+#ifndef COMPILING_WASM
          // (abortMessage throws in a native build)
          CHECK_THROWS(buildFolders(files, empty));
+#endif
          continue;
       }
       auto folders = buildFolders(files, empty);

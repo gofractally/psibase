@@ -92,7 +92,7 @@ const made = () => {
     let requests = 0;
     const taken = () => ({ ...nothing, error: null, request: ++requests });
     const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(): void };
-    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: taken, live: taken, cancel: () => nothing });
+    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, call: taken, live: taken, cancel: () => nothing });
     inner.answer = () => undefined;
     /** A page of `app`, not yet connected: what it is told, as the states' words. */
     const page = (app: string) => {

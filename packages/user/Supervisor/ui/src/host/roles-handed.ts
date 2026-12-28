@@ -4,8 +4,7 @@
 // the actions, and the person approves them on the dock's sheet. So what the dock is handed IS what the person is
 // asked about, and it is held to the door's answer:
 //
-//   the actions   the door's checked ones, byte for byte, and no other (`passedBy`); the fuel prefix left out (the
-//                 person's own send pays for itself);
+//   the actions   the door's checked ones, byte for byte, all of them and no other (`passedBy`);
 //   who added     each action with the app whose plugin built it: the app of its service (./consent.ts `ownerOf`: a
 //                 service that names a front is its front's). The door passes an action only as the page's app's, as
 //                 an app's whose plugin said the person allowed it (the broker's `joined`), or as the app's under
@@ -29,13 +28,13 @@ export const NOT_THE_CHECKED = "what was to be sent is not what was checked";
 
 type Action = { service: string; method: string; data: Uint8Array };
 /** The transaction as the frame holds it (./consent.ts `HostTransaction`): what is read of it here. */
-export type SentInRole = { actions: readonly Action[]; fuel: number; under?: string | undefined; joined?: readonly { service?: unknown; how?: unknown }[]; evidence?: unknown[] };
+export type SentInRole = { actions: readonly Action[]; under?: string | undefined; joined?: readonly { service?: unknown; how?: unknown }[]; evidence?: unknown[] };
 /** `by`: the app whose plugin added the action. `joined`: the apps other than the page's that added; none: the page's app's own send. */
 export type Handed = { actions: (Action & { by: string })[]; joined: Joined[] };
 
 /**
  * What of `t`, sent from a page of `page`, is handed to the dock; or why nothing is (`no`).
- * `passed`: the door's answer, asked about ALL the actions (the fuel prefix too), as COPIES made here: the copies
+ * `passed`: the door's answer, asked about ALL the actions, as COPIES made here: the copies
  * that were asked about are the ones handed on, so nothing changes between the question and the hand-over.
  */
 export const handedInRole = (t: SentInRole, page: string, passed: (actions: readonly Action[]) => boolean, owner: (service: string) => string = ownerOf): { no: string } | Handed => {
@@ -49,7 +48,7 @@ export const handedInRole = (t: SentInRole, page: string, passed: (actions: read
     }
     if (t.under !== undefined) joined.push({ service: t.under, how: "standing" });
     if (!passed(all)) return { no: NOT_THE_CHECKED };
-    const actions = all.slice(t.fuel).map((a) => ({ ...a, by: owner(a.service) }));
+    const actions = all.map((a) => ({ ...a, by: owner(a.service) }));
     const added = new Set(joined.map((j) => j.service));
     if (added.size !== joined.length || added.has(page)) return { no: NOT_THE_CHECKED };
     if (actions.some((a) => a.by !== page && !added.has(a.by))) return { no: NOT_THE_CHECKED };

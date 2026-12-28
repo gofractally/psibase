@@ -385,7 +385,7 @@ describe("ONLY A VAULT IS FOUND UNDER AN ACCOUNT'S NAME (store.ts `vaultIdsOf`: 
     it("a record of another kind is not named, whatever its id ends with or is, and neither sign-out changes a byte of it", async () => {
         const own = await open("own");
         await signIn(await open("frame", own.kept), PASSKEY);
-        // A RECORD OF ANOTHER KIND WHOSE ID ENDS WITH THE ACCOUNT'S NAME, after a word that is no chain's id. No code of
+        // A RECORD OF ANOTHER KIND, ITS ID ENDING WITH THE ACCOUNT'S NAME, after a word that is no chain's id. No code of
         // the vault's keeps one of that form today (every other kind's id has more after its word, or is one word), so
         // it is put by the store's own door. It holds what a lock takes from a vault: a lock that reached it would show.
         const other = { id: `note:${ACCOUNT}`, cache: { iv: new Uint8Array(12).fill(1), data: new Uint8Array(4).fill(2) } };

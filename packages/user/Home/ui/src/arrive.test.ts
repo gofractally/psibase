@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, framing, isNetworksOwn, networksOwnKnown, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, framing, isNetworksOwn, networksOwnKnown, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForList, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -608,13 +608,13 @@ describe("an answer that comes late takes the person nowhere they have left", ()
 });
 
 describe("no app is framed from this device's copy of the list", () => {
-    it("an app waits for the store's answer, whatever the device's copy says of it", () => {
-        expect(waitsForStore("forum", false)).toBe(true);
-        expect(waitsForStore("forum", true)).toBe(false);
+    it("an app waits until the account's list is read, whatever the device's copy says of it", () => {
+        expect(waitsForList("forum", false)).toBe(true);
+        expect(waitsForList("forum", true)).toBe(false);
     });
     it("the dock's own two wait for nothing", () => {
-        expect(waitsForStore("appstore", false)).toBe(false);
-        expect(waitsForStore("supervisor", false)).toBe(false);
+        expect(waitsForList("appstore", false)).toBe(false);
+        expect(waitsForList("supervisor", false)).toBe(false);
     });
 });
 
@@ -746,7 +746,7 @@ describe("what the dock asks first, before it rules on a request for an approval
     it("nothing is asked while a request waits already: one question at a time", () => {
         expect(approvalAsksFirst(asked, { ...base, waiting: true })).toBeUndefined();
     });
-    it("nothing is asked until the store has answered the account's own list: nothing is concluded from this device's copy", () => {
+    it("nothing is asked until the account's own list is read: nothing is concluded from this device's copy", () => {
         expect(approvalAsksFirst(asked, { ...base, listRead: false })).toBeUndefined();
     });
     it("nothing is asked about a name no account can have", () => {
@@ -827,9 +827,9 @@ describe("the dock's words over an approval page, and for a window of another ne
 });
 
 describe("the account's keys were not published with what the person did: what the dock says", () => {
-    it("says so, why, and that it is tried again; a locked vault and low fuel say what the person can do; an unknown reason says no reason", async () => {
+    it("says so, why, and that it is tried again; a locked vault says what the person can do; an unknown reason says no reason", async () => {
         const { unpublishedWords } = await import("./arrive");
-        for (const why of ["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "fuel-unread", "no-room", "failed", "something-new"]) {
+        for (const why of ["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "no-room", "failed", "something-new"]) {
             const words = unpublishedWords(why);
             expect(words.said).toBe("Your keys for apps are not published yet.");
             expect(words.hint, why).toContain("tried again with the next thing you do");
@@ -838,10 +838,9 @@ describe("the account's keys were not published with what the person did: what t
         expect(unpublishedWords("vault-not-here").hint).toContain("This browser does not let this page use your keys");
         // The keys placed for Home are from before they carried what the account's keys are made from: THE ONE THING THAT MENDS IT, and nothing that will not.
         expect(unpublishedWords("vault-no-secret").hint).toBe("Sign out and sign in again to finish setting up your keys.");
-        expect(unpublishedWords("fuel-short").hint).toContain("Your fuel is low");
         expect(unpublishedWords("something-new").hint).toBe("It is tried again with the next thing you do.");
         // Each reason the supervisor names has words of its own.
-        expect(new Set(["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "fuel-short", "fuel-unread", "no-room", "failed"].map((why) => unpublishedWords(why).hint)).size).toBe(8);
+        expect(new Set(["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "no-room", "failed"].map((why) => unpublishedWords(why).hint)).size).toBe(6);
     });
 });
 
@@ -901,5 +900,26 @@ describe("an app's page did not come up in its frame (mutedWords): plain words u
         });
         expect(mutedWords("Teams", "refused", 4000).details?.text).toContain("within 4 seconds");
         for (const text of [words.said, words.press, words.details?.text]) expect(text).not.toMatch(/own tab|https?:/);
+    });
+});
+
+describe('"Remove from Home", the second press on the note over an app that cannot open inside this page (mutedRemove)', () => {
+    /** An app of the account's own list whose page did not come up, with nothing that stands against removing it now. */
+    const ONE = { why: "refused" as "refused" | "no-referer", listed: true, store: false, cant: undefined as string | undefined };
+    it("AN APP OF HER OWN LIST: the press, in its own words, and nothing that says it cannot be pressed", async () => {
+        const { mutedRemove } = await import("./arrive");
+        expect(mutedRemove(ONE)).toEqual({ press: "Remove from Home" });
+    });
+    it.each([
+        ["an app that is not in her list (a page of the network's own, framed without being in it): there is nothing to remove", { ...ONE, listed: false }],
+        ['the way to the store: it has no "Remove" on the home screen either', { ...ONE, store: true }],
+        ["her browser's setting, which keeps every app from opening: the app is not what is wrong", { ...ONE, why: "no-referer" as const }],
+    ])("NO PRESS for %s", async (_, of) => {
+        const { mutedRemove } = await import("./arrive");
+        expect(mutedRemove(of)).toBeUndefined();
+    });
+    it("IT CANNOT BE REMOVED NOW, by what this device knows: the press is there with the reason, for the dock to draw it as not offered", async () => {
+        const { mutedRemove } = await import("./arrive");
+        expect(mutedRemove({ ...ONE, cant: "No network" })).toEqual({ press: "Remove from Home", cant: "No network" });
     });
 });

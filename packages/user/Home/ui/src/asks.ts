@@ -17,10 +17,6 @@ export type Who = string | null | undefined;
 
 // THE APPS WHOSE CLIENT PLUGINS THE DOCK ASKS BY NAME, as each app's own view (hooks-live.ts asks; `dockMayAsk`, below,
 // says which apps the dock's own questions may go to). The store's is in store.ts (`STORE_APP`); the dock's own in carry.ts.
-/** The app whose plugin says the account's fuel, and where "get resources" is (the Supervisor's `FUEL_APP`). */
-export const FUEL_APP = "vserver";
-/** The app whose plugin says a balance (the Supervisor's `WALLET_APP`). */
-export const WALLET_APP = "tokens";
 export const PROFILE_APP = "profiles";
 export const KEY_ROOTS_APP = "key-roots";
 export const HOSTS_APP = "hosts";
@@ -30,7 +26,7 @@ export const REGISTRY_APP = "roles";
 /**
  * WHICH APPS' PLUGINS THE DOCK'S OWN QUESTIONS MAY GO TO, with what the dock's page knows of `app` (main.ts hands
  * it; the dock's carrier holds every question, channel and live query of the dock's own to it: carry.ts `asks`):
- * - `listed`: an app the store lists (the fuel, the balance, the store itself).
+ * - `listed`: an app the store lists (the store itself).
  * - `dock`: the dock itself, whose own plugin keeps its settings file.
  * - `onStack`: an auth service on the stack of roles in use, listened to for a change of members.
  * AND FOUR OF THE NETWORK'S OWN, LISTED IN THE STORE OR NOT, each made by a package of the base: the Hosts registry
@@ -54,12 +50,6 @@ const DOOR = "/proxy/";
  * signed in is not known, and for what is not an app's name or a path: there is then nothing to ask.
  */
 export const throughHome = (who: Who, app: string, path: string): string | undefined => (mayAskApps(who) && APP.test(app) && path.startsWith("/") ? `${DOOR}${app}${path}` : undefined);
-
-/** Whether `address` is one `throughHome` makes for `path…` of `app` (a copy kept on the device is held to it before it is used). */
-export const isThroughHome = (address: unknown, app: string, path: string): address is string => typeof address === "string" && APP.test(app) && path.startsWith("/") && address.startsWith(`${DOOR}${app}${path}`);
-
-/** The rest of such an address: the app's own path. */
-export const pathThroughHome = (address: string, app: string): string => address.slice(`${DOOR}${app}`.length);
 
 /**
  * WHO THE NODE SAYS THIS HOST'S SESSION IS FOR, from its answer at Home's own `/common/whoami` (a page of Home's

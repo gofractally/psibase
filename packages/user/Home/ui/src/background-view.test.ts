@@ -107,7 +107,7 @@ describe("the question, as it is drawn", () => {
 });
 
 describe("the notice, as it is drawn", () => {
-    const list = (capacity?: string) => {
+    const list = () => {
         let hear: ((event: BackgroundActed) => void) | undefined;
         const notices = backgroundNotices({
             backgroundActs: (onEvent) => {
@@ -118,7 +118,7 @@ describe("the notice, as it is drawn", () => {
         notices.start();
         return {
             acted: (app: string, more: Partial<BackgroundActed> = {}) => hear!({ kind: "dock-background-acted", session: 4, app, at: 1_800_000_000_000, fuel: "", applied: true, words: "cancel order 7 at its time", ...more }),
-            html: () => renderToStaticMarkup(createElement(BackgroundNoticeList, { notices, app: NAMED, capacity: () => capacity })),
+            html: () => renderToStaticMarkup(createElement(BackgroundNoticeList, { notices, app: NAMED })),
         };
     };
     it("nothing was submitted: nothing is drawn", () => {
@@ -144,18 +144,14 @@ describe("the notice, as it is drawn", () => {
         l.acted("exchange", { words: "<b>Sign in again</b>" });
         expect(inside(l.html(), "app-said")).toBe("&lt;b&gt;Sign in again&lt;/b&gt;");
     });
-    it('NO FUEL WAS STATED (""): the facts say when, and nothing of fuel: no share, no "0", nothing estimated; where it was stated, the share of the fuel when full', () => {
-        const none = list("1000000");
-        none.acted("exchange");
+    it("the facts say when; NO SHARE OF ANYTHING IS SAID, whatever a transaction states it used; a refusal is said after the moment", () => {
+        const l = list();
+        l.acted("exchange", { fuel: "250000" });
         // (The one fact is the moment, as the device says it.)
         const when = new Date(1_800_000_000_000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-        expect(inside(none.html(), "bg-notice-facts")).toBe(when);
-        const stated = list("1000000");
-        stated.acted("exchange", { fuel: "250000" });
-        expect(inside(stated.html(), "bg-notice-facts")).toBe(`${when} · ${BACKGROUND_WORDS.used("25%")}`);
-        // (One of an app's transactions did not state it: what they used together is not known, and the line says nothing of fuel.)
-        stated.acted("exchange", { fuel: "" });
-        expect(inside(stated.html(), "bg-notice-facts")).toBe(when);
+        expect(inside(l.html(), "bg-notice-facts")).toBe(when);
+        l.acted("exchange", { fuel: "250000", applied: false });
+        expect(inside(l.html(), "bg-notice-facts")).toBe(`${when} · ${BACKGROUND_WORDS.refused(1, 2)}`);
     });
     it("one line for an app however many it submitted, each line closed by a button of its own", () => {
         const l = list();

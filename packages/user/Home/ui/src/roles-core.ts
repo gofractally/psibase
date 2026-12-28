@@ -118,8 +118,7 @@ export const rowsListed = <R extends { account: string; owned: boolean; more?: b
 });
 
 /**
- * Who pays, said in the menu while in a role. WORDS ONLY: each account pays for its own step, and nobody but a role's
- * account itself can read that account's fuel, so no bar is drawn for it.
+ * Who pays, said in the menu while in a role. WORDS ONLY: each account pays for its own step.
  */
 export const billedWords = (person: string, role: string): string => `Your own step is charged to @${person}; what ${role} then does is charged to ${role}.`;
 

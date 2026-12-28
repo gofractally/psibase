@@ -86,7 +86,7 @@ const made = (user: string) => {
     let requests = 0;
     const taken = () => ({ ...nothing, error: null, request: ++requests });
     const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: taken, callShown: taken, live: taken, cancel: () => nothing });
+    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, call: taken, callShown: taken, live: taken, cancel: () => nothing });
     inner.answer = (id, method, json) => {
         const reply = { id, method, value: JSON.parse(json) };
         replies.push(reply);

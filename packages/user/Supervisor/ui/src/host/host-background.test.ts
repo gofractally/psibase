@@ -121,7 +121,7 @@ const made = (options: { user?: string; told?: string; store?: BackgroundStore |
 /** The broker's `submit` body: bytes in hex text. */
 const tx = (...services: string[]) => ({ actions: services.map((service) => ({ service, method: "cancel", data: "010203" })), evidence: null, evidence_by: null });
 /** What the broker says of a `submit_under` that `ex`'s plugin sent of its own accord (rust/psibase_broker: `under` is the plugin's own app, `permission` its words). */
-const UNDER = { under: "ex", joined: [], fuel: 0, permission: WORDS };
+const UNDER = { under: "ex", joined: [], permission: WORDS };
 const no = (why: string): Answer => ({ method: "error", value: `host: no page asked for this transaction: ${why}` });
 const OFF = `"Background transactions" is not switched on for ex as alice on this device`;
 /** Why it is not signed where the app is open at its own address only: the person could not be told of it. */
@@ -145,7 +145,7 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         // Signed through the app's open page, marked with the words, and as the broker said it: nobody is asked.
         expect(sent.channel).toBe(h.p.channel);
         expect(sent.background).toEqual({ words: WORDS });
-        expect({ app: sent.app, origin: sent.origin, under: sent.under, confirm: sent.confirm, fuel: sent.fuel }).toEqual({ app: "ex", origin: "ex", under: "ex", confirm: false, fuel: 0 });
+        expect({ app: sent.app, origin: sent.origin, under: sent.under, confirm: sent.confirm }).toEqual({ app: "ex", origin: "ex", under: "ex", confirm: false });
         expect(sent.actions.map((a) => [a.service, a.method, [...a.data]])).toEqual([["ex", "cancel", [1, 2, 3]], ["ex", "cancel", [1, 2, 3]]]);
     });
 
@@ -257,28 +257,12 @@ describe("A TRANSACTION NO PAGE ASKED FOR: sent in the background only by the ru
         expect(h.submitted[0].background).toEqual({ words: "w".repeat(WORDS_MAX) });
     });
 
-    it("REFUSED: THE BROKER PUT A FUEL PREFIX ON IT (a refill would be bought): the plugin is told it needs fuel, and nothing is read or prepared for it", async () => {
-        const kept = memoryBackground();
-        let switchRead = 0;
-        const store: BackgroundStore = { ...kept, get: async (...a: Parameters<BackgroundStore["get"]>) => (++switchRead, kept.get(...a)) };
-        const h = await ready(true, { store });
-        const needsFuel = no("it needs fuel: a refill is not bought in the background");
-        // (As the broker hands it out: the fuel app's two actions first, counted in `fuel`.)
-        const two = await h.answerTo(h.call("submit", tx("tokens", "vserver", "ex"), { ...UNDER, fuel: 2 }));
-        const one = await h.answerTo(h.call("submit", tx("vserver", "ex"), { ...UNDER, fuel: 1 }));
-        expect([two, one]).toEqual([needsFuel, needsFuel]);
-        // The host said so itself, at once: the switch was not read, nothing was prepared, nothing went to be signed.
-        expect({ switchRead, prepared: h.publishedWith, signed: h.submitted }).toEqual({ switchRead: 0, prepared: [], signed: [] });
-        // With no prefix the app's own action goes (the account has fuel).
-        expect([(await h.answerTo(h.call("submit", tx("ex"), UNDER))).method, h.submitted.length]).toEqual(["ok", 1]);
-    });
-
     it("REFUSED: AN ACCOUNT-CONTROL SERVICE, though its switch were on and its page open", async () => {
         for (const app of ["accounts", "auth-sig", "staged-tx"]) {
             const h = made();
             await h.store!.set(CHAIN, "alice", app, true, REASON);
             h.page(app);
-            const id = h.call("submit", tx(app), { from: app, app, origin: app, under: app, joined: [], fuel: 0, permission: WORDS });
+            const id = h.call("submit", tx(app), { from: app, app, origin: app, under: app, joined: [], permission: WORDS });
             expect(await h.answerTo(id), app).toEqual(no(`an action of ${app} is sent from its own page with the person there, never in the background`));
             expect(h.submitted).toEqual([]);
         }
@@ -389,7 +373,6 @@ describe("EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE, 
         // Another condition of the rule fails in this host.
         expect((await h.answerTo(h.call("submit", tx("ex", "tokens"), UNDER))).method).toBe("error");
         expect((await h.answerTo(h.call("submit", tx("ex"), { ...UNDER, permission: "" }))).method).toBe("error");
-        expect((await h.answerTo(h.call("submit", tx("vserver", "ex"), { ...UNDER, fuel: 1 }))).method).toBe("error");
         expect(h.submitted).toEqual([]);
         // Handed on, and refused where it is signed before anything was sent: the check made again there (the switch
         // turned off in that moment), nobody entered, the vault; and a plugin that failed while the transaction was

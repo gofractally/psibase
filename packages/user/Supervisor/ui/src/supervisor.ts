@@ -1579,7 +1579,7 @@ export class Supervisor implements AppInterface {
     // transaction of this origin takes (`withTransactionLock`), and within
     // a round, from `start-tx` to the push, it is synchronous code. What
     // could still differ is what a plugin called DURING that code adds to
-    // the open transaction (a sender hook, a latch, the refill): that is
+    // the open transaction (a sender hook, a latch): that is
     // exactly what this comparison catches (host-submit.test.ts: an action
     // appended, prepended, missing or changed is not pushed).
     //
@@ -1674,13 +1674,11 @@ export class Supervisor implements AppInterface {
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
-        const [{ checkSubmit, readAutoFill, FUEL_APP }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
+        const [{ checkSubmit }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
             import("./host/consent"),
             import("./host/session-reader"),
             import("./host/token-reader"),
             import("./host/verifiers"),
-            import("./host/tables"),
-            import("./host/transaction"),
         ]);
         const chain = await chainIdPromise;
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
@@ -1723,8 +1721,6 @@ export class Supervisor implements AppInterface {
             // The id of the code an account named in evidence holds, read by THIS round's check and written into the
             // claim by the host alone (host/key-ids.ts `readCodeId`: `setcode`'s row, and no flag asked).
             codeId: async (account) => (await import("./host/key-ids")).readCodeId(account, ask),
-            // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
-            autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
             // The person's switch "Background transactions" (host/background-store.ts), read here once more, for a
             // transaction no page asked for (host/consent.ts BACKGROUND). Loaded only for one.
             background: async (u, other) => u === user && (await (await import("./host/background-store")).idbBackground(indexedDB).get(chain, u, other))?.on === true,
@@ -2089,8 +2085,8 @@ export class Supervisor implements AppInterface {
                         //     transaction it stands for is seen here only
                         //     packed, when `finish-tx` hands it over to be
                         //     sent. So anything a round added that the
-                        //     check did not see (a sender hook, a latch, a
-                        //     refill) is caught at the door, and the
+                        //     check did not see (a sender hook, a latch)
+                        //     is caught at the door, and the
                         //     signature of a transaction that fails the
                         //     comparison is never sent. That a signature
                         //     for it exists at all, for a moment, in this
