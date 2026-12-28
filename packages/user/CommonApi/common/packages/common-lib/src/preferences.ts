@@ -73,6 +73,15 @@ export interface Kept {
 
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
+/**
+ * The entry of `account` in the record `of`, IF IT IS THE RECORD'S OWN; undefined otherwise. The record is read by
+ * an account's name, and an object answers some names with what is not its own (an account may be named
+ * `constructor`): that is nobody's choice. EVERY READ OF THE RECORD BY A NAME GOES THROUGH HERE. (A reader, and not
+ * a record with no prototype: what is kept stays a plain object, equal to one that holds the same, and a Kept that
+ * was made by hand is read the same way.)
+ */
+const entryOf = (of: Kept["of"], account: string): Record<string, unknown> | undefined => (Object.prototype.hasOwnProperty.call(of, account) ? of[account] : undefined);
+
 /** What is kept, out of a page's cookies (`document.cookie`). Anything that is not ours, or not well made: nothing kept. */
 export const parseKept = (cookies: string): Kept => {
     const none: Kept = { now: "", of: {} };
@@ -98,7 +107,7 @@ export const parseKept = (cookies: string): Kept => {
 /** The preferences of `account` in what is kept; of the account in front where none is named; the defaults for nobody. */
 export const preferencesOf = (kept: Kept, account?: string | null): UserPreferences => {
     const name = account === undefined ? kept.now : (account ?? "");
-    return readPreferences(name ? kept.of[name] : undefined);
+    return readPreferences(name ? entryOf(kept.of, name) : undefined);
 };
 
 /** What is kept once `account` is in front and has chosen `patch` (nothing: only in front). Null: nobody is in front. */
@@ -109,7 +118,7 @@ export const withPreferences = (kept: Kept, account: string | null, patch: Parti
     // (Written last, so that the accounts chosen for longest ago are the ones dropped.)
     const of: Kept["of"] = {};
     for (const [name, value] of Object.entries(kept.of)) if (name !== account) of[name] = value;
-    of[account] = { ...(kept.of[account] ?? {}), ...Object.fromEntries(chosen) };
+    of[account] = { ...(entryOf(kept.of, account) ?? {}), ...Object.fromEntries(chosen) };
     const names = Object.keys(of);
     for (const name of names.slice(0, Math.max(0, names.length - MAX_KEPT))) delete of[name];
     return { now: account, of };
@@ -122,7 +131,7 @@ export const withPreferences = (kept: Kept, account: string | null, patch: Parti
  */
 export const withLearned = (kept: Kept, account: string, said: unknown): Kept | undefined => {
     // (An account that keeps nothing yet teaches nothing: the next page asks again, so a choice made elsewhere since is found.)
-    if (!ACCOUNT.test(account) || kept.of[account] || !said || typeof said !== "object" || !Object.keys(said).length) return undefined;
+    if (!ACCOUNT.test(account) || entryOf(kept.of, account) || !said || typeof said !== "object" || !Object.keys(said).length) return undefined;
     const learnt = readPreferences(said);
     const front = kept.now || account;
     const next = withPreferences(kept, account, learnt);
@@ -133,7 +142,7 @@ export const withLearned = (kept: Kept, account: string, said: unknown): Kept | 
 export const lacksPreferences = (account: string): boolean => {
     if (!here() || !ACCOUNT.test(account) || known().said) return false;
     try {
-        return !parseKept(document.cookie).of[account];
+        return !entryOf(parseKept(document.cookie).of, account);
     } catch {
         return false;
     }
