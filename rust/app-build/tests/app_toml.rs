@@ -169,9 +169,11 @@ mod real_projects {
         }
     }
 
-    /// The outside library's table says what today's build pins: the
-    /// commit, the hash of its archive and the defines are held to the
-    /// lines of the top `CMakeLists.txt` that fetch and build it.
+    /// The outside library's table names the archive today's build
+    /// fetches, and its defines are that build's: both are held to the
+    /// lines of the top `CMakeLists.txt` that fetch and build it. The
+    /// archive is of one chunk, so its handle is the hash that build
+    /// pins, written as the file store writes a handle.
     #[test]
     fn verify_br1_pins_bearssl_as_todays_build_does() {
         let app = real("packages/system/VerifyBr1");
@@ -186,9 +188,8 @@ mod real_projects {
             ("bearssl", &vec![Role::Service])
         );
         let Origin::Outside {
-            git,
-            commit,
-            sha256,
+            handle,
+            locations,
             include,
             include_as,
             sources,
@@ -198,9 +199,21 @@ mod real_projects {
             panic!("bearssl is an outside library");
         };
         let today = text_of("CMakeLists.txt");
+        let commit = "7bea48e5e850ab4cafbe68d3765cdaba13a86d6f";
+        let sha256 = "8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd";
         assert!(today.contains(&format!("set(WASM_BEARSSL_COMMIT {commit})")));
         assert!(today.contains(&format!("set(WASM_BEARSSL_SHA256 {sha256})")));
-        assert!(today.contains(&format!("{git}/archive/${{WASM_BEARSSL_COMMIT}}.tar.gz")));
+        assert!(today.contains(
+            "https://github.com/gofractally/BearSSL/archive/${WASM_BEARSSL_COMMIT}.tar.gz"
+        ));
+        assert_eq!(
+            *locations,
+            [format!(
+                "https://github.com/gofractally/BearSSL/archive/{commit}.tar.gz"
+            )]
+        );
+        let digest = ipfs_core::digest_of_hex(sha256).unwrap();
+        assert_eq!(*handle, ipfs_core::Cid::raw(digest).to_string());
         let flags: Vec<String> = defines.iter().map(|d| format!("-D{d}")).collect();
         assert!(
             today.contains(&flags.join(" ")),
@@ -226,11 +239,12 @@ mod real_projects {
     /// to the lines of the top `CMakeLists.txt` that fetch and build it
     /// today: the same library at the same release, and for each option
     /// that build gives the library's own build, the defines that build
-    /// makes of it. Today's build pins the archive of the tag; the table
-    /// pins the archive of the commit the tag names, which is other
-    /// bytes with the same files, so its hash stands here as it was
-    /// taken. The folder holds the service in Rust besides, and the
-    /// description does not name that crate.
+    /// makes of it. The table names the archive that build fetches, the
+    /// archive of the tag, at the same address; the archive is of more
+    /// than one chunk, so its handle is not the hash that build pins,
+    /// and stands here as it was taken from those bytes. The folder
+    /// holds the service in Rust besides, and the description does not
+    /// name that crate.
     #[test]
     fn verify_k1_in_cpp_pins_libsecp256k1_as_todays_build_does() {
         let app = real("packages/system/VerifyK1");
@@ -250,9 +264,8 @@ mod real_projects {
             ("secp256k1", &vec![Role::Service])
         );
         let Origin::Outside {
-            git,
-            commit,
-            sha256,
+            handle,
+            locations,
             include,
             include_as,
             sources,
@@ -262,11 +275,14 @@ mod real_projects {
             panic!("secp256k1 is an outside library");
         };
         let today = text_of("CMakeLists.txt");
-        assert!(today.contains(&format!("{git}/archive/refs/tags/v0.6.0.tar.gz")));
-        assert_eq!(commit, "0cdc758a56360bf58a851fe91085a327ec97685a");
         assert_eq!(
-            sha256,
-            "385c115a21ee1ff31d0b0320acc2b278c92f7bde971f510566ad481a38835be0"
+            *locations,
+            ["https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz"]
+        );
+        assert!(today.contains(&format!("        {}\n", locations[0])));
+        assert_eq!(
+            handle,
+            "bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q"
         );
         let mut made: Vec<&str> = Vec::new();
         for (option, makes) in [
@@ -515,10 +531,12 @@ mod refused_descriptions {
 
     #[test]
     fn a_key_of_a_library_that_is_not_known() {
-        let description = "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\ngit = \"https://example.org/z\"\nlink = \"-lz\"\n";
+        let description = format!(
+            "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{HANDLE}link = \"-lz\"\n"
+        );
         assert_eq!(
-            refused("unknown-lib-key", description, &[CPP]),
-            "app.toml line 6: [lib.z] has no key `link`. A library's keys are: git, commit, sha256, and where it departs from the usual layout include, include-as, sources, defines"
+            refused("unknown-lib-key", &description, &[CPP]),
+            "app.toml line 6: [lib.z] has no key `link`. A library's keys are: handle, locations, and where it departs from the usual layout include, include-as, sources, defines"
         );
     }
 
@@ -556,11 +574,15 @@ mod refused_descriptions {
     fn a_library_with_no_folder_and_no_table() {
         assert_eq!(
             refused("no-library", "account = \"x\"\n[service]\nuses = [\"tally\"]\n", &[CPP]),
-            "app.toml line 3: [service] uses `tally`, and there is no folder `libraries/tally/` and no table [lib.tally]. A library of your own goes in that folder; an outside one gets the table, with git, commit and sha256"
+            "app.toml line 3: [service] uses `tally`, and there is no folder `libraries/tally/` and no table [lib.tally]. A library of your own goes in that folder; an outside one gets the table, with the handle of its archive"
         );
     }
 
-    const PIN: &str = "git = \"https://example.org/z\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\nsha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+    /// The line that names an outside library's archive, and a table's
+    /// two lines: the handle, and where the bytes are to be had.
+    const HANDLE: &str =
+        "handle = \"bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu\"\n";
+    const PIN: &str = "handle = \"bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu\"\nlocations = [\"https://example.org/z/archive/0123.tar.gz\"]\n";
 
     #[test]
     fn a_library_that_is_a_folder_and_a_table() {
@@ -572,42 +594,49 @@ mod refused_descriptions {
     }
 
     #[test]
-    fn a_library_table_without_where_which_commit_or_which_hash() {
-        for missing in ["git", "commit", "sha256"] {
-            let pin: String = PIN
-                .lines()
-                .filter(|l| !l.starts_with(missing))
-                .map(|l| format!("{l}\n"))
-                .collect();
-            let description = format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{pin}");
-            assert_eq!(
-                refused(&format!("no-{missing}"), &description, &[CPP]),
-                format!("app.toml line 4: [lib.z] has no `{missing}`. An outside library says where it is (git), the exact commit, and the hash of that commit's archive (sha256)")
-            );
-        }
+    fn a_library_table_without_its_handle() {
+        let locations = PIN.lines().nth(1).unwrap();
+        let description =
+            format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{locations}\n");
+        assert_eq!(
+            refused("no-handle", &description, &[CPP]),
+            "app.toml line 4: [lib.z] has no `handle`. An outside library is named by the handle of its archive in the file store (handle = \"bafy...\"); where the archive's bytes are to be had is said beside it (locations)"
+        );
     }
 
+    /// A handle is one the file store gives, whole; and the keys that
+    /// named a repository's commit and the hash of its archive, which
+    /// left the form, are each refused by name.
     #[test]
-    fn a_commit_that_is_a_branch_and_a_hash_that_is_short() {
-        let branch = PIN.replace("0123456789abcdef0123456789abcdef01234567\"", "main\"");
+    fn a_handle_that_is_not_one_and_the_keys_that_named_a_commit() {
+        let branch = PIN.replace(
+            "bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu",
+            "main",
+        );
         assert_eq!(
             refused("branch", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{branch}"), &[CPP]),
-            "app.toml line 6: [lib.z] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `main` is not one"
+            "app.toml line 5: [lib.z] handle is a handle of the file store, as `psibase files id` prints one: 59 characters that begin with bafkrei or bafybei; `main` is not one"
         );
-        // the right length, and not all 0-9 and a-f
+        // the right length, and not in small letters
         let capitals = PIN.replace(
-            "0123456789abcdef0123456789abcdef01234567\"",
-            "0123456789ABCDEF0123456789ABCDEF01234567\"",
+            "bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu",
+            "BAFKREIEPAL7YKO4II55HMDPZZFR2H7XKR6QFOMUPKDV5XFFHXZUINODCZU",
         );
         assert_eq!(
             refused("capitals", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{capitals}"), &[CPP]),
-            "app.toml line 6: [lib.z] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `0123456789ABCDEF0123456789ABCDEF01234567` is not one"
+            "app.toml line 5: [lib.z] handle is a handle of the file store, as `psibase files id` prints one: 59 characters that begin with bafkrei or bafybei; `BAFKREIEPAL7YKO4II55HMDPZZFR2H7XKR6QFOMUPKDV5XFFHXZUINODCZU` is not one"
         );
-        let short = PIN.replace("sha256 = \"0123456789abcdef", "sha256 = \"");
-        assert_eq!(
-            refused("short-hash", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{short}"), &[CPP]),
-            "app.toml line 7: [lib.z] sha256 is 64 characters of 0-9 and a-f; `0123456789abcdef0123456789abcdef0123456789abcdef` is not"
-        );
+        let instead = "Write the handle of the library's archive, as `psibase files id` prints it (handle = \"bafy...\"), and where the archive's bytes are to be had (locations = [\"https://...\"])";
+        for (key, value, why) in [
+            ("git", "https://example.org/z", "a library is named by the handle of its archive, and where the bytes are kept is a location"),
+            ("commit", "0123456789abcdef0123456789abcdef01234567", "the handle names the archive's bytes, whichever commit they are of"),
+            ("sha256", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "the handle holds the archive to its bytes, as the hash did"),
+        ] {
+            assert_eq!(
+                refused(&format!("left-{key}"), &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{PIN}{key} = \"{value}\"\n"), &[CPP]),
+                format!("app.toml line 7: [lib.z] has the key `{key}`, which is no longer one: {why}. {instead}")
+            );
+        }
     }
 
     #[test]
@@ -1018,19 +1047,18 @@ mod taken_descriptions {
         assert_eq!(app.libraries[0].used_by, [Role::Service, Role::Query]);
     }
 
-    /// An outside library that is laid out as usual says only its pin:
-    /// its headers are in `include/`, its sources everything under `src/`.
+    /// An outside library that is laid out as usual says only its
+    /// handle: its headers are in `include/`, its sources everything
+    /// under `src/`, and no location is named for its archive.
     #[test]
-    fn an_outside_library_laid_out_as_usual_says_only_its_pin() {
-        let description = "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\ngit = \"https://example.org/z\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\nsha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+    fn an_outside_library_laid_out_as_usual_says_only_its_handle() {
+        let description = "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\nhandle = \"bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q\"\n";
         let app = taken("usual-library", description, &[CPP]);
         assert_eq!(
             app.libraries[0].origin,
             Origin::Outside {
-                git: "https://example.org/z".to_string(),
-                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
-                sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    .to_string(),
+                handle: "bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q".to_string(),
+                locations: Vec::new(),
                 include: "include".to_string(),
                 include_as: None,
                 sources: None,

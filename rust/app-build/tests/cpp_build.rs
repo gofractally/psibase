@@ -16,7 +16,7 @@ use app_build::cpp::{self, asks_for_the_base_only};
 use app_build::cpp_build::{build, places, Given, Made, Places};
 use app_build::{kit, outside, read, Role};
 use fake::Set;
-use packed::{Entry, COMMIT, OF_A_COMMIT};
+use packed::{Entry, OF_A_COMMIT};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -462,9 +462,9 @@ fn archive_of(name: &str) -> Vec<u8> {
 }
 
 /// A set as [`whole`] makes it, whose service uses outside libraries:
-/// each a name, the hash its table pins, and the bytes that lie in the
-/// set's `archives` folder as its archive. The places do not name that
-/// folder: the test does.
+/// each a name, the handle its table names its archive by, and the bytes
+/// that lie in the set's `archives` folder as that archive. The places
+/// do not name that folder: the test does.
 fn with_libraries(name: &str, libraries: &[(&str, &str, &[u8])]) -> (Set, PathBuf, Places) {
     let (set, project, places) = whole(name, ASKS_THE_BASE, None);
     let names: Vec<String> = libraries.iter().map(|l| format!("\"{}\"", l.0)).collect();
@@ -473,13 +473,13 @@ fn with_libraries(name: &str, libraries: &[(&str, &str, &[u8])]) -> (Set, PathBu
         names.join(", ")
     );
     fs::create_dir_all(set.at("archives")).unwrap();
-    for (library, sha256, bytes) in libraries {
+    for (library, handle, bytes) in libraries {
         description.push_str(&format!(
-            "\n[lib.{library}]\ngit = \"https://example.invalid/them/{library}\"\n\
-             commit = \"{COMMIT}\"\nsha256 = \"{sha256}\"\ninclude = \"inc\"\n\
-             defines = [\"A=1\"]\n"
+            "\n[lib.{library}]\nhandle = \"{handle}\"\n\
+             locations = [\"https://example.invalid/them/{library}/archive/0123.tar.gz\"]\n\
+             include = \"inc\"\ndefines = [\"A=1\"]\n"
         ));
-        let file = set.at("archives").join(outside::file_name(library, COMMIT));
+        let file = set.at("archives").join(outside::file_name(library, handle));
         fs::write(file, bytes).unwrap();
     }
     set.write("project/app.toml", &description);
@@ -501,12 +501,12 @@ fn with_libraries(name: &str, libraries: &[(&str, &str, &[u8])]) -> (Set, PathBu
 #[test]
 fn a_cpp_service_with_an_outside_library_is_built_whole() {
     let bytes = archive_of("z");
-    let hash = packed::sha256(&bytes);
-    let (set, project, mut places) = with_libraries("outside", &[("z", &hash, &bytes)]);
+    let handle = packed::handle(&bytes);
+    let (set, project, mut places) = with_libraries("outside", &[("z", &handle, &bytes)]);
     places.archives = Some(set.at("archives"));
     let app = read(&project).unwrap_or_else(|fault| panic!("{fault}"));
     let built = set.at("built");
-    let tree = built.join(format!("outside/z-{COMMIT}"));
+    let tree = built.join(format!("outside/z-{handle}"));
     let (at, toolchain) = (built.display(), set.at("toolchain"));
     let (lib, tools) = (tree.display(), toolchain.display());
 
@@ -530,7 +530,7 @@ fn a_cpp_service_with_an_outside_library_is_built_whole() {
         said[0],
         format!(
             "[outside] z: {} unpacked into {lib}, 2 sources",
-            set.at(&format!("archives/z-{COMMIT}.tar.gz")).display()
+            set.at(&format!("archives/z-{handle}.tar.gz")).display()
         )
     );
     assert_eq!(said.len(), 1 + (1 + 5 + 7) + 1 + 5, "{said:#?}");
@@ -600,7 +600,7 @@ fn a_cpp_service_with_an_outside_library_is_built_whole() {
 /// A BUILD THAT NEEDS AN ARCHIVE IT IS NOT GIVEN IS REFUSED BEFORE
 /// ANYTHING IS UNPACKED OR RUN: where no folder of archives is named,
 /// where the library's archive is not in it, and where the archive is of
-/// other bytes than the description pins (of two libraries the second's:
+/// other bytes than the description names (of two libraries the second's:
 /// the first is not unpacked either). Each in the words of the check
 /// itself; no compiler was run, and neither the cache nor the folder of
 /// what is built was made.
@@ -619,15 +619,16 @@ fn an_archive_that_is_not_given_stops_the_build_before_anything_runs() {
         .unwrap_err()
     };
     let bytes = archive_of("z");
-    let hash = packed::sha256(&bytes);
+    let handle = packed::handle(&bytes);
     let how = format!(
-        "This build fetches nothing: put the bytes of \
-         https://example.invalid/them/z/archive/{COMMIT}.tar.gz into a folder, as the file \
-         z-{COMMIT}.tar.gz, and name that folder with --archives or in APP_BUILD_ARCHIVES"
+        "This build fetches nothing: put the archive's bytes into a folder, as the file \
+         z-{handle}.tar.gz, and name that folder with --archives or in APP_BUILD_ARCHIVES. The \
+         description says where they are to be had: \
+         https://example.invalid/them/z/archive/0123.tar.gz"
     );
 
     // no folder is named (the archive lies in one: it is not looked for)
-    let (set, project, mut places) = with_libraries("outside-unnamed", &[("z", &hash, &bytes)]);
+    let (set, project, mut places) = with_libraries("outside-unnamed", &[("z", &handle, &bytes)]);
     assert_eq!(places.archives, None);
     assert_eq!(
         refused(&set, &project, &places),
@@ -642,7 +643,7 @@ fn an_archive_that_is_not_given_stops_the_build_before_anything_runs() {
         format!(
             "[lib.z] is an outside library, and its archive is not in the folder that is \
              named: there is no {}. {how}",
-            set.at(&format!("boost/z-{COMMIT}.tar.gz")).display()
+            set.at(&format!("boost/z-{handle}.tar.gz")).display()
         )
     );
     nothing_ran(&set);
@@ -653,22 +654,25 @@ fn an_archive_that_is_not_given_stops_the_build_before_anything_runs() {
     let first = archive_of("y");
     let (set, project, mut places) = with_libraries(
         "outside-other-bytes",
-        &[("y", &packed::sha256(&first), &first), ("z", &hash, &other)],
+        &[
+            ("y", &packed::handle(&first), &first),
+            ("z", &handle, &other),
+        ],
     );
     places.archives = Some(set.at("archives"));
     assert_eq!(
         refused(&set, &project, &places),
         format!(
-            "{} is not the archive [lib.z] pins: its sha256 is {}, and the description says \
-             {hash}. Nothing of it was unpacked",
-            set.at(&format!("archives/z-{COMMIT}.tar.gz")).display(),
-            packed::sha256(&other)
+            "{} is not the archive [lib.z] names: its handle is {}, and the description says \
+             {handle}. Nothing of it was unpacked",
+            set.at(&format!("archives/z-{handle}.tar.gz")).display(),
+            packed::handle(&other)
         )
     );
     nothing_ran(&set);
 
-    // (with the bytes that are pinned, the two are taken and built)
-    fs::write(set.at(&format!("archives/z-{COMMIT}.tar.gz")), &bytes).unwrap();
+    // (with the bytes that are named, the two are taken and built)
+    fs::write(set.at(&format!("archives/z-{handle}.tar.gz")), &bytes).unwrap();
     let app = read(&project).unwrap();
     build(&project, &app, &set.at("built"), &places, 2, &mut |_| ()).unwrap();
     assert_eq!(
