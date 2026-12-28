@@ -155,9 +155,19 @@ the binding (`claims-build.md`, H.4). The node program written in C++ never kept
 and owes nothing for it (`cpp-follows.md`). What holds without it:
 
 - 32 zero bytes name no code (a producer without a key has such a claim, with the empty
-  proof);
+  proof). A transaction's claim that has them is refused: `a transaction's claim names no
+  code`;
 - a claim that names code whose bytes are not stored is refused until someone stores the
-  same bytes again.
+  same bytes again: `the claim names code this chain does not hold`;
+- a hash finds only a row of `vmType` 0 in the chain's state (table 3, below). Bytes that
+  are stored under another `vmType` only are not held. Where rows of several `vmVersion`s
+  hold the hash, the lowest is the one that is read, and its version decides nothing but
+  where the bytes are read: the code runs by the rules of section 6 whatever version it
+  is stored under. The claim is taken while any such row is there;
+- the node asks both of the state in every check, in that order and before the code is
+  counted or loaded, whether or not it holds the compiled form: a node that holds it and
+  one that does not agree.
+
 (The file of the id and of its binding has left the tree with native table 31, which no
 node keeps: `claims-build.md`, H.4. What names code is in `vectors/code-hash.json`.)
 
@@ -378,14 +388,24 @@ count costs the account that pays is the billing service's rule, and not part of
 | Where | Held to | Counted |
 |---|---|---|
 | a put whose condition does not hold (nothing is written) | checks 1 to 4 | no |
-| `kvRemove`, and each row of a `kvRemoveRange` | nothing | no: a code row is never counted as removed |
+| `kvRemove`, and each row of a `kvRemoveRange` | one rule, asked after the row is gone: code under a producer's claim stays (below) | no: a code row is never counted as removed |
 | the first block: the code of each service its first action names | checks 5 to 7 (below); the node writes the rows itself | no |
 | a node-local service's own `kvPut` (the node-local database) | checks 1 to 7, admission by the rule for the node's own code | never |
-| the services a node installs for itself when it starts | admission of each module as it was built, by the rule for the node's own code; then the node compresses it and writes its row itself (no check 2 to 6 there); held to the last line of this table when first compiled | never |
+| the services a node installs for itself when it starts | admission of each module as it was built, by the rule for the node's own code; the node compiles it there, from the module as it was built, with no check 5 or 6 (below); then it compresses the module and writes its row itself (no check 2 to 6 there); a later compile is held to the last line of this table | never |
 | a row in a state delta a node applies | checks 2 to 6 | no |
-| a row of a snapshot a node is started on | nothing row by row (below) | no |
+| a code row of a snapshot a node is started on | nothing by itself; other rows of a snapshot are checked (below) | no |
 | verify code a block header carries | see "Headers" below | no |
 | code a node is about to compile | checks 5 and 6 again, then admission again (below) | |
+
+**Code under a producer's claim stays.** One rule is asked after every write and every
+removal a service makes of an account's code row (table 2 of `native`) or of a row of
+stored code, in any block but the first: every hash that a producer's claim names, in
+office or pending, is still held by a listed verify service. A write or a removal that
+leaves it false is refused, and its transaction with it: `a producer's claim names this
+verify service`. So the code a producer signs with is not removed or replaced, and its
+account does not lose the flag `isVerify`, while a claim names it and no other listed
+account holds the same code. The rule is written once, with what "held" is, in
+`header-v2.md` (L5, the table of what a block does).
 
 **The node's admin service** (`x-admin`, node-local; in the C++ half, not built yet).
 `PUT /services/<name>` takes a module as it was built (`application/wasm`): the service puts
@@ -403,23 +423,36 @@ action names each service with its flags, `vmType`, `vmVersion`, `inflatedSize` 
 (`GenesisService`: `inflatedSize` is the member after `vmVersion`). For each, in order: the
 account's primary is not 0 (`an account whose primary is 0 is no account`: the numbers 0 to
 255, the primary being the number with its lowest 8 bits made zero) and the account has no
-row yet (`account already created`); its row is written; the code is held to checks 5 and 6
-and, where `vmType` is 0, to check 7 by the chain's rule; then the account's row is given
-the code's hash, with `vmType` and `vmVersion` AS THEY WERE GIVEN (0 is not turned into the
-chain's default there: whoever makes the first block names the version), and the code's row
-is written unless a row with that key is there already (two services of the first block
-with the same code: the second keeps the first one's row).
+row yet (`account already created`); a service that carries the flag `isVerify` names
+`vmVersion` 0 or 1 (`verify code is stored without tail calls: name version 1`, asked
+before its code is looked at: `tail-calls.md`, section 1); its row is written; the code is
+held to checks 5 and 6 and, where `vmType` is 0, to check 7 by the chain's rule; then the
+account's row is given the code's hash, with `vmType` and `vmVersion` AS THEY WERE GIVEN
+(0 is not turned into the chain's default there: whoever makes the first block names the
+version), and the code's row is written unless a row with that key is there already (two
+services of the first block with the same code: the second keeps the first one's row).
 
 **A state delta.** A code row a delta brings is held to checks 2 to 6, as a write in a block
 is, without admission and without a count: every code row a node holds from a block or from
 a delta states the size of its code. The refusal is `state delta: native table 3: ` and the
 check's own text.
 
-**A snapshot.** A node that is started on a snapshot takes the snapshot's rows as they are:
-no row of it is checked by itself. What holds them is the state checksum the snapshot
-carries and the producers' signatures on it, which need only the lower of the chain's two
-thresholds (`vectors/snapshot-signature-threshold.json`). A code row in a signed state that
-no block could have written is therefore possible only if that many producers signed it.
+**A snapshot.** A node that is started on a snapshot takes the snapshot's rows as they
+come: no row of STORED CODE is checked by itself. Some other rows are, of a snapshot from
+a file and of one from a peer alike. The status row must be there and name a head; the
+head's header must be the header of the head's block id; and the root row of the
+deployment tree must be the root that header names (`deployment-directory.md`). The two
+rows of limits, and the limits for proofs that the status row's consensus announces, are
+held to what a block could have written: `Snapshot holds limits no block could have
+written: ` and the check's own text. Of a snapshot file two things more. The status row's
+consensus is the one its head's header names (`Consensus state does not match block
+header`). And every account's code row is read: those that carry the flag `isVerify` must
+be exactly the verify services of that consensus, of the pending one where a change is
+pending (`Auth services in chain state do not match block header`). What holds the rows
+of stored code is the state checksum the snapshot carries and the producers' signatures
+on it, which need only the lower of the chain's two thresholds
+(`vectors/snapshot-signature-threshold.json`). A code row in a signed state that no block
+could have written is therefore possible only if that many producers signed it.
 
 **Code a node is about to compile.** The first time a transaction uses a service, the node
 checks that the code's row IS THERE, whether it holds the code's compiled form or not
@@ -442,6 +475,11 @@ was applied when the row was written in a block, by every node that ran that blo
 that got the row in a state delta or a snapshot never applies it: what holds such a row to
 the chain's rule is that the nodes which signed that state ran the block. Code whose stream
 or size is wrong does not compile, and so does not run on a node that has to compile it.
+One compile reads no row and makes neither check: that of a node's own (node-local)
+services where the node installs them. It compiles each from the module as it was built,
+after admission and before the row is written; the stream of that row is the node's own
+work. A later compile of such code (under other limits, or where the install compiled
+nothing) reads the row and is held to checks 5 and 6.
 
 **Code that is already stored.** Where the same bytes are stored already for the same
 `vmType` and `vmVersion` (another account holds them, or they are staged), no row is
@@ -479,13 +517,21 @@ it is (nothing is written and nothing is told). Otherwise, in this order:
 
 - the account lets go of the code it ran (`Missing reference count` where `setcode` holds
   no count for that code, which happens only before `init`, below);
-- where the account is a verify service and a change of the producers is pending that was
+- where the account is a verify service and a change of consensus is pending that was
   not made in this same block, the action aborts: `Cannot update verify services while a
-  consensus update is pending`;
+  consensus update is pending`. Any pending change counts, of the producers or of the
+  verify services: a change of a verify service's code is itself a change of consensus,
+  so the next one waits until that one has ended;
 - the account's row is written, or removed where the account then has neither code nor
   flags, and the change is told;
 - the new code gains a holder (`Integer overflow` where the count would wrap), and the
   code's row is written only where the code had no holder.
+
+The node holds the account's row to two rules of its own, whichever service writes it. A
+row that carries the flag `isVerify` names `vmVersion` 0 or 1: a put of one that names 2,
+or a version the node does not know, is refused with `verify code is stored without tail
+calls: name version 1` (`tail-calls.md`, section 1). And code under a producer's claim
+stays ("Other ways", above).
 
 An account with no row whose code is removed is not "left as it is" unless the version
 comes to 0: the version is the one named, or the chain's default where 0 is named, and the
@@ -495,11 +541,12 @@ missing row's is 0. So with the default at 1 the change is told, and no row is w
   and states no size. A staged code counts as a holder. When the account takes it, the
   staged row's hold becomes the account's; where the account already runs exactly that
   code, the staged row's hold is given back (gofractally/psibase#3296).
-- `init` builds the holders' counts again: every account's code row (table 2 of `native`)
-  and every staged row is one holder of the code it names. The size beside a count is the
-  one in the code's own row (0 where no such row is stored, which is the case for the hash
-  of no code: accounts that have flags and no code are counted under it). `init` may be
-  called by anyone and gives the same counts each time.
+- `init` builds the holders' counts again: every account's code row (table 2 of `native`),
+  every staged row and every hold (a row of `holdCode`: "Who keeps the bytes", below) is
+  one holder of the code it names. The size beside a count is the one in the code's own
+  row (0 where no such row is stored, which is the case for the hash of no code: accounts
+  that have flags and no code are counted under it). `init` may be called by anyone and
+  gives the same counts each time.
 - **`init` has to run in the boot, before any transaction of a person.** The code of the
   first block is stored by the node before `setcode` runs, so until `init` has run
   `setcode` holds no count for it, and what it then does with that code is NOT what this
@@ -521,11 +568,11 @@ missing row's is 0. So with the default at 1 the change is told, and no row is w
     block stores a version as it was given; staged code is under the resolved one. Where
     the two differ the account does not "run it already", and the bullet before applies.)
 
-  None of this can happen once `init` has run: it counts every account's row and every
-  staged row. The system's own package marks `setcode` to be initialised, so its boot runs
-  `init` in the boot's own transactions and no transaction of a person comes first.
-  `setcode` does not itself refuse to act before `init`: a boot that leaves `init` out is
-  not caught by it ("Built, and not yet").
+  None of this can happen once `init` has run: it counts every account's row, every
+  staged row and every hold. The system's own package marks `setcode` to be initialised,
+  so its boot runs `init` in the boot's own transactions and no transaction of a person
+  comes first. `setcode` does not itself refuse to act before `init`: a boot that leaves
+  `init` out is not caught by it ("Built, and not yet").
 
 It does not matter which service writes the row or where the bytes came from: an action's
 own data, an action inside a proposal that runs days later, or a file. A stated size that
@@ -676,6 +723,12 @@ the same module compressed again, and every key stored with the older code goes 
 checked by it. Moving a key to the newer checker is offered to its owner, never forced. What
 this costs (code found to be wrong is not withdrawn by replacing an account's code) is said
 in `claims-build.md`, 3.3.
+
+`holdCode` names the code by its hash, its `vmType` and the `vmVersion` it is stored under
+(0 is not read as the chain's default there). It refuses the hash of no code, and code
+that is not stored under that type and version: `the code to hold is not stored`. A hold
+the sender already has changes nothing. `releaseCode` of a hold the sender does not have
+aborts: `the sender does not hold that code`.
 
 ## 6. What verify code is given and may do
 
