@@ -330,10 +330,10 @@ namespace psibase
       // what a block's header says of the limits has the same members, so
       // the initializers stay. The twin is WasmConfigRow::default_for.
       //
-      // WRITTEN, NOT COMPILED. Transact asks it. The native node program's
-      // own readers of a missing row of limits for proofs (BlockContext.cpp,
-      // TransactionContext.cpp) do not ask it yet: they take the member
-      // initializers, 512 pages.
+      // Transact asks it where a chain's boot ends. The native node
+      // program's own readers of a missing row of limits for proofs
+      // (BlockContext.cpp, TransactionContext.cpp) do not ask it yet: they
+      // take the member initializers, 512 pages.
       static WasmConfigRow defaultFor(NativeTableNum table)
       {
          WasmConfigRow row;
