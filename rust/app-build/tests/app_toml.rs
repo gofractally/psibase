@@ -289,6 +289,11 @@ mod real_projects {
             );
             made.extend(makes);
         }
+        // One define more: the library takes its two default callbacks
+        // from the service, whose source includes the header that
+        // defines them. Its own call fprintf, and a module that links
+        // them holds floats, which a claim's code may not.
+        made.push("USE_EXTERNAL_DEFAULT_CALLBACKS=1");
         assert_eq!(*defines, made);
         // What has no define here is switched off there: no module, no
         // assembly, no Valgrind check.
