@@ -22,14 +22,31 @@ using namespace LocalService;
 
 namespace SystemService
 {
+   // The body of POST /common/set-host-cookie. The first four members are
+   // in every request: a body without one of them is not read. `keep` is
+   // the one member a request may leave out (KEEP WHAT STANDS, at the
+   // route), and so the one that is optional here: a body without it is
+   // read as it always was.
    struct CookieData
    {
-      std::string name;
-      std::string value;
-      int         maxAge   = 0;
-      bool        httpOnly = false;
+      std::string         name;
+      std::string         value;
+      int                 maxAge   = 0;
+      bool                httpOnly = false;
+      std::optional<bool> keep;
    };
-   PSIO_REFLECT(CookieData, name, value, maxAge, httpOnly);
+   PSIO_REFLECT(CookieData, name, value, maxAge, httpOnly, keep);
+
+   // What the route answers a request with `keep`
+   struct CookieKept
+   {
+      // The request carried a value of this cookie
+      bool stood = false;
+      // What the browser holds under the cookie's name once it has taken
+      // this answer
+      std::string value;
+   };
+   PSIO_REFLECT(CookieKept, stood, value);
 
    namespace
    {
@@ -597,6 +614,51 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          }
          return found;
       }
+
+      // EVERY value a request carries under one cookie's name, in the
+      // request's order: each `Cookie` header, each item of it. Blanks
+      // around a name and around a value are part of neither. (An item
+      // with no `=` has no name, and is no value of any.)
+      std::vector<std::string_view> carriedValues(const HttpRequest& req, std::string_view name)
+      {
+         auto trimmed = [](std::string_view text) -> std::string_view
+         {
+            auto first = text.find_first_not_of(" \t");
+            if (first == std::string_view::npos)
+               return {};
+            return text.substr(first, text.find_last_not_of(" \t") - first + 1);
+         };
+         std::vector<std::string_view> values;
+         for (const auto& header : req.headers)
+         {
+            if (!header.matches("cookie"))
+               continue;
+            std::string_view rest{header.value};
+            while (!rest.empty())
+            {
+               auto item = rest.substr(0, rest.find(';'));
+               rest.remove_prefix(std::min(rest.size(), item.size() + 1));
+               auto eq = item.find('=');
+               if (eq != std::string_view::npos && trimmed(item.substr(0, eq)) == name)
+                  values.push_back(trimmed(item.substr(eq + 1)));
+            }
+         }
+         return values;
+      }
+
+      // What POST /common/set-host-cookie refuses a request with `keep`
+      // for (KEEP WHAT STANDS, at the route), each in its own words
+      constexpr std::string_view keepOwnHostWords =
+          "Only a page of this host itself keeps what stands";
+      constexpr std::string_view keepHiddenWords =
+          "keep is not for the session's cookie or a value in transit";
+      constexpr std::string_view keepHttpOnlyWords = "keep is not for an HttpOnly cookie";
+      constexpr std::string_view keepRemovalWords =
+          "keep removes nothing: a max age of 0 is refused with it";
+      constexpr std::string_view keepTwiceWords =
+          "The request carries this cookie more than once with different values";
+      constexpr std::string_view keepNoValueWords =
+          "The request carries a value that is no cookie value";
 
       // The cookies that sign a visitor in to this host, from the form the
       // sign-in page posts (token, maxAge, visitorOnly); nothing if the form
@@ -1555,6 +1617,93 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                                 .headers     = headers};
             }
 
+            // KEEP WHAT STANDS (gofractally/psibase#2378). Without `keep`
+            // the request's value is set whatever the browser holds: two
+            // pages that both found no cookie each set one, and the later
+            // request wins. A page that seals what it stores under a key
+            // kept in such a cookie then holds records that no key opens.
+            //
+            // With `keep: true` the route goes by the cookie THE REQUEST
+            // CARRIED under this name, which is the browser's own word of
+            // what it holds:
+            //   - none carried: the request's value is set, as without it;
+            //   - the same value: it is set again, which renews it;
+            //   - another value: the request's value is NOT set. The value
+            //     that stands is set again, with the request's max age.
+            // The answer says which (CookieKept): whether a value stood,
+            // and the value the browser holds once it has taken the
+            // answer. No request with `keep` replaces a value that stands.
+            //
+            // AN EMPTY VALUE IS NO VALUE THAT STANDS: the request's is
+            // set over it, as the transit routes take an empty slot for
+            // nothing in transit. It is no key of anybody's, and a page
+            // told that it stands would take it for one.
+            //
+            // THE ANSWER NAMES A COOKIE'S VALUE. So `keep` is taken only
+            // where the page that asks could read that value in its own
+            // cookie text, and is refused (400, and why) everywhere else:
+            //   - Only from a page of this very host. The supervisor's
+            //     page may SET a cookie of any host, and is shown none of
+            //     them: answered here at another host it could ask for
+            //     every cookie of that host that scripts are not shown (a
+            //     value in transit at the vault's host, an admin's
+            //     session at the node's).
+            //   - Not for a cookie the node keeps from scripts: the
+            //     session's, and the slots of values in transit, which a
+            //     page of the host takes once and does not read.
+            //   - Not for a cookie that is to be HttpOnly: its value
+            //     would be in an answer a script reads.
+            // And where what stands cannot be told, or would be undone:
+            //   - Not with a max age of 0. That removes, and with another
+            //     value standing it would remove the value to be kept.
+            //   - Not where the request carries the cookie more than once
+            //     with different values: which of them the browser holds
+            //     is not known. (More than once with one value is that
+            //     value.)
+            //   - Not where the carried value is one this route would not
+            //     set (isValidCookieValue): it is not set again, and not
+            //     written into an answer.
+            // A refusal sets nothing.
+            //
+            // The session's cookie could not be kept in any case: the
+            // chain's HTTP service takes it off a request before a
+            // service is shown the request (stripAuthenticationHeaders).
+            // Every other `__Host-` cookie reaches this route as the
+            // browser sent it.
+            const bool  keep  = data.keep.value_or(false);
+            bool        stood = false;
+            std::string kept  = data.value;
+            if (keep)
+            {
+               auto refuse = [&](std::string_view words)
+               {
+                  headers.push_back({"Cache-Control", "no-store"});
+                  return HttpReply{.status      = HttpStatus::badRequest,
+                                   .contentType = "text/plain",
+                                   .body        = {words.begin(), words.end()},
+                                   .headers     = headers};
+               };
+               if (!fromOwnHost(request))
+                  return refuse(keepOwnHostWords);
+               if (data.name == "SESSION" || data.name.starts_with("TRANSIT-"))
+                  return refuse(keepHiddenWords);
+               if (data.httpOnly)
+                  return refuse(keepHttpOnlyWords);
+               if (data.maxAge == 0)
+                  return refuse(keepRemovalWords);
+               auto carried = carriedValues(request, "__Host-" + data.name);
+               if (std::ranges::any_of(
+                       carried, [&](std::string_view value) { return value != carried.front(); }))
+                  return refuse(keepTwiceWords);
+               if (!carried.empty() && !isValidCookieValue(carried.front()))
+                  return refuse(keepNoValueWords);
+               if (!carried.empty() && !carried.front().empty())
+               {
+                  stood = true;
+                  kept  = std::string{carried.front()};
+               }
+            }
+
             // The session is set only to a live session of this network,
             // an account's or a guest's, as the transaction service reads
             // any request's token. Removing it (maxAge 0) needs none.
@@ -1584,7 +1733,20 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                }
             }
 
-            headers.push_back(setCookieHeader(data.name, data.value, data.maxAge, data.httpOnly));
+            // (`kept`: the request's value, or with `keep` the one that stands)
+            headers.push_back(setCookieHeader(data.name, kept, data.maxAge, data.httpOnly));
+
+            if (keep)
+            {
+               // Never kept by a cache, and written by the JSON writer: a
+               // cookie value may hold quotes.
+               headers.push_back({"Cache-Control", "no-store"});
+               auto json = psio::to_ijson(CookieKept{.stood = stood, .value = kept});
+               return HttpReply{.status      = HttpStatus::ok,
+                                .contentType = "application/json",
+                                .body        = {json.begin(), json.end()},
+                                .headers     = headers};
+            }
 
             return HttpReply{.status      = HttpStatus::ok,
                              .contentType = "text/plain",
