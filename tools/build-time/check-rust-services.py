@@ -632,6 +632,14 @@ def self_test():
         ('the third waits for a step that waits for the second', packs(
             hosts + dyn + chain + 'build between: phony || roles\n\n'
             + external('delegate', after='between')), 0, ''),
+        ('the step that waits stands first in the file', packs(
+            hosts + dyn + external('roles', after='plugins') + external('plugins')), 0, ''),
+        ('a step waits by the whole path of what another writes', packs(
+            hosts + dyn + external('plugins') + external('roles', after='/b/plugins-done')), 0,
+         ''),
+        ('a command that copies the packaging script is no packaging step', packs(
+            hosts + nft + dyn + 'build sdk/copied: CUSTOM_COMMAND\n  COMMAND = cd /b && '
+            f'/usr/bin/cmake -E copy /s/sdk/{PACKAGER} /b/sdk/copied\n\n'), 0, ''),
         ('two other steps in a pool that lets one run need no order', packs(
             hosts + dyn + external('plugins', pool='user') + external('roles', pool='user')), 0,
          ''),
@@ -650,7 +658,8 @@ def self_test():
              [(['a', 'b'], 'R', {'x': '1'}, ['a', 'b', '${cmake_ninja_workdir}a'],
                ['c', 'd', 'e', 'f'])]),
             (statements('build all: phony\n')[0], [(['all'], 'phony', {}, ['all'], [])]),
-            (node('/b', '${cmake_ninja_workdir}x/../y'), '/b/y'),
+            (node('/b', '${cmake_ninja_workdir}x/y'), '/b/x/y'),
+            (node('/b', 'x/../y'), '/b/y'),
             (node('/b', '/s/z'), '/s/z'),
             (packaged(parts_of('cd /b && cmake -DPARAMS=/b/p.cmake -P /s/' + PACKAGER)),
              '/b/p.cmake'),
