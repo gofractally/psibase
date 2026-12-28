@@ -3353,6 +3353,58 @@ fn a_file_gives_the_bytes_of_the_replicated_chunks_its_state_names() {
     );
 }
 
+/// A FILE WITH ROWS OF THE WRITE-ONLY DATABASE, LOADED AND MADE AGAIN, IS
+/// THE SAME FILE (gofractally/psibase#3522): the node that was started
+/// from a file makes, of the state the file gave it, the file it was
+/// given, the bytes of the three replicated chunks among them, where they
+/// were. So a chain can be handed on from file to file and loses no page.
+///
+/// The file is the one of the test above. It needs no capture: the two
+/// tests of `tests/create_snapshot.rs` and `tests/snapshot.rs` that load
+/// a file and make it again read files of a capture, and say so when
+/// there is none.
+#[test]
+fn a_file_with_rows_of_the_write_only_database_is_loaded_and_made_again_the_same_file() {
+    let source = bft_chain_with_a_change_pending();
+    let whole = StoreState::new().rows();
+    let file = file_inside_a_change_with_store(&source, &whole);
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+    assert_eq!(
+        load_with_store(&system_context, &source, &whole),
+        Ok(whole.write_only.clone())
+    );
+    drop(system_context);
+    let mut again = Vec::new();
+    let made = psinode::create_snapshot::create_snapshot(
+        &shared,
+        psinode::create_snapshot::Options::default(),
+        &mut again,
+    )
+    .unwrap_or_else(|failed| panic!("no file was made of the loaded state: {}", failed.0));
+    assert_eq!(made.rows.get(&(DbId::WriteOnly as u32)), Some(&3));
+    assert_eq!(
+        made.write_only_bytes,
+        whole
+            .write_only
+            .iter()
+            .map(|row| row.1.len() as u64)
+            .sum::<u64>()
+    );
+    // Where the two differ first, if they do: a file is megabytes of rows.
+    let first = again
+        .iter()
+        .zip(&file)
+        .position(|(ours, theirs)| ours != theirs)
+        .unwrap_or(again.len().min(file.len()));
+    assert!(
+        again == file,
+        "the file made again is not the file loaded: {} bytes against {}, the first difference at byte {first}",
+        again.len(),
+        file.len()
+    );
+}
+
 /// THE ROWS OF THE WRITE-ONLY DATABASE IN A FILE ARE HELD TO THE FILE'S
 /// OWN STATE (gofractally/psibase#3522). Nothing signs those rows; what
 /// holds them true is the state, which is signed: a row is taken only as
