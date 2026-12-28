@@ -501,14 +501,6 @@ LISTED = together(
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
-        programs/psinode/tests/cross_engine.py
-        programs/psinode/tests/psinode.py
-        programs/psinode/tests/test_block_signing.py
-        programs/psinode/tests/test_consensus_record.py
-        programs/psinode/tests/test_crash.py
-        programs/psinode/tests/test_psibase.py
-        programs/psinode/tests/test_snapshot.py
-        programs/psinode/tests/test_vault.py
         rust/node/psinode-config/capture/log_capture.py
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
@@ -557,7 +549,15 @@ LISTED = together(
         rust/node/psinode-options/fixtures/config-corpus.json  "service": "verify-=30  service, then rawData=29
     ''', why=KEY),
     listed(SET, 'none', STAYS, '''
+        programs/psinode/tests/cross_engine.py  verifier_for_key_type=1
+        programs/psinode/tests/psinode.py  service, then rawData=1  verifier_for_key_type=1
+        programs/psinode/tests/test_block_signing.py  service, then rawData=1
+        programs/psinode/tests/test_consensus_record.py  verifier_for_key_type=2
+        programs/psinode/tests/test_crash.py  verifier_for_key_type=2
+        programs/psinode/tests/test_psibase.py  verifier_for_key_type=2
         programs/psinode/tests/test_signer_claims.py  "service": "verify-=1  service, then rawData=1
+        programs/psinode/tests/test_snapshot.py  verifier_for_key_type=2
+        programs/psinode/tests/test_vault.py  verifier_for_key_type=1
     ''', why=KEY_ASKED),
     listed(SET, 'none', STAYS, '''
         tools/schema-docs/page/docs.js  code id=1
