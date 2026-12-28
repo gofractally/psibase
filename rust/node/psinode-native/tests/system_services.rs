@@ -13997,9 +13997,9 @@ fn auth_sequence_of(chain: &mut Chain, name: &str) -> u64 {
 // service (`authSequence`), the number a sign-in's token is held to, as a
 // replaced key does.
 // THAT THE NUMBER MOVES IS ALL THAT IS SHOWN HERE: no token is made and
-// none is refused. And until `/login` asks with the bit, a new sign-in as
-// an account with host data is anybody's at once, so by itself this
-// protects no account.
+// none is refused. That no new sign-in is made as an account with host
+// data is the door's (`/login` of r-transact asks with the bit and with
+// nobody signed in): its case is in the C++ tests of that service.
 #[test]
 fn set_host_keeps_the_senders_bytes_and_moves_the_accounts_number() {
     let mut chain = auth_sig_chain_of_one_keyholder("gateway-set-host", &k1_key(47), &k1_key(48));

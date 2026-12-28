@@ -273,8 +273,9 @@ TEST_CASE("auth-any: setHost keeps the sender's bytes and no more than the bound
 // moves that number, as a replaced key does at auth-sig: on every call
 // that is not refused, also one that changes nothing.
 // That the number moves is all that is shown here: no token is made and
-// none is refused. Until `/login` asks with the flag, a new sign-in as an
-// account with host data is anybody's at once.
+// none is refused. That no new sign-in is made as an account with host
+// data is the door's (`/login` asks with the flag and with nobody signed
+// in): its case is in packages/system/Transact/test/Transact-test.cpp.
 // (What is kept in a row is no secret: `getHost` answers anybody, and the
 // row lies in every node's state and in the block that carried setHost. A
 // value kept there must stand guessing by anybody.)

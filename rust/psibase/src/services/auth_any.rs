@@ -49,9 +49,9 @@ mod service {
     /// The account's number in `accounts` (`authSequence`), the number
     /// a sign-in's token is held to, moves on EVERY call that is not
     /// refused, also one that changes nothing. A sign-in made before is
-    /// then no longer the account; but until `/login` asks with
-    /// `GATEWAY_FLAG` a new sign-in as an account with host data is
-    /// anybody's at once. By itself host data protects no account.
+    /// then no longer the account, and no new one is made at a node's
+    /// door: `/login` and a push over HTTP ask with `GATEWAY_FLAG` and
+    /// nobody signed in, which is refused for an account with host data.
     #[action]
     fn setHost(data: Vec<u8>) {
         unimplemented!()

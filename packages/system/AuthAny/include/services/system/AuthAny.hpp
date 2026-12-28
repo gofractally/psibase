@@ -85,11 +85,12 @@ namespace SystemService
       /// replaced. `accounts` moves it only for an account whose auth
       /// service this is.
       ///
-      /// A sign-in made before is then no longer the account. Nothing here
-      /// keeps anybody from a new one: `/login` asks with `firstAuthFlag`
-      /// alone, and until it asks with [AuthInterface::gatewayFlag] a new
-      /// sign-in as an account with host data is anybody's at once. By
-      /// itself host data protects no account.
+      /// A sign-in made before is then no longer the account, and no new
+      /// one is made at a node's door: `/login` and a push over HTTP ask
+      /// with [AuthInterface::gatewayFlag] and with nobody signed in, and
+      /// that is refused for an account with host data. What a block
+      /// brings is not asked about with the flag: host data keeps an
+      /// account from a node's gateway, not from the chain's producers.
       void setHost(std::vector<char> data);
 
       /// Makes the account `name` on this service with `data` as its host

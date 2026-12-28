@@ -116,11 +116,11 @@ pub mod service {
     /// replaced. `accounts` moves it only for an account whose auth
     /// service this is.
     ///
-    /// A sign-in made before is then no longer the account. Nothing here
-    /// keeps anybody from a new one: `/login` asks with `FIRST_AUTH_FLAG`
-    /// alone, and until it asks with `GATEWAY_FLAG` a new sign-in as an
-    /// account with host data is anybody's at once. By itself host data
-    /// protects no account.
+    /// A sign-in made before is then no longer the account, and no new
+    /// one is made at a node's door: `/login` and a push over HTTP ask
+    /// with `GATEWAY_FLAG` and nobody signed in, which is refused for an
+    /// account with host data. A block is not asked about with the flag:
+    /// host data keeps an account from a gateway, not from producers.
     #[action]
     fn setHost(data: Vec<u8>) {
         let sender = get_sender();
