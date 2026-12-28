@@ -281,19 +281,37 @@ namespace
    // HANDED OUT ONCE. The entry is taken away here, and the queue's own
    // pass in `next` steps over the transaction's row (`namesBilling`),
    // which stays, for `preverify` and for the answers to whoever waits,
-   // until the transaction is final or has expired. The entry does not
-   // follow forks as the queue's cursor does: where the block it was
-   // handed out for is given up, this node does not offer the
-   // transaction again. (Every producer that has it holds an entry of
-   // its own; here it expires like a transaction that no block took.)
-   //
-   // AHEAD OF ITS SENDER'S OTHER TRANSACTIONS. A sequenced transaction
-   // of `transact` that waits with a lower sequence is passed by this
-   // one, and whoever waits for it is told so (`answerSuperseded`).
+   // until the transaction is final or has expired.
    //
    // NOTHING HERE STOPS `next`: an entry whose transaction is gone, is
    // in the chain already or has its sequence used up is dropped and the
    // next one looked at.
+   //
+   // THREE LIMITS. Each is of THE ORDER IN WHICH THIS NODE OFFERS WHAT
+   // IT HOLDS, which is the node's own and no rule of a block: none of
+   // the three is consensus, and each can be bettered without a fork.
+   //
+   // 1. A HAND-OUT THAT IS LOST IS NOT MADE AGAIN BY THIS NODE. The
+   //    entry is session state, and nothing brings it back. Where the
+   //    block the transaction was handed out for is given up, or the
+   //    node took the transaction from `next` and no block holds it,
+   //    this node does not offer it again: it waits here until it
+   //    expires, and whoever sent it sends another. (The same one,
+   //    pushed here again, is known while its row waits and queues
+   //    nothing. Every other producer that has it holds an entry of its
+   //    own.) THAT IS LESS THAN AN ORDINARY TRANSACTION GETS: the
+   //    queue's cursor follows forks, so an ordinary one whose block is
+   //    given up is offered again.
+   // 2. AHEAD OF ITS SENDER'S OTHER TRANSACTIONS. Where this one is
+   //    sequenced, a transaction of `transact` that waits with a lower
+   //    sequence is passed by it, and whoever waits for that one is
+   //    told so (`answerSuperseded`).
+   // 3. AFTER THE VERIFY SERVICES CHANGED, UNTIL `requeue` HAS RUN (a
+   //    short while): an entry written before the change is left for
+   //    `requeue`, which takes it away and has the transaction's
+   //    signatures checked again, after which it is queued anew with a
+   //    new entry. Until then a call of `next` finds none here and goes
+   //    on to ask the billing service as before.
    std::optional<SignedTransaction> nextBillingSet()
    {
       auto waiting = RTransact::Session{}.open<BillingSetTable>();

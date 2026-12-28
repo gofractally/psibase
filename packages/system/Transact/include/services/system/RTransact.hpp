@@ -418,7 +418,9 @@ namespace SystemService
    // Keyed by the place in the order of arrival, which is the `sequence`
    // of the transaction's PendingTransactionRecord: `next` reads the first
    // entry, with no scan of the queue. No row of the chain's state, and
-   // nothing here is consensus.
+   // nothing here is consensus. What handing out first costs is said at
+   // `nextBillingSet` (RTransact.cpp): three limits, the first of them
+   // that a hand-out which is lost is not made again by this node.
    struct BillingSetRow
    {
       std::uint64_t        sequence;

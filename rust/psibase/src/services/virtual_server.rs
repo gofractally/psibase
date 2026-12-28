@@ -106,7 +106,11 @@
 //!   run among them) it waits in a table of the queue's own, which the
 //!   queue reads before it asks `can_push_tx` (8). A service that fails
 //!   in that call, or never says yes, holds back every other
-//!   transaction and not this one.
+//!   transaction and not this one. A NODE OFFERS IT ONCE: where the
+//!   block it was offered to is given up, that node does not offer it
+//!   again, and whoever sent it sends another. (The order in which a
+//!   node offers what it holds is the node's own and no rule of a
+//!   block; `nextBillingSet` in the queue's source says the limits.)
 //!
 //! # The start action
 //!
