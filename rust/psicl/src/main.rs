@@ -24,6 +24,7 @@ mod checkers;
 
 mod config;
 mod driver;
+mod earlier;
 mod events;
 mod files;
 mod floor_record;
@@ -2470,6 +2471,8 @@ mod tests {
 }
 
 fn main() {
+    // Before the options are read, the home is found or anything is made.
+    earlier::end_the_run_if_set();
     let cli = Cli::parse();
     if cli.node.no_browser {
         std::env::set_var("PSICL_NO_BROWSER", "1");

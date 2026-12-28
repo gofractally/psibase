@@ -58,6 +58,9 @@ transaction is signed, to keep the payer's fuel up (default `vserver`, the
 network's resource service; empty: nobody is asked). For tests,
 `$PSICL_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
+psicl does not start while a variable that begins `CLPSI_` is set: it says of
+each, in the order of the names, `psicl: CLPSI_NODE is set, and its name is
+PSICL_NODE now. Rename it, or unset it.` and ends with code 2.
 
 ## Signing in
 
