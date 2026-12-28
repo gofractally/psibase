@@ -533,8 +533,10 @@ pub struct HostCall {
     /// what the broker itself obtained from the fuel app's plugin
     /// ([`Broker::set_fuel_app`]): added to a transaction the broker
     /// opened, in answer to its own request `top_up`, by that plugin and
-    /// the plugins it called for it. No plugin on the asking page's chain
-    /// can add to that transaction or change this number. 0: none.
+    /// the plugins it called for it. None of them is an action of an
+    /// account-control service ([`guarded`]). No plugin on the asking
+    /// page's chain can add to that transaction or change this number.
+    /// 0: none.
     pub fuel: u32,
 }
 
@@ -726,6 +728,11 @@ impl Broker {
     /// plugin's own table, which the host keeps for the user; changing it
     /// is no transaction) is their word for it, and the plugin acts only
     /// on that.
+    /// WHAT GOES FIRST HOLDS NO ACTION OF AN ACCOUNT-CONTROL SERVICE
+    /// ([`guarded`]): such an action is approved in a page of its owning
+    /// app, and nobody is asked about what leads. Where what was added
+    /// holds one, none of it goes first: the transaction goes on as it
+    /// was, no plugin is refused for it, and the log names the service.
     /// The plugin has [`FUEL_TIMEOUT_MS`]; if it fails, is late or cannot
     /// be loaded, the transaction goes on as it was. A LOADER THAT SAYS
     /// THE APP HAS NO PLUGIN is believed for the session: nobody is asked
@@ -2748,8 +2755,9 @@ impl Broker {
 
     /// The fuel app's plugin answered (or failed, or was late): the
     /// transaction goes to the driver, with what was added for fuel first.
-    /// A failure adds nothing: keeping fuel up never fails the transaction
-    /// it travels with.
+    /// A failure adds nothing, and neither does an answer whose additions
+    /// hold an action of an account-control service ([`guarded`]): keeping
+    /// fuel up never fails the transaction it travels with.
     fn fuel_answered(&mut self, id: u64, ok: bool) {
         let Some(mut wait) = self.fuel_waits.remove(&id) else {
             return;
@@ -2762,26 +2770,44 @@ impl Broker {
             .unwrap_or_default();
         let mut actions = wait.actions;
         if ok && !added.is_empty() && added.len() + actions.len() <= MAX_ACTIONS {
-            self.log.push(format!(
-                "fuel: {} added before {}'s transaction",
-                added
-                    .iter()
-                    .map(|a| format!("{}.{}", a.service, a.method))
-                    .collect::<Vec<_>>()
-                    .join(" + "),
-                wait.call.app
-            ));
-            // The host is told how many lead: they are the broker's own
-            // (its transaction, its request), not the asking chain's.
-            wait.call.fuel = added.len() as u32;
-            // The submitting plugin's own adds stand that many further on;
-            // none of what leads is among them, whatever it is stamped with.
-            for at in &mut wait.own {
-                *at += added.len() as u32;
+            if let Some(action) = added.iter().find(|action| guarded(&action.service)) {
+                // WHAT LEADS HOLDS NO ACTION OF AN ACCOUNT-CONTROL SERVICE
+                // ([`guarded`]; a service that names a front is judged as
+                // its front). Such an action is approved in a page of its
+                // owning app, and what leads is not what the user is asked
+                // about. So where what was added holds one, NONE of it
+                // goes first (a part of it is a prefix no plugin built),
+                // and the transaction goes on as after a top-up that
+                // failed: nobody is refused for it, `fuel` stays 0 and
+                // `own` stands. The first such action, in the order added,
+                // is the one named.
+                self.log.push(format!(
+                    "fuel: the fuel app's plugins added an action of {}: nothing is added in front of {}'s transaction",
+                    action.service, wait.call.app
+                ));
+            } else {
+                self.log.push(format!(
+                    "fuel: {} added before {}'s transaction",
+                    added
+                        .iter()
+                        .map(|a| format!("{}.{}", a.service, a.method))
+                        .collect::<Vec<_>>()
+                        .join(" + "),
+                    wait.call.app
+                ));
+                // The host is told how many lead: they are the broker's own
+                // (its transaction, its request), not the asking chain's.
+                wait.call.fuel = added.len() as u32;
+                // The submitting plugin's own adds stand that many further
+                // on; none of what leads is among them, whatever it is
+                // stamped with.
+                for at in &mut wait.own {
+                    *at += added.len() as u32;
+                }
+                let mut all = added;
+                all.append(&mut actions);
+                actions = all;
             }
-            let mut all = added;
-            all.append(&mut actions);
-            actions = all;
         } else if !ok {
             self.log.push(format!(
                 "fuel: nothing added to {}'s transaction (the fuel app did not answer)",
@@ -8901,6 +8927,93 @@ mod tests {
         vserver.0.borrow_mut().trap = true;
         let (_view, _tokens, calls) = a_send(&mut broker);
         assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
+    }
+
+    /// WHAT LEADS A TRANSACTION FOR FUEL HOLDS NO ACCOUNT-CONTROL SERVICE'S
+    /// ACTION. The fuel app's plugin, asked `top_up`, calls another app's
+    /// plugin, which adds an action to the handle it was passed; then the
+    /// fuel app's plugin adds its own and answers. Two rounds, each with a
+    /// broker of its own, compared as one table: what is handed out, how
+    /// many of it lead (`fuel`), and what the broker's log says of fuel.
+    ///   - It calls the wallet, which adds its `transfer`: both lead,
+    ///     counted, and the log names them.
+    ///   - It calls accounts, which adds the action of the service it
+    ///     fronts: NOTHING leads, the fuel app's own action neither. The
+    ///     person's transaction is handed out as it was asked for, as
+    ///     after a top-up that failed, and the log says which service.
+    #[test]
+    fn what_the_fuel_apps_plugins_add_leads_only_when_it_holds_no_account_control_services_action()
+    {
+        let mut seen = Vec::new();
+        for (called, asks, adds) in [
+            ("tokens", "refuel", action("transfer")),
+            ("accounts", "set_code", for_service("setcode", "setCode")),
+        ] {
+            let mut broker = Broker::new("alice", "c");
+            broker.set_fuel_app("vserver");
+            let (vserver, accounts) = (Fake::default(), Fake::default());
+            broker.add_plugin("vserver", Box::new(vserver.clone()));
+            broker.add_plugin("accounts", Box::new(accounts.clone()));
+            let (_view, tokens, _calls) = a_send(&mut broker);
+            let asked = vserver.last();
+            let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+            let callee = if called == "tokens" {
+                &tokens
+            } else {
+                &accounts
+            };
+            vserver.send_next(Envelope {
+                on_behalf_of: Some(asked.request),
+                ..request(called, asks, 7)
+            });
+            poke(&mut broker, "vserver");
+            callee.send_next(host_request(
+                "tx_add",
+                5,
+                psio::to_pssz(&(handle, adds)),
+                callee.last().request,
+            ));
+            poke(&mut broker, called);
+            vserver.send_next(host_request(
+                "tx_add",
+                8,
+                psio::to_pssz(&(handle, action("refresh_res"))),
+                asked.request,
+            ));
+            vserver.send_next(Envelope {
+                in_reply_to: Some(asked.request),
+                method: "ok".into(),
+                ..Envelope::default()
+            });
+            let calls = poke(&mut broker, "vserver");
+            let handed_out = match calls.as_slice() {
+                [call] => format!(
+                    "[{}] with {} leading",
+                    submitted(call).join(" + "),
+                    call.fuel
+                ),
+                calls => format!("{} host calls", calls.len()),
+            };
+            let said: Vec<&str> = broker
+                .log
+                .iter()
+                .map(String::as_str)
+                .filter(|line| line.starts_with("fuel: "))
+                .collect();
+            seen.push(format!(
+                "{called}: handed out {handed_out}; said [{}]",
+                said.join(" | ")
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                "tokens: handed out [tokens.transfer + vserver.refresh_res + tokens.transfer] with 2 leading; \
+                 said [fuel: tokens.transfer + vserver.refresh_res added before tokens's transaction]",
+                "accounts: handed out [tokens.transfer] with 0 leading; \
+                 said [fuel: the fuel app's plugins added an action of setcode: nothing is added in front of tokens's transaction]",
+            ]
+        );
     }
 
     #[test]

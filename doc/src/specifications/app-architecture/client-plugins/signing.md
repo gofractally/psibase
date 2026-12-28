@@ -14,7 +14,9 @@ browser recorded for the page that asked), the user `u` (who the host runs as), 
 transaction: `confirm`, `under` (the service whose plugin submitted under a standing
 permission, set only when that is why nobody is asked) and `joined` (the other services
 whose plugins added actions with the user's approval). No plugin can set any of them.
-(The broker's code can also put actions of a fuel app first and count them, `fuel`. The
+(The broker's code can also put first the actions a fuel app's plugins added, and count
+them, `fuel`. None of them is an account-control service's action: where what was added
+holds one, nothing is put first and the transaction goes on without it. The
 browser host names no fuel app and takes no such count; the terminal does both:
 [terminal status](terminal-status.md#fuel-and-assembly).)
 

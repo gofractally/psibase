@@ -94,7 +94,12 @@ at the two add sites of `request_payment` and nowhere else.
   that holds an account-control service's action WITH the word beside another
   app's action without it is refused whole, and so is an account-control app's
   plugin's own `submit` made on another app's request.
-- `submit_under` and the fuel prefix are unchanged; fuel is not among `joined`.
+- `submit_under` is unchanged. The fuel prefix (what the fuel app's plugins
+  added to the broker's own transaction, put first and counted in `fuel`) holds
+  no account-control service's action: where what they added holds one, none of
+  it is put first, the log names the service, and the transaction goes on as
+  after a top-up that failed. No plugin is refused for it. Fuel is not among
+  `joined`.
 
 ### Browser host (`consent.ts`): the branch JOINED
 
