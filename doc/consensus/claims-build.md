@@ -378,14 +378,14 @@ the first that fails refusing the transaction:
   value that code it called returned is not it. No return value, any other bytes (`00`,
   `01 00`, ...): refused, `the claim's code did not accept the proof`. An abort in any of
   the three: refused, with the aborting code's text.
-- **What it may ask of the node.** The node has 41 calls. Six are answered as for any
+- **What it may ask of the node.** The node has 42 calls. Six are answered as for any
   code: `call` (next point), `setRetval`, `getResult`, `abortMessage`, `sha256`, and
   `writeConsole` (kept where a node keeps a trace, nowhere else). Two more are answered
   and can do nothing: `exportHandles` of an empty list, and `importHandles`, which gives
   an empty list, because verify code has no database handle and can come by none (it is not
   given the two handles a service starts with, it can open no database, and code that calls
   it or that it calls has none to pass). The other
-  33 are refused, each with the text it has today, where the arguments are well formed
+  34 are refused, each with the text it has today, where the arguments are well formed
   (an argument that is wrong in itself, a mode that is none, a key too long, is refused
   as it is anywhere and may be said first):
 
@@ -397,6 +397,7 @@ the first that fails refusing the transaction:
   | `getRandom` | `getRandom cannot be called in a deterministic context` |
   | `setMaxCpuTime` | `setMaxCpuTime requires privileges` |
   | `kvGetStorageUsage` | `kvGetStorageUsage requires privileges` |
+  | `getCalledServices` | `getCalledServices requires privileges` |
   | `checkoutSubjective`, `commitSubjective`, `abortSubjective` | `subjective sections are disabled during proof verification` |
   | `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | `Sockets are only available during subjective execution` |
   | `readFile`, `fileAppend`, `fileCommit`, `fileRemove`, `fileSize`, `fileRead` | `Files are only available during subjective execution` |
@@ -565,7 +566,9 @@ the privilege gets. It is there for its text.
     nothing; an import, after which a close of handle 0 finds no handle); a call to
     itself, as another sender, to an account, with each kind of flag; the three section
     calls in the listed mode too. `getSequence`:
-    `get_sequence_is_a_transactions_and_a_block_has_2_to_the_24`. NO case by id, because
+    `get_sequence_is_a_transactions_and_a_block_has_2_to_the_24`. `getCalledServices`: one
+    row more in that test, by a module of its own, and
+    `a_privileged_service_is_told_the_names_its_execution_has_called`. NO case by id, because
     the conformance module has no operation for them: `socketSubscribe`, the file calls
     other than `readFile`, `vault`, `indexEvent`, `indexGasStated`, `eventsRegion`,
     `eventsWait`, `indexSetRoot`. Each is refused first by a check of the kind a tested
@@ -3692,7 +3695,7 @@ looked at, and then 1 for each byte the node copies out of or into the caller's 
 | `exportHandles` | the bytes of the list given |
 | `sha256` | 20 for each byte hashed, in place of 1; nothing for the 32 bytes written |
 | `abortMessage` | NOTHING, not the 500 either: it ends the run |
-| each of the 33 calls that 3.2 refuses | the 500, then the call's refusal |
+| each of the 34 calls that 3.2 refuses | the 500, then the call's refusal |
 
 The bytes written to a caller are those the destination rule writes (`host-api.md`,
 section 1): at most the size of the destination the caller gave, or all of them where
@@ -8490,7 +8493,8 @@ What does not change: what a key signs; the header's 13 bytes; code stored compr
 known by the hash of the compressed bytes; the code's row and its checks 1 to 7 and 8; who
 keeps a code's bytes stored (`setcode`'s hold, 3.3); the pair of a key and its checker in an
 auth service; the flag `isVerify` and what it is for; the one profile; every rule of the
-budget (step 4); the node's calls, of which there are 41 before and after. Each rule is
+budget (step 4); the node's calls, of which there are 41 before and after (42 since
+`getCalledServices`, which is no part of this change). Each rule is
 read with "the code's hash" where it says "the code's id". One count moves under a rule
 that stands: a call by verify code hands 32 bytes more, and they are counted as copied
 bytes (H.5).

@@ -467,6 +467,10 @@ namespace
       }
       std::uint64_t indexGasStated() { unimplemented("indexGasStated"); }
       std::uint64_t getSequence() { unimplemented("getSequence"); }
+      std::int64_t  getCalledServices(std::uint32_t, std::int32_t)
+      {
+         unimplemented("getCalledServices");
+      }
       std::int32_t  fileAppend(std::uint32_t name,
                                std::uint32_t nameLen,
                                std::uint32_t data,

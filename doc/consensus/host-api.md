@@ -232,7 +232,8 @@ A hard-fork change (gofractally/psibase#3406).
   caller's service after `setRetval` can read it. Deterministic.
 
 ### Other results, by the destination rule
-`importHandles`, `readFile`, `fileRead`, `fileSize`, `kvGetStorageUsage`, the events wait, and
+`importHandles`, `readFile`, `fileRead`, `fileSize`, `kvGetStorageUsage`, `getCalledServices`,
+the events wait, and
 `getResult(dest, destSize, offset)` for the remainder of the last non-database result of this
 instance's current action. Database reads never set or clear it.
 
@@ -467,6 +468,37 @@ block-start transaction.
 - A transaction that is not included, an index request that fails and a block-end call of the
   root service that fails put the count back to what it was before them. Nothing is stored.
 - Index gas: `HOST_CALL`.
+
+### `getCalledServices` (gofractally/psibase#3275)
+`env.getCalledServices (dest, destSize) -> i64`: the accounts the execution has called so far
+in its own run mode, for the service that bills a transaction for the services it started.
+The rule is `service-count.md`, "What a privileged service is told"; the cases are
+`vectors/called-services.json`.
+- THE ANSWER: 8 bytes for each account, its number with the low byte first, the lowest number
+  first; each account once. Written by the destination rule (section 1), and the call returns
+  its size: with a destination at most `destSize` bytes are written and the size is the whole
+  size; with none the bytes are where the instance's `psibase_alloc` said and the size is above
+  that place. At most 64 names, 512 bytes.
+- WHICH ACCOUNTS: those the execution has counted in its own count when the call is made: the
+  account its root call names, and every account a service of it called with no flag, the
+  asking service's own among them. Not an account called in another run mode (`call`'s flag
+  values 1 and 2) or inside such a call, unless it was also called with no flag. Not code a
+  service asked by its hash (flag value 3). Asked from inside a call in another run mode, a
+  service is told the same accounts: those of the execution's own count.
+- WHO MAY ASK: a privileged service (bit 0 of its code row's flags). Any other code is
+  refused, cause `refused`: `getCalledServices requires privileges`. Code named by its hash has
+  no flag, whoever runs it: the code of a claim, a listed verify service and the code a
+  privileged service asks are refused in those words. After the service was told of an abort
+  the call fails as every call does but `abortMessage` and `emitEvent`.
+- NOTHING IS KEPT FOR IT. The node holds the names of an execution for the service count
+  already; the answer is one walk of them when a service asks. A call between services does
+  nothing more than it did before this call was there.
+- Index gas: `refused` (`an index service cannot call getCalledServices`).
+- A HARD FORK. A new host function changes which code a node admits: a module that imports
+  `getCalledServices` is refused by a node without the function when its code is set
+  (section 9), and admitted by a node with it. No code that imports it is set on a chain
+  before every node of the chain has the function. The node program written in C++ does not
+  have it yet (`cpp-follows.md`).
 
 ## 11. Guest SDKs (C++ and Rust)
 `kvGet`, `kvScan` (a view of `ScanResult`), `first` / `last` over one-row scans; table

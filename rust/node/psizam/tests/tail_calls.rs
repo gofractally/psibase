@@ -1289,6 +1289,7 @@ macro_rules! refuse_all_but_get_sequence_and_call {
             index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
             index_set_root(root: Span) -> ();
             index_gas_stated() -> u64;
+            get_called_services(dest: u32, dest_size: i32) -> i64;
             sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
         }
     };
