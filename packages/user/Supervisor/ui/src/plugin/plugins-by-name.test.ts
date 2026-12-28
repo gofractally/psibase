@@ -4,6 +4,12 @@
 // of that name has a context of its own, made when it is first asked for and handed back after, and one that was
 // never asked for has none.
 //
+// OF THOSE FOUR NAMES ONE IS AN ACCOUNT'S NAME, `constructor`, and so can be the service of a plugin. The other
+// three are not: the set's two doors, `getPlugin` and `getAssertPlugin`, refuse them before a context is made
+// (plugin-name-held.test.ts). So the rows of the two doors run over `constructor` and a name no object has a
+// member of; what only READS the set by the name (`find`, the start and the disposal of the set's plugins, the
+// host's two calls) keeps all five, with the context put there as the test harness puts one.
+//
 // Held at each reader of the set (`getPlugin`, `find`, `getAssertPlugin`, `instantiateAll`, `disposeAll`), and at
 // the host's two calls that ask the set whether a service's plugin is loaded (`render-action` and `working-on` of
 // `supervisor:roles/host`, plugin-host.ts): for a service of such a name they answer what they answer for any
@@ -38,6 +44,8 @@ import { ROLES_HOOK, ROLES_HOST } from "./roles-host";
 
 /** Four names every object has a member of, and one that none has. */
 const NAMES = ["constructor", "toString", "hasOwnProperty", "__proto__", "shop"] as const;
+/** Those of them that are accounts' names: the set's two doors let no other in. */
+const ACCOUNTS = ["constructor", "shop"] as const;
 
 /** The context the set keeps for `service`, reached as the test harness reaches it (test/supervisor-test-harness.ts). */
 const contextOf = (plugins: Plugins, service: string) => (plugins as unknown as { getServiceContext(service: string): { plugins: unknown[] } }).getServiceContext(service);
@@ -58,7 +66,7 @@ describe("the set of plugins, read by a service's name", () => {
         plugins = new Plugins({} as Supervisor, () => undefined, () => undefined);
     });
 
-    it.each(NAMES)("`getPlugin` of the service %s makes its plugin, and hands that one back the second time", (service) => {
+    it.each(ACCOUNTS)("`getPlugin` of the service %s makes its plugin, and hands that one back the second time", (service) => {
         // FAULT CAUGHT: the name finds something that is no context of a service, and the call fails; the context is made for another service.
         const first = plugins.getPlugin({ service, plugin: "plugin" });
         expect({ new: first.new, id: first.plugin.id }).toEqual({ new: true, id: { service, plugin: "plugin" } });
@@ -67,21 +75,23 @@ describe("the set of plugins, read by a service's name", () => {
         expect({ new: second.new, same: second.plugin === first.plugin }).toEqual({ new: false, same: true });
         // FAULT CAUGHT: a context is made at every call, also where one is kept.
         expect(contextsMade()).toBe(1);
+        // FAULT CAUGHT: what the door made is not what the set hands a reader under the same name.
+        expect(plugins.find({ service, plugin: "plugin" })).toBe(first.plugin);
     });
 
-    it.each(NAMES)("`find` of the service %s: nothing before its plugin was asked for, and nothing is made; that plugin after", (service) => {
+    it.each(NAMES)("`find` of the service %s: nothing before its context is there, and nothing is made; its plugin after", (service) => {
         // FAULT CAUGHT: the name finds a member every object has, and that is taken for the service's context.
         expect(plugins.find({ service, plugin: "plugin" })).toBeUndefined();
         // FAULT CAUGHT: looking makes a context for the service.
         expect(contextsMade()).toBe(0);
-        const { plugin } = plugins.getPlugin({ service, plugin: "plugin" });
+        const plugin = seeded(service);
         // FAULT CAUGHT: the set is not read under the name it was written under.
         expect(plugins.find({ service, plugin: "plugin" })).toBe(plugin);
         // FAULT CAUGHT: any plugin of the service is handed back, whatever plugin was looked for.
         expect(plugins.find({ service, plugin: "another" })).toBeUndefined();
     });
 
-    it.each(NAMES)("`getAssertPlugin` of the service %s: the plugin that was loaded; one that was not is refused in the set's own words", (service) => {
+    it.each(ACCOUNTS)("`getAssertPlugin` of the service %s: the plugin that was loaded; one that was not is refused in the set's own words", (service) => {
         // FAULT CAUGHT: a call of a plugin that was never loaded fails in other words than the set's own, or does not fail.
         expect(() => plugins.getAssertPlugin({ service, plugin: "plugin" })).toThrow(`Tried to call plugin ${service}:plugin before initialization`);
         const { plugin } = plugins.getPlugin({ service, plugin: "other" });

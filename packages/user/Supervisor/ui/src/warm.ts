@@ -39,6 +39,7 @@ import { type WarmReport, type QualifiedPluginId, siblingUrl } from "@psibase/co
 
 import { HOME_PAGE_APP, appOfOrigin } from "./live/home-page";
 import { loadGuestSession } from "./guest-session";
+import { isPluginName } from "./plugin/plugin-name";
 
 /** The most apps one request is heard for. */
 export const MOST_APPS = 4;
@@ -57,8 +58,8 @@ const KEY = "psibase.warmed.v1";
 /** An app's name (its host's; the service of a plugin), by the tree's one rule: packages/shared-ui/lib/account-form.ts. */
 const APP = appNamePattern;
 const FILE = /^\/assets\/[A-Za-z0-9._-]{1,120}$/;
-/** `<service>:<plugin>`. The service is an app (`APP`); the plugin's own name is not an account's. */
-const PLUGIN = /^([^:]*):([a-z0-9][a-z0-9-]{0,31})$/;
+/** `<service>:<plugin>`. The service is an app (`APP`); the plugin's own name is not an account's, and is held to the one rule for it (plugin/plugin-name.ts). */
+const PLUGIN = /^([^:]*):([^:]*)$/;
 
 export interface WarmList {
     files: [string, number][];
@@ -79,7 +80,7 @@ export const readList = (raw: unknown): WarmList => {
     const plugins: QualifiedPluginId[] = [];
     for (const entry of Array.isArray(from.plugins) ? from.plugins : []) {
         const m = typeof entry === "string" ? PLUGIN.exec(entry) : null;
-        if (m && APP.test(m[1])) plugins.push({ service: m[1], plugin: m[2] });
+        if (m && APP.test(m[1]) && isPluginName(m[2])) plugins.push({ service: m[1], plugin: m[2] });
     }
     return { files: files.slice(0, MOST_FILES), plugins: plugins.slice(0, MOST_PLUGINS) };
 };

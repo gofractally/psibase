@@ -6,6 +6,8 @@ import { Supervisor } from "../supervisor";
 import { Plugin } from "./plugin";
 import { PluginHost } from "./plugin-host";
 import { componentArrived } from "../progress";
+import { PluginNameRefused } from "./errors";
+import { isPluginId } from "./plugin-name";
 import { notePlugin } from "./prefetch";
 import { LoadedPlugin, ServiceContext } from "./service-context";
 
@@ -43,7 +45,25 @@ export class Plugins {
         this.supervisor = supervisor;
     }
 
+    // A PLUGIN'S ID IS HELD TO ITS FORM AT THE SET'S TWO DOORS, `getPlugin` and `getAssertPlugin`, BEFORE ANYTHING IS
+    // MADE OF IT (plugin-name.ts). The two are the only ways to a service's context, and so to all that is asked
+    // of a host for a plugin: the context asks the dependency service about the service by its name, and makes
+    // the plugin, which asks for its file at the address made of both names. An id that is refused makes no
+    // context and no plugin: no host is asked anything, nothing of it stays in this set or is noted, and whoever
+    // asked is told (`PluginNameRefused`), as for a plugin whose file is not had.
+    //
+    // WHO PASSES, by search for the callers of the two. `getPlugin`: the loader's walk (plugin-loader.ts), by
+    // which a page's call, its `getJson` and `preloadPlugins`, a plugin's import, the auth services of the
+    // connected accounts and what is prepared ahead for another app (`Supervisor.prepareFor`, a set of its own)
+    // come here; and what follows a preload (`getJson`, the roles' two looks). `getAssertPlugin`: `Supervisor.call`
+    // and `callResource`, which is every call of a plugin, one plugin's of another and `callDyn` too.
+    // (`find` only reads: it makes nothing, and a name that was never let in has no entry.)
+    private held(plugin: QualifiedPluginId): void {
+        if (!isPluginId(plugin)) throw new PluginNameRefused(plugin);
+    }
+
     public getPlugin(plugin: QualifiedPluginId): LoadedPlugin {
+        this.held(plugin);
         const loaded = this.getServiceContext(plugin.service).loadPlugin(plugin.plugin);
         if (loaded.new) {
             this.note(plugin);
@@ -58,6 +78,7 @@ export class Plugins {
     }
 
     public getAssertPlugin(plugin: QualifiedPluginId): Plugin {
+        this.held(plugin);
         const loaded = this.getServiceContext(plugin.service).loadPlugin(
             plugin.plugin,
         );
