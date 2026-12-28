@@ -9745,18 +9745,18 @@ looked at).
 `rust/clpsi` IS ANOTHER KEEPER'S, AND IT IS COMPILED WITH THE TOOL. It is a member of the
 Rust workspace (`rust/Cargo.toml`) and is built by the same command as `psibase`
 (`CMakeLists.txt`: `cargo build -r --bin psibase --bin clpsi`). Before the commit that
-turns it, it forms a `psibase::Claim` with the member `service`, an account made from 8
-bytes, and reads that member back (`src/checker.rs`; read), and its `code_id` gives 8
-bytes. So it does not compile once the member is widened, and "no edit of it is planned
+turned it, it formed a `psibase::Claim` with the member `service`, an account made from 8
+bytes, and read that member back (`src/checker.rs`; read then), and its `code_id` gave 8
+bytes. So it did not compile once the member was widened, and "no edit of it is planned
 here", as this text had it, could not stand. IT CHANGES IN Hc, BY A COMMIT OF ITS OWN,
-WHICH RIDES IN Hc'S LANDING (RULED). In that commit the two have the names of the width:
+WHICH RIDES IN Hc'S LANDING (RULED). Its two members have the names of the width now:
 the claim's member is `verifier`, and what gave 8 bytes as `code_id` gives the 32 bytes
-of the hash as `code_hash` (that commit's names; not read here, the commit being on its
-own line until the landing). The browser side keeps it, and nobody of this set edits it. Its keeper
-is told before Hc's first commit, with this list and the library's new names (H.7); and
-Hc does not land without that commit, which the check holds (below). By a search three
-of its sources hold about 110 lines that name an id or the member, some for another
-reason; with its tests it is about 300 lines.
+of the hash as `code_hash` (its keeper's names, taken here on its keeper's word: that
+commit was not read for this text). The browser side keeps it, and nobody of this set
+edits it. Its keeper is told before Hc's first commit, with this list and the library's
+new names (H.7); and Hc does not land without that commit, which the check holds (below).
+By a search three of its sources hold about 110 lines that name an id or the member, some
+for another reason; with its tests it is about 300 lines.
 
 BEYOND THE ID. The type of the claim's first member changes under every file that forms,
 holds or reads a claim, whether or not it names an id. A second search, for the claim's
