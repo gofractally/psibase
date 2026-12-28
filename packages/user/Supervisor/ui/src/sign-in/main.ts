@@ -19,6 +19,7 @@ import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
 import { endLeft, endOwn, noteLeftByPress, takeUpLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
+import { visitorFirst } from "./visitor-first";
 import {
     type GuestSession,
     clearGuestSession,
@@ -747,73 +748,95 @@ const submitSession = async (
                 return;
             }
         }
-        const record = await fetchRecord(siblingOrigin("auth-sig"), account, session.token).catch(() => undefined);
-        const back = new URL(window.location.href);
-        for (const name of ["vg", "vg_error"]) back.searchParams.delete(name);
-        back.hash = "";
-        // (With where the last step goes: the return from the vault's page makes it at once, last-step.ts.)
-        const last = lastStep(await resolveAppOrigin(destination.app), query);
-        rememberApp(destination.app);
-        // THE VAULT'S FRAME IN THIS PAGE MAY HAVE NO KEY OF THE ACCOUNT'S (gofractally/psibase#3252): the account was
-        // made on the vault's own page, which a sign-up reaches by none of these pages, or what the frame kept is
-        // gone. The frame is asked for a request of its own, and the vault's own page, where the visitor is going
-        // anyway, hands the account's signing key back sealed to it in the visit in which it gives the app's pages
-        // their keys (`resumeHandOver` hands it to the frame). Nothing where the frame keeps a key or shares the
-        // vault's storage, and not asked for an account from a key file, which has no vault to take a key from.
-        const keyFile = loadDevice().accounts.find((a) => a.name === account)?.source === "imported";
-        const signer = entry?.owed?.signer ?? (keyFile ? undefined : await vaultKeyRequest(account));
-        keepForVaultReturn({
-            token: session.token,
-            exp: session.exp,
-            visitorOnly,
-            app: destination.app,
-            path: destination.path,
-            at: Date.now(),
-            action: last.action,
-            entering: fromEnteringPage(),
-            again: last.again,
-            back: back.href,
-            // (A login this round did not make is not taken back where the vault's page gives nothing: quiet-entry.ts.)
-            ...(entry && !takesLoginBack(entry.round, entry.login) ? { loginStays: true } : {}),
-            account,
-            ...(signer ? { keyAsked: true } : {}),
-            ...(entry?.owed ? { loginOwed: true } : {}),
+        // THE NODE IS TOLD OF THE VISITOR FIRST (visitor-first.ts): the vault's own page reads the chain when it
+        // stands, and the node answers that read for a browser it knows. The rule there owns the order: its one
+        // post to this page's own host, and only when that is answered 200 what is kept for the way back, what the
+        // vault is told, and the tab's leaving. This hands it the page's doings and decides nothing. Where the post
+        // is not taken the rule says so on the page's one-sentence screen and waits for its "Try again"; this
+        // function's caller is handed no failure for it.
+        await visitorFirst({
+            session,
+            now: () => Date.now(),
+            post: (address, init) => fetch(address, init),
+            keep: async () => {
+                const record = await fetchRecord(siblingOrigin("auth-sig"), account, session.token).catch(() => undefined);
+                const back = new URL(window.location.href);
+                for (const name of ["vg", "vg_error"]) back.searchParams.delete(name);
+                back.hash = "";
+                // (With where the last step goes: the return from the vault's page makes it at once, last-step.ts.)
+                const last = lastStep(await resolveAppOrigin(destination.app), query);
+                rememberApp(destination.app);
+                // THE VAULT'S FRAME IN THIS PAGE MAY HAVE NO KEY OF THE ACCOUNT'S (gofractally/psibase#3252): the
+                // account was made on the vault's own page, which a sign-up reaches by none of these pages, or what
+                // the frame kept is gone. The frame is asked for a request of its own, and the vault's own page,
+                // where the visitor is going anyway, hands the account's signing key back sealed to it in the visit
+                // in which it gives the app's pages their keys (`resumeHandOver` hands it to the frame). Nothing
+                // where the frame keeps a key or shares the vault's storage, and not asked for an account from a key
+                // file, which has no vault to take a key from.
+                // (Asked here, with what is kept: the record below says whether it was.)
+                const keyFile = loadDevice().accounts.find((a) => a.name === account)?.source === "imported";
+                const signer = entry?.owed?.signer ?? (keyFile ? undefined : await vaultKeyRequest(account));
+                keepForVaultReturn({
+                    token: session.token,
+                    exp: session.exp,
+                    visitorOnly,
+                    app: destination.app,
+                    path: destination.path,
+                    at: Date.now(),
+                    action: last.action,
+                    entering: fromEnteringPage(),
+                    again: last.again,
+                    back: back.href,
+                    // (A login this round did not make is not taken back where the vault's page gives nothing: quiet-entry.ts.)
+                    ...(entry && !takesLoginBack(entry.round, entry.login) ? { loginStays: true } : {}),
+                    account,
+                    ...(signer ? { keyAsked: true } : {}),
+                    ...(entry?.owed ? { loginOwed: true } : {}),
+                });
+                return { record, back: back.href, keyFile, signer };
+            },
+            // THIS PAGE'S RECORD HAD THE APP ENTERED AS THE ACCOUNT, and nobody pressed for the round: the vault is
+            // told so for this one visit to its own page, which gives the app's pages again what they were given
+            // before, where its own records say the same, and asks as ever where they do not (Vault
+            // enter/again.ts). The note's mark goes in the address below and nowhere else: the note is that visit's.
+            // ALSO IN THE DOCK'S OWN ROUND THAT CAME WITH THE VAULT'S REQUEST (quiet-entry.ts rule 5, `leavesNote`;
+            // gofractally/psibase#3359): the keys under the dock's pages are placed again with no question where the
+            // vault's own two conditions hold, and with its question where they do not. Nothing else of a quiet
+            // round is that round's: `quiet` below is as the address says.
+            // AND IN THE ROUND IN WHICH THIS LOAD TOOK UP AN ARRIVAL of the account at the app, with the vault's
+            // request (quiet-entry.ts rule 6; gofractally/psibase#3413): the round the arriving frame sends a new
+            // account on where its storage is kept apart (../arrive.ts). The vault's own page made that grant a
+            // moment ago and gives it again unasked where its own two conditions hold; without the note every
+            // sign-up there ended on its question.
+            tell: async () =>
+                entry && leavesNote(entry.round, { dock: isDockRound(query, destination.app), withRequest: fromEnteringPage(), arrival: arrivedAt(arrivedNow, destination.app, account) })
+                    ? await tellVaultEntered(destination.app, account)
+                    : undefined,
+            leave: ({ record, back, keyFile, signer }, entered) => {
+                const handle = lastHandle();
+                // (In place of this page: Back from the app is not to land in the middle of the round.)
+                window.location.replace(
+                    vaultPageAddress(siblingOrigin("vault"), query, {
+                        account,
+                        app: destination.app,
+                        back,
+                        handle,
+                        owner: record ? String(record.owner.seq) : undefined,
+                        active: record ? String(record.active.seq) : undefined,
+                        keyFile,
+                        quiet: isQuiet(),
+                        entered,
+                        signer,
+                        // (Where that page has to ask for what opens the account: its secret key, for a key account.)
+                        byKey: signsInHere(account) === "key",
+                    }),
+                );
+            },
+            // (The words the page waits under where it makes a login anew: `loginAnew`.)
+            waiting: () => working("Welcome back", `Opening ${destination.app}.${rootName}`),
+            // (The screen of a sign-out that is not done yet: one sentence, "Try again", the accounts.)
+            says: (said, again) => showNotSignedOut(said, again),
         });
-        // THIS PAGE'S RECORD HAD THE APP ENTERED AS THE ACCOUNT, and nobody pressed for the round: the vault is told
-        // so for this one visit to its own page, which gives the app's pages again what they were given before,
-        // where its own records say the same, and asks as ever where they do not (Vault enter/again.ts). The note's
-        // mark goes in the address below and nowhere else: the note is that visit's.
-        // ALSO IN THE DOCK'S OWN ROUND THAT CAME WITH THE VAULT'S REQUEST (quiet-entry.ts rule 5, `leavesNote`;
-        // gofractally/psibase#3359): the keys under the dock's pages are placed again with no question where the
-        // vault's own two conditions hold, and with its question where they do not. Nothing else of a quiet round is
-        // that round's: `quiet` below is as the address says.
-        // AND IN THE ROUND IN WHICH THIS LOAD TOOK UP AN ARRIVAL of the account at the app, with the vault's request
-        // (quiet-entry.ts rule 6; gofractally/psibase#3413): the round the arriving frame sends a new account on
-        // where its storage is kept apart (../arrive.ts). The vault's own page made that grant a moment ago and gives
-        // it again unasked where its own two conditions hold; without the note every sign-up there ended on its
-        // question.
-        const entered =
-            entry && leavesNote(entry.round, { dock: isDockRound(query, destination.app), withRequest: fromEnteringPage(), arrival: arrivedAt(arrivedNow, destination.app, account) })
-                ? await tellVaultEntered(destination.app, account)
-                : undefined;
-        const handle = lastHandle();
-        // (In place of this page: Back from the app is not to land in the middle of the round.)
-        window.location.replace(
-            vaultPageAddress(siblingOrigin("vault"), query, {
-                account,
-                app: destination.app,
-                back: back.href,
-                handle,
-                owner: record ? String(record.owner.seq) : undefined,
-                active: record ? String(record.active.seq) : undefined,
-                keyFile,
-                quiet: isQuiet(),
-                entered,
-                signer,
-                // (Where that page has to ask for what opens the account: its secret key, for a key account.)
-                byKey: signsInHere(account) === "key",
-            }),
-        );
         return new Promise<void>(() => undefined);
     }
     await postSession(session, visitorOnly);
@@ -1215,7 +1238,8 @@ const showNoKey = (account: string, press: () => void) => {
  * A SIGN-OUT THAT IS NOT DONE YET, on the page's one-sentence screen: who stayed (`said`), "Try again" (`again`, the
  * same thing asked once more) and the accounts as the other way. For this page's own "Sign out of this browser" and
  * for the dock's sign-out whose key the vault did not say it forgot (key-stands.ts): the same kind of failure, the
- * same screen.
+ * same screen. And for the post that tells the node of the visitor on the way to the vault's own page, where it is
+ * not taken (visitor-first.ts): what was asked is not done, and may be asked once more.
  */
 const showNotSignedOut = (said: string, again: () => void) => {
     $("refused-title").textContent = said;
