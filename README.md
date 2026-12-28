@@ -95,6 +95,13 @@ entry `build-wasm-tests`, with as many jobs as `CMAKE_BUILD_PARALLEL_LEVEL` says
 line above can be left out; it is there because `make -j` builds them faster. If a test program
 that you run by hand is not in the build directory, `wasm-tests` is the target that builds it.
 
+On a machine that is handed its test packages instead of building them (no `cargo component`, no
+`yarn`), `wasm-tests` cannot be built whole: `build-wasm-tests` fails, and ctest reports every
+entry that requires it as not run. With the delivered test packages in place,
+`ctest -FS wasm-tests -E '^build-wasm-tests$'` runs those entries without it: `-FS` keeps ctest
+from adding the entry by itself, and `-E` takes it out of a run of everything. (The two options
+were seen to do so on a made-up test list; this has not been tried on such a machine.)
+
 `tests/run-suite.sh <build-dir> [ctest arguments]` runs `ctest` with one new folder as every test's temporary folder and removes it when the run ends, so a test that was killed leaves nothing behind (the folder is made in `/tmp`, or in `PSIBASE_TEST_ROOT`).
 
 The built product lives in `CMAKE_INSTALL_PREFIX` (`$CMAKE_BINARY_DIR/psidk` in the above example).
@@ -113,6 +120,11 @@ The following are some of the common/useful build flags you can use to configure
 | CMAKE_BUILD_TYPE              | `Debug`,`Release` | Determines level of optimization for the native programs                                             |
 | CMAKE_EXPORT_COMPILE_COMMANDS | `yes`,`no`        | Tell CMake to generate compile_commands.json, used by various tools (e.g. clang format intellisense) |
 | CMAKE_INSTALL_PREFIX          | `psidk`           | Binary install location.                                                                             |
+
+The third-party libraries of the wasm side (zlib, gmp and OpenSSL built, Boost unpacked) are made
+once for every build directory of a machine, in `psibase/wasm-deps` under `$XDG_CACHE_HOME`, else
+under `$HOME/.cache`: `-DPSIBASE_WASM_DEPS_DIR=<directory>` names another directory for them, and
+`-DPSIBASE_WASM_DEPS_DIR=OFF` makes them in each build directory.
 
 The node program written in C++ (`programs/psinode`), its tester and its snapshot tools are built only with `-DPSIBASE_BUILD_CPP_NODE=ON` (the default is `OFF`); on this branch they are not maintained and may not compile.
 
