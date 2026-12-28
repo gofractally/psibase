@@ -3,12 +3,20 @@
 mod service {
     use crate::{services::transact::ServiceMethod, AccountNumber, Claim};
 
+    /// Where no gateway asks (`GATEWAY_FLAG` of `flags` is not set):
+    /// yes. Where a node's gateway asks: yes for an account with no
+    /// host data, and for an account with host data only when
+    /// `signedIn` is that account.
+    ///
+    /// * `signedIn`: the account whose sign-in the request carries,
+    ///               where a node's gateway asks; otherwise none
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: AccountNumber,
         action: ServiceMethod,
         claims: Vec<Claim>,
+        signedIn: Option<AccountNumber>,
     ) -> bool {
         unimplemented!()
     }
@@ -30,6 +38,30 @@ mod service {
 
     #[action]
     fn isRejectSys(sender: AccountNumber, rejecters: Vec<AccountNumber>) -> bool {
+        unimplemented!()
+    }
+
+    /// Sets the host data of the sender's account: `data` as it is
+    /// given, at most 2,048 bytes. Empty `data` removes what is kept:
+    /// the account is open again. `data` is public: `getHost` answers
+    /// anybody, and it lies in every node's state and in a block.
+    ///
+    /// The account's number in `accounts` (`authSequence`), the number
+    /// a sign-in's token is held to, moves on EVERY call that is not
+    /// refused, also one that changes nothing. A sign-in made before is
+    /// then no longer the account; but until `/login` asks with
+    /// `GATEWAY_FLAG` a new sign-in as an account with host data is
+    /// anybody's at once. By itself host data protects no account.
+    #[action]
+    fn setHost(data: Vec<u8>) {
+        unimplemented!()
+    }
+
+    /// The host data of `account`, or none. Answers anybody: host data
+    /// never holds a secret, and a value kept there must stand guessing
+    /// by anybody.
+    #[action]
+    fn getHost(account: AccountNumber) -> Option<Vec<u8>> {
         unimplemented!()
     }
 }

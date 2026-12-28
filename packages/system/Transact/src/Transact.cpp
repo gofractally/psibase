@@ -1173,7 +1173,7 @@ namespace SystemService
             flags |= AuthInterface::readOnlyFlag;
          // This can execute user defined code, so we must set the timer first
          if (!auth.checkAuthSys(flags, act.sender(), ServiceMethod{act.service(), act.method()},
-                                claims))
+                                claims, std::nullopt))
          {
             abortMessage(std::format("Authorization for {} -> {}::{} failed",
                                      act.sender().unpack().str(), act.service().unpack().str(),

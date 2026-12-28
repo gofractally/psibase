@@ -428,3 +428,72 @@ SCENARIO("An owner acts as an account it owns")
       CHECK(ask.ownedBy(mallory, AccountNumber{}, 64).returnVal() == Names{});
    }
 }
+
+// THE GATEWAY CHECK THROUGH AN OWNED ACCOUNT. An account of auth-delg is
+// sent as by whoever its owner's auth service lets through. auth-delg
+// passes on, unchanged, both facts a node's gateway adds to the question:
+// the flag (`AuthInterface::gatewayFlag`) and whose sign-in the request
+// carries (`signedIn`). The owner here is of auth-any with host data: left
+// to the node that hosts it, and at a gateway its own sign-in's alone. So
+// at a gateway the owned account is sent as under the OWNER's sign-in and
+// no other: not with none, not under another account's, and not under the
+// owned account's own (the owner decides, and the owner is not signed in).
+// In a block the answer is the yes it was.
+//
+// The service is asked directly: no road sets the flag yet.
+// FAULT: the sign-in is not passed on, so the owner's service hears "a
+// gateway, and nobody signed in", and the owner cannot send as the account
+// through any node.
+// FAULT: the flag is not passed on (flags 0), so the owner's service
+// answers as in a block, and anybody sends as the account through a node.
+TEST_CASE("auth-delg: at a gateway an owned account is its owner's sign-in's")
+{
+   DefaultTestChain t;
+   auto             owner   = t.from(t.addAccount("owner"_a));
+   auto             owned   = t.from(t.addAccount("owned"_a));
+   auto             kiosk   = t.from(t.addAccount("kiosk"_a));
+   auto             other   = t.from(t.addAccount("other"_a));
+   const auto       gateway = AuthInterface::gatewayFlag;
+   const auto       first   = AuthInterface::firstAuthFlag;
+   const auto       none    = std::optional<AccountNumber>{};
+
+   // owned is owner's, and kiosk is owned's: two steps to the owner
+   REQUIRE(owned.to<AuthDelegate>().setOwner(owner.id).succeeded());
+   REQUIRE(kiosk.to<AuthDelegate>().setOwner(owned.id).succeeded());
+
+   auto asked =
+       [&](std::uint32_t flags, AccountNumber sender, std::optional<AccountNumber> signedIn)
+   {
+      return other.to<AuthDelegate>()
+          .checkAuthSys(flags, sender, ServiceMethod{}, std::vector<Claim>{}, signedIn)
+          .returnVal();
+   };
+
+   // The owner has no host data: open, and so is what it owns
+   for (auto account : {owned.id, kiosk.id})
+   {
+      CHECK(asked(0, account, none));
+      CHECK(asked(gateway, account, none));
+      CHECK(asked(gateway, account, other.id));
+   }
+
+   REQUIRE(owner.to<AuthAny>().setHost(std::vector<char>{'k'}).succeeded());
+
+   for (auto account : {owned.id, kiosk.id})
+   {
+      INFO("asked about " << account.str());
+      // In a block (no flag): yes, whoever is signed in
+      CHECK(asked(0, account, none));
+      CHECK(asked(first, account, none));
+      CHECK(asked(0, account, other.id));
+      // At a gateway: the owner's sign-in, and no other
+      CHECK(asked(gateway, account, owner.id));
+      CHECK(asked(gateway | first, account, owner.id));
+      CHECK(!asked(gateway, account, none));
+      CHECK(!asked(gateway | first, account, none));
+      CHECK(!asked(gateway, account, other.id));
+      CHECK(!asked(gateway, account, account));
+   }
+   // ... nor the one that stands between
+   CHECK(!asked(gateway, kiosk.id, owned.id));
+}

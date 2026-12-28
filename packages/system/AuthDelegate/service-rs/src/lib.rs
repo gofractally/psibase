@@ -79,18 +79,23 @@ pub mod service {
         }
     }
 
+    /// `signedIn`: the account whose sign-in the request carries, where a
+    /// node's gateway asks; otherwise none.
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: AccountNumber,
         action: ServiceMethod,
         claims: Vec<Claim>,
+        signedIn: Option<AccountNumber>,
     ) -> bool {
         let _entered = enter();
         let owner = checked_owner(sender);
         unsafe { RUNNING = false }
         let auth = accounts::Wrapper::call().getAuthOf(owner);
-        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims)
+        // The owner's service decides, with what a node's gateway added to
+        // the question as it came: `flags` whole and the sign-in.
+        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims, signedIn)
     }
 
     #[action]
@@ -279,11 +284,20 @@ pub mod service {
                 ));
             }
             // What checkAuthSys asks for a transaction sent as the account.
+            // No gateway asks here and no sign-in is passed on: the sender
+            // of this action is the owner, whose own service was asked
+            // with them when the transaction came in.
             let method = ServiceMethod {
                 service: action.service,
                 method: action.method,
             };
-            if !AuthWrapper::call_to(owner_auth).checkAuthSys(0, owner, method, claims.clone()) {
+            if !AuthWrapper::call_to(owner_auth).checkAuthSys(
+                0,
+                owner,
+                method,
+                claims.clone(),
+                None,
+            ) {
                 abort_message(&format!(
                     "the owner's authorization does not cover {}::{}",
                     action.service, action.method

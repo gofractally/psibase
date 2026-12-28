@@ -713,6 +713,201 @@ mod peers {
 use peers::service as x_peers;
 use proxy::service as x_proxy;
 
+/// A NEW LAST OPTIONAL ARGUMENT OF `checkAuthSys`, the question Transact
+/// asks an account's auth service. A node's check of the transactions that
+/// come in over HTTP adds one: `signedIn`, whose sign-in the request
+/// carries. That rests on two facts of the encoding, held here to the bytes
+/// C++ packs for a call of today (the fixture's `auth-delg::checkAuthSys`):
+///
+/// * a call that names no sign-in is today's call byte for byte, so the
+///   calls a block makes are what they were;
+/// * a call that names one is taken by a service that does not declare the
+///   argument, which reads the same four arguments and skips the fifth. So
+///   the auth services that were not taught the argument are not touched.
+///
+/// The records below are those of the services that keep four arguments.
+#[test]
+fn a_last_optional_argument_of_check_auth_sys_is_left_out_when_none_and_skipped_where_not_declared()
+{
+    use psibase::services::{auth_dyn, auth_none, auth_sig, credentials, producers};
+    type Four = (u32, AccountNumber, ServiceMethod, Vec<Claim>);
+    type Five = (
+        u32,
+        AccountNumber,
+        ServiceMethod,
+        Vec<Claim>,
+        Option<AccountNumber>,
+    );
+    let f = Fixture::load();
+    let today = &f
+        .calls
+        .iter()
+        .find(|(interface, method, _)| interface == "auth-delg" && method == "checkAuthSys")
+        .expect("auth-delg::checkAuthSys has a call in the fixture")
+        .2;
+    let (flags, sender, action, claims): Four = psio::from_pssz(today).unwrap();
+    let five = |signed_in: Option<AccountNumber>| -> Five {
+        (flags, sender, action.clone(), claims.clone(), signed_in)
+    };
+
+    // No sign-in named: today's bytes, and today's bytes are read as none.
+    assert_eq!(
+        hex(&psio::to_pssz(&five(None))),
+        hex(today),
+        "a call that names no sign-in is today's call"
+    );
+    assert_eq!(psio::from_pssz::<Five>(today).unwrap().4, None);
+
+    // A sign-in named: other bytes, which say whose
+    let bob = account!("bob");
+    let with = psio::to_pssz(&five(Some(bob)));
+    assert_ne!(hex(&with), hex(today));
+    assert_eq!(psio::from_pssz::<Five>(&with).unwrap().4, Some(bob));
+
+    // ... and a record of four arguments takes them and reads those four
+    macro_rules! reads_the_four {
+        ($($service:ident),*) => {$(
+            let name = stringify!($service);
+            psio::validate_pssz::<$service::psio_actions::args::checkAuthSys>(&with)
+                .unwrap_or_else(|e| panic!("{name} refuses a call that names a sign-in: {e:?}"));
+            let args =
+                psio::from_pssz::<$service::psio_actions::args::checkAuthSys>(&with).unwrap();
+            assert_eq!(
+                hex(&psio::to_pssz(&(args.flags, args.sender, args.action, args.claims))),
+                hex(today),
+                "{name}: the four arguments of a call that names a sign-in"
+            );
+        )*};
+    }
+    reads_the_four!(auth_sig, auth_none, credentials, auth_dyn, producers);
+}
+
+/// THE AUTH INTERFACE DECLARES THE ARGUMENT, and a caller names it. What
+/// the interface's own caller packs (the path of every Rust service that
+/// asks an auth service: Transact, and a service that passes the question
+/// on) is held to the same bytes of C++:
+///
+/// * named as none, the call is today's call, so a caller that has no
+///   sign-in to pass on changes no byte of what it sent;
+/// * named, the call is the four arguments and then whose sign-in it is,
+///   which `auth-any`, the service that answers by it, reads.
+#[test]
+fn a_caller_of_the_auth_interface_that_names_no_sign_in_packs_todays_call() {
+    use psibase::services::auth_any;
+    use psibase::services::transact::auth_interface::AuthWrapper;
+    type Four = (u32, AccountNumber, ServiceMethod, Vec<Claim>);
+    let f = Fixture::load();
+    let today = &f
+        .calls
+        .iter()
+        .find(|(interface, method, _)| interface == "auth-delg" && method == "checkAuthSys")
+        .expect("auth-delg::checkAuthSys has a call in the fixture")
+        .2;
+    let (flags, sender, action, claims): Four = psio::from_pssz(today).unwrap();
+    let asked = |signed_in: Option<AccountNumber>| -> Vec<u8> {
+        let call = AuthWrapper::pack_to(account!("auth-any")).checkAuthSys(
+            flags,
+            sender,
+            action.clone(),
+            claims.clone(),
+            signed_in,
+        );
+        assert_eq!(call.method, MethodNumber::from("checkAuthSys"));
+        call.rawData.to_vec()
+    };
+    type Read = auth_any::psio_actions::args::checkAuthSys;
+
+    assert_eq!(
+        hex(&asked(None)),
+        hex(today),
+        "a caller that names no sign-in packs today's call"
+    );
+    assert_eq!(psio::from_pssz::<Read>(today).unwrap().signedIn, None);
+
+    let bob = account!("bob");
+    let with = asked(Some(bob));
+    assert_eq!(
+        hex(&with),
+        hex(&psio::to_pssz(&(
+            flags,
+            sender,
+            action.clone(),
+            claims.clone(),
+            Some(bob)
+        ))),
+        "a sign-in is the fifth argument"
+    );
+    psio::validate_pssz::<Read>(&with).unwrap();
+    let read = psio::from_pssz::<Read>(&with).unwrap();
+    assert_eq!(read.signedIn, Some(bob));
+    assert_eq!(
+        hex(&psio::to_pssz(&(
+            read.flags,
+            read.sender,
+            read.action,
+            read.claims
+        ))),
+        hex(today),
+        "the other four are read as they were sent"
+    );
+}
+
+/// A SERVICE THAT PASSES THE QUESTION ON DECLARES THE ARGUMENT TOO:
+/// `auth-delg`, which hands `signedIn` to its owner's auth service as it
+/// came. The fixture holds its `checkAuthSys` twice, as C++ packs it for
+/// a caller that names no sign-in (the call as it was before the
+/// argument) and for one that names bob's. The Rust caller of the service
+/// packs both, and the service's record reads both and packs them again.
+///
+/// WHAT THIS SHOWS TODAY, AND WHAT IT DOES NOT. The fixture's first call
+/// (no sign-in) was written by the C++ twins program before the argument
+/// was there: that half compares Rust with C++. Its second call (bob's
+/// sign-in), and its lines of the names of auth-any and auth-delg, were
+/// TYPED IN from what Rust packs, on a machine with no C++ build, and the
+/// fixture's schema line is older than both. So the second half compares
+/// Rust with Rust, until the C++ twins program has written those lines
+/// (`PSIBASE_WRITE_RUST_TWINS=1 psibase-psio-tests '[twins]'`): the schema
+/// line is made again, and the others must come out as they were typed.
+#[test]
+fn auth_delg_check_auth_sys_with_no_sign_in_and_with_one_is_what_cpp_packs() {
+    use psibase::services::auth_delegate;
+    type Four = (u32, AccountNumber, ServiceMethod, Vec<Claim>);
+    type Read = auth_delegate::psio_actions::args::checkAuthSys;
+    let f = Fixture::load();
+    let in_fixture: Vec<&Vec<u8>> = f
+        .calls
+        .iter()
+        .filter(|(interface, method, _)| interface == "auth-delg" && method == "checkAuthSys")
+        .map(|(_, _, bytes)| bytes)
+        .collect();
+    let (flags, sender, action, claims): Four = psio::from_pssz(in_fixture[0]).unwrap();
+    let packed = |signed_in: Option<AccountNumber>| -> String {
+        let call = auth_delegate::Wrapper::pack().checkAuthSys(
+            flags,
+            sender,
+            action.clone(),
+            claims.clone(),
+            signed_in,
+        );
+        hex(&call.rawData)
+    };
+    let bob = account!("bob");
+    assert_eq!(
+        in_fixture
+            .iter()
+            .map(|bytes| hex(bytes))
+            .collect::<Vec<_>>(),
+        vec![packed(None), packed(Some(bob))],
+        "the fixture's two calls: no sign-in named, and bob's"
+    );
+    for (bytes, signed_in) in in_fixture.iter().zip([None, Some(bob)]) {
+        psio::validate_pssz::<Read>(bytes).unwrap();
+        let read = psio::from_pssz::<Read>(bytes).unwrap();
+        assert_eq!(read.signedIn, signed_in);
+        assert_eq!(hex(&psio::to_pssz(&read)), hex(bytes));
+    }
+}
+
 /// What the caller a service macro generates packs for a call is the
 /// fixture's bytes: the path every Rust client of a C++ service takes.
 #[test]
