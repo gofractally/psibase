@@ -391,6 +391,13 @@ pub struct TraceReport {
     /// head later than the one it had when the transaction was pushed (see
     /// [`replay`]).
     pub later_head: u64,
+    /// The same ones, each by its place in the recorded list
+    /// (`Options::recorded`; two recorded transactions can have one id).
+    pub equal_later: Vec<usize>,
+    /// Those that were not applied and are equal on none of the heads
+    /// offered, each by its place in the recorded list. `differences` has
+    /// a line for each.
+    pub equal_on_none: Vec<usize>,
     /// Not compared, each with the reason.
     pub skipped: Vec<String>,
     pub actions_compared: u64,
@@ -818,6 +825,8 @@ fn describe(trx: &psio::pssz::Nested<psibase::Transaction>) -> String {
 
 /// A recorded transaction that is in no block, until it is compared.
 struct Pending<'a> {
+    /// Its place in the recorded list (`Options::recorded`).
+    index: usize,
     recorded: &'a traces::Recorded,
     trx: psibase::SignedTransaction,
     /// The head the capture read before it pushed.
@@ -844,6 +853,7 @@ fn unequal(tr: &mut TraceReport, pending: &Pending<'_>, last_tried: BlockNum) {
         ));
     }
     tr.differences.push(difference);
+    tr.equal_on_none.push(pending.index);
 }
 
 /// Executes the blocks of `chain` from block 2, comparing as it goes.
@@ -876,16 +886,31 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
     // (`RunQueue.cpp`, `WasmThreadPool::Impl::run`: `getHead()`, then
     // `callRun`), as `run_queue::RunQueue::run_one` does here. A block that
     // becomes the head between the capture's first read and that moment is
-    // the state the run sees, and every such trace holds the block it ran
-    // in (`virtual-server::useNetSys` asks `transact::currentBlock`). So the
-    // run is on one of the heads from `head` to `headAfter`, and that is
-    // what is compared: the trace made here on `head` and, only if it
-    // differs, on each later head up to `headAfter`. Equal on one of them
-    // is equal (counted in `later_head` when it is not the first); equal on
-    // none is reported with the difference at `head`.
+    // the state the run sees. So the run is on one of the heads from `head`
+    // to `headAfter`, and that is what is compared: the trace made here on
+    // `head` and, only if it differs, on each later head up to `headAfter`.
+    // Equal on one of them is equal (counted in `later_head` and listed in
+    // `equal_later` when it is not the first); equal on none is reported
+    // with the difference at `head` and listed in `equal_on_none`.
+    //
+    // **What makes a failed trace depend on the head.** No call puts the
+    // block into the trace: the price of the network once asked `transact`
+    // for the block, and billing now reads the block's time from the status
+    // row and calls no service for it. What depends on the head is the
+    // block the transaction NAMES, by an index: the low 7 bits of the
+    // number of the head it was made for (`psibase::named_block`). On the
+    // head before that one the index names the block 128 earlier, and a
+    // chain of fewer than 130 blocks has none: `transact` refuses with
+    // "the transaction names a block this chain does not hold". From head
+    // 130 on the index names an older block there instead, and WHICH block
+    // it is, by its id, is only in what the keys signed. So the failed
+    // trace of an unsigned transaction made for head 130 or later is the
+    // same on the head before, and so is that of a transaction that fails
+    // before the named block is looked at (a claim that names code the
+    // chain does not hold).
     let mut applied_by_id: BTreeMap<Checksum256, &traces::Recorded> = BTreeMap::new();
     let mut not_applied: BTreeMap<BlockNum, Vec<Pending>> = BTreeMap::new();
-    for recorded in &options.recorded {
+    for (index, recorded) in options.recorded.iter().enumerate() {
         let trx = match psio::from_pssz::<psibase::SignedTransaction>(&recorded.packed) {
             Ok(trx) => trx,
             Err(e) => {
@@ -912,6 +937,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         report.trace_report.recorded += 1;
         match recorded.head.or(recorded.head_after) {
             Some(head) => not_applied.entry(head).or_default().push(Pending {
+                index,
                 recorded,
                 trx,
                 first: head,
@@ -1178,6 +1204,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 None => {
                     if num != pending.first {
                         tr.later_head += 1;
+                        tr.equal_later.push(pending.index);
                     }
                 }
                 Some(difference) => {

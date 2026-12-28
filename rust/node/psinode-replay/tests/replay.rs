@@ -18,6 +18,7 @@
 
 use psibase::SignedBlock;
 use psinode_replay::{replay, traces, Chain, Options, Replayer, Report};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 struct Scratch(PathBuf);
@@ -347,14 +348,48 @@ fn single_chain_with_traces() {
     assert!(t.refused_equal >= 1);
 }
 
-/// A transaction that fails is run by the C++ node on the head it has when
-/// a thread of its run queue takes the run, which can be a block after the
+/// A transaction that fails is run by the node on the head it has when a
+/// thread of its run queue takes the run, which can be a block after the
 /// head the capture read before it pushed. The capture records both ends
 /// (`head`, `headAfter`); the trace is compared on each head between them
-/// and must be equal on one. Shown on the capture's own traces: with every
-/// `head` moved a block back they are all still equal, each on the later
-/// head; with `headAfter` moved back as well, so that the head the node ran
-/// on is not offered, they differ.
+/// and must be equal on one. Shown on the capture's own traces, in three
+/// runs of the replay:
+///
+/// 1. the heads as recorded: every failed trace is equal, and every refusal
+///    but those a replay cannot answer (`single_chain_with_traces` says
+///    which);
+/// 2. every `head` moved a block back: the same ones are equal, and those
+///    that differ on the earlier head are each found on the later one;
+/// 3. `headAfter` moved back as well, so that the head the node ran on is
+///    not offered: those differ.
+///
+/// The transactions of 2 and of 3 are compared ONE BY ONE, by their place
+/// in the recorded list, not as two counts that agree: what differs when
+/// only the earlier head is offered is exactly what the run with the right
+/// heads finds on a later one (and what is equal on none).
+///
+/// HOW MANY TRACES DEPEND ON THE HEAD IS NOT A SHARE OF A CAPTURE. A failed
+/// trace differs on the head before for one reason. The transaction names
+/// a block by an index, the low 7 bits of the number of the head it was
+/// made for (`psibase::named_block`); on the head before, that index names
+/// the block 128 earlier, and a chain of fewer than 130 blocks has none:
+/// `transact` refuses with "the transaction names a block this chain does
+/// not hold". From head 130 on the index names an older block there
+/// instead, and which block it is, by its id, is only in what the keys
+/// signed: an unsigned transaction is bound to no block's id, by design.
+/// So the failed trace of an unsigned push made at head 130 or later is the
+/// same on both heads, and so is that of a push that fails before the named
+/// block is looked at. (No call puts the block into a trace any more:
+/// billing once asked `transact` for it.) The capture's failing pushes are
+/// unsigned, and how many of them come after block 129 depends on how fast
+/// the run goes and on how many steps come before them. One capture of this
+/// script had 110 of 113 failed traces that depend on the head; the other
+/// three were a claim that names code the chain does not hold, and two
+/// conformance cases pushed at head 131. Another capture of the same steps
+/// had 99 of 113, which fits more pushes after block 129; that one was not
+/// looked at push by push.
+///
+/// So the test asks for many such traces, more than 50, and for no share.
 #[test]
 fn a_failed_push_is_compared_on_the_heads_the_node_had() {
     let Some(dir) = dir("PSINODE_REPLAY_CAPTURE") else {
@@ -369,15 +404,28 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
         }
         recorded
     };
+    // (places in the recorded list, which is the same list in every run)
+    let places = |list: &[usize]| list.iter().copied().collect::<BTreeSet<usize>>();
 
+    // 1. The heads as recorded: equal.
     let (_, as_recorded) = run("heads-recorded", &paths, read(&|_| {}));
     let base = &as_recorded.trace_report;
     assert!(
         base.failed > 50,
         "the capture has few traces of failed transactions"
     );
+    assert_eq!(
+        base.failed,
+        base.failed_equal,
+        "{}",
+        base.differences.join("\n")
+    );
+    // (the refusals a replay cannot answer are equal on no head)
+    let on_none = places(&base.equal_on_none);
+    assert_eq!(on_none.len() as u64, base.refused - base.refused_equal);
+    assert!(base.skipped.is_empty());
 
-    // The head read a block early: equal, on the later head.
+    // 2. The head read a block early: the same ones are equal.
     let early = read(&|r| r.head = r.head.map(|h| h - 1));
     let (_, report) = run("heads-early", &paths, early);
     let t = &report.trace_report;
@@ -389,21 +437,13 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
         t.differences.join("\n")
     );
     assert_eq!(t.refused_equal, base.refused_equal);
-    // (Not all: a refusal whose text does not depend on the block is equal
-    // on the first head already.)
-    assert!(
-        t.later_head * 10 > t.failed_equal * 9,
-        "{} of {}",
-        t.later_head,
-        t.failed_equal
-    );
-    assert!(t.later_head <= t.failed_equal + t.refused_equal);
-    assert_eq!(t.differences.len(), base.differences.len());
+    assert_eq!(places(&t.equal_on_none), on_none);
     assert!(t.skipped.is_empty());
+    let later = places(&t.equal_later);
+    assert_eq!(later.len() as u64, t.later_head);
 
-    // The head the node ran on is not among those offered: not equal. (A
-    // trace holds the block it ran in, so nearly none is; one whose run
-    // fails before anything reads the block may be.)
+    // 3. The head the node ran on is not among those offered: what was
+    // found on the later head differs, and nothing is found later.
     let wrong = read(&|r| {
         r.head = r.head.map(|h| h - 1);
         r.head_after = r.head;
@@ -411,16 +451,35 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
     let (_, report) = run("heads-wrong", &paths, wrong);
     let t = &report.trace_report;
     assert_eq!((t.failed, t.refused), (base.failed, base.refused));
-    assert!(
-        t.failed_equal * 10 < t.failed,
-        "{} of {} equal on a head the node did not run on",
-        t.failed_equal,
-        t.failed
-    );
     assert_eq!(t.later_head, 0);
+    assert!(t.equal_later.is_empty());
     assert_eq!(
         t.differences.len() as u64,
         (t.failed - t.failed_equal) + (t.refused - t.refused_equal)
+    );
+    let differ = places(&t.equal_on_none);
+    assert_eq!(differ.len(), t.differences.len());
+
+    // The same transactions, one by one.
+    let found: BTreeSet<usize> = later.union(&on_none).copied().collect();
+    assert_eq!(
+        differ,
+        found,
+        "differ on the earlier head alone and are not found on a later one: {:?}; \
+         found on a later head and do not differ on the earlier one alone: {:?}",
+        differ.difference(&found).collect::<Vec<_>>(),
+        found.difference(&differ).collect::<Vec<_>>()
+    );
+
+    // And there are many of them.
+    assert!(
+        later.len() > 50,
+        "only {} of the {} pushes that were not applied depend on the head they ran on: \
+         the capture makes its failing pushes after block 129, where an unsigned transaction \
+         names an older block from either head and its failed trace no longer depends on the \
+         head; make them earlier in capture_chain.py, or sign them",
+        later.len(),
+        base.failed + base.refused
     );
 }
 
