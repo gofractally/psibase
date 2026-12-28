@@ -76,6 +76,10 @@ pub mod service {
     use psibase::services::transact::ServiceMethod;
     use psibase::*;
 
+    /// (A numbered name of this service's own, `auth-dyn+1` to
+    /// `auth-dyn+255`, is refused here in the words `accounts` has for a
+    /// numbered name: `accounts` lets a base make its numbered names, and
+    /// the base it would see is this service, whoever asked.)
     #[action]
     #[allow(non_snake_case)]
     fn newAccount(account: AccountNumber) {
@@ -94,6 +98,13 @@ pub mod service {
     }
 
     fn create(account: AccountNumber, spelling: Option<String>) {
+        // A numbered name is its base's to make: `accounts` asks that the
+        // sender be the base, and the sender it sees here is this service.
+        // So a numbered name of this service's own would be made for
+        // whoever asks. It is nobody's to make here.
+        if account.is_subaccount() && account.base() == Wrapper::SERVICE {
+            abort_message("Subaccounts can only be created by the primary account");
+        }
         if let Some(management) = Management::get(account) {
             // Idempotency safety: if management already exists, only the current
             // manager may call this again — prevents other callers from being
