@@ -12002,6 +12002,232 @@ fn an_auth_service_not_taught_the_gateway_facts_answers_as_before() {
     }
 }
 
+// AN ACCOUNT THAT IS LEFT TO ITS HOST. `auth-any` checks nothing on the
+// chain for an account that selects it. It keeps bytes for an account
+// whose host has it do so (`setHost`): the account's "host data". Nothing
+// on the chain looks inside them; that there are any is what counts. The
+// stored Rust module is asked here, through the Rust transact and
+// accounts services.
+
+/// The row `auth-any` keeps for an account with host data, member for
+/// member as the service declares it: it packs the same.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct HostRecord {
+    account: AccountNumber,
+    data: Vec<u8>,
+}
+
+/// Where the row of `name` lies: the service's first table, by the account
+fn host_row_key(name: &str) -> Vec<u8> {
+    psio::to_key(&(account("auth-any"), 0u16, 0u8, account(name)))
+}
+
+/// The row `auth-any` keeps for `name`, as it lies in the database
+fn host_row(chain: &Chain, name: &str) -> Option<HostRecord> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(DbId::Service, &host_row_key(name))
+        .unwrap()
+        .map(|row| psio::from_pssz(&row.to_vec()).unwrap())
+}
+
+/// `sender` has `auth-any` keep `data` for its account
+fn set_host(chain: &mut Chain, sender: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let arguments = psio::to_pssz(&(data.to_vec(),));
+    chain.call_started(sender, "auth-any", "setHost", arguments)
+}
+
+/// What `auth-any` answers bob for `sender`, a question put each way of
+/// [`the_ways_to_ask`] and with each of the bits `flags` had before, against
+/// what it is to answer, in the order of the ways. `when`: said of a
+/// difference.
+fn auth_any_answers(chain: &mut Chain, sender: &str, other: &str, expected: [bool; 5], when: &str) {
+    use psibase::services::transact::auth_interface::{FIRST_AUTH_FLAG, READ_ONLY_FLAG};
+    // (an action and a claim are not looked at: the answers are the same
+    // with them)
+    let spend = (account("tokens"), MethodNumber::from("credit"));
+    let claim = Claim {
+        service: checker(VERIFY_K1_WASM),
+        rawData: k1_key(45).spki.clone().into(),
+    };
+    for (flags, action, claims) in [
+        (0, NO_ACTION, vec![]),
+        (FIRST_AUTH_FLAG, spend, vec![claim]),
+        (READ_ONLY_FLAG, spend, vec![]),
+    ] {
+        let ways = the_ways_to_ask(flags, sender, action, &claims, other);
+        let answers = asked_each_way(chain, "auth-any", ways);
+        for ((way, answer), expected) in answers.into_iter().zip(expected) {
+            assert_eq!(
+                answer,
+                Ok(psio::to_pssz(&expected)),
+                "{sender} {when}, flags {flags:#x}, asked {way}"
+            );
+        }
+    }
+}
+
+/// An account with no host data is open: yes, however it is asked
+const OPEN: [bool; 5] = [true; 5];
+
+/// An account with host data, in the order of [`the_ways_to_ask`]: yes as
+/// before (a block, a transaction received from another node); where a
+/// node's gateway asks, no from a caller that names no sign-in, no with
+/// nobody signed in, yes with the account's own sign-in, no with another's.
+const LEFT_TO_ITS_HOST: [bool; 5] = [true, false, false, true, false];
+
+// THE RULE. Where no gateway asks, yes, and nothing is read. Where one
+// asks: an account with no host data is open as it was, and an account
+// with host data is its own sign-in's alone.
+// The row is put in the database by hand first, as the service is to
+// write it, so that the rule is shown apart from `setHost`; then through
+// `setHost`, which is to write that same row.
+#[test]
+fn auth_any_leaves_an_account_with_host_data_to_its_own_sign_in_at_a_gateway() {
+    let mut chain = auth_sig_chain_of_one_keyholder("gateway-auth-any", &k1_key(45), &k1_key(46));
+
+    // nobody has host data: open, both
+    auth_any_answers(&mut chain, "alice", "bob", OPEN, "with no host data");
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "with no host data");
+
+    // alice's row, by hand
+    let row = HostRecord {
+        account: account("alice"),
+        data: vec![1, 2, 3],
+    };
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    bc.db
+        .kv_put_raw(DbId::Service, &host_row_key("alice"), &psio::to_pssz(&row))
+        .unwrap();
+    session.commit().unwrap();
+    chain.finish(bc);
+    auth_any_answers(
+        &mut chain,
+        "alice",
+        "bob",
+        LEFT_TO_ITS_HOST,
+        "with a row put by hand",
+    );
+    // (bob's own sign-in, and alice's, buy bob nothing he had not: open)
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "beside alice's row");
+
+    // The row taken away through the service: open again
+    assert_eq!(set_host(&mut chain, "alice", &[]), Ok(Vec::new()));
+    assert_eq!(host_row(&chain, "alice"), None);
+    auth_any_answers(&mut chain, "alice", "bob", OPEN, "with its data removed");
+
+    // The row written through the service is the row put by hand, and the
+    // rule reads it
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    assert_eq!(host_row(&chain, "alice"), Some(row));
+    auth_any_answers(
+        &mut chain,
+        "alice",
+        "bob",
+        LEFT_TO_ITS_HOST,
+        "with host data",
+    );
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "beside alice's data");
+}
+
+// `setHost` AND `getHost`. The sender's own row and no other; the bytes
+// as they were given, whatever they are; at most 2,048 of them, and more
+// is refused in words that name the bound; no bytes removes the row. Each
+// change ends the sign-ins the account had (the number a sign-in's token
+// is held to in the accounts service moves), as a replaced key does: what
+// the host keeps for the account is what it signs the account in by.
+#[test]
+fn set_host_keeps_the_senders_bytes_and_ends_the_accounts_sign_ins() {
+    let mut chain = auth_sig_chain_of_one_keyholder("gateway-set-host", &k1_key(47), &k1_key(48));
+    let get = |chain: &mut Chain, name: &str| -> Option<Vec<u8>> {
+        let arguments = psio::to_pssz(&(account(name),));
+        let answer = chain.call_started("bob", "auth-any", "getHost", arguments);
+        psio::from_pssz(&answer.unwrap()).unwrap()
+    };
+    let sequence = |chain: &mut Chain, name: &str| -> u64 {
+        let arguments = psio::to_pssz(&(account(name),));
+        let answer = chain.call_started("bob", "accounts", "getAccount", arguments);
+        psio::from_pssz::<Option<Account>>(&answer.unwrap())
+            .unwrap()
+            .unwrap()
+            .authSequence
+    };
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let kept = |name: &str, data: &[u8]| {
+        Some(HostRecord {
+            account: account(name),
+            data: data.to_vec(),
+        })
+    };
+
+    // (the two names are kept as they read, in lower case, and not as a
+    // hash of them)
+    for name in ["setHost", "getHost"] {
+        let number = MethodNumber::from(name);
+        assert!(!number.is_hashed(), "{name}");
+        assert_eq!(number.to_string(), name.to_lowercase());
+    }
+
+    // nobody has host data
+    assert_eq!(get(&mut chain, "alice"), None);
+    assert_eq!(host_row(&chain, "alice"), None);
+    let (alice_before, bob_before) = (sequence(&mut chain, "alice"), sequence(&mut chain, "bob"));
+
+    // alice's bytes, as they were given: nothing has to be text
+    let first = [0x00, 0xff, 0x7b, 0x22, 0x00];
+    assert_eq!(set_host(&mut chain, "alice", &first), ok);
+    assert_eq!(get(&mut chain, "alice"), Some(first.to_vec()));
+    assert_eq!(host_row(&chain, "alice"), kept("alice", &first));
+    // her row and no other
+    assert_eq!(get(&mut chain, "bob"), None);
+    assert_eq!(host_row(&chain, "bob"), None);
+    // her sign-ins ended, and nobody else's
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 1);
+    assert_eq!(sequence(&mut chain, "bob"), bob_before);
+
+    // the bound itself is taken, in place of what was kept
+    let most: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
+    assert_eq!(set_host(&mut chain, "alice", &most), ok);
+    assert_eq!(get(&mut chain, "alice"), Some(most.clone()));
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 2);
+
+    // one byte more is refused, and nothing changes
+    let mut more = most.clone();
+    more.push(7);
+    refused_by(
+        "auth-any",
+        set_host(&mut chain, "alice", &more),
+        "host data is at most 2048 bytes",
+    );
+    assert_eq!(get(&mut chain, "alice"), Some(most.clone()));
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 2);
+
+    // bob's row is bob's
+    assert_eq!(set_host(&mut chain, "bob", &[9]), ok);
+    assert_eq!(host_row(&chain, "bob"), kept("bob", &[9]));
+    assert_eq!(host_row(&chain, "alice"), kept("alice", &most));
+    assert_eq!(sequence(&mut chain, "bob"), bob_before + 1);
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 2);
+
+    // no bytes: the row is removed, not kept empty
+    assert_eq!(set_host(&mut chain, "alice", &[]), ok);
+    assert_eq!(get(&mut chain, "alice"), None);
+    assert_eq!(host_row(&chain, "alice"), None);
+    assert_eq!(sequence(&mut chain, "alice"), alice_before + 3);
+    assert_eq!(host_row(&chain, "bob"), kept("bob", &[9]));
+
+    // An account of another auth service: its bytes are kept (they decide
+    // nothing: `auth-any` is not asked about it), and its sign-ins stay,
+    // which are its own service's to end.
+    let keyholder_before = sequence(&mut chain, "keyholder");
+    assert_eq!(set_host(&mut chain, "keyholder", &[1]), ok);
+    assert_eq!(get(&mut chain, "keyholder"), Some(vec![1]));
+    assert_eq!(sequence(&mut chain, "keyholder"), keyholder_before);
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
