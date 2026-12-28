@@ -652,7 +652,6 @@ LISTED = together(
         packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
     ''', why=MODULE_OF),
     listed(SET, 'Hc', FORMS, '''
-        libraries/psibase/service/src/callInto.cpp
         packages/local/XAdmin/src/Handover.cpp
         packages/local/XKeys/include/services/local/VaultSign.hpp
         packages/local/XKeys/src/XKeys.cpp
