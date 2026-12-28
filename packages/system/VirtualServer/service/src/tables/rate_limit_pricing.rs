@@ -1,4 +1,4 @@
-use crate::adjuster::Adjuster;
+use crate::adjuster::{falls_too_slowly, Adjuster};
 use crate::math_utils::*;
 use crate::resource_type::ResourceType;
 use crate::roll::Rate;
@@ -47,8 +47,12 @@ pub fn time_to_rate_ppm(t: u32) -> u32 {
 /// one with a rate of 0 for its rise never answers congestion: so every
 /// setter of such a time refuses a longer one (`too_long`), and the
 /// lowest rate there is on a chain is 1 part per million
-/// (gofractally/psibase#3403). The bound on the rounds of a fall rests
-/// on that (`Adjuster::apply_decrease`).
+/// (gofractally/psibase#3403).
+///
+/// A HALVING TIME IS HELD TO FAR LESS THAN THIS (gofractally/psibase#3478):
+/// to what lets the worst fall end in `adjuster::MAX_FALL_ROUNDS` rounds
+/// (`too_slow_a_fall`), 3,818 seconds for a price and 4,545 for the disk
+/// surge. A doubling time may be this long.
 ///
 /// (A rate is a whole number of parts per million, so the steps are
 /// coarse up here: every time from 462,099 seconds to this one makes the
@@ -69,6 +73,19 @@ pub fn too_long(name: &str, never: &str, seconds: u32) -> Option<String> {
     })
 }
 
+/// The words a setter refuses a halving time with where the worst fall
+/// at the rate it makes is longer than a fall may be
+/// (`adjuster::falls_too_slowly`, which says what the bound is and
+/// counts by the loop of a fall itself); nothing: it is taken. `name`
+/// is the setting as the setter calls it, `figure` what falls (`the
+/// price`), and `floor` the floor of the record the rate is for.
+///
+/// EVERY RATE OF FALLING THIS SERVICE PUTS IN A RECORD PASSES HERE
+/// FIRST: the three setters, and the records `init` makes.
+pub fn too_slow_a_fall(name: &str, figure: &str, seconds: u32, floor: u64) -> Option<String> {
+    falls_too_slowly(name, figure, time_to_rate_ppm(seconds), floor)
+}
+
 /// The adjuster of a price as `init` makes it, from `now`: the price at 1,
 /// which is also its floor, and windows of a second.
 fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec) -> Adjuster {
@@ -79,6 +96,15 @@ fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec
     //   above 55% it increases; in between it holds steady.
     const DEFAULT_TARGET_MIN: u32 = 45_0000;
     const DEFAULT_TARGET_MAX: u32 = 55_0000;
+
+    if let Some(words) = too_slow_a_fall(
+        "halving time",
+        "the price",
+        halving_time_sec,
+        DEFAULT_FLOOR_DIFFICULTY,
+    ) {
+        abort_message(&words);
+    }
 
     Adjuster::new(
         DEFAULT_INITIAL_DIFFICULTY,
@@ -270,6 +296,16 @@ impl RateLimitPricing {
             if let Some(words) = too_long(name, never, seconds) {
                 abort_message(&words);
             }
+        }
+        // (A record's floor is the one it was made with: nothing sets
+        // it.)
+        if let Some(words) = too_slow_a_fall(
+            "halving time",
+            "the price",
+            halving_time_sec,
+            self.adjuster.floor_difficulty,
+        ) {
+            abort_message(&words);
         }
 
         self.doubling_time_sec = doubling_time_sec;

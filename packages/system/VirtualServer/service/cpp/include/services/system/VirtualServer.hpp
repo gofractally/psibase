@@ -315,7 +315,7 @@ namespace SystemService
       ///
       /// # Arguments
       /// * `doubling_time_sec` - Time it takes to double the price when congested
-      /// * `halving_time_sec` - Time it takes to halve the price when idle
+      /// * `halving_time_sec` - Time it takes to halve the price when idle: at most 3,818 seconds
       void net_rates(uint32_t doubling_time_sec, uint32_t halving_time_sec);
 
       /// Sets the number of blocks over which to compute the average network usage.
@@ -353,7 +353,7 @@ namespace SystemService
       ///
       /// # Arguments
       /// * `doubling_time_sec` - Time it takes to double the price when congested
-      /// * `halving_time_sec` - Time it takes to halve the price when idle
+      /// * `halving_time_sec` - Time it takes to halve the price when idle: at most 3,818 seconds
       void cpu_rates(uint32_t doubling_time_sec, uint32_t halving_time_sec);
 
       /// Sets the number of blocks over which to compute the average CPU usage.
@@ -443,7 +443,7 @@ namespace SystemService
       };
 
       /// The parameters of disk reservations, the surge fee and the index.
-      /// (`surge_blocks_avg` is 1 to 255.)
+      /// (`surge_blocks_avg` is 1 to 255; `surge_halving_sec` is at most 4,545.)
       struct DiskParams
       {
          uint32_t give_back_fee_ppm    = 100'000;

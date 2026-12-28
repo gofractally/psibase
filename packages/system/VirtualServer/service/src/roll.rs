@@ -36,11 +36,59 @@
 //! them (`Span`). Two nodes that roll the same figures to the same
 //! block take the same steps at the same times. For blocks that came
 //! at an even pace the times are the blocks' own (cut to the second,
-//! as a block's time is), and the roll is to the figure what a call at
-//! every block's start was: `tests/roll.rs` holds that against the
-//! steps taken one by one. Where the pace was not even the roll cannot
+//! as a block's time is). Where the pace was not even the roll cannot
 //! know it, and an adjuster may take a window in a block earlier or
 //! later than it would have; the time passed in all is the same.
+//!
+//! ## The time a single step is handed
+//!
+//! A STEP THAT TAKES A USE IN IS HANDED NO MORE THAN ONE WINDOW OF ITS
+//! ADJUSTER RUN OUT (`single_step_time`): its block's time, or the last
+//! second before a second window has run out, whichever is earlier.
+//! THE LAST BLOCK PASSED IS HANDED ITS OWN TIME, always: that is the
+//! time rolled to, the one time of a block passed that is known, and
+//! after it the record is of that time with nothing left behind. The
+//! steps taken at once (below) are at their blocks' times too. So THE
+//! TIME A SINGLE STEP IS NOT HANDED IS NOT LOST: it stays in the record
+//! as a window that began longer ago, and is taken in by the closed
+//! step, or, where every block passed is a single step, by the last of
+//! them.
+//!
+//! WHERE THE BLOCKS PASSED CAME NO MORE THAN A WINDOW APART, NOTHING IS
+//! HELD BACK (a window is a second, for all three adjusters): at an
+//! even pace the roll is then to the figure what a call at every
+//! block's start was, at every block's own time. `tests/roll.rs` holds
+//! that against the steps taken one by one. So is a roll over ONE
+//! block, however long that block took to come: it is the last passed.
+//!
+//! WHERE THEY CAME FURTHER APART (a chain that stood still, or blocks
+//! that came slowly), the time beyond one window a block goes to the
+//! end of the roll. WHY:
+//!
+//! * THE COST. A single step that takes many windows in can make a
+//!   whole fall; a use still averaged can drive the value up again in
+//!   that step; and the next step falls again. By the types that is a
+//!   fall for every single step, 10,028 of them, in the transaction
+//!   that brings the figures up: and a transaction that fails by its
+//!   run limit moves no figure, so the next one would fail the same
+//!   way. Handed one window a single step makes one round, and a roll
+//!   makes one fall ("The rounds of a fall", below).
+//! * AND IT IS NO LESS TRUE. Where in a stand-still its blocks came is
+//!   not known, and the even spread is a guess as well. It let a use
+//!   counted in one block hold a price up through the hours that
+//!   followed, in which nothing was used. Here a block's use speaks
+//!   for one window, and the rest of the time is judged once, where it
+//!   is taken in.
+//!
+//! WHAT IS THE SAME AND WHAT IS NOT. A value that falls for every
+//! window (its use under the lower target at every step) ends at the
+//! same figure however the time is given out, since a fall over many
+//! windows is the falls taken one by one. Otherwise the time held back
+//! falls or does not by THE USE CARRIED TO THE STEP THAT TAKES IT IN
+//! (the adjuster's rule for the windows an operation takes in), not by
+//! the use of each block it was spread over; and a rise made in a
+//! single step comes before the fall of that time, not between its
+//! parts. `tests/roll.rs` holds both.
 //!
 //! ## The cost is bounded whatever the number of blocks passed
 //!
@@ -62,10 +110,36 @@
 //! bandwidth and CPU: 196.) `tests/roll.rs` rolls from the largest
 //! figures and counts.
 //!
-//! The closed step runs an adjuster twice. A fall over the windows
-//! that ran out is the adjuster's own loop, one round a window and
-//! bounded by its floor (`Adjuster::apply_decrease`), as it is in every
-//! read of a price.
+//! ## The rounds of a fall
+//!
+//! A step in which windows of an adjuster ran out with too little use
+//! counted makes the value fall, in the adjuster's own loop, one round
+//! a window (`Adjuster::apply_decrease`), as every read of a price
+//! does. ONE FALL IS AT MOST `MAX_FALL_ROUNDS` ROUNDS (200,000), from
+//! any value there is: the setters take no rate of falling at which the
+//! largest value needs more to reach its floor
+//! (`adjuster::falls_too_slowly`). The roll cuts no loop and has no
+//! second way to work a fall out; the bound is on what may be set.
+//!
+//! A ROLL OF ONE FIGURE MAKES ONE FALL, and beside it at most a round
+//! for each single step and one more:
+//!
+//! * A SINGLE STEP MAKES AT MOST ONE ROUND, being handed one window at
+//!   most. But the last block passed, where that is a single step: it
+//!   is handed its own time, and makes one fall at most.
+//! * THE CLOSED STEP MAKES ONE FALL, AND AT MOST ONE ROUND MORE. It
+//!   runs the adjuster twice (`quiet_steps`) and nothing is counted in
+//!   between, so the second run goes on where the first stopped, or
+//!   finds the value at its floor, where the loop makes one round and
+//!   ends.
+//! * A ROLL HAS THE ONE OR THE OTHER: no closed step follows a single
+//!   step of the last block passed.
+//!
+//! So the rounds of one roll (`Rolled::fall_rounds`) are at most its
+//! single steps, `MAX_FALL_ROUNDS` and 1: AT MOST 210,029 ROUNDS FOR
+//! EACH OF THE THREE FIGURES, whatever the time passed, the blocks
+//! passed and the figures. `tests/roll.rs` holds it over the longest
+//! time there is.
 
 use crate::adjuster::Adjuster;
 use crate::math_utils::{ratio_to_ppm, PPM};
@@ -199,12 +273,37 @@ impl Span {
 /// lower target is 0), and a fall over several windows at once is the
 /// falls taken one by one (`Adjuster::apply_decrease`): so they are
 /// one operation at the time of the last.
-fn quiet_steps(adjuster: &mut Adjuster, span: &Span, first: u32, last: u32) -> u64 {
+///
+/// (The windows that the single steps before were not handed have run
+/// out by the first of these blocks, which takes them in with its own.)
+///
+/// Beside the value: the rounds the falls of the two made.
+fn quiet_steps(adjuster: &mut Adjuster, span: &Span, first: u32, last: u32) -> (u64, u64) {
     let window_out = adjuster.last_update.ticks() + adjuster.window_seconds as i64;
+    let mut rounds = 0;
     if let Some(j) = span.first_at(first, last, window_out) {
-        adjuster.increment(0, span.time(j));
+        rounds += adjuster.increment_counted(0, span.time(j)).1 as u64;
     }
-    adjuster.increment(0, span.time(last))
+    let (value, more) = adjuster.increment_counted(0, span.time(last));
+    (value, rounds + more as u64)
+}
+
+/// THE TIME THE SINGLE STEP OF THE `j`-TH BLOCK PASSED HANDS ITS
+/// ADJUSTER ("The time a single step is handed", at the head of this
+/// file): the block's time, but no later than the last second before a
+/// second window of the adjuster has run out. The last block passed is
+/// handed its own time.
+///
+/// (So a single step of any other block takes one window in at most,
+/// and its fall makes one round at most. It is by the record and the
+/// span alone, so a roll taken in parts hands the same times.)
+fn single_step_time(adjuster: &Adjuster, span: &Span, j: u32) -> TimePointSec {
+    let own = span.time(j);
+    if j == span.blocks() {
+        return own;
+    }
+    let one_window = adjuster.last_update.ticks() + 2 * adjuster.window_seconds as i64 - 1;
+    TimePointSec::from_ticks(own.ticks().min(one_window))
 }
 
 /// What a roll says of the last block it passed.
@@ -219,6 +318,9 @@ pub struct Rolled {
     pub value: u64,
     /// The steps taken one by one: at most `MOST_SINGLE_STEPS`
     pub single_steps: u32,
+    /// The rounds the falls of the adjuster made, in all the steps
+    /// taken ("The rounds of a fall", at the head of this file)
+    pub fall_rounds: u64,
 }
 
 /// The use of bandwidth or of CPU, as its pricing row keeps it.
@@ -240,6 +342,12 @@ impl Rate {
     /// capacity, is counted into the adjuster. Returns that figure, and
     /// the price the block before was charged at.
     pub fn step(&mut self, now: TimePointSec) -> (u32, u64) {
+        self.step_counted(now).0
+    }
+
+    /// `step`, and beside its answer the rounds the adjuster's fall
+    /// made.
+    fn step_counted(&mut self, now: TimePointSec) -> ((u32, u64), u32) {
         let n = self.blocks as u128;
 
         // Exponential moving average (https://en.wikipedia.org/wiki/Exponential_smoothing):
@@ -262,11 +370,11 @@ impl Rate {
 
         // (The adjuster answers its value before it takes this figure in:
         // the price the block before was charged at.)
-        let price = self.adjuster.increment(ppm, now);
+        let (price, rounds) = self.adjuster.increment_counted(ppm, now);
 
         self.current_usage = 0;
 
-        (ppm, price)
+        ((ppm, price), rounds)
     }
 
     /// Whether a step changes nothing but the adjuster's windows: no
@@ -276,24 +384,31 @@ impl Rate {
     }
 
     /// The blocks passed `after + 1 ..= upto` of the span (at least
-    /// one). One by one while the average is above 0, then the rest at
-    /// once.
+    /// one). One by one while the average is above 0, each handed
+    /// `single_step_time`, then the rest at once.
     pub fn roll(&mut self, span: &Span, after: u32, upto: u32) -> Rolled {
         let mut j = after;
         let mut last = (0, 0);
         let mut single_steps = 0;
+        let mut fall_rounds = 0;
         while j < upto && !self.quiet() {
             j += 1;
-            last = self.step(span.time(j));
+            let now = single_step_time(&self.adjuster, span, j);
+            let rounds;
+            (last, rounds) = self.step_counted(now);
             single_steps += 1;
+            fall_rounds += rounds as u64;
         }
         if j < upto {
-            last = (0, quiet_steps(&mut self.adjuster, span, j + 1, upto));
+            let (value, rounds) = quiet_steps(&mut self.adjuster, span, j + 1, upto);
+            last = (0, value);
+            fall_rounds += rounds;
         }
         Rolled {
             ppm: last.0,
             value: last.1,
             single_steps,
+            fall_rounds,
         }
     }
 }
@@ -323,6 +438,12 @@ impl Surge {
     /// takes this block's figure in: a rush in block N is averaged at
     /// the start of N + 1 and shows in the fee from N + 2.
     pub fn step(&mut self, now: TimePointSec) -> (u32, u64) {
+        self.step_counted(now).0
+    }
+
+    /// `step`, and beside its answer the rounds the controller's fall
+    /// made.
+    fn step_counted(&mut self, now: TimePointSec) -> ((u32, u64), u32) {
         let n = self.blocks_avg.max(1) as u128;
         let sample = self.taken.max(0) as u128;
         self.avg_taken = ((sample + (n - 1) * self.avg_taken as u128) / n) as u64;
@@ -333,9 +454,10 @@ impl Surge {
         } else {
             (self.avg_taken as u128 * PPM / self.target_rate as u128).min(u32::MAX as u128) as u32
         };
-        self.multiplier = self.adjuster.increment(ppm, now).max(SURGE_FLOOR);
+        let (value, rounds) = self.adjuster.increment_counted(ppm, now);
+        self.multiplier = value.max(SURGE_FLOOR);
         self.taken = 0;
-        (ppm, self.multiplier)
+        ((ppm, self.multiplier), rounds)
     }
 
     /// Whether a step changes nothing but the controller's windows:
@@ -346,26 +468,33 @@ impl Surge {
     }
 
     /// The blocks passed `after + 1 ..= upto` of the span (at least
-    /// one). One by one while the average is above 0, then the rest at
-    /// once.
+    /// one). One by one while the average is above 0, each handed
+    /// `single_step_time`, then the rest at once.
     pub fn roll(&mut self, span: &Span, after: u32, upto: u32) -> Rolled {
         let mut j = after;
         let mut last = (0, self.multiplier);
         let mut single_steps = 0;
+        let mut fall_rounds = 0;
         while j < upto && !self.quiet() {
             j += 1;
-            last = self.step(span.time(j));
+            let now = single_step_time(&self.adjuster, span, j);
+            let rounds;
+            (last, rounds) = self.step_counted(now);
             single_steps += 1;
+            fall_rounds += rounds as u64;
         }
         if j < upto {
-            self.multiplier = quiet_steps(&mut self.adjuster, span, j + 1, upto).max(SURGE_FLOOR);
+            let (value, rounds) = quiet_steps(&mut self.adjuster, span, j + 1, upto);
+            self.multiplier = value.max(SURGE_FLOOR);
             self.taken = 0;
             last = (0, self.multiplier);
+            fall_rounds += rounds;
         }
         Rolled {
             ppm: last.0,
             value: last.1,
             single_steps,
+            fall_rounds,
         }
     }
 }

@@ -856,6 +856,17 @@ mod service {
     /// rate is kept in whole parts per million a second: a longer time
     /// would make a rate of 0, with which the price would never move
     /// that way, and is refused.
+    ///
+    /// THE HALVING TIME IS AT MOST 3,818 SECONDS (gofractally/psibase#3478),
+    /// where it was 1,386,294. A price falls in a loop of one round a
+    /// second, where the figures are brought up in a block's first
+    /// billed transaction, and the longest fall there is, from the
+    /// largest price to the lowest, may make no more than 200,000 rounds
+    /// (`adjuster::MAX_FALL_ROUNDS`). At 3,818 seconds it makes 199,580;
+    /// at the 1,800 of `init`, 96,283. A longer time is refused: `halving
+    /// time must be short enough that the price falls from its highest
+    /// to its lowest in at most 200000 steps`. That limit on what a
+    /// network may choose is made by the loop, and by nothing else.
     #[action]
     fn net_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -935,6 +946,17 @@ mod service {
     /// rate is kept in whole parts per million a second: a longer time
     /// would make a rate of 0, with which the price would never move
     /// that way, and is refused.
+    ///
+    /// THE HALVING TIME IS AT MOST 3,818 SECONDS (gofractally/psibase#3478),
+    /// where it was 1,386,294. A price falls in a loop of one round a
+    /// second, where the figures are brought up in a block's first
+    /// billed transaction, and the longest fall there is, from the
+    /// largest price to the lowest, may make no more than 200,000 rounds
+    /// (`adjuster::MAX_FALL_ROUNDS`). At 3,818 seconds it makes 199,580;
+    /// at the 1,800 of `init`, 96,283. A longer time is refused: `halving
+    /// time must be short enough that the price falls from its highest
+    /// to its lowest in at most 200000 steps`. That limit on what a
+    /// network may choose is made by the loop, and by nothing else.
     #[action]
     fn cpu_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -1367,11 +1389,15 @@ mod service {
     /// block. The first billed transaction after a block's start pays
     /// the roll and its writes, which `transact` tells as the system's
     /// (`system` of `finishTx`): they are nobody's charge. The roll is
-    /// bounded whatever the number of blocks passed: at most 10,028
-    /// single steps and one closed step for each of the three figures
-    /// (`roll::MOST_SINGLE_STEPS`). Its time is part of the transaction's
-    /// and runs under `transact`'s default run limit: no payer's limit
-    /// is set yet.
+    /// bounded whatever the number of blocks passed and whatever the
+    /// time: at most 10,028 single steps and one closed step for each
+    /// of the three figures (`roll::MOST_SINGLE_STEPS`), and in them at
+    /// most 210,029 rounds of an adjuster's fall for each of the three
+    /// figures: 200,000 for the one fall a roll makes
+    /// (`adjuster::MAX_FALL_ROUNDS`, which the setters of the halving
+    /// times hold), a round for each single step, and one. ITS TIME IS
+    /// PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED, and runs under
+    /// `transact`'s default run limit: no payer's limit is set yet.
     ///
     /// Nothing is done for the actor: its credit is read, and its escrow
     /// taken if the credit is low, when it is named the billable account

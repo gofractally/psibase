@@ -282,15 +282,27 @@ is given whole.
 - EACH BLOCK PASSED does what the call at its start did, in the same lines:
   the use counted enters the average over the last blocks, `(use + (N - 1)
   * average) / N`, the average as parts per million of the capacity (of the
-  target rate, for disk) is counted into the adjuster at the block's time,
-  and the use counted is set to 0. Block 1 takes in the use counted since
-  the figures were written; every later one a use of 0.
+  target rate, for disk) is counted into the adjuster at the time the
+  block hands it (the next point), and the use counted is set to 0. Block 1
+  takes in the use counted since the figures were written; every later one a
+  use of 0.
+- THE TIME A BLOCK HANDS ITS ADJUSTER. With `t` the block's time as above,
+  `u` the adjuster's last update and `w` its window, in whole seconds: a
+  block that is stepped by itself (the next point) and is not block `n`
+  hands `min(t, u + 2 * w - 1)`, the last second by which no second window
+  has run out. Block `n` hands `t`, and so do the two operations that take
+  blocks at once. What a block did not hand stays in the adjuster as an
+  older last update, and is taken in by the next operation handed a later
+  time: one of the two at once, or block `n`. `w` is 1 for all three
+  adjusters: where the blocks passed are no more than a second apart every
+  `t` is at most `u + 2 * w - 1`, and each block hands its own time.
 - AT ONCE, WITH THE SAME RESULT. A figure is stepped block by block while
   its average is above 0 or a use is counted. From there on each step is a
   use of 0 counted into the adjuster, and all the blocks left are two
   operations of the adjuster: one at the first of them whose time is a
   window or more after the adjuster's last update (none where there is no
-  such block), and one at the last. The index's running sum grows by `n`
+  such block), and one at the last, each at its block's time. The index's
+  running sum grows by `n`
   times the spot price, modulo 2^64. A point of it is due at the first block
   passed that is `max(index_window_blocks / 16, 1)` blocks or more after the
   last point kept, and every that many blocks from there; the points the
@@ -302,6 +314,25 @@ is given whole.
   after 10,027 steps of a use of 0. So a roll takes at most 10,028 single
   steps and then one closed step for each of the three figures, whatever
   `n` is, and makes at most 32 points.
+- THE ROUNDS OF A FALL. An adjuster's fall is a loop of one round for each
+  window run out, which ends at the floor. A setter of a rate of falling
+  runs that loop from 2^64 - 1 down to the record's floor, and refuses a
+  rate at which it makes more than 200,000 rounds (NEW: `halving time must
+  be short enough that the price falls from its highest to its lowest in at
+  most 200000 steps` from `net_rates` and `cpu_rates`, and the same of
+  `surge_halving_sec` and `the surge` from `set_disk_params`). With the
+  floors 1 (a price) and 1,000,000 (the surge) the slowest rates taken are
+  182 and 153 parts per million a window: THE LONGEST HALVING TIME IS 3,818
+  SECONDS FOR A PRICE AND 4,545 FOR THE SURGE, where it was 1,386,294 for
+  each. (At the defaults, 1,800 and 3,600 seconds, the loop makes 96,283
+  and 158,241 rounds from the top.) A block stepped by itself that is not
+  block `n` takes in one window at most, so one round; block `n` stepped by
+  itself makes one fall; the two operations at once make one fall and at
+  most one round more; and a roll has block `n` stepped by itself or the
+  two operations, not both. So a roll makes at most 10,028 + 200,000 + 1
+  rounds for each of the three figures, whatever the time passed. No loop
+  is cut. The limit on the halving times is made by this loop and by
+  nothing else.
 - ONCE A ROLL, NOT ONCE A BLOCK: the history event `block_summary` is
   emitted for the newest block passed whose number is a multiple of 10,
   with the figures as that block's start left them (the roll is taken in
@@ -319,14 +350,24 @@ last billed transaction left them. What the roll stores is in the system's
 bytes of the transaction it runs in, and no longer among what blocks'
 starts stored. Where the blocks passed were not at an even pace of whole
 seconds, an adjuster may take a window in a block earlier or later than
-it did by the blocks' own times; the time passed in all is the same. The
+it did by the blocks' own times; the time passed in all is the same.
+Where blocks passed were more than a window apart, a block stepped by
+itself takes one window in, and the time beyond that is taken in at the
+roll's end: it falls or does not by the use carried there, not by the
+use of each block it passed over, and after the rises of the blocks
+stepped by themselves. (One block passed is as it was, however long it
+took.) A halving time over 3,818 seconds for a price, or over 4,545 for
+the surge, is refused, where one up to 1,386,294 was taken. The
 history has `block_summary` for one tenth block of a stretch without a
 billed transaction, not for each; the bars have one sample for it.
 
 The arithmetic is one file with no state (`service/src/roll.rs` of the
-package), and its tests step the old lines block by block against it, at 1,
-2, the window, the window + 1, ten windows and 3,000 blocks passed, and
-count the steps from the largest figures over 4,000,000,000 blocks
+package), and its tests step the old lines block by block against it, each
+block handing the time of the rule above, at 1, 2, the window, the window +
+1, ten windows and 3,000 blocks passed; count the steps from the largest
+figures over 4,000,000,000 blocks; count the rounds of a roll over the
+longest time there is, quiet and at the largest figures; and hold a
+stand-still to the same fall however its time is given out
 (`service/src/tests/roll.rs`).
 
 ## What is gone

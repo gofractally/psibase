@@ -2,9 +2,11 @@
 //! (gofractally/psibase#3478).
 //!
 //! WHAT IS HELD: figures rolled over a number of blocks at once are the
-//! figures a step at every one of those blocks leaves, to the last bit,
-//! and the roll takes no more single steps than its bound, over any
-//! number of blocks.
+//! figures a step at every one of those blocks leaves, to the last bit;
+//! the roll takes no more single steps than its bound, over any number
+//! of blocks; the falls of one roll make no more rounds than one fall as
+//! the setters let it be and a round for each single step; and the time
+//! a single step is not handed falls at the end of the roll.
 //!
 //! THE ORACLE IS THE STEP AT EVERY BLOCK. For the use of bandwidth and
 //! CPU and for the surge it is `Rate::step` and `Surge::step`, which
@@ -17,12 +19,20 @@
 //!
 //! THE TIMES OF THE ORACLE'S STEPS ARE THE BLOCKS' OWN: a block's time
 //! is whole seconds, and the blocks are a whole number of seconds
-//! apart (one, as the tester's and the chain's are; and three). They
-//! are figured here from the pace, by nothing of the roll's.
+//! apart (one, and three). They are figured here from the pace, by
+//! nothing of the roll's.
+//!
+//! BUT FOR THE TIME HELD BACK. A step that takes a use in is handed no
+//! more than one window of its adjuster run out, at every block but the
+//! last passed (`roll.rs`, "The time a single step is handed"; the rule
+//! is written out a second time here, `handed`). WHERE THE BLOCKS CAME
+//! NO MORE THAN A WINDOW APART NOTHING IS HELD BACK, and the two tests
+//! of the steps say so of every such case: there the oracle is the step
+//! at every block's own time and nothing else.
 
-use crate::adjuster::Adjuster;
+use crate::adjuster::{falls_too_slowly, Adjuster, MAX_FALL_ROUNDS};
 use crate::roll::{
-    Index, Rate, Span, Surge, INDEX_POINTS, MOST_BLOCKS_AVERAGED, MOST_SINGLE_STEPS,
+    Index, Rate, Rolled, Span, Surge, INDEX_POINTS, MOST_BLOCKS_AVERAGED, MOST_SINGLE_STEPS,
 };
 use psibase::services::virtual_server::SURGE_FLOOR;
 use psibase::TimePointSec;
@@ -33,7 +43,7 @@ const BLOCK: u32 = 4_000;
 const START: i64 = 1_700_000_000;
 const SECOND: i64 = 1_000_000;
 
-/// The seconds between two blocks: the chain's, and a slower one.
+/// The seconds between two blocks: two paces.
 const PACES: [i64; 2] = [1, 3];
 
 /// The time of the block `j` after the figures' block.
@@ -100,6 +110,37 @@ fn adjusters(window_seconds: u32, targets: (u32, u32), floor: u64) -> Vec<Adjust
         }
     }
     all
+}
+
+/// THE TIME A STEP OF THE ORACLE IS HANDED, at the block `j` of the
+/// `passed` whose own time is `own`. It is the block's own, but that A
+/// FIGURE WHICH IS NOT QUIET (`quiet`: no use counted and an average of
+/// 0) IS HANDED NO MORE THAN ONE WINDOW RUN OUT, at every block but the
+/// last passed. Counts in `held` the steps handed less than their own
+/// time.
+fn handed(
+    adjuster: &Adjuster,
+    quiet: bool,
+    (j, passed): (u32, u32),
+    own: TimePointSec,
+    held: &mut u32,
+) -> TimePointSec {
+    // The last second by which fewer than two windows have run out
+    let one_window = adjuster.last_update.ticks() + 2 * adjuster.window_seconds as i64 - 1;
+    if quiet || j == passed || own.ticks() <= one_window {
+        return own;
+    }
+    *held += 1;
+    TimePointSec::from_ticks(one_window)
+}
+
+/// Whether the oracle's steps from `adjuster` hold nothing back at this
+/// pace: the blocks come no more than a window apart, and the record's
+/// window began within a window of its block (as every write of the
+/// figures leaves it).
+fn nothing_to_hold(adjuster: &Adjuster, pace: i64) -> bool {
+    let window = adjuster.window_seconds as i64;
+    pace <= window && START - adjuster.last_update.ticks() < window
 }
 
 /// The numbers of blocks passed that are tried, for an average over
@@ -181,7 +222,7 @@ fn a_use_rolled_is_the_use_stepped_block_by_block() {
     const CAPACITY: u64 = 1_000_000;
     // The band a price is held to as `init` makes it: 45% to 55%
     const TARGETS: (u32, u32) = (450_000, 550_000);
-    let mut rolled_at_once = 0;
+    let (mut rolled_at_once, mut held_back) = (0, 0);
     // (A price's window is a second; 7 seconds is for the roll's own
     // arithmetic, which is not written for one length.)
     for (pace, window_seconds) in [(1, 1), (3, 1), (1, 7), (3, 7)] {
@@ -199,8 +240,17 @@ fn a_use_rolled_is_the_use_stepped_block_by_block() {
                         for passed in blocks_passed(blocks as u32) {
                             let mut stepped = start.clone();
                             let mut last = (0, 0);
+                            let mut held = 0;
                             for j in 1..=passed {
-                                last = stepped.step(block_time(pace, j));
+                                let quiet = stepped.avg_usage == 0 && stepped.current_usage == 0;
+                                let now = handed(
+                                    &stepped.adjuster,
+                                    quiet,
+                                    (j, passed),
+                                    block_time(pace, j),
+                                    &mut held,
+                                );
+                                last = stepped.step(now);
                             }
                             let mut rolled = start.clone();
                             let told = rolled.roll(&span(pace, passed), 0, passed);
@@ -211,6 +261,12 @@ fn a_use_rolled_is_the_use_stepped_block_by_block() {
                             if told.single_steps < passed {
                                 rolled_at_once += 1;
                             }
+                            // (Every step above was at its block's own
+                            // time.)
+                            if nothing_to_hold(&adjuster, pace) {
+                                assert_eq!(held, 0, "{}", what());
+                            }
+                            held_back += held;
 
                             // In two parts, as the roll is taken where a
                             // block's figures are wanted on the way.
@@ -235,8 +291,10 @@ fn a_use_rolled_is_the_use_stepped_block_by_block() {
             }
         }
     }
-    // (The test is of the closed step and not only of single steps.)
+    // (The test is of the closed step and not only of single steps, and
+    // of steps handed less than their own time.)
     assert!(rolled_at_once > 1_000, "{rolled_at_once}");
+    assert!(held_back > 1_000, "{held_back}");
 }
 
 #[test]
@@ -244,7 +302,7 @@ fn a_surge_rolled_is_the_surge_stepped_block_by_block() {
     // The band the surge's controller is held to as it starts: 50% to
     // 100% of the target rate
     const TARGETS: (u32, u32) = (500_000, 1_000_000);
-    let mut rolled_at_once = 0;
+    let (mut rolled_at_once, mut held_back) = (0, 0);
     for pace in PACES {
         for blocks_avg in [1, 60, MOST_BLOCKS_AVERAGED] {
             for target_rate in [0, 32_768] {
@@ -269,8 +327,17 @@ fn a_surge_rolled_is_the_surge_stepped_block_by_block() {
                         for passed in blocks_passed(blocks_avg) {
                             let mut stepped = start.clone();
                             let mut last = (0, 0);
+                            let mut held = 0;
                             for j in 1..=passed {
-                                last = stepped.step(block_time(pace, j));
+                                let quiet = stepped.avg_taken == 0 && stepped.taken <= 0;
+                                let now = handed(
+                                    &stepped.adjuster,
+                                    quiet,
+                                    (j, passed),
+                                    block_time(pace, j),
+                                    &mut held,
+                                );
+                                last = stepped.step(now);
                             }
                             let mut rolled = start.clone();
                             let told = rolled.roll(&span(pace, passed), 0, passed);
@@ -281,6 +348,10 @@ fn a_surge_rolled_is_the_surge_stepped_block_by_block() {
                             if told.single_steps < passed {
                                 rolled_at_once += 1;
                             }
+                            if nothing_to_hold(&adjuster, pace) {
+                                assert_eq!(held, 0, "{}", what());
+                            }
+                            held_back += held;
                             for part in [1, passed / 2, passed - 1] {
                                 if part == 0 || part >= passed {
                                     continue;
@@ -303,6 +374,7 @@ fn a_surge_rolled_is_the_surge_stepped_block_by_block() {
         }
     }
     assert!(rolled_at_once > 1_000, "{rolled_at_once}");
+    assert!(held_back > 1_000, "{held_back}");
 }
 
 /// ONE BLOCK'S START OF THE INDEX AS IT WAS (`DiskSurge::new_block`,
@@ -420,7 +492,7 @@ fn an_index_rolled_is_the_index_stepped_block_by_block() {
 #[test]
 fn a_roll_over_any_number_of_blocks_takes_no_more_steps_than_its_bound() {
     const BLOCKS: u32 = 4_000_000_000;
-    // Half a second a block: some 63 years.
+    // 4,000 million blocks in 2,000 million seconds: some 63 years.
     let long = Span::new(0, START * SECOND, BLOCKS, (START + 2_000_000_000) * SECOND).unwrap();
 
     let rate = Rate {
@@ -508,4 +580,360 @@ fn a_roll_over_any_number_of_blocks_takes_no_more_steps_than_its_bound() {
     // next is inside the window)
     assert!(index.points[0].0 <= newest.0 - 86_400);
     assert!(index.points[1].0 > newest.0 - 86_400);
+}
+
+/// The slowest rate of falling a setter takes for a record with this
+/// floor, in parts per million a window: the least the setters' own
+/// check takes (`falls_too_slowly`; a setter makes no rate under 1).
+fn slowest_fall_taken(floor: u64) -> u32 {
+    (1..=1_000_000)
+        .find(|ppm| falls_too_slowly("the time", "the figure", *ppm, floor).is_none())
+        .expect("some rate is taken")
+}
+
+/// The use a figure is rolled with: the blocks it is averaged over, a
+/// block's capacity (for the surge: the target rate), the use averaged
+/// and the use counted since the figures were written.
+#[derive(Clone, Copy)]
+struct Use {
+    blocks: u32,
+    capacity: u64,
+    averaged: u64,
+    counted: u64,
+}
+
+/// No use at all: the figure is quiet, and a roll of it is one closed
+/// step.
+const QUIET: Use = Use {
+    blocks: MOST_BLOCKS_AVERAGED,
+    capacity: 1,
+    averaged: 0,
+    counted: 0,
+};
+
+/// The largest figures there are, against a capacity of 1 and over the
+/// most blocks: the value is driven up in every single step, and there
+/// are the most single steps.
+const LARGEST: Use = Use {
+    blocks: MOST_BLOCKS_AVERAGED,
+    capacity: 1,
+    averaged: u64::MAX,
+    counted: u64::MAX,
+};
+
+/// One roll, whole, of a figure whose value is AT THE LARGEST THERE IS:
+/// a price (the floor is 1) or the surge. Its adjuster has counted
+/// nothing and its window begins at the first second there is, where
+/// the spans of these rolls begin; its band is a price's as `init`
+/// makes it, 45% to 55%. Returns what the roll said and the adjuster as
+/// the roll left it.
+fn roll_from_the_top(
+    floor: u64,
+    (increase_ppm, decrease_ppm): (u32, u32),
+    used: Use,
+    span: &Span,
+) -> (Rolled, Adjuster) {
+    let adjuster = black_box(Adjuster {
+        window_seconds: 1,
+        activity_count: 0,
+        target_min: 450_000,
+        target_max: 550_000,
+        floor_difficulty: floor,
+        active_difficulty: u64::MAX,
+        last_update: TimePointSec::from_ticks(0),
+        increase_ppm,
+        decrease_ppm,
+    });
+    if floor == SURGE_FLOOR {
+        let mut surge = Surge {
+            blocks_avg: used.blocks,
+            target_rate: used.capacity,
+            taken: used.counted.min(i64::MAX as u64) as i64,
+            avg_taken: used.averaged,
+            multiplier: u64::MAX,
+            adjuster,
+        };
+        let told = surge.roll(span, 0, span.blocks());
+        (told, surge.adjuster)
+    } else {
+        let mut rate = Rate {
+            blocks: used.blocks as u8,
+            capacity: used.capacity,
+            avg_usage: used.averaged,
+            current_usage: used.counted,
+            adjuster,
+        };
+        let told = rate.roll(span, 0, span.blocks());
+        (told, rate.adjuster)
+    }
+}
+
+/// THE MOST ROUNDS THE FALLS OF ONE ROLL OF ONE FIGURE MAKE: a round
+/// for each single step, one fall as long as the setters let a fall
+/// be, and the round more a closed step may make.
+fn most_rounds(single_steps: u32) -> u64 {
+    single_steps as u64 + MAX_FALL_ROUNDS as u64 + 1
+}
+
+/// THE ROUNDS OF A FALL (gofractally/psibase#3478). A value falls in a
+/// loop of one round a window, and the roll runs that loop in the first
+/// billed transaction of a block, under a run limit. The loop is cut
+/// nowhere. THE SETTERS TAKE NO RATE OF FALLING AT WHICH THE LARGEST
+/// VALUE THERE IS NEEDS MORE THAN `MAX_FALL_ROUNDS` ROUNDS TO REACH ITS
+/// FLOOR, and A ROLL MAKES ONE FALL: a single step is handed one window
+/// at most, and the time left goes to the roll's end. What is held
+/// here, for a price and for the surge, at the slowest rate the
+/// setters' own check takes:
+///
+/// * the count of the worst fall at that rate is within the bound, the
+///   next slower rate is refused, and the rates of `init` count to the
+///   figures the texts give;
+/// * a roll of a quiet figure from the largest value, over THE LONGEST
+///   QUIET TIME THERE IS, in one block, in two, and in thousands of
+///   millions: one fall, and at most one round more;
+/// * a roll from the largest figures over blocks that came a second
+///   apart: no more than a round for each single step, and the closed
+///   step's;
+/// * A CHAIN THAT STOOD STILL (a time of months, and of the longest
+///   there is, spread over a few blocks and over many) with its use
+///   averaged at the largest there is: a round for each single step
+///   and ONE fall, made by the last block where every step is a single
+///   one and by the closed step where one follows. Handed the whole
+///   time of its block, every single step made a fall of its own:
+///   7,983,200 rounds for a price over 40 blocks.
+///
+/// FAULTS this fails from: a setter's check that takes a slower rate
+/// (with the check taken out: 31,123,109 rounds for a price); a count
+/// worked out some other way than by the loop; a second run of the
+/// adjuster in the closed step that starts a fall anew; a single step
+/// handed the whole time of its block.
+#[test]
+fn a_roll_makes_no_more_rounds_than_the_setters_let_a_fall_take() {
+    // The longest quiet time there is: from the first second a block's
+    // time can name to the last.
+    const LONGEST_QUIET: i64 = u32::MAX as i64;
+    // The rates of rising a setter makes: a price's as `init` makes it,
+    // and the fastest (a doubling time of one second)
+    const RISE_OF_INIT: u32 = 1_155;
+    const FASTEST_RISE: u32 = 693_147;
+
+    for (figure, floor, slowest_taken, init_ppm, init_worst) in [
+        ("a price", 1, 182, 385, 96_283),
+        ("the surge", SURGE_FLOOR, 153, 193, 158_241),
+    ] {
+        // THE SLOWEST RATE A SETTER TAKES
+        let slowest = slowest_fall_taken(floor);
+
+        // A QUIET FIGURE AT THE TOP, OVER THE LONGEST QUIET TIME
+        let mut most = 0;
+        for blocks in [1, 2, 3, 1_000, 4_000_000_000] {
+            let span = Span::new(0, 0, blocks, LONGEST_QUIET * SECOND).unwrap();
+            let (told, left) = roll_from_the_top(floor, (RISE_OF_INIT, slowest), QUIET, &span);
+            assert_eq!(told.single_steps, 0, "{figure}, {blocks} blocks");
+            assert_eq!(left.active_difficulty, floor, "{figure}, {blocks} blocks");
+            assert!(
+                told.fall_rounds <= most_rounds(0),
+                "{figure}, {blocks} blocks: {} rounds",
+                told.fall_rounds
+            );
+            most = most.max(told.fall_rounds);
+        }
+
+        // ITS COUNT, and the figures the texts give
+        assert_eq!(slowest, slowest_taken, "{figure}");
+        let worst = Adjuster::worst_fall_rounds(slowest, floor);
+        assert!(worst <= MAX_FALL_ROUNDS, "{figure}: {worst}");
+        assert!(
+            Adjuster::worst_fall_rounds(slowest - 1, floor) > MAX_FALL_ROUNDS,
+            "{figure}: the next slower rate is within the bound too"
+        );
+        // (no faster rate is refused: the slowest taken is the worst)
+        for faster in (slowest..slowest + 200).chain([1_000, 10_000, 500_000, 1_000_000]) {
+            let rounds = Adjuster::worst_fall_rounds(faster, floor);
+            assert!(rounds <= worst, "{figure}: {rounds} rounds at {faster}");
+        }
+        assert_eq!(
+            Adjuster::worst_fall_rounds(init_ppm, floor),
+            init_worst,
+            "{figure}: the rate of init"
+        );
+        println!(
+            "{figure}: the slowest fall a setter takes is {slowest} parts per million, \
+             {worst} rounds from the top; the rate of init, {init_ppm}: {init_worst}"
+        );
+        // (The round more is made: in two blocks the first run of the
+        // adjuster reaches the floor and the second finds it there.)
+        assert_eq!(most, worst as u64 + 1, "{figure}");
+
+        // THE LARGEST FIGURES, OVER BLOCKS THAT CAME A SECOND APART
+        const BLOCKS: u32 = 3_000_000;
+        let span = Span::new(0, 0, BLOCKS, BLOCKS as i64 * SECOND).unwrap();
+        for rise in [RISE_OF_INIT, FASTEST_RISE] {
+            let (told, left) = roll_from_the_top(floor, (rise, slowest), LARGEST, &span);
+            assert_eq!(told.single_steps, MOST_SINGLE_STEPS, "{figure}");
+            assert_eq!(left.active_difficulty, floor, "{figure}");
+            assert!(
+                told.fall_rounds <= most_rounds(told.single_steps),
+                "{figure}, rising {rise}: {} rounds",
+                told.fall_rounds
+            );
+            println!(
+                "{figure}: the largest figures over blocks a second apart, rising {rise}: \
+                 {} rounds",
+                told.fall_rounds
+            );
+        }
+
+        // A CHAIN THAT STOOD STILL: 40 blocks, 400,000 seconds each. The
+        // use averaged is over the upper target in every one of them,
+        // at the fastest rise the value is back at the top after each,
+        // and each has more windows than a fall has rounds. EVERY STEP
+        // IS A SINGLE ONE: each makes one round, and the last block
+        // takes the time left and makes the one fall.
+        const STOOD: u32 = 40;
+        let span = Span::new(0, 0, STOOD, STOOD as i64 * 400_000 * SECOND).unwrap();
+        let (told, _) = roll_from_the_top(floor, (FASTEST_RISE, slowest), LARGEST, &span);
+        assert_eq!(told.single_steps, STOOD, "{figure}");
+        assert!(
+            told.fall_rounds <= most_rounds(told.single_steps),
+            "{figure}, {STOOD} blocks of a chain that stood still: {} rounds",
+            told.fall_rounds
+        );
+        assert_eq!(
+            told.fall_rounds,
+            STOOD as u64 - 1 + worst as u64,
+            "{figure}"
+        );
+        println!(
+            "{figure}: a chain that stood still, {STOOD} blocks: {} rounds",
+            told.fall_rounds
+        );
+
+        // AND OVER MORE BLOCKS THAN THERE ARE SINGLE STEPS: 20,000 in the
+        // longest time there is, some 214,000 seconds each. One round
+        // for each single step, and the closed step takes the time
+        // left: one fall, and at most a round more.
+        const MANY: u32 = 20_000;
+        let span = Span::new(0, 0, MANY, LONGEST_QUIET * SECOND).unwrap();
+        let (told, left) = roll_from_the_top(floor, (FASTEST_RISE, slowest), LARGEST, &span);
+        assert_eq!(told.single_steps, MOST_SINGLE_STEPS, "{figure}");
+        assert_eq!(left.active_difficulty, floor, "{figure}");
+        assert!(
+            told.fall_rounds <= most_rounds(told.single_steps),
+            "{figure}, {MANY} blocks of a chain that stood still: {} rounds",
+            told.fall_rounds
+        );
+        println!(
+            "{figure}: a chain that stood still, {MANY} blocks: {} rounds",
+            told.fall_rounds
+        );
+    }
+}
+
+/// THE TIME A SINGLE STEP IS NOT HANDED IS NOT LOST
+/// (gofractally/psibase#3478). A value at the top, a stand-still of
+/// 100,000 seconds (about half of what the slowest fall takes, so that
+/// no value ends at its floor, where every count would agree), and a
+/// figure whose use is UNDER THE LOWER TARGET in every step, so that
+/// every window run out is a window of falling. However the time is
+/// given out, THE VALUE FALLS FOR ALL OF IT AND ENDS THE SAME:
+///
+/// * in one block, which is handed all of it;
+/// * in 40 blocks that are all single steps: one window each, and the
+///   last block takes what is left;
+/// * in 400 blocks of which the first are single steps and the rest one
+///   closed step, which takes what is left;
+/// * and for a quiet figure, where all of it is the closed step's.
+///
+/// The value they end at is the loop's own, asked for 100,000 rounds,
+/// and the window of each begins anew at the roll's last second.
+///
+/// WHERE IT IS NOT THE SAME, by the adjuster's rule and not the roll's:
+/// the windows an operation takes in are judged by THE USE CARRIED TO
+/// IT. A figure whose use is within its band when the last block takes
+/// the time left does not fall for that time, as it would not have at
+/// that block's start on a chain that reported one. Held here too.
+///
+/// FAULTS this fails from: the last block handed one window like the
+/// others (the time left stays behind in the record: one round where
+/// 100,000 are due); a single step handed the whole time of its block
+/// (the figure within its band falls 2,500 rounds in its first step),
+/// two windows, or none; every step a block early.
+#[test]
+fn the_time_a_single_step_is_not_handed_falls_at_the_end_of_the_roll() {
+    const STOOD_STILL: i64 = 100_000;
+    let span = |blocks: u32| Span::new(0, 0, blocks, STOOD_STILL * SECOND).unwrap();
+
+    for (figure, floor) in [("a price", 1), ("the surge", SURGE_FLOOR)] {
+        let rates = (1_155, slowest_fall_taken(floor));
+
+        // A QUIET FIGURE: all the time is the closed step's.
+        let (told, quiet) = roll_from_the_top(floor, rates, QUIET, &span(40));
+        let fall_of = |windows: u32| {
+            Adjuster::apply_decrease(u64::MAX, quiet.decrease_factor(), windows, floor).0
+        };
+        let fallen = fall_of(STOOD_STILL as u32);
+        assert!(floor < fallen && fallen < u64::MAX, "{figure}: {fallen}");
+        assert_eq!(told.single_steps, 0, "{figure}");
+        assert_eq!(told.fall_rounds, STOOD_STILL as u64, "{figure}");
+        assert_eq!(
+            (quiet.active_difficulty, quiet.last_update.ticks()),
+            (fallen, STOOD_STILL),
+            "{figure}"
+        );
+
+        // A USE OF 40% OF CAPACITY, under the lower target of 45%:
+        // averaged over the most blocks it lasts the 40, and averaged
+        // over 5 it is at 0 before the 400 are over.
+        for (blocks_avg, blocks, all_single) in [
+            (MOST_BLOCKS_AVERAGED, 1, true),
+            (MOST_BLOCKS_AVERAGED, 40, true),
+            (5, 400, false),
+        ] {
+            let under = Use {
+                blocks: blocks_avg,
+                capacity: 1_000_000,
+                averaged: 400_000,
+                counted: 400_000,
+            };
+            let (told, left) = roll_from_the_top(floor, rates, under, &span(blocks));
+            let what = || format!("{figure}, {blocks} blocks, {} single", told.single_steps);
+            if all_single {
+                assert_eq!(told.single_steps, blocks, "{}", what());
+            } else {
+                assert!(
+                    1 < told.single_steps && told.single_steps < blocks,
+                    "{}",
+                    what()
+                );
+            }
+            assert_eq!(told.fall_rounds, STOOD_STILL as u64, "{}", what());
+            assert_eq!(
+                (left.active_difficulty, left.last_update.ticks()),
+                (fallen, STOOD_STILL),
+                "{}",
+                what()
+            );
+        }
+
+        // WITHIN ITS BAND: 54% of capacity, averaged over the most
+        // blocks, is still over 45% forty blocks on. The first step
+        // falls for its one window (nothing was carried to it); no step
+        // after it falls; and the last block, which takes the time
+        // left, has a use within the band carried to it: no fall for
+        // that time.
+        let within = Use {
+            blocks: MOST_BLOCKS_AVERAGED,
+            capacity: 1_000_000,
+            averaged: 540_000,
+            counted: 540_000,
+        };
+        let (told, left) = roll_from_the_top(floor, rates, within, &span(40));
+        assert_eq!((told.single_steps, told.fall_rounds), (40, 1), "{figure}");
+        assert_eq!(
+            (left.active_difficulty, left.last_update.ticks()),
+            (fall_of(1), STOOD_STILL),
+            "{figure}"
+        );
+    }
 }

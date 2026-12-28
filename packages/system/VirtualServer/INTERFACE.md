@@ -354,7 +354,7 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 | `surge_idle_ppm` | 500,000 | The fee falls while the network takes less than half the target |
 | `surge_congested_ppm` | 1,000,000 | The fee rises while it takes more than the target |
 | `surge_doubling_sec` | 14,400 | The controller moves in proportion to the excess: the multiplier doubles for each 14,400 blocks' worth of target, 472 MB, taken above it |
-| `surge_halving_sec` | 3,600 | A rush is forgotten in a few hours |
+| `surge_halving_sec` | 3,600 | A rush is forgotten in a few hours. AT MOST 4,545 (`surge_halving_sec must be short enough that the surge falls from its highest to its lowest in at most 200000 steps`): the bound on what bringing the figures up to a block costs rests on it |
 | `acct_window_blocks` | 3,600 | What an account took fades over about an hour |
 | `acct_allowance` | 1,073,741,824 bytes (1 GiB) | 0.2% of the default capacity. An ordinary reservation on an idle chain pays nothing of its own: reserving 1, 4, 16, 64 MB or 1 GB at once costs the curve's price alone |
 | `acct_factor_ppm` | 500,000 | At twice the allowance, a byte costs half as much again: 2 GB at once pays 11% more than the curve's price, 4 GB 51%, 16 GB 3.3 times more |
@@ -365,6 +365,19 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 0, with which the surge would never move that way, and `set_disk_params` refuses it, naming the
 longest. (The same holds for the doubling and halving times of the prices of bandwidth and CPU,
 `net_rates` and `cpu_rates`.)
+
+A HALVING TIME HAS A SHORTER LIMIT (gofractally/psibase#3478): 4,545 seconds for
+`surge_halving_sec` and 3,818 seconds for the halving time of `net_rates` and of `cpu_rates`,
+where it was 1,386,294 for each. A value falls in a loop of one round a second, in the
+transaction that brings the figures up to a block ("The figures of a block", below), and the
+longest fall there is, from the largest 64-bit value down to the floor, may make no more than
+200,000 rounds, for each of the three figures. A halving time at which it makes more is
+refused, in the words above for the surge and `halving time must be short enough that the
+price falls from its highest to its lowest in at most 200000 steps` for a price. (The surge's
+floor is 1,000,000 and a price's is 1, so the surge is at its floor sooner and its limit is the
+longer.) At the defaults the longest fall is 96,283 rounds for a price, halving in 1,800
+seconds, and 158,241 for the surge, halving in 3,600. THIS LIMIT ON WHAT A NETWORK MAY CHOOSE
+IS MADE BY THE LOOP and by nothing else.
 
 ## State
 
@@ -413,10 +426,36 @@ are brought up to, is spread evenly over the blocks passed, in whole
 microseconds; what does not divide goes before the first of them. Two nodes
 that bring the same figures up to the same block take the same steps at the
 same times. (A block's time is whole seconds: for blocks a whole number of
-seconds apart, at an even pace, the times are the blocks' own, and the
-figures are exactly what a step at every block's start left. Where the pace
+seconds apart, at an even pace, the times are the blocks' own. Where the pace
 was not even, an adjuster may take a window in a block earlier or later than
 it would have; the time passed in all is the same.)
+
+THE TIME A STEP IS HANDED. A block passed that is stepped by itself (below:
+a single step, one that takes a use in) hands its adjuster NO MORE THAN ONE
+WINDOW RUN OUT: the block's time, or the last second before a second window
+has run out, whichever is earlier. THE LAST BLOCK PASSED IS HANDED ITS OWN
+TIME, always, and so are the blocks taken at once. A window is a second, for
+all three adjusters. So where the blocks passed came no more than a second
+apart nothing is held back: at an even pace the figures are then exactly
+what a step at every block's start left, at every block's own time. And so
+they are when one block has passed, however long it took to come.
+
+AFTER A STAND-STILL, or over blocks that came more slowly than that, the time
+beyond one window a block is taken in AT THE END OF THE ROLL: by the blocks
+taken at once, or, where every block passed is a single step, by the last of
+them. The time given to falling is the time passed: a value whose use is
+under its lower target at every step ends at the same figure however the time
+is given out. What is not the same: the time held back falls or does not by
+the use carried to the step that takes it in (the adjuster's rule for the
+windows an operation takes in), not by the use of each block it was spread
+over; and a rise made in a single step comes before that fall, not between
+its parts. WHY: a step handed many windows can fall the whole way, a use
+still averaged can drive the value up again in the same step, and the next
+step falls again: a fall for every single step, in the transaction that
+brings the figures up. A transaction that fails by its run limit moves no
+figure, so the next would fail the same way. And where in a stand-still its
+blocks came is not known: a use counted in one block is not a use through
+the hours after it in which nothing was used.
 
 WHAT IT COSTS. In `prestartTx`, the first call of every billed transaction:
 two reads, of the node's status row and of the disk row; no write and no
@@ -424,8 +463,9 @@ call when the figures are of the block. The first billed transaction after a
 block's start pays the roll and its writes (the two rows of bandwidth and
 CPU, the disk row, the open bars; the index's points where one is due), which
 `transact` tells as the system's (`system` of `finishTx`): nobody's charge.
-The time the roll takes is part of the transaction's, under `transact`'s
-default run limit.
+THE TIME THE ROLL TAKES IS PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED:
+it is run time of that payer's transaction, under `transact`'s default run
+limit.
 
 THE BOUND, whatever the number of blocks passed: a figure is stepped block by
 block only while its average is above 0, and from then on all the blocks left
@@ -436,12 +476,25 @@ the largest 64-bit average that is 10,027 steps. So bringing the figures up
 takes AT MOST 10,028 SINGLE STEPS AND ONE CLOSED STEP FOR EACH OF THE THREE
 FIGURES (bandwidth, CPU, the surge), and makes at most 32 points of the
 index. (At the defaults: 2,432 for the surge's 60 blocks, 196 for the 5 of
-bandwidth and CPU.) Inside a step an adjuster's fall over the windows that
-ran out is its own loop, one round a window and bounded by its floor, as in
-every read of a price.
+bandwidth and CPU.)
 
-WHAT A STRETCH OF BLOCKS WITH NO BILLED TRANSACTION LOSES. Not the figures:
-they are what a step at every block leaves. Two things that were written at
+THE ROUNDS OF A FALL. Inside a step an adjuster's fall over the windows that
+ran out is its own loop, one round a window, ending at its floor, as in every
+read of a price. ONE FALL IS AT MOST 200,000 ROUNDS, FOR EACH OF THE THREE
+FIGURES, from any value there is: no setter takes a halving time at which the
+largest value needs more to reach its floor ("A HALVING TIME HAS A SHORTER
+LIMIT", above). A single step, handed one window at most, makes one round at
+most; the blocks taken at once make one fall and at most a round more; and
+where the last block passed is a single step it makes one fall, and nothing
+is taken at once after it. So bringing the figures up makes AT MOST 210,029
+ROUNDS (10,028, 200,000 and 1) FOR EACH OF THE THREE FIGURES, whatever the
+time passed. The loop is cut nowhere: the bound is on what may be set, and on
+the time a step is handed.
+
+WHAT A STRETCH OF BLOCKS WITH NO BILLED TRANSACTION LOSES. Not the figures,
+where its blocks came no more than a window apart: they are what a step at
+every block leaves (after a stand-still: THE TIME A STEP IS HANDED, above).
+Two things that were written at
 every block's start are written once for the stretch, by the transaction
 that ends it:
 

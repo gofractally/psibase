@@ -28,7 +28,7 @@ use crate::math_utils::{add_or_fail, sub_or_fail, PPM};
 use crate::resource_type::ResourceType;
 use crate::roll::{Surge, MOST_BLOCKS_AVERAGED};
 use crate::tables::capacity_limit_pricing::mul_div;
-use crate::tables::rate_limit_pricing::{time_to_rate_ppm, too_long};
+use crate::tables::rate_limit_pricing::{time_to_rate_ppm, too_long, too_slow_a_fall};
 use crate::tables::tables::*;
 use crate::tx_cache::account;
 use crate::tx_cache::balance_cache;
@@ -318,6 +318,7 @@ impl DiskSurge {
     /// MULTIPLIER, whose floor is `SURGE_FLOOR` (no fee).
     pub fn initialize(params: &DiskParams, block: u32) {
         const WINDOW_SECONDS: u32 = 1;
+        check_fall(params);
         let adjuster = Adjuster::new(
             SURGE_FLOOR,
             WINDOW_SECONDS,
@@ -457,6 +458,20 @@ pub fn params() -> DiskParams {
 /// `roll::MOST_BLOCKS_AVERAGED` with.
 pub const SURGE_BLOCKS_AVG_TOO_MANY: &str = "surge_blocks_avg must be at most 255";
 
+/// A `surge_halving_sec` at whose rate the surge could take longer to
+/// fall than a fall may take is refused (`too_slow_a_fall`): by the
+/// setter, and where `init` makes the figures.
+fn check_fall(params: &DiskParams) {
+    if let Some(words) = too_slow_a_fall(
+        "surge_halving_sec",
+        "the surge",
+        params.surge_halving_sec,
+        SURGE_FLOOR,
+    ) {
+        abort_message(&words);
+    }
+}
+
 pub fn check_params(params: &DiskParams) {
     let ppm = PPM as u32;
     let check = |ok: bool, message: &str| {
@@ -508,6 +523,7 @@ pub fn check_params(params: &DiskParams) {
             abort_message(&words);
         }
     }
+    check_fall(params);
     check(
         params.acct_window_blocks > 0,
         "acct_window_blocks must be greater than 0",

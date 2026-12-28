@@ -60,9 +60,16 @@
 //! pricing row; no write and no call when its figures are of the block.
 //! The first billed transaction after a block's start pays the roll and
 //! its writes, told as the system's. The roll is bounded whatever the
-//! number of blocks passed: at most 10,028 single steps and one closed
-//! step for each of its three figures (the use of bandwidth, of CPU,
-//! and the rate of taking disk). Its time is part of the transaction's.
+//! number of blocks passed and whatever the time: at most 10,028 single
+//! steps and one closed step for each of its three figures (the use of
+//! bandwidth, of CPU, and the rate of taking disk), and in them at most
+//! 210,029 rounds of a falling value's loop for each of the three
+//! figures. ITS TIME IS PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED.
+//! The rounds are held by what may be set: a halving time is at most
+//! 3,818 seconds for the prices of bandwidth and CPU and 4,545 for the
+//! disk surge (`net_rates`, `cpu_rates`, `set_disk_params`), where it
+//! was 1,386,294; a fall from the largest value to the lowest is then
+//! at most 200,000 rounds (96,283 and 158,241 at the defaults).
 //!
 //! # Two transactions call no billing service
 //!
@@ -519,7 +526,9 @@ mod service {
     ///
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
-    /// * `halving_time_sec` - Time it takes to halve the price when idle
+    /// * `halving_time_sec` - Time it takes to halve the price when idle:
+    ///   at most 3,818 seconds (the head of this file, "WHAT THAT COSTS
+    ///   IN `vserver`")
     #[action]
     fn net_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         unimplemented!()
@@ -572,7 +581,9 @@ mod service {
     ///
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
-    /// * `halving_time_sec` - Time it takes to halve the price when idle
+    /// * `halving_time_sec` - Time it takes to halve the price when idle:
+    ///   at most 3,818 seconds (the head of this file, "WHAT THAT COSTS
+    ///   IN `vserver`")
     #[action]
     fn cpu_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         unimplemented!()
@@ -1122,7 +1133,7 @@ pub struct DiskParams {
     /// over the threshold, in seconds.
     pub surge_doubling_sec: u32,
     /// The time in which the surge multiplier halves while the rate is
-    /// under the idle threshold, in seconds.
+    /// under the idle threshold, in seconds: at most 4,545.
     pub surge_halving_sec: u32,
     /// The window of an account's own average: what it took decays by
     /// `1 - 1/window` a block.

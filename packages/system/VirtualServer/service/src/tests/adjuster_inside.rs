@@ -25,20 +25,26 @@
 //!   block, are the figures the old service gave for the same run;
 //! * THE OLD SERVICE IS NOT ON THE CHAIN the three prices move on;
 //! * WHAT A PAGE READS STILL ANSWERS: a price, the thresholds and the
-//!   rates, from the rows the setters write.
+//!   rates, from the rows the setters write;
+//! * A FALL IS NEVER LONGER THAN THE SETTERS LET IT BE: a halving time
+//!   at whose rate a value would need more than 200,000 rounds to fall
+//!   from the largest there is to its floor is refused, and the first
+//!   billed transaction after a quiet time long enough for all three
+//!   to fall that far is applied.
 //!
 //! The arithmetic itself is held in `adjuster.rs`'s own tests
 //! (`tests/adjuster.rs`), which are the old service's.
 
-use super::disk::{ask, block_being_built, buy, set_params, setup, surge, ALICE};
+use super::disk::{ask, block_being_built, buy, pricing, set_params, setup, surge, ALICE};
 use super::helpers::{buy_fuel, push_actions, rows_under, ISSUER};
+use crate::tables::tables::{CapacityPricingTable, RateLimitPricingTable};
 use crate::Wrapper;
 use psibase::services::token_types::{Quantity, TID};
 use psibase::services::virtual_server::{DiskParams, SURGE_FLOOR};
 use psibase::services::{nft, transact};
 use psibase::{
     account, code_key, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, CodeRow, DbId,
-    InnerTraceEnum, MethodNumber, Push, ServiceWrapper, TransactionTrace,
+    InnerTraceEnum, MethodNumber, MicroSeconds, Push, ServiceWrapper, Table, TransactionTrace,
 };
 use serde_json::Value;
 
@@ -624,8 +630,9 @@ fn a_price_and_its_settings_are_told_as_the_setters_left_them(
 // risen, would stay where it is for good; with a rate of 0 for its rise
 // it would never answer congestion. Each setter refuses such a time for
 // each of the two: of bandwidth and of CPU (one check, two actions), and
-// of the disk's surge. And each takes the longest for both, and tells
-// them as they were set.
+// of the disk's surge. And each takes the longest as a doubling time,
+// and tells it as it was set. (A halving time is held to far less, by
+// the rounds a fall may take: the next test.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_doubling_or_halving_time_that_would_never_move_the_price_is_refused(
     chain: Chain,
@@ -691,10 +698,10 @@ fn a_doubling_or_halving_time_that_would_never_move_the_price_is_refused(
         "not refused in those words: {taken:?}: {too_long:#?}"
     );
 
-    // The longest is taken by each, for both times, and told.
-    own().net_rates(LONGEST, LONGEST).get()?;
-    own().cpu_rates(LONGEST, LONGEST).get()?;
-    set_params(&chain, surge_times(LONGEST, LONGEST));
+    // The longest is taken by each as a doubling time, and told.
+    own().net_rates(LONGEST, 1800).get()?;
+    own().cpu_rates(LONGEST, 1800).get()?;
+    set_params(&chain, surge_times(LONGEST, 3600));
     let told = gql(
         &chain,
         "query { networkPricing { doublingTimeSec halvingTimeSec } cpuPricing { doublingTimeSec halvingTimeSec } diskParams { surgeDoublingSec surgeHalvingSec } }",
@@ -709,7 +716,243 @@ fn a_doubling_or_halving_time_that_would_never_move_the_price_is_refused(
             num(&told["diskParams"]["surgeDoublingSec"]),
             num(&told["diskParams"]["surgeHalvingSec"]),
         ],
-        [longest; 6]
+        [longest, 1800, longest, 1800, longest, 3600]
     );
+    Ok(())
+}
+
+/// The longest halving times the setters take: of a price (its floor is
+/// 1) and of the disk surge (its floor is 1,000,000). At the rates they
+/// make, 182 and 153 parts per million a second, the largest value there
+/// is falls to the floor in 199,580 and 199,610 rounds; a second more
+/// makes 181 and 152, which need more than the 200,000 a fall may take
+/// (`adjuster::MAX_FALL_ROUNDS`; the counts are held with no chain, by
+/// `tests/roll.rs`).
+const LONGEST_PRICE_HALVING: u32 = 3_818;
+const LONGEST_SURGE_HALVING: u32 = 4_545;
+
+// A HALVING TIME AT WHOSE RATE A FALL WOULD TAKE TOO LONG IS REFUSED, in
+// words that say what falls and how many steps it may take
+// (gofractally/psibase#3478). A value falls in a loop of one round a
+// second of quiet time, where the figures of a block are brought up: in
+// the first billed transaction of a block, under `transact`'s run limit.
+// After a long quiet time the loop runs until the value is at its floor,
+// and at a rate slow enough it would outrun the limit and fail every
+// billed transaction from then on. So each setter of a halving time asks
+// what the worst fall at its rate counts to, from the largest value there
+// is to the floor of the record, and refuses one that passes 200,000
+// rounds: of bandwidth and of CPU (one check, two actions), and of the
+// disk's surge. And each takes the longest that does not, and tells it as
+// it was set.
+//
+// FAULTS this fails from: a setter that does not ask; a bound that moved
+// without these figures (the longest taken would be refused, or a second
+// more taken).
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_halving_time_whose_fall_would_take_too_long_is_refused(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    let token = setup(&chain);
+    fuel_the_setter(&chain, token);
+    let own = || chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE);
+    let surge_halving = |halving: u32| DiskParams {
+        surge_halving_sec: halving,
+        ..DiskParams::default()
+    };
+
+    // All are asked before any is looked at, so that a setter that takes
+    // such a time shows beside the others.
+    let too_slow = [
+        (
+            "net_rates",
+            "halving time must be short enough that the price falls",
+            own().net_rates(600, LONGEST_PRICE_HALVING + 1).trace,
+        ),
+        (
+            "cpu_rates",
+            "halving time must be short enough that the price falls",
+            own().cpu_rates(600, LONGEST_PRICE_HALVING + 1).trace,
+        ),
+        (
+            "set_disk_params",
+            "surge_halving_sec must be short enough that the surge falls",
+            own()
+                .set_disk_params(surge_halving(LONGEST_SURGE_HALVING + 1))
+                .trace,
+        ),
+    ]
+    .map(|(setter, words, trace)| (setter, words, trace.error_text().unwrap_or_default()));
+    println!("A HALVING TIME A SECOND TOO LONG: {too_slow:#?}");
+    let taken: Vec<&str> = too_slow
+        .iter()
+        .filter(|(_, words, error)| {
+            !(error.contains(words)
+                && error.contains("from its highest to its lowest in at most 200000 steps"))
+        })
+        .map(|(setter, _, _)| *setter)
+        .collect();
+    assert!(
+        taken.is_empty(),
+        "not refused in those words: {taken:?}: {too_slow:#?}"
+    );
+
+    // The longest is taken by each, and told.
+    own().net_rates(600, LONGEST_PRICE_HALVING).get()?;
+    own().cpu_rates(600, LONGEST_PRICE_HALVING).get()?;
+    set_params(&chain, surge_halving(LONGEST_SURGE_HALVING));
+    let told = gql(
+        &chain,
+        "query { networkPricing { halvingTimeSec } cpuPricing { halvingTimeSec } diskParams { surgeHalvingSec } }",
+    );
+    assert_eq!(
+        [
+            num(&told["networkPricing"]["halvingTimeSec"]),
+            num(&told["cpuPricing"]["halvingTimeSec"]),
+            num(&told["diskParams"]["surgeHalvingSec"]),
+        ],
+        [
+            LONGEST_PRICE_HALVING as u64,
+            LONGEST_PRICE_HALVING as u64,
+            LONGEST_SURGE_HALVING as u64
+        ]
+    );
+    Ok(())
+}
+
+// THE FIRST BILLED TRANSACTION AFTER THE THREE LONGEST FALLS THERE ARE IS
+// APPLIED, AND WHAT IT TOOK IS PRINTED (gofractally/psibase#3478). The
+// three halving times are the longest the setters take, the three values
+// are the largest there is, and the quiet time is long enough for each to
+// fall all the way: bandwidth and CPU 199,580 rounds each and the surge
+// 199,610, and one round more each, in the one call that brings the
+// figures up (`prestartTx`), before anything else of the transaction
+// runs. The transaction is applied, the three are at their floor after
+// it, and its time is printed beside that of the block's second billed
+// transaction, which brings nothing up.
+//
+// HOW THE THREE VALUES COME TO BE THE LARGEST THERE IS: written raw. No
+// run of blocks takes a price to 2^64 - 1 and leaves a chain on which
+// the next transaction can be paid for. So the three records are written
+// as no setter writes them, in the chain's state directly between two
+// blocks (`kv_put_bytes`, `commit_state`): each value at the largest,
+// with no use counted and none averaged, so that every block passed is a
+// quiet one. They are then read back as the service keeps them, so that a
+// key that is not the row's fails here.
+//
+// WHAT THIS DOES NOT SHOW: that the time is under `transact`'s run limit
+// on a node. THE TESTER MAY NOT HOLD A RUN TO THE LIMIT: whether it does
+// was not established where this was written, so that a pass here is not
+// yet a pass under the limit. The time is printed for whoever runs it to
+// judge, and a run on a node settles it.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn the_first_billed_transaction_after_the_three_longest_falls_is_applied(
+    mut chain: Chain,
+) -> Result<(), psibase::Error> {
+    // More than twice the rounds of a fall, in seconds: the tester makes
+    // two blocks of it, and the time is spread over both.
+    const QUIET_SECONDS: i64 = 500_000;
+    let token = setup(&chain);
+    fuel_the_setter(&chain, token);
+    chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+        .net_rates(600, LONGEST_PRICE_HALVING)
+        .get()?;
+    chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+        .cpu_rates(600, LONGEST_PRICE_HALVING)
+        .get()?;
+    set_params(
+        &chain,
+        DiskParams {
+            surge_halving_sec: LONGEST_SURGE_HALVING,
+            ..DiskParams::default()
+        },
+    );
+
+    // THE THREE VALUES AT THE LARGEST THERE IS, written raw.
+    fn key_of<T: Table<R>, R: psibase::TableRecord>(id: u8) -> Vec<u8> {
+        let mut key = psio::to_key(&(T::SERVICE, T::TABLE_INDEX));
+        key.push(0);
+        key.extend(psio::to_key(&id));
+        key
+    }
+    let price_row = |chain: &Chain, id: u8| {
+        chain
+            .open::<_, RateLimitPricingTable>()
+            .get_index_pk()
+            .get(&id)
+            .expect("a pricing row")
+    };
+    chain.finish_block();
+    // (CPU is the pricing table's row 0 and bandwidth its row 1)
+    for id in [0u8, 1] {
+        let mut row = price_row(&chain, id);
+        row.avg_usage = 0;
+        row.current_usage = 0;
+        row.adjuster.activity_count = 0;
+        row.adjuster.active_difficulty = u64::MAX;
+        chain.kv_put_bytes(
+            DbId::Service,
+            &key_of::<RateLimitPricingTable, _>(id),
+            &psio::to_pssz(&row),
+        );
+    }
+    let mut disk = pricing(&chain);
+    disk.surge.taken = 0;
+    disk.surge.avg_taken = 0;
+    disk.surge.multiplier = u64::MAX;
+    disk.surge.adjuster.activity_count = 0;
+    disk.surge.adjuster.active_difficulty = u64::MAX;
+    chain.kv_put_bytes(
+        DbId::Service,
+        &key_of::<CapacityPricingTable, _>(2),
+        &psio::to_pssz(&disk),
+    );
+    chain.commit_state();
+
+    // THE QUIET TIME, and the rows as the service keeps them: at the
+    // largest, with the rates of the longest halving times.
+    chain.start_block_after(MicroSeconds::from_ticks(QUIET_SECONDS * 1_000_000));
+    for id in [0u8, 1] {
+        let row = price_row(&chain, id);
+        assert_eq!(
+            (row.adjuster.active_difficulty, row.adjuster.decrease_ppm),
+            (u64::MAX, 182),
+            "pricing row {id}"
+        );
+    }
+    let kept = surge(&chain);
+    assert_eq!(
+        (kept.adjuster.active_difficulty, kept.adjuster.decrease_ppm),
+        (u64::MAX, 153)
+    );
+
+    // THE FIRST BILLED TRANSACTION OF THE BLOCK brings the three up, and
+    // the second brings nothing up.
+    let timed = |chain: &Chain| {
+        let started = std::time::Instant::now();
+        let trace = push_actions(chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
+        let took = started.elapsed().as_micros() as u64;
+        assert!(trace.error.is_none(), "{:?}", trace.error_text());
+        took
+    };
+    let first = timed(&chain);
+    let second = timed(&chain);
+    println!(
+        "THREE FALLS AT THEIR LONGEST (199,580 + 199,580 + 199,610 rounds, and 3): the first \
+         billed transaction of the block took {first} us, the second, which brings nothing \
+         up, {second} us"
+    );
+
+    // The three are at their floor, in the rows and as a page is told.
+    for id in [0u8, 1] {
+        assert_eq!(
+            price_row(&chain, id).adjuster.active_difficulty,
+            1,
+            "row {id}"
+        );
+    }
+    assert_eq!(surge(&chain).multiplier, SURGE_FLOOR);
+    assert_eq!(prices(&chain), (1, 1, 0));
     Ok(())
 }

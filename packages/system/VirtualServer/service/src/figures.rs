@@ -46,13 +46,21 @@
 //! service stores in a call of the billing interface: `transact` tells
 //! it in `system` of `finishTx`, and no account is charged for it.
 //!
-//! The roll itself is bounded whatever the number of blocks passed: at
-//! most 10,028 single steps and one closed step for each of the three
-//! figures (`roll.rs`, `MOST_SINGLE_STEPS`).
+//! The roll itself is bounded whatever the number of blocks passed and
+//! whatever the time: at most 10,028 single steps and one closed step
+//! for each of the three figures (`roll.rs`, `MOST_SINGLE_STEPS`), and
+//! in them at most 210,029 rounds of an adjuster's fall for each of the
+//! three figures ("The rounds of a fall", there). ITS TIME IS PART OF
+//! WHAT THE BLOCK'S FIRST PAYER IS BILLED: it is run time of that
+//! payer's transaction, under `transact`'s run limit. Nothing is added
+//! to a transaction for the bound: no call, no row, no byte recorded.
 //!
 //! ## What a stretch of blocks with no billed transaction loses
 //!
-//! The figures lose nothing: they are what a step at every block leaves.
+//! The figures lose nothing where its blocks came no more than a window
+//! of an adjuster apart: they are what a step at every block leaves.
+//! (After a stand-still the time beyond one window a block is taken in
+//! at the roll's end: `roll.rs`, "The time a single step is handed".)
 //! Two things that were written at every block's start are written once
 //! for the whole stretch, by the transaction that ends it:
 //!
