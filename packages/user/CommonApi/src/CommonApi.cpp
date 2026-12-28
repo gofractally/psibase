@@ -646,12 +646,23 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          return values;
       }
 
+      // THE COOKIES `keep` IS FOR (POST /common/set-host-cookie; KEEP WHAT
+      // STANDS, at the route): those that pages are MEANT to read, each by
+      // the name a body gives it (no prefix), whole and as written. A
+      // request with `keep` for any other name is refused. A name is put
+      // here when a cookie is made for scripts to read; one that scripts
+      // are not shown is never put here.
+      //   HOSTDB-KEY  the supervisor's client key, in a browser where a
+      //               cookie set by a server is the storage that lasts:
+      //               its pages read it in their own cookie text
+      constexpr std::string_view cookiesPagesRead[] = {"HOSTDB-KEY"};
+
       // What POST /common/set-host-cookie refuses a request with `keep`
       // for (KEEP WHAT STANDS, at the route), each in its own words
       constexpr std::string_view keepOwnHostWords =
           "Only a page of this host itself keeps what stands";
-      constexpr std::string_view keepHiddenWords =
-          "keep is not for the session's cookie or a value in transit";
+      constexpr std::string_view keepNotForWords =
+          "keep is only for a cookie that pages are meant to read";
       constexpr std::string_view keepHttpOnlyWords = "keep is not for an HttpOnly cookie";
       constexpr std::string_view keepRemovalWords =
           "keep removes nothing: a max age of 0 is refused with it";
@@ -1639,20 +1650,32 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // nothing in transit. It is no key of anybody's, and a page
             // told that it stands would take it for one.
             //
-            // THE ANSWER NAMES A COOKIE'S VALUE. So `keep` is taken only
-            // where the page that asks could read that value in its own
-            // cookie text, and is refused (400, and why) everywhere else:
+            // THE ANSWER NAMES A COOKIE'S VALUE, and the value that stands
+            // is set again as a cookie that scripts are shown. So `keep`
+            // is only for a cookie that pages read, asked for by a page
+            // that reads it, and is refused (400, and why) otherwise:
             //   - Only from a page of this very host. The supervisor's
             //     page may SET a cookie of any host, and is shown none of
-            //     them: answered here at another host it could ask for
-            //     every cookie of that host that scripts are not shown (a
-            //     value in transit at the vault's host, an admin's
-            //     session at the node's).
-            //   - Not for a cookie the node keeps from scripts: the
-            //     session's, and the slots of values in transit, which a
-            //     page of the host takes once and does not read.
+            //     them: a cookie that a host's pages read is for those
+            //     pages, and at another host the supervisor's page is
+            //     none of them.
+            //   - Only for a name on the list of the cookies that pages
+            //     are MEANT to read (cookiesPagesRead: `HOSTDB-KEY`, and
+            //     no other today). Every other name is refused in one
+            //     sentence, which names none of them.
+            //     A LIST OF NAMES, AND OF THOSE THAT ARE TAKEN. A request
+            //     does not say whether a cookie it carries was set
+            //     HttpOnly, and its own `httpOnly` is the asking script's
+            //     word for what is to be set, not the cookie's. A list of
+            //     the names that are refused would be open to every name
+            //     it does not know: a cookie that scripts are not shown,
+            //     added later or never listed (a value in transit at the
+            //     vault's host, an admin's session at the node's), would
+            //     be told to a script here and set again without
+            //     HttpOnly. So nothing is taken that is not named.
             //   - Not for a cookie that is to be HttpOnly: its value
-            //     would be in an answer a script reads.
+            //     would be in an answer a script reads. (No name on the
+            //     list is one; it is refused whatever the list holds.)
             // And where what stands cannot be told, or would be undone:
             //   - Not with a max age of 0. That removes, and with another
             //     value standing it would remove the value to be kept.
@@ -1685,8 +1708,9 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                };
                if (!fromOwnHost(request))
                   return refuse(keepOwnHostWords);
-               if (data.name == "SESSION" || data.name.starts_with("TRANSIT-"))
-                  return refuse(keepHiddenWords);
+               if (std::ranges::none_of(cookiesPagesRead, [&](std::string_view listed)
+                                        { return listed == data.name; }))
+                  return refuse(keepNotForWords);
                if (data.httpOnly)
                   return refuse(keepHttpOnlyWords);
                if (data.maxAge == 0)
