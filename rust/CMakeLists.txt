@@ -1532,8 +1532,13 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 # transfers: every checkpoint is attested on every node with the id of the
 # node's own set; six of seven still attest. With the attested join: an
 # eighth node that trusts the chain's first block alone. Then `rotate`
-# (three CFT producers change every key at once: the checkpoints around the
-# change are attested, gofractally/psibase#2496) and `stopall` (seven BFT
+# (three CFT producers get keys of their own, and then one of them takes
+# another by its own takeKey: each producer takes a key at most once in the
+# run, one after another, and no action changes every key at once any more,
+# as gofractally/psibase#2496 ran it; the checkpoints around the change are
+# attested. The phase was turned to this by reading on 27 December 2026 and
+# has not run since: its first run is the next Linux build that registers
+# this test) and `stopall` (seven BFT
 # producers stopped one by one and started: one term, all sign,
 # gofractally/psibase#2479); the two take about 3.5 minutes together.
 add_test(
