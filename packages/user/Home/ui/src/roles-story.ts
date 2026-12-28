@@ -53,11 +53,11 @@ const wrongPage = new Map<string, string>();
 /** (The dummy's own hand: an account whose set of keys takes more than the one the story's vault holds.) */
 const needsKeys = new Map<string, number>();
 /**
- * THE STORY'S KEYS, as a layer answers one (roles-core.ts `RoleKey`): the id of a made-up checker's code beside the
- * key. Whose key it is is told by the story's own key bytes (the letters `key-of-<account>`; `#2`: the account's
- * second key), which only the story reads.
+ * THE STORY'S KEYS, as a layer answers one (roles-core.ts `RoleKey`): the hash of a made-up checker's code, all 64
+ * digits of one (the same sixteen, four times: no code has it), beside the key. Whose key it is is told by the
+ * story's own key bytes (the letters `key-of-<account>`; `#2`: the account's second key), which only the story reads.
  */
-const STORY_CHECKER = "5701e5c0de000001";
+const STORY_CHECKER = "5701e5c0de000001".repeat(4);
 const KEY_OF = "key-of-";
 const hexOf = (text: string): string => Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, "0")).join("");
 const textOf = (hex: string): string => new TextDecoder().decode(Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16)));

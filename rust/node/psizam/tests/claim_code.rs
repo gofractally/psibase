@@ -680,7 +680,7 @@ fn vector_cases() -> Vec<Case> {
 /// parameter, a result, a local, a global and the result of a block; each
 /// of i32 and i64 in each of the other four places, accepted, so what is
 /// refused there is the type and not the place; funcref in each of the
-/// nine places, accepted, so the types that code named by its id may write
+/// nine places, accepted, so the types that code named by its hash may write
 /// are not the two integer types alone; externref in each of the nine,
 /// refused by admission, and where a reference type and no other is
 /// written (a table of externref, an element segment that writes the type,

@@ -2,12 +2,12 @@
 //
 // The record is asked with ONE query, prepared when the page is built (./queries/record.graphql, against the schema
 // the service publishes: packages/system/AuthSig/schema.bin) and POSTed to the service's `/pql`. The answer is packed
-// bytes, read here as values: beside every key, `checker` is the 8 bytes of the id of the code that checks the key's
-// signatures and `key` the key's DER bytes. Neither is text, and nothing here makes text of an id.
+// bytes, read here as values: beside every key, `checker` is the hash of the code that checks the key's signatures,
+// all 32 bytes of it, and `key` the key's DER bytes. Neither is text, and nothing here makes text of a hash.
 //
 // Every reader of the record in this package asks through here (the host's check: host/key-ids.ts; the key
 // directory's doors: host/publish-roots-doors.ts; the sign-in pages: sign-in/device.ts), so the bytes of
-// packages/system/AuthSig/test/vectors/record-pql.json hold all of them (./auth-record.test.ts). What a checker's 8
+// packages/system/AuthSig/test/vectors/record-pql.json hold all of them (./auth-record.test.ts). What a checker's
 // bytes are to a claim is said in one other place, ./stored-checker.ts.
 //
 // (It imports the account codec's source, the prepared query and its small run time: the sign-in pages take it with
@@ -19,7 +19,7 @@ import { requestsQuery } from "./generated/requests.pql";
 
 /** The record of one account, as the prepared query's answer gives it. */
 export type AuthRecord = NonNullable<RecordData["account"]>;
-/** One key of a record: the id of its checker's code (8 bytes), the key (DER), its number. */
+/** One key of a record: the hash of its checker's code (32 bytes), the key (DER), its number. */
 export type RecordKey = { checker: Uint8Array; key: Uint8Array; seq: bigint };
 
 /** The service that keeps an account's keys. */
@@ -69,7 +69,7 @@ export const requestsOf = (answer: Uint8Array): { id: number }[] | null => {
 /**
  * EVERY KEY THE RECORD HOLDS: the owner key, the key its devices sign with, the two keys of a change that waits,
  * and each owner key that was replaced and still counts. A signature of any of them may be the account's, so a
- * claim for any of them carries the id beside it.
+ * claim for any of them carries the hash beside it.
  */
 export const keysOf = (record: AuthRecord): RecordKey[] => [
     record.owner,

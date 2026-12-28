@@ -28,8 +28,8 @@ pub use keys::{
     verify_prehashed, PrivateKey, VerifyError,
 };
 pub use prover::{
-    answers_for, check_verifier, CheckedProver, CompoundProver, FixedProver, NativeEcdsaVerifier,
-    ProofVerifier, Prover, VerifyProver,
+    answers_for, check_verifier, CheckedProver, CompoundProver, FixedProver, HeldKey,
+    NativeEcdsaVerifier, ProofVerifier, Prover, VerifyProver,
 };
 pub use secrets::Secrets;
 pub use software::{prover_from_key_option, OpenSSLProver, SoftwareProver};

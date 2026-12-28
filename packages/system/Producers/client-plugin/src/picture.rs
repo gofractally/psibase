@@ -370,7 +370,7 @@ impl Picture {
                 ProducersUi::CandidateSet {
                     account,
                     endpoint,
-                    keyService,
+                    keyVerifier,
                     keyId,
                     proven,
                     finality,
@@ -390,7 +390,7 @@ impl Picture {
                         return Fold::Lost("a candidate's key was not read");
                     }
                     held.endpoint = endpoint.0;
-                    held.keyService = keyService;
+                    held.keyVerifier = keyVerifier.to_vec();
                     held.proven = proven;
                     held.finality = finality;
                     changed = true;

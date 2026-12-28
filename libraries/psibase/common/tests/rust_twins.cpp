@@ -503,7 +503,8 @@ namespace
       // Core records that hold byte sequences.
       const Action action{AccountNumber{"alice"}, AccountNumber{"tokens"}, MethodNumber{"credit"},
                           bytes};
-      const Claim  claim{AccountNumber{"verify-k1"}, bytes};
+      // (a claim names its code by the 32 bytes of the code's hash)
+      const Claim  claim{digest, bytes};
       // (a sample of the form: the bytes are no stream, and nothing here inflates them)
       const GenesisService genesisService{AccountNumber{"transact"}, 3, 1, 1, 9, bytes};
       const Producer       producer{AccountNumber{"prod1"}, claim};
@@ -514,10 +515,12 @@ namespace
                                 GenesisActionData{"boot", {genesisService}, true},
                                 GenesisActionData{"", {}, false}});
       f.add<Claim>("Claim", {Claim{}, claim});
-      // A producer whose finality key is another than its block key, and a
+      // A producer with a finality key beside its block key, and a
       // consensus that proves finality by one aggregated signature
-      // (gofractally/psibase#2399)
-      const Claim    finalityClaim{AccountNumber{"verify-bls"}, bytes};
+      // (gofractally/psibase#2399). In these lines the finality claim has
+      // the same hash and the same bytes as the block key's: what is
+      // shown is the member's place.
+      const Claim    finalityClaim{digest, bytes};
       const Producer finalityProducer{AccountNumber{"prod2"}, claim, finalityClaim};
       f.add<Producer>("Producer", {Producer{}, producer, finalityProducer});
       f.add<CftConsensus>("CftConsensus", {CftConsensus{}, CftConsensus{{producer, Producer{}}}});
@@ -530,7 +533,7 @@ namespace
            Consensus{BftConsensus{{finalityProducer}},
                      {BlockHeaderAuthAccount{AccountNumber{"verify-bls"}, digest, 1, 1}},
                      {},
-                     AccountNumber{"verify-bls"}}});
+                     digest}});
       f.add<BlockHeaderAuthAccount>(
           "BlockHeaderAuthAccount",
           {BlockHeaderAuthAccount{}, BlockHeaderAuthAccount{AccountNumber{"verify-k1"}, digest, 1, 1}});

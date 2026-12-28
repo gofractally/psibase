@@ -23,8 +23,12 @@
 import { verifierForKeyType } from "../../../../user/CommonApi/common/packages/common-lib/src/verifier.ts";
 import type { Panel, Slot } from "./hooks";
 
-/** A format a key can have: the service that verifies its signatures, and where that service is in this repository. */
-export type KeyFormat = { id: string; name: string; verifier: string; source: string; quantum: boolean };
+/**
+ * A format a key can have: the account of the service that verifies its signatures (its checker account, a NAME: no
+ * claim is made of it, and a claim names its checker by the hash of the code), and where that service is in this
+ * repository.
+ */
+export type KeyFormat = { id: string; name: string; checkerAccount: string; source: string; quantum: boolean };
 /**
  * The formats of the network, in the order a person is shown them. (A second checker account of a type is not a
  * format; verify-bls keys are not account keys.) THE CHECKER ACCOUNT OF A FORMAT THE ONE TABLE HAS (common-lib
@@ -33,11 +37,11 @@ export type KeyFormat = { id: string; name: string; verifier: string; source: st
  * of what is to come, and no claim reads any of these names.
  */
 export const KEY_FORMATS: KeyFormat[] = [
-    { id: "k1", name: "k1", verifier: verifierForKeyType("secp256k1"), source: "packages/system/VerifyK1", quantum: false },
-    { id: "r1", name: "r1", verifier: verifierForKeyType("secp256r1"), source: "packages/system/VerifyR1", quantum: false },
-    { id: "p384", name: "P-384", verifier: verifierForKeyType("secp384r1"), source: "packages/system/VerifyP384", quantum: false },
-    { id: "mldsa", name: "ML-DSA", verifier: "verify-mld", source: "packages/system/VerifyMlDsa", quantum: true },
-    { id: "falcon", name: "Falcon", verifier: "verify-fn5", source: "packages/system/VerifyFalcon", quantum: true },
+    { id: "k1", name: "k1", checkerAccount: verifierForKeyType("secp256k1"), source: "packages/system/VerifyK1", quantum: false },
+    { id: "r1", name: "r1", checkerAccount: verifierForKeyType("secp256r1"), source: "packages/system/VerifyR1", quantum: false },
+    { id: "p384", name: "P-384", checkerAccount: verifierForKeyType("secp384r1"), source: "packages/system/VerifyP384", quantum: false },
+    { id: "mldsa", name: "ML-DSA", checkerAccount: "verify-mld", source: "packages/system/VerifyMlDsa", quantum: true },
+    { id: "falcon", name: "Falcon", checkerAccount: "verify-fn5", source: "packages/system/VerifyFalcon", quantum: true },
 ];
 export const QUANTUM_TAG = "quantum-resistant";
 
@@ -137,7 +141,7 @@ const keyList = (current: string) => {
     const now = KEY_FORMATS.find((format) => format.id === current)!;
     const options = KEY_FORMATS.map(
         (format) =>
-            `<button type="button" role="option" data-format="${format.id}" data-name="${format.name}" data-verifier="${format.verifier}" data-fingerprint="${FINGERPRINTS[format.id]}" aria-selected="${format.id === current}"><span>${format.name}</span>${format.quantum ? `<span class="tag">${QUANTUM_TAG}</span>` : ""}<span class="check" aria-hidden="true">✓</span></button>`,
+            `<button type="button" role="option" data-format="${format.id}" data-name="${format.name}" data-checker-account="${format.checkerAccount}" data-fingerprint="${FINGERPRINTS[format.id]}" aria-selected="${format.id === current}"><span>${format.name}</span>${format.quantum ? `<span class="tag">${QUANTUM_TAG}</span>` : ""}<span class="check" aria-hidden="true">✓</span></button>`,
     ).join("");
     return `
 <h3>Keys</h3>

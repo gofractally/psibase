@@ -92,7 +92,7 @@ fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
 /// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`): which checker account holds which code
 /// now. It is read each time a new key is to be made a member and never kept. The answer's bytes have one
 /// reader, the library's (`psibase::Checkers::of_bytes`): it is called here, and nothing else in this plugin
-/// reads them. A read that fails, or an answer the reader refuses, is no list: no key is given an id then.
+/// reads them. A read that fails, or an answer the reader refuses, is no list: no key is given a checker then.
 fn current_checkers() -> Result<psibase::Checkers, Error> {
     let answer = Server::get_bytes("/common/checkers")?;
     psibase::Checkers::of_bytes(&answer).map_err(|why| {
@@ -104,11 +104,11 @@ fn current_checkers() -> Result<psibase::Checkers, Error> {
 }
 
 /// THE ACCOUNT'S OWN KEYS AS THE HOST'S CLAIMS: what `wrap` answers where this device holds enough of them.
-/// Each of `keys` is a key of the record with the id of its checker's code AS THE RECORD HOLDS IT (`logic::
-/// key_members`: the id stored with the key, which need not be the id of the code any checker account holds
-/// now). The 8 bytes go into the host's claim as they are, beside the key, and nothing else does: no id is
-/// worked out here from a key's type or from a name.
-fn own_key_claims(keys: Vec<(psibase::CodeId, Vec<u8>)>) -> Vec<Claim> {
+/// Each of `keys` is a key of the record with the hash of its checker's code AS THE RECORD HOLDS IT
+/// (`logic::key_members`: the hash stored with the key, which need not be that of the code any checker
+/// account holds now). The 32 bytes go into the host's claim as they are, beside the key, and nothing else
+/// does: no hash is worked out here from a key's type or from a name.
+fn own_key_claims(keys: Vec<(psibase::Checksum256, Vec<u8>)>) -> Vec<Claim> {
     keys.into_iter()
         .map(|(checker, raw_data)| Claim {
             checker: checker.to_vec(),
@@ -288,7 +288,7 @@ impl Api for AuthMulti {
                 label: m.label,
             })
             .collect();
-        // A NEW KEY (handed in with no checker) is given the id of the code
+        // A NEW KEY (handed in with no checker) is given the hash of the code
         // its type's checker account holds now. The node's list is read
         // only where there is one; a key that came with its checker is
         // taken as it was read.
@@ -417,14 +417,14 @@ bindings::export!(AuthMulti with_types_in bindings);
 
 #[cfg(test)]
 mod tests {
-    /// THE FAULT: a key of the account claimed under another id than the one the record holds with it
-    /// (the id of the code a checker account holds now, a constant, an account's number), or its bytes
-    /// changed. The ids here are of no checker account's code: they are the record's, and the claims
-    /// carry exactly them, each beside its own key.
+    /// THE FAULT: a key of the account claimed under another hash than the one the record holds with it
+    /// (the hash of the code a checker account holds now, a constant, an account's number, a part of
+    /// the 32 bytes), or its bytes changed. The hashes here are of no checker account's code: they are
+    /// the record's, and the claims carry exactly them, all 32 bytes, each beside its own key.
     #[test]
-    fn the_accounts_own_keys_are_claimed_under_the_ids_the_record_holds() {
-        let first = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
-        let second = [0xe2, 0x9a, 0x04, 0x51, 0x00, 0xb7, 0x66, 0x1c];
+    fn the_accounts_own_keys_are_claimed_under_the_hashes_the_record_holds() {
+        let first: [u8; 32] = std::array::from_fn(|at| 0x8f ^ (at as u8).wrapping_mul(29));
+        let second: [u8; 32] = std::array::from_fn(|at| 0xe2 ^ (at as u8).wrapping_mul(53));
         let record = serde_json::json!({ "members": [
             { "account": "alice", "level": "approve", "checker": null, "key": null },
             { "level": "approve", "checker": first, "key": "0aff10" },

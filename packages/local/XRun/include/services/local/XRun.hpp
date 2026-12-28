@@ -14,6 +14,10 @@ namespace LocalService
       // the run id and a TransactionTrace and MUST call finish.
       //
       // The action SHOULD be idempotent, as it may be run more than once.
+      //
+      // Not in the mode `verify`: that is refused here and in postFor ("a
+      // verify run is posted by verify"). A verify run has sender 0 and
+      // names its code by hash, and `verify`, below, alone forms one.
       std::uint64_t post(psibase::RunMode      mode,
                          psibase::Action       action,
                          psibase::MicroSeconds maxTime,
@@ -34,7 +38,9 @@ namespace LocalService
                             psibase::MethodNumber  callback);
       // Schedules a verify action for execution and returns the run id. The
       // callback will be passed the run id and a TransactionTrace and MUST
-      // call finish.
+      // call finish. The action is the entry of the claim's code, formed by
+      // the library (`psibase::makeVerify`): the claim names its code by
+      // the code's whole hash.
       std::uint64_t verify(psibase::Checksum256  transactionHash,
                            psibase::Claim        claim,
                            std::vector<char>     proof,

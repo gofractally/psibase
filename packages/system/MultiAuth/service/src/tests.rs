@@ -44,7 +44,7 @@ pub fn public(key: &SigningKey) -> Vec<u8> {
 }
 
 /// The claim a transaction carries for `key`, and the form a member that
-/// is this key is stored in. Its 8 bytes are THE ID OF THE CODE the key
+/// is this key is stored in. Its 32 bytes are THE HASH OF THE CODE the key
 /// type's checker account holds on this chain now, read from the chain as
 /// a signer reads it (doc/consensus/claims-build.md, 3.3 and 3.4): never
 /// the checker account's number, which names no code.
@@ -55,7 +55,7 @@ pub fn claim(chain: &Chain, key: &SigningKey) -> Claim {
         .unwrap()
         .expect("the checker of the key's type holds code on this chain");
     Claim {
-        service: AccountNumber::new(u64::from_le_bytes(code_id(&code.codeHash))),
+        verifier: code.codeHash,
         rawData: public(key).into(),
     }
 }
@@ -81,8 +81,8 @@ pub fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> Transa
         claims: keys.iter().map(|k| claim(chain, k)).collect(),
     };
     chain.fill_tapos(&mut tx, 2);
-    // (A claim names code by its id here, and no need goes by an id: the
-    // budget is for the verifier of each key's type.)
+    // (A claim names code by its hash here, and no need goes by a hash:
+    // the budget is for the verifier of each key's type.)
     let verifiers: Vec<_> = keys
         .iter()
         .map(|k| psibase::verifier_for(&public(k)).unwrap())

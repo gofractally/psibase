@@ -39,6 +39,7 @@ RANGE=${RANGE:-8}
 PACKAGES=${PACKAGES:-DevDefault Merkle Relay Bridge}
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca-lvh}
 BUILD=$(cd "$BUILD" && pwd -P)
+REPO=$(cd "$(dirname "$0")/../../../.." && pwd -P)
 NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
 PSIBASE=$BUILD/rust/release/psibase
 [ -x "$NODE" ] && [ -x "$PSIBASE" ] || { echo "no node at $NODE or no psibase at $PSIBASE" >&2; exit 1; }
@@ -105,10 +106,25 @@ boot() { # name host port
     P boot $api -p prod --block-key "$dir/block.key" $src $PACKAGES > "$dir/boot.log" 2>&1 ||
         { echo "boot of chain $name failed; see $dir/boot.log" >&2; kill $pid; exit 1; }
     sleep 5
-    # The key as the chain has it: the producer's claim.
+    # The key as the node answers it: the word of its type (the name of the
+    # type's checker account) and its bytes. No claim yet.
     curl -sS --unix-socket "$dir/socket" "http://x-admin.$host/native/admin/keys" > "$dir/keys.json"
+    # THE PRODUCER'S CLAIM names the code that checks the key by the hash of
+    # that code, all 32 bytes: the hash the node's list gives for the type's
+    # checker account now (GET /common/checkers, 40 bytes an entry), read by
+    # the reader of the node's tests in Python. No list, or no entry for the
+    # account: no claim, and the script ends.
+    curl -sS --unix-socket "$dir/socket" "http://$host/common/checkers" > "$dir/checkers.bin"
     local claim
-    claim=$(python3 -c "import json,sys;k=json.load(open('$dir/keys.json'))[0];print(json.dumps({'service':k['service'],'rawData':k['rawData']}))")
+    claim=$(PYTHONPATH="$REPO/programs/psinode/tests:$REPO/external/psio/python/src" python3 -c "
+import json, psibase
+key = json.load(open('$dir/keys.json'))[0]
+held = psibase.unpack_checkers(open('$dir/checkers.bin', 'rb').read())
+code_hash = held.get(psibase.AccountNumber.parse(key['service']))
+if code_hash is None:
+    raise SystemExit('the node lists no code for ' + key['service'])
+print(json.dumps({'verifier': code_hash.hex(), 'rawData': key['rawData']}))") ||
+        { echo "chain $name: no claim could be formed for the producer's key; see $dir/checkers.bin" >&2; kill $pid; exit 1; }
     # ONE CHANGE OF CONSENSUS AT A TIME: wait until none is pending before
     # asking for the next (asked of the chain, not slept).
     settled() { # what: waits until merkle+1 says no change is pending (and, with "bft", that the consensus is BFT)

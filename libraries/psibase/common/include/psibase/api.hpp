@@ -90,10 +90,12 @@ namespace psibase
       /// subjective calls in the same transaction will be instantiated again.
       runModeCallback = 2,
 
-      /// The run mode `verify`: the node runs the code an id names, as it
+      /// The run mode `verify`: the node runs the code a hash names, as it
       /// runs the code a transaction's claim names
       /// (doc/consensus/claims-build.md, 3.5). The callee is no account:
-      /// `service` is the id of stored code, as a number.
+      /// the action is an action by hash, `service` 0 and the 32 bytes of
+      /// the code's hash before the arguments (`actionByHash`,
+      /// psibase/serviceEntry.hpp; H.5).
       ///
       /// Asked through [checkerAccepts] (psibase/checker.hpp) and through
       /// nothing else of the SDK: what such code answered is taken for a

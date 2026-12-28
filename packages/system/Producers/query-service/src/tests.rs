@@ -112,10 +112,9 @@ fn keyed_candidate(chain: &Chain, account: AccountNumber, key: &SigningKey) -> C
         .unwrap()
         .as_bytes()
         .to_vec();
-    let claim = Claim {
-        service: verifier_for(&public).unwrap(),
-        rawData: public.into(),
-    };
+    // (A claim names the code that checks it by the code's hash, read
+    // on the chain: the code the key type's checker account holds.)
+    let claim = chain.key_claim(&public);
     let signature: Signature = key
         .sign_prehash(&candidate_key_digest(account, &claim))
         .unwrap();
@@ -299,7 +298,7 @@ fn key_id(claim: &Claim) -> Value {
 fn keyless_seat(account: AccountNumber) -> Value {
     json!({
         "account": account.to_string(),
-        "keyService": "",
+        "keyVerifier": bytes(&[0; 32]),
         "keyId": key_id(&Claim::default()),
         "key": bytes(&[]),
     })
@@ -671,8 +670,8 @@ fn the_network_is_the_set_in_force_and_the_pending_one(
         answer(
             chain,
             Some(STRANGER),
-            "{ network { bft needed maxProducers producers { account keyService keyId key } \
-             pending { sinceBlock bft producers { account keyService keyId key } } } }",
+            "{ network { bft needed maxProducers producers { account keyVerifier keyId key } \
+             pending { sinceBlock bft producers { account keyVerifier keyId key } } } }",
         )["network"]
             .clone()
     };
@@ -691,7 +690,7 @@ fn the_network_is_the_set_in_force_and_the_pending_one(
     candidate(&chain, C);
     let keyed_seat = json!({
         "account": B.to_string(),
-        "keyService": claim.service.to_string(),
+        "keyVerifier": bytes(&claim.verifier),
         "keyId": key_id(&claim),
         "key": bytes(&claim.rawData),
     });
@@ -750,7 +749,7 @@ fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::E
     candidate(&chain, C);
     let one = |chain: &Chain, account: AccountNumber| {
         let query = format!(
-            "{{ candidate(account: \"{account}\") {{ account endpoint keyService keyId key \
+            "{{ candidate(account: \"{account}\") {{ account endpoint keyVerifier keyId key \
              proven finality producer }} }}"
         );
         answer(chain, Some(STRANGER), &query)["candidate"].clone()
@@ -759,7 +758,7 @@ fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::E
         json!({
             "account": B.to_string(),
             "endpoint": address(B),
-            "keyService": claim.service.to_string(),
+            "keyVerifier": bytes(&claim.verifier),
             "keyId": key_id(&claim),
             "key": bytes(&claim.rawData),
             "proven": true,
@@ -773,7 +772,7 @@ fn a_candidate_is_answered_whole(chain: psibase::Chain) -> Result<(), psibase::E
         json!({
             "account": C.to_string(),
             "endpoint": address(C),
-            "keyService": "",
+            "keyVerifier": bytes(&[0; 32]),
             "keyId": key_id(&Claim::default()),
             "key": bytes(&[]),
             "proven": false,
@@ -942,8 +941,11 @@ fn a_script_asks_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
     // programs/psinode/tests/psinode.py, `get_producers`; and
     // rust/node/psinode-http/live/http_diff.py
     const SETS: &str = "{ network { producers { account } pending { producers { account } } } }";
-    // rust/node/psinode/live/sync_live.py
-    const KEYS: &str = "{ network { producers { account keyService } } }";
+    // rust/node/psinode/live/sync_live.py: the code of a seat's key, and
+    // then the account the chain's record lists that code under (the
+    // hash as a query's text gives bytes: hex digits)
+    const KEYS: &str = "{ network { producers { account keyVerifier } } }";
+    let code_account = |hash: &[u8]| format!("{{ codeAccount(hash: {}) }}", bytes_arg(hash));
     // packages/user/Bridge/live/demo.sh
     const PENDING: &str = "query { network { pending { sinceBlock } } }";
 
@@ -989,9 +991,13 @@ fn a_script_asks_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(
         text(KEYS, Some(B))["data"]["network"]["producers"],
         json!([
-            {"account": A.to_string(), "keyService": ""},
-            {"account": B.to_string(), "keyService": claim.service.to_string()},
+            {"account": A.to_string(), "keyVerifier": bytes(&[0; 32])},
+            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier)},
         ])
+    );
+    assert_eq!(
+        text(&code_account(&claim.verifier), Some(B))["data"],
+        json!({"codeAccount": verifier_for(&claim.rawData).unwrap().to_string()})
     );
 
     for query in [SETS, KEYS, PENDING] {
@@ -1027,7 +1033,7 @@ fn the_trees_readers_ask_in_text(chain: psibase::Chain) -> Result<(), psibase::E
     const WALK: &str = include_str!("../../../../local/XAdmin/ui/e2e/production-walk.mjs");
 
     // The walk of the node's admin page: the producer and its block key.
-    const KEYS: &str = "{ network { producers { account keyService key } } }";
+    const KEYS: &str = "{ network { producers { account keyVerifier key } } }";
 
     for (reader, file, text) in [("the walk of the admin page", WALK, KEYS)] {
         assert!(file.contains(text), "{reader} does not ask: {text}");
@@ -1051,7 +1057,7 @@ fn the_trees_readers_ask_in_text(chain: psibase::Chain) -> Result<(), psibase::E
     assert_eq!(
         text(KEYS, Some(B))["data"],
         json!({"network": {"producers": [
-            {"account": A.to_string(), "keyService": "", "key": []},
+            {"account": A.to_string(), "keyVerifier": bytes(&[0; 32]), "key": []},
         ]}})
     );
 
@@ -1061,8 +1067,8 @@ fn the_trees_readers_ask_in_text(chain: psibase::Chain) -> Result<(), psibase::E
     assert_eq!(
         text(KEYS, Some(B))["data"],
         json!({"network": {"producers": [
-            {"account": A.to_string(), "keyService": "", "key": []},
-            {"account": B.to_string(), "keyService": claim.service.to_string(), "key": bytes(&claim.rawData)},
+            {"account": A.to_string(), "keyVerifier": bytes(&[0; 32]), "key": []},
+            {"account": B.to_string(), "keyVerifier": bytes(&claim.verifier), "key": bytes(&claim.rawData)},
         ]}})
     );
 
@@ -1504,6 +1510,71 @@ fn frozen_is_the_record_of_a_decision(chain: psibase::Chain) -> Result<(), psiba
     assert_eq!(frozen(STRANGER), Value::Null);
     propose(&chain, A, Change::Unfreeze(X));
     assert_eq!(frozen(X), Value::Null);
+    Ok(())
+}
+
+/// Q19. THE ACCOUNT OF A KEY'S CODE IS READ FROM THE CHAIN'S RECORD,
+/// WHEN IT IS ASKED. What is answered of a key names its code by the 32
+/// bytes its claim holds (`keyVerifier`), which never change while the
+/// claim stands. Under which account the record lists that code is
+/// another question, with an answer of its time: `codeAccount`.
+///
+/// B registers a key. Its code is listed under the key type's checker
+/// account. That account then loses its mark: once the record no longer
+/// lists the code, `codeAccount` answers none for it, and what is
+/// answered of B's key is what it was, byte for byte. A hash no code has
+/// is answered none; one that is not 32 bytes is refused; nobody is
+/// told to sign in.
+///
+/// Faults it catches: the account of a key's code answered from
+/// anything but the record at the time (a name kept from the
+/// registration, which the record no longer has); a key's code answered
+/// as something that changes with the record.
+#[psibase::test_case(packages("Producers"))]
+fn the_account_of_a_keys_code_is_the_records_at_the_time(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::setcode;
+    settle(&chain);
+    chain.new_account(STRANGER)?;
+    let claim = keyed_candidate(&chain, B, &key(2));
+    let checker = verifier_for(&claim.rawData).unwrap();
+    let account_of = |hash: &[u8]| {
+        let query = format!("{{ codeAccount(hash: {}) }}", bytes_arg(hash));
+        ask(&chain, Some(STRANGER), &query)
+    };
+    let key_of_b = || {
+        let query = format!("{{ candidate(account: \"{B}\") {{ keyVerifier keyId key proven }} }}");
+        answer(&chain, Some(STRANGER), &query)["candidate"].clone()
+    };
+    let registered = key_of_b();
+    assert_eq!(registered["keyVerifier"], bytes(&claim.verifier));
+
+    assert_eq!(
+        account_of(&claim.verifier)["data"],
+        json!({"codeAccount": checker.to_string()})
+    );
+    assert_eq!(account_of(&[9; 32])["data"], json!({"codeAccount": null}));
+    refused(
+        account_of(&claim.verifier[..31]),
+        "the hash of code is 32 bytes",
+    );
+    let query = format!("{{ codeAccount(hash: {}) }}", bytes_arg(&claim.verifier));
+    refused(ask(&chain, None, &query), SIGN_IN);
+
+    // THE LISTING CHANGES AFTER THE REGISTRATION: the checker's account
+    // loses its mark (no producer's seat has a key of it, so the node
+    // lets it go), and the record that follows does not list its code.
+    setcode::Wrapper::push_from(&chain, setcode::SERVICE)
+        .setFlags(checker, 0)
+        .get()?;
+    settle(&chain);
+    settle(&chain);
+    assert_eq!(
+        account_of(&claim.verifier)["data"],
+        json!({"codeAccount": null})
+    );
+    assert_eq!(key_of_b(), registered, "what is answered of the key");
     Ok(())
 }
 

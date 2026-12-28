@@ -62,7 +62,7 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
                 active = undefined;
             }
             if (!active) throw new Error(failure("host", "the account's key could not be read"));
-            // (What the record answered beside the key, as it came: its checker's 8 bytes. A claim's bytes are made of it in ../stored-checker.ts.)
+            // (What the record answered beside the key, as it came: its checker's hash. A claim's verifier is made of it in ../stored-checker.ts.)
             return { checker: active.checker, der: Array.from(active.key, (byte) => byte.toString(16).padStart(2, "0")).join("") };
         },
         // (The node's packed head, asked now and never out of a cache; its three ways of giving none are the reader's own sentences.)

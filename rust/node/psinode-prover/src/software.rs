@@ -2,19 +2,20 @@
 //! (`libraries/psibase/native/src/OpenSSLProver.cpp`).
 //!
 //! The C++ class is named for the library it signs with. This one signs
-//! with the `k256` and `p256` crates and produces the same claims, the same
+//! with the `k256` and `p256` crates and produces the same keys, the same
 //! key encodings and signatures that the same verifiers accept; see
 //! `NOTES.md` for what was compared and how.
 
 use crate::keys::PrivateKey;
-use crate::prover::{answers_for, check_verifier, Prover};
+use crate::prover::{answers_for, check_verifier, HeldKey, Prover};
 use crate::Error;
 use psibase::{AccountNumber, Claim, ClaimKey};
 
 /// C++ `psibase::OpenSSLProver`
 pub struct SoftwareProver {
+    /// The key's type, by the name a key at rest has for it
     service: AccountNumber,
-    /// DER SubjectPublicKeyInfo: the `rawData` of this prover's claim
+    /// DER SubjectPublicKeyInfo: the `rawData` of a claim for this key
     pub_key: Vec<u8>,
     private_key: PrivateKey,
 }
@@ -38,14 +39,14 @@ impl SoftwareProver {
         Self::with_key(service, PrivateKey::from_der(key)?)
     }
 
-    /// A secp256k1 key read from WIF, signing for `verify-k1`. Its claim
-    /// names the public key in the form the string asks for: the compressed
-    /// point, or the uncompressed one for the older `5...` strings.
+    /// A secp256k1 key read from WIF, of the type named `verify-k1`. Its
+    /// public key has the form the string asks for: the compressed point,
+    /// or the uncompressed one for the older `5...` strings.
     pub fn from_wif(key: &psibase::WifKey) -> Result<Self, Error> {
         Self::with_key(psibase::VERIFY_K1, PrivateKey::from_wif(key)?)
     }
 
-    /// A prover for `key`, with claims that name `service`
+    /// A prover for `key`, whose type `service` names
     pub fn with_key(service: AccountNumber, key: PrivateKey) -> Result<Self, Error> {
         let pub_key = key.public_key_der();
         check_verifier(service, &pub_key)?;
@@ -56,9 +57,10 @@ impl SoftwareProver {
         })
     }
 
-    /// This prover's claim (C++ `OpenSSLProver::get()`)
-    pub fn claim(&self) -> Claim {
-        Claim {
+    /// This prover's key: its type and its public half. A key and no
+    /// claim. (C++ `OpenSSLProver::get()` gives a claim.)
+    pub fn key(&self) -> HeldKey {
+        HeldKey {
             service: self.service,
             rawData: self.pub_key.clone(),
         }
@@ -78,7 +80,7 @@ impl SoftwareProver {
     }
 
     fn is_for(&self, claim: &Claim) -> bool {
-        claim.rawData == self.pub_key && answers_for(self.service, claim)
+        answers_for(&self.pub_key, claim)
     }
 }
 
@@ -95,8 +97,8 @@ impl Prover for SoftwareProver {
         self.is_for(claim)
     }
 
-    fn get_claims(&self, out: &mut Vec<Claim>) {
-        out.push(self.claim());
+    fn get_keys(&self, out: &mut Vec<HeldKey>) {
+        out.push(self.key());
     }
 
     fn get_claim_keys(&self, out: &mut Vec<ClaimKey>) {

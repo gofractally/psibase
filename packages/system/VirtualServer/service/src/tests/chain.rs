@@ -1279,10 +1279,9 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     // the figure is this one row's, and it is not nothing. (And "consumed"
     // stays above for good: a code row that is removed later is never
     // counted as removed, so "consumed" keeps all that was counted for it
-    // while the scan loses the row.) The binding of the code's id (native
-    // table 31) is the node's own row and is outside both sides, as the
-    // record of recent blocks is that every block here adds to
-    // (`NODE_OWN_NATIVE_TABLES`).
+    // while the scan loses the row.) The record of recent blocks, which
+    // every block here adds to, is the node's own and is outside both
+    // sides (`NODE_OWN_NATIVE_TABLES`).
     assert_eq!(code_rows_since_boot(&chain).len(), 1);
     let code_over = code_over_count(&chain);
     let isverify_delta = disk_invariant_delta("after isVerify service", &chain);

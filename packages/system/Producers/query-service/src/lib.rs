@@ -124,7 +124,7 @@ mod service {
             .iter()
             .map(|producer| Seat {
                 account: producer.name,
-                keyService: producer.auth.service,
+                keyVerifier: producer.auth.verifier.to_vec(),
                 keyId: key_id(&producer.auth).to_vec(),
                 key: producer.auth.rawData.to_vec(),
                 card: card_of(producer.name),
@@ -136,7 +136,7 @@ mod service {
         Candidate {
             account: row.account,
             endpoint: row.endpoint,
-            keyService: row.claim.service,
+            keyVerifier: row.claim.verifier.to_vec(),
             keyId: key_id(&row.claim).to_vec(),
             key: row.claim.rawData.to_vec(),
             proven: row.proven,
@@ -459,6 +459,31 @@ mod service {
                     .get(&asker)
                     .map(|last| last.at.saturating_add(OWN_KEY_INTERVAL)),
             })
+        }
+
+        /// The account under which the chain's consensus record lists
+        /// the code of a hash: the record in force, or else the one
+        /// that is decided and has not taken over. None: neither lists
+        /// such code. For a reader that wants a name for the code of a
+        /// key (`keyVerifier`): the record is asked at the time of the
+        /// answer, and what it lists changes with it. Answered to any
+        /// account that is signed in.
+        ///
+        /// - `hash`: the code's hash, 32 bytes.
+        fn codeAccount(&self, hash: Vec<u8>) -> Answer<Option<AccountNumber>> {
+            self.asker()?;
+            let hash: Checksum256 = hash
+                .try_into()
+                .map_err(|_| "the hash of code is 32 bytes".to_string())?;
+            let consensus = status().consensus;
+            // (Which entry of a record's list holds a hash is the
+            // library's to say: `Consensus::listed`.)
+            let waiting = consensus.next.as_ref().map(|next| &next.consensus);
+            Ok(consensus
+                .current
+                .listed(&hash)
+                .or_else(|| waiting.and_then(|record| record.listed(&hash)))
+                .map(|entry| entry.codeNum))
         }
     }
 

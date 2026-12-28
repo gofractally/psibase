@@ -115,11 +115,11 @@ calls of an app that ask the same number at the same time (each makes its own).
 
 ## Which code checks a key
 
-A claim names the code that checks its key by the id of that CODE (the first 8 bytes of the
-code's hash), and an account's record holds that id beside each key
-(`doc/consensus/claims.md`). Which checker ACCOUNT holds the code of an id NOW is in no
+A claim names the code that checks its key by the hash of that CODE (all 32 bytes of the
+hash of the code as it is stored), and an account's record holds that hash beside each key
+(`doc/consensus/claims.md`). Which checker ACCOUNT holds the code of a hash NOW is in no
 record: it is the node's own list, which every host answers at `GET /common/checkers` to
-anybody (16 bytes an entry: the account's number, then the id of the code it holds). A
+anybody (40 bytes an entry: the account's number, then the hash of the code it holds). A
 client plugin reads only its own service's query doors, so it cannot ask for that list
 itself. This is a host service of a client plugin (`psibase_client_plugin::host`); a view
 does not have it, and asks its plugin.

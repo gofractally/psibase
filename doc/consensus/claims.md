@@ -5,11 +5,19 @@ set), #3274 (the block id). This text is the bytes. Section 9 says which of it i
 which may still move; `NEXT.md` at the top of the branch says how much of it a node already
 runs.
 
-DECIDED ON 27 DECEMBER 2026, AND NOT BUILT: a claim names its checker by the WHOLE 32-byte
-hash of its code, where this text says 8 bytes, and the binding of an id (check 7a of
-section 5; native table 31) leaves. It is written out, with its bytes, its tests and the
-order of its build, in `claims-build.md`, "The whole hash". Until it is built this text
-describes what a node runs: every byte below is of the claim by id.
+DECIDED ON 27 DECEMBER 2026, AND BUILT IN THE RUST NODE: a claim names its checker by the
+WHOLE 32-byte hash of its code, and the binding of an id (check 7a of section 5; native
+table 31) is gone. The Rust node finds a claim's code by its 32 bytes and keeps no such
+table. The library written in C++ has the claim of 32 bytes. The node program written in
+C++ owes its half (`cpp-follows.md`), and owes nothing for the table, which it never kept.
+It is written out, with its bytes, its tests and the order of its build, in
+`claims-build.md`, "The whole hash". THE VECTOR FILES MOVED FIRST:
+`vectors/signed-transaction.json`, `vectors/checkers.json` and `vectors/code-hash.json` are
+of the whole hash, and with them what this text says a `Claim` is (its line in the table of
+section 1, its two members and its packed form in section 2, its form in JSON) and the
+worked example of section 3, which is that file's first case. Sections 5 to 9 say the
+hash wherever they speak of the code a claim names; where a line says "id" of code, it
+names what left, to say that it left.
 
 Bytes below are lower-case hex. Numbers are packed least significant byte first unless a line
 says otherwise. "PSSZ" is the packed form every record of the chain uses.
@@ -20,7 +28,7 @@ says otherwise. "PSSZ" is the packed form every record of the chain uses.
 |---|---|---|
 | Header (`Tapos`) | 15 bytes, 4 from the named block's id | 13: the 4 leave, 2 of budget arrive |
 | A key signs | the transaction's id | a hash over a tag, the block's WHOLE id, the id |
-| A claim's checker is named by | an account with the producers' flag | 8 bytes of its code's hash |
+| A claim's checker is named by | an account with the producers' flag | the 32 bytes of its code's hash |
 | Uploading a checker | waits for the producers; changes consensus | an ordinary `setCode` |
 | Code on the chain | stored as uploaded | compressed; known by the hash of the compressed bytes |
 | Cost of a proof | not metered, not billed | gas, stated in the header, billed |
@@ -35,7 +43,7 @@ Tapos             expiration     i64   seconds (in the sequenced mode a sequence
                   refBlockIndex  u8    which recent block is named (section 4)
                   claimBudget    u16   the budget for this transaction's proofs (section 7)
 Action            sender, service, method (three 64-bit numbers), rawData      unchanged
-Claim             verifier       8 bytes: the id of the code that checks it (section 5)
+Claim             verifier       32 bytes: the hash of the code that checks it (section 5)
                   rawData        bytes: what is claimed, for a signature the public key
 Transaction       tapos, actions, claims
 SignedTransaction transaction (the packed Transaction), proofs, subjectiveData   unchanged
@@ -43,10 +51,11 @@ SignedTransaction transaction (the packed Transaction), proofs, subjectiveData  
 
 `Tapos` packs to 13 bytes with no heading, in the order above. A `Transaction` therefore begins
 `15000000` (21 bytes of fixed part: 13, and two 4-byte offsets); it began `17000000`. A `Claim`
-is `0c000000`, the 8 bytes, `0c000000`, then `rawData`: the same size as before.
+is `24000000` (36 bytes of fixed part: the 32, and one 4-byte offset), the 32 bytes,
+`24000000`, then `rawData`: 24 bytes more than a claim that named an account.
 
-In JSON the members have the names above; `verifier` is the 8 bytes as 16 hex digits, the
-first 16 of the code's hash as it is written everywhere.
+In JSON the members have the names above; `verifier` is the 32 bytes as 64 hex digits, the
+code's hash as it is written everywhere.
 
 **The transaction's id** is SHA-256 of the packed `Transaction`, as before. It needs no state
 and is the same on every node and every fork.
@@ -79,7 +88,7 @@ A proof is what it was: for a signature, the signature of `signedHash` under the
 ### Worked example (the first case of `vectors/signed-transaction.json`)
 
 ```
-packed transaction, 142 bytes
+packed transaction, 166 bytes
   15000000                    21 bytes of fixed part follow
   08d2496b 00000000           expiration 1,800,000,008
   0000                        flags
@@ -89,12 +98,16 @@ packed transaction, 142 bytes
   04000000                    one action
     1c000000 00000000008f1709 00000000f46aa61f 000000000000483b 1c000000 00017f80ff
   04000000                    one claim
-    0c000000 93a44bbb96c75121 0c000000 3036301006072a86...c2d1b7eb82
-             verifier                  rawData: the public key, 56 bytes
-id         = 460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc
+    24000000                  36 bytes of fixed part follow
+    93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476
+                              verifier: the hash of the code that checks the claim
+    24000000                  rawData at 36
+    3036301006072a86...d2c1b7eb82
+                              rawData: the public key, 56 bytes
+id         = bc6b9b6d77bdbcf9d27da8549f9a9a417d6c1a751554537fa81e5a3ad678bde8
 blockId    = 000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9   (block 387)
 signedHash = SHA-256( 707369626173653a7472616e73616374696f6e3a7631 | blockId | id )
-           = 410089b6751d5402f9d0357e878bfe2cca18833349cc4a11571602604e34e081
+           = eb47a6659054e0775dade598e633a0bb942adb6377c94cdc86e4281b36718246
 ```
 
 The same transaction on a fork with another block 387 has the same id and another
@@ -126,33 +139,33 @@ signer can tell "another block than I signed" from "a bad signature".
 ```
 code     = the WebAssembly module, compressed: one Brotli stream (below)
 codeHash = SHA-256( code )      the hash of the COMPRESSED bytes: how code is known and stored
-codeId   = the first 8 bytes of codeHash, in order
 ```
 
-A claim's `verifier` is a `codeId`. The node runs that code, whichever account holds it: no
-account is named, and an account changing its code changes nothing for a claim.
+A claim's `verifier` is the `codeHash`, all 32 bytes of it. The node runs that code,
+whichever account holds it: no account is named, and an account changing its code changes
+nothing for a claim.
 
-**An id is bound for good.** (Built in the Rust node, not yet in the C++ node: native
-table 31, written out in `claims-build.md`, 3.1. The Rust node's check of a transaction's
-claim reads it: 3.2 there.) The node keeps, in a table only it writes, the whole hash each id was
-first seen with. Storing code:
+**No id is bound: native table 31 is gone.** While a claim named its code by the first 8
+bytes of the hash, a node kept, in a table only it wrote (native table 31), the whole hash
+each id was first seen with, so that two codes never answered to one id. A claim names all
+32 bytes now, and there is nothing to bind. The Rust node writes no row under the number
+31, at a first block or where code is stored; it refuses a service's write there, and a row
+there in a state delta, as a row of a table it does not know; and it has neither refusal of
+the binding (`claims-build.md`, H.4). The node program written in C++ never kept the table
+and owes nothing for it (`cpp-follows.md`). What holds without it:
 
-- an id not seen before is bound to the code's hash;
-- an id bound to the same hash is accepted (the same code set again, by anyone);
-- an id bound to another hash is refused, for ever: two different codes never answer to one
-  id, even after the first one's bytes are gone;
-- 8 zero bytes are refused: a claim whose `verifier` is zero names no code (a producer
-  without a key has such a claim, with the empty proof).
-
-Removing the code's bytes does not remove the binding. A claim that names code whose bytes
-are not stored is refused until someone stores the same bytes again.
-(`vectors/code-id.json`.)
+- 32 zero bytes name no code (a producer without a key has such a claim, with the empty
+  proof);
+- a claim that names code whose bytes are not stored is refused until someone stores the
+  same bytes again.
+(The file of the id and of its binding has left the tree with native table 31, which no
+node keeps: `claims-build.md`, H.4. What names code is in `vectors/code-hash.json`.)
 
 **The key and its checker are a pair.** An auth service that stores an account's keys
 (`auth-sig`; `auth-multi` for a member that is a key, built in Rust and run in the node's
-tests) stores the `codeId` beside each key and accepts a claim only if `verifier` and
+tests) stores the `codeHash` beside each key and accepts a claim only if `verifier` and
 `rawData` are that pair.
-It holds the code of that id, so that the code stays stored (section 5, "Who keeps the
+It holds the code of that hash, so that the code stays stored (section 5, "Who keeps the
 bytes"). Moving a key to newer verify code is the account's own act; no upload by anyone else
 can reach such a key. A key that no service stored with an id (a credential's key, a key
 under `auth-recover`) is checked by the code its checker's account holds when the key is
@@ -237,9 +250,9 @@ the compiled form of a code does not read its row again: "Other ways", below).
 
   The decoder's version is part of the rule. Another version is a change both nodes make
   together, after the vectors were run against it.
-- The same module compressed two ways is two codes with two ids. That is accepted: what must
-  hold is that two different codes never answer to one id. So keep the compressed file that
-  was uploaded; compressing again may give another id.
+- The same module compressed two ways is two codes with two hashes. That is accepted: what
+  must hold is that two different codes never answer to one hash. So keep the compressed file
+  that was uploaded; compressing again may give another hash.
 - **The limit.** A module inflates to at most 15 MiB (15,728,640 bytes). That is the ceiling
   of the engine's `maxModuleBytes`: the most any chain can allow a module to be. It is a
   constant of the node (`MAX_INFLATED_CODE`), the same on every chain, and no row holds it.
@@ -247,7 +260,7 @@ the compiled form of a code does not read its row again: "Other ways", below).
   the admission rule applies it to code the chain runs. Two limits that were there before
   hold as well: the row is a value like any other, so at most the chain's `maxValueSize`
   (itself at most 15 MiB), and an upload has to fit in a transaction.
-- To compare deployed code with a build, inflate and compare the modules, never the ids: two
+- To compare deployed code with a build, inflate and compare the modules, never the hashes: two
   encoders, or two versions of one, may write different streams for the same module.
 
 ### The code's row
@@ -295,7 +308,7 @@ The first that fails refuses the write, and with it the transaction:
 | 5 | `inflatedSize` is at most the limit | `the code states a size above the limit for a module` |
 | 6 | `code` is one stream that inflates to exactly `inflatedSize` | one of three texts, below |
 | 7 | where `vmType` is 0 (code the chain runs): the inflated module passes the chain's admission rule, as before | the admission rule's own texts |
-| 7a | the code's id (the first 8 bytes of `codeHash`) is not zero and is not bound to other code; an id that is free is bound here (`claims-build.md`, 3.1; the Rust node) | `the code's id is zero, which names no code`, `the code's id is bound to other code` |
+| 7a | NO CHECK. The binding of the code's id stood here; it left with native table 31, and no node asks it (`claims-build.md`, H.4) | none: the two texts of the binding are gone |
 | 8 | the row is counted (below) | |
 
 Checks 2 to 4 are the row's own, in that order, and none of them inflates anything (`rows`
@@ -531,9 +544,9 @@ this set.
 An id names the stored bytes, which are the compressed ones. The same program compressed
 in another place (another encoder, another version or another build of one: the tools'
 library runs natively and, in a browser, as wasm) or at another setting can have other
-bytes and so another id, and that is accepted (above, "The compressed form": what must
-hold is that two different codes never answer to one id). To compare deployed code with a
-build, inflate both and compare the programs, never the ids.
+bytes and so another hash, and that is accepted (above, "The compressed form": what must
+hold is that two different codes never answer to one hash). To compare deployed code with a
+build, inflate both and compare the programs, never the hashes.
 
 **The window** the tools' compressor states, at either of its settings. This is the tools'
 choice and no rule: a node takes any window up to 2^24. An encoder asks for its memory by
@@ -558,7 +571,7 @@ back at least the module's length:
 2^17 is never stated: a stream states that one window in 7 bits, where 2^16 takes 1 bit
 and each of the others 4, and the code was seen a byte longer there than in a wider
 window. The edges are in `vectors/code-window.json`, with the bits a stream begins with
-for each window. The file holds no compressed bytes and no id: what an encoder makes of a
+for each window. The file holds no compressed bytes and no hash: what an encoder makes of a
 module is not pinned anywhere.
 
 A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
@@ -569,7 +582,7 @@ its row is counted the same (4 times the module). Of a module that compresses, a
 compressor gives other bytes, and so another hash and id. Not of every module: the tools'
 compressor keeps a module as it is too when compressing gains nothing, and where it then
 states the same window (2^16: a module of up to 65,520 bytes) it can give these very
-bytes, which are then one code with one id (a test of `rust/psibase_code` holds that both
+bytes, which are then one code with one hash (a test of `rust/psibase_code` holds that both
 settings do for bytes that do not compress, at six sizes from 1 to 65,520 bytes). Two
 services do so today: the file store's `deploy`, which sets an app's code from the code
 file of its folder, and PowerPlay, whose miners compare the hash of the same form. Two
@@ -622,14 +635,14 @@ admission. Verify code reading its transaction is therefore not part of this set
 |---|---|---|
 | the node's checks and the count; the first block; state deltas; headers | built | not yet |
 | `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
-| the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
-| a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
+| the binding of code ids, native table 31: GONE (`claims-build.md`, H.4) | taken out: the node keeps no such table | nothing owed: that node never kept it |
+| a transaction's claim checked by the code it names, by the whole 32-byte hash: the node (`claims-build.md`, H.3; by id it was 3.2). Of the services in the rows below, `auth-sig`, `auth-multi`, `credentials`, `producers` (`claims-build.md`, 5.5) and the checkers `verify-k1`, `verify-r1`, `verify-bls` and `verify-384` are built by the whole hash | built | not yet: the library written in C++ has the claim of 32 bytes, and the node program's half is owed (`cpp-follows.md`) |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
-| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the id of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
+| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the hash of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
 | the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | built, and run in the node's tests: in a transaction of the account's own one key is one member, as before; a proposal's approvals are counted by seat, each the act of one member account, and no claim is read for them; from a walk of who stands behind whom (`transact::runAs`, the staged-transaction service) at most one seat is counted. The service's own tests need the tester: changed and compiled, not run. What no test shows is said above, under "How a shared account counts keys" | no C++ build |
 | a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
 | the same in the relay and its checker `verify-rly` (with step 5) and in the node-local services that check a signature themselves (`claims-build.md`, 3.3) | not yet | not yet |
-| the signers (`claims-build.md`, 3.4) | built in part: the Rust tools, the tester library and the node tests' Python signer form claims by code id (the tester's and the Python signer's use is compiled, or run without a node, only); the plugins, the pages and the terminal client are not in this tree | not yet |
+| the signers (`claims-build.md`, 3.4; by the whole hash, H.9 and H.10) | built: the Rust library, the Rust tester library, the node tests' Python signer and the plugins of `auth-sig`, `auth-multi` and `transact` form a claim from the 32 bytes of the code's hash, read from the node's list (`key_claim`; `claims-build.md`, H.9). The pages and the terminal client are their keepers' | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
@@ -649,14 +662,15 @@ compressed file).
 Claims can name it from the block after the one that stored it, for as long as its row is
 stored: while some account runs it, has staged it, or holds it (`holdCode`, below).
 
-The standard checkers stay where they are (`verify-k1`, `verify-r1`, ...). The id of one is
-the first 8 bytes of the `codeHash` in that account's code row; a wallet reads it when a key
-is registered, and afterwards reads the pair the auth service stored. Never build an id into
-a program: it changes whenever the checker is rebuilt.
+The standard checkers stay where they are (`verify-k1`, `verify-r1`, ...). The hash of one is
+the `codeHash` in that account's code row, all 32 bytes; a wallet reads it from the node's
+list (`GET /common/checkers`) when a key is registered, and afterwards reads the pair the
+auth service stored. Never build a hash into a program: it changes whenever the checker is
+rebuilt.
 
 **Who keeps the bytes.** The service that stores a key keeps the code the key is checked by.
 `setcode` lets an account hold stored code without running it (`holdCode`, `releaseCode`; a
-hold is one more holder of the code), and `auth-sig` holds the code of every id it stores a
+hold is one more holder of the code), and `auth-sig` holds the code of every hash it stores a
 key with, for good. So the account of a standard checker can be given a newer version, or
 the same module compressed again, and every key stored with the older code goes on being
 checked by it. Moving a key to the newer checker is offered to its owner, never forced. What
@@ -665,14 +679,20 @@ in `claims-build.md`, 3.3.
 
 ## 6. What verify code is given and may do
 
-It is entered like any service, with the action
+It is entered with the action
 
 ```
-sender 0, service = its own codeId as a 64-bit number, method "verifySys",
-rawData = VerifyArgs { signedHash: 32 bytes, claim: Claim, proof: bytes }
+sender 0, service 0, method "verifySys",
+rawData = its own codeHash (32 bytes) | VerifyArgs
+VerifyArgs = { signedHash: 32 bytes, claim: Claim, proof: bytes }
 ```
 
-and accepts only by returning the value `true` from `verifySys` (packed: the one byte `01`).
+The node finds the code by the first 32 bytes of the data. The code is handed the words 0,
+0 and the method, and as its arguments the bytes AFTER the 32: it unpacks `VerifyArgs` and
+reads no hash before them. It is told no name of its own and nothing of who called it
+(`claims-build.md`, H.5).
+
+It accepts only by returning the value `true` from `verifySys` (packed: the one byte `01`).
 Returning nothing, returning anything else, or aborting refuses. So code that does not
 understand the call refuses: "did not refuse" can never be the result of "did not understand"
 (#3152), which matters now that a claim may name any code. The bytes of `VerifyArgs` are what
@@ -680,10 +700,11 @@ they were (its first member was called `transactionHash`; it now holds `signedHa
 
 - No database, no clock, no randomness, no sockets: the answer depends on its arguments and
   on the code it calls, nothing else.
-- It may call other verify code, and nothing else: `call` with `service` set to the callee's
-  `codeId` and `sender` to its own. The callee runs under the same rules and draws on the same
-  budget. Which id it calls is its own matter: a constant in its code, or part of the claim's
-  data. The depth limit is the chain's call depth.
+- It may call other verify code, and nothing else: `call` with `sender` 0, `service` 0 and
+  the callee's `codeHash`, 32 bytes, before the arguments in `rawData`. The callee is entered
+  as above, runs under the same rules and draws on the same budget. Which hash it calls is
+  its own matter: a constant in its code, or part of the claim's data. The depth limit is the
+  chain's call depth.
 - It runs under one fixed profile of the engine (the strict, deterministic one), whatever
   profile the account that holds the bytes was deployed with: one id, one behaviour.
 - It cannot learn or rely on an account name for itself: it has none.
@@ -729,7 +750,7 @@ budget does not depend on a machine's speed. A run of a checker counts:
   (those with `rmw` in their names, the 7 `cmpxchg` among them), `memory.atomic.wait32`,
   `memory.atomic.wait64`, `memory.atomic.notify` and `atomic.fence` are at 1. No checker's
   code holds any atomic operator, weighed or not: every operator of the prefix 0xFE is
-  refused in code named by its id (below). (The engine knows 35 atomic operators more, of
+  refused in code named by its hash (below). (The engine knows 35 atomic operators more, of
   globals (9), of tables (4), of structs (11) and of arrays (11), and its table has each
   at 1. Admission admits none of them in any code, a service's or a claim's, so no run
   counts one: they are no part of this rule.) A weight is not what its operator usually
@@ -755,7 +776,7 @@ count and how to make it by hand, four that show where the engine looks at the g
 and three that never end.)
 
 WHAT THE COUNT DOES NOT WEIGH, THE CODE DOES NOT HOLD: NO FLOAT, NO VECTOR, NO ATOMIC
-OPERATOR. Code named by its id (the code a claim names, code that such code calls, the
+OPERATOR. Code named by its hash (the code a claim names, code that such code calls, the
 code a service asks to check a claim) is refused where a node loads it to run it so,
 before anything of it runs and before a compiler is given it, if its module holds any of
 these, reachable or not:
@@ -912,8 +933,8 @@ refuses a module for a custom section in the two ways said above, a name that is
 UTF-8 or is over the limit, and branch hints that do not read: that is its own
 judgment of the bytes as they are stored, and no compiler's.) What is STORED is the
 module as its author
-wrote it, and the id of code is the hash of those bytes (section 5): two modules that
-differ in a custom section alone are two codes with two ids that run alike. The limits
+wrote it, and code is named by the hash of those bytes (section 5): two modules that
+differ in a custom section alone are two codes with two hashes that run alike. The limits
 on a module, on the length of a custom section's name among them, are asked of the
 bytes as they are stored. (`vectors/claim-code-run.json`: code that accepts, with each
 of eleven custom sections after everything it holds and before it, and code whose start
@@ -925,7 +946,7 @@ and no engine compiles it (`rust/node/psizam/NOTES-admission.md`, 4.1 and 5.2).
 
 Why: the table weighs none of them. Each would count 1, the square root of a float like
 the sum of two integers, and the count is to stand for what a run costs a node. A chain
-may store such code and run it as a service; what is refused is running it by its id. The
+may store such code and run it as a service; what is refused is running it by its hash. The
 rule is asked of a module that is admitted as code under the limits for proofs, so a
 module those refuse is refused in their words. Its own refusal says the first thing
 found, by its bytes, and that a claim's code may hold none (`the float operator 0x44: a
@@ -954,14 +975,14 @@ externref in each of the nine places, as the type of a group of no locals, as th
 a table's elements, as the type of an element segment that is kept for the code to use
 and of one that declares, each with one item and with none, and as what `ref.null` is
 the null of in a function.) With this rule nothing that code
-named by its id may hold can tell the engine's float profiles apart (section 6). A shared
+named by its hash may hold can tell the engine's float profiles apart (section 6). A shared
 memory needs no word here: it is in no code at all, a claim's or another's, and nor is a
 global or a memory that a module imports; admission refuses them wherever code is stored
 or loaded.
 The table is of every operator the engine knows, so it has entries that no counted run
 reaches: the loads and the stores of floats and of vectors and the 7 atomic loads and
 the 7 atomic stores at 16, the tail calls and the calls through a reference at 64 (code
-named by its id has neither), like `i8x16.popcnt` and every other atomic operator at 1,
+named by its hash has neither), like `i8x16.popcnt` and every other atomic operator at 1,
 are there for the table to be whole.
 
 Of this chain's own checkers, the four whose modules are stored with the node's tests
@@ -1056,7 +1077,7 @@ each point with its exact refusal texts and says what of it is built):
   refused. Its bytes are those the node copies out of or into the caller's memory; a byte
   `sha256` hashes costs 20 in place of 1. `abortMessage` costs nothing.
 - A checker that a run calls draws `setup` from that run once in one check: the first time
-  it is entered, after it is found and before it is loaded. A call of a code to its own id
+  it is entered, after it is found and before it is loaded. A call of a code to its own hash
   draws nothing.
 - MEMORY IS PAID BY THE PAGE (DECIDED 26 December, an engineering settlement). A check
   costs, as one total, `setup`, the count, and `setup / 4` (rounded down) for each 64 KiB
@@ -1158,8 +1179,8 @@ What one proof needs is published with each standard checker (to begin with as c
 the libraries, measured on the one engine that meters). It is a signer's statement and no
 rule between nodes: a node holds a transaction to the budget it states. The Rust library
 has one number for each verifier it has measured, in its table of verifiers. For a key it
-states the number of the default verifier of the key's type, whatever id the claim names
-(no number goes by an id), and it signs nothing with a key of a type whose verifier it has
+states the number of the default verifier of the key's type, whatever hash the claim names
+(no number goes by a hash), and it signs nothing with a key of a type whose verifier it has
 no number for (`claims-build.md`, 4.1, "The numbers", with the signers that still state
 one figure for every check). A verifier whose
 code is replaced by costlier code makes transactions that state the old number fail until
@@ -1201,8 +1222,8 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
   sign-in;
 - how one byte names a block, and that whole ids are kept for 128 new and 128 old blocks;
 - code is one Brotli stream (RFC 7932, as one named decoder reads it) and is known by the
-  hash of the compressed bytes; `codeId` = the first 8 bytes of that hash; bound for good;
-  zero is no code;
+  hash of the compressed bytes, all 32 of them, and by nothing shorter; 32 zero bytes are
+  no code;
 - the code's row and what an upload states (`inflatedSize`); the limit of 15 MiB; what a
   code row is counted as when it is written;
 - the 16-bit pattern, `TOP`, the rounding; one budget for a transaction; billed as stated;
@@ -1223,11 +1244,11 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 
 **Written down, not built yet** (section 5 says which):
 
-- a claim naming code by its id, in the relay (with step 5) and in the node-local
+- a claim naming code by its hash, in the relay (with step 5) and in the node-local
   services that check a signature themselves (written in C++, not built or run). The
   signers have moved (`claims-build.md`, 3.4, which says what holds each and that none
-  was run against a node here). (Built and run in Rust: the binding of an id to its
-  hash, the node's check of a claim by the code its id names, `verify-k1`, `verify-r1`,
+  was run against a node here). (Built and run in Rust: the
+  node's check of a claim by the code its hash names, `verify-k1`, `verify-r1`,
   `verify-bls`, `auth-sig`, the hold of code in `setcode`, `credentials`' `get_active`,
   and `auth-multi`: a member that is a key, the direct path with one key one member as
   before, and a proposal's approvals counted by seat. Changed and compiled, not run:
@@ -1254,6 +1275,12 @@ listed code only. The list stays in the consensus record, and it is the only ver
 header ever carries. A check of a producer's signature is counted, under one ceiling that
 is the same on every node; it states no budget, draws on none and is billed to nobody.
 
+THAT LAST SENTENCE IS TURNED BY THE OWNER'S WORD (24 December 2026: "a white listed set
+has no gas limit"; applied to this step on 27 December 2026): the check programs the
+producers list are NOT counted and have NO ceiling. The sentence is rewritten when that
+step is taken up. Nothing of a count or a ceiling for listed code is built, and none is to
+be built from the sentence as it stands.
+
 ## 10. Vector files
 
 | File | What it pins |
@@ -1262,9 +1289,9 @@ is the same on every node; it states no budget, draws on none and is billed to n
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the page of a `setup`; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 40 small modules, run in the order a node enters code; where it looks at the gas left; code that never ends |
 | `vectors/claim-gas-costs.json` | the cost table a node gives the engine for a claim's run, whole: every operator the engine knows, and every cost by size; and what the node draws besides: a call, a byte copied, a byte hashed, the page |
-| `vectors/claim-code.json` | what code named by its id may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
+| `vectors/claim-code.json` | what code named by its hash may hold: 117 modules by their bytes, each accepted or refused with the words, 16 of the refusals being admission's, for every code (externref). Written by `vectors/claim_code_vectors.py`, which puts the modules together by itself and takes each verdict from the numbers of section 7 |
 | `vectors/claim-code-run.json` | what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile: 81 modules by their bytes, each with what the check of a claim that names it comes to, accepted with what its run counts (53) or failed (28). Code alone and with a custom section of its author's (27), and nineteen codes of one page with the profile in its two forms and without it (54). Written by the Rust node program's test from its own table, which states each count by the rule's numbers |
-| `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
+| `vectors/code-hash.json` | the hash that names code, all 32 bytes; the one action a node enters such code with, as it is entered and as the code is handed it (`claims-build.md`, H.4 and H.5). It took the place of the file of the id of code |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 | `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 

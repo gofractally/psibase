@@ -228,7 +228,7 @@ fn read_node_text(text: &str) -> Result<(Claim, Vec<u8>)> {
         psio::from_ijson(text.trim()).map_err(|error| Error::new(format!("{NOT_IT}: {error}")))?;
     let nobody = AccountNumber::new(0);
     if said.account == nobody
-        || said.claim.service == nobody
+        || said.claim.names_no_code()
         || said.claim.rawData.is_empty()
         || said.proof.is_empty()
     {
@@ -295,7 +295,7 @@ impl ApiHandler for Producers {
         own_view_only()?;
         let (claim, proof) = read_node_text(&text)?;
         let read = KeyRead {
-            key_service: claim.service.to_string(),
+            key_verifier: claim.verifier.to_vec(),
             key_id: psibase::sha256(&psio::to_pssz(&claim)).to_vec(),
         };
         let register = action::regCandidate {
@@ -318,22 +318,28 @@ impl ApiHandler for Producers {
     async fn keep(
         &self,
         endpoint: String,
-        key_service: String,
+        key_verifier: Vec<u8>,
         key: Vec<u8>,
         says: Says,
     ) -> Result<()> {
         own_view_only()?;
-        // (An offer without a key: the claim that names no service.)
-        let service = if key_service.is_empty() && key.is_empty() {
-            AccountNumber::new(0)
+        // The claim as the account's registration holds it: the hash of
+        // the key's code, handed back as it was answered, and the key.
+        // Nothing is read of the chain for it, and no account names the
+        // code. (An offer without a key: the claim that names no code,
+        // 32 zero bytes, which is also what nothing handed in is.)
+        let verifier: psibase::Checksum256 = if key_verifier.is_empty() && key.is_empty() {
+            Default::default()
         } else {
-            account_named(&key_service)?
+            key_verifier
+                .try_into()
+                .map_err(|_| Error::new("the code of a key is named by the 32 bytes of its hash"))?
         };
         let card = card_of(says)?;
         let register = action::regCandidate {
             endpoint,
             claim: Claim {
-                service,
+                verifier,
                 rawData: key,
             },
             // (The same key again: the service asks no proof.)

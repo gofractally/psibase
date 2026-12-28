@@ -27,11 +27,13 @@ fn the_digest_of_a_candidates_key_is_as_the_vector_says() {
     let text = |name: &str| vector[name].as_str().unwrap().to_string();
     let account: AccountNumber = text("account").parse().unwrap();
     let claim = Claim {
-        service: vector["claim"]["service"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
+        verifier: unhex(
+            vector["claim"]["verifier"]
+                .as_str()
+                .expect("the vector's claim names its code by `verifier`, 64 hex digits"),
+        )
+        .try_into()
+        .expect("a claim's `verifier` is the 32 bytes of a hash"),
         rawData: unhex(vector["claim"]["rawData"].as_str().unwrap()).into(),
     };
 

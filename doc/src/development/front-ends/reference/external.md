@@ -6,4 +6,4 @@ External apps are also unable to use [plugins](../../../specifications/app-archi
 
 ## What the page library gives an external app
 
-The page library (`/common/common-lib.js`, see [JS libraries](js-libraries.md)) gives an external app the pieces of a transaction and no signer: `fetchHead` and `hashTapos` for the header, `fetchCheckers` and `checkerOf` for the id of the code that checks a key, `transactionBytes` for the transaction's bytes and for what a key signs, and `pushPackedSignedTransactionToBlock` to send bytes that are already signed. The app packs the arguments of its actions and signs with a key it holds itself.
+The page library (`/common/common-lib.js`, see [JS libraries](js-libraries.md)) gives an external app the pieces of a transaction and no signer: `fetchHead` and `hashTapos` for the header, `fetchCheckers` and `checkerOf` for the hash of the code that checks a key, `transactionBytes` for the transaction's bytes and for what a key signs, and `pushPackedSignedTransactionToBlock` to send bytes that are already signed. The app packs the arguments of its actions and signs with a key it holds itself.

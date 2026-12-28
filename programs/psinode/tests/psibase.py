@@ -84,11 +84,17 @@ class Action:
 
 @dataclass(init=False)
 class Claim:
-    service: AccountNumber
+    '''A claim: the code that checks it, by the hash of the code as it is
+    stored, all 32 bytes (doc/consensus/claims-build.md, H.2), and what
+    that code is asked about (a key). 32 zero bytes name no code. An
+    account's name or number is not taken where the hash goes.'''
+    verifier: Annotated[bytes, psio.array(32)]
     rawData: bytes
 
-    def __init__(self, service, rawData):
-        self.service = _account(service)
+    def __init__(self, verifier, rawData):
+        self.verifier = _bytes(verifier)
+        if len(self.verifier) != 32:
+            raise ValueError('a claim names its checker by the 32 bytes of a hash, and was given %d' % len(self.verifier))
         self.rawData = _bytes(rawData)
 
 @psio.record(definition_will_not_change=True)
@@ -213,47 +219,47 @@ def claim_budget(limit, setup, needs):
     return lo
 
 # Which code checks a key's signature on a TRANSACTION, as a signer reads
-# it from the node (doc/consensus/claims-build.md, 3.4). A transaction's
-# claim names its checker by the id of its code, 8 bytes: never by an
-# account. Nothing here turns an account's name or number into an id: a
-# signer that cannot read the id does not sign. (A BLOCK's claim, a
-# producer's key, names the account of a verify service and is not formed
-# here.) The twins of rust/psibase/src/checkers.rs and
+# it from the node (doc/consensus/claims-build.md, 3.4 and H.2). A claim
+# names its checker by the hash of its code, all 32 bytes: never by an
+# account, and by no part of the hash. Nothing here turns an account's
+# name or number into a hash: a signer that cannot read the hash does not
+# sign. (A producer's claim is formed with the same list: psinode.py.) The
+# twins of rust/psibase_checker_list/src/lib.rs and
 # libraries/psibase/common/include/psibase/checker.hpp.
 
 def unpack_checkers(packed):
     '''The answer of GET /common/checkers: the checker accounts of this
-    chain's keys and the id of the code each holds now, as a dict from
-    AccountNumber to the id (8 bytes), in the answer's order. The bytes are
-    16 for each entry and nothing else: the account's number (8 bytes,
-    least significant first), then the id (8 bytes, in order). No bytes
-    are the empty list. An account the reader does not know is kept as it
-    is; two accounts may hold the same id. An answer is taken whole or
-    refused whole (ValueError): a size that is no multiple of 16, an id of
-    8 zero bytes (it names no code), an account that is there twice.'''
+    chain's keys and the hash of the code each holds now, as a dict from
+    AccountNumber to the hash (32 bytes), in the answer's order. The bytes
+    are 40 for each entry and nothing else: the account's number (its
+    least significant byte first), then the hash (32 bytes, in order). No
+    bytes are the empty list. An account the reader does not know is kept
+    as it is; two accounts may hold the same code. An answer is taken
+    whole or refused whole (ValueError): a size that is no multiple of 40,
+    a hash of 32 zero bytes (it names no code), an account that is there
+    twice.'''
     packed = bytes(packed)
-    if len(packed) % 16:
-        raise ValueError('its %d bytes are no whole number of 16-byte entries' % len(packed))
+    if len(packed) % 40:
+        raise ValueError('its %d bytes are no whole number of 40-byte entries' % len(packed))
     held = {}
-    for at in range(0, len(packed), 16):
+    for at in range(0, len(packed), 40):
         account = AccountNumber(int.from_bytes(packed[at:at + 8], 'little'))
-        code_id = packed[at + 8:at + 16]
-        if code_id == bytes(8):
-            raise ValueError('the id it gives `%s` is 8 zero bytes, which name no code' % account)
+        code_hash = packed[at + 8:at + 40]
+        if code_hash == bytes(32):
+            raise ValueError('the hash it gives `%s` is 32 zero bytes, which name no code' % account)
         if account in held:
             raise ValueError('it lists `%s` twice' % account)
-        held[account] = code_id
+        held[account] = code_hash
     return held
 
-def key_claim(code_id, key):
-    '''The claim a TRANSACTION carries for a key: the id of the code that
-    checks the key (8 bytes, read from the chain) and the key. The id's
-    bytes stand, as they are, where a claim has its 8 bytes for the
-    checker (as a number: least significant byte first).'''
-    code_id = bytes(code_id)
-    if len(code_id) != 8 or code_id == bytes(8):
-        raise ValueError('a code id is 8 bytes that are not all zero')
-    return Claim(AccountNumber(int.from_bytes(code_id, 'little')), key)
+def key_claim(code_hash, key):
+    '''The claim for a key: the hash of the code that checks the key (32
+    bytes, read from the chain) and the key. The hash's bytes stand, as
+    they are, where a claim names its checker.'''
+    code_hash = bytes(code_hash)
+    if len(code_hash) != 32 or code_hash == bytes(32):
+        raise ValueError("a code's hash is 32 bytes that are not all zero")
+    return Claim(code_hash, key)
 
 @dataclass(init=False)
 class Transaction:

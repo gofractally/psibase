@@ -9,6 +9,9 @@
 //
 // What is played here is the browser's request itself (status, content type, body as the binary-safe text the
 // host reads), through the call a plugin's request arrives by (`supervisor:bridge/intf` `send-request`).
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { readCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
@@ -17,6 +20,15 @@ import { PluginHost } from "./plugin-host";
 
 type Body = { tag: string; val: Uint8Array | string } | null;
 type Response = { status: number; headers: { key: string; value: string }[]; body: Body };
+
+/** The lists of doc/consensus/vectors/checkers.json (read, not copied), by the case's name; a name the file does not hold is red here. */
+const LISTS = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/checkers.json"), "utf8")) as { cases: { name: string; packed: string }[] }).cases;
+const listOf = (name: string) => {
+    const one = LISTS.find((c) => c.name === name);
+    if (!one) throw new Error(`the file holds no case named "${name}"`);
+    return one;
+};
+const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
 describe("a plugin's GET that the node answers with no bytes", () => {
     const BYTES = "application/octet-stream";
@@ -77,8 +89,12 @@ describe("a plugin's GET that the node answers with no bytes", () => {
     });
 
     it("A LIST OF ONE ENTRY IS ITS BYTES, AS IT WAS: every byte of it, in order", () => {
-        const entry = [1, 0, 0, 0, 0, 0, 0, 0, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f, 0x80, 0xff];
-        expect(readCheckers(bytesOf(answered(200, BYTES, entry)))).toEqual([{ account: 1n, codeId: Uint8Array.from(entry.slice(8)) }]);
+        // The vector file's list of one entry: an account's number, then all 32 bytes of the hash of its code.
+        const listed = fromHex(listOf("one entry").packed);
+        expect(bytesOf(answered(200, BYTES, [...listed]))).toEqual(listed);
+        // And an entry made here, whose hash holds each edge of a byte (0, 127, 128, 255), as the list's reader gives it.
+        const entry = [1, 0, 0, 0, 0, 0, 0, 0, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f, 0x80, 0xff, ...Array.from({ length: 24 }, (_, at) => at + 1)];
+        expect(readCheckers(bytesOf(answered(200, BYTES, entry)))).toEqual([{ account: 1n, codeHash: Uint8Array.from(entry.slice(8)) }]);
     });
 
     it("ONLY BYTES ARE ZERO BYTES: an empty body of JSON, of text, of a type no plugin is handed, or of no type is no body, and none of them is an error", () => {

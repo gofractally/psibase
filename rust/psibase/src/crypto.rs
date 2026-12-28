@@ -942,19 +942,20 @@ pub struct AnyPrivateKey {
     key: Arc<dyn Signer>,
 }
 
-/// A key that signs a transaction, with the id of the code that checks
-/// its signature there: the 8 bytes its claim names. The id is not the
+/// A key that signs a transaction, with the hash of the code that checks
+/// its signature there: the 32 bytes its claim names. The hash is not the
 /// key's to know. Whoever forms the transaction read it from the chain
-/// (`psibase::ClaimIds`, `psibase::get_checked_keys`): the id stored with
-/// the key for the account that signs, or the id of the code the key
-/// type's checker account holds now (doc/consensus/claims-build.md, 3.4).
+/// (`psibase::ClaimHashes`, `psibase::get_checked_keys`): the hash stored
+/// with the key for the account that signs, or the hash of the code the
+/// key type's checker account holds now (doc/consensus/claims-build.md,
+/// 3.4).
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Clone)]
 pub struct CheckedKey {
     key: AnyPrivateKey,
-    checker: crate::CodeId,
-    /// For a key whose id is the list's: the accounts `auth-sig` was asked
-    /// about. It holds this key for none of them.
+    checker: crate::Checksum256,
+    /// For a key whose checker is the list's: the accounts `auth-sig` was
+    /// asked about. It holds this key for none of them.
     asked: Option<crate::SignsFor>,
 }
 
@@ -962,18 +963,18 @@ pub struct CheckedKey {
 impl CheckedKey {
     /// The claim the key's signature is the proof of.
     pub fn claim(&self) -> crate::Claim {
-        crate::key_claim(self.checker, &self.key.public_key())
+        crate::key_claim(&self.checker, &self.key.public_key())
     }
 
     pub fn key(&self) -> &AnyPrivateKey {
         &self.key
     }
 
-    pub fn checker(&self) -> crate::CodeId {
+    pub fn checker(&self) -> crate::Checksum256 {
         self.checker
     }
 
-    /// Whether the id is the one the key type's checker account holds
+    /// Whether the hash is the one the key type's checker account holds
     /// now, taken from the node's list because no record that was read
     /// holds the key: the key signs as a key no account holds.
     pub fn from_the_list(&self) -> bool {
@@ -1007,7 +1008,7 @@ pub fn key_ending(spki: &[u8]) -> String {
 /// and no account was named with it, the line says how to name the account
 /// that holds the key. The usual reason for such a refusal is that the key
 /// is the key of an account that is not a sender (the account that owns
-/// the sender), and it was stored with the id of code its checker's
+/// the sender), and it was stored with the hash of code its checker's
 /// account no longer holds. The line says too that the option does not
 /// reach the key of a member of a shared account (`auth-multi`): only
 /// `auth-sig`'s records are read. A tool without the option is told of
@@ -1077,9 +1078,9 @@ impl AnyPrivateKey {
         self.key.public_key()
     }
 
-    /// The key as it signs a transaction whose claim names the code of id
-    /// `checker` ([`CheckedKey`]).
-    pub fn checked_by(&self, checker: crate::CodeId) -> CheckedKey {
+    /// The key as it signs a transaction whose claim names the code of the
+    /// hash `checker` ([`CheckedKey`]).
+    pub fn checked_by(&self, checker: crate::Checksum256) -> CheckedKey {
         CheckedKey {
             key: self.clone(),
             checker,
@@ -1087,13 +1088,13 @@ impl AnyPrivateKey {
         }
     }
 
-    /// The same, `checker` being the id the key type's checker account
+    /// The same, `checker` being the hash the key type's checker account
     /// holds now, taken from the node's list because no record that was
     /// read holds the key ([`CheckedKey::from_the_list`]). `asked`: the
     /// accounts `auth-sig` was asked about.
     pub fn checked_by_the_list(
         &self,
-        checker: crate::CodeId,
+        checker: crate::Checksum256,
         asked: &crate::SignsFor,
     ) -> CheckedKey {
         CheckedKey {
@@ -1146,26 +1147,32 @@ impl FromStr for AnyPrivateKey {
     }
 }
 
+/// A PUBLIC KEY, with the ACCOUNT of the verifier chosen for it: a key at
+/// rest (`ClaimKey`), and no claim. `key.service` names a verifier's
+/// account, which says the key's type and which checker account's code an
+/// auth service is to store the key with; it is never copied into a claim.
+/// A claim names code by its hash, read on the chain the claim is for
+/// (doc/consensus/claims-build.md, H.2 and 5.5).
 #[derive(Debug, Clone)]
 pub struct AnyPublicKey {
-    pub key: crate::Claim,
+    pub key: crate::ClaimKey,
 }
 
 impl AnyPublicKey {
-    /// The claim for a key given as a DER SubjectPublicKeyInfo, naming the
-    /// default verifier for the key's type. Fails if no verifier accepts
+    /// A key given as a DER SubjectPublicKeyInfo, with the default
+    /// verifier's account for the key's type. Fails if no verifier accepts
     /// the key.
     pub fn from_spki(spki: Vec<u8>) -> Result<Self, Error> {
         let service = crate::verifier_for(&spki).ok_or(Error::KeyTypeNotSupported)?;
         Ok(Self {
-            key: crate::Claim {
+            key: crate::ClaimKey {
                 service,
                 rawData: spki.into(),
             },
         })
     }
 
-    /// The same key with a claim that names `verifier`. Fails unless
+    /// The same key with the verifier's account `verifier`. Fails unless
     /// `verifier` is one of the verifiers allowed for the key.
     pub fn with_verifier(mut self, verifier: AccountNumber) -> Result<Self, Error> {
         if !crate::is_allowed_verifier(verifier, &self.key.rawData) {
@@ -1175,7 +1182,7 @@ impl AnyPublicKey {
         Ok(self)
     }
 
-    /// Whether the claim names the default verifier for the key's type
+    /// Whether the key has the default verifier for its type
     pub fn has_default_verifier(&self) -> bool {
         crate::verifier_for(&self.key.rawData) == Some(self.key.service)
     }
@@ -1243,14 +1250,15 @@ impl FromStr for AnyPublicKey {
 /// has no need there signs nothing: the error says that the need is not
 /// measured yet, and no figure is guessed ([`sign_transaction_stating`] is
 /// for a caller that knows one). The need goes by the key's TYPE and not
-/// by the id its claim names: the library has a number for the code of a
-/// verifier that was measured and none for an id, and an id stored with a
-/// key may be that of other code (doc/consensus/claims-build.md, 4.1).
+/// by the code its claim names: the library has a number for the code of
+/// a verifier that was measured and none for a hash, and a hash stored
+/// with a key may be that of other code (doc/consensus/claims-build.md,
+/// 4.1).
 ///
-/// `head` and the keys' ids are what the node the transaction goes to
+/// `head` and the keys' hashes are what the node the transaction goes to
 /// answered just before ([`crate::get_signing_head`],
 /// [`crate::get_checked_keys`]): a signature made for one block is not one
-/// for another, and an id is read each time a transaction is formed.
+/// for another, and a hash is read each time a transaction is formed.
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_transaction(
     trx: crate::Transaction,
@@ -1270,7 +1278,7 @@ pub fn sign_transaction(
 /// [`sign_transaction`] by a caller that states itself what the check of
 /// each key's signature needs beyond its setup: `needs`, one for each key
 /// in the keys' order. For a key of a type whose verifier the library's
-/// table has no need for, and for a key whose id names code the caller
+/// table has no need for, and for a key whose checker is code the caller
 /// knows to need another number; the table is not asked.
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_transaction_stating(
@@ -1319,7 +1327,7 @@ fn sign_naming(
     // What the check of each key's signature needs: what the caller
     // states, or else the need of the default verifier of the key's type
     // under `pair`: its pages at that pair's price, not the default one.
-    // (The claim names an id, and no number goes by an id.)
+    // (The claim names a hash, and no number goes by a hash.)
     let needs = match stated {
         Some(needs) if needs.len() == keys.len() => needs.to_vec(),
         Some(needs) => {
@@ -1557,8 +1565,8 @@ mod tests {
             ReplayMode::Sequenced
         );
         // The id a key's claim names does not change who confirms
-        assert!(token.checked_by([7; 8]).key().confirmed_by_device());
-        assert!(!file.checked_by([7; 8]).key().confirmed_by_device());
+        assert!(token.checked_by([7; 32]).key().confirmed_by_device());
+        assert!(!file.checked_by([7; 32]).key().confirmed_by_device());
     }
 
     use super::*;

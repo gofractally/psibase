@@ -81,11 +81,31 @@ fn set_producers_action(name: AccountNumber, key: Claim) -> Action {
     }])
 }
 
-fn to_claim(key: &AnyPublicKey) -> Claim {
-    Claim {
-        service: key.key.service,
-        rawData: key.key.rawData.clone(),
+/// What the boot refuses a block signing key with whose checker is in no
+/// package of the boot: its claim would name no code of the new chain.
+fn no_checker_in_the_boot(checker: AccountNumber) -> anyhow::Error {
+    anyhow::anyhow!(
+        "the block signing key is checked by `{checker}`, which no package of this boot holds: \
+         the first producer's claim names that code by the hash the boot stores it under"
+    )
+}
+
+/// THE CLAIM OF A FIRST PRODUCER'S KEY. The boot has no chain to read
+/// (doc/consensus/claims-build.md, 5.5): it names the key's checker by the
+/// hash of the code the boot itself stores for the checker's account
+/// (`key.key.service`), the hash of those very bytes
+/// ([`PackagedService::stored_code_hash`]). Refused where no package of
+/// the boot holds that account's code.
+fn to_claim<R: Read + Seek>(
+    key: &AnyPublicKey,
+    service_packages: &mut [PackagedService<R>],
+) -> Result<Claim, anyhow::Error> {
+    for package in service_packages {
+        if let Some(code_hash) = package.stored_code_hash(key.key.service)? {
+            return Ok(crate::key_claim(&code_hash, &key.key.rawData));
+        }
     }
+    Err(no_checker_in_the_boot(key.key.service))
 }
 
 fn without_tapos(actions: Vec<Action>, expiration: TimePointSec) -> Transaction {
@@ -162,10 +182,11 @@ fn genesis_block_actions<R: Read + Seek>(
         }
     }
 
-    // Set the producers
-    let claim = block_signing_key
-        .as_ref()
-        .map_or_else(|| Default::default(), |key| to_claim(key));
+    // Set the producers. With no key the claim names no code.
+    let claim = match block_signing_key {
+        Some(key) => to_claim(key, service_packages)?,
+        None => Claim::default(),
+    };
     actions.push(set_producers_action(initial_producer, claim));
 
     Ok(actions)
@@ -676,6 +697,23 @@ mod tests {
         PackagedService::new(out.finish().unwrap()).unwrap()
     }
 
+    /// Bytes that stand for the module of the checker of the tests' keys
+    /// (`verify-r1`): long enough that the two compressors give other
+    /// bytes of them, so that a hash of anything but the stored stream is
+    /// another hash.
+    fn checker_module() -> Vec<u8> {
+        (0..8_000usize)
+            .map(|i| ((i * 7) ^ (i / 251) ^ (i >> 9)) as u8)
+            .collect()
+    }
+
+    /// The package that holds the checker of the tests' keys. A boot with
+    /// a block signing key finds in it the code its first producer's claim
+    /// names.
+    fn checker_package() -> PackagedService<Cursor<Vec<u8>>> {
+        package_of_services("VerifyR1", &[("verify-r1", &checker_module()[..])])
+    }
+
     #[test]
     fn boot_and_install_keep_hash_backed_names() {
         let producer = "abcdefghijklmnopqrstuvwx".parse::<AccountName>().unwrap();
@@ -834,7 +872,7 @@ mod tests {
         let producer: AccountNumber = "prod".parse().unwrap();
         let other: AccountNumber = "reserved".parse().unwrap();
         let key = AnyPublicKey {
-            key: Claim {
+            key: crate::ClaimKey {
                 service: crate::KeyType::Secp256r1.verifier(),
                 rawData: vec![1, 2, 3].into(),
             },
@@ -933,7 +971,7 @@ mod tests {
     fn transact_answers_to_root_and_root_to_the_producers_strong_threshold() {
         let producer: AccountNumber = "prod".parse().unwrap();
         let key = AnyPublicKey {
-            key: Claim {
+            key: crate::ClaimKey {
                 service: crate::KeyType::Secp256r1.verifier(),
                 rawData: vec![1, 2, 3].into(),
             },
@@ -1129,7 +1167,7 @@ mod tests {
                 .rawData
         };
         let names = |key: &Option<AnyPublicKey>, auth| {
-            let mut packages = [package("Accounts", "network")];
+            let mut packages = [package("Accounts", "network"), checker_package()];
             let (_, groups) = create_boot_transactions(
                 key,
                 key,
@@ -1152,7 +1190,7 @@ mod tests {
             })
         };
         let key = Some(AnyPublicKey {
-            key: Claim {
+            key: crate::ClaimKey {
                 service: crate::KeyType::Secp256r1.verifier(),
                 rawData: vec![1, 2, 3].into(),
             },
@@ -1416,7 +1454,7 @@ mod tests {
     fn a_producer_account_held_by_a_node_is_delegated_to_the_key() {
         let producer: AccountNumber = "prod".parse().unwrap();
         let key = AnyPublicKey {
-            key: Claim {
+            key: crate::ClaimKey {
                 service: crate::KeyType::Secp256r1.verifier(),
                 rawData: vec![1, 2, 3].into(),
             },
@@ -1504,7 +1542,7 @@ mod tests {
         let producer: AccountNumber = "prod".parse().unwrap();
         let key = |bytes: &[u8]| {
             Some(AnyPublicKey {
-                key: Claim {
+                key: crate::ClaimKey {
                     service: crate::KeyType::Secp256r1.verifier(),
                     rawData: bytes.to_vec().into(),
                 },
@@ -1513,7 +1551,7 @@ mod tests {
         let account_key = key(&[1, 2, 3, 4, 5, 6, 7, 8]);
         let block_key = key(&[9, 10, 11, 12, 13, 14, 15, 16]);
         let boot = |block: &Option<AnyPublicKey>, account: &Option<AnyPublicKey>| {
-            let mut packages = [package("Accounts", "network")];
+            let mut packages = [package("Accounts", "network"), checker_package()];
             let (first, groups) = create_boot_transactions(
                 block,
                 account,
@@ -1545,8 +1583,14 @@ mod tests {
         };
         let set_key =
             |key: &Option<AnyPublicKey>| set_key_action(producer, key.as_ref().unwrap()).rawData;
+        // (the claim of a block key names the code the boot stores for
+        // the key's checker: the hash of the stored stream)
+        let checker: crate::Checksum256 =
+            Sha256::digest(crate::compress_code(&checker_module())).into();
         let producers_set = |key: &Option<AnyPublicKey>| {
-            let claim = key.as_ref().map_or_else(Default::default, to_claim);
+            let claim = key.as_ref().map_or_else(Claim::default, |key| {
+                crate::key_claim(&checker, &key.key.rawData)
+            });
             set_producers_action(producer, claim).rawData
         };
 
@@ -1578,6 +1622,85 @@ mod tests {
         assert!(has(&all, &producers_set(&None)));
         assert!(has(&all, &made_with(auth_any::SERVICE)));
         assert!(!has(&all, &made_with(auth_sig::SERVICE)));
+    }
+
+    /// THE FIRST PRODUCER'S CLAIM NAMES THE CODE THE FIRST BLOCK STORES. A
+    /// boot has no chain to ask which code checks a key: the claim of its
+    /// block signing key carries the hash of the very bytes the first
+    /// block stores for the account of the key's checker. And a boot whose
+    /// packages hold no code for that account is refused: its claim would
+    /// name code the new chain never had.
+    /// (The faults: the hash of the module where the stored stream's is
+    /// meant; the checker's account in the claim's first bytes; a claim
+    /// that names no code where the checker is missing.)
+    #[test]
+    fn the_first_producers_claim_names_the_code_the_first_block_stores() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let checker_account = crate::KeyType::Secp256r1.verifier();
+        let block_key = Some(AnyPublicKey {
+            key: crate::ClaimKey {
+                service: checker_account,
+                rawData: vec![9, 10, 11, 12, 13, 14, 15, 16].into(),
+            },
+        });
+        let boot = |packages: &mut [PackagedService<Cursor<Vec<u8>>>]| {
+            create_boot_transactions(
+                &block_key,
+                &None,
+                producer,
+                false,
+                TimePointSec::default(),
+                packages,
+                &EssentialServices::with_key(&block_key),
+                0,
+            )
+        };
+
+        let mut packages = [package("Accounts", "network"), checker_package()];
+        let (first, _) = boot(&mut packages).unwrap();
+        // What the first block stores for the checker's account.
+        let genesis = psio::from_pssz::<Transaction>(first[0].transaction.bytes()).unwrap();
+        let data = psio::from_pssz::<GenesisActionData>(&genesis.actions[0].rawData).unwrap();
+        let stored = data
+            .services
+            .iter()
+            .find(|service| service.service == checker_account)
+            .expect("the first block stores the code of the key's checker");
+        let stored_hash: crate::Checksum256 = Sha256::digest(&stored.code[..]).into();
+        assert_ne!(
+            stored_hash,
+            <[u8; 32]>::from(Sha256::digest(checker_module())),
+            "the two hashes of this test's module differ, or it tells nothing"
+        );
+        // The producers the boot sets: one, whose claim names that hash.
+        let set: Vec<Action> = first
+            .iter()
+            .flat_map(|signed| {
+                psio::from_pssz::<Transaction>(signed.transaction.bytes())
+                    .unwrap()
+                    .actions
+            })
+            .filter(|action| {
+                action.service == producers::SERVICE
+                    && action.method == MethodNumber::from("setProducers")
+            })
+            .collect();
+        assert_eq!(set.len(), 1);
+        let claim = crate::key_claim(&stored_hash, &[9, 10, 11, 12, 13, 14, 15, 16]);
+        assert_eq!(claim.verifier, stored_hash);
+        assert_eq!(
+            set[0].rawData,
+            set_producers_action(producer, claim).rawData,
+            "the first producer's claim is not of the hash the first block stores"
+        );
+
+        // No package of the boot holds the checker's code.
+        let mut packages = [package("Accounts", "network")];
+        let refused = boot(&mut packages).err().map(|e| e.to_string());
+        assert_eq!(
+            refused,
+            Some(no_checker_in_the_boot(checker_account).to_string())
+        );
     }
 
     /// A package that carries code: each account with the module built for

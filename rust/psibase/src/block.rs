@@ -2,6 +2,7 @@
 
 use crate::{AccountNumber, MethodNumber, Seconds, TimePointSec, TimePointSec32, VMOptions};
 use async_graphql::{InputObject, SimpleObject, Union};
+use std::collections::BTreeSet;
 
 // TODO: move
 /// A SHA-256 digest: 32 bytes, hex in JSON (C++ `psibase::Checksum256`).
@@ -160,7 +161,6 @@ impl GenesisService {
     Debug,
     Clone,
     Default,
-    SimpleObject,
     InputObject,
     PartialEq,
     Eq,
@@ -173,19 +173,37 @@ impl GenesisService {
     psio::Serde,
 )]
 #[graphql(input_name = "ClaimInput")]
-#[graphql(complex)]
 pub struct Claim {
-    pub service: AccountNumber,
-    #[graphql(skip_output)]
+    /// THE CODE THAT CHECKS THE CLAIM, BY THE HASH OF ITS CODE AS IT IS
+    /// STORED: all 32 bytes (doc/consensus/claims-build.md, H.2). For a
+    /// transaction's claim, code the chain holds; for a producer's, code
+    /// the consensus record lists. 32 zero bytes name no code. No part of
+    /// the 32 bytes is read by itself, and they are never an account's
+    /// number.
+    pub verifier: Checksum256,
     pub rawData: Vec<u8>,
 }
 
-/// In GraphQL the bytes are hex text, as in JSON.
-#[async_graphql::ComplexObject]
+/// In GraphQL the bytes of both members are hex text, as in JSON.
+#[async_graphql::Object]
 impl Claim {
+    async fn verifier(&self) -> String {
+        psio::to_hex(&self.verifier)
+    }
+
     #[allow(non_snake_case)]
+    #[graphql(name = "rawData")]
     async fn rawData(&self) -> String {
         psio::to_hex(&self.rawData)
+    }
+}
+
+impl Claim {
+    /// Whether the claim names no code: its 32 bytes are zero. A producer
+    /// without a key has such a claim, with the empty proof; a
+    /// transaction's is refused.
+    pub fn names_no_code(&self) -> bool {
+        self.verifier == [0; 32]
     }
 }
 
@@ -665,11 +683,13 @@ pub struct Consensus {
     /// How a block's finality is proved (C++ `Consensus::aggregateFinality`,
     /// gofractally/psibase#2399). Absent: one signature of each producer
     /// that committed. Set: one signature, the sum of the signatures of the
-    /// producers a bitmap names, checked by this verify service. Whatever
-    /// makes a `Consensus` from another one carries it over. A trailing
-    /// optional: a consensus without it has the bytes and the hash it had
-    /// before the member existed.
-    pub aggregateFinality: Option<AccountNumber>,
+    /// producers a bitmap names, checked by the listed code of this hash:
+    /// the bare 32 bytes, as a claim names its code
+    /// (doc/consensus/claims-build.md, H.2). Whatever makes a `Consensus`
+    /// from another one carries it over. A trailing optional: a consensus
+    /// without it has the bytes and the hash it had before the member
+    /// existed.
+    pub aggregateFinality: Option<Checksum256>,
 }
 
 impl Consensus {
@@ -697,12 +717,75 @@ impl Consensus {
         services: &'a [BlockHeaderAuthAccount],
         hash: &Checksum256,
     ) -> Option<&'a BlockHeaderAuthAccount> {
-        if *hash == [0; 32] {
-            return None;
-        }
+        Self::listed_code(services).find(|entry| entry.codeHash == *hash)
+    }
+
+    /// WHICH ENTRIES OF A LIST ARE LISTED CODE, in the list's order: those
+    /// of `vmType` 0, under a hash that names code. Said here once:
+    /// [`Consensus::listed_in`] finds one of them by its hash, and the
+    /// claims rule below asks all of them at once.
+    fn listed_code(
+        services: &[BlockHeaderAuthAccount],
+    ) -> impl Iterator<Item = &BlockHeaderAuthAccount> {
         services
             .iter()
-            .find(|entry| entry.vmType == 0 && entry.codeHash == *hash)
+            .filter(|entry| entry.vmType == 0 && entry.codeHash != [0; 32])
+    }
+
+    /// THE CODE THE RECORD'S CLAIMS NAME: of each producer's `auth`, of its
+    /// `finality` where it has one, and `aggregateFinality`, in that order
+    /// of the record, each hash once. A claim of 32 zero bytes names no
+    /// code and gives none.
+    ///
+    /// THE ONE PLACE THAT SAYS WHICH CLAIMS A RECORD HAS: the claims rule
+    /// below is asked of these, and so is whatever holds the code under a
+    /// producer's claim in place (doc/consensus/claims-build.md, 5.2). A
+    /// member of the record that names code is added here and nowhere else.
+    ///
+    /// What it costs grows with the record and not with its square: a
+    /// hash is known for named before by a set, not by a walk over those
+    /// before it. A node asks this of a record a peer sent before it has
+    /// checked any signature.
+    pub fn claimed_code(&self) -> Vec<Checksum256> {
+        let mut named: Vec<Checksum256> = Vec::new();
+        let mut seen: BTreeSet<Checksum256> = BTreeSet::new();
+        let mut name = |hash: &Checksum256| {
+            if *hash != [0; 32] && seen.insert(*hash) {
+                named.push(*hash);
+            }
+        };
+        for producer in self.data.producers() {
+            name(&producer.auth.verifier);
+            if let Some(finality) = &producer.finality {
+                name(&finality.verifier);
+            }
+        }
+        if let Some(aggregate) = &self.aggregateFinality {
+            name(aggregate);
+        }
+        named
+    }
+
+    /// THE CLAIMS RULE (doc/consensus/claims-build.md, 5.2; header-v2.md,
+    /// L5): every claim of the record names listed code of the record's
+    /// own list ([`Consensus::listed`]), or names no code.
+    ///
+    /// The rule is here and nowhere else: a node asks it of a header's
+    /// record and of a record a service writes, at the service's put of
+    /// the status row. No service asks it: where a service asks for a
+    /// set, the node decides. A node does not ask it of a first block's
+    /// record yet: that is step 5d of the same text.
+    ///
+    /// The list is read once, into a set of the hashes it holds code
+    /// under, and each claimed hash is asked of the set: the list is not
+    /// walked again for every claim.
+    pub fn claims_are_listed(&self) -> bool {
+        let listed: BTreeSet<&Checksum256> = Self::listed_code(&self.services)
+            .map(|entry| &entry.codeHash)
+            .collect();
+        self.claimed_code()
+            .iter()
+            .all(|hash| listed.contains(&hash))
     }
 }
 
@@ -1156,6 +1239,15 @@ mod listed_tests {
         other
     }
 
+    /// A hash that BEGINS WITH EIGHT ZERO BYTES and names code all the
+    /// same: its other 24 bytes are `rest`, which is not 0. Only all 32
+    /// zero bytes name no code, and a reader that asked the first eight
+    /// would take this hash for none.
+    fn eight_zeros_then(rest: u8) -> Checksum256 {
+        assert_ne!(rest, 0);
+        std::array::from_fn(|i| if i < 8 { 0 } else { rest })
+    }
+
     /// doc/consensus/claims-build.md, 5.10, test 1.
     #[test]
     fn listed_finds_an_entry_by_its_hash() {
@@ -1174,10 +1266,12 @@ mod listed_tests {
             entry("verify-two", both_vms, 0),
             // 32 zero bytes name no code, though an entry has them
             entry("verify-zero", [0; 32], 0),
+            // A hash that begins with eight zero bytes names code
+            entry("verify-lead0", eight_zeros_then(0x11), 0),
         ];
         let first_8 = sharing(&k1, 8);
         let first_31 = sharing(&k1, 31);
-        let cases: [(&str, Checksum256, Option<usize>); 8] = [
+        let cases: [(&str, Checksum256, Option<usize>); 10] = [
             ("the first entry's hash", k1, Some(0)),
             ("the second entry's hash", r1, Some(1)),
             ("a hash no entry has", [9; 32], None),
@@ -1186,6 +1280,16 @@ mod listed_tests {
             ("32 zero bytes", [0; 32], None),
             ("the hash of an entry of another vmType", other_vm, None),
             ("a hash under both kinds of machine", both_vms, Some(4)),
+            (
+                "an entry's hash that begins with eight zero bytes",
+                eight_zeros_then(0x11),
+                Some(6),
+            ),
+            (
+                "eight zero bytes, then others than that entry's",
+                eight_zeros_then(0x12),
+                None,
+            ),
         ];
         let record = Consensus {
             services: services.clone(),
@@ -1204,6 +1308,242 @@ mod listed_tests {
         // A record and a list with no entry list nothing
         assert_eq!(Consensus::default().listed(&k1), None);
         assert_eq!(Consensus::listed_in(&[], &k1), None);
+    }
+
+    fn claim(verifier: Checksum256) -> Claim {
+        Claim {
+            verifier,
+            rawData: vec![1, 2, 3],
+        }
+    }
+
+    fn producer(name: &str, auth: Checksum256, finality: Option<Checksum256>) -> Producer {
+        Producer {
+            name: AccountNumber::from_str(name).unwrap(),
+            auth: claim(auth),
+            finality: finality.map(claim),
+        }
+    }
+
+    /// A claim names no code by ALL 32 bytes: one that begins with eight
+    /// zero bytes, or ends with 31, names code.
+    #[test]
+    fn a_claim_names_no_code_by_all_32_bytes() {
+        assert!(claim([0; 32]).names_no_code());
+        assert!(Claim::default().names_no_code());
+        let last_alone: Checksum256 = std::array::from_fn(|i| (i == 31) as u8);
+        let first_alone: Checksum256 = std::array::from_fn(|i| (i == 0) as u8);
+        for (what, hash) in [
+            ("eight zero bytes, then others", eight_zeros_then(0x11)),
+            ("31 zero bytes, then one that is not", last_alone),
+            ("one byte that is not zero, then 31 that are", first_alone),
+            ("no zero byte", [7; 32]),
+        ] {
+            assert!(!claim(hash).names_no_code(), "{what}");
+        }
+    }
+
+    /// doc/consensus/claims-build.md, 5.10, test 1a: the claims rule
+    /// (5.2; header-v2.md, L5). Every claim of a record names an entry of
+    /// the record's own list, or names no code.
+    #[test]
+    fn the_claims_rule_is_the_librarys() {
+        const NONE: Checksum256 = [0; 32];
+        let k1: Checksum256 = std::array::from_fn(|i| i as u8 + 1);
+        let bls: Checksum256 = std::array::from_fn(|i| 0x80 + i as u8);
+        let other_vm: Checksum256 = [5; 32];
+        let unlisted: Checksum256 = [9; 32];
+        let lead0 = eight_zeros_then(0x11);
+        let lead0_unlisted = eight_zeros_then(0x12);
+        let services = vec![
+            entry("verify-k1", k1, 0),
+            entry("verify-bls", bls, 0),
+            entry("verify-vm1", other_vm, 1),
+            entry("verify-lead0", lead0, 0),
+        ];
+        type Case = (
+            &'static str,
+            Vec<Producer>,
+            Option<Checksum256>,
+            // what the claims name, each code once in the order of the
+            // record, and whether the rule holds
+            Vec<Checksum256>,
+            bool,
+        );
+        let cases: Vec<Case> = vec![
+            ("no producer", vec![], None, vec![], true),
+            (
+                "every claim listed",
+                vec![producer("alice", k1, Some(bls)), producer("bob", k1, None)],
+                Some(bls),
+                vec![k1, bls],
+                true,
+            ),
+            (
+                "claims that name no code",
+                vec![
+                    producer("alice", NONE, Some(NONE)),
+                    producer("bob", k1, None),
+                ],
+                Some(NONE),
+                vec![k1],
+                true,
+            ),
+            (
+                "a producer's auth names code the list lacks",
+                vec![producer("alice", k1, None), producer("bob", unlisted, None)],
+                None,
+                vec![k1, unlisted],
+                false,
+            ),
+            (
+                "a producer's finality names code the list lacks",
+                vec![producer("alice", k1, Some(unlisted))],
+                None,
+                vec![k1, unlisted],
+                false,
+            ),
+            (
+                "aggregateFinality names code the list lacks",
+                vec![producer("alice", k1, Some(bls))],
+                Some(unlisted),
+                vec![k1, bls, unlisted],
+                false,
+            ),
+            (
+                "a claim names the code of an entry of another vmType",
+                vec![producer("alice", other_vm, None)],
+                None,
+                vec![other_vm],
+                false,
+            ),
+            (
+                "a claim shares its first 31 bytes with an entry's hash",
+                vec![producer("alice", sharing(&k1, 31), None)],
+                None,
+                vec![sharing(&k1, 31)],
+                false,
+            ),
+            // A hash that begins with eight zero bytes is a claim's code
+            // as any other: named, and held to the list.
+            (
+                "claims name listed code whose hash begins with eight zero bytes",
+                vec![producer("alice", lead0, Some(lead0))],
+                Some(lead0),
+                vec![lead0],
+                true,
+            ),
+            (
+                "a claim names code the list lacks whose hash begins with eight zero bytes",
+                vec![
+                    producer("alice", k1, None),
+                    producer("bob", lead0_unlisted, None),
+                ],
+                None,
+                vec![k1, lead0_unlisted],
+                false,
+            ),
+        ];
+        for (what, producers, aggregate, named, holds) in cases {
+            for bft in [false, true] {
+                let data = if bft {
+                    ConsensusData::BftConsensus(BftConsensus {
+                        producers: producers.clone(),
+                    })
+                } else {
+                    ConsensusData::CftConsensus(CftConsensus {
+                        producers: producers.clone(),
+                    })
+                };
+                let record = Consensus {
+                    data,
+                    services: services.clone(),
+                    aggregateFinality: aggregate,
+                    ..Consensus::default()
+                };
+                assert_eq!(record.claimed_code(), named, "{what} (bft: {bft})");
+                assert_eq!(record.claims_are_listed(), holds, "{what} (bft: {bft})");
+            }
+        }
+
+        // The list asked is the record's own: with no entry, any claim
+        // that names code breaks the rule
+        let record = Consensus {
+            data: ConsensusData::CftConsensus(CftConsensus {
+                producers: vec![producer("alice", k1, None)],
+            }),
+            ..Consensus::default()
+        };
+        assert!(!record.claims_are_listed());
+    }
+
+    /// THE CLAIMS RULE IS ANSWERED FOR A LONG RECORD WITHIN SECONDS. A node
+    /// asks the rule of a record a peer sent before it has checked any
+    /// signature (the `newConsensus` of a light header), and no rule of
+    /// the node bounds how many producers a record has: the size of a
+    /// peer's message does. So a record of 100,000 producers, each with
+    /// two claims that name code of their own, every one of the 200,000
+    /// listed, is answered in far less than the bound here.
+    ///
+    /// THE FAULT IT CATCHES: each hash looked for by a walk over the
+    /// hashes named before it, and then by a walk over the list. That is
+    /// 4 * 10^10 comparisons of 32 bytes for one question, minutes of a
+    /// node's time for a message nobody signed. (The questions are asked
+    /// on a thread of their own, so that the test ends at its bound
+    /// where the answer does not come.)
+    #[test]
+    fn the_claims_rule_is_answered_for_a_long_record_within_seconds() {
+        const PRODUCERS: u32 = 100_000;
+        const BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+        // (the number in the last bytes: two hashes differ only there)
+        let hash = |n: u32| -> Checksum256 {
+            let mut hash = [0x5a; 32];
+            hash[28..].copy_from_slice(&n.to_be_bytes());
+            hash
+        };
+        let producers: Vec<Producer> = (0..PRODUCERS)
+            .map(|i| Producer {
+                name: AccountNumber::from(u64::from(i) + 1),
+                auth: claim(hash(2 * i)),
+                finality: Some(claim(hash(2 * i + 1))),
+            })
+            .collect();
+        // The list holds the code of each claim, in the other order.
+        let services: Vec<BlockHeaderAuthAccount> = (0..2 * PRODUCERS)
+            .rev()
+            .map(|n| BlockHeaderAuthAccount {
+                codeNum: AccountNumber::from(u64::from(n) + 1),
+                codeHash: hash(n),
+                vmType: 0,
+                vmVersion: 0,
+            })
+            .collect();
+        let mut record = Consensus {
+            data: ConsensusData::BftConsensus(BftConsensus { producers }),
+            services,
+            ..Consensus::default()
+        };
+        let unlisted = hash(2 * PRODUCERS);
+
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let all_listed = record.claims_are_listed();
+            // one more claim, the record's last, of code the list lacks
+            record.aggregateFinality = Some(unlisted);
+            let one_unlisted = record.claims_are_listed();
+            let _ = answer.send((all_listed, one_unlisted, record.claimed_code()));
+        });
+        let (all_listed, one_unlisted, named) = answered.recv_timeout(BOUND).unwrap_or_else(|_| {
+            panic!("no answer in {BOUND:?} for a record of {PRODUCERS} producers")
+        });
+        assert!(all_listed);
+        assert!(!one_unlisted);
+        // each hash once, in the order of the record
+        assert_eq!(named.len(), 2 * PRODUCERS as usize + 1);
+        assert_eq!(
+            (named[0], named[1], named[named.len() - 1]),
+            (hash(0), hash(1), unlisted)
+        );
     }
 }
 

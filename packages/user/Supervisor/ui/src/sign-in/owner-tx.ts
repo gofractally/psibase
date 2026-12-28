@@ -11,7 +11,7 @@
 // header, the actions by their numbers, the claim and the outer record that
 // is pushed are written here, with the shared library's packer. The node
 // packs an action's own arguments (the auth service's `pack_action`) and
-// nothing else: a claim's 8 bytes are never handed to it as text.
+// nothing else: a claim's verifier is never handed to it as text.
 // (These modules of the shared library, from their source: with the one of the refusals' words they read, they
 // import nothing else, and the sign-in pages take nothing more with them. The method's number is this package's
 // ../method-number.ts, which brings the name codec of psio and nothing else of it.)
@@ -37,13 +37,6 @@ const numberOf = (name: string): bigint => {
     const number = accountNumber(name);
     if (!number) throw new Error(`${name} is not an account's name`);
     return number;
-};
-
-/** A claim's 8 bytes from the number they are: least significant first, as the chain writes a 64-bit number. */
-const eightBytes = (number: bigint): Uint8Array => {
-    const out = new Uint8Array(8);
-    new DataView(out.buffer).setBigUint64(0, number, true);
-    return out;
 };
 
 /** What the person reads where the account's record gave no checker beside the key that would sign. */
@@ -82,7 +75,7 @@ export interface TxSigner {
     /**
      * WHAT THE ACCOUNT'S RECORD ANSWERED BESIDE THE KEY (gofractally/psibase#3275), as it came: the checker the
      * chain holds with that key. Never a constant, never one worked out from the key's type; ../stored-checker.ts
-     * makes the claim's 8 bytes of it, and where it gives none nothing is signed.
+     * makes the claim's verifier of it, and where it gives none nothing is signed.
      */
     checker: unknown;
     /** The public key exactly as the chain stores it, hex DER. */
@@ -146,9 +139,9 @@ const chainSequence = async (net: { siblingOrigin: (service: string) => string; 
  * for the action, also for the second signing after a refusal for the
  * sequence: the record is not read anew between the two, and if the
  * account's keys changed meanwhile the node refuses the claim and the
- * person reads that. ITS 8 BYTES GO INTO THE CLAIM AS THEY ARE: the number
- * `storedChecker` gave, written as a number, never by way of a name (a
- * number does not in general spell a name that reads back as it).
+ * person reads that. ITS 32 BYTES GO INTO THE CLAIM AS THEY ARE: what
+ * `storedChecker` gave is the claim's verifier, with nothing made of it
+ * and never by way of a name.
  *
  * WHAT IS NOT WHOLE IS NOT PACKED. A key that is not whole bytes in hex:
  * the same sentence as for no checker, and the node is asked nothing. A
@@ -165,7 +158,7 @@ export const pushSignedToBlock = async (
     const checker = storedChecker(signer.checker);
     const key = wholeBytes(signer.claimHex);
     if (checker === undefined || key === undefined) throw new Error(keyNotRead(account));
-    const claims = [{ verifier: eightBytes(checker), rawData: key }];
+    const claims = [{ verifier: checker, rawData: key }];
     // The numbers the chain reads, all of them before the node is asked anything. The account the sequence is of:
     // the sender of the first action, by its name.
     const first = actions[0].sender ?? account;

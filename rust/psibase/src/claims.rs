@@ -87,66 +87,17 @@ pub fn named_block(head: u32, ref_block_index: u8) -> Option<u32> {
     }
 }
 
-/// The id of verify code: the first 8 bytes of the hash of its code.
-pub type CodeId = [u8; 8];
-
-/// The id of the code whose hash is `code_hash`.
-pub fn code_id(code_hash: &Checksum256) -> CodeId {
-    let mut id = [0u8; 8];
-    id.copy_from_slice(&code_hash[..8]);
-    id
-}
-
-/// The id a claim names: the 8 bytes that held an account's number, least
-/// significant first.
-pub fn claimed_code_id(claim: &crate::Claim) -> CodeId {
-    claim.service.value.to_le_bytes()
-}
-
-/// The claim of a TRANSACTION for the key `key` (the DER bytes of its
-/// SubjectPublicKeyInfo), to be checked by the code of id `checker`: the
-/// id's 8 bytes where an account's number was, as [`claimed_code_id`]
-/// reads them back. Whoever forms the transaction read the id from the
-/// chain (`psibase::ClaimIds`; doc/consensus/claims-build.md, 3.4). A
-/// BLOCK's claim is not formed here: it names a verify service's account.
-pub fn key_claim(checker: CodeId, key: &[u8]) -> crate::Claim {
+/// The claim for the key `key` (the DER bytes of its
+/// SubjectPublicKeyInfo), to be checked by the code whose hash is
+/// `checker`: all 32 bytes of the hash of that code as it is stored
+/// (doc/consensus/claims-build.md, H.2). Whoever forms a claim read the
+/// hash on the chain: a signer from the node's list of checkers
+/// (`psibase::ClaimHashes`; 3.4), a producer's from the consensus record's
+/// list (5.5). 32 zero bytes form the claim that names no code.
+pub fn key_claim(checker: &Checksum256, key: &[u8]) -> crate::Claim {
     crate::Claim {
-        service: crate::AccountNumber::new(u64::from_le_bytes(checker)),
-        rawData: key.to_vec().into(),
-    }
-}
-
-/// Why code may not be stored under its id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodeIdRefusal {
-    /// The id is 8 zero bytes, which in a claim mean "no code".
-    Zero,
-    /// The id is bound to other code, for good.
-    Taken,
-}
-
-impl std::fmt::Display for CodeIdRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            CodeIdRefusal::Zero => "the code's id is zero, which names no code",
-            CodeIdRefusal::Taken => "the code's id is bound to other code",
-        })
-    }
-}
-
-/// May code with the hash `code_hash` be stored, when its id is bound to
-/// `bound` (`None`: not bound yet)? Where it may, the id is bound to
-/// `code_hash` afterwards, and stays so when the code's bytes are removed.
-pub fn bind_code_id(
-    bound: Option<&Checksum256>,
-    code_hash: &Checksum256,
-) -> Result<(), CodeIdRefusal> {
-    if code_id(code_hash) == [0u8; 8] {
-        return Err(CodeIdRefusal::Zero);
-    }
-    match bound {
-        Some(hash) if hash != code_hash => Err(CodeIdRefusal::Taken),
-        _ => Ok(()),
+        verifier: *checker,
+        rawData: key.to_vec(),
     }
 }
 

@@ -81,14 +81,17 @@ fn a_head() -> SigningHead {
     )
 }
 
-/// The id these tests give a key's claim: what the chain's list says
-/// verify-384 holds (tests/claim_ids.rs has the reading).
-const CHECKER: CodeId = [0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba];
+/// The hash these tests give a key's claim: what the chain's list says
+/// verify-384 holds (tests/claim_hashes.rs has the reading).
+const CHECKER: Checksum256 = [
+    0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba, 0xe3, 0x7c, 0x2a, 0x7f, 0xbb, 0x02, 0x51, 0x43,
+    0x1b, 0x9f, 0x43, 0x0d, 0x6b, 0x72, 0x96, 0x97, 0xef, 0x69, 0x0b, 0x03, 0x68, 0x98, 0xe7, 0xad,
+];
 
 /// The claim, the 32 bytes the service is given, and the proof.
 fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
     let head = a_head();
-    let claim = key_claim(CHECKER, &key.public_key());
+    let claim = key_claim(&CHECKER, &key.public_key());
     let signed =
         sign_transaction(Transaction::default(), &head, &[key.checked_by(CHECKER)]).unwrap();
     let transaction = psio::to_pssz(&Transaction {
@@ -125,7 +128,7 @@ fn a_generated_key_signs_what_verify_384_takes() {
     let (claim, id, proof) = signed(&key);
     // The claim names the code it was given, and the key is one of the
     // type verify-384 takes.
-    assert_eq!(claimed_code_id(&claim), CHECKER);
+    assert_eq!(claim.verifier, CHECKER);
     assert_eq!(verifier_for(&claim.rawData), Some(VERIFY_384));
     assert_eq!(claim.rawData.len(), 72);
     assert_eq!(point_of(&claim.rawData).len(), 49);

@@ -104,22 +104,46 @@ fn account(name: &str) -> AccountNumber {
     name.parse().unwrap()
 }
 
+/// The hash that stands for the code of the verify service of each case.
+fn k1_code() -> Checksum256 {
+    sha256(b"psibase consensus vector: code of verify-k1")
+}
+
 /// A producer's block key: 33 bytes that stand for one (nothing verifies it)
 fn auth(name: &str) -> Claim {
     let mut key =
         sha256(format!("psibase consensus vector: block key of {}", name).as_bytes()).to_vec();
     key.insert(0, 0x02);
     Claim {
-        service: account("verify-k1"),
+        verifier: k1_code(),
         rawData: key.into(),
     }
 }
 
 fn finality(name: &str) -> Claim {
     Claim {
-        service: account("verify-bls"),
+        verifier: vectors::bls_code(),
         rawData: bls::public(&bls::secret(name)).to_vec().into(),
     }
+}
+
+/// The verify services of a case: the code its block keys are under, and
+/// the code its finality keys are under where it has any. EVERY CLAIM OF A
+/// CASE NAMES CODE OF THE CASE'S OWN LIST (header-v2.md, L5): no case is a
+/// consensus a node refuses.
+fn services_of(case: &Case) -> Vec<BlockHeaderAuthAccount> {
+    let entry = |name: &str, code: Checksum256| BlockHeaderAuthAccount {
+        codeNum: account(name),
+        codeHash: code,
+        vmType: 0,
+        vmVersion: 0,
+    };
+    let mut services = vec![entry("verify-k1", k1_code())];
+    if case.aggregate || case.producers.iter().any(|(_, key)| *key) {
+        services.push(entry("verify-bls", vectors::bls_code()));
+    }
+    services.sort_by_key(|service| service.codeNum);
+    services
 }
 
 fn consensus_of(case: &Case) -> Consensus {
@@ -138,14 +162,9 @@ fn consensus_of(case: &Case) -> Consensus {
         } else {
             ConsensusData::CftConsensus(CftConsensus { producers })
         },
-        services: vec![BlockHeaderAuthAccount {
-            codeNum: account("verify-k1"),
-            codeHash: sha256(b"psibase consensus vector: code of verify-k1"),
-            vmType: 0,
-            vmVersion: 0,
-        }],
+        services: services_of(case),
         wasmConfig: BlockHeaderWasmConfig::default(),
-        aggregateFinality: case.aggregate.then(|| account("verify-bls")),
+        aggregateFinality: case.aggregate.then(vectors::bls_code),
     }
 }
 
@@ -308,7 +327,9 @@ fn document() -> J {
             ),
             (
                 "aggregateFinality",
-                consensus.aggregateFinality.map_or(J::Null, J::account),
+                consensus
+                    .aggregateFinality
+                    .map_or(J::Null, |code| J::hex(&code)),
             ),
             (
                 "pending",
@@ -367,11 +388,17 @@ fn consensus_vectors_are_current() {
 fn consensus_vectors_read() {
     let text = std::fs::read_to_string(vectors::consensus_finality_path()).unwrap();
     let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let hash_of = |v: &serde_json::Value| -> Checksum256 {
+        unhex(v.as_str().expect("a hash is 64 hex digits"))
+            .try_into()
+            .expect("a hash is 32 bytes")
+    };
     let claim_of = |v: &serde_json::Value| Claim {
-        service: account(v["service"].as_str().unwrap()),
+        verifier: hash_of(&v["verifier"]),
         rawData: unhex(v["rawData"].as_str().unwrap()).into(),
     };
     let mut seen = 0;
+    let mut without_its_code = 0;
     for case in doc.as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let producers: Vec<Producer> = case["producers"]
@@ -402,7 +429,8 @@ fn consensus_vectors_read() {
                 })
                 .collect(),
             wasmConfig: BlockHeaderWasmConfig::default(),
-            aggregateFinality: case["aggregateFinality"].as_str().map(account),
+            aggregateFinality: (!case["aggregateFinality"].is_null())
+                .then(|| hash_of(&case["aggregateFinality"])),
         };
         let packed = psio::to_pssz(&consensus);
         assert_eq!(
@@ -417,6 +445,21 @@ fn consensus_vectors_read() {
             "{}",
             name
         );
+        // NO CASE IS A CONSENSUS A NODE REFUSES: every claim of it names
+        // code of its own list. The rule is the library's, and a node asks
+        // it of a header's record by this call. And the rule sees the
+        // case: without the entry of the code its finality keys are under,
+        // the same consensus is refused.
+        assert!(consensus.claims_are_listed(), "{}", name);
+        if consensus.claimed_code().contains(&vectors::bls_code()) {
+            let mut without = consensus.clone();
+            without
+                .services
+                .retain(|service| service.codeHash != vectors::bls_code());
+            assert_eq!(without.services.len() + 1, consensus.services.len());
+            assert!(!without.claims_are_listed(), "{}", name);
+            without_its_code += 1;
+        }
         let joint = JointConsensus {
             current: consensus.clone(),
             next: case["pending"].as_u64().map(|n| PendingConsensus {
@@ -482,4 +525,5 @@ fn consensus_vectors_read() {
         seen += 1;
     }
     assert_eq!(seen, 5);
+    assert_eq!(without_its_code, 3);
 }

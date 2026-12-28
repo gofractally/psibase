@@ -29,19 +29,17 @@
 //! WHAT IS KEPT FOR A RUN ([`Remembered`]): what the run used
 //! (`claim_gas::Run`: the count, the codes it called, the pages), which is
 //! what the claim's budget is held to where the run is taken; WHETHER THE
-//! RUN MADE A CALL; and each code it called, as its id and the hash the
-//! id named for that run ([`Called`]). A run can have made a call and
-//! called no code but its own (a call to its own id): it is kept as a run
-//! that made a call, with no called code, because that is the form of
-//! what its token commits to.
+//! RUN MADE A CALL; and each code it called, by its hash ([`Called`]). A
+//! run can have made a call and called no code but its own (a call to its
+//! own hash): it is kept as a run that made a call, with no called code,
+//! because that is the form of what its token commits to.
 //!
 //! THE QUESTION A CHECK ASKS ([`recall`]): the run under this token, if
-//! every code it called is HELD on the state the check is made on, under
-//! the same id with the same hash ([`held_copy`]). The binding of an id is
-//! for good on a chain and says nothing of whether the code is still
-//! there: what is asked is a copy the chain runs. An id that names other
-//! code there (another fork), an id that names nothing there, an id whose
-//! code has no copy left: no run is answered, and the claim is run.
+//! every code it called is HELD on the state the check is made on
+//! ([`held_copy`]): whether a row of stored code of that hash, which the
+//! chain runs, is there now. A hash names the same code on every fork, so
+//! nothing more is asked. A called code of which the state has no copy
+//! left: no run is answered, and the claim is run.
 //!
 //! HOW MUCH IS KEPT: at most [`MAX_RUNS`] runs and at most [`MAX_BYTES`]
 //! bytes ([`bytes_of`] each). One more than either and the memory STARTS
@@ -65,15 +63,15 @@
 use crate::db::Database;
 use crate::Result;
 use psibase::claim_gas::Run;
-use psibase::{Checksum256, CodeId};
+use psibase::Checksum256;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-/// One code a run called: its id, and the hash the id named on the state
-/// the run read (the hash of the stored, compressed module).
-pub type Called = (CodeId, Checksum256);
+/// One code a run called: the hash it was called by (the hash of the
+/// stored, compressed module).
+pub type Called = Checksum256;
 
 /// What the process remembers of one pre-check that accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,8 +79,8 @@ pub struct Remembered {
     /// What the run used.
     pub run: Run,
     /// `None`: the run made no call. Otherwise the codes it called, each
-    /// once, in the order of their ids: none where every call it made was
-    /// to its own id. (The code the claim itself names is never among
+    /// once, in the order of their hashes: none where every call it made
+    /// was to its own hash. (The code the claim itself names is never among
     /// them: a token commits to it apart.)
     pub called: Option<Vec<Called>>,
 }
@@ -93,12 +91,11 @@ pub struct Remembered {
 pub const MOST_CALLED: usize = psibase::WasmConfigRow::MAX_EXECUTION_MEMORIES as usize - 1;
 
 /// What one remembered run is counted as, in bytes: its token (32), what
-/// the run used (24), and the id (8) and the hash (32) of each code it
-/// called. What it is kept IN (the places of the map, each of one size
+/// the run used (24), and the hash (32) of each code it called. What it is kept IN (the places of the map, each of one size
 /// whatever the run called) is not counted: the count of runs bounds
 /// that.
 pub const fn bytes_of(called: usize) -> usize {
-    32 + 24 + 40 * called
+    32 + 24 + 32 * called
 }
 
 /// The most runs remembered.
@@ -107,9 +104,9 @@ pub const MAX_RUNS: usize = 1 << 16;
 /// The most bytes remembered ([`bytes_of`]). As many runs that called
 /// nothing as the count allows are under it (3,670,016 bytes): for those
 /// the count is the bound, as it was before runs that called were
-/// remembered. A run that called is larger, up to 2,576 bytes for one
+/// remembered. A run that called is larger, up to 2,072 bytes for one
 /// that called [`MOST_CALLED`] codes, and of those this many bytes are
-/// 3,256 runs: a twentieth of what the count alone would let in.
+/// 4,048 runs: a sixteenth of what the count alone would let in.
 pub const MAX_BYTES: usize = 8 << 20;
 
 const _: () = assert!(MAX_RUNS * bytes_of(0) <= MAX_BYTES);
@@ -149,7 +146,7 @@ impl ClaimMemory {
 
     /// Remembers the run of the pre-check that left `token`: what it used,
     /// and what it called. `None`: it made no call. `Some`: it made a call,
-    /// to these codes (to none of them where it called only its own id).
+    /// to these codes (to none of them where it called only its own hash).
     /// The codes are a set: their order and a code given twice say nothing.
     ///
     /// Where this run would be one more than [`MAX_RUNS`], or would take
@@ -207,24 +204,18 @@ impl ClaimMemory {
     }
 
     /// THE RUN UNDER `token`, WHERE EVERY CODE IT CALLED IS HELD: `held`
-    /// answers, for an id, the hash of the code the id names on the state
-    /// the check is made on where that state holds a copy of it
-    /// ([`held_copy`]), and `None` where it holds none. A code the run
-    /// called that is not held there, or is other code under the same id,
-    /// and no run is answered. So is a token nothing is remembered under.
-    /// A run that made no call, or called only its own id, asks the state
-    /// nothing.
-    ///
-    /// The codes in the answer are as THE STATE has them, which is as the
-    /// run had them. What the caller then makes of them
-    /// ([`calling_context`]) is made from the state.
+    /// answers, for a hash, whether the state the check is made on holds
+    /// a copy of that code ([`held_copy`]). A code the run called that is
+    /// not held there, and no run is answered. So is a token nothing is
+    /// remembered under. A run that made no call, or called only its own
+    /// hash, asks the state nothing.
     ///
     /// An error of `held` is handed on, and nothing remembered is changed
     /// by it.
     pub fn recall(
         &self,
         token: &Checksum256,
-        held: impl FnMut(CodeId) -> Result<Option<Checksum256>>,
+        held: impl FnMut(&Checksum256) -> Result<bool>,
     ) -> Result<Option<Remembered>> {
         match self.get(token) {
             Some(remembered) => as_held(remembered, held),
@@ -246,39 +237,29 @@ impl ClaimMemory {
     }
 }
 
-/// `remembered`, where the state holds every code it called as the run
-/// had it.
+/// `remembered`, where the state holds every code it called.
 fn as_held(
     remembered: Remembered,
-    mut held: impl FnMut(CodeId) -> Result<Option<Checksum256>>,
+    mut held: impl FnMut(&Checksum256) -> Result<bool>,
 ) -> Result<Option<Remembered>> {
-    let Remembered { run, called } = remembered;
-    let Some(called) = called else {
-        return Ok(Some(Remembered { run, called: None }));
-    };
-    let mut now = Vec::with_capacity(called.len());
-    for (id, hash) in called {
-        match held(id)? {
-            Some(found) if found == hash => now.push((id, found)),
-            _ => return Ok(None),
+    if let Some(called) = &remembered.called {
+        for hash in called {
+            if !held(hash)? {
+                return Ok(None);
+            }
         }
     }
-    Ok(Some(Remembered {
-        run,
-        called: Some(now),
-    }))
+    Ok(Some(remembered))
 }
 
-/// THE HASH OF THE CODE AN ID NAMES, WHERE THIS STATE HOLDS A COPY OF IT:
-/// the lookup a run of code by its id makes for every code it enters
-/// (`execution_context::code_of_id`: the binding of the id, table 31, AND
-/// a row of stored code of that hash which the chain runs, table 3).
-/// `None`: the id is bound to nothing here, or to code of which this state
-/// holds no copy. Read from the state each time. (The version the row
-/// was stored under is not part of the answer: code named by its id runs
-/// by the rules of one version whatever its row says.)
-pub fn held_copy(database: &Database, id: CodeId) -> Result<Option<Checksum256>> {
-    Ok(crate::execution_context::code_of_id(database, id)?.map(|(hash, _version)| hash))
+/// WHETHER THIS STATE HOLDS A COPY OF THE CODE A HASH NAMES: the lookup a
+/// run of code by its hash makes for every code it enters
+/// (`execution_context::code_of_hash`: a row of stored code of that hash
+/// which the chain runs, table 3). Read from the state each time. (The
+/// version the row was stored under is not part of the answer: code named
+/// by its hash runs by the rules of one version whatever its row says.)
+pub fn held_copy(database: &Database, hash: &Checksum256) -> Result<bool> {
+    Ok(crate::execution_context::code_of_hash(database, hash)?.is_some())
 }
 
 /// What [`calling_context`] is the hash of.
@@ -287,31 +268,25 @@ struct CallingContext {
     code: Checksum256,
     limits: Checksum256,
     depth_limit: u32,
-    called: Vec<CalledCode>,
-}
-
-#[derive(psio::PsszPack)]
-struct CalledCode {
-    id: CodeId,
-    hash: Checksum256,
+    called: Vec<Checksum256>,
 }
 
 /// WHAT THE TOKEN OF A RUN THAT MADE A CALL COMMITS TO besides the action
 /// that was run: everything of the chain's state the outcome of such a
 /// run hangs on, as a hash.
 ///
-/// * `code`: the hash of the code the claim's id names;
+/// * `code`: the hash of the code the claim names;
 /// * `limits`: the hash of the chain's limits for proofs as they are
 ///   stored (what the token of a run that called nothing commits to as
 ///   well: `BlockContext::claim_run_context`);
 /// * `depth_limit`: the chain's limit of calls open one inside another
 ///   (`ConfigRow::call_depth_limit`), which no run that made no call can
 ///   meet and every run that made one can;
-/// * `called`: the codes the run called, each as its id and the hash the
-///   id named. A set: their order and a code given twice say nothing.
+/// * `called`: the codes the run called, each by its hash. A set: their
+///   order and a code given twice say nothing.
 ///
 /// WHICH RUNS: every run that MADE A CALL ([`Remembered::called`] is
-/// `Some`), also one that called only its own id. Such a run entered no
+/// `Some`), also one that called only its own hash. Such a run entered no
 /// other code, so `called` is empty and it drew the setup of none, and all
 /// the same it hangs on the limit of open calls. A run that made no call
 /// keeps the token it has always had, which this is never equal to: the
@@ -329,10 +304,7 @@ pub fn calling_context(
         code: *code,
         limits: *limits,
         depth_limit,
-        called: called
-            .into_iter()
-            .map(|(id, hash)| CalledCode { id, hash })
-            .collect(),
+        called,
     }))
 }
 
@@ -366,7 +338,7 @@ pub fn remember(token: &Checksum256, run: Run, called: Option<&[Called]>) {
 /// of a database.
 pub fn recall(
     token: &Checksum256,
-    held: impl FnMut(CodeId) -> Result<Option<Checksum256>>,
+    held: impl FnMut(&Checksum256) -> Result<bool>,
 ) -> Result<Option<Remembered>> {
     let remembered = memory().get(token);
     match remembered {
@@ -545,7 +517,7 @@ mod tests {
     }
 
     fn code(n: u8) -> Called {
-        ([n; 8], [n.wrapping_add(100); 32])
+        [n.wrapping_add(100); 32]
     }
 
     fn run(counted: u64, called: u64) -> Run {
@@ -557,13 +529,8 @@ mod tests {
     }
 
     /// A state that holds these codes.
-    fn state(held: &[Called]) -> impl FnMut(CodeId) -> Result<Option<Checksum256>> + '_ {
-        move |id| {
-            Ok(held
-                .iter()
-                .find(|(held_id, _)| *held_id == id)
-                .map(|(_, hash)| *hash))
-        }
+    fn state(held: &[Called]) -> impl FnMut(&Checksum256) -> Result<bool> + '_ {
+        move |hash| Ok(held.contains(hash))
     }
 
     /// Tests that read the process's memory or the sum of the counts, one
@@ -573,10 +540,10 @@ mod tests {
         ONE.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A RUN IS ANSWERED ONLY WHERE EVERY CODE IT CALLED IS HELD AS THE RUN
-    /// HAD IT: held under the same id with the same hash, it is; one of
-    /// them not held, other code under one of the ids, or nothing held at
-    /// all, and it is not. The memory is the same afterwards: the next
+    /// A RUN IS ANSWERED ONLY WHERE EVERY CODE IT CALLED IS HELD: each
+    /// held, it is; one of them not held, code that shares the first 8
+    /// bytes of a hash held in its place, or nothing held at all, and it
+    /// is not. The memory is the same afterwards: the next
     /// check, on a state that holds them, is answered.
     #[test]
     fn a_run_is_answered_only_where_every_code_it_called_is_held() {
@@ -596,8 +563,10 @@ mod tests {
         assert_eq!(recall(&[b]), None);
         // nothing is held
         assert_eq!(recall(&[]), None);
-        // other code under the id of one of them
-        assert_eq!(recall(&[a, (b.0, [0xee; 32])]), None);
+        // other code whose hash begins as the hash of one of them
+        let mut alike = b;
+        alike[8..].copy_from_slice(&[0xee; 24]);
+        assert_eq!(recall(&[a, alike]), None);
         // a token nothing is remembered under
         assert_eq!(memory.recall(&token(2), state(&[a, b])).unwrap(), None);
         assert_eq!(recall(&[a, b]), Some(remembered));
@@ -627,18 +596,17 @@ mod tests {
     }
 
     /// WHETHER A RUN MADE A CALL IS KEPT, apart from the codes it called:
-    /// a run that made none, and a run that called only its own id, which
+    /// a run that made none, and a run that called only its own hash, which
     /// entered no other code, are answered as the two they are. Neither
     /// asks the state anything, and both are counted as a run with no
     /// called code.
     #[test]
-    fn a_run_that_called_only_its_own_id_is_kept_as_one_that_made_a_call() {
+    fn a_run_that_called_only_its_own_hash_is_kept_as_one_that_made_a_call() {
         let mut memory = ClaimMemory::new();
         memory.remember(&token(1), run(300, 0), None);
         memory.remember(&token(2), run(400, 0), Some(&[]));
-        let asked = |id: CodeId| -> Result<Option<Checksum256>> {
-            panic!("the state was asked for {id:?}")
-        };
+        let asked =
+            |hash: &Checksum256| -> Result<bool> { panic!("the state was asked for {hash:?}") };
         assert_eq!(
             memory.recall(&token(1), asked).unwrap(),
             Some(Remembered {
@@ -697,7 +665,7 @@ mod tests {
             memory.holds(),
             Holds {
                 runs: 2,
-                bytes: 56 + (56 + 3 * 40)
+                bytes: 56 + (56 + 3 * 32)
             }
         );
         memory.remember(&token(2), run(700, 3), Some(&[code(3), code(1), code(2)]));
@@ -705,7 +673,7 @@ mod tests {
             memory.holds(),
             Holds {
                 runs: 2,
-                bytes: 56 + (56 + 3 * 40)
+                bytes: 56 + (56 + 3 * 32)
             }
         );
         let held = [code(1), code(2), code(3)];
@@ -789,7 +757,7 @@ mod tests {
         let mut memory = ClaimMemory::new();
         let called: Vec<Called> = (0..MOST_CALLED as u8).map(code).collect();
         let each = bytes_of(MOST_CALLED);
-        assert_eq!(each, 2576);
+        assert_eq!(each, 2072);
         let fit = MAX_BYTES / each;
         assert!(fit < MAX_RUNS / 16, "{fit} of the largest runs fit");
         for n in 0..fit as u64 {
@@ -836,7 +804,7 @@ mod tests {
         for n in 0..3 * MAX_RUNS as u64 {
             let called: Vec<Called> = (0..(n % 7) as u8).map(code).collect();
             // (of the runs with no called code, every other one made no
-            // call and the rest called their own id)
+            // call and the rest called their own hash)
             let made = (n % 7 != 0 || n % 2 == 0).then_some(called.as_slice());
             memory.remember(&token(n), run(n, n % 7), made);
             let now = memory.holds();
@@ -868,8 +836,8 @@ mod tests {
 
     /// WHAT A CALLING RUN'S TOKEN COMMITS TO changes with each part of
     /// it: the claim's code, the limits for proofs, the limit of open
-    /// calls, the id of a called code, its hash, one code more or fewer.
-    /// A run that called only its own id has no called code and commits
+    /// calls, the hash of a called code, one code more or fewer.
+    /// A run that called only its own hash has no called code and commits
     /// to the limit of open calls all the same. And it is never what the
     /// token of a run that made no call commits to.
     #[test]
@@ -881,8 +849,7 @@ mod tests {
             calling_context(&[9; 32], &limits, 14, &[a, b]),
             calling_context(&hash, &[9; 32], 14, &[a, b]),
             calling_context(&hash, &limits, 8, &[a, b]),
-            calling_context(&hash, &limits, 14, &[a, (b.0, [0xee; 32])]),
-            calling_context(&hash, &limits, 14, &[a, ([0xee; 8], b.1)]),
+            calling_context(&hash, &limits, 14, &[a, [0xee; 32]]),
             calling_context(&hash, &limits, 14, &[a]),
             calling_context(&hash, &limits, 14, &[a, b, code(3)]),
             calling_context(&hash, &limits, 14, &[]),
@@ -893,7 +860,7 @@ mod tests {
                 assert_ne!(other, later);
             }
         }
-        // Its own id only: no called code, and the limit is in it
+        // Its own hash only: no called code, and the limit is in it
         assert_ne!(
             calling_context(&hash, &limits, 14, &[]),
             calling_context(&hash, &limits, 8, &[])

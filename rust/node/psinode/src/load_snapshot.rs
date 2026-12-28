@@ -50,12 +50,11 @@ use psibase::{
     ConsensusData, DbId, JointConsensus, KvMerkle, Producer, SignedBlock, StateChecksum,
     StateSignature, StatusRow,
 };
-use psinode_native::block_context::BlockContext;
 use psinode_native::db::{ConstRevisionPtr, Database, SubjectiveWrite};
 use psinode_native::header_validation::{copy_services, update_services};
 use psinode_native::prover::Prover;
 use psinode_native::system_context::SystemContext;
-use psinode_native::verify_prover::VerifyProver;
+use psinode_native::verify_prover::{ListedState, VerifyProver};
 use psinode_net::BlockConfirm;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -164,7 +163,7 @@ pub fn producer_signers<'a>(
         })
         .collect();
     signers.sort_by(|a, b| {
-        (a.name, a.auth.service, &a.auth.rawData).cmp(&(b.name, b.auth.service, &b.auth.rawData))
+        (a.name, a.auth.verifier, &a.auth.rawData).cmp(&(b.name, b.auth.verifier, &b.auth.rawData))
     });
     signers.dedup();
     signers
@@ -183,7 +182,10 @@ fn consensus_state_hash(state: &JointConsensus) -> Checksum256 {
 /// C++ `LightValidator` (`programs/snapshot/LightValidator.hpp`): follows
 /// the producer sets through headers, keeping the verify services in a
 /// database of its own (C++ a temporary chain; here a revision that is
-/// never stored).
+/// never stored). It keeps THE LIST THAT STATE WAS MADE FROM beside it, as
+/// a block's auth state does: a signature is checked on the two as one
+/// value, the list asked before the state (doc/consensus/claims-build.md,
+/// 5.3).
 #[derive(Clone)]
 struct LightValidator<'a> {
     system_context: &'a Rc<SystemContext>,
@@ -192,7 +194,7 @@ struct LightValidator<'a> {
     state_hash: Checksum256,
     current: BlockHeader,
     pending_blocks: Vec<(BlockNum, Checksum256)>,
-    auth_services: ConstRevisionPtr,
+    auth_services: ListedState,
 }
 
 impl<'a> LightValidator<'a> {
@@ -212,7 +214,7 @@ impl<'a> LightValidator<'a> {
             state_hash: consensus_state_hash(&JointConsensus::default()),
             current: BlockHeader::default(),
             pending_blocks: Vec::new(),
-            auth_services: system_context.shared_database.empty_revision(),
+            auth_services: ListedState::new(system_context.shared_database.empty_revision(), &[]),
         };
         if let Some(status) = status {
             this.state = status.consensus.clone();
@@ -227,7 +229,7 @@ impl<'a> LightValidator<'a> {
             this.current = head.header.clone();
             let dest = Database::new(
                 system_context.shared_database.clone(),
-                this.auth_services.clone(),
+                this.auth_services.revision.clone(),
             );
             let _session =
                 native(dest.start_write(system_context.shared_database.create_writer()))?;
@@ -237,7 +239,8 @@ impl<'a> LightValidator<'a> {
                 &consensus.services,
                 &consensus.wasmConfig,
             ))?;
-            this.auth_services = native(dest.get_modified_revision())?;
+            this.auth_services =
+                ListedState::new(native(dest.get_modified_revision())?, &consensus.services);
         }
         Ok(this)
     }
@@ -397,7 +400,7 @@ impl<'a> LightValidator<'a> {
         };
         let db = Database::new(
             self.system_context.shared_database.clone(),
-            self.auth_services.clone(),
+            self.auth_services.revision.clone(),
         );
         let _session = native(db.start_write(self.system_context.shared_database.create_writer()))?;
         native(update_services(
@@ -408,7 +411,10 @@ impl<'a> LightValidator<'a> {
             &next.consensus.wasmConfig,
             &self.pending_code,
         ))?;
-        self.auth_services = native(db.get_modified_revision())?;
+        self.auth_services = ListedState::new(
+            native(db.get_modified_revision())?,
+            &next.consensus.services,
+        );
         self.pending_code.clear();
         Ok(())
     }
@@ -438,19 +444,19 @@ impl<'a> LightValidator<'a> {
 }
 
 /// C++ `tester::runAction(authServices, RunMode::verify, false, verifySys)`:
-/// the claim's verify service, in the database that holds only the verify
-/// services. A claim that names no service has exactly the empty proof
-/// (L4 of doc/consensus/header-v2.md): `VerifyProver::prove` holds every
-/// proof to its claim, here as for a block of a node.
+/// the claim's code, in the database that holds only the listed code, and
+/// asked of the list that database stands for before it. A claim that
+/// names no code has exactly the empty proof (L4 of
+/// doc/consensus/header-v2.md): `VerifyProver::prove` holds every proof to
+/// its claim, here as for a block of a node.
 fn verify_on(
     system_context: &Rc<SystemContext>,
-    revision: &ConstRevisionPtr,
+    on: &ListedState,
     data: &[u8],
     claim: &Claim,
     signature: &[u8],
 ) -> std::result::Result<(), psinode_native::Error> {
-    let bc = BlockContext::new_read_only(system_context, revision.clone())?;
-    VerifyProver::new(bc, signature.to_vec()).prove(data, claim)?;
+    VerifyProver::new(system_context, on, signature.to_vec())?.prove(data, claim)?;
     Ok(())
 }
 
@@ -986,7 +992,10 @@ fn key_id(claim: &Claim) -> String {
         .join(":")
 }
 
-/// C++ `verifySignatures`.
+/// C++ `verifySignatures`. THE LIST A SIGNATURE OF THE FOOTER IS HELD TO
+/// is that of the record IN OFFICE of the status row that was loaded
+/// (doc/consensus/claims-build.md, 5.3): the state's producers sign it,
+/// and the loader's auth state at the footer is theirs.
 fn verify_signatures(
     system_context: &Rc<SystemContext>,
     auth_services: &ConstRevisionPtr,
@@ -997,19 +1006,14 @@ fn verify_signatures(
     let Some(hash) = &footer.hash else {
         return refuse("Snapshot is not signed");
     };
+    let on = ListedState::new(auth_services.clone(), &consensus.current.services);
     let mut failed = false;
     let info = StateSignatureInfo::new(hash);
     let mut verified: Vec<&StateSignature> = Vec::new();
     for sig in &footer.signatures {
         // A producer without a key signs a state as it signs a block:
         // with the empty signature and no other (L4).
-        match verify_on(
-            system_context,
-            auth_services,
-            info.as_ref(),
-            &sig.claim,
-            &sig.rawData,
-        ) {
+        match verify_on(system_context, &on, info.as_ref(), &sig.claim, &sig.rawData) {
             Ok(()) => {
                 if is_producer(&consensus.current, sig) {
                     verified.push(sig);
@@ -1187,7 +1191,7 @@ pub fn load_snapshot(
     if !footer.signatures.is_empty() {
         verify_signatures(
             system_context,
-            &validator.auth_services,
+            &validator.auth_services.revision,
             &footer,
             &new_status.consensus,
             notes,
@@ -1204,7 +1208,7 @@ pub fn load_snapshot(
     };
     if new_status.consensus.next.is_some() {
         // validator.writePrevAuthServices
-        native(database.set_prev_auth_services(Some(&validator.auth_services)))?;
+        native(database.set_prev_auth_services(Some(&validator.auth_services.revision)))?;
     }
     // writeSnapshotRow
     let snapshot_row = nt::SnapshotRow {
@@ -1465,10 +1469,10 @@ mod tests {
             }
         }
         assert_eq!(seen, 3);
-        // A producer with a key: its verify service is asked (here the
-        // state has none, so the signature does not verify).
+        // A producer with a key: its claim's code is asked of the list
+        // (here the record lists none, so the signature does not verify).
         let key = Claim {
-            service: "verify-sig".parse().unwrap(),
+            verifier: psibase::sha256(b"a checker's code"),
             rawData: vec![1, 2, 3],
         };
         for proof in [&[][..], &[7u8][..]] {
@@ -1480,10 +1484,12 @@ mod tests {
                 ))
             );
             assert_eq!(notes.len(), 1, "{notes:?}");
-            assert!(
-                notes[0].starts_with("Signature verification failed: ")
-                    && !notes[0].ends_with(psibase::NO_SERVICE_PROOF),
-                "{notes:?}"
+            assert_eq!(
+                notes[0],
+                format!(
+                    "Signature verification failed: {}",
+                    psinode_native::execution_context::CLAIM_CODE_NOT_LISTED
+                )
             );
         }
     }

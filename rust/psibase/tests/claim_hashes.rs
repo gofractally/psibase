@@ -1,6 +1,7 @@
 //! What a TRANSACTION's claim names, and where whoever signs reads it
-//! (doc/consensus/claims-build.md, 3.4; gofractally/psibase#3275): the id
-//! of the checker's code, 8 bytes, never a checker account's number.
+//! (doc/consensus/claims-build.md, 3.4 and H.2; gofractally/psibase#3275):
+//! the hash of the checker's code, all 32 bytes, never a part of it and
+//! never a checker account's number.
 //!
 //! - The node's list of checkers (`GET /common/checkers`) is held to the
 //!   vector file `doc/consensus/vectors/checkers.json`, which every reader
@@ -14,18 +15,17 @@
 //!   service is played by psio's own engine over a record of the form the
 //!   rule gives, and that answer's bytes are pinned: for what that file
 //!   has no case of (a service that answers a key's checker in another
-//!   form, an id that is not 8 bytes or names no code, an answer that is
-//!   not the record).
-//! - A signer is GIVEN the id: the claim it signs for names that id.
+//!   form, a hash that is not 32 bytes or names no code, an answer that
+//!   is not the record).
+//! - A signer is GIVEN the hash: the claim it signs for names that hash.
 #![cfg(not(target_family = "wasm"))]
 
 use psibase::{
-    checkers_of_reply, claim_gas, claimed_code_id, generate_k1_private_key, key_ending,
-    key_of_hint, key_type, login_action, public_key_pem, sign_login, sign_transaction,
-    stored_checker, wif_encode, AccountNumber, Action, AnyPrivateKey, Checker, Checkers, ClaimIds,
-    CodeId, KeyType, MethodNumber, NoChecker, NotCheckers, RoleOrder, SigningHead, SignsFor,
-    StoredKey, StoredKeys, StoredKeysQuery, TimePointSec, Transaction, VERIFY_384, VERIFY_BR1,
-    VERIFY_K1, VERIFY_R1,
+    checkers_of_reply, claim_gas, generate_k1_private_key, key_ending, key_of_hint, key_type,
+    login_action, public_key_pem, sign_login, sign_transaction, stored_checker, wif_encode,
+    AccountNumber, Action, AnyPrivateKey, Checker, Checkers, Checksum256, ClaimHashes, KeyType,
+    MethodNumber, NoChecker, NotCheckers, RoleOrder, SigningHead, SignsFor, StoredKey, StoredKeys,
+    StoredKeysQuery, TimePointSec, Transaction, VERIFY_384, VERIFY_BR1, VERIFY_K1, VERIFY_R1,
 };
 use std::str::FromStr;
 
@@ -75,15 +75,24 @@ fn packed_case(name: &str) -> Vec<u8> {
     unhex(text(&case, "packed"))
 }
 
-/// The ids the file gives the three default checker accounts.
-const K1_CODE: CodeId = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
-const R1_CODE: CodeId = [0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72];
-const P384_CODE: CodeId = [0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba];
+/// The hashes the file gives the three default checker accounts.
+const K1_CODE: Checksum256 = [
+    0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
+    0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
+];
+const R1_CODE: Checksum256 = [
+    0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72, 0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04, 0x39,
+    0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a, 0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11,
+];
+const P384_CODE: Checksum256 = [
+    0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba, 0xe3, 0x7c, 0x2a, 0x7f, 0xbb, 0x02, 0x51, 0x43,
+    0x1b, 0x9f, 0x43, 0x0d, 0x6b, 0x72, 0x96, 0x97, 0xef, 0x69, 0x0b, 0x03, 0x68, 0x98, 0xe7, 0xad,
+];
 
 /// One entry as a node writes it: the account's number, least significant
-/// byte first, then the id.
-fn entry(account: AccountNumber, code_id: CodeId) -> Vec<u8> {
-    [account.value.to_le_bytes(), code_id].concat()
+/// byte first, then the hash.
+fn entry(account: AccountNumber, code_hash: Checksum256) -> Vec<u8> {
+    [&account.value.to_le_bytes()[..], &code_hash[..]].concat()
 }
 
 #[test]
@@ -101,7 +110,7 @@ fn the_reader_of_the_checkers_takes_and_refuses_what_the_vector_says() {
                     .iter()
                     .map(|entry| Checker {
                         account: AccountNumber::new(text(entry, "account").parse().unwrap()),
-                        code_id: unhex(text(entry, "codeId")).try_into().unwrap(),
+                        code_hash: unhex(text(entry, "codeHash")).try_into().unwrap(),
                     })
                     .collect();
                 // What the answer says, in its order
@@ -144,14 +153,17 @@ fn an_account_listed_twice_is_refused_wherever_its_entries_are() {
         Err(NotCheckers::Twice { account: VERIFY_K1 })
     );
     // Without the last entry it is a list
-    assert_eq!(Checkers::of_bytes(&apart[..48]).unwrap().entries().len(), 3);
+    assert_eq!(
+        Checkers::of_bytes(&apart[..120]).unwrap().entries().len(),
+        3
+    );
 
     assert_eq!(
-        Checkers::of_bytes(&apart[..47]),
-        Err(NotCheckers::Size { bytes: 47 })
+        Checkers::of_bytes(&apart[..119]),
+        Err(NotCheckers::Size { bytes: 119 })
     );
-    // The id of the LAST entry is zero (the file's is in the middle)
-    let no_code = [entry(VERIFY_K1, K1_CODE), entry(VERIFY_R1, [0; 8])].concat();
+    // The hash of the LAST entry is zero (the file's is in the middle)
+    let no_code = [entry(VERIFY_K1, K1_CODE), entry(VERIFY_R1, [0; 32])].concat();
     assert_eq!(
         Checkers::of_bytes(&no_code),
         Err(NotCheckers::NoCode { account: VERIFY_R1 })
@@ -210,14 +222,17 @@ fn a_signer_takes_the_entry_of_the_default_checker_of_its_keys_type() {
     assert_eq!(list.for_key(&k1_key(1)), Ok(K1_CODE));
     assert_eq!(list.for_key(&r1_key(1)), Ok(R1_CODE));
     assert_eq!(list.for_key(&p384_key(1)), Ok(P384_CODE));
-    // The id is what the node said the account holds: not the account's
-    // number, which is what a claim named before.
-    assert_ne!(list.for_key(&k1_key(1)), Ok(VERIFY_K1.value.to_le_bytes()));
+    // The hash is what the node said the account holds: nothing of the
+    // account's number, which is what a claim named before.
+    assert_ne!(
+        list.for_key(&k1_key(1)).unwrap()[..8],
+        VERIFY_K1.value.to_le_bytes()
+    );
 
     // Another checker allowed for the type, holding other code, is not
     // the default: a key of the type takes the default's entry, and none
     // where the default has none.
-    let other = [0x0b; 8];
+    let other = [0x0b; 32];
     let with_other = [entry(VERIFY_BR1, other), entry(VERIFY_R1, R1_CODE)].concat();
     assert_eq!(
         Checkers::of_bytes(&with_other).unwrap().for_key(&r1_key(1)),
@@ -291,8 +306,8 @@ fn a_node_that_does_not_give_the_list_is_an_error() {
     );
     assert!(says(checkers_of_reply(200, None, &bytes)).contains("of no stated type"));
     // Not the list
-    assert!(says(checkers_of_reply(200, Some(PACKED), &bytes[..47]))
-        .contains("no whole number of 16-byte entries"));
+    assert!(says(checkers_of_reply(200, Some(PACKED), &bytes[..119]))
+        .contains("no whole number of 40-byte entries"));
     assert!(says(checkers_of_reply(
         200,
         Some(PACKED),
@@ -301,13 +316,13 @@ fn a_node_that_does_not_give_the_list_is_an_error() {
     .contains("its 27 bytes"));
 }
 
-// ----------------------------------------- the id a signer is given
+// ----------------------------------------- the hash a signer is given
 
 fn account(name: &str) -> AccountNumber {
     AccountNumber::from_exact(name).unwrap()
 }
 
-fn stored(key: &[u8], checker: CodeId) -> StoredKey {
+fn stored(key: &[u8], checker: Checksum256) -> StoredKey {
     StoredKey {
         key: key.to_vec(),
         checker,
@@ -325,13 +340,27 @@ fn record(name: &str, owner: StoredKey, active: StoredKey, prior: Vec<StoredKey>
     }
 }
 
-/// Ids of code no checker account holds any more: what a key was stored
+/// Hashes of code no checker account holds any more: what a key was stored
 /// with before its checker's account was given other code.
-const OLD: CodeId = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
-const OLDER: CodeId = [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
+/// `OLD` begins with the eight bytes the code `verify-k1` holds now begins
+/// with, and so does `OLDER`: whatever reads less than all 32 bytes of a
+/// hash takes one of the three for another.
+const OLD: Checksum256 = hash_of([0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21], 0x11);
+const OLDER: Checksum256 = hash_of([0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21], 0x22);
+
+/// A hash of code: `first`, then 24 bytes `rest`.
+const fn hash_of(first: [u8; 8], rest: u8) -> Checksum256 {
+    let mut hash = [rest; 32];
+    let mut i = 0;
+    while i < 8 {
+        hash[i] = first[i];
+        i += 1;
+    }
+    hash
+}
 
 #[test]
-fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
+fn a_key_stored_for_an_account_that_signs_takes_the_hash_in_its_record() {
     let now = Checkers::of_bytes(&packed_case("the default checker of each key type")).unwrap();
     let (owner, active, prior, other) = (k1_key(1), k1_key(2), k1_key(3), k1_key(4));
     let alice = record(
@@ -340,22 +369,22 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
         stored(&active, K1_CODE),
         vec![stored(&prior, OLDER)],
     );
-    let ids = ClaimIds::new(now.clone(), vec![alice.clone()]);
+    let hashes = ClaimHashes::new(now.clone(), vec![alice.clone()]);
 
-    // The id stored with the key, though the checker's account holds
+    // The hash stored with the key, though the checker's account holds
     // other code now: it is never worked out from the account.
-    assert_eq!(ids.checker_of(&owner), Ok(OLD));
-    assert_eq!(ids.checker_of(&active), Ok(K1_CODE));
-    assert_eq!(ids.checker_of(&prior), Ok(OLDER));
+    assert_eq!(hashes.checker_of(&owner), Ok(OLD));
+    assert_eq!(hashes.checker_of(&active), Ok(K1_CODE));
+    assert_eq!(hashes.checker_of(&prior), Ok(OLDER));
     // A key the account does not hold: what its type's checker holds now
-    assert_eq!(ids.checker_of(&other), Ok(K1_CODE));
-    assert_eq!(ids.checker_of(&r1_key(1)), Ok(R1_CODE));
+    assert_eq!(hashes.checker_of(&other), Ok(K1_CODE));
+    assert_eq!(hashes.checker_of(&r1_key(1)), Ok(R1_CODE));
 
     // A stored key needs nothing of the node's list: a chain whose list
     // has no checker of the type any more still takes its claim.
-    let no_list = ClaimIds::new(Checkers::default(), vec![alice.clone()]);
+    let no_list = ClaimHashes::new(Checkers::default(), vec![alice.clone()]);
     assert_eq!(no_list.checker_of(&owner), Ok(OLD));
-    // And a key that is not stored has no id there: refused, not named
+    // And a key that is not stored has no hash there: refused, not named
     // by the checker account's number.
     assert_eq!(
         no_list.checker_of(&other),
@@ -363,12 +392,12 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
     );
     // With no record read, every key is one no service stored
     assert_eq!(
-        ClaimIds::new(now.clone(), vec![]).checker_of(&owner),
+        ClaimHashes::new(now.clone(), vec![]).checker_of(&owner),
         Ok(K1_CODE)
     );
 
-    // Two accounts sign with one key. Stored with one id for both: that
-    // id. With two: one claim cannot count for both, and nothing is
+    // Two accounts sign with one key. Stored with one hash for both: that
+    // hash. With two: one claim cannot count for both, and nothing is
     // guessed.
     let carol = record("carol", stored(&owner, OLD), stored(&other, OLD), vec![]);
     let any = RoleOrder::ActiveFirst;
@@ -396,7 +425,7 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
         Err(refusal.clone())
     );
     assert_eq!(
-        ClaimIds::new(now.clone(), vec![alice.clone(), dave.clone()]).checker_of(&owner),
+        ClaimHashes::new(now.clone(), vec![alice.clone(), dave.clone()]).checker_of(&owner),
         Err(refusal.clone())
     );
     // The stop names the two accounts and the key, by its ending. A tool
@@ -411,21 +440,21 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
 
     // A tool that has the option is told of it as the way out among
     // senders, and it is one: the account whose record is to decide is
-    // named, alone, and the claim names the id that account holds the key
+    // named, alone, and the claim names the hash that account holds the key
     // with.
     let senders = [account("alice"), account("dave")];
     let with_the_option = SignsFor::of_accounts(&senders, &[]).with_key_of();
     let records = vec![alice.clone(), dave.clone()];
-    let stop = ClaimIds::of(&with_the_option, records.clone(), now.clone())
+    let stop = ClaimHashes::of(&with_the_option, records.clone(), now.clone())
         .checker_of(&owner)
         .unwrap_err();
     assert!(stop.to_string().contains("`alice` and `dave`"), "{stop}");
     assert!(stop.to_string().contains("--key-of ACCOUNT"), "{stop}");
-    for (named, id) in [("alice", OLD), ("dave", K1_CODE)] {
+    for (named, hash) in [("alice", OLD), ("dave", K1_CODE)] {
         let signs_for = SignsFor::of_accounts(&senders, &[account(named)]).with_key_of();
         assert_eq!(
-            ClaimIds::of(&signs_for, records.clone(), now.clone()).checker_of(&owner),
-            Ok(id),
+            ClaimHashes::of(&signs_for, records.clone(), now.clone()).checker_of(&owner),
+            Ok(hash),
             "{named}"
         );
     }
@@ -441,13 +470,13 @@ fn action(sender: &str, service: &str, method: &str) -> Action {
     }
 }
 
-/// One record can hold a key twice, in two roles, under two ids: the key
+/// One record can hold a key twice, in two roles, under two hashes: the key
 /// was stored again after its checker's account was given other code. A
-/// claim names one id, and `auth-sig` counts it only for the roles stored
-/// under that id. So which id a signer takes follows what the transaction
+/// claim names one hash, and `auth-sig` counts it only for the roles stored
+/// under that hash. So which hash a signer takes follows what the transaction
 /// does.
 #[test]
-fn a_key_one_record_holds_under_two_ids_takes_the_id_its_transaction_can_use() {
+fn a_key_one_record_holds_under_two_hashes_takes_the_hash_its_transaction_can_use() {
     let (key, other) = (k1_key(1), k1_key(2));
     // The active key, and a replaced owner key still in its window
     let both = record(
@@ -456,14 +485,14 @@ fn a_key_one_record_holds_under_two_ids_takes_the_id_its_transaction_can_use() {
         stored(&key, K1_CODE),
         vec![stored(&other, K1_CODE), stored(&key, OLDER)],
     );
-    // An action the active key may send: the id of the active role. A
+    // An action the active key may send: the hash of the active role. A
     // replaced owner key sends none of those.
     assert_eq!(both.checker_of(&key, RoleOrder::ActiveFirst), Some(K1_CODE));
-    // `pause`, `freeze`, `proposeRecovery`: the id of the replaced owner's
+    // `pause`, `freeze`, `proposeRecovery`: the hash of the replaced owner's
     // role. The active key sends none of the three, and a claim holds
-    // only the roles stored under the id it names.
+    // only the roles stored under the hash it names.
     assert_eq!(both.checker_of(&key, RoleOrder::ReplacedFirst), Some(OLDER));
-    // The owner key's id first, whatever the transaction does
+    // The owner key's hash first, whatever the transaction does
     for order in [RoleOrder::ActiveFirst, RoleOrder::ReplacedFirst] {
         assert_eq!(both.checker_of(&other, order), Some(OLD));
         assert_eq!(both.checker_of(&k1_key(3), order), None);
@@ -494,19 +523,19 @@ fn a_key_one_record_holds_under_two_ids_takes_the_id_its_transaction_can_use() {
         assert_eq!(RoleOrder::of_actions(&ordinary), RoleOrder::ActiveFirst);
     }
 
-    // And so the id of the claim: read for the transaction that is formed
-    let ids = |actions: &[Action]| {
-        ClaimIds::of(
+    // And so the hash of the claim: read for the transaction that is formed
+    let hashes = |actions: &[Action]| {
+        ClaimHashes::of(
             &SignsFor::of_actions(actions, &[]),
             vec![both.clone()],
             Checkers::default(),
         )
         .checker_of(&key)
     };
-    assert_eq!(ids(&[owners("freeze")]), Ok(OLDER));
-    assert_eq!(ids(&[action("bob", "tokens", "credit")]), Ok(K1_CODE));
+    assert_eq!(hashes(&[owners("freeze")]), Ok(OLDER));
+    assert_eq!(hashes(&[action("bob", "tokens", "credit")]), Ok(K1_CODE));
     assert_eq!(
-        ids(&[owners("freeze"), action("bob", "tokens", "credit")]),
+        hashes(&[owners("freeze"), action("bob", "tokens", "credit")]),
         Ok(K1_CODE)
     );
 }
@@ -560,7 +589,7 @@ fn an_account_named_as_a_keys_holder_decides_before_the_senders() {
     let now = Checkers::of_bytes(&packed_case("the default checker of each key type")).unwrap();
     let read = |senders: &[&str], names: &[&str], key: &[u8]| {
         let actions: Vec<Action> = senders.iter().map(|sender| sent_by(sender)).collect();
-        ClaimIds::of(
+        ClaimHashes::of(
             &SignsFor::of_actions(&actions, &named(names)),
             vec![sam.clone(), olga.clone()],
             now.clone(),
@@ -578,7 +607,7 @@ fn an_account_named_as_a_keys_holder_decides_before_the_senders() {
     // A record that was read for neither group is not looked at
     assert_eq!(read(&["bob"], &[], &key), Ok(K1_CODE));
     assert_eq!(read(&["bob"], &[], &other), Ok(K1_CODE));
-    // Two of ONE group that hold the key under different ids: one claim
+    // Two of ONE group that hold the key under different hashes: one claim
     // cannot count for both, among the named and among the senders
     let two = |first: &str, second: &str| {
         Err(NoChecker::StoredWithTwoIds {
@@ -626,7 +655,7 @@ fn contains(bytes: &[u8], part: &[u8]) -> bool {
 }
 
 #[test]
-fn a_transactions_claim_names_the_id_its_key_was_given() {
+fn a_transactions_claim_names_the_hash_its_key_was_given() {
     let (key, second) = (a_key(), a_key());
     let head = a_head();
     let keys = [key.checked_by(OLD), second.checked_by(K1_CODE)];
@@ -636,16 +665,16 @@ fn a_transactions_claim_names_the_id_its_key_was_given() {
 
     assert_eq!(transaction.claims.len(), 2);
     assert_eq!(signed.proofs.len(), 2);
-    for (claim, (key, id)) in transaction
+    for (claim, (key, hash)) in transaction
         .claims
         .iter()
         .zip([(&key, OLD), (&second, K1_CODE)])
     {
-        // The 8 bytes a node reads as the id of the code that checks
-        assert_eq!(claimed_code_id(claim), id);
+        // The 32 bytes a node reads as the hash of the code that checks
+        assert_eq!(claim.verifier, hash);
         assert_eq!(claim.rawData[..], key.public_key()[..]);
-        // In the packed transaction they are the id's bytes, in its order
-        assert!(contains(packed, &id), "{}", hex(packed));
+        // In the packed transaction they are the hash's bytes, in its order
+        assert!(contains(packed, &hash), "{}", hex(packed));
     }
     // What a claim named before: the number of the key type's checker
     // account. No byte of it is in the transaction.
@@ -656,12 +685,12 @@ fn a_transactions_claim_names_the_id_its_key_was_given() {
         hex(packed)
     );
 
-    // A sign-in is signed with the same keys: its claims name the ids too
+    // A sign-in is signed with the same keys: its claims name the hashes too
     let signed = sign_login(a_transaction(&head), head.pair(), &keys[..1]).unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
-    assert_eq!(claimed_code_id(&transaction.claims[0]), OLD);
+    assert_eq!(transaction.claims[0].verifier, OLD);
 
-    // From what a tool read to the keys as they sign: the stored id for
+    // From what a tool read to the keys as they sign: the stored hash for
     // the key the account holds, the list's for the other.
     let now = Checkers::of_bytes(&packed_case("the default checker of each key type")).unwrap();
     let alice = record(
@@ -670,14 +699,14 @@ fn a_transactions_claim_names_the_id_its_key_was_given() {
         stored(&k1_key(7), OLD),
         vec![],
     );
-    let ids = ClaimIds::new(now, vec![alice.clone()]);
-    let read = ids.keys(&[key.clone(), second.clone()]).unwrap();
+    let hashes = ClaimHashes::new(now, vec![alice.clone()]);
+    let read = hashes.keys(&[key.clone(), second.clone()]).unwrap();
     assert_eq!((read[0].checker(), read[1].checker()), (OLD, K1_CODE));
-    assert_eq!(claimed_code_id(&read[0].claim()), OLD);
+    assert_eq!(read[0].claim().verifier, OLD);
     assert_eq!(read[1].claim().rawData[..], second.public_key()[..]);
-    // A key with no id to read signs nothing
+    // A key with no hash to read signs nothing
     assert_eq!(
-        ClaimIds::new(Checkers::default(), vec![alice])
+        ClaimHashes::new(Checkers::default(), vec![alice])
             .keys(&[key, second])
             .unwrap_err(),
         NoChecker::NotOnThisChain { checker: VERIFY_K1 }
@@ -685,7 +714,7 @@ fn a_transactions_claim_names_the_id_its_key_was_given() {
 }
 
 /// What a person gave a key's checker as, `VERIFIER=KEY`, is not a form
-/// of a key that signs any more: the id is in the account's record.
+/// of a key that signs any more: the hash is in the account's record.
 #[test]
 fn a_key_that_signs_is_given_alone() {
     let key = generate_k1_private_key();
@@ -702,7 +731,7 @@ fn a_key_that_signs_is_given_alone() {
 /// The line for a push that a node refused says which key signed as a key
 /// no account holds, and the accounts `auth-sig` was asked about, with a
 /// record or without one. A key
-/// whose id came from a record is not spoken of. A tool that has the
+/// whose hash came from a record is not spoken of. A tool that has the
 /// option to name an account is told of it, or, where an account was
 /// named with it, that the account does not hold the key; a tool without
 /// the option is told of none.
@@ -717,7 +746,7 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_accounts_asked_about()
     // and the keys it signs with (`alice`'s is in her record, where that
     // was read; the other is in none)
     let read = |signs_for: SignsFor, signing: &[AnyPrivateKey]| {
-        let keys = ClaimIds::of(&signs_for, vec![alice.clone()], now.clone())
+        let keys = ClaimHashes::of(&signs_for, vec![alice.clone()], now.clone())
             .keys(signing)
             .unwrap();
         let held_by_alice = signs_for.accounts().contains(&account("alice"));
@@ -798,11 +827,11 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_accounts_asked_about()
     assert!(!said.contains("--key-of"), "{said}");
     assert!(!said.contains("option"), "{said}");
 
-    // Every key's id came from a record: there is no line
-    let ids = ClaimIds::new(now.clone(), vec![alice.clone()]);
-    let keys = ids.keys(std::slice::from_ref(&alices)).unwrap();
+    // Every key's hash came from a record: there is no line
+    let hashes = ClaimHashes::new(now.clone(), vec![alice.clone()]);
+    let keys = hashes.keys(std::slice::from_ref(&alices)).unwrap();
     assert_eq!(key_of_hint(&keys), None);
-    // A key given its id by hand (a test, a program) is not one of the list
+    // A key given its hash by hand (a test, a program) is not one of the list
     assert_eq!(key_of_hint(&[prods.checked_by(OLD)]), None);
 }
 
@@ -814,11 +843,11 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_accounts_asked_about()
 pub struct Bytes(pub Vec<u8>);
 psio::graphql_scalar!(Bytes as "Bytes");
 
-/// The 8 bytes of a code id.
+/// The 32 bytes of a code's hash.
 #[derive(Clone, Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
 #[psio(transparent)]
-pub struct Id(pub [u8; 8]);
-psio::graphql_scalar!(Id as "CodeId");
+pub struct Hash(pub [u8; 32]);
+psio::graphql_scalar!(Hash as "Checksum256");
 
 /// `auth-sig`'s query service, as far as a signer asks it: `account(name)`
 /// with the record's keys. `$member: $ty` is how it names a key's checker.
@@ -855,16 +884,17 @@ macro_rules! auth_sig {
     };
 }
 
-// The form of the rule: the id stored with the key, 8 bytes
-auth_sig!(by_id, checker: Id);
+// The form of the rule: the hash stored with the key, 32 bytes
+auth_sig!(by_hash, checker: Hash);
 // The form of before: the checker's account
 auth_sig!(by_account, verifier: AccountNumber);
-// An id in text
-auth_sig!(id_in_text, checker: String);
-// A number where the id is, and the checker's account under the id's name
-auth_sig!(id_as_number, checker: u64);
+// A hash in text
+auth_sig!(hash_in_text, checker: String);
+// A number where the hash is, and the checker's account under the hash's
+// name
+auth_sig!(hash_as_number, checker: u64);
 auth_sig!(account_as_checker, checker: AccountNumber);
-// Bytes of any length where the id is
+// Bytes of any length where the hash is
 auth_sig!(any_bytes, checker: Bytes);
 
 /// A service that fails where it is asked for the record.
@@ -875,7 +905,7 @@ mod failing {
 
     #[psio::graphql_object]
     impl Query {
-        fn account(&self, name: AccountNumber) -> Result<Option<by_id::AccountStatus>, String> {
+        fn account(&self, name: AccountNumber) -> Result<Option<by_hash::AccountStatus>, String> {
             Err(format!("the table of `{name}` is closed"))
         }
     }
@@ -891,15 +921,15 @@ fn answered<Q: psio::graphql::Object>(service: &Q, body: &[u8]) -> Vec<u8> {
     psio::graphql::service::answer(service, body, &psio::graphql::Limits::default())
 }
 
-fn alices_record() -> (by_id::Query, StoredKeys) {
+fn alices_record() -> (by_hash::Query, StoredKeys) {
     let (owner, active, prior) = (k1_key(1), r1_key(2), p384_key(3));
-    let key = |key: &[u8], id: CodeId| by_id::AuthKey {
+    let key = |key: &[u8], hash: Checksum256| by_hash::AuthKey {
         key: Bytes(key.to_vec()),
-        checker: Id(id),
+        checker: Hash(hash),
     };
-    let service = by_id::Query(vec![(
+    let service = by_hash::Query(vec![(
         account("alice"),
-        by_id::AccountStatus {
+        by_hash::AccountStatus {
             owner: key(&owner, OLD),
             active: key(&active, R1_CODE),
             prior_owners: vec![key(&prior, OLDER), key(&owner, K1_CODE)],
@@ -918,37 +948,37 @@ fn alices_record() -> (by_id::Query, StoredKeys) {
 /// the bytes, as psio's engine wrote them. A reader that reads these reads
 /// what a service of the rule's form answers.
 const ALICES_ANSWER: &str = concat!(
-    // tag 0 (the query ran), 339 bytes of data, then each record's offsets
-    "005301000004000000040000000c0000000c000000540000009f0000000c0000000c000000",
+    // tag 0 (the query ran), 435 bytes of data, then each record's offsets
+    "00b301000004000000040000000c0000000c0000006c000000cf0000002400000024000000",
     // the owner key's checker (OLD), then the key (secp256k1)
-    "0123456789abcdef",
+    "93a44bbb96c75121111111111111111111111111111111111111111111111111",
     "3036301006072a8648ce3d020106052b8104000a0322000201010101010101010101010101010101",
     "01010101010101010101010101010101",
     // offsets
-    "0c0000000c000000",
+    "2400000024000000",
     // the active key's checker (R1_CODE), then the key (P-256)
-    "98a79e4eef215b72",
+    "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
     "3039301306072a8648ce3d020106082a8648ce3d0301070322000202020202020202020202020202",
     "02020202020202020202020202020202020202",
     // offsets
-    "08000000600000000c0000000c000000",
+    "08000000780000002400000024000000",
     // a replaced owner key's checker (OLDER), then the key (P-384)
-    "fedcba9876543210",
+    "93a44bbb96c75121222222222222222222222222222222222222222222222222",
     "3046301006072a8648ce3d020106052b810400220332000203030303030303030303030303030303",
     "0303030303030303030303030303030303030303030303030303030303030303",
     // offsets
-    "0c0000000c000000",
+    "2400000024000000",
     // the owner key again, replaced once under another checker (K1_CODE)
-    "93a44bbb96c75121",
+    "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
     "3036301006072a8648ce3d020106052b8104000a0322000201010101010101010101010101010101",
     "01010101010101010101010101010101",
 );
 
 #[test]
-fn an_accounts_stored_keys_are_asked_by_pql_and_read_with_their_ids() {
+fn an_accounts_stored_keys_are_asked_by_pql_and_read_with_their_hashes() {
     let (service, alices) = alices_record();
     let alice = account("alice");
-    let query = StoredKeysQuery::of_schema(&published::<by_id::Query>()).unwrap();
+    let query = StoredKeysQuery::of_schema(&published::<by_hash::Query>()).unwrap();
 
     // The account is asked by its number: the request ends with its 8 bytes
     let body = query.request(alice).unwrap();
@@ -959,9 +989,9 @@ fn an_accounts_stored_keys_are_asked_by_pql_and_read_with_their_ids() {
     assert_eq!(hex(&answer), ALICES_ANSWER);
     let read = query.read(alice, &unhex(ALICES_ANSWER)).unwrap();
     assert_eq!(read, Some(alices.clone()));
-    // Every id came as its 8 bytes: they are in the answer, in order
-    for id in [OLD, R1_CODE, OLDER, K1_CODE] {
-        assert!(contains(&answer, &id));
+    // Every hash came as its 32 bytes: they are in the answer, in order
+    for hash in [OLD, R1_CODE, OLDER, K1_CODE] {
+        assert!(contains(&answer, &hash));
     }
 
     // An account `auth-sig` has no record of: nothing, and no error
@@ -969,15 +999,15 @@ fn an_accounts_stored_keys_are_asked_by_pql_and_read_with_their_ids() {
     let answer = answered(&service, &query.request(bob).unwrap());
     assert_eq!(query.read(bob, &answer).unwrap(), None);
 
-    // What was read is what a signer is given: the stored id of each key
-    let ids = ClaimIds::new(Checkers::default(), vec![alices]);
-    assert_eq!(ids.checker_of(&k1_key(1)), Ok(OLD));
-    assert_eq!(ids.checker_of(&r1_key(2)), Ok(R1_CODE));
-    assert_eq!(ids.checker_of(&p384_key(3)), Ok(OLDER));
+    // What was read is what a signer is given: the stored hash of each key
+    let hashes = ClaimHashes::new(Checkers::default(), vec![alices]);
+    assert_eq!(hashes.checker_of(&k1_key(1)), Ok(OLD));
+    assert_eq!(hashes.checker_of(&r1_key(2)), Ok(R1_CODE));
+    assert_eq!(hashes.checker_of(&p384_key(3)), Ok(OLDER));
 }
 
 #[test]
-fn a_service_that_does_not_answer_a_keys_checker_as_an_id_is_not_read() {
+fn a_service_that_does_not_answer_a_keys_checker_as_a_hash_is_not_read() {
     let refused = |published: &[u8]| match StoredKeysQuery::of_schema(published) {
         Ok(_) => panic!("read"),
         Err(e) => e.to_string(),
@@ -985,9 +1015,9 @@ fn a_service_that_does_not_answer_a_keys_checker_as_an_id_is_not_read() {
     // The form of before: the checker's account under `verifier`
     let words = refused(&published::<by_account::Query>());
     assert!(words.contains("`key`, `checker`"), "{words}");
-    // Under the id's own name, what is no id: text is not parsed, a
-    // number is not taken for 8 bytes, an account's name or number is not
-    // an id. Each is refused for what `checker` is answered as.
+    // Under the hash's own name, what is no hash: text is not parsed, a
+    // number is not taken for bytes, an account's name or number is not
+    // a hash. Each is refused for what `checker` is answered as.
     let not_bytes = |published: &[u8]| match StoredKeysQuery::of_schema(published) {
         Ok(_) => "read".to_string(),
         Err(e) => {
@@ -1003,8 +1033,8 @@ fn a_service_that_does_not_answer_a_keys_checker_as_an_id_is_not_read() {
     };
     assert_eq!(
         [
-            ("text", not_bytes(&published::<id_in_text::Query>())),
-            ("a number", not_bytes(&published::<id_as_number::Query>())),
+            ("text", not_bytes(&published::<hash_in_text::Query>())),
+            ("a number", not_bytes(&published::<hash_as_number::Query>())),
             (
                 "an account",
                 not_bytes(&published::<account_as_checker::Query>())
@@ -1022,7 +1052,7 @@ fn a_service_that_does_not_answer_a_keys_checker_as_an_id_is_not_read() {
 }
 
 #[test]
-fn an_id_that_is_not_8_bytes_or_names_no_code_is_refused() {
+fn a_hash_that_is_not_32_bytes_or_names_no_code_is_refused() {
     let alice = account("alice");
     let query = StoredKeysQuery::of_schema(&published::<any_bytes::Query>()).unwrap();
     let read = |checker: &[u8]| {
@@ -1044,11 +1074,31 @@ fn an_id_that_is_not_8_bytes_or_names_no_code_is_refused() {
         read(&K1_CODE).unwrap().unwrap().prior_owners[1],
         stored(&k1_key(1), K1_CODE)
     );
-    for bad in [&K1_CODE[..7], &[K1_CODE, K1_CODE].concat()[..9], &[]] {
+    // A hash that begins with eight zero bytes names code, and is taken:
+    // only all 32 zero bytes name none.
+    let eight_zeros_then: Checksum256 = std::array::from_fn(|i| if i < 8 { 0 } else { 0x11 });
+    assert_eq!(
+        read(&eight_zeros_then).unwrap().unwrap().prior_owners[1],
+        stored(&k1_key(1), eight_zeros_then)
+    );
+    // 31 and 33 bytes, none, and the first eight of a hash alone: each is
+    // no hash, and none is read as a part of one.
+    for bad in [
+        &K1_CODE[..31],
+        &[K1_CODE, K1_CODE].concat()[..33],
+        &K1_CODE[..8],
+        &[],
+    ] {
         let words = read(bad).unwrap_err().to_string();
-        assert!(words.contains("an id is 8 bytes"), "{words}");
+        assert!(
+            words.contains(&format!(
+                "in {} bytes: a code's hash is 32 bytes",
+                bad.len()
+            )),
+            "{words}"
+        );
     }
-    let words = read(&[0; 8]).unwrap_err().to_string();
+    let words = read(&[0; 32]).unwrap_err().to_string();
     assert!(words.contains("name no code"), "{words}");
 }
 
@@ -1056,7 +1106,7 @@ fn an_id_that_is_not_8_bytes_or_names_no_code_is_refused() {
 fn an_answer_that_is_not_the_record_is_an_error_and_never_no_record() {
     let (service, alices) = alices_record();
     let alice = account("alice");
-    let query = StoredKeysQuery::of_schema(&published::<by_id::Query>()).unwrap();
+    let query = StoredKeysQuery::of_schema(&published::<by_hash::Query>()).unwrap();
     let body = query.request(alice).unwrap();
     let answer = answered(&service, &body);
     assert_eq!(query.read(alice, &answer).unwrap(), Some(alices));
@@ -1078,7 +1128,7 @@ fn an_answer_that_is_not_the_record_is_an_error_and_never_no_record() {
 
     // A service that failed to read the record answers "null" with its
     // reason. That is an error: read as "no record" it would send a
-    // stored key to the node's list for its id.
+    // stored key to the node's list for its hash.
     let query = StoredKeysQuery::of_schema(&published::<failing::Query>()).unwrap();
     let answer = answered(&failing::Query, &query.request(alice).unwrap());
     let words = query.read(alice, &answer).unwrap_err().to_string();

@@ -1232,12 +1232,13 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // The checkers of this chain and the code each holds now
             // (doc/consensus/claims-build.md, 3.4; psibase/checker.hpp):
             // what a signer reads to name the checker of a key no auth
-            // service has stored. 16 bytes for each entry and nothing
-            // else, so a chain with no checker answers no bytes, with the
-            // same status and content type. Answered to anybody: the first
-            // claim a new person signs is of this kind, and that person
-            // has no session. Never out of a cache: an id of code the
-            // account no longer holds signs for nothing.
+            // service has stored. 40 bytes for each entry (the account's
+            // number and the 32 bytes of the hash of what it holds) and
+            // nothing else, so a chain with no checker answers no bytes,
+            // with the same status and content type. Answered to anybody:
+            // the first claim a new person signs is of this kind, and that
+            // person has no session. Never out of a cache: the hash of
+            // what the account no longer holds signs for nothing.
             auto headers = allowCors();
             headers.push_back({"Cache-Control", "no-store"});
             return HttpReply{

@@ -206,7 +206,7 @@
   "service": "auth-sig",
   "what": "the event's record and its bit (C++): bit 0; it names the account and carries nothing of the record",
   "path": "packages/system/AuthSig/include/services/system/AuthSig.hpp",
-  "line": 295,
+  "line": 300,
   "symbol": "struct Changed",
   "before": 19
  },
@@ -214,7 +214,7 @@
   "service": "auth-sig",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 608,
+  "line": 610,
   "symbol": "fn changed(",
   "before": 38,
   "calls": "\\bchanged\\("
@@ -223,7 +223,7 @@
   "service": "auth-sig",
   "what": "the event's declaration and its bit in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 131,
+  "line": 132,
   "symbol": "pub enum AuthSigUi {"
  },
  {
@@ -238,7 +238,7 @@
   "service": "producers",
   "what": "who is sent an open decision and its votes (`Proposed`, `Voted`): the producers in force and, for an admission, its candidate; every other event is said to everybody",
   "path": "packages/system/Producers/service-rs/src/lib.rs",
-  "line": 1508,
+  "line": 1516,
   "symbol": "fn readers(change: &Change, now: &InForce)",
   "before": 4,
   "calls": "\\.emit(_public)?\\("

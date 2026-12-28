@@ -106,10 +106,10 @@ fn checker(body: &str) -> Vec<u8> {
 /// How a checker accepts: it returns the one byte 01.
 const ACCEPTS: &str = "(call $setRetval (i32.const 0) (i32.const 1))";
 
-/// The id the chain's first block binds to `module` when it stores it,
-/// which is the id of `module` whether or not a chain stores it.
-fn id_of(module: &[u8]) -> psibase::CodeId {
-    psibase::code_id(&CodeByHashRow::of_module(module, 0, 1).codeHash)
+/// The hash of `module` as the chain's first block stores it, which is
+/// its hash whether or not a chain stores it.
+fn hash_of(module: &[u8]) -> psibase::Checksum256 {
+    CodeByHashRow::of_module(module, 0, 1).codeHash
 }
 
 fn signed(transaction: Transaction, proofs: Vec<Vec<u8>>) -> SignedTransaction {
@@ -151,9 +151,10 @@ fn genesis(stored: &[u8]) -> SignedTransaction {
     )
 }
 
-/// A transaction with no action and one claim, which names the code `id`.
-/// It names the chain's first block, and states what covers one check.
-fn claiming(id: psibase::CodeId) -> SignedTransaction {
+/// A transaction with no action and one claim, which names the code of
+/// the hash `code`. It names the chain's first block, and states what
+/// covers one check.
+fn claiming(code: psibase::Checksum256) -> SignedTransaction {
     signed(
         Transaction {
             tapos: Tapos {
@@ -168,7 +169,7 @@ fn claiming(id: psibase::CodeId) -> SignedTransaction {
             },
             actions: Vec::new(),
             claims: vec![Claim {
-                service: AccountNumber::new(u64::from_le_bytes(id)),
+                verifier: code,
                 rawData: Vec::new(),
             }],
         },
@@ -495,8 +496,8 @@ fn told(rows: &Map) -> Vec<(Checksum256, Option<String>)> {
 fn a_transaction_the_proof_check_refuses_is_told_to_the_chain() {
     let accepts = checker(ACCEPTS);
     // (a module the chain is not given)
-    let unheld = id_of(&checker("unreachable"));
-    assert_ne!(unheld, id_of(&accepts));
+    let unheld = hash_of(&checker("unreachable"));
+    assert_ne!(unheld, hash_of(&accepts));
     let transaction = claiming(unheld);
     let id = psibase::sha256(transaction.transaction.bytes());
 
@@ -531,7 +532,7 @@ fn a_transaction_the_proof_check_refuses_is_told_to_the_chain() {
 #[test]
 fn a_transaction_its_run_refuses_is_told_to_the_chain_once() {
     let accepts = checker(ACCEPTS);
-    let transaction = claiming(id_of(&accepts));
+    let transaction = claiming(hash_of(&accepts));
     let id = psibase::sha256(transaction.transaction.bytes());
 
     let (mut script, booted) = Script::new(&genesis(&accepts));

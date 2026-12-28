@@ -346,6 +346,21 @@ impl Query {
             None => not_held(),
         }
     }
+
+    /// The account under which the chain's consensus record lists
+    /// the code of a hash: the record in force, or else the one
+    /// that is decided and has not taken over. None: neither lists
+    /// such code. For a reader that wants a name for the code of a
+    /// key (`keyVerifier`): the record is asked at the time of the
+    /// answer, and what it lists changes with it. Answered to any
+    /// account that is signed in.
+    ///
+    /// - `hash`: the code's hash, 32 bytes.
+    // (Never held: the chain's record is the service's to read.)
+    fn codeAccount(&self, hash: Vec<u8>) -> Answer<Option<AccountNumber>> {
+        let _ = hash;
+        not_held()
+    }
 }
 
 /// What became of a query run over the picture.

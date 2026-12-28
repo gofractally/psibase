@@ -57,17 +57,17 @@ call; storage is now counted by the node itself: `storage-billing.md`.)
    failure is the node's: it is raised in the caller, the name is not
    counted, and no caller can catch it; the execution fails.
 5. **The codes a service asks count with the names.** A call with the flag
-   value 3 (`claims-build.md`, 3.5) names stored code by its id, and the
-   node runs that code and every code it calls by id. Each such id is
+   value 3 (`claims-build.md`, 3.5) names stored code by its hash, and the
+   node runs that code and every code it calls by hash. Each such hash is
    counted where the service that asks is counted: in the execution's own
    count, or in the count of the other run modes where the service runs in
-   one of them. An id is counted once in an execution, however often it is
+   one of them. A hash is counted once in an execution, however often it is
    asked or called and in however many such calls, and it stays counted
-   when the call ends. Names and ids together are held to the one limit
+   when the call ends. Names and hashes together are held to the one limit
    of rule 4: a call that names a service not yet counted, and a code not
-   yet counted, each fail if the names and the ids counted already equal
-   the limit, with rule 4's message for that count. An id and a name are
-   counted apart, even where the numbers are equal. (In the Rust node; the
+   yet counted, each fail if the names and the hashes counted already equal
+   the limit, with rule 4's message for that count. A hash and a name are
+   counted apart: code named by its hash has no account. (In the Rust node; the
    node program written in C++ follows.)
 
 ## The order of the checks at a call
@@ -102,18 +102,18 @@ for it and the result recorded in the block is returned
 (`missing subjective data` if the block has none).
 
 A call with the flag value 3 (`claims-build.md`, 3.5; in the Rust node,
-the node program written in C++ follows) names code by its id and not a
+the node program written in C++ follows) names code by its hash and not a
 service. Checks 1 to 6 are made as for any call and 6a is not made.
 Then, in place of 7 to 9, in this order:
 
-- V1 to V3 of the code the id names, with their texts;
+- V1 to V3 of the code the hash names, with their texts;
 - the limits for proofs are read, from the state as it is at this call
   ("Which state the limits are read from", below);
 - the count of this one call: it starts at zero with each such call and is
   held to `numExecutionMemories` of the *proof* wasm configuration just
   read, as the verification of one proof is (below). No room:
   `exceeded maximum number of running services`;
-- the count of rule 5: the id, if this execution has not counted it, is
+- the count of rule 5: the hash, if this execution has not counted it, is
   counted with the names of the service that asks, against that count's
   limit. No room: rule 4's message for that count;
 - the time; V4.
@@ -214,7 +214,7 @@ module is admitted, compiled and run under), and that row is read AT THE
 CALL, from the state as it is then, what the execution has written so far
 included. An execution that writes the row is held to what it wrote in
 its later calls of this kind, and two such calls of one execution can run
-under different limits. Nothing else is read again: the limit the ids are
+under different limits. Nothing else is read again: the limit the hashes are
 counted against by rule 5 is the execution's own, read at its start.
 
 A node accepts a row only within these ranges, whoever writes it, and the
@@ -377,7 +377,7 @@ above the producers' limit on both.
 Rule 5 (the Rust node alone, until the node program written in C++ has the
 flag value; `rust/node/psinode-native/tests/native_functions.rs`):
 `the_codes_a_service_asks_are_counted_with_the_services_it_enters` (names
-and ids at a limit of 16 in a transaction, and at the node's bound in a
+and hashes at a limit of 16 in a transaction, and at the node's bound in a
 query) and
 `two_groups_and_the_codes_they_ask_have_no_more_than_128_instances` (the
 largest limits: 64 and 64 and a call of 64 codes). `claims-build.md`, 3.5,

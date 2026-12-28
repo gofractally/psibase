@@ -29,7 +29,7 @@ const bitsBetween = (a, b) => {
 
 test("the file has its cases (it comes with the node side's branch: doc/consensus/vectors/inclusion-proof.json)", () => {
     assert.ok(vectors.proves.length >= 18, `${vectors.proves.length} cases that prove`);
-    assert.ok(vectors.refused.length >= 19, `${vectors.refused.length} cases that are refused`);
+    assert.ok(vectors.refused.length >= 20, `${vectors.refused.length} cases that are refused`);
 });
 
 for (const c of vectors.proves) {
@@ -82,7 +82,7 @@ for (const c of vectors.proves) {
 /**
  * WHERE THIS READER REFUSES EACH CASE OF `refused`, held to the block id the case names ("record": the bytes are not
  * exactly the packing of a proof; "blockId": the fold holds and the block is another). A case this list does not
- * name (the file gains cases) must still not prove.
+ * name (the file gains cases) must still not prove, but for the one of `TAKEN_HERE` below.
  * "a header that has authCode", "a byte after the record" and "cut one byte short" are refused HERE only as another
  * block: this reader does not unpack the header (proof-reader.mjs says so), and the header's bytes are other bytes.
  */
@@ -107,6 +107,18 @@ const REFUSED_AT = {
     "the fixed part alone": "record",
     "no bytes": "record",
 };
+/**
+ * THE ONE CASE OF `refused` THIS READER TAKES, with why. Its header is not exactly a header's packing (one claim of
+ * its consensus record has the longer form that a transaction's reader takes); every hash of the proof holds, and the
+ * block the case names is the id of the header's bytes as they are given. ONLY A HEADER'S EXACTNESS REFUSES IT, and
+ * this reader does not unpack a header: it is the fold, held to the id that is named (proof-reader.mjs says so).
+ * THE SUPERVISOR'S CHECK REFUSES IT AT `header` (src/host/inclusion-proof.test.ts `REFUSED_AT`, and
+ * src/host/signed-proof.test.ts `RECORDS`). Held here as "proves", so that a change of this reader is seen either way.
+ */
+const TAKEN_HERE = {
+    "of the case `header with new producers, one with a finality key`: in the header's record one claim has a fixed part of 40 where a claim's is 36, and the id is of the header's bytes as they are given":
+        "the header is not unpacked here, and the id named is of its bytes as given: the supervisor's check refuses it at `header`",
+};
 /** What this reader makes of a packed case, held to the block the case names: "proves", or where it is refused. */
 const shown = (c) => {
     const proof = membersOf(c.packed);
@@ -121,6 +133,12 @@ test("every case that proves is one this way of holding a packed case calls prov
 });
 
 for (const c of vectors.refused) {
+    if (TAKEN_HERE[c.name] !== undefined) {
+        test(`taken by this reader, and refused by the supervisor's check: ${c.name}`, () => {
+            assert.equal(shown(c), "proves", TAKEN_HERE[c.name]);
+        });
+        continue;
+    }
     test(`refused: ${c.name}`, () => {
         const at = shown(c);
         assert.notEqual(at, "proves");

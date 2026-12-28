@@ -789,21 +789,22 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
 
-    /// Print the id of each file as code: the id `deploy` stores it under
+    /// Print the hash of each file as code: the hash `deploy` stores it
+    /// under
     ///
-    /// The chain names code by the first 8 bytes of the SHA-256 of the
-    /// bytes that are stored for it, and what is stored is the module
-    /// COMPRESSED. This prints the id of what THIS build of the tool
-    /// would store for the file: the module compressed exactly as
-    /// `deploy` sends it. Another compressor, or another build of this
-    /// one, can make other bytes of the same module, and so another id
-    /// for the same program, which the chain allows. To compare deployed
-    /// code with a build, compare the modules, never the ids.
+    /// The chain names code by the SHA-256 of the bytes that are stored
+    /// for it, all 32 bytes, and what is stored is the module COMPRESSED.
+    /// This prints the hash of what THIS build of the tool would store
+    /// for the file: the module compressed exactly as `deploy` sends it.
+    /// Another compressor, or another build of this one, can make other
+    /// bytes of the same module, and so another hash for the same
+    /// program, which the chain allows. To compare deployed code with a
+    /// build, compare the modules, never the hashes.
     ///
-    /// One line for each file, as sha256sum writes one: the id (its 8
-    /// bytes as 16 hex digits, in lower case), two spaces, the file. No
+    /// One line for each file, as sha256sum writes one: the hash (its 32
+    /// bytes as 64 hex digits, in lower case), two spaces, the file. No
     /// node is asked.
-    CodeId(CodeIdArgs),
+    CodeHash(CodeHashArgs),
 
     /// Print help for the subcommands
     Help { command: Vec<OsString> },
@@ -813,43 +814,42 @@ enum Command {
 }
 
 #[derive(Args, Debug)]
-struct CodeIdArgs {
+struct CodeHashArgs {
     /// The files: each a module as it was built, not compressed
     #[clap(required = true, value_name = "FILE")]
     files: Vec<PathBuf>,
 
-    /// Write the 8 bytes of each id as they are, in the order of the
+    /// Write the 32 bytes of each hash as they are, in the order of the
     /// files, and nothing else
     #[clap(long)]
     raw: bool,
 }
 
-/// `psibase code-id`: what it writes to standard output. The id of a file
-/// is that of the code `deploy` sends for it: the module compressed as
-/// [`set_code_action`] compresses one ([`psibase::compress_code`]), the
-/// SHA-256 of that, its first 8 bytes ([`psibase::code_id`]). Every file
-/// is read before anything is handed back: a file that cannot be read
-/// fails the whole.
-fn code_id_output(args: &CodeIdArgs) -> Result<Vec<u8>, anyhow::Error> {
+/// `psibase code-hash`: what it writes to standard output. The hash of a
+/// file is that of the code `deploy` sends for it: the module compressed
+/// as [`set_code_action`] compresses one ([`psibase::compress_code`]),
+/// and the SHA-256 of that, whole. Every file is read before anything is
+/// handed back: a file that cannot be read fails the whole.
+fn code_hash_output(args: &CodeHashArgs) -> Result<Vec<u8>, anyhow::Error> {
     let mut out = Vec::new();
     for path in &args.files {
         let module =
             std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-        let id = psibase::code_id(&Sha256::digest(psibase::compress_code(&module)).into());
+        let hash: [u8; 32] = Sha256::digest(psibase::compress_code(&module)).into();
         if args.raw {
-            out.extend_from_slice(&id);
+            out.extend_from_slice(&hash);
         } else {
-            // In lower case, as an id is written wherever a person reads one.
-            let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+            // In lower case, as a hash is written wherever a person reads one.
+            let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
             out.extend_from_slice(format!("{hex}  {}\n", path.display()).as_bytes());
         }
     }
     Ok(out)
 }
 
-fn code_id(args: &CodeIdArgs) -> Result<(), anyhow::Error> {
+fn code_hash(args: &CodeHashArgs) -> Result<(), anyhow::Error> {
     use std::io::Write;
-    std::io::stdout().write_all(&code_id_output(args)?)?;
+    std::io::stdout().write_all(&code_hash_output(args)?)?;
     Ok(())
 }
 
@@ -900,10 +900,10 @@ fn sequenced_turn() -> &'static futures::lock::Mutex<()> {
 /// block's time + 8 seconds, and a refusal of it is answered by reading
 /// the head and signing again, once.
 ///
-/// Each key's claim names the id of the code that checks it, read from
+/// Each key's claim names the hash of the code that checks it, read from
 /// the same node at the same moment (doc/consensus/claims-build.md, 3.4):
-/// the id stored with the key for a --key-of account or, where none of
-/// those holds the key, for a sender (`psibase::SignsFor`); else the id
+/// the hash stored with the key for a --key-of account or, where none of
+/// those holds the key, for a sender (`psibase::SignsFor`); else the hash
 /// of the code the key type's checker account holds now. A refused push
 /// names a key that signed as a key no account holds.
 async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
@@ -3921,7 +3921,7 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         made_at,
     )];
     // A login is signed with the keys the account would sign a
-    // transaction with: each claim names the id read for its key, from
+    // transaction with: each claim names the hash read for its key, from
     // the account's record first.
     let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of).with_key_of();
     let tapos = Tapos {
@@ -4212,8 +4212,8 @@ mod token_tests {
 }
 
 #[cfg(test)]
-mod code_id_tests {
-    use super::{code_id_output, BasicArgs, CodeIdArgs, Command};
+mod code_hash_tests {
+    use super::{code_hash_output, BasicArgs, CodeHashArgs, Command};
     use clap::Parser;
     use psibase::services::setcode;
     use sha2::{Digest, Sha256};
@@ -4244,7 +4244,7 @@ mod code_id_tests {
                 .expect("the test program's path")
                 .parent()
                 .expect("its folder")
-                .join(format!("code-id-{test}-{}", std::process::id()));
+                .join(format!("code-hash-{test}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).expect("the folder");
             Files(folder)
         }
@@ -4262,47 +4262,45 @@ mod code_id_tests {
         }
     }
 
-    /// The id of the code `deploy` would send for `module`: of the `code`
-    /// argument of the action it forms, by the library's own id function.
-    fn id_of_what_deploy_sends(module: &[u8]) -> [u8; 8] {
+    /// The hash of the code `deploy` would send for `module`: of the
+    /// `code` argument of the action it forms.
+    fn hash_of_what_deploy_sends(module: &[u8]) -> [u8; 32] {
         let action = psibase::set_code_action(psibase::account!("alice"), module.to_vec());
         let sent: setcode::action_structs::setCode =
             psio::from_pssz(&action.rawData).expect("setCode's arguments");
         assert_ne!(sent.code, module, "what is sent is the module compressed");
-        psibase::code_id(&Sha256::digest(&sent.code).into())
+        Sha256::digest(&sent.code).into()
     }
 
-    fn line(id: [u8; 8], file: &Path) -> String {
-        let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+    fn line(hash: [u8; 32], file: &Path) -> String {
+        let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
         format!("{hex}  {}\n", file.display())
     }
 
-    /// THE FAULTS THIS CATCHES: an id printed that is not the id the chain
-    /// stores the file's code under when this tool deploys it (the id of
-    /// the module's own bytes, which are not what is stored; another
-    /// compression than `deploy` sends; other bytes of the hash than its
-    /// first 8, or in another order); the ids of two files swapped; and
-    /// the 8 raw bytes written as text, or with anything around them.
+    /// THE FAULTS THIS CATCHES: a hash printed that is not the hash the
+    /// chain stores the file's code under when this tool deploys it (the
+    /// hash of the module's own bytes, which are not what is stored;
+    /// another compression than `deploy` sends; fewer bytes of the hash
+    /// than its 32, or in another order); the hashes of two files swapped;
+    /// and the 32 raw bytes written as text, or with anything around them.
     #[test]
-    fn the_id_printed_is_the_id_of_the_code_deploy_would_send() {
+    fn the_hash_printed_is_the_hash_of_the_code_deploy_would_send() {
         let files = Files::new("printed");
         let larger = larger();
         let small_at = files.file("small.wasm", SMALL);
         let larger_at = files.file("larger.wasm", &larger);
-        let small = id_of_what_deploy_sends(SMALL);
-        let large = id_of_what_deploy_sends(&larger);
+        let small = hash_of_what_deploy_sends(SMALL);
+        let large = hash_of_what_deploy_sends(&larger);
         assert_ne!(small, large);
-        // The library's own id function, on the small module as the
-        // library compresses one.
-        assert_eq!(
-            small,
-            psibase::code_id(&Sha256::digest(psibase::compress_code(SMALL)).into())
-        );
-        // It is not the id of the module as it was built.
-        assert_ne!(small, psibase::code_id(&Sha256::digest(SMALL).into()));
+        // The small module as the library compresses one.
+        let compressed: [u8; 32] = Sha256::digest(psibase::compress_code(SMALL)).into();
+        assert_eq!(small, compressed);
+        // It is not the hash of the module as it was built.
+        let built: [u8; 32] = Sha256::digest(SMALL).into();
+        assert_ne!(small, built);
 
         let asked = |files: &[&PathBuf], raw: bool| {
-            code_id_output(&CodeIdArgs {
+            code_hash_output(&CodeHashArgs {
                 files: files.iter().map(|file| (*file).clone()).collect(),
                 raw,
             })
@@ -4326,16 +4324,16 @@ mod code_id_tests {
         );
     }
 
-    /// THE FAULT THIS CATCHES: a file that cannot be read printed with an
-    /// id (of no bytes), or the ids of the files before it written as if
-    /// all had been read. Nothing is written, and the file is named.
+    /// THE FAULT THIS CATCHES: a file that cannot be read printed with a
+    /// hash (of no bytes), or the hashes of the files before it written as
+    /// if all had been read. Nothing is written, and the file is named.
     #[test]
     fn a_file_that_cannot_be_read_is_named_and_nothing_is_printed() {
         let files = Files::new("unread");
         let small_at = files.file("small.wasm", SMALL);
         let missing = files.0.join("missing.wasm");
         for raw in [false, true] {
-            let refused = code_id_output(&CodeIdArgs {
+            let refused = code_hash_output(&CodeHashArgs {
                 files: vec![small_at.clone(), missing.clone()],
                 raw,
             })
@@ -4351,25 +4349,25 @@ mod code_id_tests {
     fn the_subcommand_takes_files_and_raw() {
         let parsed =
             |args: &[&str]| match BasicArgs::try_parse_from(args).map(|parsed| parsed.command) {
-                Ok(Some(Command::CodeId(args))) => Ok((args.files, args.raw)),
+                Ok(Some(Command::CodeHash(args))) => Ok((args.files, args.raw)),
                 Ok(other) => panic!("parsed as {other:?}"),
                 Err(why) => Err(why.kind()),
             };
         let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
         assert_eq!(
-            parsed(&["psibase", "code-id", "a.wasm", "b.wasm"]),
+            parsed(&["psibase", "code-hash", "a.wasm", "b.wasm"]),
             Ok((paths(&["a.wasm", "b.wasm"]), false))
         );
         assert_eq!(
-            parsed(&["psibase", "code-id", "--raw", "a.wasm"]),
+            parsed(&["psibase", "code-hash", "--raw", "a.wasm"]),
             Ok((paths(&["a.wasm"]), true))
         );
         assert_eq!(
-            parsed(&["psibase", "code-id", "a.wasm", "--raw"]),
+            parsed(&["psibase", "code-hash", "a.wasm", "--raw"]),
             Ok((paths(&["a.wasm"]), true))
         );
         assert_eq!(
-            parsed(&["psibase", "code-id"]),
+            parsed(&["psibase", "code-hash"]),
             Err(clap::error::ErrorKind::MissingRequiredArgument)
         );
     }
@@ -4427,7 +4425,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::ProveKey(args) => prove_key(&args).await?,
         Command::Config(config) => handle_cli_config_cmd(&config)?,
         Command::Key(command) => handle_cli_key_cmd(&command)?,
-        Command::CodeId(args) => code_id(&args)?,
+        Command::CodeHash(args) => code_hash(&args)?,
         Command::Help { command } => print_help(&command)?,
         Command::External(argv) => handle_external(&argv)?,
     }

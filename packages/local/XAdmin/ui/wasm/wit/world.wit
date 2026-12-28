@@ -42,7 +42,7 @@ interface util {
 // of the passkey the page reads the chain's head and which code checks the
 // key now, builds them here for those, has the node's vault sign what a key
 // signs for them (x-admin's /vault/sign-as-accounts), and pushes them. No
-// key is here: the claim is a public key, and the id of the code that
+// key is here: the claim is a public key, and the hash of the code that
 // checks it.
 interface transactions {
     // What the page read from the chain's signing head (`/common/tapos/head`;
@@ -61,15 +61,15 @@ interface transactions {
     }
 
     // WHICH CODE CHECKS THE PRODUCER'S KEY (`key-checker`, in both builders
-    // below): the 8 bytes of the id of the code that the default checker
+    // below): the 32 bytes of the hash of the code that the default checker
     // account of the key's type holds NOW, as the page read them from the
     // node's list for this one signing (`GET /common/checkers`;
-    // src/lib/producer-send.ts). The claim names its checker by this id
-    // (doc/consensus/claims-build.md, 3.4): a claim that names the checker's
-    // ACCOUNT counts for no key, and the chain refuses the transaction
-    // (gofractally/psibase#3412). The id is used for the one transaction
-    // and not kept. Nothing is built from bytes that are not 8, from 8 zero
-    // bytes, or from the number of the key's checker account.
+    // src/lib/producer-send.ts). The claim names its checker by this hash,
+    // whole (doc/consensus/claims-build.md, 3.4 and H.2): a claim that
+    // names the checker's ACCOUNT, or part of the hash, counts for no key,
+    // and the chain refuses the transaction (gofractally/psibase#3412). The
+    // hash is used for the one transaction and not kept. Nothing is built
+    // from bytes that are not 32, or from 32 zero bytes.
 
     // The sign-up account made on the key the node signs as it with, with
     // the producer's account as its recovery partner, and given fuel. Sent

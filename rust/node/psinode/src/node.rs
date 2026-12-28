@@ -689,8 +689,8 @@ mod producer_claim_tests {
 
     fn key(tag: u8) -> Claim {
         Claim {
-            service: "verify-sig".parse().unwrap(),
-            rawData: vec![tag; 33].into(),
+            verifier: psibase::sha256(b"a checker's code"),
+            rawData: vec![tag; 33],
         }
     }
 

@@ -94,26 +94,29 @@ pub fn pending_words(s: &Status) -> Option<String> {
 }
 
 /// Said in place of an account's record where one of its keys came
-/// without the 8 bytes that name its checker ([`checked_by`]).
-pub const KEY_WITHOUT_CHECKER: &str = "a key came without the 8 bytes that name its checker";
+/// without the 32 bytes that name its checker ([`checked_by`]).
+pub const KEY_WITHOUT_CHECKER: &str = "a key came without the 32 bytes that name its checker";
 
 /// What a key is "Checked by", as Details says it under that label:
 ///
 /// - the account that holds the code of the key's checker now, by the
 ///   name the plugin gives for showing: the name alone (`verify-k1`);
 /// - where it gives none, `code that no checker account holds any more`,
-///   a middle dot, and the checker's 8 bytes as a person reads them: 16
-///   lower-case hex digits in four groups of four
-///   (`code that no checker account holds any more · 98a7 9e4e ef21 5b72`).
+///   a middle dot, and the checker's 32 bytes as a person reads them: 64
+///   lower-case hex digits in sixteen groups of four, ALL of them
+///   (`code that no checker account holds any more · 98a7 9e4e ef21 5b72`
+///   and twelve groups more). Details is where a person asks for the
+///   whole of it, and the screen wraps the line: the beginning of a hash
+///   never stands for the hash here.
 ///
-/// None: the key came without the 8 bytes of a checker. Such a key is not
+/// None: the key came without the 32 bytes of a checker. Such a key is not
 /// shown as a key at all ([`KEY_WITHOUT_CHECKER`]).
 pub fn checked_by(key: &api::KeyInfo) -> Option<String> {
-    let id: [u8; 8] = key.checker.as_slice().try_into().ok()?;
+    let hash: [u8; 32] = key.checker.as_slice().try_into().ok()?;
     if !key.checker_account.is_empty() {
         return Some(key.checker_account.clone());
     }
-    let groups: Vec<String> = id
+    let groups: Vec<String> = hash
         .chunks(2)
         .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
         .collect();
@@ -131,7 +134,7 @@ pub fn status_lines(s: &Status, details: bool) -> Vec<String> {
             s.account
         )];
     }
-    // A key that came without the 8 bytes of its checker is not shown as
+    // A key that came without the 32 bytes of its checker is not shown as
     // a key at all: nothing of the record is, and the screen says so.
     let (Some(sign_in_by), Some(owner_by)) = (checked_by(&s.sign_in), checked_by(&s.owner)) else {
         return vec![format!(

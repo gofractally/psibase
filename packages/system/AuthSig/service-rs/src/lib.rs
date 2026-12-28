@@ -3,8 +3,9 @@
 //! (`../../src/AuthSig.cpp`, `../../include/services/system/AuthSig.hpp`),
 //! and this build has its tables, rows, order of checks and texts, with
 //! one difference until that build has moved: a stored key's `verifier` is
-//! the id of its checker's CODE, a claim counts for a key by that id, and
-//! the service holds that code (doc/consensus/claims-build.md, 3.3).
+//! the hash of its checker's CODE, all 32 bytes of it, a claim counts for
+//! a key by that hash, and the service holds that code
+//! (doc/consensus/claims-build.md, 3.3 and H.6).
 
 #[psibase::service_tables]
 pub mod tables {
@@ -292,11 +293,11 @@ pub mod service {
     // says which services may verify a type of key; which of them a chain
     // has is the chain's choice of packages.
     //
-    // WHAT IS STORED WITH THE KEY IS THE ID OF THAT CODE, not the
+    // WHAT IS STORED WITH THE KEY IS THE HASH OF THAT CODE, not the
     // verifier's account (doc/consensus/claims-build.md, 3.3, checks K1 to
     // K3): the key goes on being checked by the code it was stored with,
     // whatever its verifier's account is given later. Storing the key
-    // again takes the id of the code the account holds then.
+    // again takes the hash of the code the account holds then.
     fn resolve(spec: KeySpec) -> AuthKey {
         let Some(default_verifier) = verifier_for(&spec.key.0) else {
             abort_message("unsupported public key")
@@ -316,7 +317,7 @@ pub mod service {
         // checked whatever the verifier's account is given later.
         hold_checker_code(&code);
         AuthKey {
-            verifier: code_id(&code.codeHash),
+            verifier: code.codeHash,
             key: spec.key,
             seq: spec.seq,
         }
@@ -381,7 +382,7 @@ pub mod service {
     }
 
     // The roles the claims of a transaction hold in an account's record.
-    // One pair (id, key) can be in the record more than once, most plainly
+    // One pair (hash, key) can be in the record more than once, most plainly
     // as the active key and as a replaced owner key (an owner key change
     // that keeps the old key as the active key): a claim for it holds
     // every one of those roles, and may do what any of them may
@@ -402,23 +403,24 @@ pub mod service {
         }
     }
 
-    fn claimed(verifier: CodeId, key: &SubjectPublicKeyInfo, claims: &[Claim]) -> bool {
+    fn claimed(verifier: &Checksum256, key: &SubjectPublicKeyInfo, claims: &[Claim]) -> bool {
         claims
             .iter()
-            .any(|claim| claimed_code_id(claim) == verifier && claim.rawData[..] == key.0[..])
+            .any(|claim| claim.verifier == *verifier && claim.rawData[..] == key.0[..])
     }
 
     // The keys of the account that the claims count for: every role, not
     // the strongest one alone. A claim counts for a key only if it carries
-    // exactly that key and names the code stored with it, by its id.
+    // exactly that key and names the code stored with it, by all 32 bytes
+    // of its hash.
     fn authority(r: &AuthRecord, claims: &[Claim]) -> Roles {
         Roles {
-            owner: claimed(r.owner.verifier, &r.owner.key, claims),
+            owner: claimed(&r.owner.verifier, &r.owner.key, claims),
             prior: r
                 .priorOwners
                 .iter()
-                .position(|prior| claimed(prior.verifier, &prior.key, claims)),
-            active: claimed(r.active.verifier, &r.active.key, claims),
+                .position(|prior| claimed(&prior.verifier, &prior.key, claims)),
+            active: claimed(&r.active.verifier, &r.active.key, claims),
         }
     }
 

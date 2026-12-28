@@ -719,7 +719,7 @@ impl psinode_prover::Prover for BothKeys {
         claim: &psibase::Claim,
     ) -> Result<Vec<u8>, psinode_prover::Error> {
         let has = |tag: u8| claim.rawData.windows(4).any(|w| w == [tag; 4]);
-        Ok(if claim.service != account("verify-k") {
+        Ok(if claim.verifier != verify_keys() {
             Vec::new()
         } else if has(0xB1) {
             vec![0xA1; 8]
@@ -732,8 +732,13 @@ impl psinode_prover::Prover for BothKeys {
     fn remove(&self, _claim: &psibase::Claim) -> bool {
         false
     }
-    fn get_claims(&self, _out: &mut Vec<psibase::Claim>) {}
+    fn get_keys(&self, _out: &mut Vec<psinode_prover::HeldKey>) {}
     fn get_claim_keys(&self, _out: &mut Vec<psibase::ClaimKey>) {}
+}
+
+/// The hash a claim names to be checked by [`VERIFY_KEYS`].
+fn verify_keys() -> psibase::Checksum256 {
+    verify_hash(&wat::parse_str(VERIFY_KEYS).unwrap())
 }
 
 const KEYED: [&str; 3] = ["a", "b", "c"];
@@ -742,7 +747,7 @@ fn key_of(name: &str, tag: u8) -> psibase::Claim {
     let mut raw = vec![tag; 4];
     raw.extend_from_slice(name.as_bytes());
     psibase::Claim {
-        service: account("verify-k"),
+        verifier: verify_keys(),
         rawData: raw,
     }
 }

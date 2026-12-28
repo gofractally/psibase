@@ -3,7 +3,7 @@
 //! and the C++ tester library runs each claim of a transaction it pushes
 //! that way before it pushes.
 //!
-//! In that mode the action names code by its id, and a run of such code
+//! In that mode the action names code by its hash, and a run of such code
 //! has the gas it was told and no other (doc/consensus/claims-build.md,
 //! 4.4). There is a claim's action and no transaction, so no budget and no
 //! pair: what a node's own pre-check of a claim has. The tester counts the
@@ -54,15 +54,13 @@ const ANSWERS_NOTHING: &str = "";
 const NEVER_ENDS: &str = "(loop $again (br $again))";
 
 /// The action that asks the code the chain's first block stored for
-/// `module`, by its id, as a claim's code is asked.
+/// `module`, by its hash, as a claim's code is asked.
 fn asks(module: &[u8]) -> Action {
-    let id = psibase::code_id(&CodeByHashRow::of_module(module, 0, 1).codeHash);
-    Action {
-        sender: AccountNumber::default(),
-        service: AccountNumber::new(u64::from_le_bytes(id)),
-        method: MethodNumber::from("verifySys"),
-        rawData: Vec::<u8>::new().into(),
-    }
+    psibase::action_by_hash(
+        &CodeByHashRow::of_module(module, 0, 1).codeHash,
+        MethodNumber::from("verifySys"),
+        &[],
+    )
 }
 
 /// The transaction that boots a chain with a `transact` that does nothing
@@ -276,7 +274,7 @@ fn traces(name: &str, text: &str, count: usize) -> Vec<TransactionTrace> {
 /// answers nothing is refused with the node's text for that; one that
 /// never ends is ended, as a run over what it was given.
 ///
-/// Uncounted, a run of code named by its id has no gas: every one of
+/// Uncounted, a run of code named by its hash has no gas: every one of
 /// these ended at its first operator with the engine's text for that.
 #[test]
 fn a_check_run_by_itself_is_counted_as_a_nodes_own_pre_check_is() {
@@ -313,14 +311,14 @@ fn a_check_run_by_itself_is_counted_as_a_nodes_own_pre_check_is() {
 }
 
 /// NO OTHER RUN MODE IS COUNTED. The chain's record gives a counted run
-/// one unit (both limits 0), which no run has left: asked by its id in
+/// one unit (both limits 0), which no run has left: asked by its hash in
 /// the mode `verify`, a checker that accepts is a run over what it was
 /// given. Asked by its account in each other mode the host function
 /// takes, the same code under the same record runs to its end and is
 /// answered, on the head's state and on the state a test reads.
 ///
 /// THE FAULT THIS CATCHES: a tester that counts every run it makes, or
-/// that tells the mode by anything but "code by its id" (each of the six
+/// that tells the mode by anything but "code by its hash" (each of the six
 /// other runs would end as the first two do). SEEN FAILING BY THAT FAULT,
 /// planted in the host's `runAction` (`let counted = true`): the first
 /// of the six, in mode 1 on the head, was answered "a run is over the

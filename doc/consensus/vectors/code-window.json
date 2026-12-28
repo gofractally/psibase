@@ -6,7 +6,7 @@
   "2^17 is never stated: a stream states it in 7 bits, where 2^16 takes 1 bit and each of the others 4",
   "a module longer than 2^24 - 16 bytes has 2^24 (no module within the limit of stored code is that long)",
   "`headerBits` and `header`: how the stream states the window, as the lowest `headerBits` bits of its first byte",
-  "no case holds compressed bytes or an id: what an encoder makes of a module, at any setting, is not pinned"
+  "no case holds compressed bytes or a hash of them: what an encoder makes of a module, at any setting, is not pinned"
  ],
  "windows": [
   16,

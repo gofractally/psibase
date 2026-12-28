@@ -69,12 +69,12 @@ pub const NOT_SIGNED_IN: &str = "not-signed-in";
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Key {
-    /// The id of the code that checks signatures made with the key: 8
+    /// The hash of the code that checks signatures made with the key: 32
     /// bytes, as the account's record holds them. Never a name.
     pub checker: Vec<u8>,
     /// FOR SHOWING ONLY. The checker account of this chain that holds the
     /// code of `checker` now, by name; null: no checker account holds that
-    /// code any more. It is never read back, and no id is made of it.
+    /// code any more. It is never read back, and no hash is made of it.
     pub checker_account: Option<String>,
     /// The sequence value the key was derived with.
     pub sequence: u64,

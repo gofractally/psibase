@@ -1,7 +1,7 @@
 // A PLUGIN'S GET OF WHICH CODE CHECKS A KEY (plugin-host.ts `sendRequest`; gofractally/psibase#3275).
 //
 // Every GET of a plugin is a query with two memories: what the same request was answered a moment ago (two seconds,
-// across calls), and what it was answered in the round before of a call that is made again. The id of the code that
+// across calls), and what it was answered in the round before of a call that is made again. The hash of the code that
 // checks a key is read when a transaction is formed, every time, and never kept: so a GET of the list is answered by
 // THE NODE, each time, and by neither memory, and its answer enters neither. The chain's head keeps its own rule
 // (signing-head-request.test.ts), and every other path is the ordinary query it was.

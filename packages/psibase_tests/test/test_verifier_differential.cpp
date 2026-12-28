@@ -164,23 +164,24 @@ namespace
       return {};
    }
 
-   // The trace of `verifySys` of `service`, wherever it is in the trace.
-   const ActionTrace* verifyTrace(const ActionTrace& action, AccountNumber service)
+   // The trace of the action sent to `service`, wherever it is in the
+   // trace. (A transaction here sends a verifier one action: its check.)
+   const ActionTrace* traceOfActionTo(const ActionTrace& action, AccountNumber service)
    {
-      if (action.action.service == service && action.action.method == MethodNumber{"verifySys"})
+      if (action.action.service == service)
          return &action;
       for (const auto& inner : action.innerTraces)
          if (auto* below = std::get_if<ActionTrace>(&inner.inner))
-            if (auto* found = verifyTrace(*below, service))
+            if (auto* found = traceOfActionTo(*below, service))
                return found;
       return nullptr;
    }
-   // What `verifySys` of `service` returned, as hex; "<not run>" if the
+   // What the check of `service` returned, as hex; "<not run>" if the
    // trace has no such action.
    std::string answerOf(const TransactionTrace& trace, AccountNumber service)
    {
       for (const auto& action : trace.actionTraces)
-         if (auto* found = verifyTrace(action, service))
+         if (auto* found = traceOfActionTo(action, service))
             return toHex(std::span<const unsigned char>{
                 reinterpret_cast<const unsigned char*>(found->rawRetval.data()),
                 found->rawRetval.size()});
@@ -225,15 +226,18 @@ namespace
 
       std::string decideNew(AccountNumber service, const Case& c)
       {
-         VerifyArgs args{c.hash,
-                         Claim{.service = service, .rawData = {c.key.begin(), c.key.end()}},
-                         {c.signature.begin(), c.signature.end()}};
-         auto trace = t.pushTransaction(t.makeTransaction({Action{
-             .sender  = alice,
-             .service = service,
-             .method  = MethodNumber{"verifySys"},
-             .rawData = psio::to_pssz(args),
-         }}));
+         // The verifier is called by its ACCOUNT, as any service is (this is
+         // no run of a claim's check), and handed the arguments the node
+         // hands the code of a claim. The claim names the code the account
+         // holds, by its whole hash; no verifier here reads that member.
+         // (Every verifier declares the one action: the typed action is
+         // formed by one declaration for whichever account is asked.)
+         const auto code = t.codeHashOf(service);
+         REQUIRE(code.has_value());
+         auto trace = t.pushTransaction(t.makeTransaction(
+             {transactor<VerifyR1>{alice, service}.verifySys(
+                 c.hash, Claim{*code, std::vector<char>(c.key.begin(), c.key.end())},
+                 std::vector<char>(c.signature.begin(), c.signature.end()))}));
          if (!trace.error)
          {
             // A verifier accepts by answering `true`, the one byte 01, and by

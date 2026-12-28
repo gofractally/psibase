@@ -6,6 +6,7 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 
+#include <psibase/serviceEntry.hpp>
 #include <psibase/testerApi.hpp>
 
 #include <services/system/Accounts.hpp>
@@ -699,11 +700,12 @@ TEST_CASE("calls in another run mode are bounded by numExecutionMemories, not by
    }
 }
 
-// A TRANSACTION'S CLAIM NAMES CODE BY ITS ID, and the code it names calls
-// code by id too, as itself: `sender` its own id, `service` the id of what
-// it calls (doc/consensus/claims-build.md, 3.2, "What it may call" and "The
+// A TRANSACTION'S CLAIM NAMES CODE BY ITS WHOLE HASH, and the code it names
+// calls code by hash too: an action by hash, `sender` 0, `service` 0 and
+// the 32 bytes of the callee's hash before the arguments
+// (doc/consensus/claims-build.md, H.5; 3.2, "What it may call" and "The
 // count"). What is counted is DIFFERENT CODES, the claim's own included; a
-// call to a code already counted is free, and an id is counted before the
+// call to a code already counted is free, and a hash is counted before the
 // code is looked for or entered. One module under several accounts is one
 // code: so the codes called here are three different modules, each stored
 // under an account that is no verify service (no flag is asked of the code
@@ -716,39 +718,37 @@ TEST_CASE("the verification of a proof is held to the proof configuration's numE
    CountChain c;
    auto&      t = c.t;
    addSetWasmConfig(c);
-   // Stores a module under an account; gives the id of the code the account
-   // then holds, as the number a claim or a call names it by (the id's 8
-   // bytes, the first the lowest)
+   // Stores a module under an account; gives the hash of the code the
+   // account then holds, which is what a claim or a call names it by
    auto stored = [&](AccountNumber account, const char* file)
    {
-      auto id = t.codeIdOf(t.addService(account, file));
-      REQUIRE(id.has_value());
-      std::uint64_t number = 0;
-      for (std::size_t i = 0; i < id->size(); ++i)
-         number |= std::uint64_t{(*id)[i]} << (8 * i);
-      return AccountNumber{number};
+      auto hash = t.codeHashOf(t.addService(account, file));
+      REQUIRE(hash.has_value());
+      return *hash;
    };
-   const AccountNumber verifier = stored(VerifyWithCall::service, "VerifyWithCall.wasm");
+   const Checksum256 verifier = stored(VerifyWithCall::service, "VerifyWithCall.wasm");
    // What the claim's code is told to call. The first two return when they
    // are called with no method. The third would abort (`Unknown action`):
    // it is the one over the bound, which the count refuses before any code
    // of it is looked for.
-   const std::vector<AccountNumber> callees = {
+   const std::vector<Checksum256> callees = {
        stored(AccountNumber{"called1"}, "Nop.wasm"),
        stored(AccountNumber{"called2"}, "VerifyMirror.wasm"),
        stored(AccountNumber{"called3"}, "CheckerStub.wasm"),
    };
    {
-      std::set<std::uint64_t> different{verifier.value};
-      for (auto callee : callees)
-         different.insert(callee.value);
+      std::set<Checksum256> different{verifier};
+      for (const auto& callee : callees)
+         different.insert(callee);
       REQUIRE(different.size() == 4);
    }
    // The claim's own code and two others
    constexpr std::uint32_t bound = 3;
    std::vector<Action>     calls;
-   for (auto callee : callees)
-      calls.push_back({.sender = verifier, .service = callee});
+   // (each an action by hash with no method and no arguments, formed in
+   // the library's one place)
+   for (const auto& callee : callees)
+      calls.push_back(actionByHash(callee, MethodNumber{}, {}));
    REQUIRE(setMemories(c, proofWasmConfigTable, bound).succeeded());
    t.finishBlock();
    // A transaction with one claim, which names VerifyWithCall's code: that

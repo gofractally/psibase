@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, roleKeysOf, type RoleKey, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal, rolesAsked, rolesDrawn, ROLES_AGAIN } from "./roles-core";
@@ -164,9 +166,16 @@ describe("the Roles section and who pays", () => {
 const union: Entered = { account: "dockers-union", name: "Dockers Union", level: "approve" };
 const pay: Action = { sender: "", service: "wallet", method: "pay", data: { to: "printer", amount: 500 } };
 
-/** The ids of two checkers' code, and keys: three under the first id, one of them (`other`) also under the second; two the sets do not name. */
-const CODE = "98a79e4eef215b72";
-const OTHER_CODE = "93a44bbb96c75121";
+/**
+ * The hashes of two checkers' code, each all 64 digits (doc/consensus/vectors/checkers.json, the first two of its list
+ * of the default checkers: read, not copied), and keys: three under the first hash, one of them (`other`) also under
+ * the second; two the sets do not name.
+ */
+const DEFAULTS = "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes";
+const LISTS = (JSON.parse(readFileSync(new URL("../../../../../doc/consensus/vectors/checkers.json", import.meta.url), "utf8")) as { cases: { name: string; entries: { codeHash: string }[] }[] }).cases;
+const HASHES = LISTS.find((c) => c.name === DEFAULTS)!.entries.map((entry) => entry.codeHash);
+const CODE = HASHES[1]!;
+const OTHER_CODE = HASHES[0]!;
 const [a, b, c, x, y]: RoleKey[] = ["01", "02", "03", "0a", "0b"].map((data) => ({ checker: CODE, data }));
 const other: RoleKey = { checker: OTHER_CODE, data: a.data };
 
@@ -230,20 +239,27 @@ describe("a send in a role unwinds the stack the person entered: each account's 
         expect(keysToSign({ keys: [], needed: 0 }, [])).toBeUndefined();
     });
     // (gofractally/psibase#3275) A key came as ONE TEXT, a verify service's name joined to the key. It comes as the
-    // id of the code that checks it (8 bytes) beside the key, and the chain counts a claim for a key only where both
-    // are equal: the same key bytes under another id is ANOTHER KEY.
-    it("THE SAME KEY BYTES UNDER ANOTHER CHECKER'S CODE IS ANOTHER KEY: two of a set are two, and holding the one is not holding the other", () => {
+    // hash of the code that checks it (32 bytes, whole) beside the key, and the chain counts a claim for a key only
+    // where both are equal: the same key bytes under another hash is ANOTHER KEY.
+    it("THE SAME KEY BYTES UNDER ANOTHER CHECKER'S CODE IS ANOTHER KEY: two of a set are two, and holding the one is not holding the other; A HASH IS COMPARED WHOLE", () => {
         expect(keysToSign({ keys: [a, other], needed: 2 }, [other, a])).toEqual([a, other]);
         expect(keysToSign({ keys: [a], needed: 1 }, [other])).toBeUndefined();
+        // (A hash that only begins as the set's does, or only ends as it does, is another checker's code.)
+        const begins = `${CODE.slice(0, 16)}${OTHER_CODE.slice(16)}`;
+        const ends = `${OTHER_CODE.slice(0, 48)}${CODE.slice(48)}`;
+        for (const near of [begins, ends]) expect(keysToSign({ keys: [a], needed: 1 }, [{ checker: near, data: a.data }]), near).toBeUndefined();
     });
-    it("a layer's keys are read as the records they are: the id's 16 hex digits and the key's, lowercase; anything else is no set of keys", () => {
+    it("a layer's keys are read as the records they are: the hash's 64 hex digits and the key's, lowercase; anything else is no set of keys", () => {
         expect(roleKeysOf([{ checker: CODE, data: "0203" }, { checker: OTHER_CODE, data: "04" }])).toEqual([{ checker: CODE, data: "0203" }, { checker: OTHER_CODE, data: "04" }]);
+        // (The story's own keys are such records: what the dummy answers is read as any layer's answer is.)
+        expect(roleKeysOf([storyKey("alice"), storyKey("alice", true)])).toEqual([storyKey("alice"), storyKey("alice", true)]);
         const not: [string, unknown][] = [
             ["a key as it was told before: a verify service's name beside it", [{ service: "verify-sig", data: "0203" }]],
-            ["a name where the id belongs", [{ checker: "verify-sig", data: "0203" }]],
-            ["an id of 7 bytes", [{ checker: CODE.slice(2), data: "0203" }]],
-            ["an id of 9 bytes", [{ checker: `${CODE}00`, data: "0203" }]],
-            ["an id in upper case", [{ checker: CODE.toUpperCase(), data: "0203" }]],
+            ["a name where the hash belongs", [{ checker: "verify-sig", data: "0203" }]],
+            ["the first 16 digits of a hash: the form that left", [{ checker: CODE.slice(0, 16), data: "0203" }]],
+            ["a hash of 31 bytes", [{ checker: CODE.slice(2), data: "0203" }]],
+            ["a hash of 33 bytes", [{ checker: `${CODE}00`, data: "0203" }]],
+            ["a hash in upper case", [{ checker: CODE.toUpperCase(), data: "0203" }]],
             ["a key in upper case", [{ checker: CODE, data: "0A" }]],
             ["one key that cannot be read among those that can", [a, { checker: "verify-sig", data: "0203" }]],
             ["no list", { checker: CODE, data: "0203" }],

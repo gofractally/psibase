@@ -42,13 +42,13 @@ psio_pql_macros::pql_query! {
     scalars(AccountNumber = ::psibase::AccountNumber),
     query = "{ \
         network { bft needed maxProducers \
-            producers { account keyService keyId key \
+            producers { account keyVerifier keyId key \
                 card { peer operator country site contact software } } \
             pending { sinceBlock bft \
-                producers { account keyService keyId key \
+                producers { account keyVerifier keyId key \
                     card { peer operator country site contact software } } } } \
         candidates { \
-            candidates { account endpoint keyService keyId key proven finality producer \
+            candidates { account endpoint keyVerifier keyId key proven finality producer \
                 card { peer operator country site contact software } } \
             next } \
         decisions { id kind \
@@ -87,10 +87,10 @@ psio_pql_macros::pql_query! {
     scalars(AccountNumber = ::psibase::AccountNumber),
     query = "{ \
         network { bft needed maxProducers \
-            producers { account keyService keyId key \
+            producers { account keyVerifier keyId key \
                 card { peer operator country site contact software } } \
             pending { sinceBlock bft \
-                producers { account keyService keyId key \
+                producers { account keyVerifier keyId key \
                     card { peer operator country site contact software } } } } \
         decisions { id kind \
             change { \
@@ -111,7 +111,7 @@ psio_pql_macros::pql_query! {
     scalars(AccountNumber = ::psibase::AccountNumber),
     query = "query ($account: AccountNumber!) { \
         candidate(account: $account) { \
-            account endpoint keyService keyId key proven finality producer \
+            account endpoint keyVerifier keyId key proven finality producer \
             card { peer operator country site contact software } } }",
 }
 
@@ -325,7 +325,7 @@ mod tests {
     fn seat(n: u64, said: bool) -> Seat {
         Seat {
             account: account(n),
-            keyService: account(n + 100),
+            keyVerifier: vec![n as u8 + 100; 32],
             keyId: vec![n as u8; 32],
             key: vec![n as u8 + 1; 91],
             card: said.then(|| card(n as u32)),
@@ -421,7 +421,7 @@ mod tests {
         Candidate {
             account: account(n),
             endpoint: format!("node{n}.example:8080"),
-            keyService: account(n + 100),
+            keyVerifier: vec![n as u8 + 100; 32],
             keyId: vec![n as u8; 32],
             key: vec![n as u8 + 1; 91],
             proven: n % 2 == 0,

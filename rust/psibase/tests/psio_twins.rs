@@ -737,7 +737,7 @@ fn rust_callers_pack_what_cpp_packs() {
     let producer = Producer {
         name: account!("prod1"),
         auth: Claim {
-            service: account!("verify-k1"),
+            verifier: digest,
             rawData: bytes.clone(),
         },
         finality: None,

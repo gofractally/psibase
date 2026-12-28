@@ -17,7 +17,16 @@
 use psibase::KeyType;
 use psinode_prover::pkcs11::*;
 use psinode_prover::pkcs11_uri;
-use psinode_prover::{CompoundProver, PrivateKey, Prover};
+use psinode_prover::{CompoundProver, HeldKey, PrivateKey, Prover};
+
+/// A claim for this key as a chain has it, under some code. A prover has
+/// no chain, so the test makes one up.
+fn claim_of(key: &HeldKey) -> psibase::Claim {
+    psibase::Claim {
+        verifier: psibase::sha256(b"a checker's code"),
+        rawData: key.rawData.clone(),
+    }
+}
 
 #[test]
 fn keys_on_a_token() {
@@ -81,44 +90,44 @@ fn keys_on_a_token() {
     let mut expected = Vec::new();
     for service in [psibase::VERIFY_K1, psibase::VERIFY_R1, psibase::VERIFY_BR1] {
         let prover = PKCS11Prover::generate(session.clone(), service).unwrap();
-        assert_eq!(prover.claim().service, service);
-        let signature = prover.prove(b"data", &prover.claim()).unwrap();
+        assert_eq!(prover.key().service, service);
+        let signature = prover.prove(b"data", &claim_of(&prover.key())).unwrap();
         assert_eq!(
-            psinode_prover::verify(&prover.claim().rawData, b"data", &signature),
+            psinode_prover::verify(&prover.key().rawData, b"data", &signature),
             Ok(())
         );
-        expected.push(prover.claim().rawData);
+        expected.push(prover.key().rawData);
     }
     let key = PrivateKey::generate(KeyType::Secp256k1);
     let imported =
         PKCS11Prover::import(session.clone(), psibase::VERIFY_K1, &key.to_pkcs8_der()).unwrap();
     // The token is given the point in the form the file has it, and the
-    // claim has that form (C++ storeEcKey: i2d_PublicKey).
-    assert_eq!(imported.claim().rawData, key.public_key_der());
+    // key the prover lists has that form (C++ storeEcKey: i2d_PublicKey).
+    assert_eq!(imported.key().rawData, key.public_key_der());
     assert!(key.compressed());
-    expected.push(imported.claim().rawData);
+    expected.push(imported.key().rawData);
     // the wrong verifier leaves nothing behind
     let other = PrivateKey::generate(KeyType::Secp256r1);
     assert!(
         PKCS11Prover::import(session.clone(), psibase::VERIFY_K1, &other.to_pkcs8_der()).is_err()
     );
 
-    // found again by their label, each under the default verifier of its type
+    // found again by their label, each under the first name of its type
     let provers = CompoundProver::new();
     let warnings = load_pkcs11_keys(&session, &provers).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    let mut claims = Vec::new();
-    provers.get_claims(&mut claims);
-    let mut found: Vec<Vec<u8>> = claims.iter().map(|c| c.rawData.clone()).collect();
+    let mut keys = Vec::new();
+    provers.get_keys(&mut keys);
+    let mut found: Vec<Vec<u8>> = keys.iter().map(|k| k.rawData.clone()).collect();
     found.sort();
     expected.sort();
     assert_eq!(found, expected);
-    for claim in &claims {
-        assert_eq!(Some(claim.service), psibase::verifier_for(&claim.rawData));
-        let signature = provers.prove(b"block", claim).unwrap();
+    for key in &keys {
+        assert_eq!(Some(key.service), psibase::verifier_for(&key.rawData));
+        let signature = provers.prove(b"block", &claim_of(key)).unwrap();
         assert_eq!(signature.len(), 64);
         assert_eq!(
-            psinode_prover::verify(&claim.rawData, b"block", &signature),
+            psinode_prover::verify(&key.rawData, b"block", &signature),
             Ok(())
         );
     }

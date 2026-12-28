@@ -13,18 +13,26 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { actionMethod } from "../method-number";
 
 const { record, list, optional, nested } = psio;
-const { bytes, utf8, u8, u16, u32, u64, i64 } = psio;
+const { bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
 
 /** An AccountNumber and a MethodNumber are their u64. */
 const account = u64;
 const method = u64;
+/** The hash of a claim's code: 32 bytes, in line. */
+const HASH_BYTES = 32;
+const hash = fixedBytes(HASH_BYTES);
 
 // The header is 13 bytes (so a `Transaction` begins `15000000`): it names a block by its place in the chain's list
 // alone, and states the budget for the proofs of the transaction's claims. Which block that place names, and the id
 // that is signed with the transaction's, are the head's (./signing-head.ts), never worked out here.
 const Tapos = record("Tapos", { expiration: i64, flags: u16, refBlockIndex: u8, claimBudget: u16 }, { fixed: true });
 const Action = record("Action", { sender: account, service: account, method, rawData: bytes });
-const Claim = record("Claim", { service: account, rawData: bytes });
+// A claim names the code that checks it by the 32 bytes of that code's hash (doc/consensus/claims.md; the vector
+// file's `claim`). THIS HOST FORMS THE PLAIN FORM ONLY, and reads no other (`read`): the fixed part is the hash and
+// the place of `rawData`, 36, with `rawData` at once after it. A claim with a longer fixed part, which a node takes
+// (the vector file's `takenLonger`), is not what packing it again gives, and is refused HERE: what is read here is
+// what a key is asked to sign, and a signer signs only bytes it can show.
+const Claim = record("Claim", { verifier: hash, rawData: bytes });
 const Transaction = record("Transaction", { tapos: Tapos, actions: list(Action), claims: list(Claim) });
 const SignedTransaction = record("SignedTransaction", {
     transaction: nested(Transaction, { deferred: true }),
@@ -34,8 +42,8 @@ const SignedTransaction = record("SignedTransaction", {
 
 /** One action as the chain reads it: the sender, the service and the method by their NUMBERS (compare with `accountNumber`, `methodNumber`). */
 export type PackedAction = { sender: bigint; service: bigint; method: bigint; data: Uint8Array };
-/** One claim as the chain reads it: the verify service by its NUMBER, and the claim's bytes. */
-export type PackedClaim = { service: bigint; data: Uint8Array };
+/** One claim as the chain reads it: the code that checks it by THE 32 BYTES OF ITS HASH, and the claim's bytes. Never an account's number, and no part of the hash by itself. */
+export type PackedClaim = { verifier: Uint8Array; data: Uint8Array };
 /** The header. `flags`: 1 do not broadcast, 2 sequenced; the chain refuses any other bit. `claimBudget`: the 16-bit pattern of the budget for the proofs of the transaction's claims, 0 with no claim. */
 export type Tapos = { /** Seconds since the epoch; of a sequenced transaction, its sequence. */ expiration: bigint; flags: number; refBlockIndex: number; claimBudget: number };
 
@@ -51,7 +59,8 @@ export { methodNumber } from "../method-number";
  * The packed `Transaction` of these actions. The header and the claims are
  * the signer's to fill (the key store's, later the vault's); a check made
  * before they are known packs none, and the check reads neither. Throws on
- * flags the chain refuses.
+ * flags the chain refuses, and on a claim whose verifier is not the 32 bytes
+ * of a hash.
  */
 export const packTransaction = (
     actions: { sender: string | bigint; service: string | bigint; method: string | bigint; data: Uint8Array }[],
@@ -64,6 +73,7 @@ export const packTransaction = (
         return n;
     };
     if (tapos.flags & ~KNOWN_FLAGS) throw new Error("flags with a bit the chain refuses");
+    if (claims.some((c) => !(c.verifier instanceof Uint8Array) || c.verifier.length !== HASH_BYTES)) throw new Error("a claim's verifier is the 32 bytes of its code's hash");
     return Transaction.encodeChecked({
         tapos,
         actions: actions.map((a) => ({
@@ -72,7 +82,7 @@ export const packTransaction = (
             method: actionMethod(a.method),
             rawData: a.data,
         })),
-        claims: claims.map((c) => ({ service: c.service, rawData: c.data })),
+        claims: claims.map((c) => ({ verifier: c.verifier, rawData: c.data })),
     });
 };
 
@@ -106,7 +116,7 @@ export const actionsOf = (packed: Uint8Array): PackedAction[] => {
 
 /** The claims of a packed `Transaction`, in order (the signer's key claim, then any evidence's). Throws as `taposOf` does. */
 export const claimsOf = (packed: Uint8Array): PackedClaim[] =>
-    read(packed).claims.map((c: { service: bigint; rawData: Uint8Array }) => ({ service: c.service, data: c.rawData }));
+    read(packed).claims.map((c: { verifier: Uint8Array; rawData: Uint8Array }) => ({ verifier: Uint8Array.from(c.verifier), data: c.rawData }));
 
 /**
  * A packed `SignedTransaction`, read strictly: the packed `Transaction` and

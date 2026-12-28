@@ -163,6 +163,30 @@ def admin_get(sock, target, timeout=30):
     return json.loads(body)
 
 
+def checker_hash(sock, account):
+    """The hash of the code the checker account `account` holds now on
+    the chain of the node at `sock`: 32 bytes, read from the node's list
+    (GET /common/checkers) by the reader of the node's tests in Python
+    (programs/psinode/tests/psibase.py, unpack_checkers). An error where
+    the node gives no list or the list has no entry for the account: no
+    claim can be formed for a key of that type, and none is formed any
+    other way."""
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..')
+    for folder in (('programs', 'psinode', 'tests'), ('external', 'psio', 'python', 'src')):
+        path = os.path.normpath(os.path.join(repo, *folder))
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    import psibase
+    status, body = unix_request(sock, 'GET', '/common/checkers', host='psibase.localhost')
+    if status != 200:
+        raise Exception("the node's /common/checkers does not give the checkers of this chain's keys: HTTP %s %r"
+                        % (status, body[:120]))
+    code_hash = psibase.unpack_checkers(body).get(psibase.AccountNumber.parse(account))
+    if code_hash is None:
+        raise Exception('this chain has no checker for that type of key (its node lists no code for `%s`)' % account)
+    return code_hash
+
+
 def du(path):
     """Bytes of the files under a path (their lengths; and the blocks the
     file system holds for them, which differ for a sparse database file)."""
@@ -448,10 +472,13 @@ class Chain:
         others = self.state['others']
         out = {'command': 'consensus'} if out is None else out
         report = 'command' in out and out['command'] == 'consensus'
+        # A producer's claim names the code that checks its key by the hash
+        # the chain's node gives for that code now, all 32 bytes
+        code_hash = checker_hash(self.socket, 'verify-k1').hex()
         def claim(name, key):
             r = subprocess.run([self.psibase, 'key', 'show', key], capture_output=True, text=True, check=True)
             body = ''.join(line for line in r.stdout.splitlines() if line and not line.startswith('-----'))
-            return {'name': name, 'auth': {'service': 'verify-k1', 'rawData': base64.b64decode(body).hex()}}
+            return {'name': name, 'auth': {'verifier': code_hash, 'rawData': base64.b64decode(body).hex()}}
         producers = [claim('prod', self.state['block_key'])] + [claim(o['name'], o['key']) for o in others]
         # every node at the producer's head before the set changes
         for o in others:

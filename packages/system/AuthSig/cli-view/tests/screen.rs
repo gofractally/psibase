@@ -10,13 +10,13 @@ fn alice() -> Status {
         state: "normal".into(),
         until: String::new(),
         sign_in: KeyInfo {
-            checker: vec![9, 9, 9, 9, 0, 0, 0, 1],
+            checker: vec![0x98; 32],
             checker_account: "verify-r1".into(),
             sequence: 7,
             ending: "7Q4KsIGN".into(),
         },
         owner: KeyInfo {
-            checker: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            checker: vec![0x93; 32],
             checker_account: "verify-k1".into(),
             sequence: 3,
             ending: "M2XDOWNR".into(),
@@ -98,14 +98,19 @@ fn the_plumbings_words_are_behind_details() {
 
 /// THE FAULT THIS CATCHES: a key whose checker's code no checker account
 /// holds any more shown with a blank where the name would be, under a
-/// made-up name, or with other words or another writing of its 8 bytes
-/// than the pages': the sentence, a middle dot between spaces, and the 16
-/// lower-case hex digits in four groups of four (a zero byte and a byte
-/// below 16 are written with both their digits).
+/// made-up name, with other words, or with less than the whole of its 32
+/// bytes: the sentence, a middle dot between spaces, and ALL 64 lower-case
+/// hex digits in sixteen groups of four (a zero byte and a byte below 16
+/// are written with both their digits). A line that ends after the first
+/// groups would show two different codes alike.
 #[test]
 fn a_key_whose_checkers_code_no_account_holds_says_so() {
     let mut status = alice();
-    status.sign_in.checker = vec![0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+    status.sign_in.checker = vec![
+        0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d, 0x52, 0xe9, 0x06, 0xb4, 0x1c, 0x77, 0xd8,
+        0x20, 0x93, 0x4a, 0x65, 0x0e, 0xf1, 0x38, 0xac, 0x5b, 0x07, 0xc2, 0x19, 0x6d, 0xe4, 0x80,
+        0x3f, 0xb6,
+    ];
     status.sign_in.checker_account = String::new();
     let mut m = model(status);
     m.details = true;
@@ -119,20 +124,29 @@ fn a_key_whose_checkers_code_no_account_holds_says_so() {
     };
     assert_eq!(
         line("Sign-in key"),
-        "Checked by code that no checker account holds any more · 8f11 c000 ff01 7a3d   sequence 7"
+        "Checked by code that no checker account holds any more · \
+         8f11 c000 ff01 7a3d 52e9 06b4 1c77 d820 934a 650e f138 ac5b 07c2 196d e480 3fb6   \
+         sequence 7"
     );
-    // The owner key's line is its own: a name, and no id beside it.
+    // The owner key's line is its own: a name, and no hash beside it.
     assert_eq!(line("Owner key"), "Checked by verify-k1   sequence 3");
 }
 
-/// THE FAULT THIS CATCHES: a key that came without the 8 bytes of a
+/// THE FAULT THIS CATCHES: a key that came without the 32 bytes of a
 /// checker (none, or another number of bytes) shown as a key all the same:
 /// with a blank, with what bytes there are, or as if no account held its
 /// code. Nothing of the record is shown, Details open or closed, and the
 /// screen says the account could not be read.
 #[test]
-fn a_key_without_the_8_bytes_of_its_checker_is_not_shown_as_a_key() {
-    for (bytes, name) in [(0, ""), (7, ""), (9, ""), (7, "verify-k1")] {
+fn a_key_without_the_32_bytes_of_its_checker_is_not_shown_as_a_key() {
+    for (bytes, name) in [
+        (0, ""),
+        (8, ""),
+        (31, ""),
+        (33, ""),
+        (8, "verify-k1"),
+        (31, "verify-k1"),
+    ] {
         for owner in [false, true] {
             for details in [false, true] {
                 let mut status = alice();
@@ -149,7 +163,7 @@ fn a_key_without_the_8_bytes_of_its_checker_is_not_shown_as_a_key() {
                 assert!(
                     text.contains(
                         "! Your account could not be read: \
-                         a key came without the 8 bytes that name its checker"
+                         a key came without the 32 bytes that name its checker"
                     ),
                     "{bytes} bytes:\n{text}"
                 );
