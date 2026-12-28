@@ -512,13 +512,8 @@ LISTED = together(
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
         packages/user/Relay/live/two-chains.sh
-        rust/node/psinode-difftest/capture/capture_chain.py
-        rust/node/psinode-http/live/http_diff.py
-        rust/node/psinode-prover/capture/prover_check.py
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
-        rust/node/psinode/live/bank_bench.py
-        rust/node/psinode/live/delta_attest_live.py
         tools/roles-demo/roles-demo-check.sh
         tools/roles-demo/roles-demo.sh
     '''),
@@ -548,6 +543,9 @@ LISTED = together(
         programs/psinode/tests/test_snapshot.py  verifier_for_key_type=2
         programs/psinode/tests/test_vault.py  verifier_for_key_type=1
         rust/node/psinode-config/capture/log_capture.py  "service": "verify-=1
+        rust/node/psinode-difftest/capture/capture_chain.py  verifier_for_key_type=1
+        rust/node/psinode-prover/capture/prover_check.py  "service": "verify-=4  service, then rawData=8
+        rust/node/psinode/live/delta_attest_live.py  verifier_for_key_type=1
     ''', why=KEY_ASKED),
     listed(SET, 'none', STAYS, '''
         tools/schema-docs/page/docs.js  code id=1

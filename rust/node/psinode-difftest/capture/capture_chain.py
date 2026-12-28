@@ -520,17 +520,19 @@ class Capture:
             'root', 'accounts', 'newAccount',
             {'name': 'alicecapa', 'authService': 'auth-any', 'mode': 2}), fails=True)
         # A proof that is not a signature of the transaction, for a claim
-        # that names a real key.
-        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[bytes([0x11]) * 64],
+        # that names a real key. The claim names the code that checks the
+        # key by the hash this chain's node gives for it now.
+        claim = psinode.producer_claim(a.checkers(), producer_key)
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[claim], proofs=[bytes([0x11]) * 64],
                         name='fails: bad signature', fails=True)
         # The same for an action that would succeed: only the proof is wrong.
         def badly_signed():
             trx = psibase.Transaction(a.get_tapos(), [psibase.Action(
-                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 7, 'badly signed'))], [producer_key])
+                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 7, 'badly signed'))], [claim])
             return a.push_transaction(psibase.SignedTransaction(a.pack_transaction(trx), [bytes([0x22]) * 64]))
         self.step('fails: bad signature on a good action', badly_signed, fails=True)
         # A claim without a proof.
-        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[],
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[claim], proofs=[],
                         name='fails: claim without proof', fails=True)
         # Code over a limit of the chain's wasm configuration (max_pages is
         # 512): refused when the row is written.
