@@ -23,7 +23,7 @@ use producers_core::{
 };
 use psibase::files_format as files;
 use psibase::services::accounts::{self, NewAccountMode};
-use psibase::services::{auth_delegate, auth_sig, ipfs, staged_tx, transact};
+use psibase::services::{auth_delegate, auth_sig, ipfs, setcode, staged_tx, transact};
 use psibase::*;
 use psio::pssz::{BoundedList, BoundedString, Nested};
 
@@ -1153,48 +1153,41 @@ fn the_old_doors_are_gone(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
-/// S14. A BLOCK KEY DOES NOT VOTE. B is a producer whose block key is K2
-/// (registered with its proof, and in force as B's claim); B's ACCOUNT
-/// answers to another key, K1. A vote sent as B and signed with K2 alone
-/// is refused by the chain before the service sees it, as an unsigned
-/// one is; signed with K1 the same vote is counted and carries.
+/// S14. A BLOCK KEY SIGNS NOTHING OF THE JOINT ACCOUNT. Each of the two
+/// producers has a block key in its seat (registered with its proof,
+/// taken, in force) and its ACCOUNT answers to another key. A
+/// transaction of the producers' joint account that carries the two
+/// block keys' signatures is refused: this service asks each producer's
+/// account, and never looks at the key of its seat. The same
+/// transaction under the two accounts' keys is taken.
 ///
-/// Fault it catches (planted in this test, in the line marked): the
-/// account given K2. Then the vote signed with the block key passes,
-/// which is what a service that took a producer's block key for its
-/// authority would allow.
+/// Fault it catches (in this service's `checkAuthSys`): a producer
+/// counted as agreeing where the key of its seat is among the claims
+/// (whoever holds the nodes' block keys, which sign every block and lie
+/// on every producing machine, acts as the producers).
 #[psibase::test_case(packages("Producers"))]
-fn a_block_key_does_not_vote(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let account_key = key(1);
-    let block_key = key(2);
-    settle(&chain);
-    chain.new_account(B)?;
-    // A producer's claim names its checker by account.
-    let claim = Claim {
-        service: verifier_for(&public(&block_key)).unwrap(),
-        rawData: public(&block_key).into(),
-    };
-    let proof = sign(&block_key, &candidate_key_digest(B, &claim));
-    send(&chain, registering(B, &address(B), &claim, &proof)).get()?;
-    propose(&chain, A, Change::Admit(B)).get()?;
-    settle(&chain);
-    let seats = status(&chain).consensus.current.data.producers().clone();
-    assert_eq!(seats.len(), 2);
-    assert_eq!((seats[1].name, &seats[1].auth), (B, &claim));
+fn a_block_key_signs_nothing_of_the_joint_account(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    network(&chain, &[B], false)?;
+    let (block_a, block_b) = (key(51), key(52));
+    let (account_a, account_b) = (key(53), key(54));
+    for (producer, block_key) in [(A, &block_a), (B, &block_b)] {
+        register_key(&chain, producer, block_key)?;
+        send(&chain, taking(producer)).get()?;
+        settle(&chain);
+        assert_eq!(key_in_force(&chain, producer), claim_of(block_key));
+    }
+    keyed(&chain, A, &account_a);
+    keyed(&chain, B, &account_b);
+    let was = snapshot_interval(&chain);
+    assert_ne!(was, Some(600));
 
-    // THE ACCOUNT'S KEY (the fault: `&block_key` here).
-    keyed(&chain, B, &account_key);
-
-    let id = propose(&chain, A, Change::MaxProducers(20)).get()?;
-    let yes = || vec![voting(B, id, YES)];
-    push_signed(&chain, yes(), &[]).match_error(NOT_THE_SENDERS)?;
-    push_signed(&chain, yes(), &[&block_key]).match_error(NOT_THE_SENDERS)?;
-    assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
-    assert_eq!(most(&chain), None);
-
-    push_signed(&chain, yes(), &[&account_key]).ok()?;
-    assert_eq!(most(&chain), Some(20));
-    assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
+    let joint = || vec![as_the_joint_account(600)];
+    push_signed(&chain, joint(), &[&block_a, &block_b]).match_error(NOT_THE_SENDERS)?;
+    assert_eq!(snapshot_interval(&chain), was);
+    push_signed(&chain, joint(), &[&account_a, &account_b]).ok()?;
+    assert_eq!(snapshot_interval(&chain), Some(600));
     Ok(())
 }
 
@@ -4397,5 +4390,223 @@ fn a_freeze_that_freezes_nothing_is_not_made(chain: psibase::Chain) -> Result<()
     let second = Change::Freeze(sub);
     propose(&chain, A, second).match_error("xavier+1 was not frozen: somebody still acts as it")?;
     assert_eq!(auth_service_of(&chain, sub), was);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The joint account over a transaction, and the keys of a set (tests
+// the C++ tester had and no Rust test did: the second reading, 10, 11).
+
+/// What S42 and S43 run: the producers `A` and `others`, each account
+/// answering to a key of its own; a transaction of the joint account
+/// under the keys of the LAST `too_few` of them is refused and changes
+/// nothing, and under the keys of the last `too_few + 1` it is taken.
+/// (The last, so that the count is not reached by the first asked.)
+fn the_joint_account_takes(
+    chain: &Chain,
+    others: &[AccountNumber],
+    bft: bool,
+    too_few: usize,
+) -> Result<(), psibase::Error> {
+    network(chain, others, bft)?;
+    let producers = in_force(chain);
+    let keys: Vec<SigningKey> = (0..producers.len()).map(|n| key(60 + n as u8)).collect();
+    for (producer, key) in producers.iter().zip(&keys) {
+        keyed(chain, *producer, key);
+    }
+    let last = |n: usize| -> Vec<&SigningKey> { keys[keys.len() - n..].iter().collect() };
+    let was = snapshot_interval(chain);
+    assert_ne!(was, Some(600));
+
+    push_signed(chain, vec![as_the_joint_account(600)], &[]).match_error(NOT_THE_SENDERS)?;
+    push_signed(chain, vec![as_the_joint_account(600)], &last(too_few))
+        .match_error(NOT_THE_SENDERS)?;
+    assert_eq!(snapshot_interval(chain), was);
+    push_signed(chain, vec![as_the_joint_account(600)], &last(too_few + 1)).ok()?;
+    assert_eq!(snapshot_interval(chain), Some(600));
+    Ok(())
+}
+
+/// S42. THE JOINT ACCOUNT TAKES A MAJORITY OF THREE UNDER CFT: a
+/// transaction sent as `producers+3` under one producer's account key
+/// is refused, and under two it is taken. As many as carry a decision.
+///
+/// Fault it catches: the count held to one fewer than the set needs
+/// (one producer of three acts as all of them).
+#[psibase::test_case(packages("Producers"))]
+fn the_joint_account_takes_two_of_three_under_cft(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    the_joint_account_takes(&chain, &[B, C], false, 1)
+}
+
+/// S43. AND THREE OF FOUR UNDER BFT: under two producers' account keys
+/// the transaction is refused, and under three it is taken.
+///
+/// Fault it catches: as S42's (two of four act as all of them).
+#[psibase::test_case(packages("Producers"))]
+fn the_joint_account_takes_three_of_four_under_bft(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    the_joint_account_takes(&chain, &[B, C, D], true, 2)
+}
+
+/// S44. A SEAT'S KEY IS THE ONE ITS ACCOUNT HAS REGISTERED WITH A PROOF.
+/// B takes the key it registered; in the same block it registers
+/// another, and A takes a key of its own. The set A's key is put into
+/// is the one that block decided, with B's seat under the key B took:
+/// B's registration is another key now, so that seat's key is one no
+/// registration stands behind, and A's action is refused. The set that
+/// waits is the one B's key made.
+///
+/// Fault it catches: a seat's key not held to its account's
+/// registration (a set is asked for with a key in it that its account
+/// has since given up).
+#[psibase::test_case(packages("Producers"))]
+fn a_seats_key_is_the_one_its_account_registered(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let in_block = |action: Action| Sent(push_in_block(&chain, vec![action], &[]));
+    network(&chain, &[B], false)?;
+    let (of_a, first, second) = (key(71), key(72), key(73));
+    register_key(&chain, A, &of_a)?;
+    register_key(&chain, B, &first)?;
+
+    in_block(taking(B)).get()?;
+    let claim = claim_of(&second);
+    let proof = sign(&second, &candidate_key_digest(B, &claim));
+    in_block(registering(B, &address(B), &claim, &proof)).get()?;
+    in_block(taking(A)).match_error("The key of bob is not one it registered with a proof")?;
+    let next = status(&chain).consensus.next.expect("the set with B's key");
+    assert_eq!(key_in(&next.consensus, B), claim_of(&first));
+    assert_eq!(key_in(&next.consensus, A), Claim::default());
+    Ok(())
+}
+
+/// S45. NO TWO SEATS HAVE ONE KEY. X and Y each register the same key,
+/// each with the proof made for its own account. X is admitted; the
+/// admission of Y is refused, and the set is what it was.
+///
+/// Fault it catches: the keys of a set not compared (two seats sign
+/// with one key: the node that holds it has two votes of the set).
+#[psibase::test_case(packages("Producers"))]
+fn no_two_seats_have_one_key(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    settle(&chain);
+    chain.new_account(X)?;
+    chain.new_account(Y)?;
+    let shared = key(74);
+    register_key(&chain, X, &shared)?;
+    register_key(&chain, Y, &shared)?;
+    decide(&chain, Change::Admit(X))?;
+    settle(&chain);
+    assert_eq!(key_in_force(&chain, X), claim_of(&shared));
+
+    let admit = propose(&chain, A, Change::Admit(Y)).get()?;
+    vote(&chain, X, admit, YES).match_error("Two producers have the same key")?;
+    assert_eq!(decision(&chain, admit).expect("open").yes, vec![A]);
+    assert_eq!(pending(&chain), None);
+    Ok(())
+}
+
+/// S46. A SEAT'S KEY IS OF A CHECKER THE CHAIN HAS. A service that
+/// checks signatures is one the chain's consensus names, and it names
+/// one from the block after the block that gave the service its code.
+///
+/// In the block that makes a new checker, a candidate registers a key of
+/// it (the checker's code proves it there) and its admission is refused:
+/// the chain does not have that checker yet. Once it has, the checker
+/// loses its mark, and the admission is refused for that; then its code,
+/// and the admission is refused because it is no service at all.
+///
+/// Faults it catches: a claim's checker not looked for in the consensus
+/// in force (a seat is made whose blocks no node can check yet); the
+/// checker's code not looked for (a seat is made under a key nothing
+/// checks).
+#[psibase::test_case(packages("Producers"))]
+fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let in_block = |actions: Vec<Action>| push_in_block(&chain, actions, &[]);
+    settle(&chain);
+    let checker = account!("verify-x");
+    chain.new_account(checker)?;
+    chain.new_account(X)?;
+    let signer = key(75);
+    let module = module_of(&chain, verifier_for(&public(&signer)).unwrap());
+    let claim = Claim {
+        service: checker,
+        rawData: public(&signer).into(),
+    };
+    let proof = sign(&signer, &candidate_key_digest(X, &claim));
+    let marks = |flags: u64| setcode::Wrapper::pack().setFlags(checker, flags);
+    // (no bytes and size 0 take an account's code away)
+    let code = |module: &[u8]| {
+        let packed = match module {
+            [] => Vec::new(),
+            module => compress_code_quick(module),
+        };
+        setcode::Wrapper::pack_from(checker).setCode(
+            checker,
+            0,
+            0,
+            module.len() as u32,
+            packed.into(),
+        )
+    };
+
+    // THE BLOCK THAT MAKES THE CHECKER.
+    in_block(vec![code(&module), marks(CodeRow::IS_VERIFY)]).ok()?;
+    in_block(vec![registering(X, &address(X), &claim, &proof)]).ok()?;
+    assert!(candidate_row(&chain, X).expect("registered").proven);
+    Proposed(in_block(vec![proposing(A, &Change::Admit(X))]))
+        .match_error("a producer's claim names a verify service the chain does not have yet")?;
+    chain.start_block();
+    settle(&chain);
+
+    // The checker loses its mark; then its code.
+    in_block(vec![marks(0)]).ok()?;
+    chain.start_block();
+    settle(&chain);
+    propose(&chain, A, Change::Admit(X))
+        .match_error("Service account verify-x cannot be used for block production")?;
+    in_block(vec![code(&[])]).ok()?;
+    chain.start_block();
+    settle(&chain);
+    propose(&chain, A, Change::Admit(X)).match_error("Unknown service account: verify-x")?;
+    assert_eq!(in_force(&chain), vec![A]);
+    Ok(())
+}
+
+/// S47. A SET OF THE SAME NAMES CHANGES NO KEY. A producer in force
+/// keeps the key in force through a decided set, whatever it has
+/// registered since: B, whose seat has the key it took, registers
+/// another, and the two producers decide the set of the same two names.
+/// B's seat has the key it had. What gives a seated producer another
+/// key is its own `takeKey`, once a day, or leaving the set and being
+/// admitted again.
+///
+/// Fault it catches: a decided set that takes each seat from its
+/// account's registration (a second key in a day, by a vote of the same
+/// names; with one producer, by its own yes).
+#[psibase::test_case(packages("Producers"))]
+fn a_set_of_the_same_names_changes_no_key(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    network(&chain, &[B], false)?;
+    let (first, second) = (key(76), key(77));
+    register_key(&chain, B, &first)?;
+    send(&chain, taking(B)).get()?;
+    settle(&chain);
+    register_key(&chain, B, &second)?;
+    assert_eq!(
+        candidate_row(&chain, B).expect("registered").claim,
+        claim_of(&second)
+    );
+
+    let same = propose(&chain, A, set_of(false, &[A, B])).get()?;
+    vote(&chain, B, same, YES).get()?;
+    assert_eq!(ended(&chain, same), Some((APPLIED, 2, 0)));
+    let next = status(&chain).consensus.next.expect("the decided set");
+    assert_eq!(key_in(&next.consensus, B), claim_of(&first));
+    settle(&chain);
+    assert_eq!(key_in_force(&chain, B), claim_of(&first));
+    // (and its own takeKey is held to the day)
+    send(&chain, taking(B)).match_error("takes a key of its own at most once a day")?;
     Ok(())
 }
