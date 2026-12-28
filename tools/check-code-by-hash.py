@@ -505,7 +505,6 @@ LISTED = together(
         packages/system/AuthSig/plugin/src/types.rs
         packages/system/AuthSig/record/tests/common/mod.rs
         packages/system/AuthSig/test/vectors/record-pql.json
-        packages/system/Credentials/plugin/src/claim.rs
         packages/system/MultiAuth/client-plugin/src/lib.rs
         packages/system/MultiAuth/client-plugin/tests/checkers.rs
         packages/system/MultiAuth/client-plugin/tests/new_keys.rs
@@ -577,7 +576,6 @@ LISTED = together(
         packages/system/AuthSig/record/src/lib.rs
         packages/system/AuthSig/record/src/lists.rs
         packages/system/AuthSig/record/tests/lists.rs
-        packages/system/Credentials/plugin/src/lib.rs
         packages/system/MultiAuth/client-plugin/api/src/lib.rs
         packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
         packages/system/MultiAuth/plugin/wit/world.wit
