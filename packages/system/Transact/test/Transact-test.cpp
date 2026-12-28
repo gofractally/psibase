@@ -32,6 +32,8 @@
 #include <services/user/Nop.hpp>
 #include <services/user/Sites.hpp>
 
+#include <services/system/BillingInterface.hpp>
+
 using namespace psibase;
 using namespace SystemService;
 using namespace TestService;
@@ -8729,4 +8731,305 @@ TEST_CASE("Transact keeps what a block's start stored for the next settlement")
    }
    settle(alice);
    CHECK(!kept().has_value());
+}
+
+// THE RECORDS OF THE BILLING INTERFACE, AS BYTES
+// (services/system/BillingInterface.hpp). Transact calls the service that
+// bills with a record for each call, and the records are the same bytes in
+// both languages: doc/consensus/vectors/billing-interface.json holds what
+// the format's packer writes for values of each, as the record and as the
+// argument list of its action. The Rust reader, which also writes the
+// file, is rust/psibase/tests/billing_interface_cases.rs
+// (`the_seam_vectors_read_the_same_in_both_languages`).
+//
+// The widths and caps of the first day, and that each record is a later
+// form of its frozen first shape, are `static_assert`s of the header: a
+// build that moved one does not compile. This case states the widths the
+// file gives beside them.
+//
+// FAULTS this fails from: a member moved, retyped or left out in this
+// language alone; a cap or a bound that changes a width; a reader that
+// refuses a record with members it does not know.
+//
+// NOT RUN where it was written: this case was written by reading; the
+// Linux build is its first run.
+namespace billing_vectors
+{
+   struct Record
+   {
+      std::string   record;
+      std::string   action;
+      std::uint32_t width          = 0;
+      std::uint32_t argumentsWidth = 0;
+      bool          capped         = false;
+   };
+   PSIO_REFLECT(Record, record, action, width, argumentsWidth, capped)
+
+   // Every number is decimal text; an account is its number and a time its
+   // seconds; what was stored is four numbers.
+   struct Case
+   {
+      std::string                                          record;
+      std::string                                          name;
+      std::string                                          packed;
+      std::string                                          arguments;
+      std::optional<std::string>                           payer;
+      std::optional<std::string>                           actor;
+      std::optional<std::string>                           netBytes;
+      std::optional<std::string>                           claimGas;
+      std::optional<std::string>                           blockNum;
+      std::optional<std::string>                           blockTime;
+      std::optional<std::string>                           runNs;
+      std::optional<std::string>                           cpuNs;
+      std::optional<std::vector<std::string>>              systemStored;
+      std::optional<std::vector<std::string>>              stored;
+      std::optional<std::vector<std::vector<std::string>>> storedByAction;
+      std::optional<std::vector<std::string>>              calledServices;
+   };
+   PSIO_REFLECT(Case,
+                record,
+                name,
+                packed,
+                arguments,
+                payer,
+                actor,
+                netBytes,
+                claimGas,
+                blockNum,
+                blockTime,
+                runNs,
+                cpuNs,
+                systemStored,
+                stored,
+                storedByAction,
+                calledServices)
+
+   struct Grown
+   {
+      std::string record;
+      std::string reads;
+      std::string packed;
+   };
+   PSIO_REFLECT(Grown, record, reads, packed)
+
+   struct Vectors
+   {
+      std::uint32_t       recordCap         = 0;
+      std::uint32_t       maxCalledServices = 0;
+      std::vector<Record> records;
+      std::vector<Case>   cases;
+      std::vector<Grown>  grown;
+   };
+   PSIO_REFLECT(Vectors, recordCap, maxCalledServices, records, cases, grown)
+
+   std::vector<char> unhex(std::string_view text)
+   {
+      auto digit = [](char c) -> int
+      {
+         if (c >= '0' && c <= '9')
+            return c - '0';
+         if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+         return -1;
+      };
+      REQUIRE(text.size() % 2 == 0);
+      std::vector<char> out;
+      for (std::size_t i = 0; i < text.size(); i += 2)
+      {
+         REQUIRE(digit(text[i]) >= 0);
+         REQUIRE(digit(text[i + 1]) >= 0);
+         out.push_back(static_cast<char>(digit(text[i]) << 4 | digit(text[i + 1])));
+      }
+      return out;
+   }
+
+   std::uint64_t number(const std::string& text)
+   {
+      std::uint64_t value = 0;
+      REQUIRE(!text.empty());
+      for (char c : text)
+      {
+         REQUIRE((c >= '0' && c <= '9'));
+         value = value * 10 + static_cast<std::uint64_t>(c - '0');
+      }
+      return value;
+   }
+
+   std::uint64_t number(const std::optional<std::string>& text)
+   {
+      REQUIRE(text.has_value());
+      return number(*text);
+   }
+
+   StorageUsage usage(const std::vector<std::string>& numbers)
+   {
+      REQUIRE(numbers.size() == 4);
+      return StorageUsage{.objectiveAdded   = number(numbers[0]),
+                          .objectiveRemoved = number(numbers[1]),
+                          .writeOnlyAdded   = number(numbers[2]),
+                          .writeOnlyRemoved = number(numbers[3])};
+   }
+
+   BlockTime time(const std::optional<std::string>& seconds)
+   {
+      return blockTimeFromSeconds(static_cast<std::int64_t>(number(seconds)));
+   }
+}  // namespace billing_vectors
+
+TEST_CASE("The records of the billing interface are the bytes of the vectors")
+{
+   using namespace billing_vectors;
+   auto vectors = psio::from_ijson<Vectors>(readWholeFile("billing-interface.json"));
+   CHECK(vectors.recordCap == billingRecordCap);
+   CHECK(vectors.maxCalledServices == maxCalledServices);
+
+   // The widths of the first day, as the file states them
+   using Methods           = psio::reflect<BillingInterface>;
+   std::size_t recordsSeen = 0;
+   for (const auto& record : vectors.records)
+   {
+      INFO(record.record);
+      ++recordsSeen;
+      if (record.record == "BillingInit")
+      {
+         CHECK(record.width == psio::auto_pssz_width_v<BillingInit>);
+         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<0>>);
+         CHECK(record.capped == psio::max_dynamic_data_v<BillingInit>.has_value());
+      }
+      else if (record.record == "TransactionStart")
+      {
+         CHECK(record.width == psio::auto_pssz_width_v<TransactionStart>);
+         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<1>>);
+         CHECK(record.capped == psio::max_dynamic_data_v<TransactionStart>.has_value());
+      }
+      else if (record.record == "TransactionLimits")
+      {
+         CHECK(record.width == psio::auto_pssz_width_v<TransactionLimits>);
+         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<std::tuple<TransactionLimits>>);
+         CHECK(record.capped == psio::max_dynamic_data_v<TransactionLimits>.has_value());
+      }
+      else if (record.record == "TransactionUsage")
+      {
+         CHECK(record.width == psio::auto_pssz_width_v<TransactionUsage>);
+         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<2>>);
+         CHECK(record.capped == psio::max_dynamic_data_v<TransactionUsage>.has_value());
+      }
+      else if (record.record == "SettlementStored")
+      {
+         CHECK(record.width == psio::auto_pssz_width_v<SettlementStored>);
+         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<3>>);
+         CHECK(record.capped == psio::max_dynamic_data_v<SettlementStored>.has_value());
+      }
+      else if (record.record == "QueueQuestion")
+      {
+         CHECK(record.width == psio::auto_pssz_width_v<QueueQuestion>);
+         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<4>>);
+         CHECK(record.capped == psio::max_dynamic_data_v<QueueQuestion>.has_value());
+      }
+      else
+         FAIL("no such record");
+   }
+   CHECK(recordsSeen == 6);
+
+   // EACH CASE: the stated members pack to the file's bytes, as the record
+   // and as the argument list, and the file's bytes read as those members
+   std::size_t casesSeen = 0;
+   for (const auto& c : vectors.cases)
+   {
+      INFO(c.record << ": " << c.name);
+      ++casesSeen;
+      const auto packed    = unhex(c.packed);
+      const auto arguments = unhex(c.arguments);
+      if (c.record == "BillingInit")
+      {
+         BillingInit stated{.blockNum  = static_cast<BlockNum>(number(c.blockNum)),
+                            .blockTime = time(c.blockTime)};
+         CHECK(psio::to_pssz(stated) == packed);
+         CHECK(psio::method_args_to_pssz<BillingInterface, 0>(stated) == arguments);
+         CHECK(psio::from_pssz<BillingInit>(packed) == stated);
+      }
+      else if (c.record == "TransactionStart")
+      {
+         TransactionStart stated{.payer     = AccountNumber{number(c.payer)},
+                                 .actor     = AccountNumber{number(c.actor)},
+                                 .netBytes  = static_cast<std::uint32_t>(number(c.netBytes)),
+                                 .claimGas  = number(c.claimGas),
+                                 .blockNum  = static_cast<BlockNum>(number(c.blockNum)),
+                                 .blockTime = time(c.blockTime)};
+         CHECK(psio::to_pssz(stated) == packed);
+         CHECK(psio::method_args_to_pssz<BillingInterface, 1>(stated) == arguments);
+         CHECK(psio::from_pssz<TransactionStart>(packed) == stated);
+      }
+      else if (c.record == "TransactionLimits")
+      {
+         TransactionLimits stated;
+         if (c.runNs)
+            stated.runNs = number(c.runNs);
+         CHECK(psio::to_pssz(stated) == packed);
+         CHECK(psio::to_pssz(std::tuple<TransactionLimits>{stated}) == arguments);
+         CHECK(psio::from_pssz<TransactionLimits>(packed) == stated);
+      }
+      else if (c.record == "TransactionUsage")
+      {
+         REQUIRE(c.systemStored.has_value());
+         REQUIRE(c.storedByAction.has_value());
+         REQUIRE(c.calledServices.has_value());
+         TransactionUsage stated{.cpuNs = number(c.cpuNs), .systemStored = usage(*c.systemStored)};
+         for (const auto& action : *c.storedByAction)
+            stated.storedByAction.push_back(usage(action));
+         for (const auto& service : *c.calledServices)
+            stated.calledServices.push_back(AccountNumber{number(service)});
+         CHECK(psio::to_pssz(stated) == packed);
+         CHECK(psio::method_args_to_pssz<BillingInterface, 2>(stated) == arguments);
+         CHECK(psio::from_pssz<TransactionUsage>(packed) == stated);
+      }
+      else if (c.record == "SettlementStored")
+      {
+         REQUIRE(c.stored.has_value());
+         SettlementStored stated{.stored = usage(*c.stored)};
+         CHECK(psio::to_pssz(stated) == packed);
+         CHECK(psio::method_args_to_pssz<BillingInterface, 3>(stated) == arguments);
+         CHECK(psio::from_pssz<SettlementStored>(packed) == stated);
+      }
+      else if (c.record == "QueueQuestion")
+      {
+         QueueQuestion stated{.blockNum  = static_cast<BlockNum>(number(c.blockNum)),
+                              .blockTime = time(c.blockTime)};
+         CHECK(psio::to_pssz(stated) == packed);
+         CHECK(psio::method_args_to_pssz<BillingInterface, 4>(stated) == arguments);
+         CHECK(psio::from_pssz<QueueQuestion>(packed) == stated);
+      }
+      else
+         FAIL("no such record");
+   }
+   CHECK(casesSeen >= 6);
+
+   // A PACKING OF A LATER FORM, with members after those of today, reads as
+   // the case it names: the members this build knows, and nothing of the
+   // rest
+   std::size_t grownSeen = 0;
+   for (const auto& grown : vectors.grown)
+   {
+      INFO("grown " << grown.record << ": " << grown.reads);
+      ++grownSeen;
+      auto named =
+          std::ranges::find_if(vectors.cases, [&](const Case& c)
+                               { return c.record == grown.record && c.name == grown.reads; });
+      REQUIRE(named != vectors.cases.end());
+      const auto later = unhex(grown.packed);
+      const auto today = unhex(named->packed);
+      CHECK(later != today);
+      if (grown.record == "TransactionStart")
+         CHECK(psio::from_pssz<TransactionStart>(later) ==
+               psio::from_pssz<TransactionStart>(today));
+      else if (grown.record == "TransactionLimits")
+         CHECK(psio::from_pssz<TransactionLimits>(later) ==
+               psio::from_pssz<TransactionLimits>(today));
+      else if (grown.record == "TransactionUsage")
+         CHECK(psio::from_pssz<TransactionUsage>(later) ==
+               psio::from_pssz<TransactionUsage>(today));
+      else
+         FAIL("no grown form of that record");
+   }
+   CHECK(grownSeen == 3);
 }
