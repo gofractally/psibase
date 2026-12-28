@@ -504,12 +504,12 @@ bindings::export!(AuthSig with_types_in bindings);
 #[cfg(test)]
 mod tests {
     /// THE FAULT: a key's claim handed to the host with anything for its
-    /// checker but the 8 bytes the record holds, or with the key changed.
-    /// (The host's reader takes exactly 8 bytes and the key, and nothing
+    /// checker but the 32 bytes the record holds, or with the key changed.
+    /// (The host's reader takes exactly 32 bytes and the key, and nothing
     /// beside them.)
     #[test]
-    fn a_keys_claim_is_the_records_8_bytes_and_the_key() {
-        let stored = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+    fn a_keys_claim_is_the_records_32_bytes_and_the_key() {
+        let stored: [u8; 32] = std::array::from_fn(|at| 0x8f ^ (at as u8).wrapping_mul(29));
         let claim = super::key_claim(stored, vec![0x30, 0x56, 0x30]);
         assert_eq!(claim.checker, stored);
         assert_eq!(claim.raw_data, [0x30, 0x56, 0x30]);

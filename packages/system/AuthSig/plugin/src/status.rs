@@ -82,13 +82,26 @@ mod tests {
     use super::*;
     use crate::types::{Status, StatusKey, StatusPending, StatusRecovery};
 
-    /// The ids of the code `verify-k1` holds, and of the code `verify-r1`
-    /// and `verify-br1` both hold, in the case of the vectors below.
-    const K1_NOW: CodeId = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
-    const R1_NOW: CodeId = [0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72];
-    /// The id of code a key was once stored with and no checker account
+    /// The hashes of the code `verify-k1` holds, and of the code
+    /// `verify-r1` and `verify-br1` both hold, in the case of the vectors
+    /// below.
+    const K1_NOW: Checksum256 = [
+        0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1,
+        0x43, 0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f,
+        0x94, 0x76,
+    ];
+    const R1_NOW: Checksum256 = [
+        0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72, 0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04,
+        0x39, 0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a, 0xc1, 0x72, 0x84, 0x02, 0x18, 0xec,
+        0x82, 0x11,
+    ];
+    /// The hash of code a key was once stored with and no checker account
     /// holds any more.
-    const HELD_BY_NOBODY: CodeId = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+    const HELD_BY_NOBODY: Checksum256 = [
+        0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d, 0x52, 0xe9, 0x06, 0xb4, 0x1c, 0x77, 0xd8,
+        0x20, 0x93, 0x4a, 0x65, 0x0e, 0xf1, 0x38, 0xac, 0x5b, 0x07, 0xc2, 0x19, 0x6d, 0xe4, 0x80,
+        0x3f, 0xb6,
+    ];
 
     fn name(text: &str) -> AccountNumber {
         AccountNumber::from_exact(text).unwrap()
@@ -109,7 +122,7 @@ mod tests {
             .unwrap()
             .iter()
             .find(|case| {
-                case["name"] == "two accounts holding the same id (verify-r1 and verify-br1)"
+                case["name"] == "two accounts holding the same hash (verify-r1 and verify-br1)"
             })
             .expect("the case of the vectors");
         let packed = case["packed"].as_str().unwrap();
@@ -120,7 +133,7 @@ mod tests {
         Checkers::of_bytes(&bytes).unwrap()
     }
 
-    fn key(pem: &str, checker: CodeId, seq: u64) -> StatusKey {
+    fn key(pem: &str, checker: Checksum256, seq: u64) -> StatusKey {
         StatusKey {
             key: pem.to_string(),
             checker,
@@ -129,10 +142,10 @@ mod tests {
     }
 
     /// THE FAULT THIS CATCHES: a key's checker shown under a name that the
-    /// node's list does not give for its id. The name is that of the entry
-    /// whose id is the key's checker, and of nothing else: not of an entry
-    /// whose ACCOUNT NUMBER is those 8 bytes (an id is no account's
-    /// number), not of the first entry, and none where no entry has the id.
+    /// node's list does not give for its hash. The name is that of the
+    /// entry whose hash is the key's checker, WHOLE, and of nothing else:
+    /// not of an entry that has only the first 8 bytes of it, not of the
+    /// first entry, and none where no entry has the hash.
     #[test]
     fn a_keys_checker_is_named_by_the_account_that_holds_its_code_now() {
         let list = checkers();
@@ -142,23 +155,22 @@ mod tests {
         // in the order of the table of verifiers.
         assert_eq!(checker_account(&list, &R1_NOW), Some(name("verify-r1")));
         assert_eq!(checker_account(&list, &HELD_BY_NOBODY), None);
-        // The NUMBER of a checker's account, as 8 bytes, is not the id of
-        // its code.
-        assert_eq!(
-            checker_account(&list, &name("verify-k1").value.to_le_bytes()),
-            None
-        );
+        // A hash that begins as the one `verify-k1` holds and ends
+        // otherwise is the hash of other code: no name.
+        let mut begins_alike = K1_NOW;
+        begins_alike[8..].fill(0x5c);
+        assert_eq!(checker_account(&list, &begins_alike), None);
         // A chain with no checker of keys: nobody holds anything.
         assert_eq!(checker_account(&Checkers::default(), &K1_NOW), None);
     }
 
     /// THE FAULT THIS CATCHES: a page handed a key's checker as anything
-    /// but the 8 bytes that were read, or a name that is not the list's
-    /// for those 8 bytes. Every key of a record goes the same way: owner,
+    /// but the 32 bytes that were read, or a name that is not the list's
+    /// for those 32 bytes. Every key of a record goes the same way: owner,
     /// active, the owner key of a pending change, the keys of a recovery
     /// request.
     #[test]
-    fn every_key_of_a_record_is_handed_on_with_its_checkers_8_bytes_and_that_codes_holder() {
+    fn every_key_of_a_record_is_handed_on_with_its_checkers_32_bytes_and_that_codes_holder() {
         let record = Status {
             account: "alice".to_string(),
             owner: key("OWNER", K1_NOW, 3),
@@ -200,7 +212,7 @@ mod tests {
             said(&told.owner),
             ("OWNER".to_string(), K1_NOW.to_vec(), k1.clone(), 3)
         );
-        // Code no checker account holds any more: the 8 bytes all the
+        // Code no checker account holds any more: the 32 bytes all the
         // same, and no name.
         assert_eq!(
             said(&told.active),
