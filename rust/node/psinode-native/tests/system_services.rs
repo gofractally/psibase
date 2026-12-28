@@ -13561,6 +13561,269 @@ fn auth_delg_passes_the_gateway_facts_on_to_the_owners_service() {
     );
 }
 
+// WHAT A GATEWAY TELLS TRANSACT. A node runs a transaction that came to it
+// over HTTP twice before it is in any block: it asks whether the first
+// sender's auth service lets it in (`checkFirstAuth`), and it runs it on
+// trial (`execTrx`). Both actions take a new LAST OPTIONAL argument,
+// `gateway`: a record with one member, `signedIn`, whose sign-in the
+// request carries. A caller that names a gateway says by that alone that a
+// node's gateway asks: Transact then sets the bit in the `flags` of every
+// question it asks an auth service for that transaction and passes the
+// sign-in on with it. A caller that names none is answered as before, and
+// the entry a block's transactions are applied through names none.
+// The stored Rust modules of transact, auth-any and auth-delg; nothing
+// calls the two actions with a gateway yet, so they are sent here as a
+// node sends them.
+
+/// The record, member for member as Transact declares it (`Gateway`): it
+/// packs the same.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[allow(non_snake_case)]
+struct ToldByGateway {
+    signedIn: Option<AccountNumber>,
+}
+
+/// A gateway that tells whose sign-in a request carries: nobody's, or that
+/// of `signed_in`. (No gateway is `None` in its place.)
+fn gateway_told(signed_in: Option<&str>) -> Option<ToldByGateway> {
+    Some(ToldByGateway {
+        signedIn: signed_in.map(account),
+    })
+}
+
+/// The action the transactions of these tests are made of: `sender` asks
+/// the accounts service for its own auth service
+fn asks_its_auth_service(sender: &str) -> Action {
+    let arguments = psio::to_pssz(&(account(sender),));
+    action(sender, "accounts", "getAuthOf", arguments)
+}
+
+/// What [`asks_its_auth_service`] is to an auth service
+fn asked_action() -> (AccountNumber, MethodNumber) {
+    (account("accounts"), MethodNumber::from("getAuthOf"))
+}
+
+/// What Transact refuses a transaction with whose `sender` is not let
+/// through by its auth service
+fn no_authority_for(sender: &str) -> String {
+    format!("Authorization for {sender} -> accounts::getAuthOf failed")
+}
+
+/// `checkFirstAuth` of a transaction of these actions, asked by bob in a
+/// block after its start and told `gateway`: the trace of the call, and
+/// its answer or the text it failed with.
+fn first_auth_checked(
+    chain: &mut Chain,
+    actions: Vec<Action>,
+    gateway: Option<ToldByGateway>,
+) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
+    let transaction = Transaction {
+        tapos: tapos_of(chain, 5),
+        actions,
+        claims: Vec::new(),
+    };
+    let id = psibase::sha256(&psio::to_pssz(&transaction));
+    let arguments = psio::to_pssz(&(id, transaction, gateway));
+    chain.call_started_traced("bob", "transact", "checkFirstAuth", arguments)
+}
+
+/// A trial run of a transaction of these actions (`execTrx`, as a node
+/// runs what is pushed to it) in a block after its start, told `gateway`:
+/// the trace of the run, and the text it failed with if it did. Nothing
+/// of the run is kept.
+fn tried(
+    chain: &mut Chain,
+    actions: Vec<Action>,
+    gateway: Option<ToldByGateway>,
+) -> (psibase::TransactionTrace, Result<(), String>) {
+    let trx = signed(tapos_of(chain, 5), actions);
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let tc = TransactionContext::new(
+        &bc,
+        Rc::new(SignedTransaction::default()),
+        DbMode::speculative(),
+    );
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let result = tc.exec_non_trx_action(
+        0,
+        Action {
+            sender: AccountNumber::default(),
+            service: psibase::TRANSACTION_SERVICE,
+            method: MethodNumber::from("execTrx"),
+            rawData: psio::to_pssz(&(trx.transaction.clone(), true, gateway)).into(),
+        },
+    );
+    let trace = tc.take_trace();
+    tc.set_failed();
+    drop(session);
+    drop(tc);
+    chain.finish(bc);
+    (trace, result.map_err(|e| e.what()))
+}
+
+// THE FIRST SENDER'S AUTH SERVICE IS TOLD. `checkFirstAuth` with a gateway
+// asks the first sender's auth service with the bit and the gateway's
+// sign-in; with none it asks as it did. So an account that is left to its
+// host is let in at a gateway under its own sign-in alone, an open account
+// is let in as before, and an owned account follows its owner's sign-in
+// through the service that passes the question on.
+// The question itself is read from the trace, by its bytes.
+#[test]
+fn transact_tells_the_first_senders_auth_service_what_a_gateway_told_it() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-first-auth");
+    // alice is left to her host; bob is open; carolina is alice's
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let at_gateway = READ_ONLY_FLAG | GATEWAY_FLAG;
+
+    // (a caller that names no gateway sends the two arguments it sent)
+    let two = (psibase::Checksum256::default(), Transaction::default());
+    assert_eq!(
+        psio::to_pssz(&(two.0, two.1.clone(), None::<ToldByGateway>)),
+        psio::to_pssz(&two)
+    );
+
+    // sender; its auth service; what the gateway told; whether it is let in
+    let cases: [(&str, &str, Option<Option<&str>>, bool); 12] = [
+        ("alice", "auth-any", None, true),
+        ("alice", "auth-any", Some(None), false),
+        ("alice", "auth-any", Some(Some("alice")), true),
+        ("alice", "auth-any", Some(Some("bob")), false),
+        ("bob", "auth-any", None, true),
+        ("bob", "auth-any", Some(None), true),
+        ("bob", "auth-any", Some(Some("bob")), true),
+        ("bob", "auth-any", Some(Some("alice")), true),
+        ("carolina", "auth-delg", None, true),
+        ("carolina", "auth-delg", Some(None), false),
+        ("carolina", "auth-delg", Some(Some("alice")), true),
+        ("carolina", "auth-delg", Some(Some("carolina")), false),
+    ];
+    for (sender, service, told, let_in) in cases {
+        let gateway = told.and_then(gateway_told);
+        let actions = vec![asks_its_auth_service(sender)];
+        let (trace, answer) = first_auth_checked(&mut chain, actions, gateway);
+        let when = format!("{sender}, the gateway told {told:?}");
+        // the one question, of the sender's own service
+        let flags = if told.is_some() {
+            at_gateway
+        } else {
+            READ_ONLY_FLAG
+        };
+        assert_eq!(
+            auth_questions_in(&trace, service),
+            vec![auth_question(flags, sender, asked_action(), &[], told)],
+            "{when}: the question"
+        );
+        let expected = if let_in {
+            yes.clone()
+        } else {
+            Err(no_authority_for(sender))
+        };
+        assert_eq!(answer, expected, "{when}");
+    }
+}
+
+// A TRIAL HOLDS EVERY SENDER TO WHAT THE GATEWAY TOLD, not the first alone:
+// a transaction's later actions are sent as their own senders, and each is
+// asked about with the bit and the same sign-in. So no signed-in account
+// carries an action of another account that is left to its host through a
+// node's gateway behind an action of its own.
+#[test]
+fn a_trial_holds_every_sender_to_what_the_gateway_told() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-trial");
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    // bob's action first, then alice's
+    let both = || vec![asks_its_auth_service("bob"), asks_its_auth_service("alice")];
+    let question = |flags: u32, sender: &str, told: Option<Option<&str>>| {
+        auth_question(flags, sender, asked_action(), &[], told)
+    };
+
+    // no gateway: it runs, asked as before
+    let (trace, result) = tried(&mut chain, both(), None);
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![
+            question(FIRST_AUTH_FLAG, "bob", None),
+            question(0, "alice", None)
+        ]
+    );
+
+    // a gateway and nobody signed in: alice's action is not let through
+    let (trace, result) = tried(&mut chain, both(), gateway_told(None));
+    assert_eq!(result, Err(no_authority_for("alice")));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![
+            question(FIRST_AUTH_FLAG | GATEWAY_FLAG, "bob", Some(None)),
+            question(GATEWAY_FLAG, "alice", Some(None))
+        ]
+    );
+
+    // ... nor under bob's sign-in, whose own action is the first
+    let (_, result) = tried(&mut chain, both(), gateway_told(Some("bob")));
+    assert_eq!(result, Err(no_authority_for("alice")));
+
+    // under alice's sign-in it runs: bob is open
+    let (trace, result) = tried(&mut chain, both(), gateway_told(Some("alice")));
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![
+            question(FIRST_AUTH_FLAG | GATEWAY_FLAG, "bob", Some(Some("alice"))),
+            question(GATEWAY_FLAG, "alice", Some(Some("alice")))
+        ]
+    );
+
+    // alice's action first: refused at the first question
+    let alice_first = || vec![asks_its_auth_service("alice"), asks_its_auth_service("bob")];
+    let (trace, result) = tried(&mut chain, alice_first(), gateway_told(Some("bob")));
+    assert_eq!(result, Err(no_authority_for("alice")));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![question(
+            FIRST_AUTH_FLAG | GATEWAY_FLAG,
+            "alice",
+            Some(Some("bob"))
+        )]
+    );
+}
+
+// A BLOCK NAMES NO GATEWAY. The entry a block's transactions are applied
+// through takes a transaction and nothing of a gateway, so Transact asks
+// for it as before: an account that is left to its host is sent as in a
+// block with no sign-in anywhere, and the question is the four arguments
+// with no new bit. What a node's gateway holds back is held back at that
+// node and in no block.
+#[test]
+fn a_block_names_no_gateway() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-block");
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    // (at a gateway with nobody signed in, the transaction is refused)
+    let (_, result) = tried(
+        &mut chain,
+        vec![asks_its_auth_service("alice")],
+        gateway_told(None),
+    );
+    assert_eq!(result, Err(no_authority_for("alice")));
+    // in a block it is applied
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![auth_question(
+            FIRST_AUTH_FLAG,
+            "alice",
+            asked_action(),
+            &[],
+            None
+        )]
+    );
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
