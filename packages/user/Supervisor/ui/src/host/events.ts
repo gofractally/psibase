@@ -138,9 +138,9 @@
 // them, and one like any other.
 //
 // THE NODE KEEPS ONE FILTER FOR A SERVICE ON A SOCKET
-// (packages/local/XEvents/src/XEvents.cpp: a `subscribe` erases the socket's
-// filter for the service and adds the new one, lines 182-183; a `query` does
-// the same, 231-232; an `unsubscribe` removes it whoever asked, 169). So:
+// (packages/local/XEvents/src/XEvents.cpp `recv`: a `subscribe` erases the
+// socket's filter for the service and adds the new one; a `query` does the
+// same once it has answered; an `unsubscribe` removes it whoever asked). So:
 //   - WHAT IS SENT FOR A SERVICE IS ONE FILTER: the bits and the kinds of
 //     every listener of it, OR-ed (`merged`). Never one listener's alone:
 //     that would end every other's.
