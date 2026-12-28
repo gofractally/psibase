@@ -128,6 +128,128 @@ fn host_data_packs_as_the_vectors_say() {
     assert_eq!(data.packed(), packed);
 }
 
+/// The most bytes `auth-any` keeps for an account (its `MAX_HOST_DATA`): the
+/// cap [`HostData`] declares, so that its width is settled for as long as
+/// the type lives and members can follow `password`.
+const MOST_A_ROW_HOLDS: usize = 2048;
+
+/// A passkey as a later revision of the host data may hold one: its id (up
+/// to 1,023 bytes) and its public key
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct Passkey {
+    #[psio(max = 1023)]
+    id: Vec<u8>,
+    #[psio(max = 91)]
+    key: Vec<u8>,
+}
+
+/// [`HostData`] as a later revision of this crate may declare it: one more
+/// optional member after `password`, under the same cap
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[pssz(max_dynamic_data = 2048)]
+struct LaterHostData {
+    version: u8,
+    password: Option<PasswordRecord>,
+    passkey: Option<Passkey>,
+}
+
+/// THE ROOM TO GROW. Host data that a chain holds is read for as long as
+/// the chain lives, and the format fixes the width of a record's header
+/// and offsets for the life of its type, from the type's largest size. So
+/// the type declares its largest size now: the most `auth-any` keeps. A
+/// later member, here a passkey's id and key of more than a thousand
+/// bytes, is then passed over by today's reader, and the later type reads
+/// what today's writes.
+/// (The fault: no cap declared. The type's largest size was 44 bytes, its
+/// width one byte, and a member that takes it past 255 bytes makes a type
+/// that reads none of the host data written before.)
+#[test]
+fn host_data_has_room_for_a_later_member() {
+    use psio::pssz::PsszPack;
+    assert_eq!(
+        <HostData as PsszPack<psio::Pssz>>::MAX_DYNAMIC_DATA,
+        Some(MOST_A_ROW_HOLDS)
+    );
+    let vectors = vectors();
+    let (_, _, _, record) = record_of(&vectors, 0);
+    let passkey = Passkey {
+        id: vec![0x33; 1023],
+        key: vec![0x44; 91],
+    };
+
+    // A LATER WRITER, TODAY'S READER: the member is passed over
+    for password in [None, Some(record.clone())] {
+        let later = LaterHostData {
+            version: VERSION,
+            password: password.clone(),
+            passkey: Some(passkey.clone()),
+        };
+        let bytes = psio::to_pssz(&later);
+        assert!(bytes.len() > 1100, "{} bytes", bytes.len());
+        let read = HostData {
+            version: VERSION,
+            password,
+        };
+        assert_eq!(HostData::unpacked(&bytes), Ok(read));
+    }
+
+    // TODAY'S WRITER, A LATER READER: both byte strings of today, and a
+    // later writer with nothing more to say writes those bytes
+    for data in [
+        HostData::with_no_password(),
+        HostData::with_password(record),
+    ] {
+        let read: LaterHostData = psio::from_pssz(&data.packed()).expect("read by the later type");
+        let same = LaterHostData {
+            version: VERSION,
+            password: data.password.clone(),
+            passkey: None,
+        };
+        assert_eq!(read, same);
+        assert_eq!(psio::to_pssz(&read), data.packed());
+    }
+}
+
+/// HOST DATA IS AT MOST WHAT `auth-any` KEEPS: bytes of exactly that size
+/// are host data, whatever later member fills them, and one byte more is
+/// neither packed nor read.
+#[test]
+fn host_data_is_at_most_what_a_row_holds() {
+    /// A later revision whose one more member can fill the room
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+    #[pssz(max_dynamic_data = 2048)]
+    struct Filled {
+        version: u8,
+        password: Option<PasswordRecord>,
+        more: Option<Vec<u8>>,
+    }
+    let vectors = vectors();
+    let (_, _, _, record) = record_of(&vectors, 0);
+    let filled = |more: usize| Filled {
+        version: VERSION,
+        password: Some(record.clone()),
+        more: Some(vec![0x55; more]),
+    };
+    let around = psio::to_pssz(&filled(0)).len();
+    let most = MOST_A_ROW_HOLDS - around;
+
+    // at the cap: packed, and read by today's type
+    let at_the_cap = psio::to_pssz(&filled(most));
+    assert_eq!(at_the_cap.len(), MOST_A_ROW_HOLDS);
+    assert_eq!(
+        HostData::unpacked(&at_the_cap),
+        Ok(HostData::with_password(record.clone()))
+    );
+
+    // one byte over: the writer refuses it, and a reader handed such
+    // bytes (the same frame with one more byte of its last member)
+    assert!(psio::try_to_pssz(&filled(most + 1)).is_err());
+    let mut over = at_the_cap;
+    over.push(0x55);
+    assert_eq!(over.len(), MOST_A_ROW_HOLDS + 1);
+    assert_eq!(HostData::unpacked(&over), Err(Error::NotHostData));
+}
+
 #[test]
 fn a_record_and_its_host_data_are_the_vectors() {
     let vectors = vectors();
