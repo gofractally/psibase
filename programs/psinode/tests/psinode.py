@@ -300,16 +300,16 @@ def checker_of(spki, chosen=None):
 def key_claim(checkers, spki, chosen=None):
     """The claim a TRANSACTION carries for the key whose DER
     SubjectPublicKeyInfo is spki. It names the code that checks the key by
-    the ID of that code, as the node's list gives it (checkers: the answer
-    of API.checkers, the code each checker account holds now): never by
-    the checker's account. An error where the list has no entry for the
-    key's checker account: nothing can be signed with the key on that
-    chain, and no claim is formed any other way."""
+    the hash of that code, all 32 bytes, as the node's list gives it
+    (checkers: the answer of API.checkers, the code each checker account
+    holds now): never by the checker's account. An error where the list
+    has no entry for the key's checker account: nothing can be signed with
+    the key on that chain, and no claim is formed any other way."""
     account = checker_of(spki, chosen)
-    code_id = checkers.get(psibase.AccountNumber.parse(account))
-    if code_id is None:
+    code_hash = checkers.get(psibase.AccountNumber.parse(account))
+    if code_hash is None:
         raise Exception("this chain has no checker for that type of key (its node lists no code for `%s`): no transaction can be signed with such a key here" % account)
-    return psibase.key_claim(code_id, spki)
+    return psibase.key_claim(code_hash, spki)
 
 # A secp256k1 private key as one line of text: Bitcoin's wallet import format
 # (WIF), base58(version || secret[32] || [0x01] || check[4]). version is 0x80
@@ -644,12 +644,12 @@ class API:
     def checkers(self):
         '''Which code checks each type of key on this chain now (GET
         /common/checkers): a dict from a checker's account
-        (psibase.AccountNumber) to the id of the code it holds (8 bytes).
-        Asked each time a transaction is signed and never kept: an id of
-        code the account no longer holds signs for nothing. An error if
-        the node does not answer so: there is no other source of the id a
-        claim names, and a node without the list is not a reason to name
-        the checker's account.'''
+        (psibase.AccountNumber) to the hash of the code it holds (32
+        bytes). Asked each time a transaction is signed and never kept: a
+        hash of code the account no longer holds signs for nothing. An
+        error if the node does not answer so: there is no other source of
+        the hash a claim names, and a node without the list is not a
+        reason to name the checker's account.'''
         no_list = "the node's /common/checkers does not give the checkers of this chain's keys"
         with self.get('/common/checkers') as result:
             if result.status_code != 200:
@@ -664,9 +664,9 @@ class API:
     def sign_transaction(self, trx, keys=[]):
         if isinstance(trx, Transaction):
             if keys:
-                # Each key's claim names the code that checks it by the id
-                # of that code, read from this node now: never the checker
-                # account's number
+                # Each key's claim names the code that checks it by the
+                # hash of that code, read from this node now: never the
+                # checker account's number
                 checkers = self.checkers()
                 trx.claims += [key_claim(checkers, key.spki_der(), key.verifier) for key in keys]
             if trx.claims:

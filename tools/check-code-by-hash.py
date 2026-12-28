@@ -497,7 +497,6 @@ LISTED = together(
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
         programs/psinode/tests/cross_engine.py
-        programs/psinode/tests/psibase.py
         programs/psinode/tests/psinode.py
         programs/psinode/tests/test_block_signing.py
         programs/psinode/tests/test_consensus_record.py
