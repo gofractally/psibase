@@ -1135,6 +1135,30 @@ fn what_the_stored_checkers_use() {
     }
 }
 
+/// THE VERIFY-K1 A BUILD NAMES IS ADMITTED AND ANSWERS: the entry by which
+/// a build holds the module of its own wasm project (the C++ verify-k1,
+/// `VerifyK1.wasm`) to what [`what_the_stored_checkers_use`] holds a named
+/// module to. That is: the node admits it as a claim's code (a module that
+/// holds a float is refused at its first check, in the rule's words); an
+/// accepted check answers the one byte 01; and every input of the K1 set,
+/// keys in both forms and each kind of refusal, gets the answer or the
+/// refusal text that the stored Rust build gets. No figure is pinned for
+/// it: its counts are printed, and what a signer states must cover them.
+///
+/// WITHOUT A MODULE NAMED THIS FAILS: it does not pass on the stored
+/// module. A name of a file that is not there fails too, where the module
+/// is read.
+#[test]
+#[ignore = "names a module: CLAIM_GAS_VERIFY_K1=<a build's VerifyK1.wasm>, pass --ignored"]
+fn the_verify_k1_that_is_named_is_admitted_and_answers() {
+    assert!(
+        std::env::var_os("CLAIM_GAS_VERIFY_K1").is_some(),
+        "no module is named: this test is of the verify-k1 a build makes, and \
+         CLAIM_GAS_VERIFY_K1 names its file"
+    );
+    what_the_stored_checkers_use();
+}
+
 /// The unsigned number at `at` of a module's bytes, in its coding of 7
 /// bits a byte; `at` is moved past it.
 fn leb(bytes: &[u8], at: &mut usize) -> u64 {

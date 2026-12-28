@@ -1193,6 +1193,28 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
     TIMEOUT 3600
 )
 
+# The C++ verify-k1 that this build's wasm project makes (VerifyK1.wasm, in
+# the build directory; it is built by default) is code the Rust node admits
+# for a claim, and a K1 check on it answers: the ignored test
+# the_verify_k1_that_is_named_is_admitted_and_answers of
+# psinode-native/tests/claim_gas_checkers.rs, with the module named. It is
+# admitted (a module that holds a float is refused in the rule's words), an
+# accepted check answers the byte 01, and every refusal is the one the
+# stored Rust build gives. No figure is pinned for it. THE ENTRY FAILS WHERE
+# THE FILE IS NOT THERE: the test reads it and says so.
+add_test(
+    NAME rust-node-cpp-verify-k1
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} CLAIM_GAS_VERIFY_K1=${CMAKE_BINARY_DIR}/VerifyK1.wasm
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode-native --test claim_gas_checkers
+            -- --ignored --exact the_verify_k1_that_is_named_is_admitted_and_answers --nocapture
+)
+set_tests_properties(rust-node-cpp-verify-k1 PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+
 # The three entries below compare the Rust side with a program written in
 # C++: registered only with PSIBASE_BUILD_CPP_NODE.
 if(PSIBASE_BUILD_CPP_NODE)
@@ -1478,6 +1500,26 @@ set_tests_properties(rust-node-signup-guest-roads PROPERTIES
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 1000
+)
+
+# The last step of a sign-in with `ifNoVisitor=1` in its form
+# (gofractally/psibase#3532; programs/psinode/tests/test_sites.py, the C++
+# node's test too), with psinode-rs as the node: the visitor's cookie is set
+# only where the browser has none that stands, and a 200 means that one
+# stands once the answer is taken. One case of that file, and the only entry
+# that runs it where the C++ node is not built. No other case of the file is
+# among the Rust node's entries. This one was entered by reading, and its
+# first run is the first build that registers it.
+add_test(
+    NAME rust-node-accept-session-if-no-visitor
+    COMMAND ${rust_node_python_test} --test test_sites --time-limit 600
+            TestSites.test_accept_session_leaves_a_visitor_cookie_that_stands
+)
+set_tests_properties(rust-node-accept-session-if-no-visitor PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
 )
 
 # A query that names the block it wants to be answered at or after

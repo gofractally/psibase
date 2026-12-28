@@ -2,6 +2,7 @@
 
 #include <psibase/check.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/secp256k1Callbacks.hpp>
 #include <psibase/verifier.hpp>
 
 #include <array>

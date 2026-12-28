@@ -428,6 +428,15 @@ if(DEFINED WASI_SDK_PREFIX)
 
     # The verification table is 2^(window-1) * 64 bytes. A window of 8 (8 KiB)
     # is within 10% of the fastest setting and keeps the service in one page.
+    #
+    # The library's own default callbacks print with fprintf before they
+    # abort, and a module that links them links the C library's printing,
+    # which holds floating-point code: a claim's code may hold none, so the
+    # Rust node refuses such a verifier. The library is therefore told to take
+    # its two callbacks from the module that links it
+    # (SECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS). EVERY SOURCE THAT INCLUDES
+    # <secp256k1.h> INCLUDES <psibase/secp256k1Callbacks.hpp>, which defines
+    # them; a module that links the library without them does not link.
     set(WASM_SECP256K1_SHA256 785bb98e7d6705c51c8dfa8ac3af6aa2ccfa3774714d51c0b9e28fac1146e9f1)
     wasm_archive(wasm_secp256k1_archive
         https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz
@@ -459,6 +468,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DSECP256K1_ECMULT_WINDOW_SIZE=8
             -DSECP256K1_ECMULT_GEN_KB=2
             -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128
+            -DSECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS=ON
             -DSECP256K1_ASM=OFF
             -DSECP256K1_VALGRIND=OFF
             -DSECP256K1_BUILD_BENCHMARK=OFF

@@ -14,6 +14,12 @@
 //! | Boost's headers | `--boost` | `APP_BUILD_BOOST` |
 //! | the cache of the compiled library | `--cache` | `APP_BUILD_CACHE` |
 //! | Binaryen's `wasm-opt`, the program | `--wasm-opt` | `APP_BUILD_WASM_OPT` |
+//! | the archives of outside libraries | `--archives` | `APP_BUILD_ARCHIVES` |
+//!
+//! The last is asked only of a build that needs it: one with a C++ part
+//! that uses an outside library ([`crate::outside`]). Such a build with
+//! no folder named, or without the library's archive in it, refuses
+//! before anything is unpacked or run. Nothing is fetched.
 //!
 //! THE OPTIMISER IS NAMED OR THE BUILD REFUSES. The one other way is the
 //! plain choice `--not-optimised`: then the build stops after the link,
@@ -22,7 +28,7 @@
 //! it is shown ([`Made`]).
 
 use crate::cpp::{self, Kit, Library};
-use crate::{kit, library, App, Language, Role};
+use crate::{kit, library, outside, App, Language, Origin, Role};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +45,7 @@ pub struct Given {
     pub psibase: Option<OsString>,
     pub boost: Option<OsString>,
     pub cache: Option<OsString>,
+    pub archives: Option<OsString>,
     pub optimiser: Option<OsString>,
     /// The plain choice to stop after the link.
     pub not_optimised: bool,
@@ -48,9 +55,9 @@ pub struct Given {
 
 impl Given {
     /// Reads the options: `--toolchain <folder>`, `--psibase <folder>`,
-    /// `--boost <folder>`, `--cache <folder>`, `--wasm-opt <program>`,
-    /// `--not-optimised`, `--jobs <number>`. A word that is none of them
-    /// is refused, never passed over.
+    /// `--boost <folder>`, `--cache <folder>`, `--archives <folder>`,
+    /// `--wasm-opt <program>`, `--not-optimised`, `--jobs <number>`. A
+    /// word that is none of them is refused, never passed over.
     pub fn from_words(words: &[&str]) -> Result<Given, String> {
         let mut given = Given::default();
         let mut words = words.iter();
@@ -64,6 +71,7 @@ impl Given {
                 "--psibase" => &mut given.psibase,
                 "--boost" => &mut given.boost,
                 "--cache" => &mut given.cache,
+                "--archives" => &mut given.archives,
                 "--wasm-opt" => &mut given.optimiser,
                 "--jobs" => {
                     given.jobs =
@@ -80,7 +88,8 @@ impl Given {
                 other => {
                     return Err(format!(
                         "`{other}` is not an option of build-cpp. Its options: --toolchain, \
-                         --psibase, --boost, --cache, --wasm-opt, --not-optimised, --jobs"
+                         --psibase, --boost, --cache, --archives, --wasm-opt, --not-optimised, \
+                         --jobs"
                     ))
                 }
             };
@@ -107,6 +116,10 @@ pub struct Places {
     /// Binaryen's `wasm-opt`; `None` is the choice to stop after the
     /// link.
     pub optimiser: Option<PathBuf>,
+    /// The folder that holds the archive of each outside library a C++
+    /// part uses ([`outside::archive`]); `None`: none is named, which
+    /// stops only a build that needs one.
+    pub archives: Option<PathBuf>,
 }
 
 fn named(given: &Option<OsString>, variable: Option<OsString>) -> Option<PathBuf> {
@@ -119,7 +132,9 @@ fn named(given: &Option<OsString>, variable: Option<OsString>) -> Option<PathBuf
 /// The places, each as the command was given it, else as its variable
 /// names it (`variable` is how the environment is asked). A place that
 /// is named nowhere stops the build, in words: nothing is looked for,
-/// and no folder is chosen for the one who builds.
+/// and no folder is chosen for the one who builds. The one place that
+/// may be named nowhere is the folder of the archives: it is asked where
+/// a part uses an outside library ([`build`]).
 pub fn places(
     given: &Given,
     variable: &dyn Fn(&str) -> Option<OsString>,
@@ -180,6 +195,7 @@ pub fn places(
         boost,
         cache,
         optimiser,
+        archives: named(&given.archives, variable(outside::ARCHIVES_VARIABLE)),
     })
 }
 
@@ -210,11 +226,15 @@ impl std::fmt::Display for Made {
 ///
 /// REFUSED BEFORE ANYTHING IS COMPILED: a tree with no kit, a PSIO that
 /// is not at its pin, a Boost of another version, an optimiser that is
-/// not one or is too old, a part this build does not build yet, and a
-/// part that asks for the interface of a service outside the base. Then
-/// the library is made, or found in the cache, and each part's commands
-/// are run in order. Every command is said (`say`) before it is run, and
-/// what a program said after it.
+/// not one or is too old, a part this build does not build yet, a part
+/// that asks for the interface of a service outside the base, and an
+/// outside library whose archive is not in a folder that is named or is
+/// of other bytes than its table pins (every archive is held to its
+/// hash before any is unpacked: [`outside::held`]). Then each outside
+/// library is taken from its archive ([`outside::take`]); the library
+/// is made, or found in the cache; and each part's commands are run in
+/// order. Every command is said (`say`) before it is run, and what a
+/// program said after it.
 pub fn build(
     project: &Path,
     app: &App,
@@ -242,6 +262,35 @@ pub fn build(
         &version,
         &places.cache,
     )?;
+    cpp::built_so_far(app)?;
+    cpp::asks_for_the_base_only(project, app, &description, &places.psibase)?;
+    // The outside libraries the C++ parts use (no other part names one):
+    // every archive is found, and then every one is held to its hash,
+    // before any is unpacked.
+    let pinned: Vec<&crate::Library> = app
+        .libraries
+        .iter()
+        .filter(|library| matches!(library.origin, Origin::Outside { .. }))
+        .collect();
+    let mut archives = Vec::new();
+    for library in &pinned {
+        archives.push(outside::archive(library, places.archives.as_deref())?);
+    }
+    for (library, archive) in pinned.iter().zip(&archives) {
+        outside::held(library, archive)?;
+    }
+    let mut taken = Vec::new();
+    for (library, archive) in pinned.iter().zip(&archives) {
+        let library = outside::take(library, archive, built)?;
+        say(&format!(
+            "[outside] {}: {} unpacked into {}, {} sources",
+            library.name,
+            archive.display(),
+            library.folder.display(),
+            library.sources.len()
+        ));
+        taken.push(library);
+    }
     let with = Kit {
         toolchain: places.toolchain.clone(),
         library: Library {
@@ -250,9 +299,9 @@ pub fn build(
             made_by: plan.made_by(),
         },
         optimiser: places.optimiser.clone(),
+        outside: taken,
     };
     let commands = cpp::commands(project, app, built, &with)?;
-    cpp::asks_for_the_base_only(project, app, &description, &places.psibase)?;
 
     let done = library::make(&plan, jobs, say)?;
     say(&format!(
