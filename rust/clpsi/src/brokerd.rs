@@ -42,6 +42,7 @@
 //! Nobody is told `busy` any more. (An older broker process says it; a
 //! terminal that hears it runs in its own process, as before.)
 
+use crate::driver::renewal::KeyTrial;
 use crate::driver::{Driver, Unattended};
 use crate::screen::{Cell, Grid};
 use crate::tui::{App, Outcome};
@@ -817,9 +818,10 @@ async fn serve_on(
                 }
                 connections += 1;
                 let number = connections;
-                let mut app = terminal_of(&mut driver, number, &hello, &network);
+                let (mut app, ended) = terminal_of(&mut driver, number, &hello, &network);
                 match app.first(&mut driver, hello.app.as_deref()) {
                     Ok(()) => {
+                        app.list_ended(ended);
                         crate::dev_log(&format!(
                             "the broker process: terminal {number} attached ({} now)",
                             seats.len() + 1
@@ -1104,7 +1106,15 @@ fn tell_session_written(socket: &Path) -> bool {
 /// that terminal's in the driver; its word on a browser (`headless`) is
 /// its session's, and goes from there to its sign-in screen. Nothing of a
 /// terminal is a variable of this process, which all its terminals share.
-fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -> App {
+///
+/// With the session, the sentence its home screen's list ended with, where
+/// it ended before its last candidate ([`App::list_ended`]).
+fn terminal_of(
+    driver: &mut Driver,
+    number: u64,
+    hello: &Hello,
+    network: &str,
+) -> (App, Option<String>) {
     driver.attach(
         number,
         hello.yes.then_some(Unattended { approve: true }),
@@ -1112,14 +1122,12 @@ fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -
         hello.lent(),
         hello.at_least,
     );
-    let available: Vec<String> = match &hello.app {
-        Some(_) => Vec::new(),
-        None => driver
-            .apps
-            .candidates()
-            .into_iter()
-            .filter(|app| driver.apps.has_view(app))
-            .collect(),
+    let (available, ended, trial) = match &hello.app {
+        Some(_) => (Vec::new(), None, KeyTrial::Due),
+        None => {
+            let candidates = driver.apps.candidates();
+            driver.with_a_view(candidates)
+        }
     };
     driver.terminal(number).cwd = hello.cwd.as_ref().map(std::path::PathBuf::from);
     let mut app = App::new(
@@ -1127,11 +1135,12 @@ fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -
         number,
         hello.app.is_some(),
         available,
+        trial,
         network,
         (hello.cols, hello.rows),
     );
     app.headless = Some(hello.headless);
-    app
+    (app, ended)
 }
 
 /// `clpsi broker stop`. True if a process was there to be told.
@@ -2098,8 +2107,8 @@ mod tests {
             fresh_in_file: Some(false),
             ..hello_for_shop()
         };
-        let mut quiet = terminal_of(&mut driver, 1, &hello(true), "net");
-        let mut opens = terminal_of(&mut driver, 2, &hello(false), "net");
+        let (mut quiet, _) = terminal_of(&mut driver, 1, &hello(true), "net");
+        let (mut opens, _) = terminal_of(&mut driver, 2, &hello(false), "net");
         let key = |code: &str| Key {
             code: code.to_string(),
             ..Key::default()
@@ -2713,8 +2722,8 @@ mod tests {
             fresh_in_file: Some(false),
             ..hello_for_shop()
         };
-        let leaving = terminal_of(&mut driver, 1, &lending, "net");
-        let staying = terminal_of(
+        let (leaving, _) = terminal_of(&mut driver, 1, &lending, "net");
+        let (staying, _) = terminal_of(
             &mut driver,
             2,
             &Hello {
@@ -2755,7 +2764,7 @@ mod tests {
             Some("the-other-terminals")
         );
         // And the next one that comes has only what IT gives: nothing.
-        let later = terminal_of(&mut driver, 3, &hello_for_shop(), "net");
+        let (later, _) = terminal_of(&mut driver, 3, &hello_for_shop(), "net");
         assert!(
             driver.term(3).passphrase.is_none() && matches!(driver.term(3).kept, Kept::Nothing)
         );

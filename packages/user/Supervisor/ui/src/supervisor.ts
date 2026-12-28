@@ -57,7 +57,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, placedLast, signed, signedButApart, takenUpKey, vaultSaid } from "./signed-mark";
-import { DOCK_APP, underDock } from "./host/origin";
+import { DOCK_APP, SUPERVISOR_APP, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markKeyNeeded, markSent } from "./host/failure";
 import { answersOfPushReply } from "./host/answers";
 import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
@@ -316,15 +316,7 @@ export class Supervisor implements AppInterface {
 
             // Phase 2: Load the auth services for all connected accounts.
             // This sync call uses accounts:plugin (Phase 0, already instantiated).
-            const auth_services: string[] = this.supervisorCall(
-                getCallArgs(
-                    "accounts",
-                    "plugin",
-                    "admin",
-                    "get-auth-services",
-                    [],
-                ),
-            );
+            const auth_services: string[] = this.authServices(queryToken);
 
             const addtl_plugins: QualifiedPluginId[] = [];
             for (const service of auth_services) {
@@ -339,6 +331,74 @@ export class Supervisor implements AppInterface {
             await this.loader.awaitReady();
         } finally {
             this.inPreload = false;
+        }
+    }
+
+    /**
+     * THE PREPARATION'S ONE QUESTION (Phase 2): the auth services of the accounts connected on this device, asked of
+     * the node through `accounts:plugin`, under the token host:auth keeps for the host the call is made as (`kept`,
+     * as `getActiveQueryToken` read it).
+     *
+     * A KEPT TOKEN THE NODE PASSED OVER IS GIVEN UP HERE, AND THE QUESTION IS ASKED ONCE MORE (gofractally/psibase#3440).
+     * ONLY IN A CALL THE SUPERVISOR MAKES AS ITS OWN PAGE (the app is the supervisor's and there is no embedder): the
+     * sign-in page's, and the frame's own calls under an app's page: `seedFromVault`'s take-up, `seedFromDock`'s
+     * log-in under the dock, and `arrivedAs` in an app's entering page. Never in an app's page's call, never under a
+     * prompt's embedder. So the row given up is the supervisor host's, never an app's. ONLY WHERE THE PLUGINS' HOST
+     * HEARD, DURING THE QUESTION, the node's sign that the token was passed over on the answer to a request that went
+     * out under that very token (plugin/plugin-host.ts `sendRequestNow`; host/passed-over.ts). WHETHER THE QUESTION
+     * FAILED OR WAS ANSWERED: where nobody else pays, the node refuses such a request, and the question fails; at a
+     * door that answers everybody it serves the request as nobody's, and the question is answered. That answer was
+     * made for nobody: it is not used. Nothing else teaches anything: an answer with no sign (a bare 401, a 403, a
+     * 5xx) and a request that could not be made are the question's own outcome, as before, and no word of a plugin's
+     * is read.
+     *
+     * THEN: host:login gives the token up (`givenUp`); the token is read anew (none, or one another tab's log-in kept
+     * since), so that the loader's downloads and the page's events no longer go under the dead one; and the question
+     * is asked ONCE more, with no listener: whatever it answers or throws is the preparation's. With no kept token the
+     * request goes out under the page's own session, where it has one. Where host:login could not be asked, the first
+     * outcome (the failure, or the answer) is the preparation's and nothing is asked again.
+     *
+     * THE PLUGINS ARE NOT DISPOSED BETWEEN THE TWO ASKINGS: a request the node refused is an error VALUE that each
+     * export on the road returned, not a trap, so the instances are as they were.
+     */
+    private authServices(kept: string | undefined): string[] {
+        const ask = (): string[] => this.supervisorCall(getCallArgs("accounts", "plugin", "admin", "get-auth-services", []));
+        const app = this.parentOrigination?.app;
+        if (kept === undefined || app !== SUPERVISOR_APP || this.embedder !== undefined) return ask();
+
+        const heard: string[] = [];
+        this.tokenPassedOver = (authorization) => void heard.push(authorization);
+        let first: { answered: string[] } | { failed: unknown };
+        try {
+            first = { answered: ask() };
+        } catch (failure) {
+            first = { failed: failure };
+        } finally {
+            this.tokenPassedOver = undefined;
+        }
+        if (!heard.includes(`Bearer ${kept}`) || !this.givenUp(app, kept)) {
+            if ("failed" in first) throw first.failed;
+            return first.answered;
+        }
+        const token = this.getActiveQueryToken();
+        setQueryToken(token);
+        ownEventsTokenIs(token);
+        return ask();
+    }
+
+    /**
+     * host:login is asked to give `token` up at `app` (`forget-passed-over-for`: the row host:auth keeps goes only
+     * where it holds that very token; the node is asked nothing, nobody is logged out, no key and no cookie is
+     * touched). False: it could not be asked, because an older host:login has no such function or the call failed.
+     * What it answered (whether a row went) is not looked at: the token is read anew either way.
+     */
+    private givenUp(app: string, token: string): boolean {
+        if (!this.plugins.find({ service: "host", plugin: "login" })?.exports("admin", "forget-passed-over-for")) return false;
+        try {
+            this.supervisorCall(getCallArgs("host", "login", "admin", "forget-passed-over-for", [app, token]));
+            return true;
+        } catch {
+            return false;
         }
     }
 
@@ -489,6 +549,12 @@ export class Supervisor implements AppInterface {
 
     /** Set while an own call runs: told by the plugins' host that a request went unanswered by the node. */
     requestUnanswered?: () => void;
+    /**
+     * Set for the one question of a preparation, in a call the supervisor makes as its own page (`authServices`): told
+     * by the plugins' host that the node passed a plugin's own token over, whatever it answered the request
+     * (plugin-host.ts `sendRequestNow`), with the `Authorization` the plugin had set.
+     */
+    tokenPassedOver?: (authorization: string) => void;
 
     private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;

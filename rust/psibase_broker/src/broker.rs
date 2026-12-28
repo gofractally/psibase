@@ -547,8 +547,39 @@ pub struct Outside {
     pub body: Vec<u8>,
 }
 
-/// Loads an app's client plugin when something first addresses it.
+/// Loads an app's client plugin when something first addresses it. AN
+/// ERROR IS THE LOADER'S WORD THAT THE APP HAS NO CLIENT PLUGIN HERE,
+/// unless the loader marked it ([`not_now`]).
 pub type Loader = Box<dyn FnMut(&str) -> Result<Box<dyn ModuleIo>>>;
+
+/// A LOADER'S WORD THAT ITS FETCH GOT NO ANSWER ABOUT THE FILE: whether the
+/// app has a client plugin is not known, and it may be asked for again.
+/// Which failures those are is the loader's to say (the terminal's: the
+/// file refused for the sign-in, the node not reached or the connection
+/// lost, a 5xx). `error`: the loader's own, kept whole. Marked, it PRINTS
+/// EXACTLY AS THE ERROR IT HOLDS: whoever is told a loader's words is told
+/// the same with the mark as without. What goes by the mark is the fuel
+/// app ([`Broker::set_fuel_app`]).
+pub fn not_now(error: anyhow::Error) -> anyhow::Error {
+    anyhow::Error::new(NotNow(error))
+}
+
+/// The mark of [`not_now`]: it says what the loader's error says first,
+/// and that error's causes are its own.
+#[derive(Debug)]
+struct NotNow(anyhow::Error);
+
+impl std::fmt::Display for NotNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for NotNow {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
 
 #[derive(Default)]
 pub struct Counters {
@@ -590,6 +621,9 @@ pub struct Broker {
     /// whether it adds anything to keep the payer's fuel up. A host
     /// setting ([`Broker::set_fuel_app`]); none: nobody is asked.
     fuel_app: Option<String>,
+    /// It was said that its plugin cannot be fetched now ([`not_now`]):
+    /// said once, however often the loader says so after.
+    fuel_not_now_said: bool,
     /// Transactions that wait for its answer, by the request to it.
     fuel_waits: HashMap<u64, FuelWait>,
     /// The host adds plugins when asked ([`Broker::set_host_loads`]), and
@@ -649,6 +683,7 @@ impl Broker {
             outside: Vec::new(),
             listening: Vec::new(),
             fuel_app: None,
+            fuel_not_now_said: false,
             fuel_waits: HashMap::new(),
             host_loads: false,
             fuel_parked: Vec::new(),
@@ -688,9 +723,13 @@ impl Broker {
     /// is no transaction) is their word for it, and the plugin acts only
     /// on that.
     /// The plugin has [`FUEL_TIMEOUT_MS`]; if it fails, is late or cannot
-    /// be loaded, the transaction goes on as it was. Not asked for the
-    /// fuel app's own transactions, nor for one that already has an action
-    /// of its service.
+    /// be loaded, the transaction goes on as it was. A LOADER THAT SAYS
+    /// THE APP HAS NO PLUGIN is believed for the session: nobody is asked
+    /// for fuel again. ONE THAT COULD NOT FETCH IT NOW ([`not_now`]) says
+    /// nothing of the app: it stays named and its plugin is asked for
+    /// again at the next transaction (the log says so once). Not asked for
+    /// the fuel app's own transactions, nor for one that already has an
+    /// action of its service.
     pub fn set_fuel_app(&mut self, app: &str) {
         self.fuel_app = Some(app.to_string()).filter(|app| !app.is_empty());
     }
@@ -2609,6 +2648,15 @@ impl Broker {
             match loaded {
                 Ok(module) => {
                     self.add_plugin(&fuel, module);
+                }
+                Err(error) if error.downcast_ref::<NotNow>().is_some() => {
+                    // NOT NOW: the fetch got no answer about the file. The
+                    // app stays named and is asked for again at the next
+                    // transaction; this one goes on as it was. Said once.
+                    if !std::mem::replace(&mut self.fuel_not_now_said, true) {
+                        self.log.push(format!("fuel is not kept up while the fuel app {fuel}'s client plugin cannot be fetched ({}): it is asked for again at each transaction", error.root_cause()));
+                    }
+                    return Some(wait);
                 }
                 Err(error) => {
                     // Said once; nobody is asked again in this session.
@@ -8803,6 +8851,208 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let (_view, _tokens, calls) = a_send(&mut broker);
         assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
+    }
+
+    /// The wallet sends a transfer once more, as its request `number`:
+    /// what came out of the pump.
+    fn sends_again(broker: &mut Broker, tokens: &Fake, number: u64) -> Vec<HostCall> {
+        tokens.send_next(host_request(
+            "submit",
+            number,
+            psio::to_pssz(&(action("transfer"),)),
+            0,
+        ));
+        poke(broker, "tokens")
+    }
+
+    /// The lines of the broker's log that say fuel is not kept up.
+    fn said_of_fuel(broker: &Broker) -> Vec<String> {
+        broker
+            .log
+            .iter()
+            .filter(|line| line.contains("fuel is not kept up"))
+            .cloned()
+            .collect()
+    }
+
+    /// NOT FETCHED NOW IS NOT "HAS NO PLUGIN". The loader says of the fuel
+    /// app's plugin that its fetch got no answer about the file
+    /// ([`not_now`]): the transaction goes on as it was, AND THE FUEL APP
+    /// STAYS NAMED. At the next transaction the loader is asked again; it
+    /// gives the plugin, which is started and asked `top_up`, and nothing
+    /// is handed out before it answers. THE FAULT: a fuel app dropped for
+    /// the whole session because one fetch met a node that was not there.
+    #[test]
+    fn a_fuel_app_not_fetched_now_is_asked_for_again_at_the_next_transaction() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let vserver = Fake::default();
+        let (loads, given) = (Rc::new(RefCell::new(0)), vserver.clone());
+        let count = loads.clone();
+        broker.set_loader(Box::new(move |_| {
+            *count.borrow_mut() += 1;
+            match *count.borrow() {
+                1 => Err(not_now(anyhow::anyhow!("the node was not reached"))),
+                _ => Ok(Box::new(given.clone()) as Box<dyn ModuleIo>),
+            }
+        }));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        let first = (
+            calls
+                .iter()
+                .map(|call| (submitted(call), call.fuel))
+                .collect::<Vec<_>>(),
+            broker.fuel_app().map(str::to_string),
+            *loads.borrow(),
+        );
+        let calls = sends_again(&mut broker, &tokens, 6);
+        let asked = vserver
+            .seen()
+            .iter()
+            .filter(|envelope| envelope.method == TOP_UP)
+            .count();
+        assert_eq!(
+            (first, calls.len(), *loads.borrow(), asked),
+            (
+                (
+                    vec![(vec!["tokens.transfer".to_string()], 0)],
+                    Some("vserver".to_string()),
+                    1
+                ),
+                0,
+                2,
+                1
+            )
+        );
+    }
+
+    /// SAID ONCE, ASKED FOR EACH TIME. The loader cannot fetch the fuel
+    /// app's plugin now, at any of eleven transactions: each is handed out
+    /// as it was, the loader is asked at each, the app stays named, AND THE
+    /// LOG SAYS SO ONCE. THE FAULT: a line for every transaction a person
+    /// sends while the node is away.
+    #[test]
+    fn ten_transactions_while_the_fuel_app_is_not_fetched_now_say_so_once() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let loads = Rc::new(RefCell::new(0));
+        let count = loads.clone();
+        broker.set_loader(Box::new(move |_| {
+            *count.borrow_mut() += 1;
+            Err(not_now(anyhow::anyhow!("the node was not reached")))
+        }));
+        let (_view, tokens, mut calls) = a_send(&mut broker);
+        for number in 6..16 {
+            calls.extend(sends_again(&mut broker, &tokens, number));
+        }
+        let as_they_were = calls
+            .iter()
+            .filter(|call| submitted(call) == ["tokens.transfer"] && call.fuel == 0)
+            .count();
+        assert_eq!(
+            (
+                as_they_were,
+                *loads.borrow(),
+                said_of_fuel(&broker).len(),
+                broker.fuel_app()
+            ),
+            (11, 11, 1, Some("vserver"))
+        );
+    }
+
+    /// WHAT IS SAID NAMES WHY, NOT "HAS NO CLIENT PLUGIN". The loader's
+    /// error says, outermost, that the app has no client plugin (as the
+    /// terminal's loader words every failure) and, innermost, what the
+    /// fetch met. The one line names the fuel app, says that its plugin
+    /// cannot be fetched, gives THE INNERMOST CAUSE and says that it is
+    /// asked for again. THE FAULT: "has no client plugin" said of an app
+    /// whose plugin a node refused for the sign-in.
+    #[test]
+    fn what_is_said_of_a_fuel_app_not_fetched_now_names_the_innermost_cause() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        broker.set_loader(Box::new(|service| {
+            let met = anyhow::anyhow!("{service}/client/client-plugin.wasm: 401 Unauthorized");
+            Err(not_now(
+                met.context(format!("{service} has no client plugin")),
+            ))
+        }));
+        a_send(&mut broker);
+        assert_eq!(
+            said_of_fuel(&broker),
+            ["fuel is not kept up while the fuel app vserver's client plugin cannot be fetched (vserver/client/client-plugin.wasm: 401 Unauthorized): it is asked for again at each transaction"]
+        );
+    }
+
+    /// "NO SUCH FILE" STAYS WHAT IT WAS, also after "not now". The loader
+    /// cannot fetch the fuel app's plugin now; at the next transaction it
+    /// says that the app has none. Then the app is dropped as ever: nobody
+    /// is named, the loader is not asked a third time, and that is said in
+    /// the words it always was, once, after the one line of "not now"
+    /// (whose words another test holds). THE FAULT: an app without a
+    /// plugin asked for at every transaction; its sentence swallowed by the
+    /// one said before it.
+    #[test]
+    fn a_fuel_app_not_fetched_now_and_then_without_a_plugin_is_dropped_as_ever() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("vserver");
+        let loads = Rc::new(RefCell::new(0));
+        let count = loads.clone();
+        broker.set_loader(Box::new(move |service| {
+            *count.borrow_mut() += 1;
+            let lost = anyhow::anyhow!("no connection");
+            match *count.borrow() {
+                1 => Err(not_now(lost.context(format!("{service} was not fetched")))),
+                _ => anyhow::bail!("{service} has no client plugin"),
+            }
+        }));
+        let (_view, tokens, _calls) = a_send(&mut broker);
+        let after_one = broker.fuel_app().map(str::to_string);
+        sends_again(&mut broker, &tokens, 6);
+        let after_two = broker.fuel_app().map(str::to_string);
+        sends_again(&mut broker, &tokens, 7);
+        let said = said_of_fuel(&broker);
+        assert_eq!(
+            (after_one, after_two, *loads.borrow(), said.len(), said.last().map(String::as_str)),
+            (
+                Some("vserver".to_string()),
+                None,
+                2,
+                2,
+                Some("fuel is not kept up: the fuel app vserver has no client plugin here (vserver has no client plugin)")
+            )
+        );
+    }
+
+    /// THE MARK CHANGES NO WORD. A plugin addresses an app whose plugin is
+    /// not started, and the loader's error is marked "not now": the caller
+    /// is refused in the loader's words, whole, exactly as with the same
+    /// error unmarked. THE FAULT: a mark that shows in what a plugin is told.
+    #[test]
+    fn a_loaders_error_marked_not_fetched_now_is_told_word_for_word() {
+        let told = |marked: bool| {
+            let mut broker = Broker::new("alice", "c");
+            broker.set_loader(Box::new(move |service| {
+                let error =
+                    anyhow::anyhow!("{service}/client/client-plugin.wasm: 503 Service Unavailable")
+                        .context(format!("{service} has no client plugin"));
+                Err(match marked {
+                    true => not_now(error),
+                    false => error,
+                })
+            }));
+            let tokens = Fake::default();
+            tokens.send_next(request("shop", "price", 1));
+            broker.add_plugin("tokens", Box::new(tokens.clone()));
+            broker.pump();
+            said_no(&tokens, 1)
+        };
+        let words =
+            "shop has no client plugin: shop/client/client-plugin.wasm: 503 Service Unavailable";
+        assert_eq!(
+            (told(true), told(false)),
+            (words.to_string(), words.to_string())
+        );
     }
 
     // ---- a decision in another app's own view ----

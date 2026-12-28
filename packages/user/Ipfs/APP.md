@@ -389,6 +389,14 @@ told by `setcode` where it is written (`EntrySet`, `EntryChanged`); the
 site's, here, where the store takes the entry up: only from there on are
 the pages of the new folder answered.
 
+A host that runs an app's client plugin listens for both: `ipfs`' site
+event, and `setcode`'s `EntryChanged` of the pages' kind
+(gofractally/psibase#3446). An entry that changed and was not followed
+changes what the address answers ("not there", SITES.md's rule) with no
+site event at all, and `EntryChanged` is the only word of it. A publish
+that is followed tells such a host twice in one block; it notes one
+change.
+
 `setcode` emits where nothing that sets code can go round it: in the
 service itself, after the code row and the code are written. It is a
 system service and `merkle` a user package installed after it, so there is
@@ -417,7 +425,8 @@ version is live:
 | | service | event | audience | data |
 |---|---|---|---|---|
 | code | `setcode` | `CodeChanged` (bit 1; it was there before) | public | PSSZ `{ service, codeHash, vmType, vmVersion }` |
-| site | `ipfs` | `UI_SITE_CHANGED` (index 1), sent beside `SiteSet`: once for each change of what is published, from `followEntry` | public, for every account, so that a host that runs the app's plugin hears that it is stale (#2705): it says what Files answers about any account's site to whoever asks, and `sites`' `SiteFileChanged` is public too. (Files' other event, index 0, "this account's files changed", stays the account's alone, and is the only one a write under `/site` sends) | the account (u64 little-endian), then the 32 bytes of `folder` |
+| site | `ipfs` | `UI_SITE_CHANGED` (index 1), sent beside `SiteSet`: once for each change of what is published, from `followEntry` | public, for every account, so that a host that runs the app's plugin hears that it is stale (#2705; and, for the entry's own change, `setcode`'s `EntryChanged` of kind 1: #3446): it says what Files answers about any account's site to whoever asks, and `sites`' `SiteFileChanged` is public too. (Files' other event, index 0, "this account's files changed", stays the account's alone, and is the only one a write under `/site` sends) | the account (u64 little-endian), then the 32 bytes of `folder` |
+| entry | `setcode` | `EntryChanged` (bit 2, index 1): one for each `setEntry` that changes the account's row | public | PSSZ `{ account, kind, hash }`, a record that may gain members: today 42 bytes, a one-byte header (41), the account (u64 little-endian), the kind, the 32 bytes of `hash` (all zeros: no entry of that kind) |
 
 ### Checking what is served against a proven event
 

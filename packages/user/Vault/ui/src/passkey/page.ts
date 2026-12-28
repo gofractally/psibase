@@ -79,7 +79,7 @@ import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { namedPasskey } from "./named-passkey";
-import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
+import { activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys, unlockBegins } from "./ops";
 import { ownLoginText } from "./own-login";
 import {
     Cancelled,
@@ -479,6 +479,8 @@ const create = async () => {
     // The passkey says which account it is for. One made to take an
     // account over never replaces a passkey that may still open it.
     const userId = userIdFor(account, chain, query.get("fresh") === "1");
+    // (What the making of the vault below holds itself to, read BEFORE the device is asked: ops.ts `unlockBegins`.)
+    const begun = await unlockBegins(account);
     const got = await obtain(
         "Create the passkey",
         creating,
@@ -491,7 +493,7 @@ const create = async () => {
     if (isNew) {
         // A new account's vault is made with its passkey, before the account
         // itself: it is there, unlocked, when the account first reaches an app.
-        await openVaultWith(unlocked, account, false, true, await mayStartAgain()).catch((e) => console.warn("The vault was not made:", e));
+        await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain()).catch((e) => console.warn("The vault was not made:", e));
     }
     const described = await holdAndDescribe(unlocked, { passwordUsed, made: isNew ? account : undefined });
     await leaveWith(described.handle);
@@ -613,6 +615,8 @@ const signUp = async (via: Channel) => {
     creating();
     const chain = bytesToHex(await fetchChainId());
     const userId = userIdFor(account, chain, false);
+    // (What the making of the vault below holds itself to, read BEFORE the device is asked: ops.ts `unlockBegins`.)
+    const begun = await unlockBegins(account);
     let got: Obtained;
     try {
         got = await obtain(
@@ -640,9 +644,10 @@ const signUp = async (via: Channel) => {
         keys = publicKeys(unlocked, account, 0n, 0n);
         // The account's vault, made with its passkey before the account
         // itself, and its signing key beside it (as `create` does).
-        const made = await openVaultWith(unlocked, account, false, true, await mayStartAgain());
+        const made = await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain());
         if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
-        await keepActiveKey(unlocked, account, 0n, 0n);
+        // (Held to what was read before the device was asked, as the vault is.)
+        await keepActiveKey(unlocked, account, 0n, 0n, begun);
         if (request && !request.shared) {
             const v = await store.recall(await idOf(account));
             if (v) {
@@ -847,7 +852,11 @@ const openVault = async () => {
             // for first: where that is the key, nothing of a passkey. opened-with-words.ts.)
             const opening = () => screen("Opening your vault", unlockWords(false).opening(account), true);
             screen("Opening your vault", unlockWords(asked === "key").opening(account), true);
-            const record = await store.load(await idOf(account));
+            // THE UNLOCK BEGINS HERE, BEFORE THE PASSKEY IS ASKED FOR (ops.ts `beginUnlock`): what is read now is
+            // what the opening below holds itself to. The account signed out in another tab while the passkey sheet
+            // is open, and the answer opens nothing: this page then says so, and the passkey is asked for again.
+            const begun = await beginUnlock(account);
+            const record = begun.record;
             // The passkeys this vault is wrapped for, where there is one.
             // (And none where the key is asked for, nor where the vault's record says key: named-passkey.ts.)
             const known = namedPasskey(record, asked);
@@ -883,7 +892,7 @@ const openVault = async () => {
                 }
             }
             try {
-                await openVaultWith(unlocked, account, fresh);
+                await begun.open(unlocked, fresh);
             } catch (e) {
                 // (A typed key that opens nothing may be typed again; a passkey that opens nothing is not mended by another try.)
                 if (e instanceof Error && e.message === "wrong-passkey") return await stop("The vault was not opened", unlockWords(keyUsed).notOpened(account), keyUsed);

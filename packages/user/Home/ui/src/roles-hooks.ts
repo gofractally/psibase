@@ -225,6 +225,69 @@ export const makeAccountWays = (): MakeWay[] => [
  * (arrive.ts `isNetworksOwn`, `offered`), so that a row the dock offers opens its page and not the store's.
  */
 export const menuOffers = (app: string): boolean => makeAccountWays().some((row) => row.app === app);
+/**
+ * THE ROWS THAT ARE DRAWN: a row that makes an account is in the account's panel ONLY WHERE THE DOCK WOULD FRAME THE
+ * PAGE IT OFFERS, as things are known now (`framed`: main.ts `mayShow`, the dock's one rule for any page). A network
+ * that has no such service, or one whose account the producers do not speak for, has no such row: drawn there, its
+ * press ended at the dock's line that there is no such app. NOT KNOWN YET (the chain has not said where the service's
+ * account stands, or could not be asked) IS NOT DRAWN EITHER: the row comes, in its place, when the answer is kept
+ * (`makeWaysAsker`). Every row goes through this one test, in the list's order, and no name is written for it.
+ */
+export const makeWaysDrawn = (rows: MakeWay[], framed: (app: string) => boolean): MakeWay[] => rows.filter((row) => framed(row.app));
+/** What the asking for those rows reads and does (main.ts gives it). `C`: where an account stands (`Standing`). */
+export type MakeWaysDoings<C> = {
+    /** The rows: the one list (`makeAccountWays`). */
+    rows(): MakeWay[];
+    /** Where the account of `app` stands, as kept NOW. Undefined: not asked yet, or it could not be asked. */
+    standing(app: string): C | undefined;
+    /** THE CHAIN IS ASKED where the account of `app` stands: ONE asking, no second try and no clock. Undefined: it could not be asked. */
+    askChain(app: string): Promise<{ answer: C } | undefined>;
+    keepChain(app: string, answer: C): void;
+    /** An answer was kept: what waited for it is decided, and the panel is drawn with it (main.ts `settle`, `drawPanels`). */
+    kept(): void;
+};
+/**
+ * THE ASKING FOR THE ROWS THAT MAKE AN ACCOUNT, so that the account's panel opens whole. `run()`: the dock has started
+ * as the account; and each time the account's panel is opened. EACH ROW'S SERVICE WITH NO ANSWER KEPT is asked about,
+ * once a run and never while its asking is still on its way: so once for a load of the dock where the chain answers,
+ * and again at a panel's opening only where there is still no answer. An answer is kept as a page's asking keeps it,
+ * whatever it says ("there is no such account" is an answer). COULD NOT BE ASKED: nothing is kept and nothing
+ * concluded; the row is not drawn, and the next opening asks again. Nothing here runs on a clock. `clear()`: another
+ * account, or nobody: an answer that comes late is kept for nobody.
+ */
+export const makeWaysAsker = <C>(d: MakeWaysDoings<C>) => {
+    /** The services an asking is on its way about. */
+    const flying = new Set<string>();
+    /** The load of the dock the askings are for: another after `clear`. */
+    let load = 0;
+    const ask = async (app: string, mine: number): Promise<void> => {
+        let said: { answer: C } | undefined;
+        try {
+            said = await d.askChain(app);
+        } catch {
+            // (An asking that fails could not be asked.)
+            said = undefined;
+        }
+        // (An answer for a load that is over is nobody's; what flies now is the new load's own.)
+        if (mine !== load) return;
+        flying.delete(app);
+        if (!said) return;
+        d.keepChain(app, said.answer);
+        d.kept();
+    };
+    return {
+        run: (): Promise<void> => {
+            const mine = load;
+            const now = [...new Set(d.rows().map((row) => row.app))].filter((app) => d.standing(app) === undefined && !flying.has(app));
+            for (const app of now) flying.add(app);
+            return Promise.all(now.map((app) => ask(app, mine))).then(() => undefined);
+        },
+        clear: (): void => {
+            flying.clear();
+            load++;
+        },
+    };
+};
 /** The most owners that are followed upward from an account (an app, the network's root, the producers). */
 export const MAX_OWNERS = 4;
 /**

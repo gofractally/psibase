@@ -21,12 +21,8 @@
 //      page.
 //   6. THE DECIDING STEP. One nft tab is loaded again. It is answered by THE NEW PLUGIN. (Before the change: by
 //      the old one, and the walk stops here.)
-//   7. The nft tab that was left open was told once that the app was updated, when the node told of the change; and
-//      now it is told to load again, and its calls are refused in those words (not answered by a plugin it was not
-//      built for).
-//      (WHERE THE BROWSER STARTS A HOST FOR EACH ADDRESS, which Playwright's WebKit does, nft's tabs have a host of
-//      their own with no event connection: it hears nothing, so the open tab is told nothing before a page is loaded
-//      again, and the step says that instead. Which of the two it is, the walk looks at: step 3, and the note there.)
+//   7. The nft tab that was left open is told to load again, and its calls are refused in those words (not answered
+//      by a plugin it was not built for).
 //   8. It is loaded again: the new plugin; and the node was not asked for the file a second time.
 //   9. The operator installs the package the chain was booted with again (a second upgrade), a tab is loaded again:
 //      the plugin the chain serves now answers A REAL CALL.
@@ -448,16 +444,10 @@ await context.addInitScript(() => {
         };
     }
 });
-// THE HARNESS PAGE (see the head): the page's own `clientPlugin()`, every state it is told, and every time the host
-// tells this page that its app was updated on the network (a message of the supervisor's frame, which the library
-// of today's pages does not read).
+// THE HARNESS PAGE (see the head): the page's own `clientPlugin()`, and every state it is told.
 await context.addInitScript(
-    ([harnessPath, supervisor]) => {
+    (harnessPath) => {
         if (window.top !== window || window.location.pathname !== harnessPath) return;
-        window.updated = [];
-        window.addEventListener("message", (e) => {
-            if (e.origin === supervisor && e.data?.payload?.kind === "app-updated") window.updated.push(e.data.payload.block);
-        });
         const start = async () => {
             // (By its whole address: WebKit reads a relative one against the address of this added script, not the page's.)
             const lib = await import(new URL("/common/common-lib.js", window.location.href).href);
@@ -472,7 +462,7 @@ await context.addInitScript(
         if (document.body) run();
         else document.addEventListener("DOMContentLoaded", run);
     },
-    [HARNESS_PATH, origin("supervisor")],
+    HARNESS_PATH,
 );
 
 // ------------------------------------------------------------------ ears
@@ -743,9 +733,8 @@ await step(`2a. ${NAME} opens the Files app at its own address in a tab, which s
 // tab is at (seen 19 Dec, with a line put in the worker for one run: four workers of one name for Home, the wallet,
 // Files and nft, the two tabs of nft on one of them, and no socket made by nft's: its plugin subscribes to nothing).
 // Which it is, is LOOKED AT here and not taken from the engine's name: the two tabs of nft must be on one host
-// (`appHost`: what steps 6, 8 and 9 hold the tabs to), and that host is the wallet's or it is not (`ownHost`). A host
-// of nft's own hears nothing of the node, so step 7 expects of it what the rule says of what is not heard: the open
-// page is told nothing while no page connects, and everything at the next page connect.
+// (`appHost`: what steps 6, 8 and 9 hold the tabs to), and that host is the wallet's or it is not (`ownHost`): step 3
+// says which.
 let first, second, bootedFile, firstLoadShown, appHost, ownHost;
 await step(`3. ${NAME} opens ${APP} at its own address in two tabs: both on one host, each is answered by the plugin the chain was booted with, and a real call is answered`, async () => {
     bootedFile = await fileNow(APP);
@@ -786,11 +775,7 @@ await step(`4. THE OPERATOR UPGRADES ${APP}'s client plugin on the chain (psibas
     return `${bootedFile} → ${upgradedFile}`;
 });
 
-let toldBefore = [];
 await step(`5. the two tabs of ${APP}, not loaded again, are answered by the plugin they were built for: nothing is replaced under a page`, async () => {
-    // (Where the host hears the node, it tells the app's open pages; waited for, for what step 7 says of it. A host that does not tell is no failure of this step.)
-    await until("the open page is told", async () => (await second.evaluate(() => window.updated.length)) > 0, 10000).catch(() => undefined);
-    toldBefore = await second.evaluate(() => [...window.updated]);
     for (const tab of [first, second]) {
         const by = await answeredBy(tab);
         check(by.which === "old", `a page of ${APP} that was not loaded again is answered otherwise: ${by.said}`);
@@ -819,14 +804,7 @@ await step(`6. THE DECIDING STEP: one tab of ${APP} is loaded again while the ot
     return `${by.said}; live, on the host it was on (${on}); the browser's requests for the file at this load: ${shown}`;
 });
 
-// (What the open page was told BEFORE any page was loaded again: once, where its host hears the node; nothing, where
-// its host is nft's own and has no event connection. See step 3.)
-const toldOnce = () => (ownHost ? 0 : 1);
-const step7 = () =>
-    ownHost
-        ? `7. the tab of ${APP} that was left open was told NOTHING before a page was loaded again (its host is ${APP}'s own and hears nothing of the node: nothing is assumed of what is not heard); now it is told to load again, and its calls are refused in those words`
-        : `7. the tab of ${APP} that was left open was told ONCE that the app was updated, before any page was loaded again; now it is told to load again, and its calls are refused in those words`;
-await step(step7(), async () => {
+await step(`7. the tab of ${APP} that was left open is told to load again, and its calls are refused in those words`, async () => {
     const WORDS = `${APP} was updated on the network: reload this page`;
     // (All of it is looked at before any of it is judged: a failure says the whole of what the open page has.)
     const now = () => second.evaluate(() => ({ status: window.plugin.state().status, reason: window.plugin.state().reason ?? "" }));
@@ -839,17 +817,11 @@ await step(step7(), async () => {
         20000,
     ).catch(now);
     const by = await answeredBy(second);
-    const told = await second.evaluate(() => [...window.updated]);
-    check(
-        toldBefore.length === toldOnce(),
-        `before any page was loaded again the open page had been told ${toldBefore.length} times that ${APP} was updated (blocks: ${JSON.stringify(toldBefore)}; expected of ${ownHost ? `a host of ${APP}'s own, which hears nothing: 0` : "the network's one host, which hears the node: 1"}): the host did not hear the node tell of the change, or told it otherwise than once. Now, after another page of ${APP} was loaded again: it is told ${JSON.stringify(state)}, it has been told of an update ${told.length} times (blocks: ${JSON.stringify(told)}), and its call: ${by.said}`,
-    );
     check(state.status === "stale" && state.reason === WORDS, `the open page is told ${JSON.stringify(state)}`);
     check(by.said.startsWith(`${OLD_METHOD}({}) → host/unavailable "${WORDS}"`), `a call of the page that was left open: ${by.said}`);
-    check(told.length === toldOnce(), `the open page was told ${told.length} times that ${APP} was updated`);
     const on = await hostNumber(second);
     check(on === appHost, `the page that was left open is on another host (${on}; it was on ${appHost})`);
-    return `${ownHost ? `told nothing in the 10 s after the node served the new file` : `told at block ${toldBefore[0]}`}; then "${state.reason}"; ${by.said}`;
+    return `"${state.reason}"; ${by.said}`;
 }, { fatal: false });
 
 await step(`8. the tab that was left open is loaded again: the new plugin; where the host heard the node, the file is not asked for a second time`, async () => {

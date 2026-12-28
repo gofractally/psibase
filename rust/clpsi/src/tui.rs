@@ -4,6 +4,7 @@
 //! Interactive, on the real terminal with crossterm; or headless, for tests
 //! and scripts: a list of keys in, the screen as text out.
 
+use crate::driver::renewal::KeyTrial;
 use crate::driver::{Answer, Driver};
 use crate::screen::{self, Chrome, Grid};
 use crate::views::SeatId;
@@ -41,15 +42,17 @@ pub enum Seat {
 
 impl Seat {
     /// A session in this process. `first`: the app to open at once; none:
-    /// the home screen.
+    /// the home screen. `trial`: as [`App::new`] has it.
     pub fn local(
         mut driver: Driver,
         first: Option<&str>,
         available: Vec<String>,
+        trial: KeyTrial,
         network: &str,
         size: (u16, u16),
     ) -> Result<Seat> {
-        let mut app = App::new(&mut driver, 0, first.is_some(), available, network, size);
+        let named = first.is_some();
+        let mut app = App::new(&mut driver, 0, named, available, trial, network, size);
         app.first(&mut driver, first)?;
         Ok(Seat::Local(app, driver))
     }
@@ -226,12 +229,16 @@ impl App {
     /// Nothing here can fail: whoever holds the driver's plugins beyond one
     /// terminal (a broker process) has the driver back from
     /// [`App::leave`] when the first app does not open.
-    /// `named`: an app was asked for by name (`clpsi <app>`).
+    /// `named`: an app was asked for by name (`clpsi <app>`). `trial`:
+    /// what the list `available` was made from says of the trial of the
+    /// session's key, which is made here ([`Driver::check_key`]); no list
+    /// was made: due.
     pub fn new(
         driver: &mut Driver,
         seat: SeatId,
         named: bool,
         available: Vec<String>,
+        trial: KeyTrial,
         network: &str,
         size: (u16, u16),
     ) -> App {
@@ -248,7 +255,7 @@ impl App {
         let direct = named && home.is_none();
         // A terminal is open: a view can be brought to the front.
         driver.terminal(seat).can_present = true;
-        driver.check_key();
+        driver.check_key(trial);
         App {
             seat,
             headless: None,
@@ -291,6 +298,16 @@ impl App {
         Ok(())
     }
 
+    /// The home screen's list ended before its last candidate, in the
+    /// sign-in ([`Driver::with_a_view`]): its sentence, said on the frame
+    /// once. (After [`App::first`]: an app that comes to the front takes
+    /// what the frame said before it.)
+    pub fn list_ended(&mut self, sentence: Option<String>) {
+        if let Some(sentence) = sentence {
+            self.notice = format!("not every app is listed: {sentence}");
+        }
+    }
+
     /// Brings an app to the front, starting its client plugin and its view
     /// if this is the first time. What was in front stays live behind it.
     pub fn open(&mut self, driver: &mut Driver, service: &str) -> Result<()> {
@@ -298,9 +315,9 @@ impl App {
             let modules = (|| -> Result<_> {
                 let plugin = match driver.broker.has(service) {
                     true => None,
-                    false => Some(driver.apps.plugin(service)?.start()?),
+                    false => Some(driver.plugin(service)?.start()?),
                 };
-                Ok((plugin, driver.apps.view(service)?.start()?))
+                Ok((plugin, driver.view(service)?.start()?))
             })();
             let (plugin, view) = match modules {
                 Ok(modules) => modules,
@@ -691,7 +708,7 @@ impl App {
             if !self.open.iter().any(|open| *open == app) {
                 continue;
             }
-            match driver.apps.view(&app).and_then(|code| code.start()) {
+            match driver.view(&app).and_then(|code| code.start()) {
                 Ok(view) => {
                     driver.open_view(self.seat, &app, Box::new(view));
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
@@ -1976,6 +1993,19 @@ mod tests {
     use crate::views::tests::Fake;
     use psibase_client_plugin::host;
 
+    /// The terminal 1 of a test, at "psibase.test". No list of apps was
+    /// made for it: the trial of its key is due, as it always was.
+    fn a_terminal(driver: &mut Driver, named: bool, size: (u16, u16)) -> App {
+        let due = KeyTrial::Due;
+        App::new(driver, 1, named, Vec::new(), due, "psibase.test", size)
+    }
+
+    /// A session in this process on `driver`, the same, at its home screen.
+    fn a_seat(driver: Driver) -> Seat {
+        let due = KeyTrial::Due;
+        Seat::local(driver, None, Vec::new(), due, "psibase.test", (100, 30)).unwrap()
+    }
+
     fn press(app: &mut App, driver: &mut Driver, codes: &[&str]) {
         for code in codes {
             app.key(
@@ -2002,7 +2032,8 @@ mod tests {
         let (mut driver, _plugin, _home) = a_driver("tui-own-list", true);
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         let found = vec!["www".to_string(), "shop".to_string()];
-        let app = App::new(&mut driver, 1, false, found, "psibase.test", (100, 20));
+        let due = KeyTrial::Due;
+        let app = App::new(&mut driver, 1, false, found, due, "psibase.test", (100, 20));
         let shown = app.grid(&driver).to_text();
         let mut listed = app.available.clone();
         listed.sort();
@@ -2022,6 +2053,25 @@ mod tests {
         );
     }
 
+    /// THE HOME SCREEN'S LIST ENDED IN THE SIGN-IN: the person reads on the
+    /// frame that not every app is listed, and why, in the sentence the
+    /// list ended with. A list that reached its last candidate says
+    /// nothing. THE FAULT: a list that is short with no word of it.
+    #[test]
+    fn a_list_of_apps_that_ended_in_the_sign_in_says_so_on_the_frame() {
+        let (mut driver, _plugin, _home) = a_driver("tui-list-ended", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = a_terminal(&mut driver, false, (160, 20));
+        app.first(&mut driver, None).unwrap();
+        let says =
+            |app: &App, driver: &Driver, words: &str| app.grid(driver).to_text().contains(words);
+        app.list_ended(None);
+        let whole = says(&app, &driver, "not every app is listed");
+        app.list_ended(Some("the network no longer takes this sign-in".to_string()));
+        let ended = "not every app is listed: the network no longer takes this sign-in";
+        assert_eq!((whole, says(&app, &driver, ended)), (false, true));
+    }
+
     /// What clpsi tells of a transaction an app sent in the background is
     /// on this terminal's bars, the oldest first, until THE PERSON lets it
     /// go with the client's own key or a press on the title bar. Nothing an
@@ -2032,7 +2082,7 @@ mod tests {
         let (mut driver, _plugin, _home) = a_driver("tui-told", true);
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         // (Not opened for one app by name: the home key leads home here.)
-        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        let mut app = a_terminal(&mut driver, false, (100, 20));
         let view = Fake::default();
         driver.open_view(1, "shop", Box::new(view.clone()));
         app.open.push("shop".to_string());
@@ -2134,7 +2184,7 @@ mod tests {
         use crate::background::{Acted, Told};
         let (mut driver, plugin, _home) = a_driver("tui-told-question", true);
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
-        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        let mut app = a_terminal(&mut driver, false, (100, 20));
         let view = Fake::default();
         driver.open_view(1, "shop", Box::new(view.clone()));
         app.open.push("shop".to_string());
@@ -2205,7 +2255,7 @@ mod tests {
         use crate::signin::SignIn;
         let (mut driver, _plugin, _home) = a_driver("tui-signin-loop", true);
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
-        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        let mut app = a_terminal(&mut driver, false, (100, 30));
         let pending = |driver: &Driver| driver.wake_pending(1, SIGN_IN_WAKE);
         let limit = Duration::from_secs(10);
         let far = || Instant::now() + Duration::from_secs(300);
@@ -2317,7 +2367,7 @@ mod tests {
         let (mut driver, _plugin, home) = a_driver("tui-loop-rest", false);
         another_process_writes_the_session(&home, Some("alice"));
         driver.attend();
-        let mut seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+        let mut seat = a_seat(driver);
         let (terminal, mut events) = tokio::sync::mpsc::unbounded_channel();
         let (looped, polls) = Polled::of(async move {
             let mut out = Vec::new();
@@ -2351,7 +2401,7 @@ mod tests {
     async fn a_terminals_step_with_nothing_to_do_lasts_as_long_as_its_caller_said() {
         let (mut driver, _plugin, _home) = a_driver("tui-step-limit", true);
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
-        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        let mut app = a_terminal(&mut driver, false, (100, 30));
         app.after(&mut driver).await;
         let (began, limit) = (Instant::now(), Duration::from_millis(1500));
         assert!(!app.step(&mut driver, limit).await);
@@ -2383,7 +2433,7 @@ mod tests {
             let (mut driver, _plugin, home) = a_driver(name, false);
             another_process_writes_the_session(&home, Some("alice"));
             driver.attend();
-            let seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+            let seat = a_seat(driver);
             (seat, home)
         };
         // ANOTHER PROCESS SIGNS THE HOME OUT, and nobody touches this terminal. Its loop turns, for
@@ -2441,7 +2491,7 @@ mod tests {
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         // (The directory the terminal was started in: where its chooser opens.)
         driver.terminal(1).cwd = Some(dir.clone());
-        let mut app = App::new(&mut driver, 1, true, Vec::new(), "psibase.test", (100, 20));
+        let mut app = a_terminal(&mut driver, true, (100, 20));
         let view = Fake::default();
         driver.open_view(1, "shop", Box::new(view.clone()));
         app.front = Some("shop".to_string());
@@ -2557,6 +2607,7 @@ mod tests {
             1,
             false,
             listed.clone(),
+            KeyTrial::Due,
             "psibase.test",
             (100, 24),
         );
@@ -2781,7 +2832,15 @@ mod tests {
             crate::driver::tests::a_driver_at(dir, true, user, "shop");
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         let listed = vec!["shop".to_string(), "bank".to_string()];
-        let mut app = App::new(&mut driver, 1, false, listed, "psibase.test", (cols, 24));
+        let mut app = App::new(
+            &mut driver,
+            1,
+            false,
+            listed,
+            KeyTrial::Due,
+            "psibase.test",
+            (cols, 24),
+        );
         if back {
             driver.open_view(1, "shop", Box::new(Fake::default()));
             app.open = vec!["shop".to_string()];
@@ -3019,7 +3078,15 @@ mod tests {
             crate::driver::tests::a_driver_at(dir, true, "alice", "shop");
         driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         let listed = listed.iter().map(|app| app.to_string()).collect();
-        let mut app = App::new(&mut driver, 1, false, listed, "psibase.test", (100, 24));
+        let mut app = App::new(
+            &mut driver,
+            1,
+            false,
+            listed,
+            KeyTrial::Due,
+            "psibase.test",
+            (100, 24),
+        );
         for view in open {
             driver.open_view(1, view, Box::new(Fake::default()));
         }

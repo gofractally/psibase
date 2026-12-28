@@ -206,13 +206,40 @@ must sign in, any other request with an ended token is refused as one with no to
 **On the socket of `x-events`** there is no response header. A socket is somebody by a `token`
 message and by nothing else: nothing of the request that opens it is read for who it is, neither
 a cookie nor an `Authorization` header, so a socket that reads as an account keeps that
-account's token. The holder is told in one of two ways, with the same word, `invalid_token`:
+account's token. The holder is told in one of three ways, with the same word, `invalid_token`:
 
+- A socket is held to ONE token: the one of its last `token` message that the node took. When
+  that token ends while the socket is open, the node closes the socket, `4401` and
+  `invalid_token`, without waiting for the socket to ask anything
+  (https://github.com/gofractally/psibase/issues/3381):
+  - the token is given up (`POST /logout`, from anywhere): every socket held to it is closed
+    then, whether it is subscribed to anything or not;
+  - the account's number moves (its keys are replaced, it is paused or frozen, its auth
+    service is set): a socket that is subscribed to something and was bound under the number
+    as it was before is closed when the block that moves the number becomes the head. Of that
+    block it is sent nothing more from the transaction that moves the number on, whatever it
+    says meanwhile; what the block's earlier transactions said went out as they were applied.
+    The accounts service says the move in an event of its own (`AuthSeqMoved`), and the node
+    holds its sockets to that event; nothing is looked up for it;
+  - the token expires: the bound is kept with the socket, and a socket past it is closed when
+    the node next has something to send it, and is not sent it. Nothing closes it on a timer.
+
+  A close speaks of the token the socket is held to at that moment. A client that renews its
+  token on the living connection (a new token of the same account) is held to the renewed one
+  from then on; a token the node refuses leaves the socket's own in place.
+
+  One close is NOT `4401`. Where the chain goes on from another branch, the node closes each
+  socket whose token was looked at in a block of the branch that was left, with an ordinary
+  close: the code `1012` and the reason `branch switched`. What that look found is not true of
+  the chain any more, and nothing says that the token has ended: the client connects again, and
+  its token is looked at against the chain as it now is.
 - The token a socket keeps is looked at again each time the socket sends a message that brings
-  no token of its own and asks a subscription or a query. One that is no longer a session closes
-  the socket with a close code of its own, `4401`, and the reason `invalid_token`; nothing of
-  the message is applied, and the query is not answered as nobody first. The client signs in
-  again and opens a new socket. A message that only unsubscribes is applied without a look.
+  no token of its own and asks a subscription or a query, unless the message is refused for what
+  its page may ask (below): that refusal comes first, and looks at no token. A token that is no
+  longer a session closes the socket with a close code of its own, `4401`, and the reason
+  `invalid_token`; nothing of the message is applied, and the query is not answered as nobody
+  first. The client signs in again and opens a new socket. A message that only unsubscribes is
+  applied without a look.
 - A message that brings a `token` whose value is no session is refused whole. Nothing of it is
   applied: the socket keeps whom it was signed in as and what it was subscribed to, and no
   subscription is made. Where the message asks a query, the query is answered in the ordinary
@@ -222,6 +249,28 @@ account's token. The holder is told in one of two ways, with the same word, `inv
 The second is for a page whose apps share one socket: each app's own token comes with that
 app's query, and one app's ended token is not to close the feed of the others. That app signs
 in again and asks again on the same socket.
+
+**What a page may ask on that socket** is no matter of the token, and is decided before any
+token is looked at (https://github.com/gofractally/psibase/issues/3424). What a message asks of
+a service, by a query or by a subscribe, is asked by the page that opened the socket, which the
+node knows by the `Origin` of the opening request. It is held to the rule that page's own
+request to the service's host is held to: a page of one app's host may not ask another app's
+service. A message that names such a service is refused whole, and nothing of it is applied:
+
+- where it carries a query, the query is answered in the ordinary answer frame, under its own
+  number, with status `403` and the words of that rule as the body, and the socket stays open;
+- where it carries none, the socket is closed with a close code of its own, `4403`, and those
+  words as the reason.
+
+Signing in again changes nothing, and `4403` is not to be tried again: a client that takes it
+for a lost connection and comes back with the same subscriptions is closed again. The words
+name `/proxy/<service>/` on the page's own host. That is the road for a page's requests; no
+events come that way. An app's own page that opens a socket hears its own service and no other
+app's, and the chain's block events are among what it does not hear. What an app is shown of
+other services' events is decided by the supervisor, whose pages own the signed-in socket.
+Refused nothing are the supervisor's pages and those of the node's own services, a service's
+own page where it asks its own service, every page where it asks the supervisor's service, and
+a client that names no page.
 
 **Who is shown a token.** No app's service: the HTTP server service takes the authentication
 headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)
@@ -285,21 +334,32 @@ other account's:
 - The producers' joint account (`producers+3`) is entered by enough of the producers, each
   with its own account's keys. A change of the producers, or of a producer's keys, does not
   move the account's number.
-- What an open socket of `x-events` subscribed to before, while the socket keeps it. A
-  subscription reads as the account it was made under, and the token it was made under is not
-  looked at again for its sake: what was subscribed then goes on being delivered after the
-  token has ended (https://github.com/gofractally/psibase/issues/3381). The socket is closed
-  where it next asks a subscription or a query WITHOUT a token of its own, as said above. The
-  earlier subscriptions stay, with no look, where the socket afterwards only listens; brings
-  its tokens only WITH a query, a subscription or an unsubscribe (a query or a subscription
-  then reads as its own token's account, and what the socket had stays the old account's);
-  sends each query with a token of its own that has ended (answered `401`, the socket stays
-  open); or only unsubscribes from other services. None of these makes anything new in the old
-  account's name. They END where the socket is sent a token ALONE, a message with nothing else
-  in it (no query, no subscription and no unsubscribe), that makes it somebody else: the empty
-  token (signed out) or another account's. That message drops everything the socket was
-  subscribed to. A token that comes with an unsubscribe removes what the message names and
-  nothing more, and a token that comes alone and is of the same account drops nothing.
+- What an open socket of `x-events` subscribed to under ANOTHER TOKEN OF THE SAME ACCOUNT
+  than the one it is held to. A socket is held to one token, its last, and is closed when that
+  one ends (above). Where the socket has since been given another token of the account (the
+  socket of a page of many apps: each app's query comes with the person's token for that app),
+  the token an earlier subscription was made under is not looked at again for its sake: what
+  was subscribed then goes on being delivered after THAT token was given up or has expired,
+  for as long as the socket's own token is a session. The socket is the same account's still,
+  by a sign-in that has not ended, and a move of the account's number ends all of it.
+
+  A subscription does NOT outlive the socket being its account. A message after which the
+  socket is another account, a guest, or nobody (the empty token) drops every subscription made
+  as the account it was, whatever else the message carries: a query, a subscription, an
+  unsubscribe that names nothing. What a socket asked as nobody has two forms. A token sent
+  WITH a query, a subscription or an unsubscribe that makes the socket an account leaves what
+  the socket asked as nobody, which reads what is public. A token sent ALONE, a message with
+  nothing else in it, that makes the socket somebody else drops everything the socket was
+  subscribed to, what it asked as nobody too.
+- A socket that is subscribed to nothing when its account's number moves, or when its token
+  expires. It is sent nothing, and is closed where it next asks a subscription or a query.
+- A move of the number that the part of the node that delivers events did not see: in a block
+  it dropped under load, or in the blocks of a branch the node ran earlier and goes back to.
+  Every socket is told to read again and none is closed for it. A socket whose token ended
+  that way is closed where it next asks a subscription or a query.
+- On a node of the C++ program, until its part follows (`doc/consensus/cpp-follows.md`): a
+  socket whose account's number moved, or whose token expired, while it only listens. A token
+  that is given up closes its sockets there as well.
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 

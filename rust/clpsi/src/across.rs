@@ -104,6 +104,7 @@ impl Side {
             dev: setup.dev.clone(),
             node: args,
             home: setup.home.clone(),
+            nobody: false,
             running: Default::default(),
         };
         let mut driver = Driver::new(

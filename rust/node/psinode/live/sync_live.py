@@ -1366,7 +1366,10 @@ class Live(cc.Capture):
             2. what `transact::currentblock` returns: the block header;
             3. `verifysys`: its data has the transaction's id;
             4. `cpu-limit::getcputime` and the `usecpu...` call that
-               follows: the CPU time the node measured (subjective data);
+               follows: the CPU time the node measured (subjective data).
+               In `useCpuSys(user, amount_ns, proof_gas)` it is the
+               second argument; the account and the stated proof gas
+               are compared;
             5. `transact::kvNotify` for the status row (native database,
                a key of 3 bytes): the size of the row. From the block N
                that changes the producers until N is irreversible (N, N+1,
@@ -1456,8 +1459,15 @@ class Live(cc.Capture):
                 seqs.append(node['rawRetval'])
                 node['rawRetval'] = seq_masked(node['rawRetval'])
                 masked['tokens seq time'] = masked.get('tokens seq time', 0) + 1
-            if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
-                action['rawData'] = action['rawData'][:-16] + '<cpu time>'
+            # useCpuSys(user, amount_ns, proof_gas), packed: the size of
+            # the fixed part (1 byte), the account (8), the CPU time (8),
+            # the stated proof gas (8). Only the time is the node's. Data
+            # of another length is not masked, so a change of the action
+            # shows here as a difference.
+            if method.startswith('usecpu') and isinstance(action.get('rawData'), str) and len(action['rawData']) == 50:
+                raw = action['rawData']
+                action['rawData'] = raw[:18] + '<cpu time>' + raw[34:]
+                masked['usecpu time'] = masked.get('usecpu time', 0) + 1
             if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 48:
                 raw = action['rawData']
                 try:
