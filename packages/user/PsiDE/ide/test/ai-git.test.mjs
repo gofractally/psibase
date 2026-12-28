@@ -282,14 +282,14 @@ test("node and psidk read loose and packed histories without trusting ambient co
   await writeFile(join(source, "ui/style.css"), "user edit");
   assert.equal(native("status", "--porcelain"), "M ui/style.css");
   const clients = [[process.execPath, [join(sdk, "pside.mjs"), "agent"]]];
-  const psidk = join(sdk, "bin/psidk");
+  const psidk = process.env.PSIDK_BIN || join(sdk, "../psidk");
   if (
     await access(psidk).then(
       () => true,
       () => false,
     )
   )
-    clients.push([psidk, ["agent", "--sdk", sdk]]);
+    clients.push([psidk, ["agent"]]);
   for (const packed of [false, true]) {
     if (packed) {
       native("repack", "-a", "-d");

@@ -9,13 +9,13 @@ import { createProject } from "../project.mjs";
 import { createTree, home, readTree } from "../host.mjs";
 import { fingerprint } from "../files.mjs";
 
-const cli = process.env.PSIDK_VERIFY_BIN || join(home, "bin", "psidk");
+const cli = process.env.PSIDK_VERIFY_BIN || join(home, "../psidk");
 const root = await mkdtemp(join(tmpdir(), "pside-cli-"));
 const cache = join(root, "cache");
-const dir = join(cache, "compiler-v1");
+const dir = join(cache, "psidk-objects-v1");
 function invoke(...args) {
-  const capture = { ...process.env, PSIDE_CACHE_DIR: cache };
-  const child = spawnSync(cli, [...args, "--sdk", home], {
+  const capture = { ...process.env, WASM_TOOLKIT_CACHE_DIR: cache };
+  const child = spawnSync(cli, [...args], {
     env: capture,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -24,7 +24,7 @@ function invoke(...args) {
   assert.equal(child.status, 0, child.stderr + child.stdout);
   return child;
 }
-const run = (...args) => invoke(...args).stdout;
+const run = (...args) => invoke(...args)[args[0] === "build" ? "stderr" : "stdout"];
 async function usage() {
   return Promise.all(
     (await readdir(dir)).sort().map(async (name) => {

@@ -8,7 +8,7 @@
 - [The project agent](ide/AI-assistant.md) describes model connections, source access and reviewed drafts.
 - [The application test chain](test-chain/README.md) describes deterministic scenario testing against the bundled services.
 
-The [client plugin](client-plugin) and [terminal view](cli-view) supply the app commands. The separate [psidk tool](psidk) runs local development workflows. Home handles account and permission requests. Its offline launcher opens only the isolated local edition of PsiDE.
+The [client plugin](client-plugin) and [terminal view](cli-view) supply the app commands. The separate [native psidk](https://github.com/gofractally/psisdk/tree/codex/canonical-psidk) runs local development workflows. Home handles account and permission requests. Its offline launcher opens only the isolated local edition of PsiDE.
 
 To exercise the installed experience in a disposable browser profile, build the Home UI and use an uncompressed PsiDE site assembled with `--with-tools`. Set `PSIDE_SITE` to the absolute path of its `site` directory. From `packages/user/Home/ui` run `PSIDE_FULL=1 yarn node e2e/offline-ide.mjs`. The test stops the server and quits the browser before reopening offline. Use `WALK_BROWSER=webkit` for the other browser engine. The harness expects Playwright Core, the selected browser and a test certificate as shown in the test file.
 

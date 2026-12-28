@@ -3,7 +3,7 @@
 // BROWSER_RESULTS is the directory produced by tickets-lto-benchmark.mjs.
 // Runs are serial unless distinct subsets are launched in separate processes.
 // Rerun the same command to resume. Keep OUT_DIR outside the SDK and projects.
-// PSIDK_BIN overrides SDK_DIR/bin/psidk. Use --browser-wait SECONDS to change
+// PSIDK_BIN overrides SDK_DIR/../psidk. Use --browser-wait SECONDS to change
 // how long the runner waits for a concurrent editor export (default 1200).
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -38,7 +38,7 @@ assert(Number.isSafeInteger(timeout) && timeout >= 0);
 const load = (name) => import(pathToFileURL(join(sdkDir, name + ".mjs")).href);
 const { unpack } = await load("archive");
 const { fingerprint } = await load("files");
-const cli = resolve(process.env.PSIDK_BIN || join(sdkDir, "bin/psidk"));
+const cli = resolve(process.env.PSIDK_BIN || join(sdkDir, "../psidk"));
 const cases = join(out, "cases");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const cliSha256 = hash(await readFile(cli));
@@ -52,9 +52,7 @@ const identity = {
 };
 await mkdir(cases, { recursive: true });
 
-// psidk launches Node as a direct child. Compiler threads share that process,
-// so one RSS sample includes all workers without adding the same pages twice.
-// Polling gives a lower bound on peak RSS. Exclude psidk, the benchmark and ps.
+// Native compiler workers run in the psidk process.
 const ps = promisify(execFile);
 const sampleMs = 200;
 async function measure(args, dir) {
@@ -62,29 +60,25 @@ async function measure(args, dir) {
   const child = spawn(cli, [...args], {
     env: {
       ...process.env,
-      PSIDE_CACHE_DIR: join(dir, "cache"),
+      WASM_TOOLKIT_CACHE_DIR: join(dir, "cache"),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "", stderr = "", timer, stopped = false;
   child.stdout.setEncoding("utf8").on("data", (txt) => { stdout += txt; });
   child.stderr.setEncoding("utf8").on("data", (txt) => { stderr += txt; });
-  let peakRssBytes = null, rssSamples = 0, pid;
+  let peakRssBytes = null, rssSamples = 0;
   async function sample() {
     try {
-      const flags = pid ? ["-p", pid] : ["-ax"];
-      const { stdout } = await ps("/bin/ps", [...flags, "-o", "pid=,ppid=,rss="]);
+      const flags = ["-p", String(child.pid)];
+      const { stdout } = await ps("/bin/ps", [...flags, "-o", "pid=,rss="]);
       for (const line of stdout.trim().split("\n")) {
-        const [id, parent, rss] = line.trim().split(/\s+/);
-        if (Number(parent) !== child.pid || !(Number(rss) > 0)) continue;
-        pid = id;
+        const [id, rss] = line.trim().split(/\s+/);
+        if (Number(id) !== child.pid || !(Number(rss) > 0)) continue;
         peakRssBytes = Math.max(peakRssBytes ?? 0, Number(rss) * 1024);
         rssSamples++;
       }
-    } catch {
-      // A short-lived child can exit before ps runs. Rediscover the PID.
-      pid = undefined;
-    }
+    } catch { /* The last sample may race process exit. */ }
     if (!stopped) timer = setTimeout(sample, sampleMs);
   }
   const monitor = ["darwin", "linux"].includes(process.platform);
@@ -101,7 +95,7 @@ async function measure(args, dir) {
   await writeFile(join(dir, "stderr.log"), stderr);
   assert.equal(status[0], 0, (stderr || stdout || String(status[1])).slice(-1400));
   if (monitor) assert(rssSamples, "No compiler RSS samples. Check /bin/ps.");
-  return { stdout, stats: { elapsedMs, peakRssBytes, rssSamples, sampleMs } };
+  return { stdout: args[0] === "verify" ? stdout : stderr, stats: { elapsedMs, peakRssBytes, rssSamples, sampleMs } };
 }
 
 async function waitForZip(path) {
@@ -149,7 +143,7 @@ async function compareBuild(dir, stdout, ref) {
   compareFiles(files, ref.files);
   const digest = await fingerprint(files);
   assert.equal(digest, ref.proof.bundle);
-  assert.equal(stdout.match(/Release ([a-f0-9]{64})/)?.[1], digest);
+  assert.equal(stdout.match(/\d+ files +([a-f0-9]{64})/)?.[1], digest);
   const zip = await pack(sdkDir, files);
   assert(zip.equals(ref.zip), "Canonical psidk ZIP differs from PsiDE");
   await writeFile(join(dir, "cli.zip"), zip);
@@ -233,7 +227,7 @@ async function run(language, jobs, mode) {
     const dir = await mkdtemp(join(out, "." + label + "-"));
     console.log(new Date().toISOString(), label, dir);
     const inputs = join(referenceDir, language);
-    const args = [mode, "--sdk", sdkDir];
+    const args = [mode];
     if (jobs !== "auto") args.push("-j", String(jobs));
     const verify = mode === "verify";
     const ref = verify ? await reference(language) : null;

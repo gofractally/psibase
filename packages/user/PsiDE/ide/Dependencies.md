@@ -45,10 +45,10 @@ Local crates may depend on other relative path crates, declare simple features a
 
 ## Commands
 
-From the prepared PsiDE directory, set `PSIDK_SDK` to its absolute path. Use a fresh directory for each output. A project can also be a built folder containing its complete `source/` tree.
+Run these commands from the SDK’s `ide` folder with the installed native `psidk` on your path. Use a fresh directory for each output. A project can also be a built folder containing its complete `source/` tree.
 
 ```sh
-export PSIDK_SDK="$PWD"
+export PSIDK_HOME="$(cd .. && pwd)"
 psidk deps list examples/tickets
 psidk deps check examples/tickets --report json
 psidk deps bindings examples/tickets --account tokens --out ../tokens-api

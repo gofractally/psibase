@@ -92,8 +92,6 @@ try {
               [
                 "verify",
                 name + ".zip",
-                "--sdk",
-                home,
                 "--report",
                 "json",
               ],

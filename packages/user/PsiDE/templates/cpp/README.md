@@ -31,12 +31,12 @@ Use one resolution for all screenshots, either 750 × 1334 for mobile or 1280 ×
 
 Use **Release ZIP**, then **Verify** in PsiDE. Every release includes the full project under `source/`. Check for private data before sharing. Git history is optional. Keep the SDK lock with your source.
 
-To run the same build in a terminal, use Node 22.13+ and a matching clpsi. Set `PSIDE` to the absolute path of your trusted SDK. From this project directory, choose a new output directory.
+Use the installed native `psidk` from the project root. Build and verification need only the SDK. Browser tests use Chrome or Chromium.
 
 ```sh
-node --test tests/*.test.mjs
-psidk build . --sdk "$PSIDE" --out ../__ACCOUNT__-release
-psidk verify ../__ACCOUNT__-release --sdk "$PSIDE" --report json
+psidk test .
+psidk build . --out ../__ACCOUNT__-release
+psidk verify ../__ACCOUNT__-release --report json
 ```
 
 ## Publish from Home

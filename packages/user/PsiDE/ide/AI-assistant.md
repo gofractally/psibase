@@ -96,21 +96,21 @@ All four cloud providers and compatible local chat endpoints receive function sc
 
 ## Use the same tools from psidk
 
-From this PsiDE folder with Node 22.13+ and a matching psidk on your PATH, run these commands. Only the final example calls an AI model.
+Run these commands from the installed SDK’s `ide` directory. Only the final example calls a model.
 
 ```sh
-psidk agent --sdk "$PWD" --tool tools
-psidk agent --sdk "$PWD" --project examples/tickets --tool exec_command --query "rg --files -g '*.rs' | head"
-psidk agent --sdk "$PWD" --project examples/tickets --tool read_file --path pside.json --line 1 --lines 12
-psidk agent --sdk "$PWD" --project examples/tickets --tool dependencies --action check
-psidk agent --sdk "$PWD" --project examples/tickets --tool dependencies --action bindings --account tokens --language cpp
-psidk agent --sdk "$PWD" --project examples/tickets --tool typecheck
-psidk agent --sdk "$PWD" --project examples/tickets --tool verify
-psidk agent --sdk "$PWD" --tool apps --query tokens
-psidk agent --sdk "$PWD" --tool docs --account contacts
-psidk agent --sdk "$PWD" --project examples/tickets --tool rg --query request_payment
-psidk agent --sdk "$PWD" --network https://your-network --tool example --account tickets
-psidk agent --sdk "$PWD" --network https://your-network --output ../my-app --model studio 'Build an event calendar with tests'
+psidk agent --tool tools
+psidk agent --project examples/tickets --tool exec_command --query "rg --files -g '*.rs' | head"
+psidk agent --project examples/tickets --tool read_file --path pside.json --line 1 --lines 12
+psidk agent --project examples/tickets --tool dependencies --action check
+psidk agent --project examples/tickets --tool dependencies --action bindings --account tokens --language cpp
+psidk agent --project examples/tickets --tool typecheck
+psidk agent --project examples/tickets --tool verify
+psidk agent --tool apps --query tokens
+psidk agent --tool docs --account contacts
+psidk agent --project examples/tickets --tool rg --query request_payment
+psidk agent --network https://your-network --tool example --account tickets
+psidk agent --network https://your-network --output ../my-app --model studio -- 'Build an event calendar with tests'
 ```
 
 For a single patch, pass `--tool apply_patch --query "$(cat edit.patch)" --project DIR --output NEW_DIR`. Choose a new output directory outside the source. The CLI exposes single Git reads as `git-status`, `git-diff`, `git-branches`, `git-log` and `git-show`. Git writes and dependency edits in the agent loop stay in the reviewed copy. Add `--network https://your-network` to query that catalog. Without this option the SDK catalog is used. The shared JavaScript module handles host calls and model requests. The pinned Wasm tools execute compilation and sandbox services.
@@ -139,7 +139,7 @@ The agent works in memory until you review the result and **open the draft as a 
 
 ### Inspect the same local history from psidk
 
-Set `PSIDK_SDK` to the absolute path of the prepared SDK. For a working checkout with a `pside.json` file, try these commands.
+Use the installed native `psidk` or set `PSIDK_HOME` to the installation root containing `ide/`. For a working checkout with a `pside.json` file, try these commands.
 
 ```sh
 psidk agent --project ./hall --tool git-status

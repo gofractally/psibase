@@ -46,11 +46,11 @@ The SDK resolves the eight locked package manifests, compiles the local Rust cod
 
 Editing dependencies or adding build scripts requires a different SDK profile. This project is designed for the trusted PsiDE SDK. The locked dependencies, including external Psibase APIs, are in that SDK. Keep the project’s `pside.lock` when exporting or importing it. No Git checkout is required.
 
-From a full PsiDE SDK directory with Node 22.13+ and a matching clpsi, use a new output folder.
+From the `ide` folder of a full PsiSDK installation, use the installed native `psidk` and a new output folder.
 
 ```sh
-psidk build examples/tickets --out ../tickets-release --sdk "$PWD"
-psidk verify ../tickets-release --sdk "$PWD" --report json
+psidk build examples/tickets --out ../tickets-release
+psidk verify ../tickets-release --report json
 ```
 
 To validate exactly what you exported, give **Verify → Release ZIP** or the terminal verifier that ZIP. Reproducibility applies to this particular SDK and release. Deploying server code, upgrading a live chain and authorizing real transactions are separate operations.

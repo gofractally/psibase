@@ -29,25 +29,22 @@ clpsi pside new venue --template cpp -o venue.zip
 clpsi pside new desk --template react -o desk.zip
 ```
 
-The [terminal plugin](../README.md#terminal-commands) creates starters, checks project inputs, runs scenarios and previews releases. The web editor handles editing, commits, compiling and reviewed publication. The standalone HTML can read public App Store releases on request. It has no wallet or deployment authority. Use the separate [psidk tool](../psidk) for local compilation, verification and browser tests.
+The [terminal plugin](../README.md#terminal-commands) creates starters, checks project inputs, runs scenarios and previews releases. The web editor handles editing, commits, compiling and reviewed publication. The standalone HTML can read public App Store releases on request. It has no wallet or deployment authority. Use the separate [native psidk](https://github.com/gofractally/psisdk/tree/codex/canonical-psidk) for local compilation, verification and browser tests.
 
 ## Local test chain
 
-Select **Tickets** for the interactive Home session. **Test UI** exercises the browser project’s `tests/home.json`. The interactive session uses the Home carrier, ClientHost, supervisor, Tickets, NFT and Tokens plugins and local LiveQuery updates. It adds the pinned HTTP, Accounts, NFT and Tokens query services to the portable kit. App transport, identity, decision screens, blocks and camera hardware are simulated. One account is active at a time. For headless UI checks run `psidk test-ui examples/tickets --sdk "$PWD"` with Node, Playwright Core and a matching Chromium installation.
+Select **Tickets** for the interactive Home session. **Test UI** exercises the browser project’s `tests/home.json`. The interactive session uses the Home carrier, ClientHost, supervisor, Tickets, NFT and Tokens plugins and local LiveQuery updates. It adds the pinned HTTP, Accounts, NFT and Tokens query services to the portable kit. App transport, identity, decision screens, blocks and camera hardware are simulated. One account is active at a time. For headless UI checks run `psidk test-ui examples/tickets` with Chrome or Chromium installed.
 
 Select **Test chain → Run tests** for Tickets. Use **Edit in Tickets** to open the script. The selector lists the active project’s tests/chain.json and tests/NAME.chain.json scripts. Choose branch.chain.json to try a checkpoint, an account change and a PQL assertion. Read [the scripting guide](examples/tickets/tests/README.md).
 
-With the matching command plugin installed, use `clpsi pside test tickets` or `clpsi pside test file tests/chain.json --report json`. For a disconnected run with an existing clpsi executable, extract the source or CLI archive and use these commands from its root. They need no node, JavaScript runtime or login.
+With the matching command plugin installed, use `clpsi pside test tickets` or `clpsi pside test file tests/chain.json --report json`. For offline scenarios in a checkout, use the native SDK directly.
 
 ```sh
-export PATH="$PWD/bin:$PATH"
-sh test-chain.sh
-sh test-chain.sh file examples/tickets/tests/chain.json --report json
-sh test-chain.sh file examples/tickets/tests/branch.chain.json
-sh test-chain.sh file test/profiles-chain.json
+psidk test examples/tickets --json
+psidk test examples/tickets --suite tests/branch.chain.json
 ```
 
-The launcher invokes clpsi with a temporary unsigned profile and a disconnected transport. It deletes the temporary profile when done. A local test never borrows your current account, signs a transaction or publishes a package.
+Local scenarios use an isolated ledger and require no chain sign-in.
 
 The web worker and the terminal plugin use the same Rust interpreter and locked 0.29.0 test kit. A native psitest chain supplies the 197-row starting point at block 45. The lock covers 11 service code hashes and 5 action schemas from a local package mirror. Each run compares the native code identities before execution. The supplied reference covers 22 transactions, 97 Tickets, NFT and Tokens row changes, 59 application events and 12 packed query responses. The scanner also makes a fresh PQL read, bringing the total to 13. The reference is included in the kit fingerprint. The host comparison digest covers the kit, service list, final rows, events and execution results.
 
@@ -81,7 +78,7 @@ Choose **Prompt lab → Build example → Test UI** to build One Seat and run th
 
 For a Rust or C++ starter named `my-hall`, edit `services/my_hall.rs` or `services/my_hall.cpp` and `ui/MyHall.tsx`. The account remains `my-hall` in both manifests. The `components` list in `pside.json` identifies the browser Wasm module and UI in Application View. The build writes the public package and its source snapshot separately from the working tree.
 
-Use **Test UI** to exercise `tests/ui.json`. For the same checks in psidk, run `psidk test-ui /path/to/my-hall --sdk "$PWD" --report json` from the SDK folder with Node 22.13+, Playwright Core and Chromium. Review `AGENTS.md`, update the policy in `ui/_csp` and `psibase.json`, and replace the artwork, screenshots, profile, listing and terms in `appstore/` before publishing.
+Use **Test UI** to exercise `tests/ui.json`. For the same checks in psidk, run `psidk test-ui /path/to/my-hall --report json` with Chrome or Chromium installed. Review `AGENTS.md`, update the policy in `ui/_csp` and `psibase.json`, and replace the artwork, screenshots, profile, listing and terms in `appstore/` before publishing.
 
 Every starter includes a README, tests, project settings, SDK lock, frontend, site policy, profile, icon, listing and terms. Replace the sample content. Review the complete release directory before sharing it. The examples also include Tickets, which uses a separate locked Cargo profile to compile its three services, client plugin, CLI view, ten schema files, four PQL queries and React UI. See [the dependency pack](prepare-cargo-sdk.md) for the network maintainer workflow. The example supports its pinned dependency graph. Adding dependencies or arbitrary build scripts requires a new profile.
 
@@ -147,7 +144,7 @@ The list merges application component declarations, the dependencies and reasons
 
 ## How builds work
 
-PsiDE and `psidk` share a JavaScript build driver. The project’s `pside.json` selects a recipe. The driver hashes the installed SDK inputs and checks them against `pside.lock` before using the persistent cache. The browser runs the driver in a worker. The CLI runs it in a restricted Node process. Both execute the same Wasm compilers against a virtual filesystem.
+The project’s `pside.json` selects a recipe. PsiDE schedules builds in browser workers. Native `psidk` schedules them in Rust, runs the same pinned Wasm compilers through Wasmtime and embeds V8 for the SDK’s validators and frontend tools. Both paths check `pside.lock` before using cached compiler outputs.
 
 * **Rust** uses a Cargo-compatible subset. SDK preparation resolves the external crates and features. The driver checks each Cargo manifest against that graph, orders the local crates, and runs `rustc` and its procedural macros. Adding new dependencies or changing features requires a new graph. General Cargo workspaces and arbitrary `build.rs` scripts are unsupported.
 * **C++** uses Clang and the Wasm linker directly. The standalone template builds a freestanding module. For Tickets, Clang and wasm-ld build the service using the pinned PSIDK headers and libraries. There is no CMake configure step.
@@ -171,21 +168,21 @@ The destination must be new. The runner records clean build times, worker counts
 
 ## Parallel builds and verification in psidk
 
-Run these commands inside the prepared `ide` directory. Omit `-j` to let psidk choose a worker limit. Set `-j 1` for serial execution or pass `--jobs N` to select an explicit limit from 1 to 256.
+Run these commands inside the prepared `ide` directory. Omit `-j` to let psidk choose a worker limit. Set `-j 1` for serial execution or pass `--jobs N` to select an explicit limit from 1 to 64.
 
 ```sh
-psidk build examples/tickets --sdk "$PWD" --out ../tickets
-psidk build examples/tickets --clean -j 4 --sdk "$PWD" --out ../tickets-clean
-psidk verify ../tickets-clean --sdk "$PWD" -j 8 --report json
+psidk build examples/tickets --out ../tickets
+psidk build examples/tickets --clean -j 4 --out ../tickets-clean
+psidk verify ../tickets-clean -j 8 --report json
 ```
 
-Automatic selection caps the number of available CPUs at 12, reserves 2 GiB of available memory and budgets another 3 GiB per job. It uses one job when it cannot determine memory availability. An explicit override bypasses this estimate. Use a lower limit when memory is tight.
+Automatic selection uses up to three logical CPUs. Set `PSIDE_BUILD_THREADS` or pass `-j N` to override it. Use a lower limit when memory is tight.
 
 For Cargo projects, `limit` is the maximum number of simultaneous jobs. `peak` counts concurrently dispatched compiler and optimizer calls, excluding cache hits. `fallbacks` counts failed worker dispatches that were retried locally. These fields are also under `jobs` in the verification JSON. Each worker receives a private virtual filesystem. Only the parent writes cache entries or release files. An older SDK without the restricted worker protocol uses serial mode by default.
 
 A job can start once its dependencies finish. Tickets generates schemas from the first API pass. Its servers can link while the API recompiles with these schemas. The plugin and CLI wait for that second pass. Even on a many-core host this graph has at most five simultaneous final targets. Single-threaded linkers and a stable output order preserve release bytes. Verification bypasses the compiler cache at every setting.
 
-To reproduce the worker benchmark, export both browser releases with the LTO comparison above. Then run the benchmark on the same projects. These results include elapsed time, observed concurrency, release hashes and, on macOS and Linux, sampled peak RSS for the Node compiler process.
+To reproduce the worker benchmark, export both browser releases with the LTO comparison above. Then run the benchmark on the same projects. These results include elapsed time, observed concurrency, release hashes and, on macOS and Linux, sampled peak RSS for the native compiler host.
 
 ```sh
 node test/tickets-jobs-benchmark.mjs "$PWD" ../tickets-results ../tickets-jobs
@@ -197,7 +194,7 @@ Use `--jobs 1,2,4,8,12,18,auto`, `--languages rust,cpp` or `--modes build,verify
 
 Builds and AI build/test tools reuse successful compiler outputs across sessions. The log shows hits and misses. Keys include the verified SDK, command, environment and relevant inputs. Rust tracks files actually read, including macro inputs, plus file sizes observed through metadata and the set of available project and generated paths. C++ keys include all mounted sources and headers. The optimizer uses the linked module bytes. The worker also keeps the last service build in memory for UI-only changes.
 
-Browser storage uses IndexedDB for the current origin. The CLI uses the platform cache directory under `PsiDE/compiler-v1`. To relocate it, set `PSIDE_CACHE_DIR` to an absolute directory outside the project and SDK. Each store retains up to 256 MiB or 2,048 entries and evicts the least recently used entries first. Cached artifacts may contain source strings and paths. They stay local and separate from project snapshots. If storage is unavailable, builds can still run.
+The browser stores compiler products in IndexedDB. The native CLI stores them under `psidk-objects-v1` in its private cache. Set `WASM_TOOLKIT_CACHE_DIR` to an absolute path outside the project and SDK to relocate that cache. Compiler products can include source strings and paths.
 
 Choose **Editor settings → Clean build** to bypass both caches once. **Clear cache and rebuild** removes all projects’ compiler entries for this browser origin and repopulates the current build. The CLI equivalents are `psidk build ... --clean` and `psidk build ... --clear-cache`.
 
@@ -260,11 +257,11 @@ Compare the same user actions on the same starting state. Check the first load s
 
 ### Run from psidk
 
-Use a trusted, prepared IDE directory as the SDK. From that directory run the following commands with Node.js 22.13 or newer, Playwright Core and Chromium installed. For installations outside the project, set `PLAYWRIGHT_CORE` to the package directory and `CHROME` to the browser executable.
+From the SDK’s `ide` folder, use the installed native CLI with Chrome or Chromium. Set `CHROME` to an absolute executable path for a nonstandard installation.
 
 ```sh
-psidk efficiency --sdk "$PWD" templates/funding --report json
-psidk efficiency --sdk "$PWD" examples/tickets
+psidk efficiency templates/funding --report json
+psidk efficiency examples/tickets
 ```
 
 The runner compiles the project and drives the Home scenario in `tests/home.json` on a disposable chain. It fails if no service measurements are available. `psidk test-ui` includes measurements with the test result. For a controlled comparison of both apps, use `node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE` with two compiled release directories. Build each Tickets revision with `--clean`, the same SDK and the same language. To use the original Funding schema append `--baseline` after both release directories. The benchmark requires the Tickets source lock to match this SDK and reports the implementation, module hashes and sizes. Compare the same modules with the same compressor. The bundled native replay fixture uses a separate compiler configuration.
@@ -277,12 +274,12 @@ With Playwright Core, Chromium and WebKit available, run `node test/chain-browse
 
 ## Rebuild and check the complete Tickets release
 
-From this directory use Node 22.13+ and the included Apple silicon executable, or a matching build of psidk. Use an empty parent folder for test output. The following checks also use Playwright Core with Chromium and WebKit.
+Use native `psidk` for both terminal commands. The additional maintainer scripts below use Node, Playwright Core and matching browsers.
 
 ```sh
 mkdir ../cargo-qa
-psidk build examples/tickets --out ../cargo-qa/release --sdk "$PWD"
-psidk verify ../cargo-qa/release --sdk "$PWD" --report json > ../cargo-qa/psidk.json
+psidk build examples/tickets --out ../cargo-qa/release
+psidk verify ../cargo-qa/release --report json > ../cargo-qa/psidk.json
 node test/macro-browser.mjs
 CHAIN_SHOTS=../cargo-qa node test/cargo-browser.mjs chromium ../PsiDE.html
 CHAIN_SHOTS=../cargo-qa node test/cargo-browser.mjs webkit ../PsiDE.html
@@ -299,10 +296,10 @@ The comparison checks the entire folder, all three verification reports, all fiv
 Copy `examples/tickets` to a second working directory and set its `implementation` to `cpp` in `pside.json`. One way to do this is to switch the service in PsiDE and unzip **Source**. From the SDK folder, build and verify both working directories in separate locations.
 
 ```sh
-psidk build examples/tickets --sdk "$PWD" --out ../rust-release
-psidk build ../tickets-cpp --sdk "$PWD" --out ../cpp-release
-psidk verify ../rust-release --sdk "$PWD"
-psidk verify ../cpp-release --sdk "$PWD"
+psidk build examples/tickets --out ../rust-release
+psidk build ../tickets-cpp --out ../cpp-release
+psidk verify ../rust-release
+psidk verify ../cpp-release
 node test/tickets-parity.mjs ../rust-release ../cpp-release
 ```
 
@@ -346,27 +343,26 @@ The type import generates no runtime code or permissions. A client plugin still 
 Use `typecheck` for project diagnostics and `intellisense` for symbol queries. Positions accept one-based line and column or a zero-based UTF-16 offset. Rename returns proposed edits for review. On the command line, point `SDK` at a prepared installation and run these commands from this project.
 
 ```sh
-psidk agent --sdk "$SDK" --project . --tool typecheck
-psidk agent --sdk "$SDK" --project . --tool intellisense \
+psidk agent --project . --tool typecheck
+psidk agent --project . --tool intellisense \
   --query '{"kind":"diagnostics","path":"ui/desk.mts"}'
 ```
 
 ## Run project tests from a terminal
 
-From the checkout, use a matching local SDK with the browser test driver. The native host selects the SDK and runs its existing Node adapter. Both entry points run the same test session as the editor’s Tests tab.
+The native runner uses a local Wasm ledger. Project test suites and Home previews run in Chrome or Chromium with a temporary profile.
 
 ```sh
 psidk test .
 psidk test . --list
-psidk test . --browser webkit --json
+psidk test . --browser chromium --json
 psidk test . --all
 psidk test . --ui
 psidk audit .
-pside test .
 ```
 
-Use `--suite NAME` or `--suite NAME --case NAME` with exact names from `--list`. Use `--all` for nested project suites. Run `--ui` separately for a project with a Home or UI script. The default engine is Chromium. Use `--json` or `--report json` for automation. A test command returns 0 for success, 1 for failed checks and 2 for configuration or runner errors.
+Use `--suite NAME` or `--suite NAME --case NAME` with exact names from `--list`. Use `--all` for nested project suites. Run `--ui` separately for a project with a Home or UI script. The default engine is Chromium. Use `--json` or `--report json` for automation. A failed test or an invalid invocation returns a nonzero exit status.
 
-Use an SDK with Playwright Core and an installed matching browser, or set `PLAYWRIGHT_CORE` to the absolute directory of a trusted installation and `CHROME` or `WEBKIT` to a trusted executable. The test command downloads nothing. For another trusted SDK, add `--sdk /absolute/path/to/ide` to the native command. Never select an unreviewed project directory as the SDK. A bare app name in the native test command may resolve to a legacy plugin scenario. Use an explicit directory for local projects.
+Set `CHROME` to an absolute Chrome or Chromium executable path to override browser detection. Chain-only tests need no browser. Use `PSIDK_HOME` to select a matching installation root containing `ide/`.
 
-Each run starts a disposable browser. Project checks use the editor’s test sandbox and its local Wasm ledger. The UI scenario drives a separate editor context. Browser requests are restricted to local SDK reads, with privileged routes blocked. This is a development tool, not a system-wide network isolation boundary. Tests need no sign-in, wallet, chain, model provider or deployment authority. Agent tools do not automatically acquire control of this browser.
+Each UI test starts a disposable browser. Project checks use the editor’s test sandbox and its local Wasm ledger. The UI scenario drives a separate editor context. Browser requests are restricted to local SDK reads, with privileged routes blocked. This is a development tool, not a system-wide network isolation boundary. Tests need no sign-in, wallet, chain, model provider or deployment authority. Agent tools do not automatically acquire control of this browser.

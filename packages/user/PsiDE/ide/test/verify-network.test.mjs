@@ -131,8 +131,6 @@ test("rebuild a listed source snapshot and refuse a substituted Files response",
     commands.push([
       resolve(process.env.PSIDK_VERIFY_BIN),
       ...args,
-      "--sdk",
-      home,
     ]);
   for (const [cmd, ...argv] of commands) {
     const check = () => exec(cmd, argv, { timeout: 30000 });

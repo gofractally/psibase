@@ -6,15 +6,11 @@ The local clone starts with the published snapshot. A fork records account chang
 
 ## Reproducibility check
 
-Use a trusted SDK directory outside every project and output. The CLI launcher needs Node 22.13 or later on PATH. With a prepared checkout, the following commands run from this directory.
+Use the installed native `psidk` and an independent project checkout. For a maintainer checkout, the optional `node self-source.mjs git ../git-project` export prepares the same source tree from the platform repository.
 
 ```sh
-SDK="$PWD"
-CLI="$SDK/bin/clpsi"
-node source-setup.mjs --check --with-clpsi
-node self-source.mjs git ../git-project
-"$CLI" pside build ../git-project --sdk "$SDK" --clean --out ../git-release
-"$CLI" pside verify ../git-release --sdk "$SDK" --report json
+psidk build ../git-project --clean --out ../git-release
+psidk verify ../git-release --report json
 ```
 
 Replace `git` with `github` or `pside` for the other recipes. The maintainer exporter reads a full platform checkout. Given an independent repository, use its root directly in the build command. A publisher can pass the exporter a third argument, a JSON file with `account` and a newest-first `releases` array of `{version, label}` rows. Keep that file with release records for networks that restrict event history.
@@ -34,12 +30,12 @@ First build and verify `../pside-release` from `../pside-project` using the comm
 
 ```sh
 node test/self-successor.mjs ../pside-release ../next-sdk
-NEXT=$(cd ../next-sdk && pwd)
-"$CLI" pside build ../pside-project --sdk "$NEXT" --clean --out ../stage-two
+# The successor must first be packaged and pinned by a matching Rust CLI.
+../successor/psidk build ../pside-project --clean --out ../stage-two
 diff -qr ../pside-release ../stage-two
 ```
 
-The successor contains the browser and CLI build drivers, SDK locks, deterministic compressor, plugins and the two rebuilt test-chain hosts. The bootstrap assumes audited, digest-pinned third-party toolchains, library objects, reference chain fixtures, and a host for Node or a browser. The proof covers application builds and the SDK distribution. It does not bootstrap rustc, LLVM, Node or the native clpsi launcher from source.
+The exported runtime contains browser tools. A native compiler host validates its own SDK inventory. Use a reviewed successor installation with matching pins before comparing the second build.
 
 For SDK preparation use the base SDK instructions, then `node prepare-app-rust.mjs`, `node prepare-compressor.mjs /path/to/brotli-wasm-3.0.1.tgz`, `node lock-sdk.mjs`, and `node lock-self.mjs`. Rebuild the template pins, the three reviewed client binaries and reference catalog before regenerating the distribution manifest. A matching prepared SDK already contains these inputs. Changes to the build drivers or libraries require a new SDK digest. Keep old SDKs available for previous releases.
 
@@ -48,11 +44,11 @@ For SDK preparation use the base SDK instructions, then `node prepare-app-rust.m
 A dry run validates the folder and account locally. The signed command rechecks the source-bearing release, stages content in Files and asks App Store to publish the exact folder ID. Git requires installation of its primary service and its query service, plus both schema registrations. GitHub and PsiDE have client plugins and no independent server code. Add `--list` to update the card with the deployed version.
 
 ```sh
-"$CLI" pside deploy ../git-release --sdk "$SDK" --node "$NETWORK" --account git --list
-"$CLI" pside deploy ../git-release --sdk "$SDK" --node "$NETWORK" --account git --list --psibase "$SDK/bin/psibase" --apply --sign "$APP_KEY_FILE"
+psidk deploy ../git-release --node "$NETWORK" --account git --list
+psidk deploy ../git-release --node "$NETWORK" --account git --list --psibase "$PSIBASE" --apply --sign "$APP_KEY_FILE"
 ```
 
-Use an account you control and a signing key outside the release. Home’s Files permission accepts only uncompressed files up to 1 MiB each. Use CLI publishing for the large PsiDE distribution. With a metered node, stage large folders with `psibase files upload --chunk-delay-ms 1500` to pace transactions, then pass that exact same staging folder via `--folder` on deployment. Only missing content is transferred.
+Set `PSIBASE` to the absolute path of the trusted signer. Use an account you control and a signing key outside the release. Home’s Files permission accepts only uncompressed files up to 1 MiB each. Use CLI publishing for the large PsiDE distribution. With a metered node, stage large folders with `psibase files upload --chunk-delay-ms 1500` to pace transactions, then pass that exact same staging folder via `--folder` on deployment. Only missing content is transferred.
 
 ## Assemble independent applications
 

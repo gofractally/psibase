@@ -100,7 +100,7 @@ picker. Use `-o FILE` to select a single save destination.
 App commands share the same enrollment checks as the interactive view.
 They cannot invoke local executables, import credentials from another
 application, sign arbitrary bytes or select additional host paths.
-Use the [standalone development tool](../../packages/user/PsiDE/psidk/)
+Use the [standalone development tool](https://github.com/gofractally/psisdk/tree/codex/canonical-psidk)
 for operations such as running a real browser.
 
 ## Signing in

@@ -98,8 +98,6 @@ async function script({ project, path, line, profile }) {
       process.env.PSIDK,
       [
         "agent",
-        "--sdk",
-        home,
         "--project",
         folder,
         "--tool",

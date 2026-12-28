@@ -34,21 +34,21 @@ For all screenshots use one resolution, either 750 × 1334 for mobile or 1280 ×
 
 ## Repeat a release build
 
-Use Node 22 or newer for tests and the standalone PsiDE CLI. Run these commands from the project root with `pside` on your path, or replace it with `node /path/to/PsiDE/pside.mjs`. The browser edition can also save a local Git commit and export a bundle for another machine.
+Run these commands from the project root with the installed native `psidk` on your path.
 
 ```sh
-node --test test/*.test.mjs
-pside build . --out ../preview
+psidk test .
+psidk build . --out ../preview
 ```
 
 Every release includes **all project files** under `source/`. Check the listing, screenshots, tests and SDK lock. Remove secrets before sharing or publishing. In PsiDE, choose **Verify** and check the files in the rebuild report. In the terminal, run the following.
 
 ```sh
-pside build . --release --out ../release-build
-pside verify ../release-build
+psidk build . --release --out ../release-build
+psidk verify ../release-build
 ```
 
-Version history is optional. For a clean Git checkout with a matching SDK lock, `--release` also creates a detached build record. Use `pside verify . --record ../release-build.pside.json` to check the record.
+With a matching SDK lock, `--release` creates a detached snapshot record. Check it with `psidk verify ../release-build --record ../release-build.pside.json`.
 
 ## Publish from Home
 

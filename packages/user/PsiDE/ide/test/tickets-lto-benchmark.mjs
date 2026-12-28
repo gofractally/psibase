@@ -1,7 +1,7 @@
 // node test/tickets-lto-benchmark.mjs SDK_DIR NEW_RESULTS_DIR [rust|cpp]
 // SDK_DIR is a trusted prepared ide/ folder. Uses only loopback, Chromium,
 // psidk and the SDK's own built-in Tickets example, without signing or publishing.
-// PLAYWRIGHT_CORE and CHROME select external installs. PSIDK_BIN overrides bin/psidk.
+// PLAYWRIGHT_CORE and CHROME select external installs. PSIDK_BIN overrides ../psidk.
 // PSIDE_TEST_ENGINE=webkit uses WebKit instead. WEBKIT may override its executable.
 // Serial wall times include the CLI process or editor build action up to success,
 // excluding the browser launch, project import, ZIP export and byte comparisons.
@@ -53,12 +53,10 @@ async function cli(lang) {
   console.log(lang, "psidk clean build");
   const start = performance.now();
   const child = spawn(
-    process.env.PSIDK_BIN || join(sdk, "bin/psidk"),
+    process.env.PSIDK_BIN || join(sdk, "../psidk"),
     [
       "build",
       "--clean",
-      "--sdk",
-      sdk,
       "--out",
       join(dir, "cli"),
       project,
@@ -66,7 +64,7 @@ async function cli(lang) {
     {
       env: {
         ...process.env,
-        PSIDE_CACHE_DIR: join(dir, "test-cache"),
+        WASM_TOOLKIT_CACHE_DIR: join(dir, "test-cache"),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -85,7 +83,7 @@ async function cli(lang) {
   assert.equal(code, 0, log.slice(-1000));
   assert.match(log, /Cache  Clean build/);
   assert.doesNotMatch(log, /Cache  Hit/);
-  const hash = log.match(/Release ([a-f0-9]{64})/)?.[1];
+  const hash = log.match(/\d+ files +([a-f0-9]{64})/)?.[1];
   assert(hash, "Missing psidk release fingerprint");
   console.log(lang, "psidk", ms, "ms", hash);
   await save(join(dir, "cli.json"), { ms, hash });
