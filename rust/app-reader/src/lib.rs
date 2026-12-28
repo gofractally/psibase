@@ -12,7 +12,6 @@
 //! [query]
 //! [plugin]
 //! [cli]
-//!
 //! [pages]
 //! source = "site"
 //! entry = "ui/src/todo.ts"
