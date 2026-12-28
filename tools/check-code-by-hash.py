@@ -493,14 +493,19 @@ TWINS = ("the 8 zero bytes are a producer's name, the account 0, before its clai
 MODULE_OF = ('the name is the verify service a signer module is for, the type of a key at rest: the '
              "tools find the module's folder by it and compare it with the type asked for; no claim's "
              'code is made from it or compared with it')
+KEY_NO_READER = ('a key by its type: `service` beside `rawData`, under the member `claim` of a key the '
+                 'file holds, names the type of that key and no code. No test reads the name: the test of '
+                 'the Rust node reads `public`, and the test written in C++ reads `claim.rawData`. No '
+                 'claim of the chain is made of it')
+PRODUCER_ZERO = ("the 8 zero bytes are a producer's name, the account 0, before its claim, and the claim "
+                 'after them is of the whole hash (a fixed part of 36 bytes; its 32 bytes are zero and '
+                 'name no code). The file is held to what the node writes by the test that makes it')
 RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
             'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
             'speaks the whole hash')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
-        doc/consensus/vectors/delta-attest-rules.json
-        doc/consensus/vectors/delta-attest-rules.py
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
         packages/local/XAdmin/ui/e2e/production-walk.mjs
@@ -509,7 +514,6 @@ LISTED = together(
         packages/user/Relay/live/two-chains.sh
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
-        rust/node/psinode-native/tests/data/index-block-vectors.txt
         rust/node/psinode-prover/capture/prover_check.py
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
@@ -630,6 +634,13 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
     ''', why=MODULE_OF),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/delta-attest-rules.json  "service": "verify-=10  service, then rawData=10
+        doc/consensus/vectors/delta-attest-rules.py  "service": "verify-=1  service, then rawData=1
+    ''', why=KEY_NO_READER),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/data/index-block-vectors.txt  eight zero bytes packed before bytes=1
+    ''', why=PRODUCER_ZERO),
     listed(SET, 'Hc', FORMS, '''
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
