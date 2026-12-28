@@ -237,16 +237,17 @@ const depInfoOf = (module) => module.replace(/\.wasm$/, '.d');
 
 // Stands for such a page's build. Run in the page's directory:
 //
-//   node build.cjs <module> <list> <record>
+//   node build.cjs <module> <list> <record> [<folder>]
 //
 // For cargo, it writes <module> and, beside it and named as cargo names it, the dep-info file: the files named
 // in <list>, one a line, and before them a file that a build script writes, anew and with other content at
 // every build (cargo lists those too, from the crate's target folder). With no <list> it writes no dep-info
-// file. For the bundler, it writes dist. Then it adds a line to <record>.
+// file. For the tool that transpiles the module, it writes a file into <folder>, where one is given, anew
+// and with other content at every build. For the bundler, it writes dist. Then it adds a line to <record>.
 const STAND_IN = String.raw`
 const fs = require('fs');
 const path = require('path');
-const [built, list, record] = process.argv.slice(2);
+const [built, list, record, folder] = process.argv.slice(2);
 const made = path.resolve(path.dirname(built), 'build/out/made.rs');
 fs.mkdirSync(path.dirname(made), { recursive: true });
 fs.writeFileSync(built, 'module');
@@ -255,6 +256,10 @@ if (fs.existsSync(list)) {
     const files = [made, ...fs.readFileSync(list, 'utf-8').split('\n').filter(Boolean)];
     const written = (file) => file.replace(/ /g, '\\ ');
     fs.writeFileSync(built.replace(/\.wasm$/, '.d'), written(path.resolve(built)) + ': ' + files.map(written).join(' ') + '\n');
+}
+if (folder) {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'page.js'), '// transpiled by the build of ' + process.hrtime.bigint() + '\n');
 }
 fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync('dist/index.html', 'x');
@@ -299,9 +304,10 @@ function rustPage(root, { page = 'Rust', at = `packages/user/${page}/ui`, module
     };
 }
 
-// The stand-in as the build command of `page`, and the script run for the made-up page 'Rust' as its build line would.
-const rustBuild = (root, page, module = MODULE) =>
-    `"${process.execPath}" "${path.join(root, 'stand-in/build.cjs')}" "${module}" "${path.join(root, `stand-in/listed-${page}`)}" "${path.join(root, `built-${page}`)}"`;
+// The stand-in as the build command of `page` (with `folder`, one that transpiles the module into that folder),
+// and the script run for the made-up page 'Rust' as its build line would.
+const rustBuild = (root, page, module = MODULE, folder = '') =>
+    `"${process.execPath}" "${path.join(root, 'stand-in/build.cjs')}" "${module}" "${path.join(root, `stand-in/listed-${page}`)}" "${path.join(root, `built-${page}`)}" ${folder}`;
 const runRust = (root, options = {}) =>
     run(root, 'Rust', { args: ['--rust-dep-info', depInfoOf(MODULE)], build: rustBuild(root, 'Rust'), ...options });
 
@@ -427,22 +433,44 @@ test('a build that leaves a dep-info file of another place ends in an error: no 
     assert.equal(runRust(root), 2);
 });
 
+test('a folder the build line names as an output is no source of the page, whatever its name: what a build writes there starts no other build', () => {
+    const root = made();
+    const { lib } = rustPage(root);
+    // As the admin page's line does (wasm:wasm-transpiled): the crate's folder is named as a source, and the
+    // folder the module is transpiled into as an output. The stand-in writes that folder at every build.
+    const folder = 'made-from-the-module';
+    const depfile = path.join(root, 'Rust.d');
+    const runPaired = () =>
+        runRust(root, { args: ['--rust-dep-info', depInfoOf(MODULE), `wasm:${folder}`], build: rustBuild(root, 'Rust', MODULE, folder), depfile });
+    assert.equal(runPaired(), 1);
+    assert.equal(runPaired(), 1, 'what the first build wrote into its output folder was read as a source of the page');
+    fs.writeFileSync(lib, '#[path = "deep/two words.rs"]\nmod deep;\npub fn library() { deep::deep() }\n');
+    assert.equal(runPaired(), 2, 'the page kept the module it built from the library before');
+    assert.equal(runPaired(), 2, 'the page was built a second time for one change of the library: the first of the two wrote its output folder anew');
+    const page = path.join(root, 'packages/user/Rust/ui');
+    const list = fs.readFileSync(depfile, 'utf-8');
+    for (const output of [folder, 'dist']) {
+        assert.ok(!list.includes(path.join(page, output)), `${output}, a folder the build writes, is on the list written for the build system:\n${list}`);
+    }
+    assert.ok(list.includes(` ${path.join(page, 'wasm/src/lib.rs')} `), `the crate's own file is not on the list:\n${list}`);
+});
+
 test('the admin page, by its own build line: it is built again when a library its crate links by path changes', () => {
     // The line as it is in the tree: what it names to the script, and the module its command has transpiled.
     const line = JSON.parse(fs.readFileSync(path.join(here, 'local/XAdmin/ui/package.json'), 'utf-8')).scripts.build;
     const [, named, command] = /^node \S*\/if-build-needed\.mjs (.*?) '(.*)'$/.exec(line) ?? [];
     const module = /jco transpile (\S+\.wasm) /.exec(command ?? '')?.[1];
-    assert.ok(module, `the admin page's build line is not as this test reads it:\n${line}`);
+    const transpiled = / -o (\S+) /.exec(command ?? '')?.[1];
+    assert.ok(module && transpiled, `the admin page's build line is not as this test reads it:\n${line}`);
     const root = made();
     const at = 'packages/local/XAdmin/ui';
     const { lib } = rustPage(root, { page: 'XAdmin', at, module });
-    // The folder the line names as an output is there before the first build, as the stand-in would leave it:
-    // a file that a build writes into it is read as a source of the page today (the other cause in
-    // gofractally/psibase#3404), and this case is not about that.
-    write(root, `${at}/wasm-transpiled/x_admin.js`, 'export {};\n');
-    const runAdmin = () => run(root, 'XAdmin', { at, args: named.split(' ').filter(Boolean), build: rustBuild(root, 'XAdmin', module) });
+    // The stand-in writes the folder the line's command transpiles into, as the command does: it is not there
+    // before the first build, and it is other after every build.
+    const runAdmin = () =>
+        run(root, 'XAdmin', { at, args: named.split(' ').filter(Boolean), build: rustBuild(root, 'XAdmin', module, transpiled) });
     assert.equal(runAdmin(), 1);
-    assert.equal(runAdmin(), 1, 'nothing changed, and the page was built again');
+    assert.equal(runAdmin(), 1, 'nothing changed, and the admin page was built again: what its build wrote was read as its source');
     fs.writeFileSync(lib, '#[path = "deep/two words.rs"]\nmod deep;\npub fn library() { deep::deep() }\n');
     assert.equal(runAdmin(), 2, 'the admin page kept the module it built from the library before');
     assert.equal(runAdmin(), 2, 'the admin page was built a second time for one change of the library');
