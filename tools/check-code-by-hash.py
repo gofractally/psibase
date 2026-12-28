@@ -678,7 +678,6 @@ LISTED = together(
         packages/local/XKeys/src/XKeys.cpp
         packages/local/XRun/src/XRun.cpp
         packages/local/XSignup/src/XSignup.cpp
-        packages/system/AuthSig/src/RAuthSig.cpp
         packages/system/Transact/src/RTransact.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
