@@ -2651,19 +2651,56 @@ TEST_CASE("A guest's token that is not taken is said to have been passed over, l
 // there and names nobody (its sign-in has ended) is taken to stand. The
 // first answer is a guard: the route answers so without the field.
 //
+// A 200 TO THAT FORM MEANS THAT THE BROWSER HAS A VISITOR'S COOKIE THAT
+// STANDS once the answer is taken: one stood, or the one just set stands.
+// The sign-in page goes on only on a 200. So a form with the field and a
+// max age of 0 is refused (it asks for nothing); and where no cookie
+// stands the route asks this service, before it sets anything, whether the
+// form's token would stand as a visitor's cookie at this host: the lookup
+// the gate goes by, of a request that carries that cookie and nothing
+// else. A token that names nobody is refused, 401, and nothing is set.
+// Where a cookie stands the form's token is not asked about.
+//
+// 401, and not the 403 that a form from another origin than the sign-in
+// page's is answered. That one is as it was, whatever the form's token is:
+// where the form came from is asked before its token is.
+//
+// THE SIGN FOR A TOKEN THAT WAS PASSED OVER (`passedOver`, above) is the
+// node's to write and no service's (case (k)). The node writes it for the
+// token a request carries as its own session, on whatever answer the
+// request gets: so it is on this refusal where the request's own bearer is
+// the form's token, which is passed over by the same reading that refuses
+// the form; and it is on a 200 of this route as on any other answer. (A
+// bearer here, and not the session cookie: this form goes to an app's host
+// from the sign-in page's origin, and a cookie that comes with a request
+// naming another origin is not spoken of.)
+//
+// That half fails if a token is set that has a token's form and names
+// nobody (its time has run out, its account's number moved, it was given
+// up, another key signed it); if a form with a max age of 0 is answered
+// 200; if the refusal has the status of the other origin's, or the form's
+// token is asked about for a form from another origin; or if the form's
+// token is judged where a cookie stands.
+//
 // WRITTEN, NOT BUILT OR RUN. For both testers: the accounts sign in
 // without a key.
 namespace
 {
-   // The form with both fields, from the sign-in page's origin, with these
-   // headers beside it
+   // The origin of the sign-in page, and that of a page of an app
+   const std::string signInPage = "https://supervisor.psibase.io";
+   const std::string appsPage   = "https://get-user.psibase.io";
+
+   // The form with both fields, from the sign-in page's origin unless
+   // another is named, with these headers beside it
    HttpReply visitorIfNone(TestChain&              t,
                            const std::string&      token,
-                           std::vector<HttpHeader> headers = {})
+                           std::vector<HttpHeader> headers = {},
+                           const std::string&      maxAge  = "600",
+                           const std::string&      origin  = signInPage)
    {
       const std::string form =
-          "token=" + token + "&maxAge=600&path=%2F&visitorOnly=1&ifNoVisitor=1";
-      headers.push_back({"Origin", "https://supervisor.psibase.io"});
+          "token=" + token + "&maxAge=" + maxAge + "&path=%2F&visitorOnly=1&ifNoVisitor=1";
+      headers.push_back({"Origin", origin});
       return t.http(HttpRequest{.host        = whoHost,
                                 .method      = "POST",
                                 .target      = "/common/accept-session",
@@ -2682,12 +2719,12 @@ TEST_CASE("The last step of a sign-in leaves a visitor's cookie that stands, by 
    const auto       bobs   = t.login(f.bob, f.getUser);
    const HttpHeader stands = visitorCookie(bobs);
    REQUIRE(lookup(t, {stands}).visitor == "bob");
-   // Whether a reply sets the visitor's cookie, and no other, to the
-   // form's token with the form's max age
-   auto setsVisitor = [&](const HttpReply& reply)
+   // Whether a reply sets the visitor's cookie, and no other, to this
+   // token (the form's) with the form's max age
+   auto setsVisitor = [&](const HttpReply& reply, const std::string& token)
    {
       const auto cookies = valuesOf(reply, "Set-Cookie");
-      return cookies.size() == 1 && cookies[0].starts_with("__Secure-VISITOR=" + alices + ";") &&
+      return cookies.size() == 1 && cookies[0].starts_with("__Secure-VISITOR=" + token + ";") &&
              cookies[0].ends_with("; Max-Age=600");
    };
 
@@ -2695,7 +2732,7 @@ TEST_CASE("The last step of a sign-in leaves a visitor's cookie that stands, by 
    const auto none = visitorIfNone(t, alices);
    INFO(replyText(none));
    REQUIRE(static_cast<int>(none.status) == 200);
-   CHECK(setsVisitor(none));
+   CHECK(setsVisitor(none, alices));
 
    // One that stands: the same answer, and nothing is set
    {
@@ -2708,20 +2745,126 @@ TEST_CASE("The last step of a sign-in leaves a visitor's cookie that stands, by 
    {
       const auto reply = visitorIfNone(t, alices, {{"X-Psibase-Visitor-Stands", "1"}});
       CHECK(statusAndText(reply) == statusAndText(none));
-      CHECK(setsVisitor(reply));
+      CHECK(setsVisitor(reply, alices));
    }
    {
       const auto reply = visitorIfNone(t, alices, {stands, {"X-Psibase-Visitor-Stands", "0"}});
       CHECK(statusAndText(reply) == statusAndText(none));
       CHECK(valuesOf(reply, "Set-Cookie").empty());
    }
+   // A token that is given up further down: set here, while it stands
+   const auto kept = t.login(f.alice, f.getUser);
+   CHECK(setsVisitor(visitorIfNone(t, kept), kept));
+   CHECK(setsVisitor(visitorIfNone(t, bobs), bobs));
+
    // A cookie whose sign-in has ended names nobody, and is replaced
    f.moveNumber(f.bob);
    REQUIRE(lookup(t, {stands}).visitor == "");
    {
       const auto reply = visitorIfNone(t, alices, {stands});
       CHECK(statusAndText(reply) == statusAndText(none));
-      CHECK(setsVisitor(reply));
+      CHECK(setsVisitor(reply, alices));
+   }
+
+   // From here on alice's sign-in is the cookie that stands
+   const HttpHeader alicesStands = visitorCookie(alices);
+   REQUIRE(lookup(t, {alicesStands}).visitor == "alice");
+
+   // With the field, a max age of 0 asks for nothing: refused, whether or
+   // not a cookie stands
+   for (const char* maxAge : {"0", "000", ""})
+   {
+      for (bool standing : {false, true})
+      {
+         INFO("max age \"" << maxAge << "\"" << (standing ? ", beside a cookie that stands" : ""));
+         std::vector<HttpHeader> headers;
+         if (standing)
+            headers.push_back(alicesStands);
+         const auto reply = visitorIfNone(t, alices, headers, maxAge);
+         CHECK(statusAndText(reply) == "400 Bad sign-in request");
+         CHECK(valuesOf(reply, "Set-Cookie").empty());
+      }
+   }
+
+   // TOKENS OF A TOKEN'S FORM THAT NAME NOBODY. Written under the node's
+   // key, as r-transact writes alice's: in time such a token is set, so
+   // what ends each one below is the one thing that differs.
+   const auto              key = tokenKey(t);
+   const auto              exp = tenMinutesOn();
+   const std::vector<char> another(key.size(), 'k');
+   REQUIRE(another != key);
+   REQUIRE(storedAuthSequence(t, f.alice) == std::optional<std::uint64_t>{0});
+   auto written = [&](const std::vector<char>& under, std::int64_t until, std::string id)
+   {
+      return encodeJWT(under, TokenWithNumber{.sub     = f.alice,
+                                              .aud     = "psibase.io",
+                                              .exp     = until,
+                                              .jti     = std::move(id),
+                                              .authSeq = std::uint64_t{0}});
+   };
+   {
+      const auto inTime = written(key, exp, "1");
+      CHECK(setsVisitor(visitorIfNone(t, inTime), inTime));
+   }
+   const auto givingUp = t.http(HttpRequest{.host    = "transact.psibase.io",
+                                            .method  = "POST",
+                                            .target  = "/logout",
+                                            .headers = {bearer(kept)}});
+   REQUIRE(static_cast<int>(givingUp.status) == 200);
+   const std::pair<const char*, std::string> nobodys[] = {
+       {"its time has run out", written(key, exp - 1200, "2")},
+       {"its account's number moved", bobs},
+       {"given up", kept},
+       {"signed by another key than this node's", written(another, exp, "3")},
+   };
+   // The sign is no part of the refusal: a request whose own bearer was
+   // passed over, with a form whose token stands, has the cookie set and
+   // is told of its bearer all the same
+   {
+      const auto reply = visitorIfNone(t, alices, {bearer(bobs)});
+      CHECK(statusAndText(reply) == statusAndText(none));
+      CHECK(setsVisitor(reply, alices));
+      CHECK(signOf(reply) == passedOver);
+   }
+
+   // What a form from another origin is answered: 403, and no sign. (No
+   // request below this line carries a session of its own unless it says
+   // so: a sign on one that carries none could only be the route's.)
+   const auto elsewhere = visitorIfNone(t, alices, {}, "600", appsPage);
+   REQUIRE(static_cast<int>(elsewhere.status) == 403);
+   CHECK(valuesOf(elsewhere, "Set-Cookie").empty());
+   CHECK(signOf(elsewhere) == "");
+   for (const auto& [why, token] : nobodys)
+   {
+      INFO(why);
+      REQUIRE(lookup(t, {visitorCookie(token)}).visitor == "");
+      // No cookie stands: refused, and nothing is set
+      {
+         const auto reply = visitorIfNone(t, token);
+         CHECK(statusAndText(reply) == "401 Not a session of this network");
+         CHECK(valuesOf(reply, "Set-Cookie").empty());
+         CHECK(valuesOf(reply, "Cache-Control") == only("no-store"));
+      }
+      // ... and where the request carries the token as its bearer too,
+      // the node says on the refusal that it passed the token over
+      {
+         const auto reply = visitorIfNone(t, token, {bearer(token)});
+         CHECK(statusAndText(reply) == "401 Not a session of this network");
+         CHECK(signOf(reply) == passedOver);
+      }
+      // One stands: the form's token is not asked about
+      {
+         const auto reply = visitorIfNone(t, token, {alicesStands});
+         CHECK(statusAndText(reply) == statusAndText(none));
+         CHECK(valuesOf(reply, "Set-Cookie").empty());
+      }
+      // From another origin: as with a good token, and no sign
+      {
+         const auto reply = visitorIfNone(t, token, {}, "600", appsPage);
+         CHECK(statusAndText(reply) == statusAndText(elsewhere));
+         CHECK(valuesOf(reply, "Set-Cookie").empty());
+         CHECK(signOf(reply) == "");
+      }
    }
 }
 
