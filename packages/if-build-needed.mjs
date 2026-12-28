@@ -18,11 +18,13 @@
 // crate was compiled from, those of the crates it links by path included.
 // Those files are sources of the page too, wherever in the tree they are,
 // and so is each Cargo.toml above one of them (build.shared.mjs says which
-// exactly, and why none is listed here by name). Without the option the
-// page would keep the module it built from a library as it was before the
-// library changed (gofractally/psibase#3404). The file is written by the
-// build: while it is not there the page is built, and a build that ends
-// without it is an error, which names it.
+// exactly, and why none is listed here by name). So is what rustup and
+// cargo read, in the folders above the page, for a build started in it:
+// rust-toolchain.toml, rust-toolchain and .cargo/config.toml. Without the
+// option the page would keep the module it built from a library as it was
+// before the library changed (gofractally/psibase#3404). The dep-info file
+// is written by the build: while it is not there the page is built, and a
+// build that ends without it is an error, which names it.
 //
 // The decision is by content (build.shared.mjs), so it holds for every
 // build directory of one source tree and across a checkout that only

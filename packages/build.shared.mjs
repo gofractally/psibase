@@ -6,6 +6,11 @@ import path from 'path';
 // installed: never a source of the build.
 const NOT_SOURCE = new Set(['target', '.tmp', 'dist', '.vite-cache', '.svelte-kit', 'node_modules']);
 
+// The settings rustup and cargo take from a folder for every build that is
+// started in it or below it: which compiler builds, and for which target
+// and with which flags.
+const RUST_SETTINGS = ['rust-toolchain.toml', 'rust-toolchain', '.cargo/config.toml'];
+
 // What cargo compiled a crate from, read from the dep-info file it writes
 // beside the crate's output (`<name>.d`): one rule in make's form,
 // `<output>: <file> <file> ...`, with full paths and a space in a name
@@ -100,7 +105,9 @@ function rustSources(depInfo, projectDir, rootDir) {
 // `rust` is for a build that compiles a Rust crate: { depInfo, rootDir },
 // the dep-info file cargo writes for the crate and the root of the source
 // tree. What that file lists (rustSources, above) is a source of this
-// build too. The file itself is read for its list and is not hashed: the
+// build too, and so are the settings of rustup and cargo in the folders
+// above `projectDir` (RUST_SETTINGS), which no such file lists. The
+// dep-info file itself is read for its list and is not hashed: the
 // build writes it. Where no list can be taken from it, the build is
 // needed: the crate has not been built here, and there is no telling what
 // it is compiled from. The build writes the list anew, and it is the new
@@ -177,6 +184,24 @@ export function checkBuild(projectDir, buildDirs = [], implied = [], rust) {
   for (const { mark, source } of implied) {
     if (found.has(mark) && fs.existsSync(source)) {
       calculateFileHashes(source, listed);
+    }
+  }
+
+  // ...and, for a build that compiles Rust, for the settings its cargo is
+  // started under: the files of RUST_SETTINGS in every folder above
+  // `projectDir`, up to the root of the tree. (Those in `projectDir` are
+  // read with it.) No dep-info file lists them, and the module differs
+  // when one of them does. Only the ones that are there are read and
+  // named for the build system: one that comes where there was none is a
+  // source from the next run on.
+  if (rust) {
+    const inTree = (dir) => dir === rust.rootDir || dir.startsWith(rust.rootDir + path.sep);
+    for (let dir = path.dirname(projectDir); inTree(dir); dir = path.dirname(dir)) {
+      for (const settings of RUST_SETTINGS) {
+        const file = path.join(dir, settings);
+        if (fs.existsSync(file)) calculateFileHashes(file, listed);
+      }
+      if (dir === rust.rootDir) break;
     }
   }
 
