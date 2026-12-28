@@ -1376,12 +1376,23 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
     chain.finish_block();
     let mut spots = Vec::new();
     let mut spans = Vec::new();
-    // The rows are of the last block made, which the transaction that
-    // set the parameters was in: the sum and the points are kept on from
-    // there.
+    // The rows are of the block the transaction that set the parameters
+    // was in: the sum and the points are kept on from there.
     let row = surge(&chain);
     let (mut block, mut sum) = (row.block, row.cumulative);
     let mut points = index_points(&chain);
+    // ONE BLOCK HAS PASSED SINCE: the tester starts a block after every
+    // call it pushes for a test (`set_params`), and `finish_block` above
+    // finished that one, with no transaction in it. No block's start is
+    // reported to the service (gofractally/psibase#3478), so the rows
+    // are not of it. Its start is counted here as the loop counts every
+    // start: it read the price the block before left.
+    {
+        let spot = pricing(&chain).spot();
+        block += 1;
+        sum = sum.wrapping_add(spot);
+        points_after_a_block(&mut points, 32, block, sum);
+    }
     for i in 0..80u32 {
         // The price a block's start reads is the price the block before
         // left.
