@@ -43,10 +43,11 @@ cut      packages/system/Transact/service-rs/src (lib.rs, state.rs) called `vser
          name, each call behind the row ResMonitoringConfig. The row is BillingService now:
          it holds the account to call (`setBillingService`; no row: no call), and no billing
          service's name is in Transact's code (gofractally/psibase#3467). What it sends is
-         the interface at the head of rust/psibase/src/services/virtual_server.rs
-cut      c++: packages/system/Transact/src/Transact.cpp, RTransact.cpp:261-263: the same, by
-         the same row. Both include VirtualServer.hpp for that interface, a file of the
-         billing package's folder (packages/CMakeLists.txt:211 installs it)
+         the interface of rust/psibase/src/services/billing.rs: two calls for a
+         transaction, each with one record
+cut      c++: packages/system/Transact/src/Transact.cpp, RTransact.cpp: the same, by the
+         same row. Both include services/system/BillingInterface.hpp for that interface, a
+         file of Transact's own folder; neither includes VirtualServer.hpp any more
 cut      packages/system/CpuLimit/service-rs/src/lib.rs:37-58 (c++: src/CpuLimit.cpp:31-62)
          took `setCpuLimit` from `vserver` alone. It takes it from the account that row of
          Transact names and from nobody else; no row: from nobody (gofractally/psibase#3471)
@@ -57,10 +58,11 @@ no tie   no install or boot script of a package of the closure calls one of the 
 
 THE SDK (rust/psibase)
 stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
-stays    src/services/virtual_server.rs: `vserver`'s wrapper, and at its head the billing
-         interface Transact sends to the account of its row. transact.rs and cpu_limit.rs
-         name no billing service
-stays    src/trace.rs:401 reads `vserver`'s `finishTx` in a trace; src/main.rs:2228 and
+stays    src/services/virtual_server.rs: `vserver`'s wrapper. The billing interface
+         Transact sends to the account of its row is src/services/billing.rs. transact.rs
+         and cpu_limit.rs name no billing service
+stays    src/trace.rs reads the `endTransaction` that `transact` sends in a trace, whatever
+         account it is sent to; src/main.rs:2228 and
          :2503-2543, the tool's command that lists an app in the store
 
 WHAT A BOOT OR A TEST INSTALLS BY NAME

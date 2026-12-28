@@ -62,7 +62,9 @@ interface as built is `INTERFACE.md`):
 ## Who pays for the row
 
 5. **A credit row is written on the system account**, with a budget of exactly its size
-   (`Transact::systemWrite`), and only where an escrow somebody paid for is being taken;
+   (`Transact::systemWrite`; since the two calls of the billing interface that action is
+   gone and the service measures the write itself and takes it off the action's figure,
+   `service/src/tx_cache/started.rs`), and only where an escrow somebody paid for is being taken;
    a named reserve's credit row and its escrow row are freed on the system account too.
    Measured: 46 bytes for an account's main row, 110 for a reserve's (printed by
    `many_transactions_enter_the_token_service_once` and

@@ -6519,6 +6519,16 @@ it is not among the stored modules a test of the node can load.
 
 ### 4.7 Billing: where the stated gas goes (BUILT in the Rust builds; WRITTEN, NOT COMPILED, in the C++ Transact)
 
+SINCE THE TWO CALLS OF THE BILLING INTERFACE (gofractally/psibase#3478;
+`rust/psibase/src/services/billing.rs`): the stated gas is the member `claimGas` of the record
+of `startTransaction`, read before the transaction's actions run, and the time of the run is
+`cpuNs` of the record of `endTransaction`. The billing service of the package set keeps the
+gas from the start and bills the two together at the end, by the same arithmetic.
+`useCpuSys` and `finishTx`, which the text below names as it was written, are gone: where it
+says "the third argument of `useCpuSys`", read `claimGas` of `startTransaction`; where it
+says `useCpuSys` fails, read `endTransaction`. Nothing else of this section changed: which
+gas, under which pair, at which rate, and the three refusals.
+
 How processor time is billed: the node pushes nothing. `Transact`'s `processTransaction`,
 after the actions and the callbacks and only where a billing service is set and authority
 is enforced, reads the time (`CpuLimit::getCpuTime`) and calls

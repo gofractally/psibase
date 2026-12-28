@@ -370,16 +370,26 @@ its code: it calls the account its row names (`setBillingService`, sent by the a
 `transact` alone, which on a booted chain answers to the producers), and calls nobody where no
 row is: not in a transaction, and nothing is asked of `cpu-limit`. The
 null account says none, in what is set and in what `getBillingService` answers: set, it takes
-the row away. What a billing service is called with, each call's arguments, and the start
+the row away. What a billing service is called with, each call's record, and the start
 action every billing service answers are listed in one place, the head of
-`rust/psibase/src/services/virtual_server.rs`: a billing service is written against that list,
+`rust/psibase/src/services/billing.rs` (the C++ header is
+`services/system/BillingInterface.hpp`): a billing service is written against that list,
 with no change to Transact.
 
-What a billing service stores in any call of the interface is the system's own: no account is
-charged for it. Three of the calls are made before a transaction's first action has returned
-(`prestartTx`, `setBillableAcc`, `useNetSys`); what the service stores in them is taken out
-of what that action is told to have stored and told with the system's bytes of the
-settlement.
+Transact makes two calls for a transaction. `startTransaction` comes before the first
+authority is checked, with who pays, the size, the gas stated for the claims and the block;
+its answer is the transaction's run limit (none: the default stays). `endTransaction` comes
+at the end, with the time of the run, what each root action stored, and what the system
+stored. Where `endTransaction` itself stored something net, a third call, `settlementStored`,
+tells it. Each call takes one record, and a record grows only by optional members at its end.
+
+What a billing service stores in a call of the interface is the system's own: no account is
+charged for it. `startTransaction` is made before a transaction's first action has returned;
+what the service stores in it is taken out of what that action is told to have stored and
+told with the system's bytes of the end. What it stores while the transaction's actions run
+is in that action's figure: Transact takes no mark of a write as the system's from anybody
+(the action `systemWrite` is gone), and a billing service that wants such bytes charged to
+nobody measures them itself.
 
 ### A billing service cannot stop the chain
 
@@ -389,9 +399,9 @@ transaction it is made in. Two transactions therefore call no billing service at
 
 - **The node's own transaction at a block's start.** If it fails there is no block, so
   nothing of a network's code is called in it. A billing service is not told that a block
-  starts. It reads the block's number and time itself the next time it is called (in
-  `prestartTx` at the earliest) and does then what it does once a block, for the blocks that
-  passed without a call too.
+  starts. It learns the block's number and time the next time it is called
+  (`startTransaction` carries them) and does then what it does once a block, for the blocks
+  that passed without a call too.
 - **The one transaction that names the billing service**: exactly one action,
   `transact::setBillingService`, sent by the account `transact`. None of a transaction's
   calls is made in it, to the service that is named or to the one it names, and the clock of
@@ -421,20 +431,27 @@ What a billing service is no longer told, and how it learns it:
 
 | No longer told | How it learns it |
 |---|---|
-| That a block starts, and its number (`notifyBlock`, which is no call of the interface any more) | It reads the block's number and time when it is next called. |
-| What the node's own transaction at a block's start stored (it was settled like a transaction, with `finishTx` and `sysStored`) | Transact keeps it and hands it on in the system's bytes of the next settlement: see below. Nothing is lost. |
+| That a block starts, and its number (`notifyBlock`, which is no call of the interface any more) | The block's number and time are in the record of `startTransaction`, and in the queue's question. |
+| What the node's own transaction at a block's start stored (it was settled like a transaction) | Transact keeps it and hands it on in the system's bytes of the next end: see below. Nothing is lost. |
 | What that transaction added to the write-only database (the history event of the block's start) | Not told to anybody. No charge rested on it. |
 | What the one transaction that names the billing service stored | Not told: that transaction has no settlement. The record of its application is written before its action runs, so the service that comes, which counts what the chain holds in its own start, has counted it. What the transaction stores after the start has returned (its tail, after the action) is told to nobody. |
 
 **The bytes of a block's start.** While a billing service is named, Transact reads the node's
 counters at the end of the node's own transaction at a block's start. Where that transaction
 stored something net (most do not), it adds what was added and what was removed to one row of
-its own (`StartBytesTable`, its table 8). The next transaction that is settled hands the row's
-contents on with its own settlement, in `finishTx`'s `system`, and takes the row away. The
-row's own bytes are in what it holds from when it is made, and its removal is in the
-settlement that takes it, so the billing service is told what the starts stored to the byte.
-A chain that names no billing service writes no such row, and the row goes, told to nobody,
-when another service is named or none is.
+its own (`StartBytesTable`, its table 8). The next transaction that is ended with the billing
+service hands the row's contents on with its own end, in `systemStored` of `endTransaction`,
+and takes the row away. The row's own bytes are in what it holds from when it is made, and
+its removal is in the end that takes it, so the billing service is told what the starts
+stored to the byte. A chain that names no billing service writes no such row, and the row
+goes, told to nobody, when another service is named or none is.
+
+**What is stored after the last reading** waits in the same row. Transact saves the root of
+the event tree last, after `endTransaction` and `settlementStored` have returned, so that an
+event of the proven kind a billing service emits while it settles is under the root. What
+that save stored, and what `settlementStored` itself stored, is added to the row where it is
+not zero net, and told with the next end. An ordinary transaction stores nothing net there
+and writes no row.
 
 ## The run limit of a transaction
 
@@ -446,9 +463,13 @@ recorded answer for a transaction. The default is a row of Transact's own, in na
 200 ms until the account `transact` sets another (`setRunLimit`, which is refused every other
 sender, and refused a limit under 50 ms; `getRunLimit` reads it).
 
-A billing service that Transact's row names may then set another limit for the transaction it
-is told the payer of (`cpu-limit`'s `setCpuLimit`), longer or shorter, and the limit set last
-holds. `cpu-limit` takes a limit from the billing service that is named, and from nobody else.
+A billing service that Transact's row names may then set another limit for the transaction,
+longer or shorter, and the limit set last holds. It does so in its answer to
+`startTransaction`, which Transact applies at once, and after that with the one call back of
+the interface, `transact::setTransactionLimits`: taken from the service the transaction was
+started with and from nobody else, and only from the return of `startTransaction` to the call
+of `endTransaction`. A record that names no limit asks for the default again; the answer is
+the limits in force. (`cpu-limit::setCpuLimit` is no part of this any more: nobody calls it.)
 
 No limit is armed for the transactions of a chain's first block, where an install may be
 long, nor for the node's own transaction at the start of a block.
