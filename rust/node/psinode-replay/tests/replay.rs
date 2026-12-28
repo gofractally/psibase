@@ -17,7 +17,7 @@
 //! `NOTES.md` of `psinode-native` has the commands that make them.
 
 use psibase::SignedBlock;
-use psinode_replay::{replay, traces, Chain, Options, Replayer, Report};
+use psinode_replay::{replay, traces, Chain, Options, Replayer, Report, TraceReport};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -335,17 +335,28 @@ fn single_chain_with_traces() {
     assert_eq!(t.applied, t.applied_equal);
     assert_eq!(t.failed, t.failed_equal);
     assert!(t.skipped.is_empty());
-    // A transaction the C++ node refused without running it is answered by
-    // `transact+1` (`RTransact`, its HTTP handler), which a replay does not run: the
-    // only differences allowed are among those, and they are printed.
-    // NOTES.md of psinode-native has the one known case.
+    // (the differences allowed are printed above)
+    refusals_allowed_to_differ(t);
+    assert!(t.refused_equal >= 1);
+}
+
+/// The one kind of difference a replay of a capture is allowed, for every
+/// test that compares a capture's traces: a transaction the C++ node
+/// refused without running it is answered by `transact+1` (`RTransact`, its
+/// HTTP handler), which a replay does not run. NOTES.md of psinode-native
+/// has the one known case. Fails if anything else differs; returns how many
+/// refusals were allowed to differ.
+fn refusals_allowed_to_differ(t: &TraceReport) -> u64 {
+    let allowed = t.refused - t.refused_equal;
     assert_eq!(
         t.differences.len() as u64,
-        t.refused - t.refused_equal,
-        "{}",
+        allowed,
+        "more differs than refusals a replay cannot answer ({allowed} of {} refusals \
+         are allowed to differ):\n{}",
+        t.refused,
         t.differences.join("\n")
     );
-    assert!(t.refused_equal >= 1);
+    allowed
 }
 
 /// A transaction that fails is run by the node on the head it has when a
@@ -356,8 +367,8 @@ fn single_chain_with_traces() {
 /// runs of the replay:
 ///
 /// 1. the heads as recorded: every failed trace is equal, and every refusal
-///    but those a replay cannot answer (`single_chain_with_traces` says
-///    which);
+///    but those a replay cannot answer (`refusals_allowed_to_differ`, the
+///    one predicate for them, which `single_chain_with_traces` calls too);
 /// 2. every `head` moved a block back: the same ones are equal, and those
 ///    that differ on the earlier head are each found on the later one;
 /// 3. `headAfter` moved back as well, so that the head the node ran on is
@@ -420,9 +431,15 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
         "{}",
         base.differences.join("\n")
     );
-    // (the refusals a replay cannot answer are equal on no head)
+    // (the refusals a replay cannot answer, by the one predicate for them:
+    // they are equal on no head, and nothing else is)
+    let allowed = refusals_allowed_to_differ(base);
+    let allowance = format!(
+        "{allowed} of {} refusals were allowed to differ on the heads as recorded",
+        base.refused
+    );
     let on_none = places(&base.equal_on_none);
-    assert_eq!(on_none.len() as u64, base.refused - base.refused_equal);
+    assert_eq!(on_none.len() as u64, allowed, "{allowance}");
     assert!(base.skipped.is_empty());
 
     // 2. The head read a block early: the same ones are equal.
@@ -436,8 +453,8 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
         "{}",
         t.differences.join("\n")
     );
-    assert_eq!(t.refused_equal, base.refused_equal);
-    assert_eq!(places(&t.equal_on_none), on_none);
+    assert_eq!(t.refused_equal, base.refused_equal, "{allowance}");
+    assert_eq!(places(&t.equal_on_none), on_none, "{allowance}");
     assert!(t.skipped.is_empty());
     let later = places(&t.equal_later);
     assert_eq!(later.len() as u64, t.later_head);
@@ -466,7 +483,7 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
         differ,
         found,
         "differ on the earlier head alone and are not found on a later one: {:?}; \
-         found on a later head and do not differ on the earlier one alone: {:?}",
+         found on a later head and do not differ on the earlier one alone: {:?} ({allowance})",
         differ.difference(&found).collect::<Vec<_>>(),
         found.difference(&differ).collect::<Vec<_>>()
     );
@@ -480,6 +497,14 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
          head; make them earlier in capture_chain.py, or sign them",
         later.len(),
         base.failed + base.refused
+    );
+    println!(
+        "heads: {} failed traces and {} refusals; a block early, {} are found on the later head and {} \
+         are the same on both; {allowance}",
+        base.failed,
+        base.refused,
+        later.len(),
+        (base.failed + base.refused) as usize - later.len() - on_none.len()
     );
 }
 
