@@ -9367,6 +9367,14 @@ of code where no name does. It is about 14,200, and can be off by a third either
 Beside the lines: 18 stored modules are made again (`tools/check-stored-modules.py
 --list`), and every vector file of H.10.
 
+WHO BUILDS WHICH PART OF THE C++ SIDE, SINCE 27 DECEMBER 2026. This set builds what the
+default build compiles: the struct, the services and the tester's library built from it,
+the library's own tests, and the two C++ builds that leave. The node program written in
+C++ has a builder of its own, who builds that program's part against this set: its two
+rules, the lines its compiler forces, `programs/snapshot` and its tests, as written
+below (`cpp-follows.md` has the row, with the files). With `PSIBASE_BUILD_CPP_NODE` on,
+the tree does not compile from Hc until that part lands.
+
 THE C++ SIDE AT Hc: ONE STRUCT IS SHARED. `Claim` of the library written in C++
 (`libraries/psibase/common/include/psibase/block.hpp`, with `ClaimKey` and the record's
 `aggregateFinality` beside it; read) is ONE struct. The services built from that library
