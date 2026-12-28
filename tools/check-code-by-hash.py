@@ -468,8 +468,8 @@ KEY = ('a key at rest: `service` beside `rawData` names the type of a key, and n
 KEY_ASKED = ("a key as the node's call for its keys takes and answers it (`/native/admin/keys`), and as "
              "the library of the node's tests in Python is given a producer's key: `service` beside "
              '`rawData`, and the word `verifier_for_key_type` gives, name the type of a key, and no code. '
-             'That library forms the claim, with the hash read on the chain '
-             '(doc/consensus/claims-build.md, H.9)')
+             'No claim is made of them as they are: that library, and the admin page, form a claim '
+             'with the hash read on the chain (doc/consensus/claims-build.md, H.9)')
 BEFORE = ('the case of a claim in the form before the whole hash, which every reader refuses: '
           'the vectors say the width that left, on purpose')
 WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
@@ -494,8 +494,6 @@ LISTED = together(
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
         packages/local/XAdmin/ui/e2e/production-walk.mjs
-        packages/local/XAdmin/ui/src/lib/vault-key.ts
-        packages/local/XAdmin/ui/test/create-flow.test.mjs
         packages/local/XAdmin/ui/wasm/src/lib.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
@@ -549,6 +547,8 @@ LISTED = together(
         rust/node/psinode-options/fixtures/config-corpus.json  "service": "verify-=30  service, then rawData=29
     ''', why=KEY),
     listed(SET, 'none', STAYS, '''
+        packages/local/XAdmin/ui/src/lib/vault-key.ts  service, then rawData=1
+        packages/local/XAdmin/ui/test/create-flow.test.mjs  "service": "verify-=3  service, then rawData=2
         programs/psinode/tests/cross_engine.py  verifier_for_key_type=1
         programs/psinode/tests/psinode.py  service, then rawData=1  verifier_for_key_type=1
         programs/psinode/tests/test_block_signing.py  service, then rawData=1
