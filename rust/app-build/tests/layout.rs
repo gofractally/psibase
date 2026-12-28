@@ -72,7 +72,7 @@ fn whole(name: &str, more: &[(&'static str, &'static str)]) -> Made {
         (
             "project/app.toml",
             "account = \"x\"\n[service]\n[query]\n[plugin]\n[cli]\n[nodelocal]\n\
-              [pages]\nbuild = \"make pages\"\noutput = \"dist\"\n\
+              [pages]\nsource = \"pages\"\n\
               [dependencies]\ntokens = \"moves tokens\"\n",
         ),
         ("project/service/Cargo.toml", CRATE),
@@ -80,9 +80,9 @@ fn whole(name: &str, more: &[(&'static str, &'static str)]) -> Made {
         ("project/client-plugin/Cargo.toml", CRATE),
         ("project/cli/Cargo.toml", CRATE),
         ("project/nodelocal/Cargo.toml", CRATE),
-        ("project/site/index.src.html", "not a page yet"),
-        ("project/site/dist/index.html", "<p>the page</p>"),
-        ("project/site/dist/img/a.svg", "<svg/>"),
+        ("project/notes/index.html", "not a page"),
+        ("project/pages/index.html", "<p>the page</p>"),
+        ("project/pages/img/a.svg", "<svg/>"),
         ("project/profile.json", "{\"name\":\"X\"}\n"),
         ("project/terms-of-service.md", "Be kind.\n"),
         ("project/appstore/listing.md", "# X\n"),
@@ -109,9 +109,9 @@ fn unpacked(stream: &[u8]) -> Vec<u8> {
 
 /// Every file of the folder, and where each part went: services as they
 /// were compiled with their schema beside them, the plugin and the
-/// terminal view compressed, the pages from their build's output with
-/// the policy beside them, the project's own files as they are, and the
-/// manifest.
+/// terminal view compressed, the pages from the folder that is taken as
+/// it is with the policy beside them, the project's own files as they
+/// are, and the manifest.
 #[test]
 fn every_part_goes_where_it_runs() {
     let made = whole("whole", &[]);
@@ -168,9 +168,9 @@ fn every_part_goes_where_it_runs() {
         made.out("psibase.json"),
         app_build::manifest(&app).as_bytes()
     );
-    // What the pages are built FROM is not in the folder.
-    assert!(!made.0.join("out/site/index.src.html").exists());
-    assert!(!made.0.join("out/site/dist").exists());
+    // The pages' folder is the site itself: it is not a folder of the site.
+    assert!(!made.0.join("out/site/pages").exists());
+    assert!(!made.0.join("out/notes").exists());
 }
 
 #[test]
@@ -238,29 +238,42 @@ fn a_part_that_cannot_be_taken() {
     );
 }
 
+/// PAGES THAT ARE BUNDLED FROM AN ENTRY ARE THE TOOLKIT'S TO BUILD. This
+/// command lays out pages that are taken as they are, and runs no
+/// bundler and no command of the pages' own: an app whose pages have an
+/// entry is refused in words, and no folder is begun.
 #[test]
-fn pages_that_are_not_built() {
-    let made = whole("no-pages", &[]);
-    fs::remove_dir_all(made.0.join("project/site/dist")).unwrap();
+fn pages_bundled_from_an_entry_are_the_toolkits_to_build() {
+    let made = Made::new(
+        "bundled",
+        &[
+            ("project/app.toml", "[pages]\nentry = \"ui/src/main.ts\"\n"),
+            ("project/ui/src/main.ts", "export {}\n"),
+            ("project/ui/index.html", "<p>a page</p>"),
+            ("project/site/index.html", "<p>another</p>"),
+        ],
+    );
     assert_eq!(
         made.refused(),
-        "the pages are not built: project/site/dist is not there. Run `make pages` in site/ first"
+        "the pages are bundled from ui/src/main.ts ([pages] entry), and the toolkit is what \
+         bundles pages: this command runs no bundler, and lays out only pages that are a folder \
+         taken as it is ([pages] source). Nothing was written"
     );
     assert!(!made.0.join("out").exists());
 }
 
-/// The site's settings come from the description: a settings file that
-/// the pages' own build left is refused, not written over.
+/// The site's settings come from the description: a settings file
+/// among the pages is refused, not written over.
 #[test]
 fn a_settings_file_among_the_pages() {
-    let made = whole("csp", &[("project/site/dist/_csp", "default-src *;")]);
+    let made = whole("csp", &[("project/pages/_csp", "default-src *;")]);
     assert_eq!(
         made.refused(),
         "the pages hold a file `_csp`: the site's settings are written from app.toml ([pages] \
-         single-page, [pages.policy]). Take the file out of site/dist/"
+         single-page, [pages.policy]). Take the file out of pages/"
     );
     // a file of that name further down is a page like any other
-    let made = whole("csp-below", &[("project/site/dist/docs/_csp", "a page")]);
+    let made = whole("csp-below", &[("project/pages/docs/_csp", "a page")]);
     made.layout().unwrap();
     assert_eq!(made.out("site/docs/_csp"), b"a page");
 }

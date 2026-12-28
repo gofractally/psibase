@@ -84,10 +84,11 @@ mod real_projects {
                 ("server/todo-query.wasm".to_string(), "+1".to_string())
             ]
         );
+        // The pages are bundled from one file, which is the toolkit's
+        // work: no folder is taken as it is.
         let pages = app.pages.as_ref().unwrap();
-        assert_eq!(pages.source, "site");
-        assert_eq!(pages.build.as_deref(), Some("npm run --silent build"));
-        assert_eq!(pages.built(), "site/dist");
+        assert_eq!(pages.entry.as_deref(), Some("site/src/todo.ts"));
+        assert_eq!(pages.source, None);
         assert_eq!(
             app.carried,
             ["profile.json", "terms-of-service.md", "appstore"]
@@ -114,8 +115,7 @@ mod real_projects {
             "          becomes server/todo-query.wasm (the code of todo+1), with server/todo-query.schema.json beside it\n",
             "          becomes client/client-plugin.wasm.br (compressed)\n",
             "          becomes cli/cli.wasm.br (compressed)\n",
-            "pages     site/, built there by: npm run --silent build\n",
-            "          its output site/dist/ becomes site/\n",
+            "pages     bundled from site/src/todo.ts by the toolkit; the bundle becomes site/\n",
             "needs     accounts: the accounts that own lists\n",
         ] {
             assert!(plan.contains(line), "the plan has no line {line:?}:\n{plan}");
@@ -352,10 +352,9 @@ mod real_projects {
         assert!(app.code().is_empty());
         let pages = app.pages.as_ref().unwrap();
         assert_eq!(
-            (pages.source.as_str(), pages.built().as_str()),
-            ("ui", "ui/dist")
+            (pages.entry.as_deref(), pages.source.as_deref()),
+            (Some("ui/src/main.tsx"), None)
         );
-        assert_eq!(pages.build.as_deref(), Some("yarn build"));
         assert_eq!(needs(&app), [("ipfs", true)]);
         assert_eq!(
             app.dependencies[0].reason,
@@ -415,7 +414,7 @@ mod real_projects {
             ]
         );
         let pages = app.pages.as_ref().unwrap();
-        assert_eq!(pages.built(), "ui/dist");
+        assert_eq!(pages.entry.as_deref(), Some("ui/src/main.ts"));
         assert_eq!(
             pages.policy,
             text_of("packages/system/AuthDelegate/site-settings/_csp").trim()
@@ -510,7 +509,7 @@ mod refused_descriptions {
     fn a_key_of_the_pages_that_is_not_known() {
         assert_eq!(
             refused("unknown-pages-key", "[pages]\nbundler = \"vite\"\n", &[("site/index.html", "")]),
-            "app.toml line 2: [pages] has no key `bundler`. Its keys are: source, build, output, single-page, and the table [pages.policy]"
+            "app.toml line 2: [pages] has no key `bundler`. Its keys are: entry, source, single-page, and the table [pages.policy]"
         );
     }
 
@@ -724,15 +723,37 @@ mod refused_descriptions {
         }
     }
 
+    /// The pages' own command and its output left the form: each key is
+    /// refused by name, and told what is written in its place.
     #[test]
-    fn a_pages_build_without_its_output_and_the_other_way() {
+    fn the_pages_own_command_and_its_output_are_refused() {
+        let instead = "Write the file the pages are bundled from (entry = \"ui/src/main.ts\"), which the toolkit bundles, or name a folder of pages that are taken as they are (source = \"...\")";
         assert_eq!(
             refused("build-alone", "[pages]\nbuild = \"npm run build\"\n", &[("site/index.html", "")]),
-            "app.toml line 2: [pages] has `build` and no `output`: say where the command leaves the pages (output = \"dist\"). Pages that need no build have neither"
+            format!("app.toml line 2: [pages] has the key `build`, which is no longer one: no build runs a command of the pages' own. {instead}")
         );
         assert_eq!(
             refused("output-alone", "[pages]\noutput = \"dist\"\n", &[("site/index.html", "")]),
-            "app.toml line 2: [pages] has `output` and no `build`: say the command that makes it (build = \"npm run build\"). Pages that need no build have neither"
+            format!("app.toml line 2: [pages] has the key `output`, which is no longer one: there is no command of the pages' own whose output it would be. {instead}")
+        );
+        // (the two as they were written together: the first is told)
+        assert_eq!(
+            refused("build-and-output", "[pages]\nsource = \"site\"\nbuild = \"npm run build\"\noutput = \"dist\"\n", &[("site/index.html", "")]),
+            format!("app.toml line 3: [pages] has the key `build`, which is no longer one: no build runs a command of the pages' own. {instead}")
+        );
+    }
+
+    /// An entry and a folder of pages are alternatives, and an entry is a
+    /// file of the project.
+    #[test]
+    fn an_entry_beside_a_source_and_an_entry_that_is_not_there() {
+        assert_eq!(
+            refused("entry-and-source", "[pages]\nentry = \"ui/main.ts\"\nsource = \"site\"\n", &[("site/index.html", ""), ("ui/main.ts", "")]),
+            "app.toml line 3: [pages] has both `entry` and `source`: the pages are bundled from one file (entry) or are a folder of files taken as they are (source). Take one of the two out"
+        );
+        assert_eq!(
+            refused("entry-missing", "[pages]\nentry = \"ui/main.ts\"\n", &[("site/index.html", "")]),
+            "app.toml line 2: [pages] entry names `ui/main.ts`, which is not a file of the app: it is the file the pages are bundled from, by its path from the app's folder (entry = \"ui/src/main.ts\")"
         );
     }
 
@@ -865,10 +886,10 @@ mod refused_descriptions {
                 "app.toml line 3: [service] source is a place in quotes: \"src\"",
             ),
             (
-                "build-number",
-                "[pages]\nbuild = 5\noutput = \"dist\"\n",
+                "entry-number",
+                "[pages]\nentry = 5\n",
                 [("site/index.html", "")],
-                "app.toml line 2: [pages] build is a text in quotes",
+                "app.toml line 2: [pages] entry is a place in quotes: \"src\"",
             ),
             (
                 "stack-none",
@@ -1132,8 +1153,8 @@ mod taken_descriptions {
         // Plain files: the folder itself is the site, and an app of pages
         // alone needs no account.
         assert_eq!(
-            (pages.build.as_deref(), pages.built().as_str()),
-            (None, "site")
+            (pages.entry.as_deref(), pages.source.as_deref()),
+            (None, Some("site"))
         );
         assert_eq!(app.account, None);
         assert!(app_build::manifest(&app)
