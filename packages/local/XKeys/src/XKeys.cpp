@@ -48,7 +48,8 @@ std::vector<char> XKeys::askAs(psibase::Action action, psibase::Claim claim, std
    auto authService = to<Accounts>().getAuthOf(action.sender);
    check(to<AuthInterface>(authService)
              .checkAuthSys(AuthInterface::readOnlyFlag, action.sender,
-                           ServiceMethod{action.service, action.method}, std::vector<Claim>{claim}),
+                           ServiceMethod{action.service, action.method}, std::vector<Claim>{claim},
+                           std::nullopt),
          "the caller does not hold the keys of " + action.sender.str());
    return psibase::call(action);
 }

@@ -26,7 +26,8 @@ namespace SystemService
       auto owner = checkOwner(sender);
 
       auto _ = recurse();
-      return authServiceOf(owner).checkAuthSys(flags, owner, std::move(action), std::move(claims));
+      return authServiceOf(owner).checkAuthSys(flags, owner, std::move(action), std::move(claims),
+                                               std::nullopt);
    }
 
    void AuthDelegate::canAuthUserSys(psibase::AccountNumber user)
@@ -190,7 +191,7 @@ namespace SystemService
                                      account.str(), owner.str()));
          // What checkAuthSys asks for a transaction sent as the account.
          if (!Actor<AuthInterface>{service, ownerAuth}.checkAuthSys(
-                 0, owner, ServiceMethod{action.service, action.method}, claims))
+                 0, owner, ServiceMethod{action.service, action.method}, claims, std::nullopt))
             abortMessage(std::format("the owner's authorization does not cover {}::{}",
                                      action.service.str(), action.method.str()));
          to<Transact>().runAs(std::move(action), std::vector<ServiceMethod>{});

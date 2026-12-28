@@ -12228,6 +12228,47 @@ fn set_host_keeps_the_senders_bytes_and_ends_the_accounts_sign_ins() {
     assert_eq!(sequence(&mut chain, "keyholder"), keyholder_before);
 }
 
+/// The arguments of every call of `checkAuthSys` of `service` that a
+/// transaction's trace holds, in the order the calls were made
+fn auth_questions_in(trace: &psibase::TransactionTrace, service: &str) -> Vec<Vec<u8>> {
+    fn within(trace: &psibase::ActionTrace, service: AccountNumber, out: &mut Vec<Vec<u8>>) {
+        if trace.action.service == service
+            && trace.action.method == MethodNumber::from("checkAuthSys")
+        {
+            out.push(trace.action.rawData[..].to_vec());
+        }
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                within(inner, service, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for trace in &trace.action_traces {
+        within(trace, account(service), &mut out);
+    }
+    out
+}
+
+// IN A BLOCK TRANSACT ASKS WHAT IT ASKED BEFORE. The auth interface
+// declares the sign-in as a last optional argument, and Transact, which
+// is the caller, names it as none: so the call it makes for a transaction
+// in a block is, byte for byte, the four arguments it was, with no new
+// bit in `flags`. No block's bytes and no block's answer move with the
+// gateway's facts. (The Rust transact; read from the transaction's trace.)
+#[test]
+fn transact_asks_an_auth_service_in_a_block_as_it_asked_before() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let mut chain = chain_of_alice("gateway-transact-asks");
+    let (_, trace) = a_block_and_a_transaction(&mut chain);
+    // (the transaction's one action, of alice's)
+    let action = (account("accounts"), MethodNumber::from("getAuthOf"));
+    assert_eq!(
+        auth_questions_in(&trace, "auth-any"),
+        vec![auth_question(FIRST_AUTH_FLAG, "alice", action, &[], None)]
+    );
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The

@@ -3970,7 +3970,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          Actor<AuthInterface> auth(RTransact::service, account->authService);
          auto                 flags = AuthInterface::firstAuthFlag;
          if (!auth.checkAuthSys(flags, sender, ServiceMethod{AccountNumber{}, MethodNumber{}},
-                                claims))
+                                claims, std::nullopt))
          {
             return make400("Login failed");
          }

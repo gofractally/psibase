@@ -90,7 +90,7 @@ pub mod service {
         let owner = checked_owner(sender);
         unsafe { RUNNING = false }
         let auth = accounts::Wrapper::call().getAuthOf(owner);
-        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims)
+        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims, None)
     }
 
     #[action]
@@ -283,7 +283,13 @@ pub mod service {
                 service: action.service,
                 method: action.method,
             };
-            if !AuthWrapper::call_to(owner_auth).checkAuthSys(0, owner, method, claims.clone()) {
+            if !AuthWrapper::call_to(owner_auth).checkAuthSys(
+                0,
+                owner,
+                method,
+                claims.clone(),
+                None,
+            ) {
                 abort_message(&format!(
                     "the owner's authorization does not cover {}::{}",
                     action.service, action.method

@@ -87,12 +87,22 @@ pub mod auth_interface {
     /// * `sender`:         The sender being requested for the action
     /// * `action`:         Action to authenticate
     /// * `claims`:         Claims in transaction (e.g. public keys)
+    /// * `signedIn`:       The account whose sign-in the request
+    ///                     carries, where a node's own gateway asks
+    ///                     (`GATEWAY_FLAG`); otherwise none
+    ///
+    /// `signedIn` is the last argument and optional. A call that names
+    /// nobody is, byte for byte, the call as it was before the argument,
+    /// and an auth service that does not declare it reads the other
+    /// four: only a service that answers by a sign-in declares it. A
+    /// caller names it, as none where it has no sign-in to pass on.
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: crate::AccountNumber,
         action: crate::ServiceMethod,
         claims: Vec<crate::Claim>,
+        signedIn: Option<crate::AccountNumber>,
     ) -> bool {
         unimplemented!()
     }

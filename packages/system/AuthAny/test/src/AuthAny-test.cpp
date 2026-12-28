@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 using namespace SystemService;
@@ -57,9 +58,12 @@ namespace
 
    // The arguments of `checkAuthSys` as a caller packs them that was not
    // taught the last one: four.
-   std::vector<char> four(std::uint32_t flags, AccountNumber sender, std::vector<Claim> claims = {})
+   std::vector<char> four(std::uint32_t      flags,
+                          AccountNumber      sender,
+                          std::vector<Claim> claims = {},
+                          ServiceMethod      action = {})
    {
-      return psio::to_pssz(std::tuple(flags, sender, ServiceMethod{}, std::move(claims)));
+      return psio::to_pssz(std::tuple(flags, sender, std::move(action), std::move(claims)));
    }
 
    // ... and as a caller packs them that names it
@@ -88,6 +92,26 @@ namespace
       INFO("the question was refused: " << trace.error.value_or(""));
       REQUIRE(!trace.error);
       return psio::from_pssz<bool>(actionResult(trace, 0));
+   }
+
+   // The arguments of every call of `checkAuthSys` of `service` that a
+   // transaction's trace holds
+   void questionsBelow(const ActionTrace&              trace,
+                       AccountNumber                   service,
+                       std::vector<std::vector<char>>& out)
+   {
+      if (trace.action.service == service && trace.action.method == MethodNumber{"checkAuthSys"})
+         out.push_back(trace.action.rawData);
+      for (const auto& inner : trace.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            questionsBelow(*below, service, out);
+   }
+   std::vector<std::vector<char>> questionsIn(const TransactionTrace& trace, AccountNumber service)
+   {
+      std::vector<std::vector<char>> out;
+      for (const auto& action : trace.actionTraces)
+         questionsBelow(action, service, out);
+      return out;
    }
 
    // The `authSequence` of `account`'s row in `accounts`, asked by `asker`
@@ -177,6 +201,29 @@ TEST_CASE("auth-any: a call that names no sign-in is the call as it was")
    CHECK(answered(t, bob, AuthAny::service, four(0, alice)));
    CHECK(!answered(t, bob, AuthAny::service, four(gateway, alice)));
    CHECK(answered(t, bob, AuthAny::service, five(gateway, alice, alice)));
+}
+
+// IN A BLOCK TRANSACT ASKS WHAT IT ASKED BEFORE. The auth interface
+// declares the sign-in as a last optional argument and Transact, the
+// caller, names it as none: the call it makes for a transaction in a block
+// is, byte for byte, the four arguments it was, with no new bit in
+// `flags`. No block's bytes and no block's answer move with the gateway's
+// facts.
+// FAULT: Transact names a sign-in (the sender, say), or sets the flag, for
+// a transaction in a block: every block's calls are other bytes than they
+// were, and an account with host data is refused in a block.
+TEST_CASE("auth-any: in a block Transact asks with the four arguments it asked with")
+{
+   DefaultTestChain t;
+   auto             alice = t.from(t.addAccount("alice"_a));
+
+   auto asked = alice.to<Accounts>().getAuthOf(alice.id);
+   REQUIRE(asked.succeeded());
+   const auto questions = questionsIn(asked.trace(), AuthAny::service);
+   REQUIRE(!questions.empty());
+   const auto action = ServiceMethod{Accounts::service, MethodNumber{"getAuthOf"}};
+   for (const auto& question : questions)
+      CHECK(question == four(AuthInterface::firstAuthFlag, alice.id, {}, action));
 }
 
 // setHost: the sender's own row, the bytes as given, none when empty, and

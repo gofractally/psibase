@@ -585,7 +585,8 @@ namespace SystemService
             if (!account)
                continue;
             Actor<AuthInterface> auth{service, account->authService};
-            if (auth.checkAuthSys(flags, prod.name, action, claims) && ++agreeing >= threshold)
+            if (auth.checkAuthSys(flags, prod.name, action, claims, std::nullopt) &&
+                ++agreeing >= threshold)
                break;
          }
       }

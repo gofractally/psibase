@@ -79,10 +79,20 @@ namespace SystemService
       /// * `sender`          The sender being requested for the action
       /// * `action`:         Action to authenticate
       /// * `claims`:         Claims in transaction (e.g. public keys)
-      bool checkAuthSys(uint32_t                    flags,
-                        psibase::AccountNumber      sender,
-                        ServiceMethod               action,
-                        std::vector<psibase::Claim> claims);
+      /// * `signedIn`:       The account whose sign-in the request carries,
+      ///                     where a node's own gateway asks (`gatewayFlag`);
+      ///                     otherwise none
+      ///
+      /// `signedIn` is the last argument and optional. A call that names
+      /// nobody is, byte for byte, the call as it was before the argument,
+      /// and an auth service that does not declare it reads the other
+      /// four: only a service that answers by a sign-in declares it. A
+      /// caller names it, as none where it has no sign-in to pass on.
+      bool checkAuthSys(uint32_t                              flags,
+                        psibase::AccountNumber                sender,
+                        ServiceMethod                         action,
+                        std::vector<psibase::Claim>           claims,
+                        std::optional<psibase::AccountNumber> signedIn);
 
       /// Verify that a particular user is allowed to use a
       /// particular auth service. Allows auth services to use user
@@ -134,7 +144,7 @@ namespace SystemService
                        std::optional<ServiceMethod>        method);
    };
    PSIO_REFLECT(AuthInterface,
-                method(checkAuthSys, flags, sender, action, claims),
+                method(checkAuthSys, flags, sender, action, claims, signedIn),
                 method(canAuthUserSys, user),
                 method(getDlgsSys, sender),
                 method(isAuthSys, sender, authorizers, method),
