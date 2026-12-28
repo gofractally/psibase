@@ -10238,13 +10238,16 @@ The first is built by id (5a) and is restated with the width (Ha of H.9): all 32
 are compared, where a beginning was. It is asked of a LIST as well as of a record, since
 the auth state keeps the list beside its code (`BlockAuthState.services`, `fork_db.rs`;
 read) and P1 of 5.3 asks there (5.3 says how the list reaches the check from each
-caller). The second is written twice today, each time comparing `codeNum` with a claim:
-in the node (`check_claims`, `header_validation.rs`) and in
-`Producers` (`check_change` of the service; read). Both call the library's, and the rule
-is in neither. Three more places compare `codeNum` with a claim, in the relay's core:
-`commits_of`, `key_services` and one line of `check_change`. Each calls `listed`. (Five
-places and not four; and the relay's chain service compares two LISTS by account, in
-`require_verifiers`, which goes: 5.6.)
+caller). The second WAS written twice before this step, each time comparing `codeNum`
+with a claim: in the node (`check_claims`, `header_validation.rs`) and in `Producers`
+(`check_change` of the service; read then). BUILT: the node calls the library's
+(`check_claims_are_listed`, `header_validation.rs`) and the rule is not written in the
+node; the service's `check_change` is gone, and no service calls the library's rule or
+writes it: the node asks it at the service's put of the status row (5.5). Three more
+places compared `codeNum` with a claim, in the relay's core: `commits_of`,
+`key_services` and one line of `check_change`. Each calls `listed` (built). (Five
+places and not four; and the relay's chain service compares two LISTS by account and
+hash, in `require_verifiers`, which goes: 5.6.)
 
 Two entries with one hash, two accounts that hold the same code, are one code: `listed`
 gives the first of them, and nothing reads which.
@@ -10627,12 +10630,14 @@ read. Test 12a says the number before anything is built on it.
 
 ### 5.5 `Producers`, and what forms a producer's claim
 
-`Producers` (the Rust service, `packages/system/Producers/service-rs`) goes by account
-today (read): `regCandidate` asks the flag of the account the claim names and calls that
-account's `verifySys`; `regFinality` calls that account's `verifyPop`;
-`check_verify_services` asks the flag of each account a set's claims name; and its
-`check_change` repeats the node's claims rule, by `codeNum`. It never went by the table of
-verifiers. With this step:
+`Producers` (the Rust service, `packages/system/Producers/service-rs`) WENT BY ACCOUNT
+before this step (read then): `regCandidate` asked the flag of the account the claim named
+and called that account's `verifySys`; `regFinality` called that account's `verifyPop`;
+`check_verify_services` asked the flag of each account a set's claims named; and its
+`check_change` repeated the node's claims rule, by `codeNum`. It never went by the table
+of verifiers. BUILT as the table below has it (`check_listed`, `checker_accepts` and
+`checker_accepts_possession`, `service-rs/src/lib.rs`; the service has neither
+`check_verify_services` nor `check_change` any more):
 
 | Action | Asked | Refused with |
 |---|---|---|
@@ -10746,11 +10751,11 @@ of its code, and lists that hash (5.2). The places are 3.3's.
 
 **Places 1 to 3: the relay's own code, by hash.**
 
-| Place | Today (read) | With this step |
+| Place | Before this step (read then) | With this step |
 |---|---|---|
-| 1 | `RelayClaim::to_claim()` names the account `verify-rly` (`packages/user/Relay/core/src/lib.rs`) | `to_claim(hash)`: the hash of the code the account `verify-rly` holds ON B, read by whoever forms the transaction (the carrier, the test library) as it reads a key's checker (3.4) |
-| 2 | the chain service's `carried` asks `is_among` with the account (`service/src/lib.rs`) | `is_among(claims, hash)`, with the hash of the code the account holds at that moment: `checker_hash` (`checker_id` of 3.5, renamed: H.7), which asks the flag |
-| 3 | `verify-rly` compares the claim's 8 bytes with the account's number, and returns nothing (`verify/src/lib.rs`) | THE COMPARISON GOES: code named by its hash is told no name (H.5), and the node enters it only for a claim that names its hash. It RETURNS `true` |
+| 1 | `RelayClaim::to_claim()` named the account `verify-rly` (`packages/user/Relay/core/src/lib.rs`) | `to_claim(hash)`: the hash of the code the account `verify-rly` holds ON B, read by whoever forms the transaction (the carrier, the test library) as it reads a key's checker (3.4). BUILT |
+| 2 | the chain service's `carried` asked `is_among` with the account (`service/src/lib.rs`) | `is_among(claims, hash)`, with the hash of the code the account holds at that moment: `checker_hash` (`checker_id` of 3.5, renamed: H.7), which asks the flag. BUILT |
+| 3 | `verify-rly` compared the claim's 8 bytes with the account's number, and returned nothing (`verify/src/lib.rs`) | THE COMPARISON GOES: code named by its hash is told no name (H.5), and the node enters it only for a claim that names its hash. BUILT: it is gone. It RETURNS `true`: NOT BUILT YET, step 5f (5.12). Until then `verifySys` returns nothing, and the node refuses every relay claim with `the claim's code did not accept the proof` |
 
 Place 2 holds, though the node checked the proof on the state at the block's start and
 the service reads the account's code row now. A hash names one code. If the account's
@@ -10761,9 +10766,11 @@ of that hash, and that is the code the account holds.
 **Place 4: A's producers' signatures. The call is the tie.**
 
 `verify-rly` calls the code a producer's claim names, by the hash A's record gives it (an
-action by hash, `verifySys`: H.5), and goes on only where the answer is `true`. Today it
-calls the account of that number, in three places, and takes "did not abort" (read). On B
-the node finds stored code of that hash, or none (H.3). NOTHING ELSE CAN ANSWER: there is
+action by hash, `verifySys`: H.5), and goes on only where the answer is `true`. Before
+this step it called the account of that number, in three places, and took "did not abort"
+(read then). BUILT in one function, `ask_each` (`packages/user/Relay/verify/src/lib.rs`),
+which asks through the library's `verify_code_asks` and aborts on any answer but `true`.
+On B the node finds stored code of that hash, or none (H.3). NOTHING ELSE CAN ANSWER: there is
 no name between the two chains that B could have given to other code. So:
 
 1. A's record carries the hash, and `verify-rly` holds A's record to A's own rule: it
