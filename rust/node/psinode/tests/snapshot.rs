@@ -168,12 +168,23 @@ fn assert_empty(
 }
 
 /// Every snapshot file of the capture, loaded into a new database: the
-/// state is the file's, row for row; the fork database starts at the
-/// file's head with the block log starting where the C++ program puts it;
-/// the snapshot can be served (`get_last_snapshot_id`); and loading the
-/// same file again over the result is accepted.
+/// state is the file's, row for row, with the bytes of every chunk it
+/// names in the file store's replicated tier; the fork database starts at
+/// the file's head with the block log starting where the C++ program puts
+/// it; the snapshot can be served (`get_last_snapshot_id`); and loading
+/// the same file again over the result is accepted.
+///
+/// The files are those of a chain with pages, made by a program that
+/// writes the rows of the write-only database (the Rust program; the
+/// build's capture is made with it). A file without those rows, as the
+/// program written in C++ makes of such a chain, is refused, and this
+/// test fails on it: it does not pass on a file that shows nothing.
+///
+/// `cluster/g.light.snapshot` is not among them: `g` joined by a peer's
+/// snapshot and makes no file today
+/// (`a_node_that_joined_by_a_peers_snapshot_makes_no_file_…` below).
 #[test]
-fn cpp_snapshot_files_load_into_an_empty_database() {
+fn snapshot_files_with_their_replicated_chunks_load_into_an_empty_database() {
     let Some(corpus) = corpus() else { return };
     record_log();
     for (name, log_start_is_head) in [
@@ -186,7 +197,6 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         // `create-snapshot` programs write it with `--blocks` too
         // (gofractally/psibase#2505); checked below.
         ("cluster/c.snapshot", false),
-        ("cluster/g.light.snapshot", true),
     ] {
         let path = corpus.join(name);
         let file = SnapshotFile::read(&path).unwrap();
@@ -1340,13 +1350,18 @@ fn the_recorded_transfer_replays_into_the_receiver() {
         );
     }
 
-    // The state against the dump of g's database, and against the
-    // snapshot file the C++ made from g's database.
+    // The state against the dump of g's database: its rows of `service`
+    // and of `native`, raw. (They were read from the file g made of its
+    // directory while a node that joined by transfer made one; it makes
+    // none today, and the capture dumps g's four databases instead:
+    // `a_node_that_joined_by_a_peers_snapshot_makes_no_file_…` below.)
     let ours = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
     let native = assert_rows_equal("g's dump", &ours, &cpp_dump, NATIVE);
-    let g_file = SnapshotFile::read(&corpus.join("cluster/g.light.snapshot")).unwrap();
-    let service = assert_rows_equal("g's snapshot", &ours, &g_file, SERVICE);
-    assert_rows_equal("g's snapshot", &ours, &g_file, NATIVE);
+    let service = assert_rows_equal("g's dump", &ours, &cpp_dump, SERVICE);
+    assert!(
+        service > 0 && native > 0,
+        "g's dump holds {service} rows of `service` and {native} of `native`"
+    );
 
     // The node-local rows a snapshot file is later made from: equal to
     // g's, row for row (snapshot rows, consensus changes, block data, the
@@ -1381,11 +1396,11 @@ fn the_recorded_transfer_replays_into_the_receiver() {
         compared += a.len();
     }
 
-    // The block log and the proofs: what `create-snapshot` of g's
-    // directory wrote.
+    // The block log and the proofs: g's own rows of them, raw.
     let logs = dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]);
-    let headers = assert_rows_equal("g's snapshot", &logs, &g_file, BLOCK_LOG);
-    let proofs = assert_rows_equal("g's snapshot", &logs, &g_file, BLOCK_PROOF);
+    let headers = assert_rows_equal("g's dump", &logs, &cpp_dump, BLOCK_LOG);
+    let proofs = assert_rows_equal("g's dump", &logs, &cpp_dump, BLOCK_PROOF);
+    assert!(headers > 0, "g's dump holds no row of the block log");
 
     // What the node sent back, by type, against what g sent.
     let by_type = |frames: &mut dyn Iterator<Item = &Vec<u8>>| {
@@ -1419,6 +1434,96 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     assert_eq!(chain.commit_index(), head.header.blockNum);
     assert_eq!(chain.get_log_start(), head.header.blockNum);
     assert_eq!(chain.get_last_snapshot_id().unwrap(), head.blockId);
+}
+
+/// A NODE THAT JOINED BY A PEER'S SNAPSHOT MAKES NO FILE, AND NAMES THE
+/// CHUNK IT LACKS (gofractally/psibase#3522). A transfer between peers
+/// carries no row of the write-only database yet, so the capture's node
+/// `g` has every small row of the file store and none of the bytes of
+/// its replicated chunks. Held here, on the capture:
+///
+/// * the capture's chain keeps files in that tier at all: the file of
+///   `c`, a node that followed the chain, names at least one such chunk
+///   and holds the bytes of each;
+/// * the Rust node in g's place, after the recorded transfer, names such
+///   chunks in its state and has no row of the write-only database;
+/// * the writer, called on that node's database, makes no file, writes
+///   nothing, and names the first chunk the state names;
+/// * the capture's own `g` was told the same line and no other when
+///   `capture_chain.py` ran the program on its directory
+///   (`cluster/g.create-snapshot.refused.txt`).
+///
+/// THIS TEST GOES RED BY DESIGN on the day a transfer carries those
+/// bytes: the receiver then has them and the writer makes a file. From
+/// that day this test is taken out, the capture makes
+/// `cluster/g.light.snapshot` again, and that file goes back into the
+/// lists of the two tests that load a file of the capture
+/// (`snapshot_files_with_their_replicated_chunks_load_into_an_empty_database`
+/// above, and `a_snapshot_file_loaded_and_made_again_is_the_same_file`
+/// in `create_snapshot.rs`).
+#[test]
+fn a_node_that_joined_by_a_peers_snapshot_makes_no_file_and_names_the_chunk_it_lacks() {
+    use psibase::files_format::Cid;
+    use psinode::create_snapshot::{create_snapshot, Options};
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let c_file = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap();
+    let (named_by_c, held_by_c) = (
+        replicated_chunks(&c_file).len(),
+        rows_of(&c_file, WRITE_ONLY).len(),
+    );
+    assert!(
+        named_by_c >= 1 && held_by_c == named_by_c,
+        "the file of c names {named_by_c} chunks in the replicated tier and holds {held_by_c} rows of the \
+         write-only database: this capture shows nothing of a node without those bytes"
+    );
+
+    let recording = recording(&corpus);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut harness, shared) = new_node(dir.path());
+    harness.connect(0).unwrap();
+    for frame in &recording.from_sender {
+        harness.recv_frame(0, frame).unwrap();
+    }
+    assert_eq!(harness.node.snapshot.stats.snapshots_applied, 1);
+    let state = dump(&shared, dir.path(), &[SERVICE, WRITE_ONLY]);
+    let named = replicated_chunks(&state);
+    assert!(
+        !named.is_empty(),
+        "the state the transfer gave names no chunk in the replicated tier"
+    );
+    let held = rows_of(&state, WRITE_ONLY).len();
+    assert_eq!(
+        held, 0,
+        "THE TRANSFER GAVE {held} ROWS OF THE WRITE-ONLY DATABASE: a transfer carries the replicated bytes \
+         now. Take this test out and put g's file back (the text above it says where)"
+    );
+    drop(harness);
+
+    let words = format!(
+        "the state names chunk {} in the file store's replicated tier and this node does not have its bytes",
+        Cid::raw(named[0].hash)
+    );
+    let mut written = Vec::new();
+    let refused = match create_snapshot(&shared, Options::default(), &mut written) {
+        Ok(made) => panic!(
+            "a file was made of a node without the bytes its state names: {} bytes, {:?} rows",
+            made.bytes, made.rows
+        ),
+        Err(failed) => failed.0,
+    };
+    assert_eq!(refused, words);
+    assert!(
+        written.is_empty(),
+        "{} bytes were written before the refusal",
+        written.len()
+    );
+    // What the program said of g's own directory when the capture was
+    // made: that line, and nothing else.
+    let said =
+        std::fs::read_to_string(corpus.join("cluster/g.create-snapshot.refused.txt")).unwrap();
+    assert_eq!(said, format!("{words}\n"));
+    eprintln!("g makes no file: {words}");
 }
 
 // ---- headers nobody asked for (gofractally/psibase#2503) ----

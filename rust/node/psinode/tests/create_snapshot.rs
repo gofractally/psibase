@@ -870,7 +870,9 @@ fn a_snapshot_file_loaded_and_made_again_is_the_same_file() {
         ("single/a.light.snapshot", false),
         ("single/a.snapshot", true),
         ("cluster/c.light.snapshot", false),
-        ("cluster/g.light.snapshot", false),
+        // (not `cluster/g.light.snapshot`: g joined by a peer's snapshot
+        // and makes no file while a transfer carries no row of the
+        // write-only database; `tests/snapshot.rs` holds its refusal)
     ] {
         let path = corpus.join(name);
         if !path.exists() {
