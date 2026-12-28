@@ -1,10 +1,54 @@
 import { siblingUrl } from "@psibase/common-lib";
 
+/**
+ * The node's answer to a `keep`: whether a value stood under the name as the
+ * request came, and the value the answer sets there: the one that stood, or
+ * the request's.
+ */
+export type Kept = { stood: boolean; value: string };
+
+/**
+ * What a request of a storage throws where the node responded and the
+ * response is not the one the request is made for. `status` is the
+ * response's. A request that got no response throws what it failed with.
+ */
+export class ResponseFailure extends Error {
+    readonly status: number;
+
+    constructor(message: string, status: number) {
+        super(message);
+        this.status = status;
+    }
+}
+
 /** Persistent string storage on this device, private to the supervisor origin. */
 export interface DeviceStorage {
     get(name: string): Promise<string | undefined>;
     set(name: string, value: string): Promise<void>;
     delete(name: string): Promise<void>;
+    /**
+     * Sets `value` under `name` only where no value stands there: a value
+     * that stands is set again as it is, and is the answer's value. Only a
+     * storage whose node can say what stands has it.
+     */
+    keep?(name: string, value: string): Promise<Kept>;
+}
+
+/** The node's answer to a `keep` in a response's text, or nothing. */
+function keptOf(text: string): Kept | undefined {
+    let answer: unknown;
+    try {
+        answer = JSON.parse(text);
+    } catch {
+        return undefined;
+    }
+    if (typeof answer !== "object" || answer === null) {
+        return undefined;
+    }
+    const { stood, value } = answer as Record<string, unknown>;
+    return typeof stood === "boolean" && typeof value === "string"
+        ? { stood, value }
+        : undefined;
 }
 
 const HOST_COOKIE_MAX_AGE = 400 * 24 * 60 * 60;
@@ -30,55 +74,78 @@ function isWebKit(userAgent: string): boolean {
  * deletes script-written storage, including `document.cookie` cookies, after
  * 7 days without interaction. Server-set cookies are exempt, and every
  * `set` restarts the cookie's max-age.
+ *
+ * A `set` is done when the node has answered it. Which value stands is the
+ * node's to say (`keep`): the node goes by the cookie the request carries.
+ * The document's cookie text is the browser's to show, and a cookie that was
+ * just set may not show in it yet. `get` reads that text, and takes a value
+ * only where its name stands exactly once in it, as the reader
+ * host/token-reader.ts takes it.
  */
 class HostCookieStorage implements DeviceStorage {
     async get(name: string): Promise<string | undefined> {
+        const shown = this.shown(name);
+        return shown.length === 1 ? shown[0] : undefined;
+    }
+
+    async set(name: string, value: string): Promise<void> {
+        await this.post(name, { value, maxAge: HOST_COOKIE_MAX_AGE });
+    }
+
+    async keep(name: string, value: string): Promise<Kept> {
+        const response = await this.post(name, {
+            value,
+            maxAge: HOST_COOKIE_MAX_AGE,
+            keep: true,
+        });
+        const kept = keptOf(await response.text());
+        if (kept === undefined) {
+            throw new ResponseFailure(
+                `Failed to set ${name} cookie: the node did not say which value stands`,
+                response.status,
+            );
+        }
+        return kept;
+    }
+
+    async delete(name: string): Promise<void> {
+        await this.post(name, { value: "", maxAge: 0 });
+        if (this.shown(name).length > 0) {
+            throw new Error(
+                `Failed to delete ${name} cookie: cookie still present`,
+            );
+        }
+    }
+
+    /** Every value the document's cookie text shows under the name. */
+    private shown(name: string): string[] {
         const prefix = `__Host-${name}=`;
         return document.cookie
             .split(";")
             .map((part) => part.trim())
-            .find((part) => part.startsWith(prefix))
-            ?.slice(prefix.length);
-    }
-
-    set(name: string, value: string): Promise<void> {
-        return this.post(name, value, HOST_COOKIE_MAX_AGE);
-    }
-
-    delete(name: string): Promise<void> {
-        return this.post(name, "", 0);
+            .filter((part) => part.startsWith(prefix))
+            .map((part) => part.slice(prefix.length));
     }
 
     private async post(
         name: string,
-        value: string,
-        maxAge: number,
-    ): Promise<void> {
-        const deleting = maxAge === 0;
-        const verb = deleting ? "delete" : "set";
-        const fail = (detail: string) => {
-            throw new Error(`Failed to ${verb} ${name} cookie: ${detail}`);
-        };
-
+        cookie: { value: string; maxAge: number; keep?: true },
+    ): Promise<Response> {
+        const verb = cookie.maxAge === 0 ? "delete" : "set";
         const url = siblingUrl(null, "supervisor", "/common/set-host-cookie");
         const response = await fetch(url, {
             method: "POST",
             credentials: "include",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name, value, maxAge, httpOnly: false }),
+            body: JSON.stringify({ name, ...cookie, httpOnly: false }),
         });
         if (!response.ok) {
-            fail(`HTTP ${response.status}`);
-        }
-        const stored = await this.get(name);
-        const expected = deleting ? undefined : value;
-        if (stored !== expected) {
-            fail(
-                deleting
-                    ? "cookie still present"
-                    : "stored value does not match",
+            throw new ResponseFailure(
+                `Failed to ${verb} ${name} cookie: HTTP ${response.status}`,
+                response.status,
             );
         }
+        return response;
     }
 }
 
