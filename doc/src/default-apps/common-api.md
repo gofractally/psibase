@@ -11,6 +11,7 @@ The common-api service endpoints start with the `/common/*` path across all doma
 | `GET`  | `/common/thisservice`            | Returns a JSON string containing the service associated with the domain. On the root domain it is an error (`Invalid host`) |
 | `GET`  | `/common/rootdomain`             | Returns a JSON string containing the root domain, e.g. `"psibase.localhost"`                                           |
 | `GET`  | `/common/account-exists?name=N`  | Returns the JSON `true` or `false`: [whether an account holds the name](#account-exists)                              |
+| `POST` | `/common/set-host-cookie`        | [Sets a cookie of the host](#set-a-hosts-cookie), for a page of the supervisor's                                       |
 | `POST` | `/common/pack/Transaction`       | [Packs a transaction](#pack-transaction)                                                                               |
 | `POST` | `/common/pack/SignedTransaction` | [Packs a signed transaction](#pack-signed-transaction)                                                                 |
 | `GET`  | `/common/<other>`                | [Common files](#common-files)                                                                                          |
@@ -141,6 +142,77 @@ arrives at, by that host's own name.
   redirect points (`307`) before `/common/` is routed.
 
 And a node with no chain has no accounts: it gives anything but `200` to the question.
+
+### Set a host's cookie
+
+`POST /common/set-host-cookie` sets a cookie of the host the request is sent to. Only a page of
+the supervisor's origin may ask: any other origin, and a request that names none, is answered
+`403` ("Only the supervisor sets a host's cookies") before the body is read. The body is JSON
+(`Content-Type: application/json`):
+
+| Member     | Type    | Meaning                                                                    |
+|------------|---------|----------------------------------------------------------------------------|
+| `name`     | string  | The cookie's name without its prefix: the cookie set is `__Host-<name>`    |
+| `value`    | string  | The value to set                                                           |
+| `maxAge`   | number  | How long the cookie lasts, in seconds. `0` removes it                      |
+| `httpOnly` | boolean | Whether the cookie is kept from scripts (`HttpOnly`)                       |
+| `keep`     | boolean | May be left out. `true`: [keep a value that stands](#keep-a-value-that-stands) |
+
+The first four members are in every request: a body without one of them is not read. A name
+or a value that cannot be a cookie's, or a max age below 0, is answered `400`.
+
+The cookie is set with `Path=/`, `SameSite=Strict` and `Secure`. Without `keep` the answer is
+`200` with an empty body, and the request's value is set whatever the browser holds. The cookie
+`SESSION` with a max age above 0 is set only to a session of this network (`403`, "Not a
+session of this network", for a value that is none) and only at a host that takes a session
+([above](#account-exists)).
+
+#### Keep a value that stands
+
+Two pages that both find no cookie each set one, and the later request wins. A page that seals
+what it stores under a key kept in such a cookie is then left with records that no key opens.
+With `"keep": true` the route goes by the cookie the request itself carried under the name,
+which is the browser's own word of what it holds:
+
+| The request carried | What is set                                                    | `stood` | `value`               |
+|---------------------|----------------------------------------------------------------|---------|-----------------------|
+| no such cookie      | The request's value                                            | `false` | The request's value   |
+| the same value      | That value again, which renews it                              | `true`  | That value            |
+| another value       | The value that stands, with the request's max age. The request's value is **not** set | `true` | The value that stands |
+
+The answer is `200`, `application/json`, with `Cache-Control: no-store`:
+
+```json
+{"stood":true,"value":"the value the browser holds once it has taken this answer"}
+```
+
+So a page that makes a key and sets it with `keep` takes the answer's `value` for its key,
+whatever it made. No request with `keep` replaces a value that stands. An empty value is no
+value that stands: the request's value is set over it. Two requests that both left the browser
+before any cookie was set are still answered `false` each, and the later wins: that much
+remains, and only at a browser's first cookie.
+
+The answer names a cookie's value, so `keep` is taken only where the page that asks could read
+that value in its own cookie text. A request with `keep` is refused with `400`, the reason in
+the body as text and nothing set:
+
+| Refused                                                                  | The body                                                             |
+|--------------------------------------------------------------------------|----------------------------------------------------------------------|
+| Sent to another host than the asking page's own                          | Only a page of this host itself keeps what stands                    |
+| The cookie `SESSION`, or a slot of a value in transit (`TRANSIT-...`)    | keep is not for the session's cookie or a value in transit           |
+| `httpOnly` is `true`                                                     | keep is not for an HttpOnly cookie                                   |
+| `maxAge` is `0`                                                          | keep removes nothing: a max age of 0 is refused with it              |
+| The request carries the cookie more than once, with different values     | The request carries this cookie more than once with different values |
+| The request carries a value that this route would not set                | The request carries a value that is no cookie value                  |
+
+The supervisor's page may set a cookie of any host, and is shown none of them. That is why
+`keep` is answered only at the page's own host: answered at another, it could ask for the
+cookies of that host that scripts are not shown. None of these refusals is a `403`, which a
+browser's sign-in code reads as "the token is no session".
+
+A node from before this member does not know it and reads the body as one without it: it sets
+the request's value and answers an empty body. A page that sends `keep` tells the two apart by
+the answer's body.
 
 ### Pack transaction
 
