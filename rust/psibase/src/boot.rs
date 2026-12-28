@@ -73,6 +73,35 @@ pub fn held_by_node_actions(producer: AccountNumber, key: &AnyPublicKey) -> Vec<
     ]
 }
 
+/// The host's own account: what a host's node sends for the host itself (a
+/// new account for a person, say) it sends as this account. It is on
+/// auth-any with host data that holds no password
+/// ([`HOST_DATA_WITH_NO_PASSWORD`]): no sign-in is its own, so a node's
+/// gateway takes nothing as it, and it sends only where no gateway asks.
+/// (Seven characters: no account made later can have the name.)
+pub const HOST_ACCOUNT: AccountNumber = account!("hosting");
+
+/// The host data of [`HOST_ACCOUNT`]: that of a password account with no
+/// password (`psibase_signin::HostData`, version 1). So the account has
+/// host data, and nothing opens it. A test below holds the bytes to that
+/// crate's vectors.
+pub const HOST_DATA_WITH_NO_PASSWORD: [u8; 2] = [1, 1];
+
+/// What a boot sends to make [`HOST_ACCOUNT`], as ONE GROUP, so that the
+/// account is open in no transaction: it is made by accounts itself, as
+/// [`FOUNDER_KEY_ACCOUNT`] is (a name this short is nobody else's to make,
+/// auth-any's `newAccount` included), and then sets its own host data.
+pub fn host_account_actions() -> Vec<Action> {
+    vec![
+        accounts::Wrapper::pack().newAccount(
+            HOST_ACCOUNT,
+            auth_any::SERVICE,
+            accounts::NewAccountMode::RequireNew,
+        ),
+        auth_any::Wrapper::pack_from(HOST_ACCOUNT).setHost(HOST_DATA_WITH_NO_PASSWORD.to_vec()),
+    ]
+}
+
 fn set_producers_action(name: AccountNumber, key: Claim) -> Action {
     producers::Wrapper::pack().setProducers(vec![Producer {
         name: name,
@@ -1061,6 +1090,117 @@ mod tests {
         assert!(names(&key, auth_sig::SERVICE));
         assert!(!names(&key, auth_any::SERVICE));
         assert!(names(&None, auth_any::SERVICE));
+    }
+
+    /// THE HOST'S ACCOUNT. Where the booted set holds auth-any, the boot
+    /// makes [`HOST_ACCOUNT`] on auth-any and has it set host data with no
+    /// password: two actions next to each other in one transaction, the
+    /// account first. So the account is open at no time, and nothing opens
+    /// it afterwards. A set without auth-any (a boot with a key) names
+    /// neither the account nor auth-any.
+    /// (The fault: the account made and its host data not set. That is an
+    /// open account, which anybody is at any node's gateway.)
+    #[test]
+    fn a_boot_makes_the_hosts_account_where_the_set_holds_auth_any() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        // (bytes that stand for auth-any's module)
+        let module: Vec<u8> = (0..4_000usize)
+            .map(|i| ((i * 7) ^ (i >> 5)) as u8)
+            .collect();
+        // Each transaction of the boot after its first block, as its actions
+        let transactions = |key: &Option<AnyPublicKey>, auth_any: bool| -> Vec<Vec<Action>> {
+            let mut packages = vec![package("Accounts", "network")];
+            if auth_any {
+                packages.push(package_of_services("AuthAny", &[("auth-any", &module[..])]));
+            }
+            let (_, groups) = create_boot_transactions(
+                key,
+                key,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions)
+                .map(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                })
+                .collect()
+        };
+        let same = |a: &Action, b: &Action| {
+            (a.sender, a.service, a.method) == (b.sender, b.service, b.method)
+                && a.rawData == b.rawData
+        };
+        // (sent as the account, or its number among the arguments)
+        let number = HOST_ACCOUNT.value.to_le_bytes();
+        let names_the_host = |a: &Action| {
+            a.sender == HOST_ACCOUNT || a.rawData.windows(8).any(|part| part == number)
+        };
+
+        // THE HOST DATA is that of a password account with no password, as
+        // the vectors of the sign-in rules have it: bytes, so the account
+        // has host data, and no record in them
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../psibase_signin/vectors/sign-in.json"))
+                .unwrap();
+        let text = vectors["host_data_with_no_password"].as_str().unwrap();
+        let host_data: Vec<u8> = (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect();
+        assert!(!host_data.is_empty());
+        assert_eq!(HOST_DATA_WITH_NO_PASSWORD.to_vec(), host_data);
+        // (a name of seven characters is nobody's to make after the boot)
+        assert_eq!(HOST_ACCOUNT.to_string().len(), 7);
+
+        // The two actions as they are to be
+        let made = accounts::Wrapper::pack().newAccount(
+            HOST_ACCOUNT,
+            auth_any::SERVICE,
+            accounts::NewAccountMode::RequireNew,
+        );
+        assert_eq!(made.sender, accounts::SERVICE);
+        let left = auth_any::Wrapper::pack_from(HOST_ACCOUNT).setHost(host_data);
+
+        let key = Some(AnyPublicKey {
+            key: Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        });
+        for key in [&None, &key] {
+            let boot = transactions(key, true);
+            // one transaction names the account, with these two actions
+            // and no other that names it
+            let naming: Vec<&Vec<Action>> = boot
+                .iter()
+                .filter(|actions| actions.iter().any(names_the_host))
+                .collect();
+            assert_eq!(naming.len(), 1, "transactions that name the account");
+            let named: Vec<&Action> = naming[0].iter().filter(|a| names_the_host(a)).collect();
+            assert_eq!(named.len(), 2, "actions that name the account");
+            assert!(same(named[0], &made), "the account is made on auth-any");
+            assert!(same(named[1], &left), "it sets its host data");
+            // ... with nothing between them
+            let at = naming[0].iter().position(|a| same(a, &made)).unwrap();
+            assert!(same(&naming[0][at + 1], &left));
+        }
+
+        // A set without auth-any, booted with a key: no host's account,
+        // and nothing of auth-any
+        let boot = transactions(&key, false);
+        assert!(!boot.iter().flatten().any(names_the_host));
+        assert!(!boot
+            .iter()
+            .flatten()
+            .any(|a| a.sender == auth_any::SERVICE || a.service == auth_any::SERVICE));
     }
 
     /// THE OPENING is the boot's last before it is finished: after every
