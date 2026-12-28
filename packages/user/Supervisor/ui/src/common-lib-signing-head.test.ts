@@ -5,9 +5,11 @@
 // that library's TypeScript. It is taken here as a page takes it: from the library's entry `./tapos`.
 //
 // What a node answers `GET /common/tapos/head` (doc/consensus/claims.md, section 8; gofractally/psibase#3481). THE
-// HEADS OF TODAY are the vector file's (read, not copied). EVERY OTHER CASE IS PACKED HERE, by the format library's
-// own writer, from a record this file declares for the case, apart from the reader's own declaration: a head that
-// gained a member, and records that are no head. Where a case is a packing with an edit, its title says the edit.
+// HEADS OF TODAY are the vector file's (read, not copied). THIS FILE'S OWN CASES ARE PACKED HERE, by the format
+// library's own writer, from a record this file declares for the case, apart from the reader's own declaration: a
+// head that gained a member, and records that are no head. Where a case is a packing with an edit, its title says
+// the edit. THE SHARED CASES of a head that gained a member (doc/consensus/vectors/signing-head.json, written on
+// the node's side by its own packer, and read by every side's reader) are read at the end, EACH BY ITS NAME.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -143,5 +145,37 @@ describe("a head that contradicts itself is refused, in words of its own", () =>
     for (const [what, refBlockId] of rows)
         it(`an id that does not begin with its block's number: ${what}`, () => {
             expect(refusal(Today.encodeChecked({ ...HEAD, refBlockId }))).toBe("Error: a signing head whose block's id does not begin with its number");
+        });
+});
+
+// THE SHARED CASES. What each holds is this file's row for its NAME; the cases file's own word for the outcome must
+// be the row's, and the names in the file must be the rows' and no other: a case that is added, renamed or turned
+// on another side is a failure here until it has a row, and never passes unread.
+describe("the shared cases of a head that gained a member, each by its name (doc/consensus/vectors/signing-head.json)", () => {
+    type SharedCase = Partial<HeadCase> & { name: string; packed: string; outcome: string };
+    const shared = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../doc/consensus/vectors/signing-head.json"), "utf8")) as { cases: SharedCase[] };
+    /** The file's one case of that name. */
+    const named = (name: string): SharedCase => {
+        const found = shared.cases.filter((c) => c.name === name);
+        if (found.length !== 1) throw new Error(`the cases file holds ${found.length} case(s) named "${name}"`);
+        return found[0];
+    };
+    const READ = ["an added member is present", "an added member is absent"];
+    const REFUSED = ["four bytes more in the fixed part that are not offsets"];
+
+    it("the file's cases are the ones that have a row here, and no other", () => {
+        expect(shared.cases.map((c) => c.name).sort()).toStrictEqual([...READ, ...REFUSED].sort());
+    });
+    for (const name of READ)
+        it(`${name}: the file says accepted, and the head is read, its eight members as the case gives them and nothing of the added one`, () => {
+            const c = named(name);
+            expect(c.outcome).toBe("accepted");
+            expect(readSigningHead(fromHex(c.packed))).toStrictEqual(headOf(c as HeadCase));
+        });
+    for (const name of REFUSED)
+        it(`${name}: the file says refused, and the bytes are no head`, () => {
+            const c = named(name);
+            expect(c.outcome).toBe("refused");
+            expect(refusal(fromHex(c.packed))).toBe(NOT_ONE);
         });
 });
