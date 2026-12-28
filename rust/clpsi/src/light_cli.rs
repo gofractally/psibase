@@ -51,26 +51,6 @@ fn origin(cli: &Cli, session: &Session) -> Result<Node> {
         false,
     )
 }
-fn local_only(words: &[String]) -> bool {
-    match words {
-        [app, action, rest @ ..] if app == "pside" => match action.as_str() {
-            "audit" | "build" | "debug" | "locate" | "deps" | "test-ui" | "efficiency" | "help"
-            | "-h" | "--help" => true,
-            "test" => !crate::pside_local::legacy(rest),
-            "agent" | "verify" => !rest
-                .iter()
-                .any(|arg| arg == "--network" || arg.starts_with("--network=")),
-            _ => false,
-        },
-        [name] => matches!(name.as_str(), "ai" | "github"),
-        [name, verb] => {
-            matches!(name.as_str(), "ai" | "github")
-                && matches!(verb.as_str(), "help" | "--help" | "-h")
-        }
-        _ => false,
-    }
-}
-
 pub(super) async fn start(cli: &Cli) -> Result<()> {
     if !application(cli) {
         return Ok(());
@@ -82,9 +62,6 @@ pub(super) async fn start(cli: &Cli) -> Result<()> {
             .any(|v| v == "--light" || v.starts_with("--light="))
         {
             bail!("Place --light FILE before the app name");
-        }
-        if local_only(words) {
-            return Ok(());
         }
     }
     let home = Home::locate()?;
@@ -206,28 +183,25 @@ pub(super) fn status(cli: &Cli, service: Option<&str>, view: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
     #[test]
-    fn only_offline_tools_and_help_skip_network_bootstrap() {
-        let skip = |words: &str| {
-            local_only(
-                &words
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            )
-        };
-        assert!(skip("ai"));
-        assert!(skip("github help"));
-        assert!(skip("pside agent --project repo --tool git-log"));
-        assert!(skip("pside test ./project"));
-        assert!(skip(
-            "pside debug ./project --module test.wasm --method run"
-        ));
-        assert!(skip("pside locate ./debug --module test.wasm --offset 14"));
-        assert!(!skip("pside agent --network https://example.invalid"));
-        assert!(!skip("github repo owner/repository"));
-        assert!(!skip("ai ask model prompt"));
-        assert!(!skip("pside templates"));
-        assert!(!skip("pside test file test.json"));
+    fn app_commands_and_views_follow_the_same_enrollment_policy() {
+        for name in ["example", "another"] {
+            for suffix in [
+                "",
+                "help",
+                "build folder",
+                "test file script",
+                "ask model prompt",
+            ] {
+                let cli = Cli::try_parse_from(
+                    ["clpsi", name].into_iter().chain(suffix.split_whitespace()),
+                )
+                .unwrap();
+                assert!(matches!(cli.command, Some(Command::App(_))));
+                assert!(application(&cli));
+            }
+        }
     }
 }

@@ -257,7 +257,7 @@ test("new app can enter a branch before the first write and commit only its new 
   assert.deepEqual(await checkout(git.repo), current);
 });
 
-test("node and clpsi read loose and packed histories without trusting ambient config", async (t) => {
+test("node and psidk read loose and packed histories without trusting ambient config", async (t) => {
   const sdk = dirname(dirname(fileURLToPath(import.meta.url)));
   const root = await mkdtemp(join(tmpdir(), "pside-agent-git-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -282,14 +282,14 @@ test("node and clpsi read loose and packed histories without trusting ambient co
   await writeFile(join(source, "ui/style.css"), "user edit");
   assert.equal(native("status", "--porcelain"), "M ui/style.css");
   const clients = [[process.execPath, [join(sdk, "pside.mjs"), "agent"]]];
-  const clpsi = join(sdk, "bin/clpsi");
+  const psidk = join(sdk, "bin/psidk");
   if (
-    await access(clpsi).then(
+    await access(psidk).then(
       () => true,
       () => false,
     )
   )
-    clients.push([clpsi, ["pside", "agent", "--sdk", sdk]]);
+    clients.push([psidk, ["agent", "--sdk", sdk]]);
   for (const packed of [false, true]) {
     if (packed) {
       native("repack", "-a", "-d");

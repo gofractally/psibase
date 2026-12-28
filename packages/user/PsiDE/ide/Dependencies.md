@@ -1,4 +1,4 @@
-# Typed dependencies in PsiDE and clpsi
+# Typed dependencies in PsiDE and psidk
 
 Open **Application → Dependencies → + Add dependency**. Choose an account and use **View API** for docs or **View bindings** for the generated source. The source selector defaults to the SDK snapshot for offline work. When PsiDE is connected to Home, **Connected network** reads the installed schema from Packages.
 
@@ -45,23 +45,23 @@ Local crates may depend on other relative path crates, declare simple features a
 
 ## Commands
 
-From the prepared PsiDE directory, set `CLPSI_PSIDE_SDK` to its absolute path. Use a fresh directory for each output. A project can also be a built folder containing its complete `source/` tree.
+From the prepared PsiDE directory, set `PSIDK_SDK` to its absolute path. Use a fresh directory for each output. A project can also be a built folder containing its complete `source/` tree.
 
 ```sh
-export CLPSI_PSIDE_SDK="$PWD"
-bin/clpsi pside deps list examples/tickets
-bin/clpsi pside deps check examples/tickets --report json
-bin/clpsi pside deps bindings examples/tickets --account tokens --out ../tokens-api
-bin/clpsi pside deps add examples/tickets --account profiles --out ../with-profiles
-bin/clpsi pside deps update examples/tickets --account tokens --network https://network.example --out ../updated
-bin/clpsi pside deps check examples/tickets --network https://network.example
-bin/clpsi pside deps vendor examples/tickets --source ../dates --publisher calendar --out ../with-dates
-bin/clpsi pside build examples/tickets --out ../release
-bin/clpsi pside verify ../release
-bin/clpsi pside deps export ../release --account tickets --out ../tickets-api
+export PSIDK_SDK="$PWD"
+psidk deps list examples/tickets
+psidk deps check examples/tickets --report json
+psidk deps bindings examples/tickets --account tokens --out ../tokens-api
+psidk deps add examples/tickets --account profiles --out ../with-profiles
+psidk deps update examples/tickets --account tokens --network https://network.example --out ../updated
+psidk deps check examples/tickets --network https://network.example
+psidk deps vendor examples/tickets --source ../dates --publisher calendar --out ../with-dates
+psidk build examples/tickets --out ../release
+psidk verify ../release
+psidk deps export ../release --account tickets --out ../tickets-api
 ```
 
-For restricted networks, provide a short-lived token from `psibase login` in `PSIBASE_TOKEN` and explicitly enable `--use-login` for that HTTPS network. Set `CLPSI_PSIDE_CA` to a trusted, absolute CA PEM path when appropriate. Omit the flag for anonymous reads. The CLI does not forward an ambient token to a network chosen by an agent.
+For restricted networks, provide a short-lived token from `psibase login` in `PSIBASE_TOKEN` and explicitly enable `--use-login` for that HTTPS network. Set `PSIDK_CA` to a trusted, absolute CA PEM path when appropriate. Omit the flag for anonymous reads. The CLI does not forward an ambient token to a network chosen by an agent.
 
 For a coordinated upgrade use `--source DIR` in place of `--network`. Supply `interfaces/<account>/service.schema.json`, `service/<account>.json`, or `<account>.json` for each provider. For a wallet selection also supply the client plugin as `<account>.wasm` or its stored `.wasm.br` file. A node query uses `<account>.bin` for the query schema. A failed comparison returns a nonzero exit code.
 

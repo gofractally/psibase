@@ -35,8 +35,8 @@ To run the same build in a terminal, use Node 22.13+ and a matching clpsi. Set `
 
 ```sh
 node --test tests/*.test.mjs
-clpsi pside build . --sdk "$PSIDE" --out ../__ACCOUNT__-release
-clpsi pside verify ../__ACCOUNT__-release --sdk "$PSIDE" --report json
+psidk build . --sdk "$PSIDE" --out ../__ACCOUNT__-release
+psidk verify ../__ACCOUNT__-release --sdk "$PSIDE" --report json
 ```
 
 ## Publish from Home

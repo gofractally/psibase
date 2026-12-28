@@ -79,8 +79,8 @@ sh test-chain.sh file examples/tickets/tests/chain.json --report json
 To drive **the same Home UI script** from a terminal, use Node 22.13+, Playwright Core and a matching browser. The command opens a disposable browser against the local SDK, imports a copy of the chosen project and reports the observed receipts. If needed set PLAYWRIGHT_CORE to the directory containing the installation’s package.json and CHROME or WEBKIT to the engine executable. The browser editor itself needs none of these tools.
 
 ```sh
-./bin/clpsi pside test-ui examples/tickets --sdk "$PWD" --report json
-./bin/clpsi pside test-ui examples/tickets --sdk "$PWD" --browser webkit
+psidk test-ui examples/tickets --sdk "$PWD" --report json
+psidk test-ui examples/tickets --sdk "$PWD" --browser webkit
 ```
 
 Replace `examples/tickets` with a working folder containing your edited project. For Rust, C++ and React starter apps, the command runs the editor’s preview checks from `tests/ui.json` or the older `test/ui.json`. A failed check exits with an error. For a browser copy, export **Source** and unzip it first. The UI runner executes that page. Use **Verify** first when inspecting a third-party release.
@@ -102,14 +102,14 @@ The Rust and C++ example ZIPs exercise an independent `site/tables.wasm` rebuild
 
 The SDK pins the dependency graph, compiler, external rlibs, Wasm procedural macros, service linker and optimizer. It accepts edits to the application sources. Changes to the dependency manifests require a new lock and matching SDK graph. Arbitrary Cargo projects, user build scripts and live downloads are outside this profile. The trusted SDK must come from an independent source. Verifying a release does not authenticate the author's identity or prove that an installed chain uses these service bytes.
 
-The native verifier currently uses Node 22.13+ with an explicit trusted SDK. It exits successfully only on full verification. Set CLPSI_PSIDE_SDK to the absolute SDK path to omit the flag.
+The native verifier currently uses Node 22.13+ with an explicit trusted SDK. It exits successfully only on full verification. Set PSIDK_SDK to the absolute SDK path to omit the flag.
 
 ```sh
-./bin/clpsi pside verify ../PsiDE-Rust-example.zip --sdk "$PWD" --report json
-./bin/clpsi pside verify ../Tickets-PsiDE.zip --sdk "$PWD" --report json
-./bin/clpsi pside verify @tickets --network https://network.tld --sdk "$PWD"
-./bin/clpsi pside build examples/tickets --out ../tickets-release --sdk "$PWD"
-./bin/clpsi pside verify ../tickets-release --sdk "$PWD" --report json
+psidk verify ../PsiDE-Rust-example.zip --sdk "$PWD" --report json
+psidk verify ../Tickets-PsiDE.zip --sdk "$PWD" --report json
+psidk verify @tickets --network https://network.tld --sdk "$PWD"
+psidk build examples/tickets --out ../tickets-release --sdk "$PWD"
+psidk verify ../tickets-release --sdk "$PWD" --report json
 ```
 
 Use a new output directory. The included native executable targets Apple silicon macOS. The standalone HTML runs without Node. **Keep this development SDK and its output private.** The platform libraries and all five generated Tickets modules contain local build paths. A public release needs a network SDK with those paths remapped. No hosted services need to change to run these examples.
@@ -126,4 +126,4 @@ In a signed-in PsiDE window inside Home, choose **Deploy** on a site project. Re
 
 This network’s App Store can publish a site, its client and CLI modules and its source. Installing on-chain service code requires a separate service deployment. Tickets needs its three service accounts, so use its Home preview for local testing. The standalone HTML has no network signing authority. A configured loopback signer is restricted to the account it was started with.
 
-For a private development CA, set `CLPSI_PSIDE_CA` to the absolute path of the public CA certificate when using `clpsi pside verify @account --network URL`. This supplies certificate trust only. The command makes anonymous requests. A network that requires login for Files must be verified through a signed-in Home session or by supplying a release ZIP or folder to clpsi.
+For a private development CA, set `PSIDK_CA` to the absolute path of the public CA certificate when using `psidk verify @account --network URL`. This supplies certificate trust only. The command makes anonymous requests. A network that requires login for Files must be verified through a signed-in Home session or by supplying a release ZIP or folder to clpsi.

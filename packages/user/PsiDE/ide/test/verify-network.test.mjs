@@ -1,7 +1,7 @@
 // An ephemeral local App Store and Files endpoint, with a 0.29.0 PQL schema.
 // The fixture pins folder IDs and sizes produced by ipfs_core::build_folders
 // for this exact source and build. No signer or running node is required.
-// CLPSI_VERIFY_BIN=/path/to/clpsi also tests the native CLI boundary.
+// PSIDK_VERIFY_BIN=/path/to/psidk also tests the native CLI boundary.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -127,10 +127,9 @@ test("rebuild a listed source snapshot and refuse a substituted Files response",
     "json",
   ];
   const commands = [[process.execPath, join(home, "pside.mjs"), ...args]];
-  if (process.env.CLPSI_VERIFY_BIN)
+  if (process.env.PSIDK_VERIFY_BIN)
     commands.push([
-      resolve(process.env.CLPSI_VERIFY_BIN),
-      "pside",
+      resolve(process.env.PSIDK_VERIFY_BIN),
       ...args,
       "--sdk",
       home,

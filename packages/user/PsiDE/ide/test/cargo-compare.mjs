@@ -12,7 +12,7 @@ import { sha } from "../cargo-driver.mjs";
 const root = resolve(process.argv[2]);
 const load = (name) => readFile(resolve(root, name));
 const json = async (name) => JSON.parse(await load(name + ".json"));
-const report = await json("clpsi");
+const report = await json("psidk");
 assert(report.ok && report.locked);
 assert.equal(report.status, "verified");
 const expected = await readTree(resolve(root, "release"));
@@ -58,7 +58,7 @@ for (const key of [...modules, ...schemaPaths]) {
   assert.equal(row.status, "match");
   assert.equal(row.expected, await sha(expected.get(key)));
 }
-console.log("Full browser and clpsi parity", report.summary, hashes);
+console.log("Full browser and psidk parity", report.summary, hashes);
 
 // A service edit must be observable in Home and independently reflected in the
 // release. Inserting one line shifts subsequent documentation links.

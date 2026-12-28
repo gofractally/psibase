@@ -16,6 +16,11 @@ if (!plugin || !out)
   throw Error(
     "Usage: node assemble.mjs ai_client_plugin.wasm release-directory [notarized-mac.zip]",
   );
+// Read both client artifacts from the same build before writing any files.
+const client = await readFile(plugin);
+const cli = await readFile(join(dirname(plugin), "ai_cli_view.wasm"));
+if (!WebAssembly.validate(client) || !WebAssembly.validate(cli))
+  throw Error("Expected a valid client plugin and terminal view.");
 const target = resolve(out);
 await mkdir(target, { recursive: true });
 if ((await readdir(target)).length)
@@ -35,7 +40,9 @@ await copyFile(
   join(target, "site/icon.svg"),
 );
 await mkdir(join(target, "client"));
-await copyFile(plugin, join(target, "client/client-plugin.wasm"));
+await writeFile(join(target, "client/client-plugin.wasm"), client);
+await mkdir(join(target, "cli"));
+await writeFile(join(target, "cli/cli.wasm"), cli);
 
 // Verify the copy that will ship. The app never downloads executable code
 // from an external URL or advertises an ad-hoc development build.

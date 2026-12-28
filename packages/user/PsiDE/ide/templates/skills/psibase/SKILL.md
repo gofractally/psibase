@@ -30,7 +30,7 @@ Home shows the network, app icon, app name and signed-in Psibase account. Start 
 - Example CLI command with the trusted SDK selected
 
   ```sh
-  clpsi pside agent --project ./my-app --tool intellisense --query '{"kind":"hover","path":"ui/main.tsx","line":4,"column":8}'
+  psidk agent --project ./my-app --tool intellisense --query '{"kind":"hover","path":"ui/main.tsx","line":4,"column":8}'
   ```
 
 ## Debugging Rust and C++
@@ -38,7 +38,7 @@ Home shows the network, app icon, app name and signed-in Psibase account. Start 
 - Find the actual source path, export and one-based line with `exec_command`. For example, to stop in a standalone function, send `{"tool":"debug","action":"launch","path":"services/examples.rs","method":"tables","args":"[13,6]","breakpoints":[{"path":"services/examples.rs","line":11}]}`. Omit breakpoints to stop at entry. For C++, use the actual .cpp path and C export name. Check the resolved line.
 - For an active service, query or client plugin, use its source path, a plugin method, test user and JSON object arguments. To reproduce a sequence, pass `steps` as a JSON array of chain actions instead of method and args. Each launch uses an isolated ledger. Observe the indicated mode. A service trace records a completed local scenario. It cannot authorize a live operation.
 - Use `stepInto`, `stepOver`, `stepOut`, `continue`, or `stepBack` in a service trace. Pass a replacement breakpoint list on movement or in the `breakpoints` action. An empty list clears it. Use `{"tool":"debug","action":"inspect","frame":1,"name":"guests"}` to read a caller variable. Frame 0 is the current call. Omit name to page through locals with offset. Treat unavailable values as unknown. Stop with `stop`. Relaunch after source edits.
-- To reproduce a session without a model, save a JSON array of actions in tests/debug.json, optionally adding partial `assert` objects, and run `clpsi pside agent --project ./my-app --tool debug --path tests/debug.json`. Keep normal tests and clean verification separate.
+- To reproduce a session without a model, save a JSON array of actions in tests/debug.json, optionally adding partial `assert` objects, and run `psidk agent --project ./my-app --tool debug --path tests/debug.json`. Keep normal tests and clean verification separate.
 
 ## Local Git in a draft
 

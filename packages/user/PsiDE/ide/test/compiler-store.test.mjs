@@ -61,7 +61,7 @@ test("binary slices persist across independent stores and clear preserves unrela
   assert.deepEqual(await readdir(dir), ["unrelated"]);
 });
 
-test("a sandboxed clpsi process needs access only to the compiler directory", async (t) => {
+test("a sandboxed psidk process needs access only to the compiler directory", async (t) => {
   const dir = await temporaryCache(t);
   const store = await openCompilerStore();
   await store.put(a, binary);

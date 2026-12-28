@@ -8,7 +8,7 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside locate",
+    name = "psidk locate",
     about = "Look up a source line from a Wasm trap in a local Debug build"
 )]
 struct Args {
@@ -23,7 +23,7 @@ struct Args {
     offset: u32,
     #[arg(
         long,
-        env = "CLPSI_PSIDE_SDK",
+        env = "PSIDK_SDK",
         help = "Absolute path to your trusted local PsiDE installation"
     )]
     sdk: PathBuf,
@@ -85,9 +85,8 @@ fn command(args: &Args, executable: &Path) -> Result<Command> {
 }
 
 pub(super) fn run(words: &[String]) -> Result<()> {
-    let args = Args::parse_from(
-        std::iter::once("clpsi pside locate").chain(words.iter().map(String::as_str)),
-    );
+    let args =
+        Args::parse_from(std::iter::once("psidk locate").chain(words.iter().map(String::as_str)));
     let result = command(&args, &pside_verify::node()?.canonicalize()?)?
         .output()
         .context("starting the trusted PsiDE SDK")?;

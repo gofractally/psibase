@@ -12,18 +12,18 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside verify",
+    name = "psidk verify",
     about = "Rebuild a source-bearing ZIP, folder or App Store listing with your trusted PsiDE SDK (Node 22.13+)"
 )]
 struct Args {
     /// The downloaded app with its source/ snapshot, or @account on --network.
     bundle: String,
     /// Network origin to read for @account. For a private issuer set
-    /// CLPSI_PSIDE_CA to the absolute path of a trusted PEM certificate.
+    /// PSIDK_CA to the absolute path of a trusted PEM certificate.
     #[arg(long)]
     network: Option<String>,
     /// Absolute path to your trusted local PsiDE installation.
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
+    #[arg(long, env = "PSIDK_SDK")]
     sdk: PathBuf,
     #[command(flatten)]
     jobs: super::pside_jobs::Jobs,
@@ -79,12 +79,12 @@ pub(super) fn validate_origin(network: &str) -> Result<()> {
 // environment empty except for this explicit, single-file allowance.
 fn attach_ca(child: &mut Command, pem: &Path) -> Result<()> {
     if !pem.is_absolute() {
-        bail!("CLPSI_PSIDE_CA must be an absolute path to a trusted PEM file");
+        bail!("PSIDK_CA must be an absolute path to a trusted PEM file");
     }
-    let path = pem.canonicalize().context("locating CLPSI_PSIDE_CA")?;
-    let name = path.to_str().context("CLPSI_PSIDE_CA must be UTF-8")?;
+    let path = pem.canonicalize().context("locating PSIDK_CA")?;
+    let name = path.to_str().context("PSIDK_CA must be UTF-8")?;
     if !path.is_file() || name.contains('*') {
-        bail!("CLPSI_PSIDE_CA must identify one regular file without wildcards");
+        bail!("PSIDK_CA must identify one regular file without wildcards");
     }
     child
         .env("NODE_EXTRA_CA_CERTS", name)
@@ -99,7 +99,7 @@ pub(super) fn allow_network(
     network: bool,
 ) -> Result<()> {
     if network {
-        if let Some(pem) = env::var_os("CLPSI_PSIDE_CA") {
+        if let Some(pem) = env::var_os("PSIDK_CA") {
             attach_ca(child, Path::new(&pem))?;
         }
     }
@@ -217,9 +217,8 @@ fn matched(report: &Value) -> bool {
 }
 
 pub(super) fn run(words: &[String]) -> Result<()> {
-    let args = Args::parse_from(
-        std::iter::once("clpsi pside verify").chain(words.iter().map(String::as_str)),
-    );
+    let args =
+        Args::parse_from(std::iter::once("psidk verify").chain(words.iter().map(String::as_str)));
     let result = command(&args, &node()?)?
         .output()
         .context("starting Node with the trusted PsiDE SDK")?;

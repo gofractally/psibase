@@ -11,14 +11,14 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside deps",
+    name = "psidk deps",
     about = "Inspect, pin or compare typed dependencies in the selected SDK",
-    after_help = "Examples with CLPSI_PSIDE_SDK set to a trusted SDK directory
-  clpsi pside deps list ./app
-  clpsi pside deps add ./app --account tokens --methods getToken,transfer --out ./linked
-  clpsi pside deps bindings ./app --account nft --out ./nft-bindings
-  clpsi pside deps check ./app --network https://network.example
-  clpsi pside deps vendor ./app --source ./date-lib --publisher dates --out ./draft
+    after_help = "Examples with PSIDK_SDK set to a trusted SDK directory
+  psidk deps list ./app
+  psidk deps add ./app --account tokens --methods getToken,transfer --out ./linked
+  psidk deps bindings ./app --account nft --out ./nft-bindings
+  psidk deps check ./app --network https://network.example
+  psidk deps vendor ./app --source ./date-lib --publisher dates --out ./draft
 
 Omit --network for offline checks. Mutations save a new project. Inputs are never replaced."
 )]
@@ -27,7 +27,7 @@ struct Args {
     action: String,
     /// Local project folder, or a built app folder for checking.
     project: PathBuf,
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
+    #[arg(long, env = "PSIDK_SDK")]
     sdk: PathBuf,
     #[arg(long)]
     account: Option<String>,
@@ -39,7 +39,7 @@ struct Args {
     /// Local schema source, release, or library directory.
     #[arg(long, conflicts_with = "network")]
     source: Option<PathBuf>,
-    /// Destination network. Private CAs use CLPSI_PSIDE_CA.
+    /// Destination network. Private CAs use PSIDK_CA.
     #[arg(long)]
     network: Option<String>,
     /// Use PSIBASE_TOKEN only for reads on this explicitly chosen HTTPS network.
@@ -51,9 +51,8 @@ struct Args {
     report: String,
 }
 pub(super) fn run(words: &[String]) -> Result<()> {
-    let args = Args::parse_from(
-        std::iter::once("clpsi pside deps").chain(words.iter().map(String::as_str)),
-    );
+    let args =
+        Args::parse_from(std::iter::once("psidk deps").chain(words.iter().map(String::as_str)));
     let (sdk, helper) = build::trusted_sdk(&args.sdk)?;
     let node = verify::node()?.canonicalize()?;
     let source_dir = |dir: &PathBuf| -> Result<PathBuf> {

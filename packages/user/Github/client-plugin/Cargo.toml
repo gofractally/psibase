@@ -17,3 +17,5 @@ serde_json.workspace = true
 github-client-api = { path = "api", version = "0.29.0" }
 serde.workspace = true
 ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
+base64 = "0.22"
+sha1 = "0.10"

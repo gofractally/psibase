@@ -3,6 +3,8 @@
 //! for approval. Only GitHub's own view can set up Vault or edit other grants.
 pub const SERVICE: &str = "github";
 
+use psibase_client_plugin::command::Progress;
+
 psibase_client_plugin::interface! {
     pub trait Api = "github" {
         fn login(user: String, service: String, chain: String);
@@ -37,6 +39,17 @@ psibase_client_plugin::interface! {
         fn disconnect(repo: String);
         fn revoke(repo: String, app: String);
         fn branches(repo: String, page: u32) -> String;
+        // Commands for the owner’s terminal view.
+        fn cmd_help() -> Progress;
+        fn cmd_connections() -> Progress;
+        fn cmd_connect(repo: String) -> Progress;
+        fn cmd_disconnect(repo: String) -> Progress;
+        fn cmd_whoami(repo: Option<String>) -> Progress;
+        fn cmd_repos(page: Option<u32>) -> Progress;
+        fn cmd_repo(repo: String) -> Progress;
+        fn cmd_branches(repo: String, page: Option<u32>) -> Progress;
+        fn cmd_blob(repo: String, sha: String) -> Progress;
+        fn cmd_read(repo: String, path: String, branch: Option<String>) -> Progress;
     }
 }
 

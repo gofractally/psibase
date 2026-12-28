@@ -49,8 +49,8 @@ Editing dependencies or adding build scripts requires a different SDK profile. T
 From a full PsiDE SDK directory with Node 22.13+ and a matching clpsi, use a new output folder.
 
 ```sh
-./bin/clpsi pside build examples/tickets --out ../tickets-release --sdk "$PWD"
-./bin/clpsi pside verify ../tickets-release --sdk "$PWD" --report json
+psidk build examples/tickets --out ../tickets-release --sdk "$PWD"
+psidk verify ../tickets-release --sdk "$PWD" --report json
 ```
 
 To validate exactly what you exported, give **Verify → Release ZIP** or the terminal verifier that ZIP. Reproducibility applies to this particular SDK and release. Deploying server code, upgrading a live chain and authorizing real transactions are separate operations.

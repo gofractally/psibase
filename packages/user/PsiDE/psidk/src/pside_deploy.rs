@@ -10,13 +10,13 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside deploy",
+    name = "psidk deploy",
     about = "Validate a release locally or stage it and request App Store installation"
 )]
 struct Args {
-    /// A release folder created by clpsi pside build.
+    /// A release folder created by psidk build.
     release: PathBuf,
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
+    #[arg(long, env = "PSIDK_SDK")]
     sdk: PathBuf,
     #[arg(long)]
     account: String,
@@ -54,7 +54,7 @@ fn outside(file: &Path, root: &Path) -> Result<PathBuf> {
 
 pub(super) fn run(words: &[String]) -> Result<()> {
     let args = Args::try_parse_from(
-        std::iter::once("clpsi pside deploy").chain(words.iter().map(String::as_str)),
+        std::iter::once("psidk deploy").chain(words.iter().map(String::as_str)),
     )?;
     super::pside_verify::validate_origin(&args.node)?;
     ensure!(

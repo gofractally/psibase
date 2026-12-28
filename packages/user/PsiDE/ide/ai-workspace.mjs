@@ -923,9 +923,9 @@ export async function runAgent({
         const command = (a.cmd ?? a.command)?.trim();
         if (
           [
-            "clpsi pside build",
-            "clpsi pside test",
-            "clpsi pside verify",
+            "psidk build",
+            "psidk test",
+            "psidk verify",
           ].includes(command)
         )
           a = { tool: command.split(" ").at(-1) };

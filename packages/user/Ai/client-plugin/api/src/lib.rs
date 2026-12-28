@@ -3,6 +3,8 @@
 //! Can also be used as a local module with the pinned PsiDE Rust SDK.
 pub const SERVICE: &str = "ai";
 
+use psibase_client_plugin::command::Progress;
+
 psibase_client_plugin::interface! {
     pub trait Api = "ai" {
         fn login(user: String, service: String, chain: String);
@@ -39,6 +41,13 @@ psibase_client_plugin::interface! {
         fn list_models(provider: String) -> String;
         /// Add selected model IDs to the private catalog in one transaction.
         fn add_models(config: String);
+        // Commands for the owner’s terminal view.
+        fn cmd_help() -> Progress;
+        fn cmd_models() -> Progress;
+        fn cmd_share(app: String, model: String) -> Progress;
+        fn cmd_unshare(app: String, model: String) -> Progress;
+        fn cmd_connect(provider: String, model: String, origin: Option<String>) -> Progress;
+        fn cmd_disconnect(provider: String) -> Progress;
     }
 }
 

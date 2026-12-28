@@ -18,6 +18,9 @@ psibase_client_plugin::interface! {
         fn cmd_help() -> psibase_client_plugin::command::Progress;
         fn cmd_repositories() -> psibase_client_plugin::command::Progress;
         fn cmd_history(name: String) -> psibase_client_plugin::command::Progress;
+        fn cmd_save(name: String, branch: Option<String>) -> psibase_client_plugin::command::Progress;
+        fn cmd_fetch(name: String, branch: Option<String>) -> psibase_client_plugin::command::Progress;
+        fn cmd_public_key() -> psibase_client_plugin::command::Progress;
         fn cmd_key() -> psibase_client_plugin::command::Progress;
     }
 }

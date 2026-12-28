@@ -482,7 +482,7 @@ mod tests {
     use serde_json::json;
     use signed_deployments::tests::Chain;
 
-    const NAME: &str = "github";
+    const NAME: &str = "example";
     const HOST: &str = "load.localhost";
     const MODULE: &[u8] = b"\0asm\x01\0\0\0";
     struct Temp(std::path::PathBuf);

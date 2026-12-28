@@ -6,6 +6,8 @@
 mod anthropic;
 mod apple;
 mod catalog;
+mod commands;
+use pcp::command::Progress;
 mod discovery;
 use catalog::{current, edit, Catalog, Sharing};
 mod local;
@@ -132,7 +134,18 @@ impl Station {
     // empty model here is never inserted into the persistent catalog.
     fn connection(v: &Value) -> Result<Self> {
         let provider = label(v, "provider", 12)?;
-        let origin = match provider.as_str() {
+        let origin = Self::provider_origin(&provider, v)?;
+        Ok(Self {
+            id: id()?,
+            provider,
+            model: String::new(),
+            origin,
+            version: String::new(),
+            connected: true,
+        })
+    }
+    fn provider_origin(provider: &str, v: &Value) -> Result<String> {
+        Ok(match provider {
             "openai" => OPENAI.to_string(),
             "claude" => "https://api.anthropic.com".into(),
             "gemini" => "https://generativelanguage.googleapis.com".into(),
@@ -153,14 +166,6 @@ impl Station {
                 origin
             }
             _ => return Err(denied("Unknown model provider.")),
-        };
-        Ok(Self {
-            id: id()?,
-            provider,
-            model: String::new(),
-            origin,
-            version: String::new(),
-            connected: true,
         })
     }
     fn route(&self, format: &str) -> &'static str {
@@ -660,6 +665,30 @@ async fn execute(app: &str, key: &str) -> Result<Value> {
 }
 struct Ai;
 impl ApiHandler for Ai {
+    async fn cmd_help(&self) -> Result<Progress> {
+        Ok(commands::help())
+    }
+    async fn cmd_models(&self) -> Result<Progress> {
+        owner()?;
+        Ok(commands::models(&current().await?))
+    }
+    async fn cmd_share(&self, app: String, model: String) -> Result<Progress> {
+        commands::sharing(app, model, true).await
+    }
+    async fn cmd_unshare(&self, app: String, model: String) -> Result<Progress> {
+        commands::sharing(app, model, false).await
+    }
+    async fn cmd_connect(
+        &self,
+        provider: String,
+        model: String,
+        origin: Option<String>,
+    ) -> Result<Progress> {
+        commands::connect(provider, model, origin).await
+    }
+    async fn cmd_disconnect(&self, provider: String) -> Result<Progress> {
+        commands::disconnect(provider).await
+    }
     async fn login(&self, who: String, _service: String, _chain: String) -> Result<()> {
         if host::sender() != envelope::HOST {
             return Err(reject());

@@ -13,7 +13,7 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside build",
+    name = "psidk build",
     about = "Build local project sources with your trusted PsiDE SDK (Node 22.13+)"
 )]
 struct Args {
@@ -23,7 +23,7 @@ struct Args {
     #[arg(long)]
     out: PathBuf,
     /// Absolute path to the trusted local PsiDE installation.
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
+    #[arg(long, env = "PSIDK_SDK")]
     sdk: PathBuf,
     #[command(flatten)]
     jobs: super::pside_jobs::Jobs,
@@ -406,7 +406,7 @@ fn build(args: Args) -> Result<()> {
 
 pub(super) fn run(words: &[String]) -> Result<()> {
     build(Args::parse_from(
-        std::iter::once("clpsi pside build").chain(words.iter().map(String::as_str)),
+        std::iter::once("psidk build").chain(words.iter().map(String::as_str)),
     ))
 }
 

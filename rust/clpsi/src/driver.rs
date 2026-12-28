@@ -4,9 +4,6 @@
 //!
 //! One driver is one session: one user on one network.
 
-#[path = "http_credential.rs"]
-pub(crate) mod http_credential;
-
 use crate::apps::Apps;
 use crate::config::{write_private, Home};
 use crate::events::{self, Connection, Head};
@@ -1403,7 +1400,6 @@ pub struct Driver {
     node: Node,
     /// What makes requests to hosts outside the network ([`crate::outside`]); none: it could not be made, and none is.
     outside: Option<crate::outside::Client>,
-    provider: Option<http_credential::Access>,
     home: Home,
     pub user: String,
     pub chain: String,
@@ -2223,7 +2219,6 @@ impl Driver {
             broker,
             apps,
             outside: crate::outside::Client::new(node.authority()).ok(),
-            provider: None,
             node,
             vault: VaultClient::new(&home),
             home,
@@ -3765,10 +3760,6 @@ impl Driver {
             // (`app_pub`, `app_xpub`: the PUBLIC key of one of the app's own keys, from the master the vault
             // process was handed with the roots.)
             // (`app_publish`: this terminal publishes nothing; the browser does, with the user's next transaction there.)
-            "git_public_key" | "git_sign_commit" | "git_sign_tag" => {
-                let answer = crate::gitsign::plugin(&self.vault, &self.chain, &self.user, &call)?;
-                self.broker.host_reply(id, OK, psio::to_pssz(&answer));
-            }
             "app_publish" => {
                 self.broker.host_reply(
                     id,
@@ -3782,10 +3773,6 @@ impl Driver {
                 let answer = crate::appkeys::supervised(&mut self.broker, &self.vault, method, id)
                     .map_err(|why| anyhow!("{why}"))?;
                 self.broker.host_reply(id, OK, answer);
-            }
-            "http_credential" => {
-                let a: args::http_credential = psio::from_pssz(&call.body).map_err(bad)?;
-                self.http_credential(&call, &a.request)?;
             }
             // A REQUEST TO A HOST OUTSIDE THE NETWORK ([`crate::outside`];
             // gofractally/psibase#2456). THE RULE, as every host keeps it:

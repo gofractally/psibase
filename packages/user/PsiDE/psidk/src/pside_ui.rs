@@ -11,14 +11,14 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside test-ui",
+    name = "psidk test-ui",
     about = "Run tests/ui.json or native tests/home.json in a local preview (Node 22.13+, Playwright Core and a browser)"
 )]
 struct Args {
     /// Local source directory. Defaults to the SDK's Tickets example.
     project: Option<PathBuf>,
     /// Absolute path to the trusted local PsiDE installation.
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
+    #[arg(long, env = "PSIDK_SDK")]
     sdk: PathBuf,
     #[arg(long, default_value = "chromium", value_parser = ["chromium", "webkit"])]
     browser: String,
@@ -103,7 +103,7 @@ pub(super) fn browser_environment(cmd: &mut Command) {
 pub(super) fn run(words: &[String], efficiency: bool) -> Result<()> {
     let mut cli = Args::command();
     if efficiency {
-        cli = cli.name("clpsi pside efficiency").about("Measure a local app's action, PQL, event, live update and row traffic during its browser tests");
+        cli = cli.name("psidk efficiency").about("Measure a local app's action, PQL, event, live update and row traffic during its browser tests");
     }
     let argv = std::iter::once(cli.get_name()).chain(words.iter().map(String::as_str));
     let args = Args::from_arg_matches(&cli.clone().get_matches_from(argv))?;

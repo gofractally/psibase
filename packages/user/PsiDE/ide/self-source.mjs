@@ -1,6 +1,6 @@
 // Extract an independent, credential-free project. Only this maintainer
 // command knows where a checkout stores the different apps and libraries.
-// Neither the browser nor clpsi needs a psibase checkout to rebuild it.
+// Neither the browser nor psidk needs a psibase checkout to rebuild it.
 import { join, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { createTree, home, readTree } from "./host.mjs";
@@ -106,6 +106,7 @@ if (app === "appstore") {
   insert("ui/examples/index.json", json(examples));
   await tree(join(home,"templates"), "ui/templates");
 } else {
+  await tree(join(folder, "cli-view"), "cli-view");
   await tree(join(folder, "site"), "ui");
   await tree(join(folder, "appstore"), "release/appstore");
   if (app === "github") {

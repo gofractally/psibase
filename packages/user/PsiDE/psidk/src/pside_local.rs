@@ -8,9 +8,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-const HELP: &str = "Usage: clpsi pside COMMAND [ARGS]
+const HELP: &str = "Usage: psidk COMMAND [ARGS]
 
-Local commands use the installed PsiDE SDK, CLPSI_PSIDE_SDK or --sdk /absolute/path
+Local commands use the installed PsiDE SDK, PSIDK_SDK or --sdk /absolute/path
   test [DIR]             Run the editor's project tests (default: current directory)
   audit [DIR]            Review project source and show coding standards
   build DIR --out DIR    Build a new directory with optional --profile debug|release
@@ -25,21 +25,14 @@ Local commands use the installed PsiDE SDK, CLPSI_PSIDE_SDK or --sdk /absolute/p
 Deployment requires explicit SDK selection
   deploy DIR --sdk PATH  Validate or install a release (see deploy --help)
 
-Run clpsi pside test --help or clpsi pside audit --help for options.
+Run psidk test --help or psidk audit --help for options.
 The test and audit commands need no login or chain.
 
-App commands use the network plugin or an explicit --dev override
-  clpsi pside                            Open the terminal view
-  clpsi pside templates                  List templates
-  clpsi pside new NAME -o FILE.zip       Create a starter
-  clpsi pside test tickets               Run the legacy demo when no tickets directory exists
-  clpsi pside test file PATH             Run one legacy chain script
-
-Use ./tickets or ./file to explicitly select a local project.";
+For network commands and templates, see clpsi pside help.";
 
 fn resources(exe: &Path) -> Option<&Path> {
     // Both Contents/Resources/bin and Contents/Resources/lib/PsiDE/bin
-    // contain clpsi. Never search the current (possibly untrusted) project.
+    // can contain psidk. Never search the current (possibly untrusted) project.
     let directory = exe.parent()?;
     if directory.ends_with("Contents/Resources/bin") {
         directory.parent()
@@ -68,7 +61,7 @@ fn bundled_sdk() -> Option<PathBuf> {
 // precedence for build, verify, deps, agent and test-ui.
 pub(super) fn defaults(words: &[String]) -> Vec<String> {
     let mut result = Vec::new();
-    if env::var_os("CLPSI_PSIDE_SDK").is_none()
+    if env::var_os("PSIDK_SDK").is_none()
         && !words
             .iter()
             .take_while(|s| *s != "--")
@@ -82,7 +75,7 @@ pub(super) fn defaults(words: &[String]) -> Vec<String> {
     result
 }
 
-// The Node driver owns the command syntax. Remove only clpsi's SDK selector.
+// The Node driver owns the command syntax. Remove only psidk's SDK selector.
 fn split_sdk(args: &[String]) -> Result<(Option<PathBuf>, Vec<&str>)> {
     let mut sdk = None;
     let mut passthrough = Vec::new();
@@ -115,27 +108,6 @@ fn split_sdk(args: &[String]) -> Result<(Option<PathBuf>, Vec<&str>)> {
         sdk = Some(PathBuf::from(value));
     }
     Ok((sdk, passthrough))
-}
-
-// Only preserve the two exact legacy plugin forms. Unknown arguments, typos
-// and missing project paths must never fall back to a downloaded plugin.
-pub(super) fn legacy(args: &[String]) -> bool {
-    let Some((first, rest)) = args.split_first() else {
-        return false;
-    };
-    if !matches!(first.as_str(), "tickets" | "file")
-        || !matches!(Path::new(first).symlink_metadata(), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-    {
-        return false;
-    }
-    let tail = match rest {
-        [path, tail @ ..] if first == "file" && !path.starts_with('-') => tail,
-        tail if first == "tickets" => tail,
-        _ => return false,
-    };
-    tail.is_empty()
-        || matches!(tail,[report,value] if report=="--report" && matches!(value.as_str(),"json"|"text"))
-        || matches!(tail,[report] if matches!(report.as_str(),"--report=json"|"--report=text"))
 }
 
 pub(super) fn help() -> Result<()> {
@@ -206,9 +178,12 @@ fn browser_environment(cmd: &mut Command, project: Option<&Path>) -> Result<()> 
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<()> {
     let (selected, pass) = split_sdk(args)?;
-    let sdk = selected.or_else(||env::var_os("CLPSI_PSIDE_SDK").map(PathBuf::from))
+    let sdk = selected
+        .or_else(|| env::var_os("PSIDK_SDK").map(PathBuf::from))
         .or_else(bundled_sdk)
-        .context("choose a trusted local PsiDE installation with --sdk /path/to/PsiDE or CLPSI_PSIDE_SDK")?;
+        .context(
+            "choose a trusted local PsiDE installation with --sdk /path/to/PsiDE or PSIDK_SDK",
+        )?;
     let (_, helper) = pside_build::trusted_sdk(&sdk)?;
     let node = pside_verify::node()?;
     let project = project_directory(&pass);
@@ -244,10 +219,10 @@ mod tests {
     #[test]
     fn mac_layout_resolves_both_binaries() {
         let root = Path::new("PsiDE Preview.app/Contents/Resources");
-        for bin in ["bin/clpsi", "lib/PsiDE/bin/clpsi"] {
+        for bin in ["bin/psidk", "lib/PsiDE/bin/psidk"] {
             assert_eq!(resources(&root.join(bin)), Some(root));
         }
-        assert_eq!(resources(Path::new("/tmp/project/bin/clpsi")), None);
+        assert_eq!(resources(Path::new("/tmp/project/bin/psidk")), None);
     }
     #[cfg(unix)]
     #[test]
@@ -280,27 +255,5 @@ mod tests {
         let here = std::env::current_dir().unwrap();
         assert!(!outside(&here, Some(&here)));
         assert!(!outside(Path::new("./node"), None));
-    }
-
-    #[test]
-    fn only_explicit_legacy_suites_use_the_plugin() {
-        for args in [
-            &[][..],
-            &["."],
-            &["./tickets"],
-            &["missing"],
-            &["--help"],
-            &["tickets", "--list"],
-            &["file"],
-            &["file", "--sdk", "/trusted"],
-        ] {
-            assert!(!legacy(&words(args)));
-        }
-        if !Path::new("tickets").exists() {
-            assert!(legacy(&words(&["tickets", "--report", "json"])));
-        }
-        if !Path::new("file").exists() {
-            assert!(legacy(&words(&["file", "tests/chain.json"])));
-        }
     }
 }

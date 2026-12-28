@@ -61,16 +61,15 @@ commands with `-a` if the network uses its own trusted CA.
 clpsi -a https://example.net --light /trusted/network.json light --remember
 clpsi -a https://example.net login alice
 clpsi light
-clpsi light github
-clpsi light pside --view
+clpsi light example
+clpsi light example --view
 ```
 
 The first command verifies the head and saves the profile for this authority.
 Later sessions use it automatically. Without `--remember`, supply `--light FILE`
 before the app name on every network invocation. Other authorities retain
 their previous behavior. A damaged remembered enrollment blocks execution.
-Use a separate `CLPSI_HOME` for development. Local SDK tasks such as
-`clpsi pside test .` work offline.
+Use a separate `CLPSI_HOME` for development.
 
 The terminal compiles PsiBrowser's Rust verifier directly. On demand, it
 checks recent signed headers, the persisted high-water mark, deployment
@@ -90,47 +89,19 @@ Producer changes require independent re-enrollment. Multi-producer BFT
 and unsigned chains are unsupported. Reviewed `--wasm-pins FILE` are an
 explicit development option that establishes only local module digests.
 
-### Use GitHub and AI
+### App commands
 
-Sign in on an enrolled network that has the corresponding client plugins.
-Connect from a terminal with Vault unlocked. For GitHub, select a
-fine-grained token with read-only Contents access limited to the required
-repositories. Enter a token only at the hidden Vault prompt. The examples
-below use a single repository and an already running local model.
+Run `clpsi describe APP` to inspect the selected app, `clpsi APP` to open
+its terminal view, or `clpsi APP COMMAND` to call its reflected
+`cmd_COMMAND` method. The account supplies the command set and help.
+A file or directory supplied as a positional input goes through the file
+picker. Use `-o FILE` to select a single save destination.
 
-```sh
-clpsi github connect gofractally/pside
-clpsi github repo gofractally/pside
-clpsi github branches gofractally/pside
-clpsi github read gofractally/pside README.md main
-clpsi github disconnect gofractally/pside
-
-clpsi ai connect local MODEL_ID http://127.0.0.1:1234
-clpsi ai models
-clpsi ai share MODEL_ID
-clpsi ai ask MODEL_ID 'Which planet is largest?'
-clpsi ai unshare MODEL_ID
-clpsi ai disconnect local
-clpsi vault lock
-```
-
-GitHub commands run through the GitHub client plugin and are read-only.
-For a single metadata lookup, `clpsi github repo OWNER/REPO --gh-once /absolute/path/to/gh`
-uses an existing login from a trusted GitHub CLI installation. Its credential
-may have broader privileges. The native host limits this special grant to
-one exact repository metadata GET within 60 seconds. It cannot be reused for
-a file, branch list, account lookup or another repository.
-
-AI prompts go through PsiDE and the AI client plugin. Sharing a model
-and authorizing one inference are separate steps. Supply `-` for prompt input
-on stdin. Only use `--approve-once` when the individual request and potential
-provider fee are intended. Use `clpsi ai help` and `clpsi github help` offline.
-
-The native host supplies HTTP authorization. Tokens stay out of the plugin
-and project files. Ordinary grants are scoped to the login, chain, app
-digest and allowed routes for up to 100 calls or one hour. Locking or
-stopping Vault clears them. Use the same executable for the Vault process
-and commands. Provider calls require peers with verifiable executable identity.
+App commands share the same enrollment checks as the interactive view.
+They cannot invoke local executables, import credentials from another
+application, sign arbitrary bytes or select additional host paths.
+Use the [standalone development tool](../../packages/user/PsiDE/psidk/)
+for operations such as running a real browser.
 
 ## Signing in
 
@@ -857,107 +828,3 @@ to be told on: it reads the file when its person next presses a key or the point
 the notice then, before that key goes anywhere. A broker process does the same at a
 terminal's key, for a word that did not reach it. And either reads the file where a
 transaction reaches the key: nothing is signed for a session that is over.
-
-## PsiDE projects
-
-Run the project checks from the directory containing `pside.json`, or pass
-the project directory after the command.
-
-```sh
-clpsi pside --help
-clpsi pside audit .
-clpsi pside audit --standards
-clpsi pside test .
-clpsi pside test ./my-app --list
-clpsi pside test ./my-app --browser webkit --json
-```
-
-Rust dispatches these commands directly to the trusted local PsiDE SDK.
-The test driver runs the editor’s test engine in a browser. Neither command
-needs a node, a network login or a vault. Exit codes and JSON on standard
-output come from the SDK, so scripts can use the same results as `pside`.
-
-In the Mac app, both copies of `clpsi` use the bundled Node.js runtime and
-default SDK. A standalone binary needs Node.js on an absolute PATH entry and
-a trusted SDK selected with `--sdk /absolute/path/to/PsiDE` or
-`CLPSI_PSIDE_SDK`. An explicit option takes priority over the environment
-and the installed SDK. Keep the SDK outside the project you are checking.
-
-Opening `clpsi pside`, listing templates and creating a starter still use
-the app plugin. The legacy commands `clpsi pside test tickets` and
-`clpsi pside test file PATH` use the plugin when the first name does not
-exist in the working directory. Prefix a project name with `./` to select
-the local test driver unconditionally.
-
-## Reproducible Debug and Release builds
-
-A profile-aware PsiDE SDK reads the optional `build-profiles.json` file beside `pside.json`. Commit it to share defaults with the editor and other builders. For example, this project favors source-level debugging during development and a small Release module.
-
-```json
-{
-  "default": "debug",
-  "debug": { "optLevel": "0" },
-  "release": { "optLevel": "s" }
-}
-```
-
-The available levels are `0`, `1`, `2`, `3`, `s` and `z`. Level 0 is the clearest choice for stepping through source. Optimizers can inline code or merge instructions from several lines. The selected level applies to project code. The SDK's precompiled dependencies retain their own build settings.
-
-```sh
-export CLPSI_PSIDE_SDK=/absolute/path/to/PsiDE
-clpsi pside build ./my-app --out ./debug --profile debug
-clpsi pside build ./my-app --out ./release --profile release
-clpsi pside debug ./my-app --module site/tables.wasm --method tables --args '[13,6]' --breakpoint services/demo.cpp:6
-clpsi pside verify ./debug
-clpsi pside verify ./release --profile release
-clpsi pside locate ./debug --module site/tables.wasm --offset 0x123
-```
-
-Debug traces one standalone Wasm export and shows the source location of a breakpoint or trap. Supply a project-relative breakpoint path and line. Omit `--args` for a method with no arguments. Pass i64 arguments as strings such as `"42n"`. The local command uses a private source snapshot, its SDK and the compiler cache. The combined compile and trace has a two-minute limit. Use the editor's Debug panel for plugin and service scenarios.
-
-For an existing trap, replace the module path and byte offset with those in the failing Wasm stack frame. The offset can be decimal or hexadecimal. The lookup reads a local build directory or ZIP in a read-only Node process.
-
-Build uses the project default when `--profile` is omitted. Projects without configuration default to Release. The two profiles use separate compiler cache entries. Debug builds and configured releases include `build-profile.json` in their output. Verify reads the recorded selection and rebuilds cleanly. Its optional `--profile` requires a match, so a release check can reject a Debug bundle. For an SDK without profile support, omit the profile flag and use an unconfigured project.
-
-## Parallel application builds and verification
-
-From a prepared PsiDE SDK directory with Node 22.13 or later, choose a new
-output directory outside the project. Both commands accept `-j N` or
-`--jobs N` to cap concurrent compiler jobs. Omit the option for automatic
-selection.
-
-```sh
-./bin/clpsi pside build examples/tickets --sdk "$PWD" --out ../tickets-release
-./bin/clpsi pside verify ../tickets-release --sdk "$PWD" -j 4 --report json
-```
-
-Automatic selection uses up to 12 available CPUs. It reserves 2 GiB of
-available memory and budgets 3 GiB per job, with a minimum of one. If memory
-information is unavailable it uses one. An explicit limit from 1 through 256
-overrides this estimate. The compiler starts only jobs whose dependencies
-are ready, so a higher limit may have no effect. The verification report
-includes `jobs.limit`, `jobs.peak` and `jobs.fallbacks` for SDKs with job
-reporting.
-
-Use `-j 1` to run serially or `--clean` on a build to bypass the compiler
-cache. Verification always rebuilds cleanly. Older SDKs without support
-for restricted compiler workers run serially and reject explicit limits
-above one. The SDK and project locks determine release contents. The
-worker count is a local execution setting.
-
-## Measure data efficiency
-
-Run a project in the local Home preview. Open **Data efficiency** to inspect the session and download JSON. The Test chain panel also reports the service operations in a scripted replay. Its bundled Tickets scenario uses a fixed reference build. Use the project preview to measure changes to your own compiled code.
-
-Compare the same user actions on the same starting state. Check the first load separately from a warm subscription. A refused transaction may still perform reads. Transaction bytes include action arguments. Proofs, schema responses, PQL bodies, UI and history events, plugin deliveries and live answers are shown separately. Adding these stages together double-counts data. Row writes count the value bytes sent to the database before compression. Equal offsets are a clue to large rewrites, and identical answers can accompany legitimate pending and confirmed updates. The optional gzip number compares compiled service modules only. Disk usage depends on the node's storage engine.
-
-### Run from clpsi
-
-Use a trusted, prepared IDE directory as the SDK. From that directory run the following commands with Node.js 22.13 or newer, Playwright Core and Chromium installed. For installations outside the project, set `PLAYWRIGHT_CORE` to the package directory and `CHROME` to the browser executable.
-
-```sh
-./bin/clpsi pside efficiency --sdk "$PWD" templates/funding --report json
-./bin/clpsi pside efficiency --sdk "$PWD" examples/tickets
-```
-
-The runner compiles the project and drives the Home scenario in `tests/home.json` on a disposable chain. It fails if no service measurements are available. `clpsi pside test-ui` includes measurements with the test result. For a controlled comparison of both apps, use `node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE` with two compiled release directories. Build each Tickets revision with `--clean`, the same SDK and the same language. To use the original Funding schema append `--baseline` after both release directories. The benchmark requires the Tickets source lock to match this SDK and reports the implementation, module hashes and sizes. Compare the same modules with the same compressor. The bundled native replay fixture uses a separate compiler configuration.

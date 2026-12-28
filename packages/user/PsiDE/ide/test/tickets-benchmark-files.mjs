@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// The editor's release container has fixed metadata. Repack clpsi's directory
+// The editor's release container has fixed metadata. Repack psidk's directory
 // independently and compare the whole ZIP in addition to each uncompressed file.
 export async function pack(sdk, files) {
   await import(pathToFileURL(join(sdk, "sdk/jszip.js")).href);

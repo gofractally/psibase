@@ -37,6 +37,8 @@ test("Git assembles a directly deployable Files tree", async (t) => {
     await writeFile(join(dir, "r-git.schema.json"), original(q));
   };
   await writeFile(plugin, module("61"));
+  const view = process.env.GIT_VIEW_WASM ? await readFile(process.env.GIT_VIEW_WASM) : module("64");
+  await writeFile(join(dir, "git_cli_view.wasm"), view);
   await writeFile(join(dir, "git.wasm"), module("62"));
   await writeFile(join(dir, "r-git.wasm"), module("63"));
   const graphql = "type Query { version: String! }\n";
@@ -99,6 +101,7 @@ test("Git assembles a directly deployable Files tree", async (t) => {
     await readFile(join(output, "client/client-plugin.wasm")),
     compiled,
   );
+  assert.deepEqual(await readFile(join(output, "cli/cli.wasm")), view);
   assert.match(await read("schema/live.graphql"), /type Query/);
   assert.match(await read("site/live-query.mjs"), /pqlQuery/);
   assert.match(await read("site/__offline__/sw.js"), /live-query.mjs/);

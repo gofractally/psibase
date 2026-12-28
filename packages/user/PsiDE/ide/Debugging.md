@@ -48,8 +48,8 @@ For a C++ starter named `examples`, save this in `tests/debug.json` under the pr
 From a prepared kit, run the following commands. The last two exercise nested functions in both languages and the same Tickets breakpoint in both implementations.
 
 ```sh
-./bin/clpsi pside agent --sdk "$PWD" --project /path/to/examples --tool debug --path tests/debug.json
-CLPSI="$PWD/bin/clpsi" node test/debug-panel-browser.mjs
+psidk agent --sdk "$PWD" --project /path/to/examples --tool debug --path tests/debug.json
+PSIDK="$(command -v psidk)" node test/debug-panel-browser.mjs
 node test/debug-tickets.mjs
 ```
 

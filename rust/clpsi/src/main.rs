@@ -26,9 +26,6 @@ mod driver;
 mod events;
 mod files;
 mod floor_record;
-mod git;
-mod git_sync;
-mod gitsign;
 mod handoff;
 mod keep;
 mod light;
@@ -38,18 +35,6 @@ mod networks;
 mod node;
 mod outside;
 mod pql;
-mod provider_cli;
-mod pside_agent;
-mod pside_build;
-mod pside_debug;
-mod pside_deploy;
-mod pside_deps;
-mod pside_jobs;
-mod pside_local;
-mod pside_locate;
-mod pside_profile;
-mod pside_ui;
-mod pside_verify;
 mod reflect;
 mod refusal;
 mod screen;
@@ -89,7 +74,7 @@ pub fn dev_log(line: &str) {
     name = "clpsi",
     version,
     about = "The interactive terminal client for psibase",
-    after_help = "Use clpsi --light FILE light --remember to enroll. App commands include clpsi ai help, clpsi github help and clpsi pside --help."
+    after_help = "Use clpsi --light FILE light --remember to enroll. Use clpsi describe <app> to inspect an app."
 )]
 struct Cli {
     #[command(flatten)]
@@ -1269,48 +1254,7 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Open(args) => open(&cli.node, args).await,
-        Command::App(mut words) => {
-            if provider_cli::dispatch(&words, &cli.node).await? {
-                return Ok(());
-            }
-            if words == ["git"] {
-                words.push("help".into());
-            }
-            if let [app, verb, args @ ..] = &words[..] {
-                if app == "git" && matches!(verb.as_str(), "save" | "fetch") {
-                    let mut context = context(&cli.node)?;
-                    let mut driver = driver(&mut context).await?;
-                    let result = git_sync::run(&mut driver, verb, args).await;
-                    driver.run_ended();
-                    return result;
-                }
-                if app == "git" && git::local(verb, args)? {
-                    return Ok(());
-                }
-            }
-            if let [app, verb, args @ ..] = words.as_slice() {
-                if app == "pside" {
-                    match verb.as_str() {
-                        "help" | "-h" | "--help" => return pside_local::help(),
-                        "test" if pside_local::legacy(args) => (), // plugin below
-                        "test" | "audit" => return pside_local::run(verb, args),
-                        "deps" => return pside_deps::run(&pside_local::defaults(args)),
-                        "agent" => return pside_agent::run(&pside_local::defaults(args)),
-                        "build" => return pside_build::run(&pside_local::defaults(args)),
-                        "verify" => return pside_verify::run(&pside_local::defaults(args)),
-                        "debug" => return pside_debug::run(&pside_local::defaults(args)),
-                        "locate" => return pside_locate::run(&pside_local::defaults(args)),
-                        "deploy" => return pside_deploy::run(args),
-                        "test-ui" | "efficiency" => {
-                            return pside_ui::run(
-                                &pside_local::defaults(args),
-                                verb == "efficiency",
-                            )
-                        }
-                        _ => (),
-                    }
-                }
-            }
+        Command::App(words) => {
             let Some(app) = words.first() else {
                 bail!("which app?")
             };
@@ -2469,22 +2413,6 @@ mod tests {
 }
 
 fn main() {
-    // A per-repo gpg.ssh.program may point at a clpsi-git-sign symlink.
-    // Handle Git's ssh-keygen arguments before global command-line parsing.
-    if std::env::args_os()
-        .next()
-        .as_deref()
-        .and_then(|p| std::path::Path::new(p).file_name())
-        == Some(std::ffi::OsStr::new("clpsi-git-sign"))
-    {
-        if let Err(e) = Home::locate()
-            .and_then(|home| gitsign::helper(&home, &std::env::args().skip(1).collect::<Vec<_>>()))
-        {
-            eprintln!("clpsi-git-sign: {e:#}");
-            std::process::exit(1);
-        }
-        return;
-    }
     let cli = Cli::parse();
     if cli.node.no_browser {
         std::env::set_var("CLPSI_NO_BROWSER", "1");

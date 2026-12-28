@@ -148,3 +148,31 @@ fn owner_and_grantee_receive_only_changes_to_their_selections() {
     drain(&mut store);
     assert!(write(&mut store, VIEW, json!({"op":"create","name":"other"})).is_empty());
 }
+
+#[test]
+fn only_owner_can_ask_for_terminal_files_or_keys() {
+    broker::reset();
+    broker::login(plugin, "alice", "git", "c0ffee");
+    let mut store = Store::default();
+    drain(&mut store);
+    write(
+        &mut store,
+        "git/view",
+        json!({"op":"create","name":"project"}),
+    );
+    write(
+        &mut store,
+        "git/view",
+        json!({"op":"grant","app":"pside","name":"project","access":"write"}),
+    );
+    for method in ["cmd_save", "cmd_fetch", "cmd_public_key"] {
+        let body = if method == "cmd_public_key" {
+            psio::to_pssz(&())
+        } else {
+            psio::to_pssz(&("project".to_string(), None::<String>))
+        };
+        broker::request(plugin, "pside", 7, method, body);
+        // The test broker accepts only table calls. Reaching the picker or key broker fails the test.
+        assert_eq!(drain(&mut store)[0].method, ERROR);
+    }
+}

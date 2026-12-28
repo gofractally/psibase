@@ -72,21 +72,31 @@ The [decoder](client-plugin/src/operation.rs) rejects unknown operations and fie
 
 The last five operations require push access. Branch updates always set `force` to false. GitHub may reject signatures or generate a different ID from a commit submitted via REST. Verify every returned object ID against the original Git bytes before any branch change. See [PsiDE sync](../PsiDE/ide/GITHUB.md) and its [typed adapter](../PsiDE/ide/github-vault.mjs). Repository access covers all branches. Fetch permits copying private history. Pushes may trigger workflows.
 
+## Terminal
+
+Run `clpsi github` to inspect saved connections or `clpsi github help` to list commands. The terminal reads this client’s signed-in account catalog. Browser connections do not automatically transfer to the terminal.
+
+```sh
+clpsi github connections
+```
+
+On a host with Vault-backed HTTP, the plugin also provides read-only access to repository metadata, branches, Git objects and UTF-8 files. For example, `clpsi github read OWNER/REPO README.md --branch main` resolves the Git tree and checks the file’s Git blob ID before rendering it. It accepts regular files up to 1 MiB and rejects symlinks, truncated trees and invalid paths. Omit `--branch` for the default branch. Use `clpsi github connect OWNER/REPO` for one repository. Both `connect` and `disconnect` require an explicit repository or the word `all` for the account connection. Only Vault receives the token.
+
 ## Limits and deployment
 
 - Install and list the GitHub app before using the connection button in PsiDE. A plugin alone cannot open the GitHub permission page. The user must have both applications installed in the same Home network. On a network without this listing, Home reports that GitHub is unavailable.
-- Vault-backed GitHub grants work in an authenticated, personal Home session. The CLI has no delegated GitHub credential bridge yet. Native Git or CLI workflows must authenticate separately. Local Git storage and Git signing belong to the separate Git app.
+- Vault-backed GitHub grants work in an authenticated, personal Home session. The generic terminal lacks Vault-backed HTTP today. Setup, disconnection and remote reads need that capability. Use GitHub in Home for these operations. Local Git storage and Git signing belong to the separate Git app.
 - This connector targets the GitHub.com REST Git data API. It does not implement Git smart HTTP, force pushes, branch deletion, issues or pull requests. Existing organization approvals, protected branches, workflow restrictions, provider rate limits and Vault budgets still apply.
 - Supervisor limits HTTP bodies and replies to 12 MiB. PsiDE applies additional history, file and object limits. REST can omit historical commit bytes, so some imported objects remain GitHub-only references. An exact signed commit can also fail to round-trip. In that case PsiDE aborts before moving the branch. Already uploaded objects may remain on GitHub.
 - App permissions persist across sessions on this device. The browser page must stay open until the Vault setup result has been recorded. If interrupted, reconnect in the GitHub app. Revoking access cannot stop a GitHub request that already left the browser.
 
 ## Build and test
 
-Open this release in PsiDE and choose Verify for an independent rebuild. In a terminal, use the SDK selected by `pside.lock` from the root of the extracted source.
+Open this release in PsiDE and choose Verify for an independent rebuild. For terminal builds use the standalone PsiDK tool and the SDK selected by `pside.lock` from the root of the extracted source.
 
 ```sh
-clpsi pside build . --sdk /path/to/sdk --clean --out ../release
-clpsi pside verify ../release --sdk /path/to/sdk
+psidk build . --sdk /path/to/sdk --clean --out ../release
+psidk verify ../release --sdk /path/to/sdk
 ```
 
 ### Platform maintainer tests
@@ -94,15 +104,15 @@ clpsi pside verify ../release --sdk /path/to/sdk
 From the user package workspace with the matching Psibase toolchain, run the following commands.
 
 ```sh
-cargo test --locked --target "$(rustc -vV | awk '/^host:/{print $2}')" -p github-client-plugin
-cargo build --locked --release --target wasm32-wasip1 -p github-client-plugin -p pside-client-plugin
+cargo test --locked --target "$(rustc -vV | awk '/^host:/{print $2}')" -p github-client-plugin -p github-cli-view
+cargo build --locked --release --target wasm32-wasip1 -p github-client-plugin -p github-cli-view -p pside-client-plugin
 node Github/assemble.mjs "$CARGO_TARGET_DIR/wasm32-wasip1/release/github_client_plugin.wasm" /path/to/empty-release
 node --test PsiDE/ide/test/github*.test.mjs
 node Github/test/browser.mjs
 node PsiDE/ide/test/github-vault-browser.mjs
 ```
 
-Use the workspace target path when `CARGO_TARGET_DIR` is unset. Browser tests use Playwright Core with Chromium and WebKit. The installed [Home test](../Ai/test/home.mjs) accepts `--github` on a disposable test network with AI, GitHub and PsiDE installed. It intercepts provider requests with generated test values.
+The assembler reads `github_cli_view.wasm` beside the plugin and installs it at `cli/cli.wasm`. Use the workspace target path when `CARGO_TARGET_DIR` is unset. Browser tests use Playwright Core with Chromium and WebKit. The installed [Home test](../Ai/test/home.mjs) accepts `--github` on a disposable test network with AI, GitHub and PsiDE installed. It intercepts provider requests with generated test values.
 
 ### SDK release catalog
 

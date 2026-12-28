@@ -12,41 +12,41 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside agent",
+    name = "psidk agent",
     about = "Explore a project or generate a separate draft with your trusted PsiDE SDK (Node 22.13+)",
-    after_help = "With CLPSI_PSIDE_SDK set to the absolute SDK directory, try
-  clpsi pside agent --tool apps --query wallet
-  clpsi pside agent --tool api --account tokens --query request_payment
-  clpsi pside agent --network https://network.example --tool example --account @tickets
-  clpsi pside agent --network https://network.example --tool example --account @tickets --path ui/main.tsx
-  clpsi pside agent --project ./my-app --tool tree
-  clpsi pside agent --project ./my-app --tool rg --query donate
-  clpsi pside agent --project ./my-app --tool exec_command --query 'rg --files -g *.rs | head'
-  clpsi pside agent --project ./my-app --tool dependencies --action check
-  clpsi pside agent --project ./my-app --tool typecheck
-  clpsi pside agent --project ./my-app --tool intellisense --query '{\"kind\":\"hover\",\"path\":\"ui/main.tsx\",\"offset\":18}'
-  clpsi pside agent --project ./my-app --tool verify
-  clpsi pside agent --tool tools
-  clpsi pside agent --project ./my-app --tool sed --path ui/main.tsx --line 20 --lines 8
-  clpsi pside agent --project ./my-app --tool test
-  clpsi pside agent --project ./my-app --tool chain --path tests/ledger.json
-  clpsi pside agent --project ./my-app --tool debug --path tests/debug.json
-  clpsi pside agent --project ./my-app --tool git-status
-  clpsi pside agent --project ./my-app --tool git-branches
-  clpsi pside agent --project ./my-app --tool git-log --ref main
-  clpsi pside agent --project ./my-app --tool git-show --ref HEAD --path ui/main.tsx
-  clpsi pside agent --project ./my-app --tool git-diff --from main --to feature/ui
-  clpsi pside agent --project ./my-app --output ./draft 'Create a local branch, edit and test the app, then commit your changes.'
+    after_help = "With PSIDK_SDK set to the absolute SDK directory, try
+  psidk agent --tool apps --query wallet
+  psidk agent --tool api --account tokens --query request_payment
+  psidk agent --network https://network.example --tool example --account @tickets
+  psidk agent --network https://network.example --tool example --account @tickets --path ui/main.tsx
+  psidk agent --project ./my-app --tool tree
+  psidk agent --project ./my-app --tool rg --query donate
+  psidk agent --project ./my-app --tool exec_command --query 'rg --files -g *.rs | head'
+  psidk agent --project ./my-app --tool dependencies --action check
+  psidk agent --project ./my-app --tool typecheck
+  psidk agent --project ./my-app --tool intellisense --query '{\"kind\":\"hover\",\"path\":\"ui/main.tsx\",\"offset\":18}'
+  psidk agent --project ./my-app --tool verify
+  psidk agent --tool tools
+  psidk agent --project ./my-app --tool sed --path ui/main.tsx --line 20 --lines 8
+  psidk agent --project ./my-app --tool test
+  psidk agent --project ./my-app --tool chain --path tests/ledger.json
+  psidk agent --project ./my-app --tool debug --path tests/debug.json
+  psidk agent --project ./my-app --tool git-status
+  psidk agent --project ./my-app --tool git-branches
+  psidk agent --project ./my-app --tool git-log --ref main
+  psidk agent --project ./my-app --tool git-show --ref HEAD --path ui/main.tsx
+  psidk agent --project ./my-app --tool git-diff --from main --to feature/ui
+  psidk agent --project ./my-app --output ./draft 'Create a local branch, edit and test the app, then commit your changes.'
 
 These tools inspect source snapshots without invoking a shell. The apply_patch tool
 accepts a patch in --query and requires a separate --output directory.
 Use example with --network and --account to list a public app's source. Add --path to read
 a file or --query to search. Check the source label for an unconfirmed SDK snapshot.
-Use clpsi pside build to write release files."
+Use psidk build to write release files."
 )]
 struct Args {
     /// Absolute path to your trusted local PsiDE installation.
-    #[arg(long, env = "CLPSI_PSIDE_SDK")]
+    #[arg(long, env = "PSIDK_SDK")]
     sdk: PathBuf,
     /// Snapshot a local project. Its files stay unchanged.
     #[arg(long, value_name = "DIR")]
@@ -453,7 +453,7 @@ fn agent(args: Args) -> Result<()> {
 
 pub(super) fn run(words: &[String]) -> Result<()> {
     agent(Args::parse_from(
-        std::iter::once("clpsi pside agent").chain(words.iter().map(String::as_str)),
+        std::iter::once("psidk agent").chain(words.iter().map(String::as_str)),
     ))
 }
 

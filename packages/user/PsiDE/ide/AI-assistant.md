@@ -48,7 +48,7 @@ The test controller rebuilds the draft, checks the staged Wasm hashes and runs a
 - Check the controller’s receipt, exact methods, balances in integer units and service query. A page message or an approval alone cannot establish settlement. Decisions apply only to sandbox requests. No production accounts, keys, network grants, live assets or publishing controls are accessible from this broker.
 - Open a checked copy to play with the app in a fresh ledger. The app console displays bounded text from the running frame. The schema describes service UI event payloads. Clicks, DOM events and console lines are separate. The [source debugger](Debugging.md) runs Rust and C++ in a separate worker. The agent can launch the debugger, set breakpoints, step and inspect frames and variables in its own draft. Use browser developer tools for the compiled JavaScript. Ticket scanning and QR display require the interactive test view.
 
-To replay without a model, run `clpsi pside agent --project ./my-app --tool chain --path tests/ledger.json`. The JSON array accepts up to 128 chain actions with optional partial `assert` objects. Use `{"action":"start","user":"alice"}` followed by calls that match your app's interface. A scripted Wallet decision can select `"id":"$pending"` only with the owner app and matching `expect` fields, including the operation and user. Include the amount and beneficiary for payments. A mismatch fails the script. Use `clpsi pside test-ui` for browser scenarios.
+To replay without a model, run `psidk agent --project ./my-app --tool chain --path tests/ledger.json`. The JSON array accepts up to 128 chain actions with optional partial `assert` objects. Use `{"action":"start","user":"alice"}` followed by calls that match your app's interface. A scripted Wallet decision can select `"id":"$pending"` only with the owner app and matching `expect` fields, including the operation and user. Include the amount and beneficiary for payments. A mismatch fails the script. Use `psidk test-ui` for browser scenarios.
 
 
 ## Share models through the AI app
@@ -94,23 +94,23 @@ All four cloud providers and compatible local chat endpoints receive function sc
 - Select **Check TypeScript** in the assistant for local, strict diagnostics without sending a model request. The shared checker loads on demand, uses the SDK declarations and prepares PQL modules with the same generator as the build. A missing PQL schema may trigger a build. It ignores project compiler plugins, `tsconfig.json` and local packages. It emits nothing and makes no release decision. Standalone numeric Wasm imports have generic signatures, so test those functions separately.
 - `verify` checks local reproducibility against the last successful draft build. Without a previous build it compares two clean builds. Use the regular **Verify** workflow to compare an installed or published bundle with its source.
 
-## Use the same tools from clpsi
+## Use the same tools from psidk
 
-From this PsiDE folder with Node 22.13+ and the included compatible clpsi binary, run these commands. Only the final example calls an AI model.
+From this PsiDE folder with Node 22.13+ and a matching psidk on your PATH, run these commands. Only the final example calls an AI model.
 
 ```sh
-./bin/clpsi pside agent --sdk "$PWD" --tool tools
-./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool exec_command --query "rg --files -g '*.rs' | head"
-./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool read_file --path pside.json --line 1 --lines 12
-./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool dependencies --action check
-./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool dependencies --action bindings --account tokens --language cpp
-./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool typecheck
-./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool verify
-./bin/clpsi pside agent --sdk "$PWD" --tool apps --query tokens
-./bin/clpsi pside agent --sdk "$PWD" --tool docs --account contacts
-./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool rg --query request_payment
-./bin/clpsi pside agent --sdk "$PWD" --network https://your-network --tool example --account tickets
-./bin/clpsi pside agent --sdk "$PWD" --network https://your-network --output ../my-app --model studio 'Build an event calendar with tests'
+psidk agent --sdk "$PWD" --tool tools
+psidk agent --sdk "$PWD" --project examples/tickets --tool exec_command --query "rg --files -g '*.rs' | head"
+psidk agent --sdk "$PWD" --project examples/tickets --tool read_file --path pside.json --line 1 --lines 12
+psidk agent --sdk "$PWD" --project examples/tickets --tool dependencies --action check
+psidk agent --sdk "$PWD" --project examples/tickets --tool dependencies --action bindings --account tokens --language cpp
+psidk agent --sdk "$PWD" --project examples/tickets --tool typecheck
+psidk agent --sdk "$PWD" --project examples/tickets --tool verify
+psidk agent --sdk "$PWD" --tool apps --query tokens
+psidk agent --sdk "$PWD" --tool docs --account contacts
+psidk agent --sdk "$PWD" --project examples/tickets --tool rg --query request_payment
+psidk agent --sdk "$PWD" --network https://your-network --tool example --account tickets
+psidk agent --sdk "$PWD" --network https://your-network --output ../my-app --model studio 'Build an event calendar with tests'
 ```
 
 For a single patch, pass `--tool apply_patch --query "$(cat edit.patch)" --project DIR --output NEW_DIR`. Choose a new output directory outside the source. The CLI exposes single Git reads as `git-status`, `git-diff`, `git-branches`, `git-log` and `git-show`. Git writes and dependency edits in the agent loop stay in the reviewed copy. Add `--network https://your-network` to query that catalog. Without this option the SDK catalog is used. The shared JavaScript module handles host calls and model requests. The pinned Wasm tools execute compilation and sandbox services.
@@ -137,16 +137,16 @@ The browser agent has local tools for status, log, branches, show, diff, branch 
 
 The agent works in memory until you review the result and **open the draft as a new project**. That copy has its own history and no GitHub link. The original project is unchanged. Review the commits under **Git**, then merge or publish through the Git UI. The agent has no remote Git commands, GitHub token, deployment authority or general shell. Code and history sent to your chosen model can still contain sensitive information. Inspect the repository and choose a trusted provider. The disconnected Home editor can run Git locally but cannot contact model endpoints.
 
-### Inspect the same local history from clpsi
+### Inspect the same local history from psidk
 
-Set `CLPSI_PSIDE_SDK` to the absolute path of the prepared SDK. For a working checkout with a `pside.json` file, try these commands.
+Set `PSIDK_SDK` to the absolute path of the prepared SDK. For a working checkout with a `pside.json` file, try these commands.
 
 ```sh
-clpsi pside agent --project ./hall --tool git-status
-clpsi pside agent --project ./hall --tool git-branches
-clpsi pside agent --project ./hall --tool git-log --ref main
-clpsi pside agent --project ./hall --tool git-show --ref HEAD --path ui/Hall.tsx
-clpsi pside agent --project ./hall --tool git-diff --from main --to feature/receipts
+psidk agent --project ./hall --tool git-status
+psidk agent --project ./hall --tool git-branches
+psidk agent --project ./hall --tool git-log --ref main
+psidk agent --project ./hall --tool git-show --ref HEAD --path ui/Hall.tsx
+psidk agent --project ./hall --tool git-diff --from main --to feature/receipts
 ```
 
 A model session with `--output` can write a separate checkout into a new directory. Git reads support ordinary SHA-1 repositories with loose or packed objects, within the local snapshot limits of 30,000 objects, 128 MiB and 256 branches. Git worktrees linked by a `.git` file, alternate object directories and partial clones are outside this reader’s scope. Diffs compare working files with HEAD or a selected revision. The original index stays untouched, and staging state is not copied.

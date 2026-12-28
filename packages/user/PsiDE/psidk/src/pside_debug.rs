@@ -11,7 +11,7 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "clpsi pside debug",
+    name = "psidk debug",
     about = "Build and trace one local Wasm export with the project's Debug settings"
 )]
 struct Args {
@@ -35,7 +35,7 @@ struct Args {
     breakpoint: Option<String>,
     #[arg(
         long,
-        env = "CLPSI_PSIDE_SDK",
+        env = "PSIDK_SDK",
         help = "Absolute path to your trusted local PsiDE installation"
     )]
     sdk: PathBuf,
@@ -100,9 +100,8 @@ fn run_bounded(cmd: &mut Command, deadline: Duration) -> Result<ExitStatus> {
 }
 
 pub(super) fn run(words: &[String]) -> Result<()> {
-    let args = Args::parse_from(
-        std::iter::once("clpsi pside debug").chain(words.iter().map(String::as_str)),
-    );
+    let args =
+        Args::parse_from(std::iter::once("psidk debug").chain(words.iter().map(String::as_str)));
     validate(&args)?;
     let (sdk, helper) = pside_build::trusted_sdk(&args.sdk)?;
     pside_profile::require_support(&sdk)?;

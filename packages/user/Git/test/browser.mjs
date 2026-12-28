@@ -45,7 +45,12 @@ try {
     }),
   );
   await cliCall("git", "create", "sdk-test");
-  await cliCall("git", "save", "sdk-test");
+  // The test checkout belongs to this fixture. The plugin receives only the chosen bundle.
+  const file = join(home, "fixture.bundle");
+  await promisify(execFile)("git", ["bundle", "create", file, "vault-interop"], {
+    cwd: fixture,
+  });
+  await cliCall("git", "save", "sdk-test", "--branch", "vault-interop", file);
   for (const engine of ["chromium", "webkit"]) {
     browser = await pw[engine].launch({
       executablePath:

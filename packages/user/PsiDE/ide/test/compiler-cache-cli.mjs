@@ -9,13 +9,13 @@ import { createProject } from "../project.mjs";
 import { createTree, home, readTree } from "../host.mjs";
 import { fingerprint } from "../files.mjs";
 
-const cli = process.env.CLPSI_VERIFY_BIN || join(home, "bin", "clpsi");
+const cli = process.env.PSIDK_VERIFY_BIN || join(home, "bin", "psidk");
 const root = await mkdtemp(join(tmpdir(), "pside-cli-"));
 const cache = join(root, "cache");
 const dir = join(cache, "compiler-v1");
 function invoke(...args) {
   const capture = { ...process.env, PSIDE_CACHE_DIR: cache };
-  const child = spawnSync(cli, ["pside", ...args, "--sdk", home], {
+  const child = spawnSync(cli, [...args, "--sdk", home], {
     env: capture,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],

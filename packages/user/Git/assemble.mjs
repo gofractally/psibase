@@ -1,4 +1,4 @@
-// Assemble the Git site, native client plugin and both on-chain components.
+// Assemble the Git site, client plugin, terminal view and both on-chain components.
 import { createHash } from "node:crypto";
 import {
   copyFile,
@@ -47,6 +47,7 @@ async function wasm(src, client = false) {
 }
 const artifacts = new Map([
   ["client/client-plugin.wasm", await wasm(plugin, true)],
+  ["cli/cli.wasm", await wasm(join(dirname(plugin), "git_cli_view.wasm"), true)],
   [
     "schema/schema.graphql",
     await readFile(join(services, "r-git.query.graphql")),
@@ -75,7 +76,7 @@ if ((await readdir(out)).length) throw Error("Use an empty output directory.");
 for (const p of ["profile.json", "site", "appstore", "terms-of-service.md"])
   await cp(join(base, p), join(out, p), { recursive: true });
 await writeFile(join(out, "psibase.json"), encoded(config));
-for (const p of ["client", "server", "schema"]) await mkdir(join(out, p));
+for (const p of ["client", "cli", "server", "schema"]) await mkdir(join(out, p));
 for (const [path, bytes] of artifacts) await writeFile(join(out, path), bytes);
 await writeFile(join(out, "site/_csp"), config.site["content-policy"]);
 await copyFile(join(base, "appstore/img/icon.svg"), join(out, "site/icon.svg"));

@@ -116,6 +116,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-cli-view"
+version = "0.29.0"
+dependencies = [
+ "ai-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+ "serde_json",
+]
+
+[[package]]
 name = "ai-client-api"
 version = "0.29.0"
 dependencies = [
@@ -2327,6 +2338,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "git-cli-view"
+version = "0.29.0"
+dependencies = [
+ "git-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
 name = "git-client-api"
 version = "0.29.0"
 dependencies = [
@@ -2339,11 +2360,22 @@ name = "git-client-plugin"
 version = "0.29.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "git-client-api",
  "psibase_client_plugin",
  "psio",
  "serde_json",
  "sha1",
+]
+
+[[package]]
+name = "github-cli-view"
+version = "0.29.0"
+dependencies = [
+ "github-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
 ]
 
 [[package]]
@@ -2358,12 +2390,14 @@ dependencies = [
 name = "github-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "base64 0.22.1",
  "github-client-api",
  "ipfs-core",
  "psibase_client_plugin",
  "psio",
  "serde",
  "serde_json",
+ "sha1",
 ]
 
 [[package]]

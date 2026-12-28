@@ -25,7 +25,7 @@ PSIDE_RESOURCES="$OUT/Contents/Resources" node --test \
 Run from `rust/node/psibrowser` with the named paths set. Use a new output path in an existing directory.
 
 ```sh
-clpsi pside verify "$RELEASE" --sdk "$IDE" --report json > "$REPORT"
+psidk verify "$RELEASE" --sdk "$IDE" --report json > "$REPORT"
 bash pside/ai/package-preview.sh "$BASE" "$BIN" "$SUPERVISOR" "$INDEX" \
   "$IDE" "$AI_SOURCE" "$AI_PLUGIN" "$RELEASE" "$REPORT" "$OUT"
 ```

@@ -1,5 +1,5 @@
 // Integration test. Point at independent exported sources and a release
-// directory produced by clpsi. Only the SDK worker executes code.
+// directory produced by psidk. Only the SDK worker executes code.
 import {createRequire} from "node:module";
 import {join,resolve} from "node:path";
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import {readTree,serve} from "../host.mjs";
 import {fingerprint} from "../files.mjs";
 
 const [project,release,change] = process.argv.slice(2);
-if (!project || !release) throw Error("Use self-worker.mjs SOURCE CLPSI_RELEASE [tamper]");
+if (!project || !release) throw Error("Use self-worker.mjs SOURCE PSIDK_RELEASE [tamper]");
 const files = await readTree(project);
 const payload = [...files].map(([p,b])=>[p,Buffer.from(b).toString("base64")]);
 const expected = await fingerprint(await readTree(release));
@@ -46,7 +46,7 @@ try {
       errors:verified.errors,issues:verified.files.filter(f=>f.status!=="match").slice(0,5)};
   },{payload,change});
   console.log(JSON.stringify(result));
-  assert.equal(result.hash,expected,"Browser build differs from clpsi");
+  assert.equal(result.hash,expected,"Browser build differs from psidk");
   assert.equal(result.verified,change==="tamper"?"mismatch":"verified");
   if (change==="tamper") assert.equal(result.issues[0].path,"client/client-plugin.wasm");
 } finally {

@@ -1,4 +1,4 @@
-// Exercise actual Rust and Clang output in the IDE. Set CLPSI to check the
+// Exercise actual Rust and Clang output in the IDE. Set PSIDK to check the
 // scripted agent against the same functions. Optional stand-alone HTML path.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -95,9 +95,8 @@ async function script({ project, path, line, profile }) {
     const folder = resolve(tmp, "project");
     await createTree(folder, project);
     const result = execFileSync(
-      process.env.CLPSI,
+      process.env.PSIDK,
       [
-        "pside",
         "agent",
         "--sdk",
         home,
@@ -111,7 +110,7 @@ async function script({ project, path, line, profile }) {
       { encoding: "utf8" },
     );
     assert.equal(JSON.parse(result).length, steps.length);
-    console.log("clpsi", profile, "agent debug script passed");
+    console.log("psidk", profile, "agent debug script passed");
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -241,7 +240,7 @@ async function play(browser, kind, { profile, code, line, path }) {
 }
 try {
   const samples = await Promise.all(["cpp", "rust"].map(sample));
-  if (process.env.CLPSI) for (const data of samples) await script(data);
+  if (process.env.PSIDK) for (const data of samples) await script(data);
   for (const kind of ["chromium", "webkit"]) {
     const browser = await pw[kind].launch({
       executablePath:

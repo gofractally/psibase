@@ -147,13 +147,9 @@ pub(crate) const OPS: &[&str] = &[
     "has_roots",
     "app_decap",
     "app_sign",
-    "git_public_key",
-    "git_sign_commit",
-    "git_sign_tag",
     "app_pub",
     "app_seal",
     "app_open",
-    "http_grant",
     "opens",
     "rewrap",
     "unlock",
@@ -196,7 +192,7 @@ fn read_frame(stream: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     stream.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
-    if len > psibase_vault::git::MAX_PAYLOAD + 4096 {
+    if len > 1 << 20 {
         return Err(std::io::Error::other("a frame too large"));
     }
     let mut bytes = vec![0u8; len];
@@ -338,7 +334,6 @@ struct Server {
     home: Home,
     module: Module,
     lock: Lock,
-    grants: crate::driver::http_credential::Grants,
 }
 
 fn now_seconds() -> u64 {
@@ -357,7 +352,6 @@ impl Server {
         Server {
             home,
             module,
-            grants: Default::default(),
             lock: Lock {
                 file,
                 unusable,
@@ -416,7 +410,6 @@ impl Server {
             ..Request::default()
         });
         self.lock.open = false;
-        self.grants = Default::default();
         for boxed in self.lock.boxes.values_mut() {
             boxed.taken_locked = None;
         }
@@ -725,11 +718,7 @@ impl Server {
             self.must_be_open()?;
         }
         // A KEY GOES OUT IN CLEAR ONLY WITH THE VAULT'S PASSWORD, GIVEN NOW: that the vault is unlocked is not enough.
-        // A Git signature needs a fresh approval even on an unlocked socket.
-        if matches!(
-            ask.op.as_str(),
-            "export" | "git_sign_commit" | "git_sign_tag"
-        ) {
+        if ask.op == "export" {
             self.password(&ask.password, now)?;
         }
         let answer = match ask.op.as_str() {
@@ -789,16 +778,6 @@ impl Server {
             ..Request::default()
         };
         Ok(match ask.op.as_str() {
-            // Program-checked private socket to the native HTTP transport. No
-            // HTTP grant or credential is available to plugin storage or app_open.
-            "http_grant" => {
-                let (bytes, text) = self.grants.apply(&self.home, &ask.bytes, &ask.text)?;
-                Answer {
-                    bytes,
-                    text,
-                    ..Answer::default()
-                }
-            }
             "names" => Answer {
                 names: self.names(),
                 ..Answer::default()
@@ -834,7 +813,6 @@ impl Server {
                 // The account's key roots go with its key: forgotten, and their box with them.
                 let _ = self.module.ask(&request(method::ROOTS_FORGET));
                 self.lock.boxes.remove(&ask.name);
-                self.grants = Default::default();
                 Answer {
                     text: aside,
                     ..Answer::default()
@@ -844,22 +822,6 @@ impl Server {
                 flag: self.module(request(method::ROOTS_HELD))?.flag,
                 ..Answer::default()
             },
-            "git_public_key" | "git_sign_commit" | "git_sign_tag" => {
-                let op = match ask.op.as_str() {
-                    "git_sign_commit" => method::GIT_SIGN_COMMIT,
-                    "git_sign_tag" => method::GIT_SIGN_TAG,
-                    _ => method::GIT_PUBLIC_KEY,
-                };
-                Answer {
-                    text: self
-                        .module(Request {
-                            bytes: ask.bytes.clone(),
-                            ..request(op)
-                        })?
-                        .text,
-                    ..Answer::default()
-                }
-            }
             "app_decap" | "app_sign" | "app_pub" => {
                 let method = match ask.op.as_str() {
                     "app_sign" => method::APP_SIGN,
@@ -1172,13 +1134,10 @@ pub async fn serve(home: Home) -> Result<()> {
         // And the peer's PROGRAM is this clpsi ([`peer_verdict`]: what that is worth on each system). The
         // weaker bar: it turns away a script that opens the socket itself, and not a program that runs
         // clpsi, or one that took its place. The lock is the bar.
-        let trusted_provider_peer = match peer_is_this_program(&stream) {
-            Ok(Peer::ThisProgram) => true,
+        match peer_is_this_program(&stream) {
+            Ok(Peer::ThisProgram) => {}
             // (Not a refusal. Said once a connection, so that a log shows this was the path taken.)
-            Ok(Peer::NotReadable(pid)) => {
-                crate::dev_log(&accepted_unread(pid));
-                false
-            }
+            Ok(Peer::NotReadable(pid)) => crate::dev_log(&accepted_unread(pid)),
             Err(why) => {
                 refusal_logged(&format!(
                     "a peer that is not this clpsi was turned away: {why}"
@@ -1191,7 +1150,7 @@ pub async fn serve(home: Home) -> Result<()> {
                 let _ = write_frame(&mut stream, &psio::to_pssz(&refused));
                 continue;
             }
-        };
+        }
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         // One connection, one or more requests, one at a time.
@@ -1206,10 +1165,6 @@ pub async fn serve(home: Home) -> Result<()> {
                 Err(_) => "what is not a request".to_string(),
             };
             let answer = match asked {
-                Ok(ask) if ask.op == "http_grant" && !trusted_provider_peer => Answer {
-                    error: Some("A provider grant requires a verified terminal process".into()),
-                    ..Answer::default()
-                },
                 Ok(ask) => {
                     stop = ask.op == "stop";
                     server
@@ -1529,8 +1484,8 @@ pub fn to_sign(mut transaction: psibase::Transaction, sign_for: &SignFor) -> Res
         bail!("{}", psibase::NOT_THE_HEADS_BLOCK);
     }
     let needs = vec![psibase::claim_gas::SIGNATURE_CHECK; transaction.claims.len()];
-    transaction.tapos.claimBudget =
-        psibase::claim_gas::budget(sign_for.pair, &needs).ok_or_else(|| match needs.len() {
+    transaction.tapos.claimBudget = psibase::claim_gas::budget(sign_for.pair, &needs)
+        .ok_or_else(|| match needs.len() {
             1 => anyhow!("{LIMIT_COVERS_NO_SIGNATURE}"),
             claims => {
                 anyhow!("the chain's limit for proofs does not cover {claims} signatures")
@@ -1646,12 +1601,6 @@ impl VaultClient {
             });
         }
         let mut stream = self.connect()?;
-        if ask.op == "http_grant" {
-            anyhow::ensure!(
-                matches!(peer_is_this_program(&stream), Ok(Peer::ThisProgram)),
-                "A provider grant requires a verified Vault process"
-            );
-        }
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         // (The first unlock after a start derives the lock's key: scrypt, a second or so.)
         let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
@@ -1679,21 +1628,6 @@ impl VaultClient {
             name: name.to_string(),
             ..Ask::default()
         }
-    }
-
-    /// Only the trusted transport consumes this result. Never pass an
-    /// unfiltered vault response to a plugin, view or command output.
-    pub(crate) fn http_grant(
-        &self,
-        bytes: Vec<u8>,
-        text: String,
-    ) -> Result<(Vec<u8>, crate::handoff::Wiped)> {
-        let answer = self.ask(Ask {
-            bytes,
-            text,
-            ..Self::named("http_grant", "")
-        })?;
-        Ok((answer.bytes, crate::handoff::Wiped::of(answer.text)))
     }
 
     /// The names of the keys the vault has.
@@ -1887,29 +1821,6 @@ impl VaultClient {
             })?
             .bytes)
     }
-    /// Git accepts only whole, typed objects. There is no Git digest operation.
-    pub(crate) fn git(
-        &self,
-        name: &str,
-        method: &str,
-        input: &psibase_vault::git::Input,
-        password: String,
-    ) -> Result<String> {
-        let op = match method {
-            method::GIT_PUBLIC_KEY => "git_public_key",
-            method::GIT_SIGN_COMMIT => "git_sign_commit",
-            method::GIT_SIGN_TAG => "git_sign_tag",
-            _ => bail!("Invalid Git operation."),
-        };
-        Ok(self
-            .ask(Ask {
-                bytes: psio::to_pssz(input),
-                password,
-                ..Self::named(op, name)
-            })?
-            .text)
-    }
-
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)
     }
@@ -2428,7 +2339,6 @@ mod tests {
                 },
                 false,
             ),
-            (named("http_grant"), false),
             (named("status"), true),
             (
                 Ask {
@@ -2457,30 +2367,6 @@ mod tests {
             ),
             (named("has_roots"), true),
             (named("names"), true),
-            (
-                Ask {
-                    bytes: psio::to_pssz(&psibase_vault::git::Input {
-                        chain: [0xc4; 32],
-                        ..Default::default()
-                    }),
-                    ..named("git_public_key")
-                },
-                true,
-            ),
-            (
-                Ask {
-                    password: PASSWORD.into(),
-                    ..named("git_sign_commit")
-                },
-                false,
-            ),
-            (
-                Ask {
-                    password: PASSWORD.into(),
-                    ..named("git_sign_tag")
-                },
-                false,
-            ),
             (
                 Ask {
                     bytes: with_key(key::ROOT, "", 0, &eph),
@@ -3433,11 +3319,7 @@ mod tests {
             "lock_now",
             "stop",
         ];
-        const REFUSED: [&str; 24] = [
-            "http_grant",
-            "git_public_key",
-            "git_sign_commit",
-            "git_sign_tag",
+        const REFUSED: [&str; 20] = [
             "names",
             "generate",
             "import",
@@ -4452,8 +4334,7 @@ mod tests {
             Ok(_) => "it was made to sign".to_string(),
             Err(error) => error.to_string(),
         };
-        let not_the_block =
-            "the transaction's header does not name the block it would be signed for";
+        let not_the_block = "the transaction's header does not name the block it would be signed for";
         assert_eq!(
             [
                 refused(&another),

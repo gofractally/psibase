@@ -1,7 +1,7 @@
 // node test/tickets-lto-benchmark.mjs SDK_DIR NEW_RESULTS_DIR [rust|cpp]
 // SDK_DIR is a trusted prepared ide/ folder. Uses only loopback, Chromium,
-// clpsi and the SDK's own built-in Tickets example, without signing or publishing.
-// PLAYWRIGHT_CORE and CHROME select external installs. CLPSI_BIN overrides bin/clpsi.
+// psidk and the SDK's own built-in Tickets example, without signing or publishing.
+// PLAYWRIGHT_CORE and CHROME select external installs. PSIDK_BIN overrides bin/psidk.
 // PSIDE_TEST_ENGINE=webkit uses WebKit instead. WEBKIT may override its executable.
 // Serial wall times include the CLI process or editor build action up to success,
 // excluding the browser launch, project import, ZIP export and byte comparisons.
@@ -50,12 +50,11 @@ async function cli(lang) {
   const files = await readTree(join(sdk, "examples/tickets"));
   selectImplementation(files, lang);
   await createTree(project, files);
-  console.log(lang, "clpsi clean build");
+  console.log(lang, "psidk clean build");
   const start = performance.now();
   const child = spawn(
-    process.env.CLPSI_BIN || join(sdk, "bin/clpsi"),
+    process.env.PSIDK_BIN || join(sdk, "bin/psidk"),
     [
-      "pside",
       "build",
       "--clean",
       "--sdk",
@@ -67,8 +66,6 @@ async function cli(lang) {
     {
       env: {
         ...process.env,
-        CLPSI_HOME: join(dir, "test-home"),
-        CLPSI_VAULT_WASM: join(sdk, "bin/vault.wasm"),
         PSIDE_CACHE_DIR: join(dir, "test-cache"),
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -89,8 +86,8 @@ async function cli(lang) {
   assert.match(log, /Cache  Clean build/);
   assert.doesNotMatch(log, /Cache  Hit/);
   const hash = log.match(/Release ([a-f0-9]{64})/)?.[1];
-  assert(hash, "Missing clpsi release fingerprint");
-  console.log(lang, "clpsi", ms, "ms", hash);
+  assert(hash, "Missing psidk release fingerprint");
+  console.log(lang, "psidk", ms, "ms", hash);
   await save(join(dir, "cli.json"), { ms, hash });
 }
 
@@ -241,11 +238,11 @@ async function compare(lang) {
     node: process.version,
     [browserEngine]: browserData[browserEngine],
     sdk: JSON.parse(a.get("source/pside.lock")).sdk,
-    clpsiBuildMs: cliData.ms,
+    psidkBuildMs: cliData.ms,
     browserBuildMs: browserData.ms,
     clean: true,
     parallelism: {
-      clpsi: await parallelism(join(dir, "cli.log")),
+      psidk: await parallelism(join(dir, "cli.log")),
       browser: await parallelism(join(dir, "browser.log")),
     },
     source: await fingerprint(source),

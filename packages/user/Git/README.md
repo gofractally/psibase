@@ -26,38 +26,39 @@ GitHub account association, repository push permission and the chain's signing-k
 
 ## Terminal
 
-Use a trusted checkout, a current clpsi and a browser-linked account. A terminal that only imported a transaction key does not have the necessary Vault root. Keep the same active network and account. The terminal Vault must be running with the corresponding account roots.
+Run `clpsi git` to browse the current account’s local repositories. Select a repository with the arrow keys and press Enter for branch tips and history. Press **r** to refresh, **Esc** to return or **q** to close. The Git account supplies both the terminal view and the client plugin. These commands use the terminal’s account store, independently of GitHub.
 
 ```sh
-clpsi git public-key
-clpsi git configure
-git commit -S -m "Record the reviewed change"
-git verify-commit HEAD
-clpsi git verify-commit "$(git rev-parse HEAD)"
-git push origin HEAD
-```
-
-On Unix, configure sets repository-local Git configuration for SSH signing, including a symlink to this clpsi installation, the account public key and a trust file for this account. Check existing repository signing settings first. The helper forwards verification to OpenSSH. A signature requires interactive confirmation with the terminal Vault password. Use standard Git authentication for pushing.
-
-With the Git client plugin installed, the following commands work independently of GitHub.
-
-```sh
+clpsi git help
+clpsi git repositories
 clpsi git create tickets
-clpsi git save tickets main
+clpsi git save tickets tickets.bundle
 clpsi git history tickets
-clpsi git fetch tickets main
-git log refs/remotes/psibase/tickets/main
+clpsi git fetch tickets -o tickets-copy.bundle
 clpsi git grant tickets pside read
 clpsi git grant tickets pside none
 ```
 
-Use `clpsi --dev git=/absolute/path/to/assembled-git git repositories` for a development install. Supply the same option on each subsequent app command. Save and fetch operate on committed branches in a native Git checkout. Fetch never switches branches or writes the working tree. `clpsi git key` uses the installed plugin, while `clpsi git public-key` and the signing helper use the local Vault directly.
+**Save** imports one branch from a bundle you choose. **Fetch** exports one complete branch to the output file you choose. Both default to `main`. Add `--branch topic/1` for another branch. Create the destination repository first. Import verifies the Git pack checksum, computes object IDs, checks every reachable link and permits only fast-forwards to existing branches. New objects and the branch change commit together. The plugin never receives a working directory or runs Git. If you already use desktop Git, the following commands exchange files with it.
+
+```sh
+git bundle create tickets.bundle main
+# Run the save and fetch commands above.
+git bundle verify tickets-copy.bundle
+git fetch tickets-copy.bundle refs/heads/main:refs/remotes/psibase/tickets/main
+```
+
+The terminal supports complete SHA-1 Git v2 bundles containing heads, ordinary and executable files, trees and commits. Delta bases must precede their deltas. Limits are 16 MiB for the input, inflated pack contents and reconstructed objects separately, 8 MiB per object and 16,384 objects. Only objects reachable from the chosen branch enter the repository. Exports retain original commit bytes and any embedded signatures. Bundle integrity checks do not establish a signer’s identity.
+
+**Signing** requires a trusted Vault broker. `clpsi git key` and `clpsi git public-key` both use the plugin and direct you to Git in Home when the broker is unavailable. The generic terminal has no Git signing broker, checkout configuration command, SSH helper or native signature verifier. Use **Git → Signing keys** in Home for the public key, PsiDE for signing and Git’s history view for verification.
+
+Use `clpsi --dev git=/absolute/path/to/assembled-git git repositories` for a development install. Supply the same option on each app command.
 
 ## Developer interface
 
 The [client API](client-plugin/api/src/lib.rs) is available to other client plugins. The broker identifies the originating app. A direct plugin call from that app can only access explicitly shared repositories. The Git view alone manages grants. Read permission covers the whole repository. Write permission includes read, adding immutable objects, creating branches and advancing existing branches by fast-forward. Each signature requires a separate Vault approval. No private key, arbitrary digest signing operation or transaction authority is given to a caller.
 
-The `repository` method takes JSON. A caller may send `{"op":"request","access":"create"}` or request `read` or `write` with an optional `name`. The pending response reveals no repository names. Open Git for the user to approve or decline. After creation is approved, `{"op":"create","name":"tickets"}` from PsiDE returns the fully qualified name `pside/tickets`. The broker supplies the app identity. A caller cannot set another app's prefix. Use the returned name for later operations. The owner can use the same JSON through `clpsi git repo`, for example `clpsi git repo '{"op":"allowCreate","app":"pside","allow":true}'`. Tracking refs encode the slash in a qualified name as `%2F`.
+The `repository` method takes JSON. A caller may send `{"op":"request","access":"create"}` or request `read` or `write` with an optional `name`. The pending response reveals no repository names. Open Git for the user to approve or decline. After creation is approved, `{"op":"create","name":"tickets"}` from PsiDE returns the fully qualified name `pside/tickets`. The broker supplies the app identity. A caller cannot set another app's prefix. Use the returned name for later operations. The owner can use the same JSON through `clpsi git repo`, for example `clpsi git repo '{"op":"allowCreate","app":"pside","allow":true}'`.
 
 Use `list`, then `refs` with a repository name. Use `has` and `get` for raw objects. Upload `put` parts in order, children first. Use `advance` with the exact previous object ID or null for a new branch, plus an ancestry path. The [exchange adapter](../PsiDE/ide/git-exchange.mjs) handles validation, chunking and branch updates. The local Git object engine is exposed through [engine](engine). IndexedDB and filesystem adapters preserve original bytes and check the expected generation before moving refs.
 
@@ -73,16 +74,20 @@ From `packages/user` with an absolute `CARGO_TARGET_DIR` and a compatible psibas
 
 ```sh
 cargo psibase -p git -p r-git build
-cargo build --locked --release --target wasm32-wasip1 -p git-client-plugin -p github-client-plugin -p pside-client-plugin
+cargo build --locked --release --target wasm32-wasip1 -p git-client-plugin -p git-cli-view -p github-client-plugin -p github-cli-view -p pside-client-plugin
 WASM="$CARGO_TARGET_DIR/wasm32-wasip1/release"
 node Git/assemble.mjs "$WASM/git_client_plugin.wasm" "$WASM" /path/to/new/git
 node Github/assemble.mjs "$WASM/github_client_plugin.wasm" /path/to/new/github
-node --test Git/test/assemble.mjs
+cargo test --locked --target "$(rustc -vV | awk '/^host:/ {print $2}')" -p git-client-plugin -p git-cli-view
+GIT_CLIENT_WASM="$WASM/git_client_plugin.wasm" GIT_VIEW_WASM="$WASM/git_cli_view.wasm" node --test Git/test/assemble.mjs
+node Git/test/terminal.mjs /path/to/clpsi /path/to/new/git
 node Git/service/test-chain.mjs
 node Git/test/exchange.mjs /path/to/clpsi /path/to/new/git /path/to/pside
 node Git/test/offline.mjs /path/to/new/git
 node Git/test/home-offline.mjs /path/to/new/git Home/ui/dist
 ```
+
+Place the prepared SDK at `PsiDE/ide/sdk` for assembly. The assembler takes `git_cli_view.wasm` beside `git_client_plugin.wasm` and publishes the terminal view at `cli/cli.wasm`. The terminal integration test uses disposable account data and native Git to create and verify fixtures. It runs clpsi with an empty PATH and checks browser and native bundle interoperability, the headless view, corrupt imports, branch advancement and account isolation.
 
 The Git assembler writes a Files-ready folder. The manifest maps `server/service.wasm` to `git` and `server/query.wasm` to `git+1`. Each module has an adjacent `.schema.json` file. The original compiler schemas and GraphQL document remain in `schema/` for API discovery.
 

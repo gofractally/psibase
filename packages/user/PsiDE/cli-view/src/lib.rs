@@ -1,4 +1,4 @@
-//! The interactive clpsi view asks the same command as "clpsi pside new".
+//! Interactive terminal for the same commands exported by the PsiDE plugin.
 //! The host picks the output location and the plugin writes the ZIP.
 #[path = "../../starter_names.rs"]
 mod starter_names;
@@ -12,6 +12,7 @@ use ratatui::{
 };
 use std::cell::RefCell;
 
+const TOOLS: &str = " F1 Help   F2 Audit   F3 Dependencies   F4 SDK   F5 Tickets tests";
 const STARTERS: [(&str, &str, &str); 3] = [
     ("react", "React    TypeScript and CSS", ""),
     ("rust", "Rust     Freestanding Wasm module with React", "rs"),
@@ -26,6 +27,8 @@ struct Wizard {
     notice: String,
     details: bool,
     saving: bool,
+    output: Option<(&'static str, Vec<String>)>,
+    scroll: u16,
 }
 
 thread_local! { static WIZARD: RefCell<Wizard> = RefCell::new(Wizard::default()); }
@@ -44,8 +47,29 @@ fn draw() {
                 .fg(Color::LightGreen)
                 .add_modifier(Modifier::BOLD);
             let key = Style::new().fg(Color::LightCyan);
+            if let Some((label, lines)) = &w.output {
+                let mut rows = vec![
+                    Line::styled(format!(" PsiDE    /    {label}"), title),
+                    Line::styled(TOOLS, key),
+                    Line::from(""),
+                ];
+                let limit = lines.len().saturating_sub(1);
+                w.scroll = w.scroll.min(u16::try_from(limit).unwrap_or(u16::MAX));
+                rows.extend(
+                    lines
+                        .iter()
+                        .skip(w.scroll as usize)
+                        .map(|s| Line::from(format!(" {s}"))),
+                );
+                frame.render_widget(
+                    Paragraph::new(rows).wrap(Wrap { trim: false }),
+                    frame.area(),
+                );
+                return;
+            }
             let mut rows = vec![
                 Line::styled(" PsiDE    /    New project", title),
+                Line::styled(TOOLS, key),
                 Line::from(""),
             ];
             for (i, (_, label, _)) in STARTERS.iter().enumerate() {
@@ -117,22 +141,26 @@ fn draw() {
             );
         });
     });
-    term::client().hint("↑↓ template   Enter save   Tab files   Esc clear or close".into());
+    let hint = if with(|w| w.output.is_some()) {
+        "↑↓ scroll   Esc project"
+    } else {
+        "↑↓ template   Enter save   Tab files   ? commands   Esc clear or close"
+    };
+    term::client().hint(hint.into());
 }
 
-async fn save(name: String, template: &str) -> Result<String> {
-    let body = psio::to_pssz(&(name, Some(template.to_string())));
-    // Saving waits for the user in the host's file chooser.
+async fn command(method: &str, body: Vec<u8>) -> Result<Vec<String>> {
+    // Choosing a folder or saving the ZIP can wait for the user.
     let bytes = Remote::new("pside")
         .timeout(0)
-        .call_raw("cmd_new", body)
+        .call_raw(method, body)
         .await?;
     let progress: Progress = psio::from_pssz(&bytes)
-        .map_err(|_| Error::new("PsiDE returned an unreadable project result."))?;
+        .map_err(|_| Error::new("PsiDE returned an unreadable command result."))?;
     if !progress.done {
         return Err(Error::new("This plugin requires an updated terminal view."));
     }
-    Ok(progress.lines.join(" "))
+    Ok(progress.lines)
 }
 
 struct View;
@@ -152,8 +180,49 @@ impl ViewHandler for View {
     }
 
     async fn key(&self, key: Key) -> Result<()> {
+        if with(|w| w.saving) {
+            return Ok(());
+        }
+        let selected = match key.code.as_str() {
+            "F1" | "?" => Some(("Commands", "cmd_help")),
+            "F2" => Some(("Project audit", "cmd_audit")),
+            "F3" => Some(("Local dependencies", "cmd_deps")),
+            "F4" => Some(("SDK pins", "cmd_sdk")),
+            "F5" => Some(("Tickets tests", "cmd_test")),
+            _ => None,
+        };
+        if let Some((title, method)) = selected {
+            with(|w| {
+                w.saving = true;
+                w.output = Some((title, vec!["Waiting for PsiDE…".into()]));
+                w.scroll = 0;
+            });
+            draw();
+            let args = if method == "cmd_test" {
+                psio::to_pssz(&("tickets".to_string(), None::<String>))
+            } else {
+                psio::to_pssz(&())
+            };
+            let lines = command(method, args)
+                .await
+                .unwrap_or_else(|err| vec![err.text().to_string()]);
+            with(|w| {
+                w.saving = false;
+                w.output = Some((title, lines));
+            });
+            draw();
+            return Ok(());
+        }
         let request = with(|w| {
-            if w.saving {
+            if w.output.is_some() {
+                match key.code.as_str() {
+                    "Esc" => w.output = None,
+                    "Down" => w.scroll = w.scroll.saturating_add(1),
+                    "PageDown" => w.scroll = w.scroll.saturating_add(10),
+                    "Up" => w.scroll = w.scroll.saturating_sub(1),
+                    "PageUp" => w.scroll = w.scroll.saturating_sub(10),
+                    _ => {}
+                }
                 return None;
             }
             match key.code.as_str() {
@@ -168,7 +237,7 @@ impl ViewHandler for View {
                 "Esc" if w.details => w.details = false,
                 "Esc" if w.name.is_empty() => term::client().quit(),
                 "Esc" => { w.name.clear(); w.notice.clear(); }
-                "Tab" | "?" => w.details = !w.details,
+                "Tab" => w.details = !w.details,
                 "Backspace" => { w.name.pop(); w.notice.clear(); }
                 "Enter" if envelope::valid_app(&w.name) => {
                     w.saving = true;
@@ -192,9 +261,13 @@ impl ViewHandler for View {
         });
         draw();
         if let Some((name, template)) = request {
-            let notice = save(name, template)
-                .await
-                .unwrap_or_else(|err| err.text().to_string());
+            let notice = command(
+                "cmd_new",
+                psio::to_pssz(&(name, Some(template.to_string()))),
+            )
+            .await
+            .map(|lines| lines.join(" "))
+            .unwrap_or_else(|err| err.text().to_string());
             with(|w| {
                 w.saving = false;
                 w.notice = notice;

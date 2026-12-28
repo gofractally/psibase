@@ -31,10 +31,7 @@ pub async fn test(suite: String, report: Option<String>) -> Result<Progress> {
             if file.size == 0 || file.size > MAX_SCRIPT as u64 {
                 return Err(Error::new("Supply a nonempty test script up to 2 MiB."));
             }
-            let bytes = host::read_file(file.handle, 0, file.size as u32).await?;
-            if bytes.len() != file.size as usize {
-                return Err(Error::new("Incomplete test script."));
-            }
+            let bytes = super::terminal::read(file).await?;
             String::from_utf8(bytes).map_err(|_| Error::new("The script must be UTF-8 JSON."))?
         }
         _ => {

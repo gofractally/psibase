@@ -11,6 +11,7 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub mod live;
 mod templates;
+mod terminal;
 mod testing;
 
 // Keep the browser's public publishListing spelling in the generated proxy.
@@ -359,20 +360,11 @@ impl ApiHandler for PsiDE {
 
     async fn cmd_verify(&self, _sdk: Option<String>, _report: Option<String>) -> Result<Progress> {
         own_view()?;
-        // A plugin cannot invoke a compiler or attest to its own package.
-        // An older host must never pass an archive through as verified.
-        Err(Error::new("Use a clpsi with local PsiDE verification and run clpsi pside verify BUNDLE --sdk /path/to/trusted/PsiDE, or use Verify in the local PsiDE editor."))
+        Err(terminal::companion("verify"))
     }
 
     async fn cmd_help(&self) -> Result<Progress> {
-        Ok(Progress::done(vec![
-            "clpsi pside templates".into(),
-            "clpsi pside verify BUNDLE --sdk /path/to/trusted/PsiDE [--report json]".into(),
-            "clpsi pside test tickets [--report json]".into(),
-            "clpsi pside test file test/chain.json [--report json]".into(),
-            "clpsi pside new myapp [--template react|rust|cpp] -o myapp.zip".into(),
-            "Extract the ZIP and open the new folder in PsiDE.".into(),
-        ]))
+        Ok(terminal::help())
     }
 
     async fn stage(
@@ -419,7 +411,7 @@ impl ApiHandler for PsiDE {
     }
 
     async fn publish(&self, account: String, name: String) -> Result<String> {
-        activate(account, name, None).await
+        activate(account, name, None, None).await
     }
 
     #[allow(non_snake_case)]
@@ -439,6 +431,7 @@ impl ApiHandler for PsiDE {
                 summary,
                 category,
             }),
+            None,
         )
         .await
     }
@@ -501,7 +494,12 @@ async fn installation(build: &Build) -> Result<Option<appstore_client_api::Modul
     Ok(Some(modules))
 }
 
-async fn activate(account: String, name: String, listing: Option<Listing>) -> Result<String> {
+async fn activate(
+    account: String,
+    name: String,
+    listing: Option<Listing>,
+    reviewed: Option<&str>,
+) -> Result<String> {
     check_target(&account, &name)?;
     let build = Table::<Build>::new()
         .get(&account)
@@ -509,6 +507,11 @@ async fn activate(account: String, name: String, listing: Option<Listing>) -> Re
         .filter(|build| build.name == name)
         .ok_or_else(|| Error::new("Stage the release on this device first."))?;
     let expected = build.cid()?;
+    if reviewed.is_some_and(|cid| cid != expected.to_string()) {
+        return Err(Error::new(
+            "The staged release differs from the approved CID.",
+        ));
+    }
     let staged = files()
         .app_folder(name.clone())
         .await?
@@ -572,10 +575,13 @@ async fn activate(account: String, name: String, listing: Option<Listing>) -> Re
 
 psibase_client_plugin::export! {
     contract: 2,
-    interfaces: [api::Tag],
+    interfaces: [api::Tag, terminal::api::Tag],
     tables: [Build],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
-        api_dispatch(&PsiDE, &m.method, &m.body).await
+        match api_dispatch(&PsiDE, &m.method, &m.body).await {
+            Err(e) if e.is_unknown_method() => terminal::api_dispatch(&PsiDE, &m.method, &m.body).await,
+            answer => answer,
+        }
     },
 }
 

@@ -176,6 +176,20 @@ The [meter](client-plugin/src/meter.rs) counts [Claude cache reads and writes](h
 * Requests are self-contained and nonstreaming. Supported features include text, inline PNG, JPEG or WebP images, app-defined function tools, structured output and model-specific reasoning options. Hosted tools, conversation and file references, arbitrary headers and remote image URLs are excluded. The API limits request and response sizes to 1 MiB each. Output defaults to 4,096 tokens and is capped at 16,384.
 * The user trusts the device, Home, Supervisor, Vault, the deployed AI account and plugin, and the selected provider. The AI plugin sees requests and replies and can spend through the approved connection. Protect the AI deployment account. A compromised provider or a malicious app can misuse data the user authorizes. Use a dedicated provider project with a restricted key.
 
+## Terminal
+
+Open `clpsi ai` for saved models or run `clpsi ai help` for commands. The catalog belongs to the signed-in account on this client. Listing it makes no readiness check with a provider. A browser connection does not automatically become a terminal connection.
+
+```sh
+clpsi ai models
+clpsi ai share pside openai/MODEL
+clpsi ai unshare pside openai/MODEL
+```
+
+Replace `pside` with the requesting app and `openai/MODEL` with an entry from your catalog. Sharing allows discovery only. Start inference from the requesting app so that AI can verify its identity. When a terminal host presents an AI request, check the app, account, model, destination and purpose. Type `allow` and press Enter to grant one text call in that scope for 60 seconds, or press Esc to decline. The terminal cannot grant tools, images or repeated calls.
+
+Connection setup, removal and provider requests require Vault-backed HTTP in the host. The generic terminal lacks that capability today, including for loopback models. In Home use the AI app and enter credentials only in Vault. No command takes a provider key.
+
 ## Build and test
 
 From the repository root with the workspace Rust toolchain, `wasm32-wasip1` target and Node installed, run the following commands. Use a fresh release directory for each build.
@@ -183,14 +197,14 @@ From the repository root with the workspace Rust toolchain, `wasm32-wasip1` targ
 ```sh
 export CARGO_TARGET_DIR="$PWD/build/target-plugin"
 cargo build --locked --manifest-path packages/user/Cargo.toml --release \
-  --target wasm32-wasip1 -p ai-client-plugin -p pside-client-plugin
+  --target wasm32-wasip1 -p ai-client-plugin -p ai-cli-view -p pside-client-plugin
 node packages/user/Ai/assemble.mjs \
   "$CARGO_TARGET_DIR/wasm32-wasip1/release/ai_client_plugin.wasm" build/ai-release
-cargo test --locked --manifest-path packages/user/Cargo.toml -p ai-client-plugin \
+cargo test --locked --manifest-path packages/user/Cargo.toml -p ai-client-plugin -p ai-cli-view \
   --target "$(rustc -vV | sed -n 's/^host: //p')"
 ```
 
-The release contains the manifest, listing, icon, screenshot, terms, site, approval page, content policy and client plugin. The network supplies `/common/common-lib.js`. Deploy compatible versions of Home, Supervisor and Vault with HTTP credential support. Use the App Store to stage and activate the release for `@ai` through Files.
+The assembler reads `ai_cli_view.wasm` beside the client plugin and installs it at `cli/cli.wasm`. The release contains the manifest, listing, icon, screenshot, terms, site, approval page, content policy and client plugin. The network supplies `/common/common-lib.js`. Deploy compatible versions of Home, Supervisor and Vault with HTTP credential support. Use the App Store to stage and activate the release for `@ai` through Files.
 
 The optional [Home integration test](test/home.mjs) targets the disposable development network. It uses the installed apps and a simulated provider response so a live key and billable prompts are unnecessary.
 

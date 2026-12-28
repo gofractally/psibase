@@ -36,6 +36,10 @@ struct Host {
     suggested: Vec<String>,
     cancel: bool,
     saved: Vec<u8>,
+    selected: Vec<(String, Vec<u8>)>,
+    reads: usize,
+    prompts: Vec<serde_json::Value>,
+    ai_approval: bool,
     finished: bool,
 }
 
@@ -77,6 +81,45 @@ impl Host {
                 let mut status = OK;
                 let body = match (e.to.as_str(), e.method.as_str()) {
                     (HOST, "card_changed") if e.request == 0 => continue,
+                    (HOST, "pick_files") => {
+                        let a: args::pick_files = from_pssz(&e.body).unwrap();
+                        assert!(a.options.folders && !a.options.files && !a.options.multiple);
+                        let chosen = self.selected.iter().enumerate()
+                            .map(|(id, (path, bytes))| Picked {
+                                handle: id as u64 + 1,
+                                name: path.rsplit('/').next().unwrap().to_string(),
+                                path: format!("chosen/{path}"),
+                                size: bytes.len() as u64,
+                            }).collect::<Vec<_>>();
+                        to_pssz(&chosen)
+                    }
+                    (HOST, "read_file") => {
+                        let a: args::read_file = from_pssz(&e.body).unwrap();
+                        self.reads += 1;
+                        let data = &self.selected[a.handle as usize - 1].1;
+                        let from = (a.offset as usize).min(data.len());
+                        let end = (from + a.length as usize).min(data.len());
+                        to_pssz(&data[from..end].to_vec())
+                    }
+                    ("ai", "status") => {
+                        let reply = serde_json::json!({"models":[{
+                            "model":"chat", "provider":"sample", "connection":"shared", "ready":true
+                        }]});
+                        to_pssz(&reply.to_string())
+                    }
+                    ("ai", "infer") => {
+                        let (request,): (String,) = from_pssz(&e.body).unwrap();
+                        self.prompts.push(serde_json::from_str(&request).unwrap());
+                        if self.ai_approval {
+                            status = ERROR;
+                            to_pssz(&"needs-user: ai request1: Review request".to_string())
+                        } else {
+                            let reply = serde_json::json!({"choices":[{
+                                "message":{"content":"He\u{202e}ll\u{1b}o"}
+                            }]});
+                            to_pssz(&reply.to_string())
+                        }
+                    }
                     (HOST, "save_file") => {
                         let a: args::save_file = from_pssz(&e.body).unwrap();
                         self.suggested.push(a.suggested_name);
@@ -137,7 +180,11 @@ impl Host {
                     }
                     ("ipfs", "app_folder") => {
                         let (name,): (String,) = from_pssz(&e.body).unwrap();
-                        assert_eq!(name, NAME);
+                        if self.selected.is_empty() {
+                            assert_eq!(name, NAME);
+                        } else {
+                            assert!(name.starts_with("release-"));
+                        }
                         to_pssz(&self.folder)
                     }
                     (HOST, "tx_open") => {
@@ -566,13 +613,13 @@ fn foreign_requests_invalid_project_names_and_unknown_templates_never_prompt() {
 }
 
 #[test]
-fn unpatched_hosts_cannot_claim_verification_or_open_the_bundle() {
+fn a_plugin_cannot_claim_verification_or_open_the_bundle() {
     let mut h = Host::new();
     let opts = to_pssz(&(Some("/trusted".to_string()), Some("json".to_string())));
     let message = h
         .call(VIEW, "pside", "cmd_verify", opts.clone())
         .unwrap_err();
-    assert!(message.contains("local PsiDE verification"));
+    assert!(message.contains("psidk verify"));
     assert!(h.call("other/view", "other", "cmd_verify", opts).is_err());
     assert_eq!(h.opened, 0);
     assert!(h.suggested.is_empty() && h.writes.is_empty());
@@ -653,4 +700,306 @@ fn publication_matches_the_profile_in_the_exact_staged_release() {
             }
         )
     );
+}
+
+fn command(host: &mut Host, method: &str, args: Vec<u8>) -> Result<Progress, String> {
+    let bytes = host.call(VIEW, "pside", method, args)?;
+    Ok(from_pssz(&bytes).unwrap())
+}
+
+#[test]
+fn project_audit_checks_real_tickets_interfaces_and_never_reads_the_ui_module() {
+    let mut h = Host::new();
+    macro_rules! tickets {
+        ($name:literal) => {
+            (
+                $name.into(),
+                include_bytes!(concat!("../../ide/examples/tickets/", $name)).to_vec(),
+            )
+        };
+    }
+    h.selected = vec![
+        tickets!("pside.json"),
+        tickets!("pside.lock"),
+        tickets!("psibase.json"),
+        tickets!("dependencies.lock"),
+        tickets!("deps/accounts/contract.json"),
+        tickets!("deps/nft/contract.json"),
+        tickets!("deps/tokens/contract.json"),
+        tickets!("deps/transact/contract.json"),
+        tickets!("deps/verify-r1/contract.json"),
+        ("ui/main.tsx".into(), b"not read".to_vec()),
+    ];
+    let report = command(&mut h, "cmd_audit", to_pssz(&())).unwrap();
+    assert!(report.done && report.lines.iter().any(|s| s.contains("transfer")));
+    assert_eq!(h.reads, 9);
+    h.selected[6].1.push(b' ');
+    assert!(command(&mut h, "cmd_deps", to_pssz(&()))
+        .unwrap_err()
+        .contains("@tokens"));
+    assert!(h.writes.is_empty() && h.suggested.is_empty());
+}
+
+#[test]
+fn only_matching_pins_can_be_exported_to_a_chosen_output() {
+    let mut h = Host::new();
+    h.selected = vec![
+        (
+            "pside.json".into(),
+            br#"{"entry":"x.tsx","cpp":"x.cpp"}"#.to_vec(),
+        ),
+        ("x.tsx".into(), vec![1]),
+        ("x.cpp".into(), vec![2]),
+    ];
+    assert!(command(&mut h, "cmd_audit", to_pssz(&()))
+        .unwrap_err()
+        .contains("Missing pside.lock"));
+    assert!(command(&mut h, "cmd_lock", to_pssz(&())).unwrap().done);
+    assert_eq!(h.suggested, ["pside.lock"]);
+    assert_eq!(h.saved, include_bytes!("../../templates/cpp/pside.lock"));
+    h.selected.push(("pside.lock".into(), b"{}".to_vec()));
+    assert!(command(&mut h, "cmd_lock", to_pssz(&()))
+        .unwrap_err()
+        .contains("differs"));
+    assert_eq!(h.suggested.len(), 1);
+}
+
+fn release(h: &mut Host) -> String {
+    h.selected = vec![
+        ("site/index.html".into(), INDEX.to_vec()),
+        ("psibase.json".into(), META.to_vec()),
+    ];
+    let tree = h
+        .selected
+        .iter()
+        .map(|(name, data)| (name.clone(), Cid::of_chunk(data), data.len() as u64))
+        .collect::<Vec<_>>();
+    let cid = ipfs_core::build_folders(&tree, &[])
+        .unwrap()
+        .pop()
+        .unwrap()
+        .cid;
+    h.folder = Some(Folder {
+        id: cid.to_bytes(),
+        entries: vec![],
+    });
+    cid.to_string()
+}
+
+fn deploy(h: &mut Host, cid: Option<String>) -> Result<Progress, String> {
+    command(h, "cmd_deploy", to_pssz(&("alice".to_string(), cid)))
+}
+
+#[test]
+fn terminal_deploy_requires_an_exact_preview_and_uses_existing_approval() {
+    let mut h = Host::new();
+    let cid = release(&mut h);
+    let preview = deploy(&mut h, None).unwrap();
+    assert!(preview.done && preview.lines.last().unwrap().ends_with(&cid));
+    assert!(deploy(&mut h, Some("old".into()))
+        .unwrap_err()
+        .contains("differs"));
+    assert!(h.writes.is_empty() && h.quota.is_empty() && h.opened == 0);
+    assert!(!deploy(&mut h, Some(cid.clone())).unwrap().done);
+    for _ in 0..2 {
+        assert!(!command(&mut h, "cmd_next", to_pssz(&())).unwrap().done);
+    }
+    assert_eq!(h.writes.len(), 2);
+    assert!(command(&mut h, "cmd_next", to_pssz(&())).unwrap().done);
+    assert_eq!(h.approvals[0].2, cid);
+    assert_eq!((h.opened, h.submitted), (1, 1));
+    assert!(command(&mut h, "cmd_next", to_pssz(&())).is_err());
+}
+
+#[test]
+fn changed_inputs_and_declined_permissions_stop_the_command_without_publishing() {
+    let mut h = Host::new();
+    let cid = release(&mut h);
+    deploy(&mut h, Some(cid.clone())).unwrap();
+    h.selected[1].1[0] ^= 1;
+    assert!(command(&mut h, "cmd_next", to_pssz(&()))
+        .unwrap_err()
+        .contains("changed"));
+    assert!(command(&mut h, "cmd_next", to_pssz(&())).is_err());
+    h.selected[1].1[0] ^= 1;
+    h.denied = true;
+    deploy(&mut h, Some(cid)).unwrap();
+    assert!(command(&mut h, "cmd_next", to_pssz(&()))
+        .unwrap_err()
+        .contains("declined"));
+    assert!(h.writes.is_empty() && h.opened == 0);
+}
+
+#[test]
+fn terminal_only_asks_ai_for_the_explicit_prompt_and_shared_model() {
+    let mut h = Host::new();
+    let ask = |model: &str| to_pssz(&(model.to_string(), "Hello!".to_string()));
+    assert!(h.call("else/view", "else", "cmd_ask", ask("chat")).is_err());
+    assert!(command(&mut h, "cmd_ask", ask("other/chat")).is_err());
+    assert!(command(&mut h, "cmd_ask", ask("chat")).is_err());
+    assert!(h.prompts.is_empty());
+    assert_eq!(
+        command(&mut h, "cmd_ask", ask("sample/chat"))
+            .unwrap()
+            .lines,
+        ["Hello"]
+    );
+    let request = &h.prompts[0];
+    assert_eq!(request["connection"], "shared");
+    assert_eq!(
+        request["input"],
+        serde_json::json!({"messages":[{"role":"user","content":"Hello!"}]})
+    );
+    assert_eq!(h.reads, 0);
+}
+
+#[test]
+fn command_help_and_fallbacks_distinguish_plugin_and_sdk_work() {
+    let mut h = Host::new();
+    let help = command(&mut h, "cmd_help", to_pssz(&()))
+        .unwrap()
+        .lines
+        .join("\n");
+    assert!(help.contains("deploy RELEASE") && help.contains("psidk verify"));
+    for name in ["debug", "locate", "test_ui", "agent"] {
+        let err = command(&mut h, &format!("cmd_{name}"), to_pssz(&())).unwrap_err();
+        assert!(err.contains(&format!("psidk {}", name.replace('_', "-"))));
+    }
+    for method in ["cmd_lock", "cmd_audit", "cmd_deps", "cmd_next"] {
+        assert!(h
+            .call("else/view", "else", method, to_pssz(&()))
+            .unwrap_err()
+            .contains("Open PsiDE"));
+    }
+    assert!(h.reads == 0 && h.opened == 0);
+}
+
+#[test]
+fn build_preflight_fingerprints_sources_and_never_claims_to_compile() {
+    let mut h = Host::new();
+    h.selected = vec![
+        ("x.tsx".into(), b"Hello".to_vec()),
+        (".git/config".into(), b"excluded".to_vec()),
+        ("pside.json".into(), br#"{"entry":"x.tsx"}"#.to_vec()),
+        ("psibase.json".into(), META.to_vec()),
+        (
+            "pside.lock".into(),
+            include_bytes!("../../templates/react/pside.lock").to_vec(),
+        ),
+    ];
+    let err = command(&mut h, "cmd_build", to_pssz(&())).unwrap_err();
+    let expected = serde_json::to_vec(&[3, 2, 4, 0].map(|i| {
+        (
+            &h.selected[i].0,
+            psio::to_hex_lower(ipfs_core::sha256(&h.selected[i].1)),
+        )
+    }))
+    .unwrap();
+    let hash = psio::to_hex_lower(ipfs_core::sha256(&expected));
+    assert!(
+        err.contains(&hash) && err.contains("psidk build") && err.contains("No compilation"),
+        "{err}"
+    );
+    h.selected[0].1.push(1);
+    assert!(!command(&mut h, "cmd_build", to_pssz(&()))
+        .unwrap_err()
+        .contains(&hash));
+    h.selected[2].1=br#"{"entry":"x.tsx","components":[{"role":"ui","source":"missing.tsx","language":"tsx"}]}"#.to_vec();
+    assert!(command(&mut h, "cmd_build", to_pssz(&()))
+        .unwrap_err()
+        .contains("component source"));
+    let reads = h.reads;
+    h.selected.push(("private.key".into(), vec![1]));
+    assert!(command(&mut h, "cmd_build", to_pssz(&()))
+        .unwrap_err()
+        .contains("key material"));
+    assert_eq!(h.reads, reads);
+    assert!(h.writes.is_empty() && h.suggested.is_empty() && h.opened == 0);
+}
+
+#[test]
+fn pinned_libraries_use_relative_names_in_the_sdk_fingerprint() {
+    let mut h = Host::new();
+    let source = b"pub fn test(){}";
+    let hash = psio::to_hex_lower(ipfs_core::sha256(source));
+    let list = serde_json::to_vec(&[("src/lib.rs", hash)]).unwrap();
+    let digest = psio::to_hex_lower(ipfs_core::sha256(&list));
+    let lock = serde_json::json!({"format":1,"interfaces":{},"libraries":{"math":{"publisher":"alice","sha256":digest}}});
+    h.selected = vec![
+        (
+            "dependencies.lock".into(),
+            serde_json::to_vec(&lock).unwrap(),
+        ),
+        ("libraries/math/src/lib.rs".into(), source.to_vec()),
+    ];
+    let report = command(&mut h, "cmd_deps", to_pssz(&())).unwrap();
+    assert!(report.lines.iter().any(|s| s.contains(&digest)));
+    h.selected[1].0 = "libraries/math/src/renamed.rs".into();
+    assert!(command(&mut h, "cmd_deps", to_pssz(&()))
+        .unwrap_err()
+        .contains("modified library"));
+}
+
+#[test]
+fn publication_preview_includes_source_snapshot_and_refuses_unrelated_files() {
+    let mut h = Host::new();
+    let previous = release(&mut h);
+    h.selected
+        .push(("source/pside.json".into(), b"{}".to_vec()));
+    let preview = deploy(&mut h, None).unwrap();
+    assert!(preview
+        .lines
+        .iter()
+        .any(|s| s.contains("source/pside.json")));
+    assert!(!preview.lines.last().unwrap().ends_with(&previous));
+    h.selected
+        .push(("unrelated.txt".into(), b"private".to_vec()));
+    assert!(deploy(&mut h, None).is_err());
+    assert!(h.writes.is_empty() && h.opened == 0);
+}
+
+#[test]
+fn appended_or_truncated_files_cannot_pass_review_even_with_a_matching_prefix() {
+    let mut h = Host::new();
+    for size in [META.len() + 1, META.len() - 1] {
+        let cid = release(&mut h);
+        deploy(&mut h, Some(cid)).unwrap();
+        h.selected[1].1.resize(size, b' ');
+        assert!(command(&mut h, "cmd_next", to_pssz(&()))
+            .unwrap_err()
+            .contains("changed size"));
+    }
+    assert!(h.writes.is_empty() && h.opened == 0);
+}
+
+#[test]
+fn ai_prompt_keeps_the_permission_request_for_the_interactive_host() {
+    let mut h = Host::new();
+    h.ai_approval = true;
+    let input = to_pssz(&("sample/chat".to_string(), "Hello".to_string()));
+    let error = command(&mut h, "cmd_ask", input).unwrap_err();
+    assert!(error.starts_with("needs-user: ai request1:"));
+    assert!(error.contains("interactive"));
+    assert_eq!(h.prompts.len(), 1);
+}
+
+#[test]
+fn efficiency_runs_the_disposable_chain_without_selecting_files_or_transactions() {
+    let mut h = Host::new();
+    let input = to_pssz(&("tickets".to_string(), None::<String>));
+    let report = command(&mut h, "cmd_efficiency", input).unwrap();
+    assert!(report.done && report.lines.iter().any(|s| s.contains("Data efficiency")));
+    assert!(h.opened == 0 && h.reads == 0 && h.writes.is_empty());
+}
+
+#[test]
+fn unsupported_service_sets_do_not_stage_as_a_plain_site() {
+    let mut h = Host::new();
+    release(&mut h);
+    h.selected.push(("server/verify-tkt.wasm".into(), Vec::new()));
+    assert!(deploy(&mut h, None).unwrap_err().contains("Multi-account"));
+    h.selected.pop();
+    h.selected.push(("server/service.wasm".into(), Vec::new()));
+    assert!(deploy(&mut h, None).unwrap_err().contains("matching Wasm"));
+    assert!(h.writes.is_empty() && h.opened == 0 && h.quota.is_empty());
 }

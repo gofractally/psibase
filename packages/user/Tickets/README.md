@@ -46,8 +46,8 @@ Open **Tickets** in PsiDE and choose **Application**. Select **Rust** or **C++**
 The native Cargo manifests select the Rust service. Keep the manifest directories in place so Cargo package names and dependencies remain stable. PsiDE's Tickets project adds a locked compiler environment and the C++ link step. From the PsiDE SDK directory, set `implementation` in `examples/tickets/pside.json` to `rust` or `cpp` and run the following commands with a separate output directory for each version.
 
 ```sh
-./bin/clpsi pside build examples/tickets --out ../tickets-build --sdk "$PWD"
-./bin/clpsi pside verify ../tickets-build --sdk "$PWD"
+psidk build examples/tickets --out ../tickets-build --sdk "$PWD"
+psidk verify ../tickets-build --sdk "$PWD"
 ```
 
 Use `node test/tickets-parity.mjs ../rust-build ../cpp-build` from the SDK directory to compare the two release directories. The check installs each set of services into a fresh browser test chain and compares published schemas, transactions, visibility and events.

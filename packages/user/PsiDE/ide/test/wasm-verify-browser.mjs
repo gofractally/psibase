@@ -86,11 +86,10 @@ try {
             reportData.files.find((f) => f.path === "site/tables.wasm").kind,
             "generated",
           );
-          if (process.env.CLPSI_VERIFY_BIN) {
+          if (process.env.PSIDK_VERIFY_BIN) {
             const cli = execFileSync(
-              process.env.CLPSI_VERIFY_BIN,
+              process.env.PSIDK_VERIFY_BIN,
               [
-                "pside",
                 "verify",
                 name + ".zip",
                 "--sdk",

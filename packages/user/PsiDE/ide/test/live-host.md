@@ -16,7 +16,7 @@ The browser checks use Playwright Core and a renamed funding project with the `s
 
 ## Interactive testing
 
-Build a `service-v1` project to open it in local Home. Pick a test account or sign out above the preview. **Test UI** expands the interactive preview when the project has no test script. With `tests/home.json`, it asks for confirmation before resetting the local ledger and running the script. Use a `receipt` step for each action you need the chain to confirm. The script can also run from `clpsi pside test-ui`.
+Build a `service-v1` project to open it in local Home. Pick a test account or sign out above the preview. **Test UI** expands the interactive preview when the project has no test script. With `tests/home.json`, it asks for confirmation before resetting the local ledger and running the script. Use a `receipt` step for each action you need the chain to confirm. The script can also run from `psidk test-ui`.
 
 **App console** shows up to 60 recent messages from the current app frame. Each entry is untrusted text limited to 512 characters. The preview captures up to 40 entries per second, including errors and unhandled rejections. A restart or account switch clears the panel. Verify successful transactions using the host receipts and test balances.
 

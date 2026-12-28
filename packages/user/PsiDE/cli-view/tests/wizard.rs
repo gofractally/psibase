@@ -74,3 +74,39 @@ fn selection_and_account_reach_the_project_command_only_on_enter() {
     }
     broker::reset();
 }
+
+#[test]
+fn terminal_tools_call_the_plugin_and_keep_the_project_draft() {
+    broker::reset();
+    broker::login(terminal, "", "pside", "aabb");
+    broker::request(terminal, HOST, 1, "resize", to_pssz(&(100u16, 26u16)));
+    broker::sent();
+    press(&["a", "p", "p"]);
+    for (key, method) in [
+        ("?", "cmd_help"),
+        ("F2", "cmd_audit"),
+        ("F3", "cmd_deps"),
+        ("F4", "cmd_sdk"),
+        ("F5", "cmd_test"),
+    ] {
+        let sent = press(&[key]);
+        let intent = sent.iter().find(|e| e.method == method).unwrap();
+        assert_eq!(intent.to, "pside");
+        if key == "F5" {
+            let args = from_pssz::<(String, Option<String>)>(&intent.body).unwrap();
+            assert_eq!(args, ("tickets".into(), None));
+        }
+        assert!(!press(&["Enter"])
+            .iter()
+            .any(|e| e.method.starts_with("cmd_")));
+        broker::reply(
+            terminal,
+            intent.request,
+            OK,
+            to_pssz(&Progress::done(vec!["Report from plugin".into()])),
+        );
+        assert!(screen(&broker::sent()).contains("Report from plugin"));
+    }
+    assert!(screen(&press(&["Esc"])).contains("app.zip"));
+    broker::reset();
+}

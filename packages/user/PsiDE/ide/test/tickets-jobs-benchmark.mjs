@@ -3,7 +3,7 @@
 // BROWSER_RESULTS is the directory produced by tickets-lto-benchmark.mjs.
 // Runs are serial unless distinct subsets are launched in separate processes.
 // Rerun the same command to resume. Keep OUT_DIR outside the SDK and projects.
-// CLPSI_BIN overrides SDK_DIR/bin/clpsi. Use --browser-wait SECONDS to change
+// PSIDK_BIN overrides SDK_DIR/bin/psidk. Use --browser-wait SECONDS to change
 // how long the runner waits for a concurrent editor export (default 1200).
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -38,7 +38,7 @@ assert(Number.isSafeInteger(timeout) && timeout >= 0);
 const load = (name) => import(pathToFileURL(join(sdkDir, name + ".mjs")).href);
 const { unpack } = await load("archive");
 const { fingerprint } = await load("files");
-const cli = resolve(process.env.CLPSI_BIN || join(sdkDir, "bin/clpsi"));
+const cli = resolve(process.env.PSIDK_BIN || join(sdkDir, "bin/psidk"));
 const cases = join(out, "cases");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const cliSha256 = hash(await readFile(cli));
@@ -52,18 +52,16 @@ const identity = {
 };
 await mkdir(cases, { recursive: true });
 
-// clpsi launches Node as a direct child. Compiler threads share that process,
+// psidk launches Node as a direct child. Compiler threads share that process,
 // so one RSS sample includes all workers without adding the same pages twice.
-// Polling gives a lower bound on peak RSS. Exclude clpsi, the benchmark and ps.
+// Polling gives a lower bound on peak RSS. Exclude psidk, the benchmark and ps.
 const ps = promisify(execFile);
 const sampleMs = 200;
 async function measure(args, dir) {
   const start = performance.now();
-  const child = spawn(cli, ["pside", ...args], {
+  const child = spawn(cli, [...args], {
     env: {
       ...process.env,
-      CLPSI_HOME: join(dir, "home"),
-      CLPSI_VAULT_WASM: join(sdkDir, "bin/vault.wasm"),
       PSIDE_CACHE_DIR: join(dir, "cache"),
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -153,7 +151,7 @@ async function compareBuild(dir, stdout, ref) {
   assert.equal(digest, ref.proof.bundle);
   assert.equal(stdout.match(/Release ([a-f0-9]{64})/)?.[1], digest);
   const zip = await pack(sdkDir, files);
-  assert(zip.equals(ref.zip), "Canonical clpsi ZIP differs from PsiDE");
+  assert(zip.equals(ref.zip), "Canonical psidk ZIP differs from PsiDE");
   await writeFile(join(dir, "cli.zip"), zip);
   const jobs = parseJobs(stdout);
   assert(jobs, "Missing compiler job telemetry");

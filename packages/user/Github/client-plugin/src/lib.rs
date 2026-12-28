@@ -1,9 +1,11 @@
 //! GitHub is the sole owner of these Vault credentials. Installed apps
 //! receive access to Git operations on approved repositories, never a token.
+mod commands;
 pub mod live;
 mod operation;
 use github_client_api::{api, api_dispatch, ApiHandler, SERVICE};
 use operation::{policy, scope, slot, ALL};
+use pcp::command::Progress;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::{json, Value};
@@ -491,6 +493,42 @@ fn clone_request(q: &Value) -> bool {
 }
 struct Github;
 impl ApiHandler for Github {
+    async fn cmd_help(&self) -> Result<Progress> {
+        Ok(commands::help())
+    }
+    async fn cmd_connections(&self) -> Result<Progress> {
+        owner()?;
+        Ok(commands::connections(&read().await?))
+    }
+    async fn cmd_connect(&self, repo: String) -> Result<Progress> {
+        commands::connect(repo).await
+    }
+    async fn cmd_disconnect(&self, repo: String) -> Result<Progress> {
+        commands::disconnect(repo).await
+    }
+    async fn cmd_whoami(&self, repo: Option<String>) -> Result<Progress> {
+        commands::profile(repo).await
+    }
+    async fn cmd_repos(&self, page: Option<u32>) -> Result<Progress> {
+        commands::show(ALL, json!({"op":"repositories","page":page.unwrap_or(1)})).await
+    }
+    async fn cmd_repo(&self, repo: String) -> Result<Progress> {
+        commands::show(&repo, json!({"op":"repository"})).await
+    }
+    async fn cmd_branches(&self, repo: String, page: Option<u32>) -> Result<Progress> {
+        commands::show(&repo, json!({"op":"branches","page":page.unwrap_or(1)})).await
+    }
+    async fn cmd_blob(&self, repo: String, sha: String) -> Result<Progress> {
+        commands::show(&repo, json!({"op":"blob","sha":sha.to_ascii_lowercase()})).await
+    }
+    async fn cmd_read(
+        &self,
+        repo: String,
+        path: String,
+        branch: Option<String>,
+    ) -> Result<Progress> {
+        commands::file(repo, path, branch).await
+    }
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         check(host::sender() == envelope::HOST)?;
         REQUESTS.with(|s| s.borrow_mut().clear());

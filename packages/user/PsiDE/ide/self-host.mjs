@@ -117,6 +117,8 @@ export async function buildHosted(source, manifest, log = () => {}) {
   }
   for (const [name, data] of artifacts) add(name, data);
   if (!out.has("client/client-plugin.wasm")) throw Error("Missing compiled client plugin.");
+  if (source.has("cli-view/Cargo.toml") && !out.has("cli/cli.wasm"))
+    throw Error("Missing compiled CLI view.");
   const {pluginSchema, pssz, comments} = await import("./client-schema.mjs");
   const sources = [...source.keys()].filter(p => /^client-plugin\/(?:api\/)?src\/.+\.rs$/.test(p)).sort();
   const client = await pluginSchema(out.get("client/client-plugin.wasm"));
@@ -139,7 +141,6 @@ export async function buildHosted(source, manifest, log = () => {}) {
     }
     if (app === "git") await gitOffline(out, read("offline-worker.js"), read("ui/index.html"), add);
   } else if (app === "pside") {
-    if (!out.has("cli/cli.wasm")) throw Error("Missing compiled CLI view.");
     const assets = await sdkAssets(out, add, log);
     await ideOffline(out, read("offline-worker.js"), read("ui/index.html"), assets);
   }

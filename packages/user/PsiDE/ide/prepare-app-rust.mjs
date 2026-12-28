@@ -268,8 +268,8 @@ await publish(
   read(join(user, "Tickets/client/tickets_pass.rs")),
 );
 for (const [dir, roots] of Object.entries({
-  Git: ["service", "query-service", "client-plugin/api", "client-plugin"],
-  Github: ["client-plugin/api", "client-plugin"],
+  Git: ["service", "query-service", "client-plugin/api", "client-plugin", "cli-view"],
+  Github: ["client-plugin/api", "client-plugin", "cli-view"],
   PsiDE: ["test-chain", "client-plugin", "cli-view"],
 })) {
   const app = (profile.apps[dir.toLowerCase()] = {

@@ -142,19 +142,36 @@ impl ApiHandler for Git {
         Ok(Progress::done(
             [
                 "clpsi git repositories | create NAME | history NAME",
-                "clpsi git save NAME [BRANCH] | fetch NAME [BRANCH]",
+                "clpsi git save NAME FILE.bundle [--branch main]   Import a branch",
+                "clpsi git fetch NAME -o FILE.bundle [--branch main]   Export a branch",
                 "clpsi git grant NAME APP read|write|none",
                 "clpsi git repo JSON   (Git app operations)",
-                "clpsi git key | public-key | configure | verify-commit FULL_ID",
-                "Use git commit -S after configuring a trusted checkout.",
+                "clpsi git key | public-key   Requires a Vault signing broker",
+                "For signing and signature checks, open Git in Home.",
             ]
             .map(String::from)
             .to_vec(),
         ))
     }
+    async fn cmd_save(&self, name: String, branch: Option<String>) -> Result<Progress> {
+        owner()?;
+        store::bundle::save(name, branch.unwrap_or_else(|| "main".into())).await
+    }
+    async fn cmd_fetch(&self, name: String, branch: Option<String>) -> Result<Progress> {
+        owner()?;
+        store::bundle::fetch(name, branch.unwrap_or_else(|| "main".into())).await
+    }
+    async fn cmd_public_key(&self) -> Result<Progress> {
+        self.cmd_key().await
+    }
     async fn cmd_key(&self) -> Result<Progress> {
         owner()?;
-        Ok(lines(key().await?))
+        let public = key().await.map_err(|_| {
+            Error::new(
+                "A Vault signing broker is required. Open Git in Home and choose Signing keys.",
+            )
+        })?;
+        Ok(lines(public))
     }
     async fn cmd_repositories(&self) -> Result<Progress> {
         owner()?;

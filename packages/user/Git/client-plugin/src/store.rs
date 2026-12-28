@@ -7,6 +7,7 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
+pub(super) mod bundle;
 const CHUNK: usize = 192 * 1024;
 const LIMIT: usize = 8 * 1024 * 1024;
 #[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

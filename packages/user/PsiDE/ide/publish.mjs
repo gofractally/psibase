@@ -84,7 +84,7 @@ export function listing(files, account) {
 export function browserUploadIssue(files) {
   for (const [path, bytes] of files) {
     if (bytes.length > 1048576 || path.endsWith(".br"))
-      return "Use clpsi pside deploy for this release. Browser uploads support uncompressed files up to 1 MiB each. Check " + path + ".";
+      return "Use psidk deploy for this release. Browser uploads support uncompressed files up to 1 MiB each. Check " + path + ".";
   }
   return "";
 }

@@ -23,8 +23,8 @@ await createTree(out, files);
 let report;
 try {
   execFileSync(
-    process.env.CLPSI_VERIFY_BIN || resolve("bin/clpsi"),
-    ["pside", "verify", out, "--sdk", process.cwd(), "--report", "json"],
+    process.env.PSIDK_VERIFY_BIN || resolve("bin/psidk"),
+    ["verify", out, "--sdk", process.cwd(), "--report", "json"],
     { stdio: "pipe" },
   );
 } catch (e) {

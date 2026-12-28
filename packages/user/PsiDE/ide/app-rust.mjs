@@ -94,8 +94,13 @@ function sourceFiles(account, sources, destination) {
   if (!roots.has(account) || !appAccount(destination))
     throw Error("Invalid application Rust profile or target account.");
   const project = new Map();
-  for (const [path, data] of sources) {
+  for (const [source, data] of sources) {
+    // The terminal's Cargo pin comes from the same Tickets example that
+    // the editor ships. Map that one text file to its include_bytes! path.
+    const cargoPin = account === "pside" && source === "ui/examples/tickets/pside.lock";
+    const path = cargoPin ? "ide/examples/tickets/pside.lock" : source;
     if (
+      !cargoPin &&
       !/^(client-plugin|cli-view|test-chain|service|query-service|templates)\/|^starter_names\.rs$/.test(
         path,
       )
@@ -197,9 +202,10 @@ export async function buildAppRust(
     name === "pside-test-chain" || !unit.types.includes("cdylib")).map(([name]) => name));
   if (account === "git") await buildServices(driver, destination, files, log);
   const targets = [["client/client-plugin.wasm", account + "-client-plugin"]];
+  if (units.has(account + "-cli-view"))
+    targets.push(["cli/cli.wasm", account + "-cli-view"]);
   if (account === "pside") {
     targets.push(
-      ["cli/cli.wasm", "pside-cli-view"],
       ["site/sdk/test-chain.wasm", "pside-test-chain", ['feature="live"']],
       ["site/sdk/debug-service.wasm", "pside-test-chain", ['feature="live"', 'feature="debug-hooks"']],
     );
