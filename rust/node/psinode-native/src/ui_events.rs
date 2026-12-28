@@ -94,6 +94,19 @@ pub const ANSWER_ONLY_MAX: Duration = Duration::from_millis(10000);
 /// again later (1013).
 pub const CLOSE_POLICY: u16 = 1008;
 pub const CLOSE_TRY_AGAIN_LATER: u16 = 1013;
+/// The close of a socket whose sign-in has ended: the code and the reason
+/// its service closes one with whose token it does not take (x-events,
+/// `tokenNotTakenCode` and `tokenNotTakenReason`). One code and one word
+/// for both, so a client reads them alike: sign in again.
+pub const CLOSE_SIGN_IN_ENDED: u16 = 4401;
+/// What a socket is closed with whose sign-in was looked at on a branch
+/// of the chain that the node has left ([`Dispatcher::branch_taken`]): an
+/// ordinary close (1012, "service restart": the client may connect
+/// again), NOT the one of an ended sign-in. The client connects again and
+/// says its token, which is then looked at against the chain as it now is.
+pub const CLOSE_CONNECT_AGAIN: u16 = 1012;
+pub const BRANCH_SWITCHED_REASON: &str = "branch switched";
+pub const SIGN_IN_ENDED_REASON: &str = "invalid_token";
 
 /// `eventKindBit`
 pub const fn event_kind_bit(kind: u32) -> u64 {
@@ -919,6 +932,99 @@ struct Subscriber {
 struct SinkEntry {
     sink: Arc<dyn UiEventSink>,
     subs: Vec<u32>,
+    /// The filters as the service gave them, without the end filter: a
+    /// subscription that names the same ones again replaces nothing
+    asked: Vec<UiEventFilter>,
+    /// When the sign-in the socket is held to ends
+    end: Option<SignInEnd>,
+}
+
+// THE END FILTER (gofractally/psibase#3381). A socket's service says who
+// the socket is by a token, and a token ends: the account's sign-in
+// number moves (its keys were replaced, its auth service was set), or the
+// token expires. The service is not run when an event is delivered, so it
+// tells the node, with the socket's filters, when the socket's sign-in
+// ends, and the node holds the socket to that as it delivers.
+//
+// It is said in the members a filter has (`UiSubscription` is checked
+// strictly by both nodes, and a new member would be refused by one that
+// does not know it): one filter whose mask has the spare bit and NO kind.
+// Such a mask matches no event, so a node that does not know the end
+// filter sends nothing for it. Its members read:
+//
+//    service, mask's type bits   the event that says an account's
+//                                sign-in number moved (a UI event with
+//                                the account among its readers)
+//    user                        the account; none: no event ends it
+//    from                        the first block in which that event ends
+//                                the socket (the block after the one the
+//                                token was looked at in)
+//    sub                         the token's expiry, seconds since 1970
+//
+// The socket is closed with `CLOSE_SIGN_IN_ENDED`:
+// - when a block that is the head carries that event at or after `from`.
+//   From the transaction that carries it on, the socket is sent nothing
+//   more of that block while the block is in progress (`held`), whatever
+//   it subscribes to meanwhile. What the block's earlier transactions
+//   said went out as they were applied;
+// - when there is something to send it and the clock is past the expiry.
+// Nothing is read for either and no timer runs: the first is one lookup
+// for each reader of an event of a block, the second a comparison.
+//
+// It is closed with `CLOSE_CONNECT_AGAIN` where the chain goes on from
+// another branch whose first block is below `from` (`branch_taken`).
+//
+// WHAT THE HUB DOES NOT SEE ENDS NOTHING: a block that was dropped on the
+// way here (`lose`), and the blocks of a branch the node ran earlier and
+// goes back to (`head_is`: the hub is told the head and no block). Every
+// sink is told to read again and none is closed for it; the socket's
+// service closes the one that then asks (x-events, rule 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignInEnd {
+    service: u64,
+    types: u64,
+    user: u64,
+    from: BlockNum,
+    until: u32,
+}
+
+fn is_end_filter(filter: &UiEventFilter) -> bool {
+    filter.mask & EVENT_SPARE_BIT != 0 && filter.mask & EVENT_REAL_KIND_BITS == 0
+}
+
+/// Takes the end filter out of the filters of a subscription (the first,
+/// if a service gave more than one).
+fn take_end(filters: &mut Vec<UiEventFilter>) -> Option<SignInEnd> {
+    let end = filters
+        .iter()
+        .find(|filter| is_end_filter(filter))
+        .map(|filter| SignInEnd {
+            service: filter.service.value,
+            types: filter.mask & EVENT_TYPE_BITS,
+            user: filter.user.value,
+            from: filter.from,
+            until: filter.sub,
+        });
+    filters.retain(|filter| !is_end_filter(filter));
+    end
+}
+
+/// Whether this event ends that sign-in: the service's UI event of that
+/// type, with the account among its readers.
+fn ends_sign_in(end: &SignInEnd, event: &CheckedEvent) -> bool {
+    end.user != 0
+        && event.service == end.service
+        && event.r#type & event_kind_bit(0) != 0
+        && event.r#type & end.types != 0
+        && matches!(&event.audience, Audience::Readers(accounts) if accounts.contains(&end.user))
+}
+
+/// The node's clock, in seconds since 1970: what a token's expiry is
+/// compared with (as its service compares it).
+fn wall_seconds() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs().min(u64::from(u32::MAX)) as u32)
 }
 
 struct TopicEntry {
@@ -986,8 +1092,18 @@ pub struct Dispatcher {
     /// The marked events that wait for their block to be irreversible.
     /// `None`: the hand-off is off, and nothing is kept for it.
     outbox: Option<Outbox>,
+    /// (service, account) -> the sinks whose sign-in an event of that
+    /// service for that account ends (`SignInEnd`)
+    ends: HashMap<(u64, u64), Vec<u64>>,
+    /// The sinks whose sign-in an event of the block in progress ends, if
+    /// that block becomes the head: they are sent nothing more of it
+    held: HashSet<u64>,
+    /// The clock, as of the call in progress
+    wall: u32,
     /// For how long a block is kept
     pub lifetime: Duration,
+    /// The clock a token's expiry is held to (a test sets its own)
+    pub clock: fn() -> u32,
 }
 
 impl Dispatcher {
@@ -1010,7 +1126,11 @@ impl Dispatcher {
             served: Vec::new(),
             frames: 0,
             outbox: None,
+            ends: HashMap::new(),
+            held: HashSet::new(),
+            wall: 0,
             lifetime: LIFETIME,
+            clock: wall_seconds,
         }
     }
 
@@ -1118,6 +1238,9 @@ impl Dispatcher {
     }
 
     fn remove_subscriptions(&mut self, key: u64) {
+        self.set_end(key, None);
+        // (a hold on the sink stays until the block in progress is over:
+        // what the sink subscribes to next is sent nothing more of it)
         if let Some(entry) = self.sinks.remove(&key) {
             for index in entry.subs {
                 self.link(index, false);
@@ -1125,6 +1248,135 @@ impl Dispatcher {
                 self.free_subs.push(index);
             }
         }
+    }
+
+    /// Gives a sink that is subscribed the end of its sign-in, in place
+    /// of the one it had.
+    fn set_end(&mut self, key: u64, end: Option<SignInEnd>) {
+        let Some(entry) = self.sinks.get_mut(&key) else {
+            return;
+        };
+        let was = std::mem::replace(&mut entry.end, end.clone());
+        if let Some(was) = was.filter(|was| was.user != 0) {
+            let topic = (was.service, was.user);
+            if let Some(keys) = self.ends.get_mut(&topic) {
+                keys.retain(|k| *k != key);
+                if keys.is_empty() {
+                    self.ends.remove(&topic);
+                }
+            }
+        }
+        if let Some(end) = end.filter(|end| end.user != 0) {
+            self.ends
+                .entry((end.service, end.user))
+                .or_default()
+                .push(key);
+        }
+    }
+
+    /// The sinks whose sign-in an event among these, of this block, ends.
+    fn sign_ins_ending(&self, block_num: BlockNum, events: &[CheckedEvent]) -> Vec<u64> {
+        let mut ending = Vec::new();
+        if self.ends.is_empty() {
+            return ending;
+        }
+        for event in events {
+            let Audience::Readers(accounts) = &event.audience else {
+                continue;
+            };
+            for account in accounts {
+                let Some(keys) = self.ends.get(&(event.service, *account)) else {
+                    continue;
+                };
+                for key in keys {
+                    let ends = self
+                        .sinks
+                        .get(key)
+                        .and_then(|entry| entry.end.as_ref())
+                        .is_some_and(|end| end.from <= block_num && ends_sign_in(end, event));
+                    if ends && !ending.contains(key) {
+                        ending.push(*key);
+                    }
+                }
+            }
+        }
+        ending
+    }
+
+    /// The sink's sign-in has ended: it is closed and told so, and no more
+    /// follows. `why` is for the node's log.
+    fn sign_in_ended(&mut self, key: u64, why: &str) {
+        let Some(entry) = self.sinks.get(&key) else {
+            return;
+        };
+        let sink = entry.sink.clone();
+        self.remove_subscriptions(key);
+        self.count();
+        log::info!(target: "psinode", "Closing a connection: its sign-in has ended ({why})");
+        sink.ui_close(CLOSE_SIGN_IN_ENDED, SIGN_IN_ENDED_REASON, true);
+    }
+
+    /// THE CHAIN GOES ON FROM ANOTHER BRANCH, whose first block here is
+    /// `first` (gofractally/psibase#3381). A socket's end says from which
+    /// block a move of its account's number ends it: the block after the
+    /// one its token was looked at in. Where that is above `first`, the
+    /// token was looked at in a block of the branch that is left: what
+    /// that look found is not true of the chain any more, and a move of
+    /// the number in the new branch at or below the look would end
+    /// nothing. Such a socket is closed with an ordinary close
+    /// ([`CLOSE_CONNECT_AGAIN`]), whoever it is of: it connects again, and
+    /// its token is looked at against the chain as it now is. A socket
+    /// bound at or below `first` is held to the new branch's blocks as to
+    /// any other, and one with no end is nobody's.
+    ///
+    /// Once for each sink at a switch, as telling each to read again is.
+    fn branch_taken(&mut self, first: BlockNum) {
+        let mut bound_above: Vec<u64> = self
+            .sinks
+            .iter()
+            .filter(|(_, entry)| entry.end.as_ref().is_some_and(|end| end.from > first))
+            .map(|(key, _)| *key)
+            .collect();
+        bound_above.sort_unstable();
+        for key in bound_above {
+            let Some(entry) = self.sinks.get(&key) else {
+                continue;
+            };
+            let sink = entry.sink.clone();
+            self.remove_subscriptions(key);
+            log::info!(target: "psinode", "Closing a connection: its sign-in was looked at on a branch that was left");
+            sink.ui_close(CLOSE_CONNECT_AGAIN, BRANCH_SWITCHED_REASON, true);
+        }
+        self.count();
+    }
+
+    /// Holds a sink to the end of its sign-in against what was dispatched
+    /// before the end was given: a block kept from `from` on that carries
+    /// the event ends it (`false`), and the block in progress that carries
+    /// it sends the sink nothing more.
+    fn end_in_what_is_kept(&mut self, key: u64) -> bool {
+        let Some(end) = self.sinks.get(&key).and_then(|entry| entry.end.clone()) else {
+            return true;
+        };
+        let carries = |block_num: BlockNum, events: &[CheckedEvent]| {
+            block_num >= end.from && events.iter().any(|event| ends_sign_in(&end, event))
+        };
+        if self
+            .recent
+            .iter()
+            .any(|block| carries(block.block_num, &block.events))
+        {
+            self.sign_in_ended(key, "the account's sign-in number moved");
+            return false;
+        }
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| carries(open.block_num, &open.events))
+        {
+            self.held.insert(key);
+        }
+        true
     }
 
     /// C++ `UiEventHub::subscribeNow`: replaces the sink's subscriptions
@@ -1138,9 +1390,28 @@ impl Dispatcher {
         now: Instant,
     ) {
         let key = sink.ui_key();
+        self.wall = (self.clock)();
         // A sink that was refused only answers queries until it closes
         if let Some(refused) = self.answer_only.get_mut(&key) {
             refused.last_request = now;
+            return;
+        }
+        // When the socket's sign-in ends is not one of its filters
+        let mut subscription = subscription;
+        let end = take_end(&mut subscription.filters);
+        // The same filters again, under another end (the socket was given
+        // a renewed token): nothing is replaced, and nothing is said.
+        // (A hold that the block in progress put on the socket stays, here
+        // and below: whatever its service says of the socket next, it is
+        // sent nothing more of that block.)
+        if !subscription.filters.is_empty()
+            && self
+                .sinks
+                .get(&key)
+                .is_some_and(|entry| entry.asked == subscription.filters)
+        {
+            self.set_end(key, end);
+            self.end_in_what_is_kept(key);
             return;
         }
         // The node takes so many subscribers and no more
@@ -1189,6 +1460,7 @@ impl Dispatcher {
         }
         // One subscriber per subscription number; within one, one entry
         // per service and account: masks of one named twice are joined
+        let asked = subscription.filters.clone();
         let mut filters = subscription.filters;
         filters.sort_by_key(|f| (f.sub, f.service.value, f.user.value));
         let mut indexes = Vec::new();
@@ -1241,9 +1513,15 @@ impl Dispatcher {
             SinkEntry {
                 sink: sink.clone(),
                 subs: indexes,
+                asked,
+                end: None,
             },
         );
         self.count();
+        self.set_end(key, end);
+        if !self.end_in_what_is_kept(key) {
+            return;
+        }
 
         let mut from_next = false;
         self.forget_expired(now);
@@ -1327,7 +1605,7 @@ impl Dispatcher {
         ) else {
             return true;
         };
-        if sub.from > open.block_num {
+        if sub.from > open.block_num || self.held.contains(&sub.key) {
             return true;
         }
         let picked: Vec<&[u8]> = open
@@ -1416,6 +1694,12 @@ impl Dispatcher {
         let Some(entry) = self.sinks.get(&key) else {
             return false;
         };
+        // The token the socket is held to says when it expires: past
+        // that, the socket is sent nothing and is told so
+        if entry.end.as_ref().is_some_and(|end| self.wall > end.until) {
+            self.sign_in_ended(key, "its token has expired");
+            return false;
+        }
         if ui_event_stream::send_to_subscriber(&*entry.sink, key, data) {
             self.counters.messages.fetch_add(1, Ordering::Relaxed);
             self.frames += 1;
@@ -1532,6 +1816,10 @@ impl Dispatcher {
             };
             let picked = std::mem::take(&mut sub.picked);
             let (key, number) = (sub.key, sub.sub);
+            // (its sign-in ends with the block in progress)
+            if self.held.contains(&key) {
+                continue;
+            }
             let alive = self
                 .sinks
                 .get(&key)
@@ -1582,6 +1870,8 @@ impl Dispatcher {
         let Some(open) = self.open.take() else {
             return;
         };
+        // (what was to end a sign-in did not happen)
+        self.held.clear();
         self.counters.abandoned.fetch_add(1, Ordering::Relaxed);
         let mut keys: Vec<u64> = open.sent_to.into_iter().collect();
         keys.sort_unstable();
@@ -1610,6 +1900,7 @@ impl Dispatcher {
     /// `lost`: something before it was dropped by the executing thread.
     pub fn transaction(&mut self, transaction: TransactionEvents, lost: bool, now: Instant) {
         self.counters.transactions.fetch_add(1, Ordering::Relaxed);
+        self.wall = (self.clock)();
         if lost {
             self.lose();
         }
@@ -1633,6 +1924,7 @@ impl Dispatcher {
                 // the chain goes another way from below it. Everyone reads
                 // again, before the first frame of what replaces it.
                 self.recent.clear();
+                self.branch_taken(block_num);
                 self.reset(block_num.wrapping_sub(1));
                 self.have_last = false;
                 self.last_num = block_num.wrapping_sub(1);
@@ -1655,6 +1947,11 @@ impl Dispatcher {
         self.counters
             .events
             .fetch_add(events.len() as u64, Ordering::Relaxed);
+        // A sign-in that this transaction ends is ended when its block is
+        // the head (`block`). Until then its socket is sent nothing more
+        // of the block: not this transaction's events either.
+        let ending = self.sign_ins_ending(block_num, &events);
+        self.held.extend(ending);
         self.deliver(block_num, transaction.block_time, &events);
         if let Some(open) = &mut self.open {
             open.last_tx = transaction.tx_index;
@@ -1681,6 +1978,7 @@ impl Dispatcher {
     /// everyone is told to read again at the next block that is the head.
     fn lose(&mut self) {
         self.open = None;
+        self.held.clear();
         self.lossy = true;
     }
 
@@ -1734,6 +2032,7 @@ impl Dispatcher {
     /// it were dropped because this thread was too far behind.
     pub fn block(&mut self, block: PublishedBlock, handed_off: Instant, lost: bool, now: Instant) {
         self.counters.published.fetch_add(1, Ordering::Relaxed);
+        self.wall = (self.clock)();
         if lost {
             self.lose();
         }
@@ -1742,18 +2041,27 @@ impl Dispatcher {
             // again, now that this block is in what they read
             self.lossy = false;
             self.open = None;
+            self.held.clear();
             self.recent.clear();
-            self.reset(block.block_num);
             // The block itself is whole, whatever was lost of its
             // transactions' deliveries. (A block that was dropped on the
             // way here is missed by the outbox itself: the next one is not
-            // built on the last one it has.)
-            if let Some(outbox) = &mut self.outbox {
-                let events: Vec<CheckedEvent> = block
+            // built on the last one it has; and a sign-in that a dropped
+            // block ended is ended when its socket next asks something.)
+            let events: Vec<CheckedEvent> = if self.outbox.is_some() || !self.ends.is_empty() {
+                block
                     .events
                     .iter()
                     .filter_map(|e| check_event(e.service, e.kind, &e.event))
-                    .collect();
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for key in self.sign_ins_ending(block.block_num, &events) {
+                self.sign_in_ended(key, "the account's sign-in number moved");
+            }
+            self.reset(block.block_num);
+            if let Some(outbox) = &mut self.outbox {
                 outbox.block(
                     block.block_num,
                     block.block_id,
@@ -1788,6 +2096,7 @@ impl Dispatcher {
                 // What is kept is of another fork. Its subscribers read
                 // again, and are then given this block whole.
                 self.recent.clear();
+                self.branch_taken(block.block_num);
                 self.reset(block.block_num.wrapping_sub(1));
             }
             // How far behind the chain thread this thread is.
@@ -1815,6 +2124,12 @@ impl Dispatcher {
             self.counters
                 .events
                 .fetch_add((events.len() - sent) as u64, Ordering::Relaxed);
+            // The sign-ins the block ends, whichever of its transactions
+            // did it, before anything more of the block is sent
+            for key in self.sign_ins_ending(block.block_num, &events) {
+                self.sign_in_ended(key, "the account's sign-in number moved");
+            }
+            self.held.clear();
             self.deliver(block.block_num, block.time(), &events[sent..]);
             if let Some(outbox) = &mut self.outbox {
                 outbox.block(
@@ -1848,10 +2163,12 @@ impl Dispatcher {
         if self.have_last && self.last_id == block_id {
             return;
         }
+        self.wall = (self.clock)();
         self.have_last = true;
         self.last_num = block_num;
         self.last_id = block_id;
         self.recent.clear();
+        self.held.clear();
         if let Some(outbox) = &mut self.outbox {
             outbox.head_is(block_num, block_id);
         }
@@ -3864,5 +4181,447 @@ mod tests {
         assert!(outlet.taken().is_empty());
         assert_eq!(hub.counters.marked_handed.load(Ordering::Relaxed), 1);
         hub.stop();
+    }
+
+    // THE END OF A SOCKET'S SIGN-IN (gofractally/psibase#3381; `SignInEnd`).
+    // What the tests give is what x-events gives the node: a socket's
+    // filters and, with them, the end filter. The event that says an
+    // account's sign-in number moved is here the type bit 8 of `accounts`.
+
+    thread_local! {
+        static CLOCK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    fn clock() -> u32 {
+        CLOCK.with(|clock| clock.get())
+    }
+    /// A dispatcher whose clock is the test's, at `now`
+    fn at(now: u32) -> Dispatcher {
+        CLOCK.with(|clock| clock.set(now));
+        let limits = EventLimits::default();
+        limits.lag_budget_ms.store(u32::MAX, Ordering::Relaxed);
+        let mut d = Dispatcher::new(Arc::new(limits), Arc::new(Counters::default()));
+        d.clock = clock;
+        d
+    }
+    const MOVED: u64 = 8;
+    const NO_EXPIRY: u32 = u32::MAX;
+    const ENDED: Option<(u16, &str, bool)> = Some((4401, "invalid_token", true));
+    fn end(user: &str, from: u32, until: u32) -> UiEventFilter {
+        filter("accounts", EVENT_SPARE_BIT | MOVED, user, until, from)
+    }
+    fn moved(user: &str) -> EmittedEvent {
+        emitted("accounts", 0, packed("", MOVED, "", Some(&[user]), [0; 32]))
+    }
+    fn told(text: &str, readers: &[&str]) -> EmittedEvent {
+        emitted("emitter", 0, packed("", 1, text, Some(readers), [0; 32]))
+    }
+    /// A socket of `user` that listens to the emitter, held to this end
+    fn listener(d: &mut Dispatcher, key: u64, user: &str, end: UiEventFilter) -> Arc<Capture> {
+        let s = sink(key);
+        d.subscribe(
+            s.clone(),
+            subscription(vec![filter("emitter", ALL, user, 1, 0), end]),
+            Instant::now(),
+        );
+        s
+    }
+    /// The emitter's texts the sink was sent since it was last asked
+    fn texts(sink: &Capture) -> Vec<String> {
+        sink.events()
+            .into_iter()
+            .flat_map(|(_, _, events)| events.into_iter().map(|(_, _, text)| text))
+            .collect()
+    }
+    fn part(d: &mut Dispatcher, block_num: u32, tx_index: u32, events: Vec<EmittedEvent>) {
+        d.transaction(
+            TransactionEvents {
+                block_num,
+                block_time: block_num,
+                tx_index,
+                tx_id: id(1000 * block_num + tx_index),
+                events,
+                handed_off: Instant::now(),
+            },
+            false,
+            Instant::now(),
+        );
+    }
+
+    #[test]
+    fn the_end_filter_is_no_filter_and_matches_no_event() {
+        // Its mask has no kind: an event of the very type it names is not
+        // sent for it, by this node or by one that does not know it
+        assert!(!event_matches(UI | MOVED, EVENT_SPARE_BIT | MOVED));
+        assert!(is_end_filter(&end("alice", 1, NO_EXPIRY)));
+        // A mask of every bit is a filter of every kind, not an end
+        assert!(!is_end_filter(&filter("emitter", !0, "alice", 1, 0)));
+        let mut d = at(100);
+        // Alone it subscribes the socket to nothing
+        let alone = sink(1);
+        d.subscribe(
+            alone.clone(),
+            subscription(vec![end("alice", 1, NO_EXPIRY)]),
+            Instant::now(),
+        );
+        assert!(!d.subscribed(1));
+        // With a filter, the socket is sent the filter's events and never
+        // the accounts event itself
+        let alice = listener(&mut d, 2, "alice", end("alice", 9, NO_EXPIRY));
+        give(
+            &mut d,
+            block(1, vec![moved("alice"), told("one", &["alice"])]),
+        );
+        assert_eq!(texts(&alice), ["one"]);
+        assert_eq!(alice.closed(), None);
+    }
+
+    #[test]
+    fn a_block_that_moves_the_number_closes_the_sockets_bound_before_it() {
+        let mut d = at(100);
+        // A socket of alice's and one of bob's, bound when block 4 was
+        // the head
+        let before = listener(&mut d, 1, "alice", end("alice", 5, NO_EXPIRY));
+        let bob = listener(&mut d, 3, "bob", end("bob", 5, NO_EXPIRY));
+        // What does not end alice's sign-in: the same event for another
+        // account, another event of the service for her, the same type
+        // as a history event, and the same type made public
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    emitted(
+                        "accounts",
+                        0,
+                        packed("", MOVED, "", Some(&["carol"]), [0; 32]),
+                    ),
+                    emitted("accounts", 0, packed("", 4, "", Some(&["alice"]), [0; 32])),
+                    emitted(
+                        "accounts",
+                        1,
+                        packed("", MOVED, "", Some(&["alice"]), [0; 32]),
+                    ),
+                    emitted("accounts", 0, public(MOVED, "")),
+                    emitted(
+                        "emitter",
+                        0,
+                        packed("", MOVED, "", Some(&["alice"]), [0; 32]),
+                    ),
+                    told("still", &["alice"]),
+                ],
+            ),
+        );
+        assert_eq!(texts(&before), ["", "still"]);
+        assert_eq!(before.closed(), None);
+        // Block 6 moves alice's number, in the middle of its events: the
+        // socket bound before it is closed and is sent nothing of the
+        // block, not what came before the event either
+        give(
+            &mut d,
+            block(
+                6,
+                vec![
+                    told("first", &["alice", "bob"]),
+                    moved("alice"),
+                    told("after", &["alice", "bob"]),
+                ],
+            ),
+        );
+        assert_eq!(before.closed(), ENDED);
+        assert_eq!(texts(&before), [] as [&str; 0]);
+        assert!(!d.subscribed(1));
+        // bob's is told, and stays
+        assert_eq!(texts(&bob), ["first", "after"]);
+        assert_eq!(bob.closed(), None);
+        // A socket bound when block 6 is the head is not ended by block
+        // 6, which the node still keeps
+        let again = listener(&mut d, 4, "alice", end("alice", 7, NO_EXPIRY));
+        assert_eq!(again.closed(), None);
+        give(&mut d, block(7, vec![told("again", &["alice"])]));
+        assert_eq!(texts(&again), ["again"]);
+        // ... and one whose token was looked at before block 6 and whose
+        // filters reach the node after it is ended by what is kept
+        let late = listener(&mut d, 5, "alice", end("alice", 6, NO_EXPIRY));
+        assert_eq!(late.closed(), ENDED);
+        assert!(!d.subscribed(5));
+    }
+
+    #[test]
+    fn a_block_in_progress_that_moves_the_number_sends_the_socket_nothing_more() {
+        // The block becomes the head: the socket is closed then
+        let mut d = at(100);
+        d.head_is(4, id(4));
+        let alice = listener(&mut d, 1, "alice", end("alice", 5, NO_EXPIRY));
+        let bob = listener(&mut d, 2, "bob", end("bob", 5, NO_EXPIRY));
+        part(&mut d, 5, 1, vec![told("one", &["alice", "bob"])]);
+        assert_eq!(texts(&alice), ["one"]);
+        part(
+            &mut d,
+            5,
+            2,
+            vec![told("with it", &["alice", "bob"]), moved("alice")],
+        );
+        part(&mut d, 5, 3, vec![told("two", &["alice", "bob"])]);
+        // Not closed for a block that is not the head, and sent nothing
+        assert_eq!(alice.closed(), None);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+        assert_eq!(texts(&bob), ["one", "with it", "two"]);
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    told("one", &["alice", "bob"]),
+                    told("with it", &["alice", "bob"]),
+                    moved("alice"),
+                    told("two", &["alice", "bob"]),
+                ],
+            ),
+        );
+        assert_eq!(alice.closed(), ENDED);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+        assert_eq!(bob.closed(), None);
+
+        // The block is given up: the number did not move, and the socket
+        // goes on with the block that replaces it
+        let mut d = at(100);
+        d.head_is(4, id(4));
+        let alice = listener(&mut d, 1, "alice", end("alice", 5, NO_EXPIRY));
+        part(&mut d, 5, 1, vec![told("one", &["alice"])]);
+        part(&mut d, 5, 2, vec![moved("alice")]);
+        part(&mut d, 5, 3, vec![told("two", &["alice"])]);
+        d.abandoned(5);
+        give(&mut d, block(5, vec![told("three", &["alice"])]));
+        assert_eq!(alice.closed(), None);
+        assert_eq!(texts(&alice), ["one", "three"]);
+    }
+
+    #[test]
+    fn a_token_past_its_expiry_is_held_when_there_is_something_to_send() {
+        let mut d = at(100);
+        let brief = listener(&mut d, 1, "alice", end("alice", 1, 100));
+        let lasting = listener(&mut d, 2, "alice", end("alice", 1, 200));
+        // A guest's socket: no account, so no event ends it; the expiry does
+        let guest = sink(3);
+        d.subscribe(
+            guest.clone(),
+            subscription(vec![filter("emitter", ALL, "", 1, 0), end("", 1, 100)]),
+            Instant::now(),
+        );
+        let all = || emitted("emitter", 0, public(1, "all"));
+        // At the second it expires in, the token is a session still
+        give(&mut d, block(1, vec![all()]));
+        assert_eq!(texts(&brief), ["all"]);
+        assert_eq!(texts(&guest), ["all"]);
+        // Past it, with nothing to send: nothing happens (no timer)
+        CLOCK.with(|clock| clock.set(101));
+        d.tick(Instant::now());
+        give(&mut d, block(2, vec![]));
+        assert_eq!(brief.closed(), None);
+        assert_eq!(guest.closed(), None);
+        // ... and with something to send: closed, and not sent it
+        give(&mut d, block(3, vec![all()]));
+        assert_eq!(brief.closed(), ENDED);
+        assert_eq!(guest.closed(), ENDED);
+        assert_eq!(texts(&brief), [] as [&str; 0]);
+        assert_eq!(texts(&guest), [] as [&str; 0]);
+        assert_eq!(texts(&lasting), ["all", "all"]);
+        assert_eq!(lasting.closed(), None);
+        assert_eq!(d.subscribers(), 1);
+    }
+
+    #[test]
+    fn a_renewed_token_replaces_the_end_and_nothing_else() {
+        let mut d = at(100);
+        d.head_is(4, id(4));
+        let filters = |end: UiEventFilter| {
+            subscription(vec![
+                filter("emitter", ALL, "alice", 0, 0),
+                filter("tokens", ALL, "alice", 7, 5),
+                end,
+            ])
+        };
+        let alice = sink(1);
+        d.subscribe(alice.clone(), filters(end("alice", 5, 150)), Instant::now());
+        // (told where what it has under no number begins)
+        assert_eq!(alice.take().len(), 1);
+        give(&mut d, block(5, vec![told("one", &["alice"])]));
+        assert_eq!(texts(&alice), ["one"]);
+        // The same filters under the end of a renewed token: nothing is
+        // said, and nothing of the block the node keeps is sent again
+        d.subscribe(alice.clone(), filters(end("alice", 6, 300)), Instant::now());
+        assert!(alice.take().is_empty());
+        assert_eq!(d.subscribers(), 1);
+        // Past the first token's expiry the socket is served: it is held
+        // to the renewed one
+        CLOCK.with(|clock| clock.set(200));
+        give(&mut d, block(6, vec![told("two", &["alice"])]));
+        assert_eq!(texts(&alice), ["two"]);
+        assert_eq!(alice.closed(), None);
+        // ... and past the renewed one's it is not
+        CLOCK.with(|clock| clock.set(301));
+        give(&mut d, block(7, vec![told("three", &["alice"])]));
+        assert_eq!(alice.closed(), ENDED);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_a_held_socket_says_next_does_not_lift_the_hold() {
+        // A block in progress moves alice's number: her socket is sent
+        // nothing more of it. Whatever the socket's service then says of
+        // the socket, the hold stays for as long as that block is in
+        // progress.
+        let filters = |end: Option<UiEventFilter>| {
+            let mut all = vec![filter("emitter", ALL, "alice", 1, 0)];
+            all.extend(end);
+            subscription(all)
+        };
+        let held = |d: &mut Dispatcher| {
+            d.head_is(4, id(4));
+            let alice = sink(1);
+            d.subscribe(
+                alice.clone(),
+                filters(Some(end("alice", 5, NO_EXPIRY))),
+                Instant::now(),
+            );
+            part(d, 5, 1, vec![told("one", &["alice"])]);
+            part(d, 5, 2, vec![moved("alice")]);
+            assert_eq!(texts(&alice), ["one"]);
+            alice
+        };
+        // The same filters under NO end (a socket that was made nobody and
+        // was left its filters): not sent the rest of the block
+        let mut d = at(100);
+        let alice = held(&mut d);
+        d.subscribe(alice.clone(), filters(None), Instant::now());
+        part(&mut d, 5, 3, vec![told("three", &["alice"])]);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+        // (it has no end now: the block closes nothing, and what the
+        // socket missed of it is not sent after)
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    told("one", &["alice"]),
+                    moved("alice"),
+                    told("three", &["alice"]),
+                ],
+            ),
+        );
+        assert_eq!(alice.closed(), None);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+
+        // Other filters under no end: the same
+        let mut d = at(100);
+        let alice = held(&mut d);
+        d.subscribe(
+            alice.clone(),
+            subscription(vec![filter("emitter", ALL, "", 1, 0)]),
+            Instant::now(),
+        );
+        part(
+            &mut d,
+            5,
+            3,
+            vec![emitted("emitter", 0, public(1, "three"))],
+        );
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+
+        // The same filters under the end of a renewed token: held still,
+        // and closed when the block is the head
+        let mut d = at(100);
+        let alice = held(&mut d);
+        d.subscribe(
+            alice.clone(),
+            filters(Some(end("alice", 5, 300))),
+            Instant::now(),
+        );
+        part(&mut d, 5, 3, vec![told("three", &["alice"])]);
+        assert_eq!(texts(&alice), [] as [&str; 0]);
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    told("one", &["alice"]),
+                    moved("alice"),
+                    told("three", &["alice"]),
+                ],
+            ),
+        );
+        assert_eq!(alice.closed(), ENDED);
+    }
+
+    #[test]
+    fn a_switch_of_branch_closes_the_sockets_bound_above_its_first_block() {
+        // What the node closes such a socket with: an ordinary close, not
+        // the one of an ended sign-in. The client connects again, and its
+        // token is looked at against the chain as it now is.
+        const AGAIN: Option<(u16, &str, bool)> = Some((1012, "branch switched", true));
+        let chain = |d: &mut Dispatcher| {
+            for n in 1..=5 {
+                give(d, block(n, vec![]));
+            }
+        };
+        // Block `n` of another branch, built on `previous`
+        let other = |n: u32, previous: Checksum256, events: Vec<EmittedEvent>| {
+            let mut made = block(n, events);
+            made.block_id = id(100 * n);
+            made.previous = previous;
+            made
+        };
+        let mut d = at(100);
+        chain(&mut d);
+        // Sockets whose tokens were looked at when block 5 was the head
+        // (alice's and bob's), one of alice's looked at when block 3 was,
+        // and one of nobody's, which has no end
+        let above = listener(&mut d, 1, "alice", end("alice", 6, NO_EXPIRY));
+        let bob = listener(&mut d, 2, "bob", end("bob", 6, NO_EXPIRY));
+        let below = listener(&mut d, 3, "alice", end("alice", 4, NO_EXPIRY));
+        let nobody = sink(4);
+        d.subscribe(
+            nobody.clone(),
+            subscription(vec![filter("emitter", ALL, "", 1, 0)]),
+            Instant::now(),
+        );
+        // Block 4 of another branch, built on block 3, becomes the head. It
+        // moves alice's number. What blocks 4 and 5 of the branch that is
+        // left said of an account is not true of the chain any more: the
+        // sockets bound above block 4 are closed, whoever they are of
+        give(&mut d, other(4, id(3), vec![moved("alice")]));
+        assert_eq!(above.closed(), AGAIN);
+        assert_eq!(bob.closed(), AGAIN);
+        // The one bound below it is held to the event, as ever
+        assert_eq!(below.closed(), ENDED);
+        // ... and the one with no end stays
+        assert_eq!(nobody.closed(), None);
+        assert_eq!(d.subscribers(), 1);
+        give(
+            &mut d,
+            other(
+                5,
+                id(400),
+                vec![
+                    told("after", &["alice", "bob"]),
+                    emitted("emitter", 0, public(1, "all")),
+                ],
+            ),
+        );
+        assert_eq!(texts(&above), [] as [&str; 0]);
+        assert_eq!(texts(&bob), [] as [&str; 0]);
+        assert_eq!(texts(&nobody), ["all"]);
+
+        // The same where the switch is first seen as a block in progress:
+        // a transaction of a block at or below the last one delivered
+        let mut d = at(100);
+        chain(&mut d);
+        let above = listener(&mut d, 1, "alice", end("alice", 6, NO_EXPIRY));
+        let below = listener(&mut d, 3, "alice", end("alice", 4, NO_EXPIRY));
+        part(&mut d, 4, 1, vec![told("other", &["alice"])]);
+        assert_eq!(above.closed(), AGAIN);
+        assert_eq!(texts(&above), [] as [&str; 0]);
+        assert_eq!(below.closed(), None);
+        assert_eq!(texts(&below), ["other"]);
     }
 }

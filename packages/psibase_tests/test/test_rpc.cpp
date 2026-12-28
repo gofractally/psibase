@@ -293,6 +293,49 @@ TEST_CASE("a request that names no host of the network as its origin is asked no
    CHECK_FALSE(refused(asked("foo", "GET", "/hello.txt", {sameSite, {"Origin", origin("foo")}})));
 }
 
+// A door that lets a page in by its Origin and then holds the page to the
+// rule between two apps' hosts (the handshake of the events socket) reads
+// the Origin as the rule does (originOfNetwork): one text is one host to
+// both (gofractally/psibase#3424).
+TEST_CASE("an Origin is a host of the network to a door exactly where the rule holds its page")
+{
+   // What a browser writes for a page of the network
+   CHECK(hd::originOfNetwork(origin("bar"), root));
+   CHECK(hd::originOfNetwork("http://BAR.Psibase.IO:8080", root));
+   CHECK(hd::originOfNetwork("https://psibase.io", root));
+   // (a root host that is named with its port)
+   CHECK(hd::originOfNetwork(origin("bar"), "psibase.io:8443"));
+   // Another site, an origin that is none, a name that ends like the network's
+   CHECK_FALSE(hd::originOfNetwork("https://example.com", root));
+   CHECK_FALSE(hd::originOfNetwork("null", root));
+   CHECK_FALSE(hd::originOfNetwork("", root));
+   CHECK_FALSE(hd::originOfNetwork("https://bar.notpsibase.io", root));
+   CHECK_FALSE(hd::originOfNetwork("https://bar.psibase.io.example", root));
+   // A hand-written text whose PATH ends in the network's name names
+   // another site. (Read as all that follows `://`, it ended in the
+   // network's name: a socket was opened for it, and the rule, which cuts
+   // the host at the first `/`, held it as no page of the network.)
+   CHECK_FALSE(hd::originOfNetwork("https://other.example/.psibase.io", root));
+   CHECK_FALSE(hd::originOfNetwork("https://other.example/supervisor.psibase.io", root));
+   CHECK_FALSE(hd::originOfNetwork("https://other.example/.psibase.io:8443", root));
+
+   // ONE READING. Of each text the door says "a host of the network"
+   // exactly where the rule says "a page of another host of the network"
+   // of a request that carries it to an app's host which is not its own.
+   for (auto text :
+        {"https://bar.psibase.io", "http://BAR.Psibase.IO:8080", "https://psibase.io",
+         "https://x-admin.psibase.io", "https://a.b.psibase.io", "https://example.com", "null", "",
+         "https://bar.notpsibase.io", "https://bar.psibase.io.example",
+         "https://other.example/.psibase.io", "https://other.example/supervisor.psibase.io",
+         "https://other.example/.psibase.io:8443", "https://bar.psibase.io/page",
+         "https://other.example:1/.psibase.io", "https://user@bar.psibase.io"})
+   {
+      INFO("Origin: " << text);
+      auto asking = asked("foo", "GET", "/hello.txt", {{"Origin", text}});
+      CHECK(hd::originOfNetwork(text, root) == hd::fromAnotherSubdomain(asking, root).is);
+   }
+}
+
 TEST_CASE("what a page of another host may still ask of an app's host")
 {
    // Everything of the supervisor's host

@@ -22,33 +22,31 @@ namespace SystemService
    namespace AuthSig
    {
       // WHAT THE QUERIES HAND OUT. A record as it is stored, except that
-      // every key carries `checker`: the id of the code that checks
-      // signatures made with the key (psibase::CodeId: the first 8 bytes of
-      // the hash of that code), which is what a claim for the key names
-      // (doc/consensus/claims-build.md, 3.3 and 3.4, row 1). It is 8 bytes
-      // in a packed answer and never an account: the id stored with a key
-      // may be of code no account holds any more.
+      // the first member of every key is handed out as `checker`: the
+      // hash of the code that checks signatures made with the key, which
+      // is what a claim for the key names (doc/consensus/claims-build.md,
+      // 3.3 and H.2). It is 32 bytes in a packed answer and never an
+      // account: the hash stored with a key may be of code no account
+      // holds any more.
       //
       // The rows are read as the RUST build of `auth-sig` stores them
       // (../service-rs/src/lib.rs: `AuthRecord`, `AuthKey`,
       // `PriorOwnerKey`, `PendingChange`, `RecoveryRequest`), where the
-      // first member of a key is those 8 bytes (`verifier: CodeId`). The
-      // types of AuthSig.hpp pack to the same bytes, member for member:
-      // their `verifier` is declared as an account's number, which is the
-      // same 8 bytes, little-endian. `checkerOf` is the one place that
-      // reads them as what they are.
+      // first member of a key is those 32 bytes (`verifier: Checksum256`).
+      // The types of AuthSig.hpp pack to the same bytes, member for
+      // member.
       //
       // The member was `verifier`, an account's name. It is gone from the
       // query: a reader that still asks it is refused (no such field) and
-      // is never answered with an id under the old name.
+      // is never answered with a hash under the old name.
       namespace view
       {
          /// A key of an account
          struct AuthKey
          {
-            /// The id of the code that checks signatures made with the
-            /// key. A claim counts for this key only if it names this id.
-            psibase::CodeId      checker = {};
+            /// The hash of the code that checks signatures made with the
+            /// key. A claim counts for this key only if it names this hash.
+            psibase::Checksum256 checker = {};
             SubjectPublicKeyInfo key;
             /// See KeySpec::seq
             std::uint64_t seq = 0;
@@ -59,7 +57,7 @@ namespace SystemService
          /// confirmation
          struct PriorOwnerKey
          {
-            psibase::CodeId       checker = {};
+            psibase::Checksum256  checker = {};
             SubjectPublicKeyInfo  key;
             std::uint64_t         seq = 0;
             psibase::TimePointSec expires;
@@ -149,18 +147,9 @@ namespace SystemService
             return std::chrono::time_point_cast<Seconds>(getStatus().current.time);
          }
 
-         // The 8 bytes stored with a key: the id of its checker's code.
-         psibase::CodeId checkerOf(AccountNumber stored)
-         {
-            psibase::CodeId id;
-            for (std::size_t i = 0; i < id.size(); ++i)
-               id[i] = static_cast<std::uint8_t>(stored.value >> (8 * i));
-            return id;
-         }
-
          view::AuthKey handOut(AuthKey key)
          {
-            return {checkerOf(key.verifier), std::move(key.key), key.seq};
+            return {key.verifier, std::move(key.key), key.seq};
          }
 
          std::optional<view::AuthKey> handOut(std::optional<AuthKey> key)
@@ -207,7 +196,7 @@ namespace SystemService
             result.priorOwners.reserve(record.priorOwners.size());
             for (auto& prior : record.priorOwners)
                result.priorOwners.push_back(view::PriorOwnerKey{
-                   checkerOf(prior.verifier), std::move(prior.key), prior.seq, prior.expires,
+                   prior.verifier, std::move(prior.key), prior.seq, prior.expires,
                    prior.paused});
             return result;
          }
@@ -382,7 +371,7 @@ namespace SystemService
          // Two doors, one root with the one `user`: who is answered what
          // is the same rule at both. pql first (`POST /pql`,
          // `GET /pql-schema`): a compiled query, answered in bytes, where
-         // `checker` is its 8 bytes.
+         // `checker` is its 32 bytes.
          if (auto result = servePql(request, AuthQuery{user}))
             return result;
          if (auto result = serveGraphQL(request, AuthQuery{user}))

@@ -4,7 +4,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { publicKeyHex } from "../passkey/account-keys";
-import { NotSignedIn, keyId, readRecord, recordOf, sameKey } from "./chain-record";
+import { NotSignedIn, keyId, readEnded, readRecord, recordOf, sameKey } from "./chain-record";
 
 const secret = new Uint8Array(32).fill(7);
 const hexKey = publicKeyHex(secret);
@@ -110,6 +110,33 @@ describe("reading the record through this host", () => {
     it("only `account: null` is \"no such account\"", async () => {
         answers(() => json({ data: { account: null } }));
         expect(await readRecord("alice")).toBeUndefined();
+    });
+
+    // HOW THE READ ENDED, for the pages that say what became of it (`readEnded`): a read that failed is one of two
+    // things, and they are not the same thing to a person. The node REFUSED it (it does not know this browser), which
+    // asking again does not mend; or it COULD NOT BE ASKED, which asking again may.
+    it("HOW IT ENDED, a record: the record, and nothing of a failure", async () => {
+        answers(() => json(good));
+        expect(await readEnded(readRecord("alice"))).toEqual({ chain: { state: "normal", owner: { key: pem, seq: 0n }, active: { key: hexKey, seq: 2n } } });
+    });
+    it("HOW IT ENDED, `account: null`: read, and no record; nothing of a failure", async () => {
+        answers(() => json({ data: { account: null } }));
+        expect(await readEnded(readRecord("alice"))).toEqual({ chain: undefined });
+    });
+    it("HOW IT ENDED, 401: REFUSED, and no record, also where a record is in its body", async () => {
+        answers(() => json(good, 401));
+        expect(await readEnded(readRecord("alice"))).toEqual({ chain: undefined, failed: "refused" });
+    });
+    it.each<[string, () => Response | Promise<Response>]>([
+        ["403", () => json(good, 403)],
+        ["500", () => json(good, 500)],
+        ["503", () => json(good, 503)],
+        ["the request does not arrive", () => Promise.reject(new TypeError("Failed to fetch"))],
+        ["200 with errors", () => json({ ...good, errors: [{ message: "sign-in required" }] })],
+        ["200 with what is no answer about an account", () => json({ data: {} })],
+    ])("HOW IT ENDED, %s: IT COULD NOT BE ASKED, which is not a refusal; no record", async (_what, answer) => {
+        answers(answer);
+        expect(await readEnded(readRecord("alice"))).toEqual({ chain: undefined, failed: "unread" });
     });
 });
 

@@ -302,6 +302,16 @@ pub fn authorized(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// this WASM. `called` deserializes action data, calls into the appropriate
 /// action function, and serializes the return value.
 ///
+/// # The tester's host functions
+///
+/// In a test build for wasm (`cargo psibase test`) a service module also
+/// brings `psibase_tester_polyfill`: the node's host functions as the tester
+/// answers them, exported by their names. A crate's test module can hold
+/// them once, so they come with the module that dispatches, the crate's own
+/// service. A module with the [dispatch option](#options) false, which
+/// declares another service for this crate to call, brings none; a crate
+/// may hold any number of those beside its own service.
+///
 /// # Dead code warnings
 ///
 /// When the [dispatch option](#options) is false, there is usually no code

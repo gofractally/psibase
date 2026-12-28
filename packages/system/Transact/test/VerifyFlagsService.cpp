@@ -38,8 +38,8 @@ bool VerifyFlagsService::verifySys(Checksum256       transactionHash,
       // allows privileged code alone: `service may not open databases`.
       // `Native::tables()` would ASK THE `db` SERVICE to open it, and a
       // call is refused to the code of a claim before any privilege is
-      // looked at (it may call code by its id only, and `db` is the id of
-      // none): that would show nothing of the privilege.
+      // looked at (it may call code by its hash only, and `db` is the
+      // hash of none): that would show nothing of the privilege.
       Native::tablesDirect().open<ConfigTable>().put({});
    }
    // Accepted, as a verify service says it

@@ -64,12 +64,12 @@ pub struct AccWithKeyResponse {
 // an answer: what the query service's answer looks like is that one
 // function's alone.
 
-/// A key as the record holds it. `checker` is the id of the code that
-/// checks the key's signatures: 8 bytes, never an account's name.
+/// A key as the record holds it. `checker` is the hash of the code that
+/// checks the key's signatures: 32 bytes, never an account's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusKey {
     pub key: Pem,
-    pub checker: psibase::CodeId,
+    pub checker: psibase::Checksum256,
     pub seq: u64,
 }
 

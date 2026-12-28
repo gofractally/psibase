@@ -923,3 +923,49 @@ describe('"Remove from Home", the second press on the note over an app that cann
         expect(mutedRemove({ ...ONE, cant: "No network" })).toEqual({ press: "Remove from Home", cant: "No network" });
     });
 });
+
+describe('"Add to Home", the dock\'s own press in its line over the store\'s page (carriedAdd)', () => {
+    /** An app the store lists, with nothing that stands against adding it now. */
+    const ONE = { app: "shop", name: "Corner Shop", listed: true, cant: undefined as string | undefined };
+    it("AN APP THE STORE LISTS: the press, in its own words; what it is called for somebody who hears the page names the app, its account first; nothing says it cannot be pressed", async () => {
+        const { carriedAdd } = await import("./arrive");
+        expect(carriedAdd(ONE)).toEqual({ press: "Add to Home", label: 'Add @shop ("Corner Shop") to Home' });
+    });
+    it.each([
+        ["has no name of its own", ""],
+        ["names itself as another account", "Wallet (@tokens)"],
+    ])("a listing that %s: the app is named by its account alone, as in every sentence of the dock's", async (_, name) => {
+        const { carriedAdd } = await import("./arrive");
+        expect(carriedAdd({ ...ONE, name })?.label).toBe("Add @shop to Home");
+    });
+    it.each([
+        ["and nothing stands against an add", { ...ONE, listed: false }],
+        ["and an add could not be made now either: no press, so no reason", { ...ONE, listed: false, cant: "No network" }],
+    ])("NO PRESS for an app the store does not list, %s", async (_, of) => {
+        const { carriedAdd } = await import("./arrive");
+        expect(carriedAdd(of)).toBeUndefined();
+    });
+    it("IT CANNOT BE ADDED NOW, by what this device knows: the press is there with the reason, for the dock to draw it as not offered", async () => {
+        const { carriedAdd } = await import("./arrive");
+        expect(carriedAdd({ ...ONE, cant: "Your home screen is full." })).toEqual({ press: "Add to Home", label: 'Add @shop ("Corner Shop") to Home', cant: "Your home screen is full." });
+    });
+});
+
+describe('which app a press on "Add to Home" adds (carriedPress)', () => {
+    /** The line's press as it is offered for "shop", and for no other app. */
+    const SHOP: { press: string; label: string; cant?: string } = { press: "Add to Home", label: "Add @shop to Home" };
+    const offered = (app: string) => (app === "shop" ? SHOP : undefined);
+    it("THE APP OF THE DOCK'S OWN RECORD, where the press is offered for it and the line is not held", async () => {
+        const { carriedPress } = await import("./arrive");
+        expect(carriedPress({ app: "shop" }, { offered, held: false })).toBe("shop");
+    });
+    it.each([
+        ["no place is kept: the line is not up", undefined, { offered, held: false }],
+        ["the line has no such press for the app of the record", { app: "notes" }, { offered, held: false }],
+        ["the press says why the app cannot be added now", { app: "shop" }, { offered: () => ({ ...SHOP, cant: "Your home screen is full." }), held: false }],
+        ["the line came up a moment ago at somebody else's bidding, and is held", { app: "shop" }, { offered, held: true }],
+    ])("NONE where %s", async (_, carried, now) => {
+        const { carriedPress } = await import("./arrive");
+        expect(carriedPress(carried, now)).toBeUndefined();
+    });
+});

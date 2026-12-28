@@ -1,4 +1,4 @@
-import { Navigate, createBrowserRouter } from "react-router-dom";
+import { createBrowserRouter } from "react-router-dom";
 
 import { AccountPage } from "@/pages/account";
 import { BlockDetailPage } from "@/pages/block-detail";
@@ -10,7 +10,6 @@ import { MerkleEventsPage } from "@/pages/merkle-events";
 import { MyDashboardPage } from "@/pages/me";
 import { NetworkPage } from "@/pages/network";
 import { NotFoundPage } from "@/pages/not-found";
-import { ProvidersPage } from "@/pages/providers";
 import { SearchPage } from "@/pages/search";
 import { ServicesPage } from "@/pages/services";
 import { TimeGapsPage } from "@/pages/time-gaps";
@@ -41,11 +40,6 @@ export const router = createBrowserRouter([
             { path: "consensus", element: <ConsensusPage /> },
             { path: "forks", element: <ForksPage /> },
             { path: "time-gaps", element: <TimeGapsPage /> },
-            { path: "providers", element: <ProvidersPage /> },
-            {
-                path: "producers",
-                element: <Navigate to="/providers" replace />,
-            },
             { path: "services", element: <ServicesPage /> },
             { path: "network", element: <NetworkPage /> },
             { path: "accounts/:name", element: <AccountPage /> },

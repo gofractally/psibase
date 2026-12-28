@@ -53,7 +53,7 @@
 //   6.6  B goes in again: THE PASSKEY IS ASKED FOR before Home is B's. The line ends when Home ACTS as B, AND THE NOTE
 //        THAT THE DOCK WAS LEFT (`__Host-ASKERLEFT`, written by 6.4's "Sign out") IS GONE THEN: the log-in is one B
 //        pressed for (gofractally/psibase#3452). How long after the node named B Home acted is told, not held.
-//        (THE NOTE WAS TOLD HERE, NOT HELD, until #3452. HELD SINCE BY READING, NOT RUN ON A CHAIN: see 7.15.)
+//        (The same note where the frame under Home's page is held back: 7.15.)
 //   A WAY INTO HOME ENDS WHEN HOME ACTS AS THE ACCOUNT, NOT AT THE NODE'S WORD: 6.6, and the sign-ups from Home (3.1,
 //   8.1). Home names the account as soon as the node has answered. The supervisor's frame under its page enters the
 //   dock as that account a moment later, and that entry drops the note that the dock was left (Supervisor ui
@@ -169,9 +169,7 @@
 //   Not walked here. The person's own press of "Try again" on that screen, which now does what the page did by
 //   itself, is walked where frames share storage (home-signed-in.mjs).
 //   LOGGED IN AGAIN BY A PRESS, AND THE TAB LEFT HOME BEFORE ITS FRAME HAD ENTERED (gofractally/psibase#3452).
-//   7.15 NOT RUN: THIS LINE IS WRITTEN BY READING AND NO BROWSER HAS WALKED IT. Nothing of it is held until the
-//        first take on a chain whose pages carry #3452's mend.
-//        B is brought into Home and presses its "Sign out" (the note that the dock was left stands: the line's own
+//   7.15 B is brought into Home and presses its "Sign out" (the note that the dock was left stands: the line's own
 //        preparation, held as that); B presses Home's "Sign in", and the sign-in page offers "Log in as B".
 //        THE WALK THEN HOLDS BACK DOCUMENTS, TO MAKE A STATE (as 9.1 refuses one request): until the tab has left
 //        Home, every document of the supervisor's host that a FRAME asks for under Home's own page is answered
@@ -195,7 +193,7 @@
 //        stands or by a load of that step's own address, which says neither `asked` nor `quiet`; the vault's
 //        passkey page is sent that address to come back to and adds only its own marks; so the load that comes
 //        back, in which the note is dropped, finds neither word and no note of a quiet round.
-//        NOT SHOWN BY IT, even once it has run: the same for a row's "Continue as", for an account made or brought
+//        NOT SHOWN BY IT: the same for a row's "Continue as", for an account made or brought
 //        in on the sign-in page, and for a sign-up that ends in the dock (the arriving frame's drop).
 //   WHAT A SIGN-UP LEAVES IN THIS BROWSER (gofractally/psibase#3413). Where the frames are kept apart, the frame that
 //   takes the new account in at the app (Supervisor arrive.ts) sends the tab ROUND BY A SIGN-IN PAGE AT ONCE, in the
@@ -232,7 +230,8 @@
 //        end is the state the walk makes, and what Home does on this device after it is 9.2's and 9.3's to show.
 //   9.2  THE NOTE OF D'S ARRIVAL IS GONE (five minutes on: the cookie is removed) and no sign-in
 //        page was seen meanwhile; Safari ends. Home, opened by its address, GOES THROUGH THE SIGN-IN PAGE BY ITSELF
-//        AT MOST ONCE AND RESTS AT ITS NOTE for D; loaded again, it does not go round again.
+//        AT MOST ONCE AND RESTS AT ITS NOTE for D; loaded again, it does not go round again. The line says, told
+//        and not held, whether the note that the dock was left stood when Safari's end first read the cookies.
 //   9.3  From there D is in Home again with nothing pressed and nothing asked. OPEN (issue 3208): no record of the
 //        sign-in pages has D, Home says so, and D comes back by the dock's press, the sign-in page's "Log in to
 //        another account", its name and its passkey. The line says what it took. (Open for the state 9.1 makes: a
@@ -422,7 +421,7 @@
 // AND SINCE: 3.1, 6.6 and 8.1 end when Home ACTS as the account (at 6.6, above), and `safariEnded` knows where Safari
 // is still as the walk ended it (at 8.3). No hold line of the product changed with either; what 7.2, 7.8 and 8.2
 // say beside what they hold is told and held nowhere.
-// AND gofractally/psibase#3452 (7.15, and the note at 6.6), WRITTEN BY READING, NOT RUN ON A CHAIN: no fault has been
+// AND gofractally/psibase#3452 (7.15, and the note at 6.6): no fault has been
 // planted against these, and none is claimed. By reading, with the Supervisor's sign-in page as it was before that
 // mend (sign-in/main.ts `signIn` telling the vault of the choice and dropping nothing) 7.15 fails at the note, which
 // stands, every time, since the frame that would drop it is held back; and 6.6 holds all the same, for there the
@@ -1370,7 +1369,7 @@ try {
                 throw e;
             });
             const after = Date.now() - named;
-            // HELD SINCE gofractally/psibase#3452 (by reading, NOT RUN: the head of this file): the note that the dock
+            // HELD (gofractally/psibase#3452): the note that the dock
             // was left, written by the "Sign out" of 6.4, is gone once Home acts as B. The log-in is one B pressed for
             // ("Log in as", 6.5's row): the sign-in page drops the note at that press, and the frame's own drop has
             // come by now besides. (How long after the node's word Home acted stays told, not held.)
@@ -1413,6 +1412,8 @@ try {
     };
     p.context.pages().forEach(goesSomewhere);
     p.context.on("page", goesSomewhere);
+    /** What `safariEnded` read of the cookies FIRST, the last time it ran (`cookiesHeld`: names, each with its host's first label). For a line that tells of it: 9.2. */
+    let readFirst = "";
     /**
      * SAFARI ENDED AND WAS STARTED AGAIN, as this Chromium can play it. Every tab is left (no page, frame or worker of
      * the network lives: nothing is kept in a page's memory, and nothing writes again what is deleted), and what each
@@ -1425,12 +1426,23 @@ try {
      * address since), there is nothing to delete, and that is said, not asked about: the line before stopped after its
      * own end of Safari and before it opened anything, and this line goes on from that end. Everywhere else, frames
      * that stored nothing apart are the walk's own fault (the loader is not loaded), and the line stops there.
+     *
+     * THE COOKIES ARE READ ONCE EVERY TAB HAS BEEN LED AWAY, AND AGAIN AT THE END, and the two readings are held to
+     * be the same names. Not read while a page still lives: a living page's own code may write or drop a cookie a
+     * moment later (the supervisor's frame under Home drops the note that the dock was left once it finds the dock
+     * entered as an account, host/frame.ts `enter`), and a reading taken before that is not of the browser that
+     * ended. Nothing is waited for: a tab led away has no document of the network left to run such code.
      */
     const safariEnded = async () => {
         // (Read first: this end's own visits to each host's file take the mark back.)
         const wasEnded = stillEnded;
-        const before = await cookiesHeld();
         const tabs = p.context.pages().filter((page) => !page.isClosed());
+        // EVERY TAB IS LED AWAY BEFORE THE COOKIES ARE READ, each seen there by its own address.
+        for (const tab of tabs) {
+            await tab.goto("about:blank").catch(() => {});
+            check(tab.url() === "about:blank", `a tab could not be led away before the cookies were read: it is at ${hostOf(tab) || "an address with no host"}`);
+        }
+        const before = (readFirst = await cookiesHeld());
         for (const tab of tabs) {
             for (const app of AT_THE_TOP) {
                 // (A file of the host that runs no script: no page of it starts by this.)
@@ -2192,7 +2204,7 @@ try {
     };
     await walked(
         "7.15",
-        `NOT RUN (written by reading; gofractally/psibase#3452). ${B.name} presses Home's "Sign out", then Home's "Sign in" and "Log in as ${B.name}" with the passkey, WHILE THE WALK HOLDS BACK EVERY DOCUMENT OF THE SUPERVISOR'S THAT A FRAME ASKS FOR UNDER HOME'S PAGE, TO MAKE A STATE: the log-in ends at the node's word and the frame under Home's page cannot enter. The note that the dock was left is gone all the same, dropped at ${B.name}'s press; the tab leaves Home, Safari ends and is started again, and Home, opened by its address, acts as ${B.name} by itself: nothing is pressed and nothing is asked of the passkey`,
+        `(gofractally/psibase#3452) ${B.name} presses Home's "Sign out", then Home's "Sign in" and "Log in as ${B.name}" with the passkey, WHILE THE WALK HOLDS BACK EVERY DOCUMENT OF THE SUPERVISOR'S THAT A FRAME ASKS FOR UNDER HOME'S PAGE, TO MAKE A STATE: the log-in ends at the node's word and the frame under Home's page cannot enter. The note that the dock was left is gone all the same, dropped at ${B.name}'s press; the tab leaves Home, Safari ends and is started again, and Home, opened by its address, acts as ${B.name} by itself: nothing is pressed and nothing is asked of the passkey`,
         async () => {
             // (WHATEVER THE LINE BEFORE LEFT: B is brought into Home as a person would come.)
             await backInHome(tabOfB, B, `Home as ${B.name}, before its "Sign out"`);
@@ -2418,13 +2430,17 @@ try {
             await p.context.clearCookies({ name: "__Host-ARRIVED" });
             check(!(await arrivalNoted()), "the note of the arrival could not be removed");
             const ended = await safariEnded();
+            // (TOLD, NOT HELD: whether the note that the dock was left, written by the "Sign out" before D's sign-up,
+            // stood by its name when Safari's end first read the cookies. 9.1 ends at the node's word, so whether the
+            // frame under Home had dropped it by then is not this walk's to decide: either is said, neither is held.)
+            const noted = readFirst.split(", ").includes("__Host-ASKERLEFT (supervisor)");
             const from = { presses: p.presses, asked: p.asked.length, approvals };
             const first = await restsAtItsNote(windowOfD, D, `Home at rest at its note for ${D.name} after Safari was started again`);
             const again = await restsAtItsNote(windowOfD, D, `Home at rest at its note for ${D.name}, loaded again`, () => windowOfD.reload());
             const cost = `${p.presses - from.presses} press(es); the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}; the vault's own page was come to ${approvals - from.approvals} time(s)`;
             check(first.rounds <= 1 && again.rounds === 0, `HOME WENT ROUND BY ITSELF ${first.rounds} time(s) when it was opened and ${again.rounds} more time(s) when it was loaded again, for an account this device cannot act as without a question: once is all it may try. ${cost}`);
             check(p.presses === from.presses && p.asked.length === from.asked, `something was pressed or asked of the passkey while Home came to rest: ${cost}`);
-            return `${ended}; Home set out for the sign-in page ${first.rounds} time(s) by itself and rests at its note "${first.says}"${first.mark ? ` (its tab notes the round it made, for ${first.mark})` : ""}; loaded again: ${again.rounds} more time(s), and the same note; ${cost}`;
+            return `${ended}; TOLD, NOT HELD: the note that the dock was left (__Host-ASKERLEFT) was ${noted ? "STILL HELD" : "not held"} when the cookies were first read, every tab led away by then; Home set out for the sign-in page ${first.rounds} time(s) by itself and rests at its note "${first.says}"${first.mark ? ` (its tab notes the round it made, for ${first.mark})` : ""}; loaded again: ${again.rounds} more time(s), and the same note; ${cost}`;
         },
         { fatal: false },
     );

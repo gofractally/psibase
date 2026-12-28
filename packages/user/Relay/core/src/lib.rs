@@ -28,7 +28,10 @@ pub type ChannelId = Checksum256;
 /// message's leaf must have.
 pub const RELAY: AccountNumber = AccountNumber::new(psibase::account_raw!("relay"));
 
-/// The verify service that checks a relay claim proof.
+/// The account of the verify service that checks a relay claim proof. A
+/// relay claim names the CODE this account holds on the receiving chain,
+/// by its hash ([`RelayClaim::to_claim`]); the account itself is in no
+/// claim.
 pub const VERIFY_RELAY: AccountNumber = AccountNumber::new(psibase::account_raw!("verify-rly"));
 
 /// HOW LONG AFTER ITS EXPIRY A MESSAGE CAN BE VOIDED, in seconds: seven
@@ -413,9 +416,9 @@ pub struct DescentProof {
 
 /// WHAT RELAY CLAIMS, one of three kinds.
 ///
-/// A TRANSACTION'S CLAIM IS ITS DIGEST: `Claim { service: verify-rly,
-/// rawData: sha256(pssz(RelayClaim)) }`, 32 bytes. The claim itself
-/// travels twice beside it: as an argument of the relay action that
+/// A TRANSACTION'S CLAIM IS ITS DIGEST: `Claim { verifier: the hash of
+/// the code `verify-rly` holds, rawData: sha256(pssz(RelayClaim)) }`, 32
+/// bytes of data. The claim itself travels twice beside it: as an argument of the relay action that
 /// stands on it, which computes the digest and requires the transaction
 /// to carry it; and inside the claim proof ([`ClaimProof`]), where
 /// `verify-rly` computes the same digest before it checks the proof. So
@@ -458,20 +461,29 @@ impl RelayClaim {
         psibase::sha256(&psio::to_pssz(self))
     }
 
-    /// The claim as a transaction carries it.
-    pub fn to_claim(&self) -> psibase::Claim {
+    /// The claim as a transaction carries it. `checker`: the hash of the
+    /// code the account [`VERIFY_RELAY`] holds on the chain the
+    /// transaction is for, read there by whoever forms the transaction
+    /// (doc/consensus/claims-build.md, 5.6, place 1).
+    pub fn to_claim(&self, checker: &Checksum256) -> psibase::Claim {
         psibase::Claim {
-            service: VERIFY_RELAY,
+            verifier: *checker,
             rawData: self.digest().to_vec().into(),
         }
     }
 
-    /// Whether a transaction's claims hold this one.
-    pub fn is_among(&self, claims: &[psibase::Claim]) -> bool {
+    /// Whether a transaction's claims hold this one as a claim for the
+    /// code `checker` names: all 32 bytes of the hash, and the digest.
+    /// `checker`: the hash of the code the account [`VERIFY_RELAY`] holds
+    /// when this is asked (place 2 of the same). The node ran the code a
+    /// claim names, so a claim that names the code held now was checked
+    /// by it; one formed before the account's code was replaced names
+    /// other code and is not among.
+    pub fn is_among(&self, claims: &[psibase::Claim], checker: &Checksum256) -> bool {
         let digest = self.digest();
         claims
             .iter()
-            .any(|claim| claim.service == VERIFY_RELAY && claim.rawData[..] == digest[..])
+            .any(|claim| claim.verifier == *checker && claim.rawData[..] == digest[..])
     }
 }
 
@@ -884,8 +896,8 @@ pub fn read_header(bytes: &[u8]) -> Option<HeaderRead> {
     })
 }
 
-/// ONE SIGNATURE TO CHECK: by the local verify service `claim.service`,
-/// `verifySys(hash, claim, signature)`.
+/// ONE SIGNATURE TO CHECK: by the code `claim` names by its hash, which
+/// is asked whether `signature` is the key's over `hash`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureCheck {
     pub hash: Checksum256,
@@ -909,9 +921,11 @@ pub fn cft_threshold(n: usize) -> usize {
 
 /// The commits of one set of producers for a block, as signatures to
 /// check: a deciding share of the set, each named once, in ascending
-/// order of account number, each with its own key and a verify service
-/// the consensus names. `incoming`: the set is the one taking office in a
-/// change, which may be crash-tolerant; the set in office must be BFT.
+/// order of account number, each with its own key and the code its claim
+/// names, which the consensus's own list must hold under that hash
+/// (`Consensus::listed`: all 32 bytes, and no account). `incoming`: the
+/// set is the one taking office in a change, which may be crash-tolerant;
+/// the set in office must be BFT.
 fn commits_of(
     consensus: &psibase::Consensus,
     incoming: bool,
@@ -952,14 +966,10 @@ fn commits_of(
             .ok_or("a commit is by an account that is not a producer of the consensus")?;
         // The key the node checks a commit with: the producer's `auth`.
         let key = &producer.auth;
-        if key.service == AccountNumber::default() {
+        if key.names_no_code() {
             return Err("a producer of the chain has no key: its commits are not signed");
         }
-        if !consensus
-            .services
-            .iter()
-            .any(|service| service.codeNum == key.service)
-        {
+        if consensus.listed(&key.verifier).is_none() {
             return Err("a producer's key names a verify service the consensus does not");
         }
         out.push(SignatureCheck {

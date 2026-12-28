@@ -72,5 +72,26 @@ namespace psibase
       AccountNumber addAccount(AccountNumber acc,
                                AccountNumber authService = AccountNumber("auth-any"),
                                bool          show        = false);
+
+      /// Makes the producers of this chain `names`, in this order, under
+      /// BFT or else CFT, as the producers themselves do it
+      /// (gofractally/psibase#2484): a name that is neither a producer in
+      /// force nor a candidate registers as a candidate, with no block
+      /// key and no address; the producers in force propose the set, in
+      /// their order (the first opens the decision, and the same proposal
+      /// of another is its yes there), until it is decided; and blocks
+      /// are finished until the set is the one in force.
+      ///
+      /// A producer in force keeps its seat and its key; a candidate
+      /// comes in with the key it registered. A change of the producers
+      /// that is waiting when this is called is let take over first.
+      ///
+      /// Every account that acts here is one the chain takes at its word
+      /// (`auth-any`, as this chain's own producer and the accounts of
+      /// `addAccount` are): the transactions are not signed. It aborts
+      /// where the set is refused or is not in force at the end.
+      ///
+      /// (`Chain::set_producers` of the Rust tester is the same helper.)
+      void setProducers(const std::vector<AccountNumber>& names, bool bft);
    };
 }  // namespace psibase

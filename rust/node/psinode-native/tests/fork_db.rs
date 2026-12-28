@@ -470,7 +470,7 @@ fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_ne
                 Claim {
                     // Code no chain holds. No check comes to it here: the
                     // block the transaction names is asked first.
-                    service: AccountNumber::new(7),
+                    verifier: [7; 32],
                     rawData: vec![1],
                 };
                 claims

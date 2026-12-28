@@ -13,7 +13,8 @@ import type { HostCall } from "./broker";
 import { socketCodec } from "./codec";
 import { type Environment, makeDeps } from "./deps";
 import { PQL, PQL_SCHEMA, door } from "./door";
-import { ClientHost, type HostDeps, type Stamped, toHex } from "./host";
+import { ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
+import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -33,7 +34,10 @@ describe("the doors of a plugin's query", () => {
 describe("a pql query over HTTP (deps.ts)", () => {
     afterEach(() => vi.unstubAllGlobals());
 
-    const node = async (status = 200) => {
+    /** The node's sign that the token a request came with is no session (host/passed-over.ts). */
+    const SIGN = 'Bearer error="invalid_token"';
+    /** A node that answers every request with `status`, and with `challenges` as its `WWW-Authenticate` (none unless given). */
+    const node = async (status = 200, challenges: string | null = null) => {
         const sent: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
         const refused = vi.fn();
         vi.stubGlobal(
@@ -43,7 +47,7 @@ describe("a pql query over HTTP (deps.ts)", () => {
                 return {
                     ok: status >= 200 && status < 300,
                     status,
-                    headers: { get: (name: string) => ({ "Psibase-Block": "50", "Psibase-Block-Id": ID })[name] ?? null },
+                    headers: { get: (name: string) => ({ "Psibase-Block": "50", "Psibase-Block-Id": ID, "WWW-Authenticate": challenges })[name] ?? null },
                     arrayBuffer: async () => new Uint8Array([0, 9, 8]).buffer,
                     text: async () => "no",
                 };
@@ -96,12 +100,111 @@ describe("a pql query over HTTP (deps.ts)", () => {
             ["https://tokens.example/graphql", "POST", "application/graphql"],
         ]);
     });
-    it("a refusal is told as for text: a sign-in the node no longer takes, and any other status with the node's words", async () => {
-        const gone = await node(401);
+    it("a refusal is told as for text: a sign-in the node no longer takes where the answer carries the node's sign, and any other answer with its status and words", async () => {
+        const gone = await node(401, SIGN);
         await expect(gone.deps.read("forum", PQL, compiled)).rejects.toThrow(/^not-signed-in: /);
         expect(gone.refused).toHaveBeenCalledTimes(1);
+        // The same status with no sign, under the token: the service's own word, and nobody is told that a sign-in ended.
+        const own = await node(401);
+        await expect(own.deps.read("forum", PQL, compiled)).rejects.toThrow(/^refused: the node refused the query \(401\): no/);
+        expect(own.refused).toHaveBeenCalledTimes(0);
         const bad = await node(404);
         await expect(bad.deps.query("forum", PQL_SCHEMA, new Uint8Array())).rejects.toThrow(/^refused: the node refused the query \(404\): no/);
+    });
+});
+
+// WHETHER A SERVICE TAKES COMPILED QUERIES is asked of its `/pql-schema` before GraphQL text of a plugin is sent or
+// subscribed to (pql.ts `ask`). A 401 or a 403 there is THE NODE NOT SAYING (a guest may ask `/graphql` only): it
+// decides nothing. It is not "the service has no schema" (that is asked once and never again), and what came with
+// it is no schema. pql.test.ts holds what the compiler does with that word, over a door it plays itself; here THE
+// DOOR IS deps.ts's OWN, and the node is `fetch`.
+describe("a 401 or a 403 at a service's `GET /pql-schema` (deps.ts, under a plugin's subscription in GraphQL text)", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    /** A query of the fixture's schema: with that schema it is compiled and goes to `/pql`. */
+    const TEXT = "{ mine }";
+    const DOOR = { url: "https://forum.example/pql-schema", method: "GET", headers: { Authorization: "Bearer a-token" } };
+
+    /**
+     * A host over deps.ts's own compiler and door, whose event socket keeps what it is sent. The node answers every
+     * request with `status`, AND WITH THE FIXTURE'S SCHEMA AS THE BODY: a host that read the body of such an answer
+     * would hold a schema that loads. `clock`: the time the compiler reads.
+     */
+    const hostAt = async (status: number) => {
+        const clock = { now: 1_000_000 };
+        vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+        const asked: { url: string; method: string; headers: Record<string, string> }[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { method?: string; headers?: Record<string, string> }) => {
+                asked.push({ url, method: init?.method ?? "GET", headers: init?.headers ?? {} });
+                return new Response(fromHex(fixture.root), { status });
+            }),
+        );
+        const deps = await makeDeps({
+            user: "alice",
+            token: () => "a-token",
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app, path) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            outside: () => Promise.reject(new Error("no outside request in this test")),
+            log: () => undefined,
+        } as Environment);
+        const sockets: { onopen: ((e: unknown) => void) | null; sent: any[] }[] = [];
+        const host = new ClientHost({
+            user: "alice",
+            chain: "c0ffee",
+            token: () => "a-token",
+            subscribed: memorySubscribed(),
+            pql: deps.pql,
+            read: deps.read,
+            socket: {
+                codec: { pack: (request: unknown) => request, unpack: () => ({ type: "subscribed" }), blockEvent: () => undefined },
+                accountNumber: () => 1n,
+                connect: () => {
+                    const socket = { binaryType: "", onopen: null, onmessage: null, onclose: null, onerror: null, sent: [] as any[], send: (data: unknown) => void socket.sent.push(data), close: () => undefined };
+                    sockets.push(socket);
+                    return socket;
+                },
+            },
+            now: () => 0,
+            setTimeout: (run: () => void) => queueMicrotask(run),
+            clearTimeout: () => undefined,
+            log: () => undefined,
+        } as unknown as HostDeps);
+        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void; subs: Map<number, unknown> };
+        inner.answer = () => undefined;
+        let count = 0;
+        /** `forum`'s plugin subscribes to the text; this waits until the host holds that subscription (it numbers them from 1), which it asks the socket for in the same turn. */
+        const subscribe = async () => {
+            const number = ++count;
+            inner.hostCall({ id: 100 + number, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(TEXT)) } }) } as unknown as HostCall);
+            for (let i = 0; i < 200 && !inner.subs.has(number); ++i) await new Promise((r) => setTimeout(r, 0));
+        };
+        /** What the socket was asked for, once its connection is open. */
+        const queries = () => {
+            sockets[0]?.onopen?.({});
+            return sockets[0]?.sent.filter((m) => m.query).map((m) => m.query);
+        };
+        return { subscribe, queries, asked, clock };
+    };
+
+    it.each([401, 403])("a %i DECIDES NOTHING: the subscription starts as text; the door is not asked again when the plugin subscribes again at once, and is asked once more after the wait", async (status) => {
+        const h = await hostAt(status);
+        await h.subscribe();
+        // FAULT CAUGHT: the status is not looked at and the body is taken as the service's schema: the text is compiled and `/pql` is asked.
+        expect(h.queries()).toEqual([{ sub: 1, service: 1n, target: "/graphql", body: TEXT }]);
+        // FAULT CAUGHT: nothing is remembered of an answer that decided nothing, and every subscription asks the door again.
+        await h.subscribe();
+        expect(h.asked).toEqual([DOOR]);
+        // FAULT CAUGHT: the answer is taken as "the service has no schema", which is never asked again.
+        h.clock.now += 1000;
+        await h.subscribe();
+        expect(h.asked).toEqual([DOOR, DOOR]);
     });
 });
 

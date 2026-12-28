@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { Step, createSteps } from "../src/lib/create-steps.ts";
-import { accountKeyPem, blockSigningClaim } from "../src/lib/vault-key.ts";
+import { accountKeyPem, blockSigningKey } from "../src/lib/vault-key.ts";
 
 test("the steps of the Create flow: no device step and no key to save or type back, on any template", () => {
     const shown = createSteps().filter((s) => !s.skip).map((s) => s.step);
@@ -30,14 +30,15 @@ test("the producer's account key is the vault's: its public half, asked by its n
         await assert.rejects(accountKeyPem(async () => new Response(JSON.stringify(bad), { status: 200 }), "node.account.producer"), /account's key/);
 });
 
-test("the block-signing key is the vault's: asked with no device and no key, and the claim answered is the one used", async () => {
+test("the block-signing key is the vault's: asked with no device and no key, and the key answered is the one used", async () => {
     const sent = [];
-    const claim = { service: "verify-r1", rawData: "3059301306072a8648ce3d020106082a8648ce3d03010703420004" + "ab".repeat(64) };
-    const post = async (path, body) => (sent.push({ path, body }), new Response(JSON.stringify([claim]), { status: 200 }));
-    assert.deepEqual(await blockSigningClaim(post, "verify-r1"), claim);
+    // (A key as the node's call for its keys answers it: the word of its type and its bytes. It is no claim, and names no code.)
+    const key = { service: "verify-r1", rawData: "3059301306072a8648ce3d020106082a8648ce3d03010703420004" + "ab".repeat(64) };
+    const post = async (path, body) => (sent.push({ path, body }), new Response(JSON.stringify([key]), { status: 200 }));
+    assert.deepEqual(await blockSigningKey(post, "verify-r1"), key);
     // (The fault: a device, or a key made in the page, sent along.)
     assert.deepEqual(sent,[{ path: "/native/admin/keys", body: { service: "verify-r1" } }]);
-    // The same answer every time is the node's to give; an answer that is not a claim of that kind is refused here.
-    for (const bad of[[], {}, [{ service: "verify-k1", rawData: claim.rawData }], [{ service: "verify-r1" }], [{ service: "verify-r1", rawData: "not hex" }]])
-        await assert.rejects(blockSigningClaim(async () => new Response(JSON.stringify(bad), { status: 200 }), "verify-r1"), /block-signing key/);
+    // The same answer every time is the node's to give; an answer that is not a key of that type is refused here.
+    for (const bad of[[], {}, [{ service: "verify-k1", rawData: key.rawData }], [{ service: "verify-r1" }], [{ service: "verify-r1", rawData: "not hex" }]])
+        await assert.rejects(blockSigningKey(async () => new Response(JSON.stringify(bad), { status: 200 }), "verify-r1"), /block-signing key/);
 });

@@ -7,7 +7,7 @@ psibase - The psibase blockchain command line client
 ## SYNOPSIS
 
 `psibase` `boot` [`-a` *url*] [`-p` *name*] [`-k` *public-key*] [*packages*\.\.\.]  
-`psibase` `code-id` [`--raw`] *files*\.\.\.  
+`psibase` `code-hash` [`--raw`] *files*\.\.\.  
 `psibase` `create` [`-a` *url*] [`-i` | `-k` *public-key* | `-o` *account*] [`-S` *sender*] *name*  
 `psibase` `deploy` [`-a` *url*] [`-p`] *account* *wasm* *schema*  
 `psibase` `info` [`-a` *url*] *packages*\.\.\.  
@@ -118,22 +118,22 @@ The boot command deploys a set of system services and web interfaces suitable fo
 
   Configure compression level for static content uploaded by the boot packages (1=fastest, 11=most compression) [default: 4]
 
-### code-id
+### code-hash
 
-`psibase` `code-id` [`--raw`] *files*\.\.\.  
+`psibase` `code-hash` [`--raw`] *files*\.\.\.  
 
-Print the id of each file as code: the id `psibase deploy` stores it under. The command does
-not talk to a node.
+Print the hash of each file as code: the hash `psibase deploy` stores it under. The command
+does not talk to a node.
 
-The chain names code by the first 8 bytes of the SHA-256 of the bytes that are stored for it,
-and what is stored is the module compressed. The id printed is of what this build of `psibase`
-would store for the file: the module compressed exactly as `deploy` sends it. Another
-compressor, or another build of this one, can make other bytes of the same module, and so
-another id for the same program, which the chain allows. To compare deployed code with a
-build, compare the modules, never the ids.
+The chain names code by the SHA-256 of the bytes that are stored for it, whole, and what is
+stored is the module compressed. The hash printed is of what this build of `psibase` would
+store for the file: the module compressed exactly as `deploy` sends it. Another compressor,
+or another build of this one, can make other bytes of the same module, and so another hash
+for the same program, which the chain allows. To compare deployed code with a build, compare
+the modules, never the hashes.
 
-One line is printed for each file, as `sha256sum` writes one: the id (its 8 bytes as 16 hex
-digits, in lower case), two spaces, the file.
+One line is printed for each file, as `sha256sum` writes one: the hash (its 32 bytes as 64
+hex digits, in lower case), two spaces, the file.
 
 - `--raw`
 

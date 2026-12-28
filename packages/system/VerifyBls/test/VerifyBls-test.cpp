@@ -153,6 +153,16 @@ namespace
          return *trace.error;
       }
 
+      // The claim of a key as a transaction carries it: the code by the 32
+      // bytes of the hash of what `verify-bls` holds on this chain, and
+      // the key. (Of a claim the service reads the key alone.)
+      Claim claimOf(Bytes key)
+      {
+         const auto code = t.codeHashOf(VerifyBls::service);
+         REQUIRE(code.has_value());
+         return Claim{*code, std::move(key)};
+      }
+
       std::string verifyAgg(const Checksum256& hash, std::vector<Bytes> keys, Bytes proof)
       {
          return call("verifyAgg",
@@ -186,8 +196,8 @@ TEST_CASE("verify-bls: the shared vectors")
       {
          REQUIRE(keys.size() == 1);
          answer =
-             f.call(method, psio::to_pssz(VerifyArgs{hashOf(hexOf(c, "hash")),
-                                                     Claim{VerifyBls::service, keys[0]}, proof}));
+             f.call(method, psio::to_pssz(VerifyArgs{hashOf(hexOf(c, "hash")), f.claimOf(keys[0]),
+                                                     proof}));
       }
       else if (method == "verifyAgg")
          answer = f.verifyAgg(hashOf(hexOf(c, "hash")), keys, proof);
@@ -248,7 +258,7 @@ TEST_CASE("verify-bls: published vectors")
       INFO(*c.find("name")->as_string());
       auto answer =
           f.call("verifySys", psio::to_pssz(VerifyArgs{hashOf(hexOf(c, "message")),
-                                                       Claim{VerifyBls::service, hexOf(c, "pubkey")},
+                                                       f.claimOf(hexOf(c, "pubkey")),
                                                        hexOf(c, "signature")}));
       bool expected = *c.find("output")->as_bool();
       INFO(answer);
@@ -296,7 +306,7 @@ TEST_CASE("verify-bls: the commit of several producers")
       CHECK(named == *producer.find("signed")->as_bool());
       // Each producer's own signature of the common bytes
       CHECK(f.call("verifySys",
-                   psio::to_pssz(VerifyArgs{hash, Claim{VerifyBls::service, hexOf(producer, "key")},
+                   psio::to_pssz(VerifyArgs{hash, f.claimOf(hexOf(producer, "key")),
                                             hexOf(producer, "signature")}))
                 .empty());
       all.push_back(hexOf(producer, "key"));

@@ -161,12 +161,42 @@ namespace SystemService
 
       /// The reply `req` would get, for a request that did not arrive as an
       /// HTTP request of its own: a query sent over the events socket
-      /// (gofractally/psibase#2311). Called by x-http. The same rules as
-      /// serve: who the request is from is taken from its credentials, the
-      /// identity gate applies, and the target service's server answers.
+      /// (gofractally/psibase#2311). Called by x-http. These rules of
+      /// serve hold here: who the request is from is taken from its
+      /// credentials; the identity gate applies; a request that a page of
+      /// one app's host makes of another app's host is refused, 403, by
+      /// the same one place (http_detail::betweenHosts; the page is the
+      /// one that opened the socket, which x-events names in `Origin`:
+      /// gofractally/psibase#3424); and the target service's server
+      /// answers. Not every rule of serve is here: that issue sets the
+      /// two side by side (`/common/whoami` is answered by serve alone).
       /// There is no socket, so only what a server answers at once can be
       /// asked this way; nothing where there is no answer.
       std::optional<psibase::HttpReply> query(psibase::HttpRequest req);
+
+      /// WHETHER THE RULE BETWEEN TWO APPS' HOSTS REFUSES A PAGE THE HOST
+      /// OF `target` (gofractally/psibase#3424), and with what: the
+      /// answer a request of that page to the service's host gets (403,
+      /// http_detail::betweenHostsRefusal), or nothing where the rule
+      /// lets it through. Nothing is served; the target's account is
+      /// read for its name where the name is long.
+      ///
+      /// For x-events, by way of x-http, as `query` is. A message on the
+      /// events socket that asks for a service's EVENTS (a `subscribe`)
+      /// is asked by the page that opened the socket, as its query is,
+      /// and is held to the same rule by the same one place
+      /// (http_detail::betweenHosts); x-events asks this of the services
+      /// a message names, up to the first that is refused, before it
+      /// applies anything of the message, and reads no rule itself.
+      ///
+      /// `req` says where the request comes from, as a browser does: its
+      /// `Origin` is the page that opened the socket. Its `host` is any
+      /// host of this network, read for the network's root; the host
+      /// asked is `target`'s own, which is put in its place here (an
+      /// account's long name is not the spelling of its number, and this
+      /// service is the one that reads it).
+      std::optional<psibase::HttpReply> hostsRefusal(psibase::HttpRequest   req,
+                                                     psibase::AccountNumber target);
 
       /// Returns the root host for a given host
       std::string rootHost(psio::pssz_view<std::string> host);
@@ -233,6 +263,7 @@ namespace SystemService
                 method(recv, socket, data, flags),
                 method(serve, socket, req),
                 method(query, req),
+                method(hostsRefusal, req, target),
                 method(rootHost, attr(host, utf8)),
                 method(getSiblingUrl, req, socket, destination, keepTarget),
                 method(setRedirect, destination),

@@ -786,7 +786,15 @@ fn process_mod(
     } else {
         quote! {#[allow(dead_code)]}
     };
-    let polyfill = gen_polyfill(psibase_mod);
+    // The tester's host functions are exported by their names, so a test
+    // module can hold them once. A module declared with `dispatch = false`
+    // is another service as this crate calls it: like the entry points, the
+    // host functions come with the crate's own service and not with it.
+    let polyfill = if options.dispatch.unwrap() {
+        gen_polyfill(psibase_mod)
+    } else {
+        quote! {}
+    };
     let export_wasm_interface = if options.dispatch.unwrap() {
         quote! {
             #[cfg(not(test))]

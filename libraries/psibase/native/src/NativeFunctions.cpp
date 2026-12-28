@@ -14,6 +14,7 @@
 #include <psibase/UsageMeter.hpp>
 #include <psibase/WebSocket.hpp>
 #include <psibase/claims.hpp>
+#include <psibase/deploymentTree.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
 #include <psibase/indexRequests.hpp>
@@ -187,10 +188,14 @@ namespace psibase
       }
 
       // Whether `key` is a key of the table of failed events of an events
-      // database (psibase/indexRequests.hpp)
+      // database (psibase/indexRequests.hpp). The write-only database is
+      // one of them: it is the events database of index thread 0, the
+      // history index, which takes no index request and so has no row of
+      // the table. (The Rust node: DbId::events_thread, which answers 0
+      // for it.)
       bool inFailedEventsTable(DbId db, std::span<const char> key)
       {
-         if (!eventsThread(db))
+         if (db != DbId::writeOnly && !eventsThread(db))
             return false;
          auto table = psio::to_key(failedIndexEventPrefix());
          return key.size() >= table.size() && !std::memcmp(key.data(), table.data(), table.size());
@@ -1093,6 +1098,30 @@ namespace psibase
       }
    }  // namespace
 
+   namespace
+   {
+      // A row of the deployment tree (native table 33) that a state delta
+      // carries, or its removal (no value): held to its form by its key
+      // and its bytes alone (doc/consensus/deployment-directory.md, 7.2;
+      // deployment::validate, whose text this throws). The tree's rows
+      // are the node's own in a block (a service neither puts nor removes
+      // one: serviceWrittenNativeTable), and travel in a delta with the
+      // code rows and the rows of code entries they are made from. A row
+      // is removed where a leaf goes or a fork is taken out.
+      void verifyDeploymentRow(std::span<const char>                key,
+                               std::optional<std::span<const char>> value)
+      {
+         try
+         {
+            deployment::validate(key, value);
+         }
+         catch (const deployment::Refusal& e)
+         {
+            fail(Cause::argument, e.what());
+         }
+      }
+   }  // namespace
+
    // A row of `native` that reaches the store without a block that writes
    // it (NativeFunctions.hpp). The tables are those of
    // verifyWriteConstrained and the three the node alone writes; each is
@@ -1145,17 +1174,25 @@ namespace psibase
          verifyRecentBlockRow(key, value);
       else if (table == codeEntryTable)
          verifyCodeEntriesRow(key, value);
+      else if (table == deploymentTable)
+         verifyDeploymentRow(key, value);
       else
          fail(Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
    // (A row of the record of recent blocks is never removed: its table is
-   // not among these.)
+   // not among these. A row of the deployment tree is, where a leaf goes
+   // or a fork is taken out: it is held to its key.)
    void verifyNativeRemovalOfDelta(std::span<const char> key)
    {
       NativeTableNum table;
       check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
       table = nativeTableOf(key);
+      if (table == deploymentTable)
+      {
+         verifyDeploymentRow(key, std::nullopt);
+         return;
+      }
       check(serviceWrittenNativeTable(table) || table == deltaCommitTable ||
                 table == deltaAttestTable,
             Cause::argument, "Unrecognized key in nativeConstrained");
@@ -1673,60 +1710,6 @@ namespace psibase
 
    namespace
    {
-      // The one call an index service makes, answered by the node
-      // (rust/node/psinode-native/INDEX-THREADS.md, "The standard
-      // database"): the call every service's library makes for its standard
-      // database, db::open. The service does not know what thread it is on;
-      // it sees its standard database as any service does, and only the node
-      // knows that it is the events database of the thread.
-      //
-      // The handle is of the thread's events database, under the prefix the
-      // service asked for, by db's own rule (standardOpenRefusal). The
-      // service takes it with importHandles, as after any call to db::open.
-      // Every other call fails the event: to another service, to another
-      // action of db, as another sender, with flags, or for any database
-      // but `service`.
-      //
-      // Returns the size of the answer, which is the result.
-      std::int32_t standardOpen(NativeFunctions& self,
-                                const Action&    act,
-                                std::uint64_t    flagsRaw,
-                                std::uint32_t    thread)
-      {
-         static constexpr const char*   refused   = "an index service cannot call another service";
-         static constexpr AccountNumber dbService = AccountNumber{"db"};
-         auto&                          tc        = self.transactionContext;
-         check(act.service == dbService && act.method == MethodNumber{"open"}, Cause::argument,
-               refused);
-         check(static_cast<CallFlags>(flagsRaw) == CallFlags::none, Cause::argument, refused);
-         auto caller = self.code.codeNum;
-         check(act.sender == caller, Cause::refused,
-               "service is not authorized to call as another sender");
-         std::tuple<std::uint32_t, std::vector<char>, std::uint8_t> args;
-         try
-         {
-            args = psio::from_pssz<std::tuple<std::uint32_t, std::vector<char>, std::uint8_t>>(
-                act.rawData);
-         }
-         catch (...)
-         {
-            fail(Cause::argument, "invalid argument encoding for open");
-         }
-         auto& [db, prefix, mode] = args;
-         if (db != static_cast<std::uint32_t>(DbId::service))
-            fail(Cause::refused, caller.str() + " cannot open db " + std::to_string(db) +
-                                     ": an index service has its standard database only");
-         check(prefix.size() <= tc.config.maxKeySize, Cause::argument, "key is too big");
-         if (auto refusal = standardOpenRefusal(caller, prefix, mode))
-            fail(Cause::refused, *refusal);
-         // As db would leave it: one exported handle, the caller's to import
-         tc.exportedHandles.clear();
-         tc.importedHandles.clear();
-         tc.importedHandles.push_back(
-             Bucket{eventsDb(thread), std::move(prefix), static_cast<KvMode>(mode)});
-         return static_cast<std::int32_t>(setResult(self, psio::to_pssz(std::uint32_t{0})));
-      }
-
       // A call of another service. Returns the size of the callee's return
       // value, or -size - 1 of the bytes of its abort; either is left as
       // the result.
@@ -1834,12 +1817,10 @@ namespace psibase
       // over them.
       const Action act{AccountNumber{sender}, AccountNumber{service}, MethodNumber{method},
                        std::vector<char>(args.begin(), args.end())};
-      // An index service is alone with its database: its gas is counted in
-      // its own instance, and what it stores depends on nothing else. The
-      // one call it makes the node answers itself.
-      const std::int32_t size = dbMode.indexThread
-                                    ? standardOpen(*this, act, flagsRaw, *dbMode.indexThread)
-                                    : callService(*this, act, flagsRaw);
+      // (No index service comes here: its `call` is refused where it
+      // enters, whatever it names. It is alone with its database, which it
+      // has from the two handles it starts with.)
+      const std::int32_t size = callService(*this, act, flagsRaw);
       // What the call left as the result is the return value, or the bytes
       // of an abort when its size came back as -size - 1. It stays the
       // result for getResult (what did not fit).

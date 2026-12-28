@@ -1,6 +1,7 @@
 //! The node, as clpsi reaches it: HTTP for queries, transactions, sign-in
 //! and an app's files; the WebSocket of the event socket.
 
+use crate::driver::renewal::Shared;
 use anyhow::{anyhow, bail, Context, Result};
 use psibase::{AccountNumber, Tapos, TimePointSec, Transaction, TransactionTrace};
 use reqwest::Url;
@@ -49,31 +50,46 @@ impl reqwest::dns::Resolve for LocalhostResolver {
 /// afterwards which token it went with (a plugin's read: what the node
 /// refused is that token, whatever is held by then: [`Node::fixed`]), and a
 /// sign-in, which is made as nobody ([`Node::as_nobody`]).
+///
+/// BESIDE THE TOKEN, UNDER THE SAME LOCK, is what the quiet renewal keeps
+/// for every driver that holds this holder ([`Shared`]): the drivers of one
+/// process at one network (the home's own, the home's side of a carry)
+/// count as one for the sign-ins a renewal makes. The lock is held for a
+/// look or a write, never across a request, a vault's answer or a wait.
 #[derive(Clone, Default)]
-pub struct Held(Arc<std::sync::Mutex<Option<String>>>);
+pub struct Held(Arc<std::sync::Mutex<(Option<String>, Shared)>>);
 
 impl Held {
     /// A holder of its own, with `token`.
     pub fn of(token: Option<String>) -> Held {
-        Held(Arc::new(std::sync::Mutex::new(token)))
+        Held(Arc::new(std::sync::Mutex::new((token, Shared::default()))))
     }
 
     /// The token as it is now.
     pub fn get(&self) -> Option<String> {
-        self.0.lock().unwrap().clone()
+        self.0.lock().unwrap().0.clone()
     }
 
     /// From now on, for everything that holds this holder.
     pub fn set(&self, token: Option<String>) {
-        *self.0.lock().unwrap() = token;
+        self.0.lock().unwrap().0 = token;
     }
 
     pub fn is_some(&self) -> bool {
-        self.0.lock().unwrap().is_some()
+        self.0.lock().unwrap().0.is_some()
     }
 
     pub fn is_none(&self) -> bool {
         !self.is_some()
+    }
+
+    /// THE TOKEN AND THE RENEWAL'S STATE BESIDE IT, as one: `with` looks at
+    /// both, and may write both, under the holder's lock. (It asks nothing
+    /// of this holder itself, and waits for nothing.)
+    pub(crate) fn renewal<T>(&self, with: impl FnOnce(&mut Option<String>, &mut Shared) -> T) -> T {
+        let mut held = self.0.lock().unwrap();
+        let (token, shared) = &mut *held;
+        with(token, shared)
     }
 }
 
@@ -86,6 +102,9 @@ pub struct Node {
     /// The session's token: one holder for every clone of this client
     /// ([`Held`]).
     pub token: Held,
+    /// Nobody is signed in where this client asks
+    /// ([`Node::asked_by_nobody`]).
+    nobody: bool,
     /// Which services take compiled queries, and their schemas: one for
     /// the session, whichever app asks ([`crate::pql`]).
     pub doors: crate::pql::Doors,
@@ -369,9 +388,90 @@ pub fn refused_query(status: u16, words: &str) -> String {
     )
 }
 
-/// What the browser's host says where the node answers a plugin's query
-/// 401 or 403 (the Supervisor's `send`), after the kind `not-signed-in`.
+/// What the browser's host says where the node no longer takes the
+/// sign-in a plugin's query went with, after the kind `not-signed-in`.
 pub const SIGN_IN_NOT_TAKEN: &str = "the network no longer takes this sign-in";
+
+/// THE NODE'S SIGN THAT A SIGN-IN TOKEN WAS PASSED OVER
+/// (gofractally/psibase#3440). A node passes over a token that is no
+/// session any more and serves the request as one that came without it.
+/// It says so on the answer that request gets, WHATEVER ITS STATUS, with
+/// one challenge of the answer's `WWW-Authenticate`:
+///
+/// ```text
+/// Bearer error="invalid_token"
+/// ```
+///
+/// FOR A REQUEST THAT CARRIED A TOKEN, ONLY THIS IS THE SIGN-IN'S. The
+/// node's own http service writes it and no other does: a chain service's
+/// reply may not carry the header at all, and a challenge of this form is
+/// taken off what a node-local service or a proxied origin sent
+/// (packages/local/XHttp, `signPassedOver`). THE STATUS OF SUCH AN ANSWER
+/// SAYS NOTHING OF THE SIGN-IN: a service answers 401 and 403 of its own,
+/// and a node that serves everybody answers a token it passed over 200.
+/// The sign is left off an answer a cache may keep, so an answer without
+/// it does not say that the token was taken. (A request that carried no
+/// token can get no sign: [`Node::not_taken`].)
+///
+/// THE VALUE IS A LIST, AND THE SIGN IS ONE MEMBER OF IT, read as the
+/// browser's host reads it (the Supervisor's `passed-over.ts`): the node
+/// joins the sign to a challenge the answer carries already (`Basic
+/// realm="up", Bearer error="invalid_token"`). A member is the sign where
+/// it is the scheme `Bearer`, in any case, blanks, and the one parameter
+/// to the letter. The whole value compared with the sign would miss it
+/// beside another challenge; its words looked for anywhere in the value
+/// would take them out of another challenge's quoted string.
+fn says_passed_over(challenges: &str) -> bool {
+    members(challenges).into_iter().any(is_the_sign)
+}
+
+/// The answer's header that carries the sign, and the sign's scheme and
+/// its one parameter ([`says_passed_over`]).
+const PASSED_OVER_HEADER: &str = "www-authenticate";
+const SIGN_SCHEME: &str = "bearer";
+const SIGN_PARAMETER: &str = "error=\"invalid_token\"";
+
+/// The members of a header's list: parted by the commas that stand
+/// outside quoted strings. Inside a quoted string an escaped character is
+/// stepped over; one that is not closed runs to the end of the list.
+fn members(list: &str) -> Vec<&str> {
+    let bytes = list.as_bytes();
+    let (mut found, mut start, mut at) = (Vec::new(), 0, 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    if bytes[at] == b'\\' {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+            b',' => {
+                found.push(&list[start..at]);
+                at += 1;
+                start = at;
+            }
+            _ => at += 1,
+        }
+    }
+    found.push(&list[start..]);
+    found
+}
+
+/// Whether one member of the list is the sign.
+fn is_the_sign(member: &str) -> bool {
+    let blank = |c: char| c == ' ' || c == '\t';
+    match member.trim_matches(blank).split_once(blank) {
+        Some((scheme, parameters)) => {
+            scheme.eq_ignore_ascii_case(SIGN_SCHEME)
+                && parameters.trim_start_matches(blank) == SIGN_PARAMETER
+        }
+        None => false,
+    }
+}
 
 /// How a client plugin is told that the network no longer takes the
 /// sign-in its request was made with: `not-signed-in`, in the browser
@@ -383,27 +483,40 @@ pub fn sign_in_not_taken() -> String {
     )
 }
 
-/// A QUERY THE NODE ANSWERED WITH A STATUS THAT IS NO SUCCESS: the service
-/// that was asked, the status, and the answer's plain words
-/// ([`query_refused_words`]). As an error it reads as clpsi's own sentence
-/// for its own reads, with the service's name: "forum: query refused (500
-/// Internal Server Error): no such thread: 7". What a client plugin is
-/// told of a query of its own service is [`QueryRefused::told_plugin`]:
-/// taken from what is carried here, never read back out of that sentence.
+/// A QUERY THAT HAS NO ANSWER FOR WHO ASKED: the node answered with a
+/// status that is no success; OR ITS ANSWER IS A SUCCESS THAT CAME WITH
+/// THE NODE'S SIGN, where somebody is signed in: made for nobody, it is
+/// no answer for a person ([`Node::asked_by_nobody`]). The service that
+/// was asked, the status, the answer's plain words
+/// ([`query_refused_words`]), and whether the answer says that the
+/// sign-in is not taken ([`Node::not_taken`]). As an error it reads as
+/// clpsi's own sentence for its own reads, with the service's name:
+/// "forum: query refused (500 Internal Server Error): no such thread: 7".
+/// A REFUSAL KEEPS THAT SENTENCE, the sign-in's too; only a success that
+/// came with the sign reads that the network no longer takes the
+/// sign-in. What a client plugin is told of a query of its own service is
+/// [`QueryRefused::told_plugin`]: taken from what is carried here, never
+/// read back out of that sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryRefused {
     pub service: String,
     pub status: reqwest::StatusCode,
     pub words: String,
+    /// The answer says that the sign-in is not taken
+    /// ([`Node::not_taken`]).
+    pub not_taken: bool,
 }
 
 impl QueryRefused {
     /// What the plugin that asked this of ITS OWN service is told, as the
-    /// browser's host tells it: for 401 and 403, and for these two alone,
-    /// that the network no longer takes the sign-in (`not-signed-in`);
-    /// for every other status the refusal ([`refused_query`]). Nothing
-    /// becomes of the sign-in by this: whether it is renewed first, and
-    /// the query sent again, is the driver's (`driver/renewal.rs`).
+    /// browser's host tells it: where the answer is the sign-in's
+    /// ([`QueryRefused::of_the_sign_in`]), and only there, that the
+    /// network no longer takes the sign-in (`not-signed-in`); otherwise
+    /// the refusal with its status, a 401 and a 403 as any other
+    /// ([`refused_query`]): the service's own word about that read.
+    /// Nothing becomes of the sign-in by this: whether it is renewed
+    /// first, and the query sent again, is the driver's
+    /// (`driver/renewal.rs`).
     pub fn told_plugin(&self) -> String {
         match self.of_the_sign_in() {
             true => sign_in_not_taken(),
@@ -411,27 +524,122 @@ impl QueryRefused {
         }
     }
 
-    /// Whether the node refused BECAUSE OF THE SIGN-IN the query went
-    /// with: status 401 or 403, the two the browser's host reads so (the
-    /// Supervisor's `send`), and no other. The one place that names them:
-    /// what the plugin is told ([`QueryRefused::told_plugin`]) and whether
-    /// the host renews the sign-in (`driver/renewal.rs`) both go by it.
+    /// Whether THE NODE DOES NOT TAKE THE SIGN-IN the query went with
+    /// ([`Node::not_taken`]): by the node's sign, or by its 401 to a
+    /// query that carried no token; never by the status of an answer to
+    /// one that carried a token. What the plugin is told
+    /// ([`QueryRefused::told_plugin`]) and whether the host renews the
+    /// sign-in (`driver/renewal.rs`) both go by it.
     pub fn of_the_sign_in(&self) -> bool {
-        matches!(self.status.as_u16(), 401 | 403)
+        self.not_taken
     }
+}
+
+/// AN APP'S FILE ITS SITE DID NOT GIVE WHO ASKED: it answered with a
+/// status that is no success; OR ITS ANSWER IS A SUCCESS THAT CAME WITH
+/// THE NODE'S SIGN, where somebody is signed in
+/// ([`Node::asked_by_nobody`]). Which file (the service and the path),
+/// the status, and whether the answer says that the sign-in is not taken
+/// ([`Node::not_taken`]). As an error it reads as it always did:
+/// "shop/cli/cli.wasm: 404 Not Found". A REFUSAL KEEPS ITS SITE'S STATUS
+/// AS ITS SENTENCE, the sign-in's too; only a success that came with the
+/// sign reads that the network no longer takes the sign-in. Whether the
+/// sign-in is why is told from what is carried here, never read back out
+/// of that sentence.
+#[derive(Debug)]
+pub struct FileRefused {
+    file: String,
+    status: reqwest::StatusCode,
+    /// The answer says that the sign-in is not taken
+    /// ([`Node::not_taken`]).
+    not_taken: bool,
+}
+
+impl FileRefused {
+    /// Whether THE NODE DOES NOT TAKE THE SIGN-IN the request went with,
+    /// as a query's answer says it ([`QueryRefused::of_the_sign_in`]). The
+    /// host then goes the road of a refused read where it can
+    /// (`driver/renewal.rs`).
+    pub fn of_the_sign_in(&self) -> bool {
+        self.not_taken
+    }
+}
+
+impl std::fmt::Display for FileRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.status.is_success() {
+            true => write!(f, "{}: {SIGN_IN_NOT_TAKEN}", self.file),
+            false => write!(f, "{}: {}", self.file, self.status),
+        }
+    }
+}
+
+impl std::error::Error for FileRefused {}
+
+/// WHETHER THE FETCH OF AN APP'S FILE GOT NO ANSWER ABOUT THE FILE: what
+/// the broker's loader marks "not now" ([`psibase_broker::not_now`]). Four
+/// cases and no other: the answer says that the sign-in is not taken
+/// ([`FileRefused::of_the_sign_in`]); the site refused of its own, 401 or
+/// 403 (what could not be asked is not "there is none"); the site
+/// answered 5xx; the request itself failed (the node was not reached, or
+/// the connection was lost before or while its answer came: every error
+/// of the node's client). Told by the types the error holds, never read
+/// out of a sentence. Everything else IS an answer about the file: 404
+/// and any other status, and a file that was given and is no module.
+pub fn no_answer_about_the_file(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<FileRefused>() {
+        Some(refused) => {
+            refused.of_the_sign_in()
+                || matches!(refused.status.as_u16(), 401 | 403)
+                || refused.status.is_server_error()
+        }
+        None => the_request_itself_failed(error),
+    }
+}
+
+/// WHETHER A REQUEST OF THE NODE'S CLIENT FAILED AS A REQUEST: it came to
+/// no answer of the node that this client read whole. The node was not
+/// reached, or the connection was lost before its answer came. AND THREE
+/// WHERE THE ANSWER'S HEAD HAD COME: the answer was a redirect, which this
+/// client does not follow (the request ends at it, [`no_redirect`]); the
+/// connection was lost while the body came; the body is said to be packed
+/// (gzip) and does not unpack. WHERE THE BODY CANNOT BE READ THE HEAD'S
+/// WORD DOES NOT WIN: a query's status, sign and block are read before
+/// its body ([`Node::send_query`]) and are dropped with it: the request
+/// failed and is told as one. TOLD BY THE ERROR'S TYPE, the http client's
+/// own, never read out of a sentence. An answer of the node that was read
+/// whole is not one, whatever its status ([`QueryRefused`],
+/// [`FileRefused`]).
+pub fn the_request_itself_failed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some()
 }
 
 impl std::fmt::Display for QueryRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}: query refused ({}): {}",
-            self.service, self.status, self.words
-        )
+        match self.status.is_success() {
+            true => write!(f, "{}: {SIGN_IN_NOT_TAKEN}", self.service),
+            false => write!(
+                f,
+                "{}: query refused ({}): {}",
+                self.service, self.status, self.words
+            ),
+        }
     }
 }
 
 impl std::error::Error for QueryRefused {}
+
+/// WHETHER A TEXT SENT TO `/graphql` FOUND NO TEXT DOOR THERE
+/// ([`Node::text_door`]): the answer is 404, AND IT IS THE ANSWERER'S OWN
+/// WORD. A 404 that says the sign-in is not taken was made for nobody: it
+/// goes the sign-in's road like any other answer that says so, and is no
+/// word on the door. Told by what the refusal carries, never read out of
+/// its sentence.
+fn no_text_door(unanswered: &anyhow::Error) -> bool {
+    unanswered
+        .downcast_ref::<QueryRefused>()
+        .is_some_and(|refused| refused.status.as_u16() == 404 && !refused.of_the_sign_in())
+}
 
 /// What a refusal of `/login` says (gofractally/psibase#2441).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,6 +792,7 @@ impl Node {
             authority,
             client: builder.build()?,
             token: Held::default(),
+            nobody: false,
             doors: Default::default(),
         })
     }
@@ -606,6 +815,18 @@ impl Node {
             token: Held::default(),
             ..self.clone()
         }
+    }
+
+    /// This client WHERE NOBODY IS SIGNED IN (`nobody`), or where somebody
+    /// is. It decides one thing: what becomes of a SUCCESS that came with
+    /// the node's sign ([`Node::not_taken`]). The sign says that the
+    /// answer was made for nobody. To a person that is no answer; where
+    /// nobody is signed in the asker is nobody, and it is theirs. A
+    /// refusal is read alike for both. (Not [`Node::as_nobody`], which
+    /// sends no token: a guest sends a guest's.)
+    pub fn asked_by_nobody(mut self, nobody: bool) -> Node {
+        self.nobody = nobody;
+        self
     }
 
     pub fn root_host(&self) -> &str {
@@ -632,9 +853,16 @@ impl Node {
     }
 
     fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        self.with_the_token(request).0
+    }
+
+    /// `request` with the token held now, and WHETHER IT CARRIES ONE, from
+    /// one look at the holder: what a 401 says depends on it
+    /// ([`Node::not_taken`]).
+    fn with_the_token(&self, request: reqwest::RequestBuilder) -> (reqwest::RequestBuilder, bool) {
         match self.token.get() {
-            Some(token) => request.bearer_auth(token),
-            None => request,
+            Some(token) => (request.bearer_auth(token), true),
+            None => (request, false),
         }
     }
 
@@ -719,7 +947,9 @@ impl Node {
     /// How `service` takes a query, asked of it once: its `/pql-schema` is
     /// a schema, or it has none (not found, or a file that is no schema)
     /// and takes text. Whether it was asked just now. A request that did
-    /// not reach the service decides nothing.
+    /// not reach the service decides nothing. Nor does a refusal: with
+    /// the node's sign it is the sign-in's, and the error a read's is
+    /// ([`QueryRefused`]); a 401 or 403 with none is text this time.
     pub async fn door(&self, service: &str) -> Result<(crate::pql::Door, bool)> {
         if let Some(door) = self.doors.known(service) {
             return Ok((door, false));
@@ -732,13 +962,32 @@ impl Node {
             .authorized(self.client.get(self.url(service, "/pql-schema")?))
             .send()
             .await?;
+        let status = reply.status();
+        // A REFUSAL THAT CARRIES THE NODE'S SIGN is the node's word about
+        // the token the request went with, not about the door: the
+        // sign-in's, as a read's is ([`QueryRefused::of_the_sign_in`]).
+        // AT THE DOOR THE SIGN ALONE DECIDES ([`Node::passed_over`]): an
+        // answer with no sign is "text this time" below, and the request
+        // that follows it is classified as every read's is
+        // ([`Node::not_taken`]). A success that came with the sign is
+        // read as every other: a schema is the same for everybody.
+        if !status.is_success() && self.passed_over(&reply) {
+            let body = reply.bytes().await?;
+            return Err(QueryRefused {
+                service: service.to_string(),
+                status,
+                words: query_refused_words(status.as_u16(), &body),
+                not_taken: true,
+            }
+            .into());
+        }
         // A node that refuses this caller the path (a guest, who may ask
         // some services' `/graphql` and nothing else of them) has not
         // said: text this time, and asked again the next.
-        if matches!(reply.status().as_u16(), 401 | 403) {
+        if matches!(status.as_u16(), 401 | 403) {
             return Ok(crate::pql::Door::Text);
         }
-        let found = reply.status().is_success();
+        let found = status.is_success();
         let bytes = reply.bytes().await?;
         let door = match crate::pql::published(&bytes).filter(|_| found) {
             Some(schema) => crate::pql::Door::Pql(schema),
@@ -829,7 +1078,8 @@ impl Node {
     /// it was pql only: `history`). So the text goes to `/graphql`: the
     /// service's own door where it has one, otherwise the node's, which
     /// compiles it and says why it does not. Only where there is no text
-    /// door at all is the refusal this host's, in the compiler's words.
+    /// door at all ([`no_text_door`]) is the refusal this host's, in the
+    /// compiler's words.
     async fn text_door(
         &self,
         service: &str,
@@ -846,7 +1096,7 @@ impl Node {
             )
             .await
         {
-            Err(unanswered) if unanswered.to_string().contains("query refused (404 ") => {
+            Err(unanswered) if no_text_door(&unanswered) => {
                 Ok(psibase_client_plugin::stamp::Stamped {
                     body: crate::pql::not_compiled(why),
                     block: None,
@@ -889,25 +1139,80 @@ impl Node {
                 )
                 .body(body),
         };
-        let reply = self.authorized(request).send().await?;
+        let (request, carried) = self.with_the_token(request);
+        let reply = request.send().await?;
         let status = reply.status();
+        let not_taken = self.not_taken(&reply, carried);
         let block = stamp_of(reply.headers());
         let body = reply.bytes().await?.to_vec();
-        if !status.is_success() {
+        // A SUCCESS THAT CAME WITH THE SIGN IS NO ANSWER FOR A PERSON: a
+        // node that serves everybody answered the query as nobody's, and
+        // what it gave was not made for who asked. Where nobody is signed
+        // in the asker is nobody, and it is theirs.
+        if !status.is_success() || (not_taken && !self.nobody) {
             // (The plain words: of a run that failed the refusal's, refusal.rs.)
             return Err(QueryRefused {
                 service: service.to_string(),
                 status,
                 words: query_refused_words(status.as_u16(), &body),
+                not_taken,
             }
             .into());
         }
         Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }
 
+    /// WHETHER AN ANSWER SAYS THAT THE SIGN-IN IS NOT TAKEN, as the
+    /// browser's host reads it (the Supervisor's `notTaken`), one rule in
+    /// both. It carries the node's sign ([`Node::passed_over`]), on
+    /// whatever status. OR THE REQUEST CARRIED NO TOKEN (`carried`) AND
+    /// THE ANSWER IS 401: such a request can get no sign, and there the
+    /// node's 401 says "sign in", as it always did. A 403 to a request
+    /// with no token is the answerer's own word, as every status is to a
+    /// request that carried one.
+    fn not_taken(&self, reply: &reqwest::Response, carried: bool) -> bool {
+        self.passed_over(reply) || (!carried && reply.status().as_u16() == 401)
+    }
+
+    /// WHETHER AN ANSWER SAYS THAT THE TOKEN ITS REQUEST WENT WITH WAS
+    /// PASSED OVER: it carries the node's sign ([`says_passed_over`]), on
+    /// whatever status, in any header of that name it has. AND IT IS AN
+    /// ANSWER OF THIS NETWORK'S OWN ([`Node::is_of_the_network`]). This
+    /// client follows no redirect ([`no_redirect`],
+    /// gofractally/psibase#3457), so the answer read here is the one of
+    /// the address asked. That an answer of a host outside the network is
+    /// no word of the node's is held here all the same: it is the rule of
+    /// the sign, not of the road.
+    fn passed_over(&self, reply: &reqwest::Response) -> bool {
+        self.is_of_the_network(reply.url())
+            && reply
+                .headers()
+                .get_all(PASSED_OVER_HEADER)
+                .iter()
+                .any(|challenges| challenges.to_str().is_ok_and(says_passed_over))
+    }
+
+    /// Whether `url` is an address of this network AS THIS CLIENT REACHES
+    /// IT ([`Node::url`]): the node's scheme and port, and the root's host
+    /// or a service's under it.
+    fn is_of_the_network(&self, url: &Url) -> bool {
+        let root = self.root_host();
+        let under_the_root = |host: &str| {
+            host == root
+                || host
+                    .strip_suffix(root)
+                    .is_some_and(|service| service.ends_with('.'))
+        };
+        url.scheme() == self.api.scheme()
+            && url.port_or_known_default() == self.api.port_or_known_default()
+            && url.host_str().is_some_and(under_the_root)
+    }
+
     /// An app's file with the tag its site gives it, unless it is still
     /// what `etag` names (the node's 304): then `None`, and nothing was
-    /// sent but headers.
+    /// sent but headers. A status that is no success, or a success that
+    /// came with the node's sign where somebody is signed in (as a
+    /// query's answer: [`Node::send_query`]): [`FileRefused`].
     pub async fn fetch_if_changed(
         &self,
         service: &str,
@@ -921,12 +1226,19 @@ impl Node {
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
-        let reply = self.authorized(request).send().await?;
+        let (request, carried) = self.with_the_token(request);
+        let reply = request.send().await?;
         if reply.status().as_u16() == 304 {
             return Ok(None);
         }
-        if !reply.status().is_success() {
-            bail!("{service}{path}: {}", reply.status());
+        let not_taken = self.not_taken(&reply, carried);
+        if !reply.status().is_success() || (not_taken && !self.nobody) {
+            return Err(FileRefused {
+                file: format!("{service}{path}"),
+                status: reply.status(),
+                not_taken,
+            }
+            .into());
         }
         let etag = reply
             .headers()
@@ -1063,7 +1375,7 @@ impl Node {
     /// reply is the list ([`crate::checkers::list_of_reply`]: status 200,
     /// said to be bytes), or which way there is none
     /// ([`crate::checkers::NoList`]). Two read it: a signing
-    /// ([`Node::checkers`], which unpacks the body), and a client plugin
+    /// ([`Node::checkers`], which reads the body), and a client plugin
     /// that asks the host for the list (the host service `key_checkers`),
     /// which is handed the bytes as they are.
     pub async fn checkers_asked(&self) -> Result<Vec<u8>, crate::checkers::NoList> {
@@ -1100,7 +1412,8 @@ impl Node {
     /// ([`crate::checkers::Checkers`]), as this node answers them: what the
     /// claim of a key no record holds names its checker by. The one
     /// request ([`Node::checkers_asked`]), made just before every signing,
-    /// and its body unpacked; nothing is kept: the next signing asks again.
+    /// and its body read ([`crate::checkers::of_reply`]); nothing is kept:
+    /// the next signing asks again.
     ///
     /// No answer, or one that is not the table, is WHY THERE IS NONE, in
     /// words ([`crate::checkers::NO_CHECKERS`] begins them). That is no
@@ -1108,7 +1421,7 @@ impl Node {
     /// table ([`crate::checker::ForClaim`]) and nowhere else.
     pub async fn checkers(&self) -> Result<crate::checkers::Checkers, String> {
         let reply = self.checkers_asked().await;
-        crate::checkers::Checkers::of_reply(reply.as_deref()).map_err(|why| format!("{why:#}"))
+        crate::checkers::of_reply(reply.as_deref()).map_err(|why| format!("{why:#}"))
     }
 
     /// WHAT A SIGNER READS FOR ITS KEY'S CLAIM just before it signs for
@@ -2205,6 +2518,44 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         )
     }
 
+    /// THE REQUEST THAT OPENS THE EVENT SOCKET NAMES NO PAGE: it carries
+    /// no `Origin`. That is what keeps this client outside the rule
+    /// between two apps' hosts. A node holds what a socket asks to that
+    /// rule where the request that opened the socket named an origin, and
+    /// asks nothing of a client that named none: no query of this
+    /// client's is refused by it, and no socket of its closed for it
+    /// (gofractally/psibase#3424). THE FAULT: an `Origin` written in
+    /// `connect_events`.
+    #[tokio::test]
+    async fn the_request_that_opens_the_event_socket_names_no_origin() {
+        let (sockets, mut far_ends) = tokio::sync::mpsc::unbounded_channel();
+        let play = |_: &str, _: &[u8]| ("404 Not Found", String::new(), Vec::new());
+        let (node, _, requests) = node_playing_with_sockets(play, Some(sockets)).await;
+        let _socket = node.connect_events().await.unwrap();
+        let _far_end = far_ends.recv().await;
+        let request = String::from_utf8_lossy(&requests.lock().unwrap()[0]).to_string();
+        let head: Vec<&str> = request
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .collect();
+        // The header lines of a name, as they were sent.
+        let named = |name: &str| -> Vec<&str> {
+            let is = |line: &&str| {
+                let found = line.split(':').next().unwrap_or_default();
+                found.trim().eq_ignore_ascii_case(name)
+            };
+            head.iter().skip(1).copied().filter(is).collect()
+        };
+        assert_eq!(
+            (
+                head.first().copied(),
+                named("sec-websocket-key").len(),
+                named("origin")
+            ),
+            (Some("GET /subscribe HTTP/1.1"), 1, Vec::<&str>::new())
+        );
+    }
+
     /// A plugin's query goes to the door of its content type on the
     /// service's own host, as the signed-in user, and its answer comes back
     /// as it is with the block it was read at: GraphQL text to `/graphql`
@@ -2773,13 +3124,14 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// asked for the keys the account's record holds, once, and then for
     /// the network's key checkers, once: the signer is handed both as the
     /// node gave them, so that its key's claim names the checker the
-    /// record holds beside that key (here: not the default one of the
-    /// key's type; and the node, one of before the change, gives no key
-    /// checkers: a key the record holds is signed in with all the same).
+    /// record holds beside that key (here: the hash of code no checker of
+    /// the tests' network holds; and the node, one of before the change,
+    /// gives no key checkers: a key the record holds is signed in with all
+    /// the same).
     #[tokio::test]
     async fn a_login_asks_for_the_head_once_and_is_signed_for_no_block_under_the_heads_pair() {
         use crate::checker::tests::{
-            bytes_of, is_record_asked, number, pem, r1, record_answer, record_holding, RECORD_LINE,
+            bytes_of, is_record_asked, made_up, pem, r1, record_answer, record_holding, RECORD_LINE,
         };
         use crate::checkers::tests::CHECKERS_LINE;
         let user = AccountNumber::from_exact("alice").unwrap();
@@ -2789,7 +3141,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             ..a_signing_head()
         };
         let key = r1(0x11);
-        let record = record_holding(&pem(&key), "verify-br1");
+        let record = record_holding(&pem(&key), "code B");
         let (node, seen, whole) = node_playing(move |line, request| match line {
             HEAD_LINE => head_answer(&head),
             "POST /login HTTP/1.1" => (
@@ -2834,7 +3186,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                         setup: 70_000
                     },
                 },
-                Ok(number(psibase::VERIFY_BR1))
+                Ok(made_up("code B"))
             )]
         );
         assert_eq!(
@@ -2856,7 +3208,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn a_login_sent_again_names_the_checker_the_node_gives_when_it_is_formed() {
         use crate::checker::tests::{
-            bytes_of, id, is_record_asked, number, pem, r1, record_answer, record_holding,
+            bytes_of, hash, is_record_asked, made_up, pem, r1, record_answer, record_holding,
             NO_RECORD,
         };
         use crate::checkers::tests::{
@@ -2873,8 +3225,8 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         for (records, tables) in [
             (
                 [
-                    record_holding(&pem(&key), "verify-r1"),
-                    record_holding(&pem(&key), "verify-br1"),
+                    record_holding(&pem(&key), "code A"),
+                    record_holding(&pem(&key), "code B"),
                 ],
                 [
                     the_standard_checkers().to_vec(),
@@ -2930,9 +3282,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             [
                 (
                     Ok("t0ken".to_string()),
-                    vec![number(psibase::VERIFY_R1), number(psibase::VERIFY_BR1)]
+                    vec![made_up("code A"), made_up("code B")]
                 ),
-                (Ok("t0ken".to_string()), vec![id(R1_HOLDS), id(P384_HOLDS)]),
+                (
+                    Ok("t0ken".to_string()),
+                    vec![hash(R1_HOLDS), hash(P384_HOLDS)]
+                ),
             ]
         );
     }
@@ -2998,7 +3353,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         use crate::checker::tests::{
             pem, r1, record_answer, record_holding, the_question_for, RECORD_LINE,
         };
-        let record = record_holding(&pem(&r1(0x11)), "verify-br1");
+        let record = record_holding(&pem(&r1(0x11)), "code B");
         let (mut node, seen, whole) = node_playing(move |_, _| record_answer(record.clone())).await;
         node.token = Held::of(Some("alices-session".into()));
         node.stored_keys(AccountNumber::from_exact("alice").unwrap())
@@ -3039,21 +3394,21 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     ///
     /// THE VECTOR'S ANSWER, PLAYED AS THE NODE'S, COMES OUT AS WHAT THE
     /// TERMINAL THEN SIGNS BY AND SAYS: for each key the record was written
-    /// with, its claim names the 8 bytes written beside that key, and the
-    /// log says the place it stands at; for the account with no record a
-    /// key is no record's, the log says so, and its claim names the code
-    /// its type's default checker holds now.
+    /// with, its claim names the hash written beside that key, all 32
+    /// bytes, and the log says the place it stands at; for the account
+    /// with no record a key is no record's, the log says so, and its claim
+    /// names the code its type's default checker holds now.
     ///
     /// THE FAULT: another account asked about; what stands beside one key
-    /// claimed for another (the last case holds another id beside its owner
-    /// key than beside its active key).
+    /// claimed for another (the last case holds another hash beside its
+    /// owner key than beside its active key).
     #[tokio::test]
     async fn the_record_is_asked_and_read_as_the_running_service_was_asked_and_answered() {
         use crate::checker::tests::{
-            bytes_of, hex, id, r1, record_answer, the_account_of, the_vectors_cases, unhex,
+            bytes_of, hash, hex, r1, record_answer, the_account_of, the_vectors_cases, unhex,
         };
         use crate::checkers::tests::{table, the_standard_checkers, R1_HOLDS};
-        // What the terminal makes of a key: the 8 bytes its claim names
+        // What the terminal makes of a key: the 32 bytes its claim names
         // (hex), and what its log says of where they were taken from.
         type Claimed = Result<(String, String), String>;
         let (mut posted, mut asked) = (Vec::new(), Vec::new());
@@ -3084,7 +3439,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             let keys = match record.is_null() {
                 true => vec![(
                     r1(0x11),
-                    hex(&id(R1_HOLDS)),
+                    hex(&hash(R1_HOLDS)),
                     format!("the claim's checker for {account}: no record holds this key"),
                 )],
                 false => {
@@ -3125,7 +3480,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn a_node_that_answers_nobody_401_is_asked_once_more_as_a_guest_and_never_again() {
         use crate::checker::tests::{
-            bytes_of, is_record_asked, number, pem, r1, record_answer, record_holding, RECORD_LINE,
+            bytes_of, is_record_asked, made_up, pem, r1, record_answer, record_holding, RECORD_LINE,
         };
         const GUEST_LINE: &str = "POST /guest-login HTTP/1.1";
         fn guests_token() -> (&'static str, String, Vec<u8>) {
@@ -3144,7 +3499,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         }
         let alice = AccountNumber::from_exact("alice").unwrap();
         let key = r1(0x11);
-        let record = record_holding(&pem(&key), "verify-br1");
+        let record = record_holding(&pem(&key), "code B");
         let (node, seen, whole) = node_playing(move |line, request| {
             let as_guest = String::from_utf8_lossy(request)
                 .to_ascii_lowercase()
@@ -3167,7 +3522,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         assert_eq!(
             (names, seen.lock().unwrap().clone()),
             (
-                Ok(number(psibase::VERIFY_BR1)),
+                Ok(made_up("code B")),
                 vec![
                     RECORD_LINE.to_string(),
                     GUEST_LINE.to_string(),
@@ -3333,7 +3688,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn what_a_signer_reads_for_its_claim_is_asked_of_the_node_anew_for_every_signing() {
         use crate::checker::tests::{
-            bytes_of, id, is_record_asked, r1, record_answer, NO_RECORD, RECORD_LINE,
+            bytes_of, hash, is_record_asked, r1, record_answer, NO_RECORD, RECORD_LINE,
         };
         use crate::checkers::tests::{checkers_answer, holds, CHECKERS_LINE, P384_HOLDS, R1_HOLDS};
         let alice = AccountNumber::from_exact("alice").unwrap();
@@ -3357,7 +3712,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         assert_eq!(
             (named, seen.lock().unwrap().clone()),
             (
-                vec![id(R1_HOLDS), id(P384_HOLDS)],
+                vec![hash(R1_HOLDS), hash(P384_HOLDS)],
                 vec![
                     RECORD_LINE.to_string(),
                     CHECKERS_LINE.to_string(),
@@ -3788,5 +4143,317 @@ mod login_tests {
         // It is never broadcast and names no block; its budget is stated when it is signed.
         assert_eq!(first.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);
         assert_eq!((first.tapos.refBlockIndex, first.tapos.claimBudget), (0, 0));
+    }
+}
+
+/// The node's sign that a token was passed over
+/// (gofractally/psibase#3440).
+#[cfg(test)]
+mod passed_over_tests {
+    use super::*;
+
+    /// The sign as the node writes it (packages/local/XHttp,
+    /// `passedOverValue`).
+    const SIGN: &str = "Bearer error=\"invalid_token\"";
+
+    /// THE SIGN IS READ AS ONE MEMBER OF THE LIST OF CHALLENGES, the
+    /// members parted by the commas that stand outside quoted strings, as
+    /// the browser's host reads it (the lines of the Supervisor's
+    /// `passed-over.test.ts`): each line is a value of the header an
+    /// answer may carry, and whether it holds the sign. THE FAULT: the
+    /// whole value compared with the sign, which misses it beside another
+    /// challenge; the list cut at every comma, or an escaped quote taken
+    /// for the end of its string, which takes the sign's words out of
+    /// another challenge's quoted string; the scheme compared by its case.
+    #[test]
+    fn the_sign_is_one_member_of_the_challenges_and_nothing_inside_a_quoted_string() {
+        let lines = [
+            // The sign, alone and as one member of the list
+            (SIGN.to_string(), true),
+            (format!("Basic realm=\"up\", {SIGN}"), true),
+            (format!("Bearer realm=\"psibase\", {SIGN}"), true),
+            (format!("{SIGN}, Basic realm=\"up\""), true),
+            ("bearer error=\"invalid_token\"".to_string(), true),
+            ("BEARER   error=\"invalid_token\"".to_string(), true),
+            (format!(" Basic realm=\"a, b\" ,\t{SIGN}\t "), true),
+            (format!("Basic realm=\"a \\\" b\", {SIGN}"), true),
+            // Not it
+            (String::new(), false),
+            ("Bearer realm=\"psibase\"".to_string(), false),
+            ("Bearer error=\"insufficient_scope\"".to_string(), false),
+            ("Basic error=\"invalid_token\"".to_string(), false),
+            ("NotBearer error=\"invalid_token\"".to_string(), false),
+            ("error=\"invalid_token\"".to_string(), false),
+            ("Bearer error=\"invalid_token\" x".to_string(), false),
+            ("Bearer error=invalid_token".to_string(), false),
+            (
+                "Basic realm=\"up, Bearer error=\"invalid_token\"".to_string(),
+                false,
+            ),
+            (
+                "Basic realm=\"a \\\", Bearer error=\"invalid_token\"".to_string(),
+                false,
+            ),
+        ];
+        let read = lines.clone().map(|(challenges, _)| {
+            let says = says_passed_over(&challenges);
+            (challenges, says)
+        });
+        assert_eq!(read, lines);
+    }
+
+    /// ONLY AN ADDRESS OF THE NETWORK AS THIS CLIENT REACHES IT is one
+    /// whose answer is read for the sign: the node's scheme and port, and
+    /// the root's host or a service's under it. THE FAULT: a host that
+    /// only ends as the root does, another port under the same name, or
+    /// another scheme, taken for the network's own.
+    #[test]
+    fn only_an_address_of_the_network_as_this_client_reaches_it_is_the_networks_own() {
+        let node = Node::new("http://psibase.localhost:8080/", None, None, false).unwrap();
+        let lines = [
+            ("http://shop.psibase.localhost:8080/graphql", true),
+            ("http://psibase.localhost:8080/common/checkers", true),
+            ("http://outside.localhost:8080/elsewhere", false),
+            ("http://notpsibase.localhost:8080/graphql", false),
+            ("http://psibase.localhost.example:8080/graphql", false),
+            ("http://shop.psibase.localhost:8081/graphql", false),
+            ("https://shop.psibase.localhost:8080/graphql", false),
+        ];
+        let read = lines.map(|(address, _)| {
+            let url = Url::parse(address).unwrap();
+            (address, node.is_of_the_network(&url))
+        });
+        assert_eq!(read, lines);
+    }
+
+    /// The sign as a header line of an answer; and after a challenge a
+    /// server in front wrote first, in a header of its own.
+    const ONE: &str = "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n";
+    const TWO: &str =
+        "WWW-Authenticate: Basic realm=\"up\"\r\nWWW-Authenticate: Bearer error=\"invalid_token\"\r\n";
+
+    /// THE SIGN ON AN ANSWER OF A HOST OUTSIDE THE NETWORK IS NOT THE
+    /// NODE'S, held where the sign is read ([`Node::passed_over`]). One
+    /// listener answers whatever it is asked 401 with the sign's words
+    /// (every name under `localhost` is this machine), and this node's
+    /// own client asks it under two hosts: a service's, and one outside
+    /// the network. No request of the product reaches the second: the
+    /// client follows no redirect (gofractally/psibase#3457) and every
+    /// address it asks is the network's ([`Node::url`]), so the test asks
+    /// it itself. Each line: the host, whether its answer carries the
+    /// sign's words, and whether this node reads them as its sign. The
+    /// two answers carry the same words; only the one of the network's
+    /// own host says that the token was passed over. THE FAULT: the sign
+    /// read on an answer whatever its address: a server outside the
+    /// network ends a person's session at this terminal and has her key
+    /// sign a sign-in, by whatever road hands its answer on.
+    #[tokio::test]
+    async fn the_sign_on_an_answer_of_a_host_outside_the_network_is_not_the_nodes() {
+        let serves = |_: &str, _: &[u8]| {
+            (
+                "401 Unauthorized",
+                ONE.to_string(),
+                b"sign in again".to_vec(),
+            )
+        };
+        let (node, _, _) = tests::node_playing(serves).await;
+        let port = node.api.port().expect("a test's listener has a port");
+        let mut read = Vec::new();
+        for host in ["shop.psibase.localhost", "outside.localhost"] {
+            let reply = node
+                .client
+                .get(format!("http://{host}:{port}/graphql"))
+                .send()
+                .await
+                .unwrap();
+            let carries = reply
+                .headers()
+                .get(PASSED_OVER_HEADER)
+                .and_then(|challenges| challenges.to_str().ok())
+                .is_some_and(says_passed_over);
+            read.push((host, carries, node.passed_over(&reply)));
+        }
+        assert_eq!(
+            read,
+            [
+                ("shop.psibase.localhost", true, true),
+                ("outside.localhost", true, false)
+            ]
+        );
+    }
+
+    /// WHAT AN ANSWER IS, for a query and for an app's file, BY ITS
+    /// STATUS, THE NODE'S SIGN, WHETHER THE REQUEST CARRIED A TOKEN, AND
+    /// WHETHER ANYBODY IS SIGNED IN. Each line: the query's outcome (its
+    /// sentence, and whether it is the sign-in's) and the file's (its
+    /// sentence, whether it is the sign-in's, and whether it is "no
+    /// answer about the file").
+    ///
+    /// A TOKEN SENT, SOMEBODY SIGNED IN. Without the sign a 401 and a 403
+    /// are refusals like any other and not the sign-in's; for a file they
+    /// are no answer about the file, as a 500 is, and a 404 is one. With
+    /// the sign every status is the sign-in's: a refusal keeps its own
+    /// sentence, and the 200 of a node that serves everybody is no answer
+    /// and reads that the network no longer takes the sign-in. The sign
+    /// is found in whichever header of its name the answer has. NO TOKEN
+    /// SENT: a 401 is the sign-in's, a 403 is not. NOBODY SIGNED IN: the
+    /// 200 with the sign is the answer, and the file is given; a 401 with
+    /// the sign is the sign-in's as for anybody.
+    ///
+    /// THE FAULT: a status read as the sign-in's where a token went; the
+    /// sign read on a refusal alone, so that nobody's answer is handed to
+    /// a person; only the first header of the name read; a 401 to a
+    /// request with no token read as the answerer's word, or a 403 as the
+    /// sign-in's; a guest kept from the answer made for nobody; a site's
+    /// own refusal of a file read as "there is none"; a refusal told in
+    /// the sign-in's sentence.
+    #[tokio::test]
+    async fn what_an_answer_is_by_its_status_the_sign_the_token_sent_and_who_is_signed_in() {
+        let (sent, none) = (Some("the-session"), None);
+        let mut found = Vec::new();
+        for (name, token, nobody, status, head) in [
+            ("401", sent, false, "401 Unauthorized", ""),
+            ("403", sent, false, "403 Forbidden", ""),
+            ("404", sent, false, "404 Not Found", ""),
+            ("500", sent, false, "500 Internal Server Error", ""),
+            ("200", sent, false, "200 OK", ""),
+            ("401, the sign", sent, false, "401 Unauthorized", ONE),
+            ("404, the sign", sent, false, "404 Not Found", ONE),
+            ("200, the sign", sent, false, "200 OK", ONE),
+            ("200, the sign second", sent, false, "200 OK", TWO),
+            ("401, no token", none, false, "401 Unauthorized", ""),
+            ("403, no token", none, false, "403 Forbidden", ""),
+            ("401, the sign, nobody", sent, true, "401 Unauthorized", ONE),
+            ("200, the sign, nobody", sent, true, "200 OK", ONE),
+        ] {
+            let serves = move |_: &str, _: &[u8]| (status, head.to_string(), b"not yours".to_vec());
+            let (mut node, _, _) = tests::node_playing(serves).await;
+            node.token = Held::of(token.map(str::to_string));
+            let node = node.asked_by_nobody(nobody);
+            let query = match node
+                .send_query("shop", "application/octet-stream", vec![1])
+                .await
+            {
+                Ok(_) => ("answered".to_string(), None),
+                Err(error) => (
+                    error.to_string(),
+                    error
+                        .downcast_ref::<QueryRefused>()
+                        .map(QueryRefused::of_the_sign_in),
+                ),
+            };
+            let file = match node.fetch_if_changed("shop", "/cli/cli.wasm", None).await {
+                Ok(_) => ("given".to_string(), None),
+                Err(error) => (
+                    error.to_string(),
+                    error.downcast_ref::<FileRefused>().map(|refused| {
+                        (refused.of_the_sign_in(), no_answer_about_the_file(&error))
+                    }),
+                ),
+            };
+            found.push((name, query, file));
+        }
+        // A refusal, in its own sentence: whether it is the sign-in's,
+        // and whether, for a file, it is no answer about the file.
+        let refused = |name, status: &str, sign_ins: bool, not_now: bool| {
+            (
+                name,
+                (
+                    format!("shop: query refused ({status}): not yours"),
+                    Some(sign_ins),
+                ),
+                (
+                    format!("shop/cli/cli.wasm: {status}"),
+                    Some((sign_ins, not_now)),
+                ),
+            )
+        };
+        // A success made for nobody, where somebody is signed in.
+        let nobodys = |name| {
+            (
+                name,
+                (
+                    "shop: the network no longer takes this sign-in".to_string(),
+                    Some(true),
+                ),
+                (
+                    "shop/cli/cli.wasm: the network no longer takes this sign-in".to_string(),
+                    Some((true, true)),
+                ),
+            )
+        };
+        let theirs = |name| {
+            (
+                name,
+                ("answered".to_string(), None),
+                ("given".to_string(), None),
+            )
+        };
+        assert_eq!(
+            found,
+            [
+                refused("401", "401 Unauthorized", false, true),
+                refused("403", "403 Forbidden", false, true),
+                refused("404", "404 Not Found", false, false),
+                refused("500", "500 Internal Server Error", false, true),
+                theirs("200"),
+                refused("401, the sign", "401 Unauthorized", true, true),
+                refused("404, the sign", "404 Not Found", true, true),
+                nobodys("200, the sign"),
+                nobodys("200, the sign second"),
+                refused("401, no token", "401 Unauthorized", true, true),
+                refused("403, no token", "403 Forbidden", false, true),
+                refused("401, the sign, nobody", "401 Unauthorized", true, true),
+                theirs("200, the sign, nobody")
+            ]
+        );
+    }
+
+    /// A 404 AT THE TEXT DOOR THAT SAYS THE SIGN-IN IS NOT TAKEN IS NO
+    /// WORD ON THE DOOR. A service publishes a pql schema, and a text
+    /// that schema does not have goes to its `/graphql`. Answered 404 of
+    /// the answerer's own, there is no text door: the refusal is this
+    /// host's, in the compiler's words, and the read is answered here.
+    /// Answered 404 WITH THE NODE'S SIGN, the read is the sign-in's, as
+    /// on any other status; and a 500 is the service's refusal. THE
+    /// FAULT: the sign-in's road not taken because the status was 404, a
+    /// person reading "does not meet the service's schema" under a
+    /// sign-in that ended; every refusal at the text door read as "there
+    /// is no text door".
+    #[tokio::test]
+    async fn a_404_at_the_text_door_with_the_sign_is_the_sign_ins_and_no_word_on_the_door() {
+        use crate::pql::tests::schema_of_root;
+        use psibase_client_plugin::host;
+        let mut found = Vec::new();
+        for (name, status, head) in [
+            ("404", "404 Not Found", ""),
+            ("404, the sign", "404 Not Found", ONE),
+            ("500", "500 Internal Server Error", ""),
+        ] {
+            let serves = move |line: &str, _: &[u8]| match line {
+                "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
+                _ => (status, head.to_string(), b"not here".to_vec()),
+            };
+            let (mut node, _, _) = tests::node_playing(serves).await;
+            node.token = Held::of(Some("the-session".into()));
+            let read = match node
+                .read("forum", host::GRAPHQL, b"{ nothing }".to_vec())
+                .await
+            {
+                Ok(_) => Ok("answered here"),
+                Err(error) => Err(error
+                    .downcast_ref::<QueryRefused>()
+                    .map(|refused| (refused.status.as_u16(), refused.of_the_sign_in()))),
+            };
+            found.push((name, read));
+        }
+        assert_eq!(
+            found,
+            [
+                ("404", Ok("answered here")),
+                ("404, the sign", Err(Some((404, true)))),
+                ("500", Err(Some((500, false))))
+            ]
+        );
     }
 }

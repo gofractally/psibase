@@ -16,7 +16,7 @@
 //! custom sections and with the node's own two after everything it holds
 //! (`stack_meter::with_costs`, under `EngineHandle::compile_metered`). So
 //! a module with such a section is compiled and runs as the module without
-//! it. The stored bytes, and the id of the code, are those of the module
+//! it. The stored bytes, and the hash of the code, are those of the module
 //! as its author wrote it.
 //!
 //! And two things more that the same inquiry mended: no code writes the

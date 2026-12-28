@@ -417,6 +417,14 @@ TEST_CASE("json: any JSON passes through with its number text", "[json]")
 
 TEST_CASE("json: a signed transaction holds its transaction as an object", "[json]")
 {
+   // A claim names its code by the whole hash of the code: 32 bytes, which
+   // are 64 hex digits in the text.
+   Checksum256 code;
+   code.fill(0xc5);
+   // The digits are `C5` 32 times.
+   std::string codeHex;
+   for (int i = 0; i < 32; ++i)
+      codeHex += "C5";
    Transaction trx{
        .tapos   = {.expiration    = TimePointSec{Seconds{1700000000}},
                    .flags         = 0,
@@ -426,28 +434,30 @@ TEST_CASE("json: a signed transaction holds its transaction as an object", "[jso
                           .service = AccountNumber{"tokens"},
                           .method  = MethodNumber{"credit"},
                           .rawData = {1, 2, 0x7f}}},
-       .claims  = {Claim{.service = AccountNumber{"verify-k1"}, .rawData = {5, 6}}},
+       .claims  = {Claim{.verifier = code, .rawData = {5, 6}}},
    };
-   constexpr std::string_view trxText =
+   const std::string trxText =
        R"({"tapos":{"expiration":"2023-11-14T22:13:20Z","flags":0,"refBlockIndex":7,"claimBudget":35243},)"
        R"("actions":[{"sender":"alice","service":"tokens","method":"credit","rawData":"01027F"}],)"
-       R"("claims":[{"service":"verify-k1","rawData":"0506"}]})";
+       R"("claims":[{"verifier":")" +
+       codeHex + R"(","rawData":"0506"}]})";
    CHECK(psio::to_ijson(trx) == trxText);
    CHECK(psio::to_pssz(psio::from_ijson<Transaction>(trxText)) == psio::to_pssz(trx));
 
    SignedTransaction signedTrx{.transaction = psio::shared_pssz<Transaction>{trx},
                                .proofs      = {{7, 7}}};
    const std::string signedText =
-       R"({"transaction":)" + std::string{trxText} + R"(,"proofs":["0707"],"subjectiveData":null})";
+       R"({"transaction":)" + trxText + R"(,"proofs":["0707"],"subjectiveData":null})";
    CHECK(psio::to_ijson(signedTrx) == signedText);
    CHECK(psio::to_pssz(psio::from_ijson<SignedTransaction>(signedText)) ==
          psio::to_pssz(signedTrx));
    // `subjectiveData` may be left out; lower-case hex is read.
    CHECK(psio::to_pssz(psio::from_ijson<SignedTransaction>(
-             R"({"transaction":)" + std::string{trxText} + R"(,"proofs":["0707"]})")) ==
+             R"({"transaction":)" + trxText + R"(,"proofs":["0707"]})")) ==
          psio::to_pssz(signedTrx));
-   CHECK(psio::to_pssz(psio::from_ijson<Claim>(R"({"service":"verify-k1","rawData":"0a0B"})")) ==
-         psio::to_pssz(Claim{AccountNumber{"verify-k1"}, {0x0a, 0x0b}}));
+   CHECK(psio::to_pssz(psio::from_ijson<Claim>(R"({"verifier":")" + codeHex +
+                                               R"(","rawData":"0a0B"})")) ==
+         psio::to_pssz(Claim{code, {0x0a, 0x0b}}));
    // The hex of the packed transaction, which the legacy JSON held, is not
    // the member's text any more.
    const std::string legacy =
@@ -458,6 +468,12 @@ TEST_CASE("json: a signed transaction holds its transaction as an object", "[jso
        reread<Transaction>(
            R"({"tapos":{"expiration":"2023-11-14T22:13:20Z","refBlockIndex":7,"claimBudget":1},"actions":[],"claims":[]})") ==
        R"(error: json: missing required member "flags" of Tapos)");
+   // The hash is all 32 bytes: fewer or more digits are no hash, and an
+   // account's name is none.
+   CHECK(rejects<Claim>(R"({"verifier":"C5C5C5C5C5C5C5C5","rawData":""})"));
+   CHECK(rejects<Claim>(R"({"verifier":")" + codeHex + R"(C5","rawData":""})"));
+   CHECK(rejects<Claim>(R"({"verifier":"verify-k1","rawData":""})"));
+   CHECK(rejects<Claim>(R"({"service":"verify-k1","rawData":""})"));
    // Account names are strict: one text per account.
-   CHECK(rejects<Claim>(R"({"service":"Verify-Sig","rawData":""})"));
+   CHECK(rejects<AccountNumber>(R"("Verify-Sig")"));
 }

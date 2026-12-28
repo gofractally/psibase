@@ -1,9 +1,8 @@
-// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK (README,
-// decision 45; the owner, 2026-12-12: an outside link "may only open your
-// installed app or direct you to the app store, after install it can
-// redirect you to the link's destination"). Nothing here touches the page,
-// so that it is tested without a browser. Who calls it: main.ts, `show` and
-// "carried".
+// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK: an outside
+// link opens an installed app or sends the person to the app store, and
+// after the install the place the link named is opened. Nothing here
+// touches the page, so that it is tested without a browser. Who calls it:
+// main.ts, `show` and "carried".
 //
 // WHY. Opening an app in the dock lets it run as the person (decision 2;
 // Supervisor `seedFromDock`): its page is framed at once, entered as the
@@ -63,8 +62,8 @@ export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: stri
  * settings"): it is in nobody's list and needs no adding. No name decides it, and an account somebody else made, of
  * whatever name, has another owner and gets the dock's plain line.
  *
- * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it
- * (README, decision 45), and this changes nothing for it. `standing`: the chain's answer about the account, as kept
+ * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it,
+ * and this changes nothing for it. `standing`: the chain's answer about the account, as kept
  * for the account the dock is open as; undefined: not asked, or it could not be asked, which is never "it is".
  *
  * EXCEPT AN APP A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF (`offered`: roles-hooks.ts `menuOffers`). The store's
@@ -253,8 +252,8 @@ export type AskState = {
  *
  * THE SAME TWO QUESTIONS, IN THE SAME ORDER AS FOR A PAGE, and that order is the rule:
  *   "store"  the store has not said whether it lists the owning app. NOT YET SAID IS NOT "NOT LISTED": the dock
- *            knows of the store's list only what the store has named to it since it started (the account's own
- *            apps, a page of the list that was read, the featured ones, an app asked about by name). The chain
+ *            knows of the store's list only what the store has named to it since it started (a page of the list
+ *            that was read, the featured ones, an app asked about by name). The chain
  *            asked alone would frame an app the store lists, which the person has not added, wherever the
  *            producers speak for its account: the door around the gate (`mayPutOnTop`). Also while an asking about
  *            it is on its way (`storeAsking`): that is not "it does not list it" either.
@@ -357,8 +356,8 @@ export const atListing = (route: string, app: string): boolean => {
 };
 
 /**
- * WHETHER TO GO ON to what was kept: the account's list, read again from the store, now has exactly the app the
- * dock was keeping the place for, the store is still what is in front, and the account is the one it was kept for.
+ * WHETHER TO GO ON to what was kept: the account's own list, as it is known now, has the app the dock was keeping
+ * the place for, the store is still what is in front, and the account is the one it was kept for.
  */
 export const mayGoOn = (carried: (Carried & { who: string }) | undefined, now: { who: string | null; active: string | undefined; inDock: (app: string) => boolean }): carried is Carried & { who: string } =>
     !!carried && carried.who === now.who && now.active === STORE_APP && now.inDock(carried.app);
@@ -510,6 +509,35 @@ export const carriedWords = (at: { app: string; path: string; name: string; aske
 };
 
 /**
+ * "ADD TO HOME", THE DOCK'S OWN PRESS IN THAT LINE, before "Not now": an app is put on the home screen by the home
+ * screen, in the dock's own document. WHAT THE PRESS DOES IS THE HOME SCREEN'S OWN "Add" (grid.ts `added`: the app at
+ * the end of the account's list, one write of its settings); the dock then goes on to the place it kept, by the
+ * account's list as it always does (`mayGoOn`). ONLY THE PERSON'S PRESS ON IT ADDS: an address, a link or a page's
+ * message brings the line up and can do no more.
+ * `label`: what the press is called for somebody who hears the page, with the app in it, its account first
+ * (`namedApp`).
+ * NO PRESS for an app the store does not list (`listed` false).
+ * `cant`: why it cannot be added NOW, by what this device knows (add-field.ts `cantAdd`). The press is then drawn as
+ * not offered (the button's own `disabled`), and the reason is said beside it.
+ */
+export const carriedAdd = (of: { app: string; name: string; listed: boolean; cant: string | undefined }): { press: string; label: string; cant?: string } | undefined =>
+    !of.listed ? undefined : { press: "Add to Home", label: `Add ${namedApp(of.app, of.name)} to Home`, ...(of.cant === undefined ? {} : { cant: of.cant }) };
+
+/**
+ * WHICH APP A PRESS ON "Add to Home" ADDS; undefined: none, and the press does nothing. THE APP OF THE DOCK'S OWN
+ * RECORD (`carried`): nothing the press carries, and nothing a page or an address said, names it. ONLY WHERE THE
+ * PRESS IS OFFERED FOR THAT APP NOW (`offered`: `carriedAdd`, asked again at the press): not where the line has no
+ * such press, nor where it says why the app cannot be added (a press there would write the list as it is, and that
+ * would make the network's starting grid the account's own list with nothing added). AND NOT WHILE THE LINE IS HELD
+ * (`held`: it came up a moment ago at somebody else's bidding, main.ts `holdCarried`; a key's press as a pointer's).
+ */
+export const carriedPress = (carried: Pick<Carried, "app"> | undefined, now: { offered: (app: string) => { cant?: string } | undefined; held: boolean }): string | undefined => {
+    if (!carried || now.held) return undefined;
+    const offered = now.offered(carried.app);
+    return !offered || offered.cant !== undefined ? undefined : carried.app;
+};
+
+/**
  * NOBODY IS SIGNED IN (main.ts `showVisitor`: an app's page is framed for a visitor as for anybody).
  *
  * WHAT THE PAGE IS TOLD at its hello: who is signed in to the dock, and whether the dock's supervisor carries its
@@ -644,10 +672,11 @@ export const sendingWords = (name: string): { said: string; hint: string } => ({
 });
 
 /**
- * WHETHER THE STORE'S PAGE TAKES NO PRESS FOR A MOMENT as it comes up with the dock's line (main.ts `CARRIED_HOLD`):
- * when something other than the person's own press on the dock brought it up (an address, another app's page, the
- * app leaving the list, a page of the network's own that did not come up: "silent"), whoever did chose the moment,
- * and a press already on its way must not land on the store's "Add". As for an approval page (`ASK_HOLD_MS`).
+ * WHETHER THE STORE'S PAGE, AND THE LINE'S OWN "Add to Home", TAKE NO PRESS FOR A MOMENT as the store's page comes up
+ * with the dock's line (main.ts `holdCarried`): when something other than the person's own press on the dock brought
+ * it up (an address, another app's page, the app leaving the list, a page of the network's own that did not come up:
+ * "silent"), whoever did chose the moment, and a press already on its way must not land on the store's "Add", nor on
+ * "Add to Home" (`carriedPress`). As for an approval page (`ASK_HOLD_MS`).
  */
 export const holdsPresses = (carried: Pick<Carried, "how">): boolean => carried.how !== "pressed";
 

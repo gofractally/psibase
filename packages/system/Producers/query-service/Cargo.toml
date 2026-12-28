@@ -1,0 +1,38 @@
+# The query service of `producers`: what the Producers package holds as
+# the account `producers+1` (the top build's `cargo_psibase_service`). A
+# workspace of its own, beside the service's (../service-rs), whose tables
+# and counting it reads by path.
+[package]
+name = "r-producers"
+description = "Query service of producers: the set in force and the pending one, the candidates, the producers' open decisions and how the last ended"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase = { path = "../../../../rust/psibase", version = "0.29.0" }
+psibase_service = { path = "../../../../rust/psibase_service", version = "0.29.0" }
+psibase_macros = { path = "../../../../rust/psibase_macros", version = "0.29.0" }
+producers-core = { path = "../core", version = "0.29.0" }
+producers-service = { path = "../service-rs", version = "0.29.0" }
+serde = { version = "1.0.208", features = ["derive"] }
+async-graphql = "=7.0.17"
+
+# The tests read answers as JSON and register a key with its proof.
+[dev-dependencies]
+serde_json = "1.0"
+p256 = { version = "0.13", features = ["ecdsa", "pem", "ecdsa-core"] }
+# The Producers app's client plugin, linked into the tests and played
+# against the chain by the client-state audit (src/tests/picture.rs).
+producers-client-plugin = { path = "../client-plugin", version = "0.29.0" }
+client-state-audit = { path = "../../../user/ClientStateAudit", version = "0.29.0" }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true
+codegen-units = 1

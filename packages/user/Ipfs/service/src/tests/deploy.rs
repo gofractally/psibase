@@ -94,9 +94,9 @@ fn code_form(module: &[u8]) -> (u32, Vec<u8>) {
     (module.len() as u32, psibase::code_not_compressed(module))
 }
 
-/// The chain's id of the code of `module` in that form: the SHA-256 of the
+/// The hash of the code of `module` in that form: the SHA-256 of the
 /// stream, which is what a consent names and what the account's row holds.
-fn code_id(module: &[u8]) -> [u8; 32] {
+fn code_hash(module: &[u8]) -> [u8; 32] {
     core::sha256(&code_form(module).1)
 }
 
@@ -194,7 +194,7 @@ fn code_files() -> Vec<CodeFile> {
 }
 
 fn auth(who: AccountNumber, account: AccountNumber, code: &[u8]) -> Action {
-    setcode::Wrapper::pack_from(who).authCode(account, code_id(code), 0, 0)
+    setcode::Wrapper::pack_from(who).authCode(account, code_hash(code), 0, 0)
 }
 
 fn deploy(who: AccountNumber, folder: &str, site: bool) -> Action {
@@ -461,24 +461,24 @@ fn one_transaction_sets_the_code_of_an_account_and_of_its_query_service_from_a_f
         ],
     );
     // EACH CHANGE IS PROVEN, by the account's key: the hash of each wasm, the id of the site folder.
-    assert_eq!(code_events(&chain, alice), vec![code_id(&service1)]);
-    assert_eq!(code_events(&chain, query), vec![code_id(&query1)]);
+    assert_eq!(code_events(&chain, alice), vec![code_hash(&service1)]);
+    assert_eq!(code_events(&chain, query), vec![code_hash(&query1)]);
     assert_eq!(site_events(&chain, alice), vec![site_now(&chain, alice)]);
     // ... and told to who is looking.
     let (code, site) = ui_events(&chain);
     assert_eq!(
         code,
-        vec![(alice, code_id(&service1)), (query, code_id(&query1))]
+        vec![(alice, code_hash(&service1)), (query, code_hash(&query1))]
     );
     assert_eq!(site, vec![(alice, site_now(&chain, alice))]);
     assert_eq!(
         code_of(&chain, alice),
-        Some(code_id(&service1)),
+        Some(code_hash(&service1)),
         "the account runs the folder's server/service.wasm"
     );
     assert_eq!(
         code_of(&chain, query),
-        Some(code_id(&query1)),
+        Some(code_hash(&query1)),
         "its sub-account +1 runs the folder's server/query.wasm"
     );
     assert_eq!(
@@ -551,7 +551,7 @@ fn a_consent_is_used_up_by_one_set_code_and_is_gone_with_its_transaction(
             deploy(alice, "/v1", true),
         ],
     );
-    assert_eq!(code_of(&chain, alice), Some(code_id(&service1)));
+    assert_eq!(code_of(&chain, alice), Some(code_hash(&service1)));
     assert_eq!(front_page(&chain, APP), "<p>pages 1</p>");
 
     // The account itself still sets its own code directly, as before; and nobody else does.
@@ -565,7 +565,7 @@ fn a_consent_is_used_up_by_one_set_code_and_is_gone_with_its_transaction(
         )
         .get()
         .unwrap();
-    assert_eq!(code_of(&chain, alice), Some(code_id(&service2)));
+    assert_eq!(code_of(&chain, alice), Some(code_hash(&service2)));
     Ok(())
 }
 
@@ -580,27 +580,31 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
 
     let not_yours = "only the account itself, or the primary account of a sub-account";
     // bob consents for alice, and for alice's sub-account: refused.
-    let fault =
-        refused(setcode::Wrapper::push_from(&chain, bob).authCode(alice, code_id(&service1), 0, 0));
-    assert!(fault.contains(not_yours), "{fault}");
-    let fault =
-        refused(setcode::Wrapper::push_from(&chain, bob).authCode(query, code_id(&query1), 0, 0));
-    assert!(fault.contains(not_yours), "{fault}");
-    // alice consents for bob's sub-account, and for bob: refused.
-    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(
-        bob.with_subaccount(Subaccount(1)),
-        code_id(&query1),
+    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(
+        alice,
+        code_hash(&service1),
         0,
         0,
     ));
     assert!(fault.contains(not_yours), "{fault}");
     let fault =
-        refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob, code_id(&query1), 0, 0));
+        refused(setcode::Wrapper::push_from(&chain, bob).authCode(query, code_hash(&query1), 0, 0));
+    assert!(fault.contains(not_yours), "{fault}");
+    // alice consents for bob's sub-account, and for bob: refused.
+    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(
+        bob.with_subaccount(Subaccount(1)),
+        code_hash(&query1),
+        0,
+        0,
+    ));
+    assert!(fault.contains(not_yours), "{fault}");
+    let fault =
+        refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob, code_hash(&query1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
     // A sub-account does not consent for its primary.
     let fault = refused(setcode::Wrapper::push_from(&chain, query).authCode(
         alice,
-        code_id(&service1),
+        code_hash(&service1),
         0,
         0,
     ));
@@ -644,7 +648,7 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(
             deploy(alice, "/v1", true),
         ],
     );
-    assert_eq!(code_of(&chain, query), Some(code_id(&query1)));
+    assert_eq!(code_of(&chain, query), Some(code_hash(&query1)));
     Ok(())
 }
 
@@ -671,7 +675,11 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
         ],
     );
     let (code1, query_code) = (code_of(&chain, alice), code_of(&chain, query));
-    let (hash1, hash3, query_hash) = (code_id(&service1), code_id(&service3), code_id(&query1));
+    let (hash1, hash3, query_hash) = (
+        code_hash(&service1),
+        code_hash(&service3),
+        code_hash(&query1),
+    );
     let site1 = site_now(&chain, alice);
     ui_events(&chain);
 
@@ -741,7 +749,7 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
         "pages and code change together or not at all"
     );
     let trace =
-        setcode::Wrapper::push_from(&chain, alice).authCode(alice, code_id(&service3), 0, 0);
+        setcode::Wrapper::push_from(&chain, alice).authCode(alice, code_hash(&service3), 0, 0);
     assert!(trace.trace.error_text().is_none());
     released(
         &chain,
@@ -751,7 +759,7 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
     );
     assert_eq!(
         (code_of(&chain, alice), code_of(&chain, query)),
-        (Some(code_id(&service3)), query_code)
+        (Some(code_hash(&service3)), query_code)
     );
     assert_eq!(front_page(&chain, APP), "<p>pages 3</p>");
     let site3 = site_now(&chain, alice);
@@ -908,7 +916,7 @@ fn a_code_file_a_transaction_cannot_read_is_refused_in_words_and_what_deploy_is_
     released(&chain, alice, "/v1", actions);
     assert_eq!(
         (code_of(&chain, alice), code_of(&chain, query)),
-        (Some(code_id(&service1)), Some(code_id(&query1)))
+        (Some(code_hash(&service1)), Some(code_hash(&query1)))
     );
     assert_eq!(front_page(&chain, APP), "<p>pages 1</p>");
     every_count_is_exact(&chain, "after the chunk was put again");
@@ -1175,7 +1183,7 @@ fn a_code_file_of_more_than_one_chunk_is_read_whole_and_is_skipped_when_it_is_wh
     );
     assert_eq!(
         code_of(&chain, alice),
-        Some(code_id(&large)),
+        Some(code_hash(&large)),
         "the code's hash is of the stream that holds the file's bytes, all of them, in order"
     );
     assert_eq!(front_page(&chain, APP), "<p>pages 1</p>");
@@ -1203,14 +1211,14 @@ fn a_direct_set_code_is_proven_and_told_and_no_path_changes_a_site(
         .setCode(bob, 0, 0, one.len() as u32, code_form(&one).1.into())
         .get()?;
     chain.finish_block();
-    assert_eq!(code_events(&chain, bob), vec![code_id(&one)]);
-    assert_eq!(ui_events(&chain).0, vec![(bob, code_id(&one))]);
+    assert_eq!(code_events(&chain, bob), vec![code_hash(&one)]);
+    assert_eq!(ui_events(&chain).0, vec![(bob, code_hash(&one))]);
     // The same code again is no change.
     setcode::Wrapper::push_from(&chain, bob)
         .setCode(bob, 0, 0, one.len() as u32, code_form(&one).1.into())
         .get()?;
     chain.finish_block();
-    assert_eq!(code_events(&chain, bob), vec![code_id(&one)]);
+    assert_eq!(code_events(&chain, bob), vec![code_hash(&one)]);
     setcode::Wrapper::push_from(&chain, bob)
         .setCode(bob, 0, 0, two.len() as u32, code_form(&two).1.into())
         .get()?;
@@ -1221,7 +1229,7 @@ fn a_direct_set_code_is_proven_and_told_and_no_path_changes_a_site(
     chain.finish_block();
     assert_eq!(
         code_events(&chain, bob),
-        vec![code_id(&one), code_id(&two), [0u8; 32]]
+        vec![code_hash(&one), code_hash(&two), [0u8; 32]]
     );
     assert_eq!(
         code_events(&chain, alice),
@@ -1567,7 +1575,7 @@ fn auth_as(
     vm_type: u8,
     vm_version: u8,
 ) -> Action {
-    setcode::Wrapper::pack_from(who).authCode(account, code_id(code), vm_type, vm_version)
+    setcode::Wrapper::pack_from(who).authCode(account, code_hash(code), vm_type, vm_version)
 }
 
 fn set_code(
@@ -1613,7 +1621,7 @@ fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_car
         ),
         None
     );
-    assert_eq!(code_of(&chain, alice), Some(code_id(&one)));
+    assert_eq!(code_of(&chain, alice), Some(code_hash(&one)));
     // 0 in the consent and the default by its number in setCode (and the other way round): the same version.
     assert_eq!(
         transact(
@@ -1640,9 +1648,9 @@ fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_car
     assert_eq!(
         code_set_events(&chain, alice),
         vec![
-            (code_id(&one), 0, default),
-            (code_id(&two), 0, default),
-            (code_id(&three), 0, default)
+            (code_hash(&one), 0, default),
+            (code_hash(&two), 0, default),
+            (code_hash(&three), 0, default)
         ]
     );
 
@@ -1701,7 +1709,7 @@ fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_car
     assert!(fault.contains(not_this), "{fault}");
     assert_eq!(
         code_of(&chain, alice),
-        Some(code_id(&three)),
+        Some(code_hash(&three)),
         "nothing was set"
     );
     // The version it names: set, and the event says which.
@@ -1718,7 +1726,7 @@ fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_car
     chain.finish_block();
     assert_eq!(
         code_set_events(&chain, alice).last(),
-        Some(&(code_id(&four), 0, 1))
+        Some(&(code_hash(&four), 0, 1))
     );
     // The same code under the other version is a change of code: a consent for it, and its own event.
     assert_eq!(
@@ -1734,7 +1742,7 @@ fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_car
     chain.finish_block();
     assert_eq!(
         code_set_events(&chain, alice).last(),
-        Some(&(code_id(&four), 0, 0))
+        Some(&(code_hash(&four), 0, 0))
     );
     Ok(())
 }

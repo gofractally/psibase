@@ -1,14 +1,14 @@
-//! The built service, run as the node runs a verify service: `verifySys`
-//! in verify mode with the signed hash, the claim and the proof, and
-//! nothing else. (The rules themselves are held to the published vectors in
+//! The built service, run as the node runs the code of a claim: by its
+//! hash, `verifySys` in verify mode with the signed hash, the claim and the
+//! proof, and nothing else. (The rules themselves are held to the published vectors in
 //! ../../core/tests/vectors.rs.)
 
 use p384::ecdsa::signature::Signer;
 use p384::ecdsa::{Signature, SigningKey};
 use psibase::services::auth_sig::{self, KeySpec, SubjectPublicKeyInfo};
 use psibase::{
-    account, code_key, AccountNumber, Action, Chain, CodeRow, DbId, MethodNumber, Push, RunMode,
-    ServiceWrapper, SignedTransaction, Transaction,
+    account, code_key, AccountNumber, Chain, CodeRow, DbId, Push, RunMode, ServiceWrapper,
+    SignedTransaction, Transaction,
 };
 
 const SERVICE: AccountNumber = account!("verify-384");
@@ -30,25 +30,21 @@ fn spki(point: &[u8]) -> Vec<u8> {
 
 /// What the service answered: nothing, or the text it refused with.
 ///
-/// In verify mode the node finds code by its id and never by an account
+/// In verify mode the node finds code by its hash and never by an account
 /// (a claim's code, doc/consensus/claims-build.md, 3.2): so the action and
-/// the claim name the id of the code the service's account holds on this
-/// chain, read from the chain. The account's number in that place is
-/// refused before any code runs.
+/// the claim name the hash of the code the service's account holds on
+/// this chain, read from the chain. The library forms the action
+/// (`make_verify`); one that names an account is refused before any code
+/// runs.
 fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Option<String> {
     let checker = chain
-        .code_id_of(SERVICE)
+        .code_hash_of(SERVICE)
         .expect("the verify service holds code on this chain");
-    let claim = psibase::key_claim(checker, key);
+    let claim = psibase::key_claim(&checker, key);
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
-        Action {
-            sender: AccountNumber::default(),
-            service: claim.service,
-            method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(*id, claim, proof.to_vec())).into(),
-        },
+        psibase::make_verify(id, &claim, proof),
     );
     trace
         .error
@@ -129,19 +125,11 @@ fn time_of_a_verification(chain: psibase::Chain) -> Result<(), psibase::Error> {
     };
     let count: u32 = count.parse().unwrap();
     let run = |service: AccountNumber, key: &[u8], proof: &[u8]| {
-        // (by the id of the service's code, as in `verify`)
+        // (by the hash of the service's code, as in `verify`)
         let checker = chain
-            .code_id_of(service)
+            .code_hash_of(service)
             .expect("the verify service holds code on this chain");
-        let action = || {
-            let claim = psibase::key_claim(checker, key);
-            Action {
-                sender: AccountNumber::default(),
-                service: claim.service,
-                method: MethodNumber::from("verifySys"),
-                rawData: psio::to_pssz(&(ID, claim, proof.to_vec())).into(),
-            }
-        };
+        let action = || psibase::make_verify(&ID, &psibase::key_claim(&checker, key), proof);
         // (the first run compiles or loads the module)
         assert!(chain
             .run_action(RunMode::VERIFY, true, action())
@@ -240,10 +228,10 @@ fn r1_key(seed: u8) -> (p256::ecdsa::SigningKey, KeySpec) {
 /// what a key signs for it: what the chain answered, nothing or its
 /// refusal.
 ///
-/// The claim names the code that checks the key by the id of that code,
+/// The claim names the code that checks the key by the hash of that code,
 /// read from the chain (never the checker account's number); the header
 /// states the budget for one check by the verifier of the key's type (a
-/// need goes by the type of a key, never by an id); and the key signs the
+/// need goes by the type of a key, never by code); and the key signs the
 /// hash over the id of the block the header names and the transaction's
 /// id.
 fn transact_signed(

@@ -134,6 +134,37 @@ impl Node {
         Ok(reply["data"].clone())
     }
 
+    /// THE HASH OF THE CODE THE ACCOUNT `verify-rly` HOLDS ON THIS CHAIN:
+    /// what a relay claim for this chain names, to be checked by that
+    /// code (doc/consensus/claims-build.md, 5.6, place 1). Read as a
+    /// signer reads the code of a checker that is not one of a key's
+    /// type (3.4, row 3): `setcode`'s query of the account's code row,
+    /// which must be there, carry the flag `isVerify`, a hash that is
+    /// not zero and `vmType` 0. Read each time a transaction is formed,
+    /// never kept: the account may be given other code.
+    async fn relay_checker(&self) -> anyhow::Result<[u8; 32]> {
+        let account = relay_core::VERIFY_RELAY;
+        let asked = self
+            .query(
+                "setcode",
+                &format!("code(account: \"{account}\") {{ codeHash vmType flags }}"),
+            )
+            .await
+            .with_context(|| format!("the code of `{account}` on the receiving chain"))?;
+        let code = &asked["code"];
+        let is_verify = code["flags"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|flag| flag == "isVerify"));
+        if code.is_null() || !is_verify || code["vmType"] != 0 {
+            bail!("the receiving chain has no verify service `{account}`: nothing there checks a relay proof");
+        }
+        let held = hash(&code["codeHash"], "hash of code")?;
+        if held == [0; 32] {
+            bail!("the receiving chain's `{account}` holds no code: nothing there checks a relay proof");
+        }
+        Ok(held)
+    }
+
     /// Pushes a transaction and waits for its trace. `Err` carries the
     /// chain's own words when it refused.
     async fn push(&self, signed: &SignedTransaction) -> anyhow::Result<Value> {
@@ -222,8 +253,6 @@ impl Carrier<'_> {
         proofs: Vec<(RelayClaim, RelayProof)>,
         actions: Vec<Action>,
     ) -> anyhow::Result<Value> {
-        let relayed: Vec<psibase::Claim> =
-            proofs.iter().map(|(claim, _)| claim.to_claim()).collect();
         let carried: Vec<Vec<u8>> = proofs
             .iter()
             .map(|(claim, proof)| ClaimProof::pack(claim, proof))
@@ -233,12 +262,18 @@ impl Carrier<'_> {
         // signed again, once, if that chain says the expiration is outside
         // its window (its head moved on between the reading and the push).
         psibase::with_one_resign(|| async {
-            // The own key's claim names the id of the code that checks it
-            // on the receiving chain: the one stored with the key in the
-            // account's record there, else the one the key type's checker
-            // account holds now. Read each time the transaction is formed
-            // (doc/consensus/claims-build.md, 3.4).
-            let mut claims = relayed.clone();
+            // Each relay claim names the code that checks it on the
+            // receiving chain by its hash: the code its `verify-rly`
+            // holds now. And the own key's claim names the hash of the
+            // code that checks it there: the one stored with the key in
+            // the account's record, else the one the key type's checker
+            // account holds now. Both are read each time the transaction
+            // is formed (doc/consensus/claims-build.md, 3.4; 5.6).
+            let checker = self.to.relay_checker().await?;
+            let mut claims: Vec<psibase::Claim> = proofs
+                .iter()
+                .map(|(claim, _)| claim.to_claim(&checker))
+                .collect();
             let signs_for = psibase::SignsFor::of_accounts(&[self.account], &[]);
             claims.extend(
                 psibase::get_key_claims(&self.to.root, &self.to.client, &own_key, &signs_for)

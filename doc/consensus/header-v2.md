@@ -480,11 +480,18 @@ A `Consensus` has two sides:
    differs from the current consensus on both sides is refused: "a change
    of consensus changes the producers or the verify services, not both".
 2. Every claim of `newConsensus` (each producer's `auth`, each
-   `finality` that is present, and `aggregateFinality`) names one of the
-   accounts in its `services`, or names no service (L4). Otherwise the
-   header is refused: "a producer's claim names a verify service the
-   chain does not have yet". This holds for a change of either side, so
-   a change of the services does not take away one that a claim names.
+   `finality` that is present, and `aggregateFinality`) names LISTED
+   CODE of its `services`, or names no code (L4). Listed code is an
+   entry of `vmType` 0 whose `codeHash` is the 32 bytes the claim has as
+   `verifier`: all 32 are compared, and nothing of the entry's account.
+   Otherwise the header is refused: "a producer's claim names a verify
+   service the chain does not have yet". (The words are from when a
+   claim named an account; they are kept, and say "verify service" of
+   listed code.) This holds for a change of either side, so a change of
+   the services does not take away code that a claim names. The rule is
+   in one place, the library's `Consensus::claims_are_listed`, and
+   which claims a record has is said in one place too
+   (`Consensus::claimed_code`).
 3. The first change of a chain is not held to 1 and 2: the change from
    the consensus with no producers that a chain starts with, which the
    chain's first block (block 2) announces. It sets both sides.
@@ -504,13 +511,13 @@ What a producer does so that it never makes such a block:
 | What is asked of a block | What the block does |
 |---|---|
 | A service writes the status row with a pending consensus whose services side is not the current one, in any block | the write fails: "a service does not write the verify services of a change: the node announces them from the state". One text in every block, whatever the put has on the producers' side: a put never writes the services side of a change |
-| ... whose claims name an account that is not one of the current verify services, or that the state no longer has as a verify service | the write fails with the text of 2 |
-| In the chain's first block, a service writes the status row with a pending consensus | it is asked what the put of any block is, in the same order and the same words (its current consensus has no verify services and no limits, and the node writes the services side of the first change where the block ends, from the state), with one difference: the claims of that put are not asked about: they name verify services the current consensus does not have yet (3) |
-| A service takes the verify flag from an account, or removes its code row, while a claim of the current consensus or of the pending one names it | the write fails: "a producer's claim names this verify service" |
+| ... whose claims name code that its own list does not have, or that no entry of the list HOLDS in the state as it is now: an entry holds a hash where it has that hash, the code row of its account has the verify flag, that hash and `vmType` 0, and a row of stored code of that hash is there | the write fails with the text of 2 |
+| In the chain's first block, a service writes the status row with a pending consensus | it is asked what the put of any block is, in the same order and the same words (its current consensus has no verify services and no limits, and the node writes the services side of the first change where the block ends, from the state), with one difference: the claims of that put are not asked about: they name code the current consensus does not list yet (3) |
+| Outside the chain's first block, a service writes or removes a code row or a row of stored code (a flag taken off, the code replaced, the `vmType` changed, the row removed), and after the write a hash that a claim of the current consensus or of the pending one names is held by no entry of that record's list | the write fails: "a producer's claim names this verify service". The rule is stated by its result and asked after every such write; an account may lose its flag or its code while another listed account holds the same code. The first block is not asked: no claim is in office there, and the claims of its change name code of a list that the node writes where the block ends |
 | A service writes the status row, and the put differs from the row before in anything but the pending consensus and the root of events of the header being built (the block's number, time, producer or any other member of that header; the head; the chain's id; the debug status), in any block | the write fails: "a service writes only the pending change and the root of events of the status row: the rest is the node's". The block's end forms the block's own header from the row. A service built before the row gained a member packs the row without it, and so is refused at every put until it is built again (`claims-build.md`, 4.3) |
 | A service writes the status row with a pending consensus that is not the row's as it was and whose block number is not the block's, in any block | the write fails: "a change of consensus is numbered for the block it is asked in". The block's number is the node's own, here and where it is asked whether a change is pending (L6): not the row's and not the put's. A change of another number was announced by no header, and a later block's start made it current |
 | A service removes the status row, in any block | the removal fails: "a service does not remove the status row". Each write of this table is held to the row as it was before the write, which the node wrote before any service of the block ran |
-| A service writes the status row, or outside the chain's first block takes the verify flag from an account or removes its code row, and the state has no status row (a state the node never makes, and with the row above no service does) | the write fails: "the state has no status row: the node writes one before any service runs" |
+| A service writes the status row, or outside the chain's first block writes or removes a code row or a row of stored code, and the state has no status row; or a service writes the status row, and the row that is there does not unpack (states the node never makes, and with the row above no service does) | the write fails: "the state has no status row: the node writes one before any service runs" |
 | The verify services of the state change (code set, flag set or cleared, the proof wasm configuration) in a block where a change is pending, or that is asked for a change of the producers | the block announces nothing of it. The first block after the pending change has ended compares the verify services of the whole state with the consensus and announces the difference, as a change of the services alone |
 | A change of the producers is asked of that first block, when it has a difference to announce | the write fails with the text of 1; asked again in a later block it is taken when the change of the services has ended |
 

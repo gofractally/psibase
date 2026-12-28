@@ -569,6 +569,28 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
             local.name()
         ));
     }
+    // A SET WITHOUT A SERVICE THE CHAIN NEEDS FROM ITS FIRST BLOCK, refused
+    // here as well, before there is a first block. `essential_services`
+    // says which those are: for a caller that boots a chain
+    // (`EssentialServices::with_key`), transact, the service that is sent
+    // the chain's first producers (`genesis_block_actions`), the one that
+    // sets the code of the packages after the first block, and the verify
+    // service of a key that signs blocks. A set that lacked one was made
+    // into transactions all the same and failed at the node, when its
+    // first block was pushed ("unknown service account: producers").
+    let missing = essential_services.missing_from(
+        service_packages
+            .iter()
+            .flat_map(|package| package.get_services().iter()),
+    );
+    if !missing.is_empty() {
+        let names: Vec<String> = missing.iter().map(|service| service.to_string()).collect();
+        return Err(anyhow::anyhow!(
+            "this set of packages cannot boot a chain: no package in it has {} {}, which a chain needs from its first block",
+            if names.len() == 1 { "the service" } else { "the services" },
+            names.join(", ")
+        ));
+    }
     let schemas = get_schemas(&mut service_packages[..]);
     validate_dependencies(service_packages, &schemas)?;
     let mut boot_transactions = vec![genesis_transaction(
@@ -929,8 +951,7 @@ mod tests {
     ///   it stands for THE PRODUCERS' STRONG THRESHOLD, and the producers'
     ///   service answers for it when enough producers authorize, each by
     ///   its own account: more than two thirds of them where the chain
-    ///   runs BFT, more than half where it runs CFT. (`producers+2` is the
-    ///   weak one, a third rounded up or one producer: not this.)
+    ///   runs BFT, more than half where it runs CFT.
     /// * no action of the boot gives either of the two another owner or
     ///   another auth service.
     ///
@@ -950,7 +971,7 @@ mod tests {
     fn transact_answers_to_root_and_root_to_the_producers_strong_threshold() {
         let producer: AccountNumber = "prod".parse().unwrap();
         let key = AnyPublicKey {
-            key: Claim {
+            key: crate::ClaimKey {
                 service: crate::KeyType::Secp256r1.verifier(),
                 rawData: vec![1, 2, 3].into(),
             },
@@ -1055,6 +1076,83 @@ mod tests {
             refused.to_string(),
             "XAdmin is a node service, not a chain package: it is installed on a node (psibase install --local) and cannot be part of a chain's boot"
         );
+    }
+
+    /// A SET WITHOUT A SERVICE A CHAIN NEEDS FROM ITS FIRST BLOCK IS REFUSED
+    /// BEFORE THERE IS A FIRST BLOCK, and each such service is named: one
+    /// of the three every boot requires (`EssentialServices::with_key`),
+    /// or the verify service of the key that signs blocks. A caller that
+    /// requires none (`EssentialServices::empty`) is asked for none.
+    ///
+    /// The fault: such a set was made into transactions all the same. A
+    /// boot's first block sends the chain's first producers to
+    /// `producers` whatever the set holds, so a set without that service
+    /// failed at the node, when its first block was pushed ("unknown
+    /// service account: producers").
+    #[test]
+    fn a_set_without_a_required_service_is_refused_before_the_first_block() {
+        let module: Vec<u8> = (0..2_000usize).map(|i| (i ^ (i >> 5)) as u8).collect();
+        let boot =
+            |essential: &EssentialServices, block_key: &Option<AnyPublicKey>, services: &[&str]| {
+                let mut packages: Vec<_> = services
+                    .iter()
+                    .enumerate()
+                    .map(|(n, service)| {
+                        package_of_services(&format!("Package{n}"), &[(*service, &module[..])])
+                    })
+                    .collect();
+                create_boot_transactions(
+                    block_key,
+                    &None,
+                    "prod".parse().unwrap(),
+                    false,
+                    TimePointSec::default(),
+                    &mut packages,
+                    essential,
+                    0,
+                )
+                .map(|_| ())
+                .map_err(|refusal| refusal.to_string())
+            };
+        let refusal = |which: &str| -> Result<(), String> {
+            Err(format!(
+                "this set of packages cannot boot a chain: no package in it has {which}, which a chain needs from its first block"
+            ))
+        };
+
+        let required = EssentialServices::with_key(&None);
+        let whole = ["transact", "producers", "setcode", "app"];
+        assert_eq!(boot(&required, &None, &whole), Ok(()));
+        // Without the service that is sent the chain's first producers:
+        assert_eq!(
+            boot(&required, &None, &["transact", "setcode", "app"]),
+            refusal("the service producers")
+        );
+        // Each one that is missing is named.
+        assert_eq!(
+            boot(&required, &None, &["producers", "app"]),
+            refusal("the services transact, setcode")
+        );
+
+        // With a key that signs blocks, its verify service is required too.
+        let verifier = crate::KeyType::Secp256r1.verifier();
+        let key = Some(AnyPublicKey {
+            key: Claim {
+                service: verifier,
+                rawData: vec![1, 2, 3, 4].into(),
+            },
+        });
+        let with_key = EssentialServices::with_key(&key);
+        assert_eq!(
+            boot(&with_key, &key, &whole),
+            refusal(&format!("the service {verifier}"))
+        );
+        let verifier_name = verifier.to_string();
+        let with_verifier = ["transact", "producers", "setcode", verifier_name.as_str()];
+        assert_eq!(boot(&with_key, &key, &with_verifier), Ok(()));
+
+        // A caller that requires nothing is asked for nothing.
+        assert_eq!(boot(&EssentialServices::empty(), &None, &["app"]), Ok(()));
     }
 
     /// A boot with a key leaves the producer on auth-sig, and it is with

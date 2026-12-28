@@ -14,6 +14,13 @@
 //! THE PLAYED NODE ANSWERS BY DOOR: the shop's cookie door, for a body that
 //! is the session cookie of thirty days, and nothing else. A request to any
 //! other address, and any other body, ends the test in words that name it.
+//!
+//! AND THE GIVE-UP OF A TOKEN THE NODE PASSED OVER (gofractally/psibase#3440:
+//! src/passed_over.rs, down to host:auth's `forget-passed-over`, which is the
+//! refusal's own lines of src/cookie.rs), in the same played world: the row
+//! that holds that very token is deleted, the node is asked nothing, the
+//! cookie and the app's user stand, and the log-in that follows offers the
+//! node the old token nowhere.
 
 // (`clear-session` is under tests/sign_out.rs.)
 #[allow(dead_code)]
@@ -21,6 +28,8 @@
 mod cookie;
 #[path = "../src/kept_token.rs"]
 mod kept_token;
+#[path = "../src/passed_over.rs"]
+mod passed_over;
 // (The log-in's refusal of one of the node's own services is under
 // tests/adopt.rs.)
 #[path = "../src/node_own.rs"]
@@ -218,6 +227,31 @@ impl Host for Played {
 
     fn not_an_app(&mut self, words: String) -> String {
         words
+    }
+}
+
+/// The give-up's two doors. EACH WRITES DOWN THAT IT WAS ASKED, and for
+/// what, so that a door asked once too often, or for another app, is read
+/// from what it wrote.
+impl passed_over::Host for Played {
+    /// (The played world knows the shop alone: nobody is logged in anywhere
+    /// else.)
+    fn current_user(&mut self, app: &str) -> Option<String> {
+        self.done
+            .push(format!("who is logged in to {app} is asked"));
+        if app == SHOP {
+            self.user.clone()
+        } else {
+            None
+        }
+    }
+
+    /// host:auth's own `forget-passed-over`, over the same store.
+    fn forget_passed_over(&mut self, user: &str, app: &str, token: &str) -> bool {
+        self.done.push(format!(
+            "host:auth is asked to give up {token}, kept for {user}"
+        ));
+        cookie::give_up(self, user, app, token)
     }
 }
 
@@ -500,6 +534,148 @@ fn a_refused_token_drops_only_the_row_that_holds_that_very_token() {
             rows: rows(&[(ALICE, "kept"), (BOB, "bobs")]),
             user: some(BOB),
             done: steps(&["the door is asked to set other: 403"]),
+        }
+    );
+}
+
+/// host:auth's `forget-passed-over` by itself: the node passed the token
+/// kept for alice over, on a request of the app's. THE FAULT: the row left
+/// (the dead token goes out again with every request the plugins make for
+/// the app); or the node asked (it has said that the token is no session:
+/// there is nothing to end, and the token is not sent once more); or the
+/// app's cookie or its user touched (the give-up is no sign-out).
+#[test]
+fn a_token_the_node_passed_over_is_given_up_and_the_node_is_asked_nothing() {
+    let mut played = shop(Some("old"), &[]);
+    let answer = cookie::give_up(&mut played, ALICE, SHOP, "old");
+    assert_eq!(
+        after(answer, played),
+        After {
+            answer: true,
+            cookie: some("bobs"),
+            rows: rows(&[(BOB, "bobs")]),
+            user: some(BOB),
+            done: steps(&["the token kept for alice is dropped"]),
+        }
+    );
+}
+
+/// THE FAULT: the give-up of ONE token deleting the row that holds ANOTHER
+/// (a token another tab was given in between, which the node was not asked
+/// about), or saying that it dropped a row where none is kept.
+#[test]
+fn giving_up_one_token_leaves_the_row_that_holds_another() {
+    let given_up = |kept: Option<&'static str>| {
+        let mut played = shop(kept, &[]);
+        let answer = cookie::give_up(&mut played, ALICE, SHOP, "old");
+        after(answer, played)
+    };
+    let left = |kept: &[(&str, &str)]| After {
+        answer: false,
+        cookie: some("bobs"),
+        rows: rows(kept),
+        user: some(BOB),
+        done: steps(&[]),
+    };
+    assert_eq!(
+        [given_up(Some("kept")), given_up(None)],
+        [
+            left(&[(ALICE, "kept"), (BOB, "bobs")]),
+            left(&[(BOB, "bobs")])
+        ]
+    );
+}
+
+/// host:login's `forget-passed-over-for` (src/passed_over.rs): the app and
+/// the token are given, the account is read. ALICE IS LOGGED IN TO THE SHOP,
+/// whose cookie and whose kept token are the one the node passed over; bob's
+/// token is kept there too. THE FAULT: the account taken from another app
+/// than the one named (the supervisor's own, say: another account's row
+/// would be compared, or none); or anything asked besides host:auth's one
+/// function (a door, a log-in, a log-out: the cookie and the app's user
+/// would not stand).
+#[test]
+fn the_give_up_is_for_the_account_logged_in_to_that_app_and_asks_host_auth_alone() {
+    let mut played = Played {
+        cookie: some("old"),
+        rows: rows(&[(ALICE, "old"), (BOB, "bobs")]),
+        user: some(ALICE),
+        ..shop(None, &[])
+    };
+    let answer = passed_over::give_up(&mut played, SHOP, "old");
+    assert_eq!(
+        after(answer, played),
+        After {
+            answer: true,
+            cookie: some("old"),
+            rows: rows(&[(BOB, "bobs")]),
+            user: some(ALICE),
+            done: steps(&[
+                "who is logged in to shop is asked",
+                "host:auth is asked to give up old, kept for alice",
+                "the token kept for alice is dropped",
+            ]),
+        }
+    );
+}
+
+/// THE FAULT: host:auth asked although nobody is logged in to the app (for
+/// an account of no name, or for whoever a row is kept for: a token would
+/// be dropped that no log-in at this app stands behind).
+#[test]
+fn with_nobody_logged_in_to_the_app_nothing_is_given_up_and_host_auth_is_not_asked() {
+    let mut played = Played {
+        cookie: None,
+        rows: rows(&[(ALICE, "old")]),
+        user: None,
+        ..shop(None, &[])
+    };
+    let answer = passed_over::give_up(&mut played, SHOP, "old");
+    assert_eq!(
+        after(answer, played),
+        After {
+            answer: false,
+            cookie: None,
+            rows: rows(&[(ALICE, "old")]),
+            user: None,
+            done: steps(&["who is logged in to shop is asked"]),
+        }
+    );
+}
+
+/// THE LOG-IN THAT FOLLOWS A GIVE-UP, in the state the give-up leaves: alice
+/// is still the shop's user, the shop's cookie is still the old token, and
+/// no token is kept for her. THE FAULT: a give-up that says it dropped the
+/// row and dropped nothing: the log-in offers the node the old token once
+/// more at the cookie door.
+#[test]
+fn after_the_give_up_the_log_in_offers_the_node_the_old_token_nowhere_and_is_signed_once() {
+    let mut played = Played {
+        cookie: some("old"),
+        rows: rows(&[(ALICE, "old")]),
+        user: some(ALICE),
+        sessions: vec!["new"],
+        ..shop(None, &[])
+    };
+    let given_up = passed_over::give_up(&mut played, SHOP, "old");
+    let answer = kept_token::login(&mut played, ALICE, SHOP);
+    assert_eq!(
+        after((given_up, answer), played),
+        After {
+            answer: (true, Ok(())),
+            cookie: some("new"),
+            rows: rows(&[(ALICE, "new")]),
+            user: some(ALICE),
+            done: steps(&[
+                "who is logged in to shop is asked",
+                "host:auth is asked to give up old, kept for alice",
+                "the token kept for alice is dropped",
+                "a new sign-in of alice is asked for",
+                "the door is asked to set new: 200",
+                "new is kept for alice",
+                "alice is the shop's user",
+                "alice is connected",
+            ]),
         }
     );
 }

@@ -60,7 +60,8 @@
 //! takes no hash from the node's list.
 //!
 //! A BLOCK's claim (a producer's key in the consensus record) is not of
-//! this file: it names the account of a verify service.
+//! this file: it names code of the record's own list, by the same 32
+//! bytes ([`crate::Consensus::claims_are_listed`]).
 
 use crate::{AccountNumber, Checksum256};
 

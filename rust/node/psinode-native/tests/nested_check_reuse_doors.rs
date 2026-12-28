@@ -53,15 +53,15 @@ fn the_three_counts_of_claim_runs_are_each_threads_own_and_summed_for_a_reader()
     let mut pair = Pair::new("nested-counts", Path::Produced);
     let direct = row_of(&checker(1, ACCEPT));
     let leaf = row_of(&checker(2, ACCEPT));
-    let mid = row_of(&calls(3, id_of(&leaf)));
-    let top = row_of(&calls(4, id_of(&mid)));
+    let mid = row_of(&calls(3, hash_of(&leaf)));
+    let top = row_of(&calls(4, hash_of(&mid)));
     let says_no = row_of(&checker(5, REFUSE));
     pair.block([&direct, &leaf, &mid, &top, &says_no].map(stores).to_vec());
     let claim = |row: &psibase::CodeByHashRow| {
         claims_trx(
             pair.slot(),
             ample(),
-            &[(id_of(row), b"a proof".to_vec())],
+            &[(hash_of(row), b"a proof".to_vec())],
             None,
         )
     };
@@ -119,7 +119,7 @@ fn the_three_counts_of_claim_runs_are_each_threads_own_and_summed_for_a_reader()
 
 /// (g) WHAT IS REMEMBERED IS BOUNDED IN BYTES AS WELL AS IN COUNT. A run
 /// that called other code is remembered with the codes it called, each
-/// as its id and the hash the id named, so runs are not all of one size.
+/// by its hash, so runs are not all of one size.
 /// A check may enter 64 codes at the most
 /// (`WasmConfigRow::MAX_EXECUTION_MEMORIES`), the claim's own and 63 it
 /// calls: the memory is filled with runs of that size. At no moment does
@@ -138,18 +138,18 @@ fn the_three_counts_of_claim_runs_are_each_threads_own_and_summed_for_a_reader()
 #[test]
 fn what_is_remembered_is_bounded_in_bytes_as_well_as_in_count() {
     const CALLED: usize = MOST_CALLED;
-    const AT_LEAST: usize = 32 + 40 * CALLED;
+    const AT_LEAST: usize = 32 + 32 * CALLED;
     let _one = one_at_a_time();
     let mut pair = Pair::new("nested-bytes", Path::Produced);
     forget_claim_runs();
     assert_eq!(holds(), Holds { runs: 0, bytes: 0 });
     let leaf = row_of(&checker(1, ACCEPT));
-    let top = row_of(&calls(2, id_of(&leaf)));
+    let top = row_of(&calls(2, hash_of(&leaf)));
     pair.block(vec![stores(&leaf), stores(&top)]);
     let trx = claims_trx(
         pair.slot(),
         ample(),
-        &[(id_of(&top), b"a proof".to_vec())],
+        &[(hash_of(&top), b"a proof".to_vec())],
         None,
     );
     let (token, ended) = pair.pre_check(&trx);
@@ -157,7 +157,7 @@ fn what_is_remembered_is_bounded_in_bytes_as_well_as_in_count() {
     let mut held = holds();
     assert_eq!(held.runs, 1);
     assert!(
-        held.bytes >= 32 + 40,
+        held.bytes >= 32 + 32,
         "its token and the one code it called"
     );
     let [with, without] = pair.checks(&trx, token);
@@ -165,9 +165,7 @@ fn what_is_remembered_is_bounded_in_bytes_as_well_as_in_count() {
     assert_eq!(with.result, without.result);
 
     // THE LARGEST RUNS, more of them than the bound in count
-    let called: Vec<Called> = (1..=CALLED as u64)
-        .map(|n| (n.to_le_bytes(), [n as u8; 32]))
-        .collect();
+    let called: Vec<Called> = (1..=CALLED as u8).map(|n| [n; 32]).collect();
     let mut started_over = None;
     for n in 0..=MAX_RUNS {
         remember(&no_runs_token(n as u64), Run::default(), Some(&called));

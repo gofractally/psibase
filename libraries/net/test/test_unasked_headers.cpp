@@ -212,6 +212,9 @@ TEST_CASE("headers nobody asked for leave nothing in the node's own database",
    header.blockNum       = commitBefore + 1000;
    header.producer       = AccountNumber{"nobody"};
    header.consensusState = light.stateHash;
+   // (every header has the root of the deployment tree: which root is not
+   // looked at where a header comes without its block)
+   header.deploymentRoot = Checksum256{};
    REQUIRE(chain.get_head_state()->info.header.consensusState == light.stateHash);
    const auto id   = BlockInfo{header}.blockId;
    const auto data = chars("bytes of the peer's choosing");
@@ -1047,6 +1050,46 @@ TEST_CASE("the headers of a snapshot since the last verified change are bounded"
    db.sharedState->addSystemContext(std::move(system));
 }
 
+// Every header has the root of the deployment tree
+// (doc/consensus/deployment-directory.md, section 2), also one that comes
+// without its block, on the way to a snapshot: a header without the root
+// is refused where it comes and is not the header the next one builds on.
+// The same header with a root is taken.
+TEST_CASE("a header that comes alone without the deployment root is refused", "[unasked-headers]")
+{
+   TEST_START(logger);
+   using Catch::Matchers::ContainsSubstring;
+   SingleNode<node_type> node({"a"});
+   auto&                 a     = node.nodes[0];
+   auto&                 chain = a.chain();
+   runFor(node.ctx, 5s);
+   REQUIRE(chain.commit_index() >= 4);
+   REQUIRE(peerIs<ConnectionStateReady>(a));
+   const auto  light = chain.light_validate();
+   BlockHeader header;
+   header.previous       = Checksum256{};
+   header.blockNum       = chain.commit_index() + 1000;
+   header.producer       = AccountNumber{"nobody"};
+   header.consensusState = light.stateHash;
+   REQUIRE(!header.deploymentRoot.has_value());
+   CHECK_THROWS_WITH(node.send(headerMessage(header, {})),
+                     ContainsSubstring("the header has no deploymentRoot"));
+   header.deploymentRoot = Checksum256{};
+   node.send(headerMessage(header, {}));
+   REQUIRE(peerIs<ConnectionStateReceiveFastForward>(a));
+   // (and the next one builds on it: the one that was refused left
+   // nothing to build on)
+   header.previous = BlockInfo{header}.blockId;
+   header.blockNum += 1;
+   node.send(headerMessage(header, {}));
+   auto without     = header;
+   without.previous = BlockInfo{header}.blockId;
+   without.blockNum += 1;
+   without.deploymentRoot.reset();
+   CHECK_THROWS_WITH(node.send(headerMessage(without, {})),
+                     ContainsSubstring("the header has no deploymentRoot"));
+}
+
 // A peer this node is receiving a snapshot from may send no header and no
 // part for snapshotReceiveIdle (30 s): then the node gives the peer up
 // (gofractally/psibase#2503). The time runs from when the handler of the
@@ -1075,6 +1118,9 @@ TEST_CASE("a peer whose snapshot transfer stops is dropped", "[unasked-headers][
    header.blockNum       = chain.commit_index() + 1000;
    header.producer       = AccountNumber{"nobody"};
    header.consensusState = light.stateHash;
+   // (every header has the root of the deployment tree: which root is not
+   // looked at where a header comes without its block)
+   header.deploymentRoot = Checksum256{};
    auto next = [&]
    {
       header.previous = BlockInfo{header}.blockId;
@@ -1143,6 +1189,9 @@ TEST_CASE("the idle time of a snapshot transfer and its parts", "[unasked-header
    header.blockNum       = chain.commit_index() + 1000;
    header.producer       = AccountNumber{"nobody"};
    header.consensusState = light.stateHash;
+   // (every header has the root of the deployment tree: which root is not
+   // looked at where a header comes without its block)
+   header.deploymentRoot = Checksum256{};
    const auto id         = BlockInfo{header}.blockId;
    auto       deadline   = [&] { return consensus.receive_idle_deadline(); };
 

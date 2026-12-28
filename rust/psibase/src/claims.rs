@@ -87,16 +87,6 @@ pub fn named_block(head: u32, ref_block_index: u8) -> Option<u32> {
     }
 }
 
-/// The id of verify code: the first 8 bytes of the hash of its code.
-pub type CodeId = [u8; 8];
-
-/// The id of the code whose hash is `code_hash`.
-pub fn code_id(code_hash: &Checksum256) -> CodeId {
-    let mut id = [0u8; 8];
-    id.copy_from_slice(&code_hash[..8]);
-    id
-}
-
 /// The claim for the key `key` (the DER bytes of its
 /// SubjectPublicKeyInfo), to be checked by the code whose hash is
 /// `checker`: all 32 bytes of the hash of that code as it is stored
@@ -108,40 +98,6 @@ pub fn key_claim(checker: &Checksum256, key: &[u8]) -> crate::Claim {
     crate::Claim {
         verifier: *checker,
         rawData: key.to_vec(),
-    }
-}
-
-/// Why code may not be stored under its id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodeIdRefusal {
-    /// The id is 8 zero bytes, which in a claim mean "no code".
-    Zero,
-    /// The id is bound to other code, for good.
-    Taken,
-}
-
-impl std::fmt::Display for CodeIdRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            CodeIdRefusal::Zero => "the code's id is zero, which names no code",
-            CodeIdRefusal::Taken => "the code's id is bound to other code",
-        })
-    }
-}
-
-/// May code with the hash `code_hash` be stored, when its id is bound to
-/// `bound` (`None`: not bound yet)? Where it may, the id is bound to
-/// `code_hash` afterwards, and stays so when the code's bytes are removed.
-pub fn bind_code_id(
-    bound: Option<&Checksum256>,
-    code_hash: &Checksum256,
-) -> Result<(), CodeIdRefusal> {
-    if code_id(code_hash) == [0u8; 8] {
-        return Err(CodeIdRefusal::Zero);
-    }
-    match bound {
-        Some(hash) if hash != code_hash => Err(CodeIdRefusal::Taken),
-        _ => Ok(()),
     }
 }
 

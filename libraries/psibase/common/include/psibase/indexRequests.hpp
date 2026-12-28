@@ -3,10 +3,8 @@
 // Index requests: the constants and the byte forms that are the same on every
 // node (rust/node/psinode-native/INDEX-THREADS.md). The Rust node's twins are
 // in rust/psibase/src/native_tables.rs and index_event.rs, and
-// rust/node/psinode-native/src/index_threads.rs (the record) and db_mode.rs
-// (the standard open). Both are held to
-// rust/node/psinode-native/tests/data/index-bytes-vectors.txt and
-// standard-open-vectors.txt.
+// rust/node/psinode-native/src/index_threads.rs (the record). Both are held
+// to rust/node/psinode-native/tests/data/index-bytes-vectors.txt.
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/MethodNumber.hpp>
@@ -244,13 +242,4 @@ namespace psibase
    /// A record read from a block; none if it is not the one record of what
    /// it says ("the block's record of failed events is not valid").
    std::optional<IndexRecord> unpackIndexRecord(std::span<const char> record);
-
-   /// The rule of db::open for the `service` database
-   /// (packages/system/Db/src/Db.cpp), which the node applies itself on an
-   /// index thread: to write (mode 2 or 3) the prefix begins with the
-   /// caller's account as a key (8 bytes), to read only (mode 1) with the
-   /// first 7 of those bytes. Why the open is refused; none if it is allowed.
-   std::optional<std::string> standardOpenRefusal(AccountNumber         caller,
-                                                  std::span<const char> prefix,
-                                                  std::uint32_t         mode);
 }  // namespace psibase

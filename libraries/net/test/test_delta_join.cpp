@@ -17,6 +17,7 @@
 #include <psibase/cft.hpp>
 #include <psibase/deltaProof.hpp>
 #include <psibase/deltaProofVerify.hpp>
+#include <psibase/deploymentTree.hpp>
 #include <psibase/verifier.hpp>
 
 #include <psibase/log.hpp>
@@ -694,7 +695,10 @@ TEST_CASE("delta join: a group of deltas is applied whole", "[deltas][delta-join
       StatusRow status;
       status.head.emplace();
       status.head->header.blockNum = 2;
-      status.head->blockId         = BlockInfo{status.head->header}.blockId;
+      // (a state that has no row of the deployment tree has the tree of
+      // no leaf, and its head's header names that root)
+      status.head->header.deploymentRoot = deployment::noLeafRoot();
+      status.head->blockId               = BlockInfo{status.head->header}.blockId;
       auto wrong                   = status;
       wrong.head->blockId[31] ^= 1;
       for (const auto* state : {&wrong, &status})
@@ -706,9 +710,10 @@ TEST_CASE("delta join: a group of deltas is applied whole", "[deltas][delta-join
          const auto       delta = sd::blockDelta(2, std::span{&change, 1});
          const auto       named = sd::fileId(delta).ref;
          BlockHeader      after;
-         after.blockNum      = 3;
-         after.previous      = state->head->blockId;
-         after.previousDelta = StateDeltaRef{named.id, named.size};
+         after.blockNum       = 3;
+         after.previous       = state->head->blockId;
+         after.previousDelta  = StateDeltaRef{named.id, named.size};
+         after.deploymentRoot = deployment::noLeafRoot();
          if (state == &wrong)
          {
             CHECK_THROWS_WITH(sd::applyBlockDelta(shared, writer, delta, after, nullptr),
@@ -757,6 +762,156 @@ TEST_CASE("delta join: a group of deltas is applied whole", "[deltas][delta-join
    // named all the same)
    CHECK(!std::filesystem::exists(sd::deltasDirectory(shared.directory())));
    CHECK(shared.getDeltaRef(*writer, chain.id(last - 1)) == next.back().previousDelta);
+}
+
+// The deployment tree where state deltas make a state
+// (doc/consensus/deployment-directory.md, 7.2): the head such a state
+// names has the root of the tree in its header, the state's root row
+// names that root (no row: the root of the tree of no leaf), and the
+// header that names the delta has a root, as every header has. Each is
+// asked before the state is published, of one delta and of a set, and a
+// refusal leaves the store without a state. The twin of
+// deployment_commitments_are_checked_before_publishing_deltas_and_sets in
+// rust/node/psinode-native/tests/state_deltas.rs.
+TEST_CASE("delta join: the deployment root is held before a delta or a set is published",
+          "[deltas][delta-join][deployment-tree]")
+{
+   TEST_START(logger);
+   TempDatabase db;
+   auto         shared   = sharedOf(db);
+   auto         writer   = shared.createWriter();
+   const auto   statusAt = psio::encode(psio::key{}, statusKey());
+   const auto   filled   = [](unsigned char byte)
+   {
+      Checksum256 result;
+      result.fill(byte);
+      return result;
+   };
+   using Root = std::optional<Checksum256>;
+   struct Made
+   {
+      sd::Bytes   bytes;
+      BlockHeader next;
+   };
+   // The delta of block 2 that leaves a state whose head is block 2, and
+   // the header of block 3 that names it. `root` is the head's, `after`
+   // the root of the header that names the delta, `row` the hash the
+   // state's root row has.
+   const auto make = [&](const Root& root, const Root& after, const Root& row)
+   {
+      BlockHeader header;
+      header.blockNum       = 2;
+      header.deploymentRoot = root;
+      const BlockInfo head{header};
+      Made            made;
+      made.next.blockNum       = 3;
+      made.next.previous       = head.blockId;
+      made.next.deploymentRoot = after;
+      StatusRow status;
+      status.chainId                = head.blockId;
+      status.current                = made.next;
+      status.head                   = head;
+      const auto              value = psio::to_pssz(status);
+      std::vector<sd::Change> changes;
+      changes.push_back({.database = sd::dbNative,
+                         .key      = sd::Bytes(statusAt.begin(), statusAt.end()),
+                         .after    = sd::Bytes(value.begin(), value.end())});
+      if (row)
+      {
+         // The root row: one link, of no bit of an account, with the hash
+         sd::Bytes link(9, 0);
+         link.insert(link.end(), row->begin(), row->end());
+         changes.push_back({.database = sd::dbNative,
+                            .key   = sd::Bytes{0, static_cast<unsigned char>(deploymentTable), 0},
+                            .after = std::move(link)});
+      }
+      made.bytes              = sd::blockDelta(2, std::span<const sd::Change>{changes});
+      const auto file         = sd::fileId(made.bytes).ref;
+      made.next.previousDelta = StateDeltaRef{file.id, file.size};
+      return made;
+   };
+   const auto nothingKept = [&]
+   {
+      const auto kept = stored(db);
+      CHECK(!kept.first.has_value());
+      CHECK(kept.second.rows == 0);
+   };
+   // What a call says that must refuse
+   const auto said = [](auto&& call) -> std::string
+   {
+      try
+      {
+         call();
+      }
+      catch (const sd::Fault& e)
+      {
+         return e.what();
+      }
+      return "taken";
+   };
+   const auto oneDelta = [&](const Made& made)
+   { return said([&] { sd::applyBlockDelta(shared, writer, made.bytes, made.next, nullptr); }); };
+   const auto aSet = [&](const Made& made)
+   {
+      const sd::View deltas[] = {made.bytes};
+      return said([&] { sd::applySet(shared, writer, deltas, 2); });
+   };
+   const std::string disagrees = "deployment directory disagrees with head commitment";
+   const std::string noRoot{deployment::noDeploymentRoot};
+
+   // A head whose header names a root the state's tree does not have: no
+   // root row, or the row of another root
+   for (const auto& row : {Root{}, Root{filled(8)}})
+   {
+      INFO("a root row: " << row.has_value());
+      const auto made = make(filled(7), filled(7), row);
+      CHECK(oneDelta(made) == disagrees);
+      nothingKept();
+      CHECK(aSet(made) == disagrees);
+      nothingKept();
+   }
+   // The root of the tree of no leaf is the root of a state without a
+   // root row, and of no other: a row with that hash names no tree
+   {
+      const auto made =
+          make(deployment::noLeafRoot(), deployment::noLeafRoot(), deployment::noLeafRoot());
+      CHECK(oneDelta(made) == disagrees);
+      nothingKept();
+      CHECK(aSet(made) == disagrees);
+      nothingKept();
+   }
+   // A head whose header has no root, with a tree in the state or
+   // without: no state is taken under such a header, by a delta or a set.
+   // The header that names the delta has a root here, so that it is the
+   // head's own header that is refused.
+   for (const auto& row : {Root{}, Root{filled(9)}})
+   {
+      INFO("a root row: " << row.has_value());
+      const auto made = make(std::nullopt, deployment::noLeafRoot(), row);
+      CHECK(oneDelta(made) == noRoot);
+      nothingKept();
+      CHECK(aSet(made) == noRoot);
+      nothingKept();
+   }
+   // The header of the block after, which names the delta: the same
+   // rule, for one delta and for a set that comes with its last delta
+   auto made = make(deployment::noLeafRoot(), deployment::noLeafRoot(), std::nullopt);
+   made.next.deploymentRoot.reset();
+   CHECK(oneDelta(made) == noRoot);
+   nothingKept();
+   {
+      const sd::View      deltas[] = {made.bytes};
+      const sd::HeadDelta headDelta{.bytes = made.bytes, .nextHeader = &made.next};
+      CHECK(said([&] { sd::applySetWithHeadDelta(shared, writer, deltas, 2, headDelta); }) ==
+            noRoot);
+      nothingKept();
+   }
+   // With a root, whichever it is, the header names the delta and the
+   // state is taken
+   made.next.deploymentRoot = filled(1);
+   const auto joined        = sd::applyBlockDelta(shared, writer, made.bytes, made.next, nullptr);
+   CHECK(joined.head.blockId == made.next.previous);
+   CHECK(stored(db).first == std::optional{std::pair{BlockNum{2}, made.next.previous}});
 }
 
 TEST_CASE("delta join: a node joins from a set and the tail up to the trusted block and goes on",

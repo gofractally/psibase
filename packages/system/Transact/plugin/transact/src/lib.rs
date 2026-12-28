@@ -91,9 +91,9 @@ fn action_account(name: &str) -> Result<psibase::AccountNumber, HostTypes::Error
 }
 
 // WHAT IS KEPT OF A CLAIM a caller handed in (`add-signature`,
-// `add-evidence`): the claim packed with the id of the code that checks it
-// (`checker`, 8 bytes) as it came, and its data as it came
-// (`packed_claim::of`). A checker that is not 8 bytes is the caller's
+// `add-evidence`): the claim packed with the hash of the code that checks
+// it (`checker`, all 32 bytes) as it came, and its data as it came
+// (`packed_claim::of`). A checker of any other length is the caller's
 // error, said in words, and no claim. Nothing here knows a checker by an
 // account's name.
 fn taken(claim: Claim) -> Result<psibase::Claim, HostTypes::Error> {
@@ -295,31 +295,31 @@ mod tests {
     use super::{action_account, action_method, taken, Claim};
 
     /// THE FAULT: `add-signature` or `add-evidence` keeping a claim whose
-    /// checker is 7 or 9 bytes (made to fit), or keeping a claim with
-    /// another id or other data than it was handed: both keep what `taken`
-    /// answers, and it is their first step.
+    /// checker is 31 or 33 bytes (made to fit), or keeping a claim with
+    /// another hash or other data than it was handed: both keep what
+    /// `taken` answers, and it is their first step.
     ///
-    /// (A packed claim is 12 as a u32, the 8 bytes, 12 as a u32, and the
+    /// (A packed claim is 36 as a u32, the 32 bytes, 36 as a u32, and the
     /// data: `claim` in the vectors' generator.)
     #[test]
-    fn what_is_kept_of_a_claim_is_its_id_and_data_as_handed_in_or_nothing() {
-        let id = [0xc5, 1, 2, 3, 4, 5, 6, 7, 8];
+    fn what_is_kept_of_a_claim_is_its_hash_and_data_as_handed_in_or_nothing() {
+        let hash: Vec<u8> = (0xc5u8..0xe6).collect();
         let refused = |length: usize| {
             Err(format!(
-                "Claim refused: the claim's checker is not the 8 bytes of its code's id (its length is {length})"
+                "Claim refused: the claim's checker is not the 32 bytes of its code's hash (its length is {length})"
             ))
         };
         assert_eq!(
-            [7, 8, 9].map(|length| taken(Claim {
-                checker: id[..length].to_vec(),
+            [31, 32, 33].map(|length| taken(Claim {
+                checker: hash[..length].to_vec(),
                 raw_data: vec![9, 8, 7],
             })
             .map(|claim| psio::to_pssz(&claim))
             .map_err(|error| error.message)),
             [
-                refused(7),
-                Ok([&[12, 0, 0, 0][..], &id[..8], &[12, 0, 0, 0], &[9, 8, 7]].concat()),
-                refused(9)
+                refused(31),
+                Ok([&[36, 0, 0, 0][..], &hash[..32], &[36, 0, 0, 0], &[9, 8, 7]].concat()),
+                refused(33)
             ]
         );
     }

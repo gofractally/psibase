@@ -7,7 +7,12 @@
 // worker that records what it is told), and messages are handed to the listener it registered, as a browser hands them.
 // What the passkey door itself does with a request is held where that door is run (passkey/*.test.ts); here it is a
 // stand-in that records what reached it.
+//
+// THE COOKIES are the jar of browser.testkit.ts, which takes a cookie out where a script asks it to and can be made to
+// refuse a write: the dock's sign-out removes cookies (the hold secrets, enter/epoch.ts) and writes one.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { type Jar, fakeJar } from "./browser.testkit";
 
 const SUPERVISOR = "https://supervisor.net.test";
 const HOME = "https://home.net.test";
@@ -28,7 +33,10 @@ let door: unknown[];
 let sought: number;
 /** What the passkey door does with a request, in this test. */
 let doorAnswers: (request: unknown) => Promise<unknown>;
-let cookies: Map<string, string>;
+/** The cookies of the vault's host. */
+let jar: Jar;
+/** The frame's worker answers: what it says is handed to the frame's page as the browser hands it. */
+let workerAnswers: (event: { data: Record<string, unknown> }) => void;
 let parent: { postMessage: (reply: Reply, to: string) => void };
 let listener: (event: { origin: string; source: unknown; data: unknown }) => void;
 /** Called with each reply as it is said: for one that comes after the door's own answer. */
@@ -81,29 +89,24 @@ beforeEach(() => {
     door = [];
     onReply = undefined;
     doorAnswers = async (request) => ({ answered: (request as { op: string }).op });
-    cookies = new Map();
+    jar = fakeJar();
     parent = {
         postMessage: (reply, to) => {
             said.push({ reply, to });
             onReply?.(reply);
         },
     };
-    const jar = () => [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-    vi.stubGlobal("document", {
-        get cookie() {
-            return jar();
-        },
-        set cookie(text: string) {
-            const [name, value] = text.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    const document = jar.document();
+    vi.stubGlobal("document", document);
     vi.stubGlobal(
         "Worker",
         class {
-            onmessage: unknown;
+            // (What the frame's page takes the worker's answers with: kept, so that a test can have the worker answer.)
+            set onmessage(taken: (event: { data: Record<string, unknown> }) => void) {
+                workerAnswers = taken;
+            }
             postMessage(message: Record<string, unknown>) {
-                told.push({ message, cookies: jar() });
+                told.push({ message, cookies: document.cookie });
             }
         },
     );
@@ -198,7 +201,7 @@ describe("THE PASSKEY DOOR (what begins `pk/`): answered in the frame's own page
     });
 
     it("what does not begin `pk/` is the worker's: it is told the request, who asked, and the accounts' epochs as the page reads them; the door is not looked for", async () => {
-        cookies.set("__Host-VE-bob", "3");
+        jar.rewrite("__Host-VE-bob", "3");
         await load();
         const request = { op: "ks/sign", digest: "11", publicKey: "22" };
         hand("8", "host", request);
@@ -227,23 +230,54 @@ describe("WHO AN APP IS ENTERED AS, AND THAT IT WAS LEFT (`ks/entered`, `ks/arri
 });
 
 describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the dock, with the account): the account's epoch is raised BEFORE the worker is told, and for nothing else", () => {
+    /** The secrets of two holds of what a passkey unlocked, as the vault keeps them among the host's cookies (enter/epoch.ts): made here as a script of the vault's writes one. */
+    const HOLDS = { "__Host-VH-AAAAAAAAAAA": "a".repeat(43), "__Host-VH-BBBBBBBBBBB": "b".repeat(43) };
+    /** The hold secrets in the jar now, by their cookies' names and values. */
+    const holds = () => Object.fromEntries(jar.names().filter((name) => name.startsWith("__Host-VH-")).map((name) => [name, jar.value(name)]));
+    const twoHolds = () => {
+        for (const [name, value] of Object.entries(HOLDS)) jar.document().cookie = `${name}=${value}; Path=/; Secure; SameSite=Strict; Max-Age=660`;
+        expect(holds()).toEqual(HOLDS);
+    };
+
     it("the dock at the top: the worker is told with the raised number, so what it drops is judged by it too", async () => {
-        cookies.set("__Host-VE-bob", "3");
+        jar.rewrite("__Host-VE-bob", "3");
         await load({ top: false, ancestors: [SUPERVISOR, HOME] });
         hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
         expect(forwarded().map((t) => ({ epochs: t.message.epochs, cookies: t.cookies }))).toEqual([{ epochs: { bob: 4 }, cookies: "__Host-VE-bob=4" }]);
     });
 
-    it("REFUSED FOR THE APP IT NAMES (the frame is under another app's page): nothing is raised", async () => {
-        cookies.set("__Host-VE-bob", "3");
+    it("AND EVERYTHING A PASSKEY UNLOCKED BEFORE STOPS BEING HELD (gofractally/psibase#3451): every hold secret is out of the host's cookies BEFORE the worker is told", async () => {
+        jar.rewrite("__Host-VE-bob", "3");
+        twoHolds();
+        await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+        hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
+        expect(forwarded().map((t) => t.cookies)).toEqual(["__Host-VE-bob=4"]);
+    });
+
+    it("A BROWSER THAT REFUSES A COOKIE'S WRITE WITH AN ERROR: the worker is told of the sign-out all the same, with the number as it stands, and its answer is posted to the supervisor", async () => {
+        jar.rewrite("__Host-VE-bob", "3");
+        await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+        jar.refuses = "throws";
+        hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
+        expect(forwarded().map((t) => [t.message.id, t.message.epochs])).toEqual([["1", { bob: 3 }]]);
+        // (The worker answers, as it does when it has dropped what it keeps for the account.)
+        workerAnswers({ data: { id: "1", ok: true, value: {} } });
+        expect(said.map((s) => s.reply).filter((r) => r.id === "1")).toEqual([{ type: "vault-reply", id: "1", ok: true, value: {} }]);
+    });
+
+    it("REFUSED FOR THE APP IT NAMES (the frame is under another app's page): nothing is raised, and what a passkey unlocked stays held", async () => {
+        jar.rewrite("__Host-VE-bob", "3");
+        twoHolds();
         await load({ top: false, ancestors: [SUPERVISOR, NOTES] });
         hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
         expect(said.map((s) => s.reply.message)).toContain("not the app this frame is under");
-        expect(cookies.get("__Host-VE-bob")).toBe("3");
+        expect(jar.value("__Host-VE-bob")).toBe("3");
+        expect(holds()).toEqual(HOLDS);
     });
 
-    it("ANOTHER APP'S Log out that names an account, the dock's that names nobody, and any other request: the worker is told with the epoch as it was", async () => {
-        cookies.set("__Host-VE-bob", "3");
+    it("ANOTHER APP'S Log out that names an account, the dock's that names nobody, and any other request: the worker is told with the epoch as it was, and what a passkey unlocked stays held", async () => {
+        jar.rewrite("__Host-VE-bob", "3");
+        twoHolds();
         await load({ top: false, ancestors: [SUPERVISOR, NOTES] });
         hand("1", "host", { op: "ks/left", app: "notes", account: "bob" });
         await load({ top: false, ancestors: [SUPERVISOR, HOME] });
@@ -254,5 +288,6 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
             ["2", { bob: 3 }],
             ["3", { bob: 3 }],
         ]);
+        expect(holds()).toEqual(HOLDS);
     });
 });

@@ -264,14 +264,15 @@ block N and the header of block N + 1.
    (with its limits), 12 `ScheduledSnapshotRow`, 24 `IndexConfigRow`
    (with its limit), 25 `DeltaCommitRow`, 26 `DeltaAttestRow`, 30
    `RecentBlockRow` (the block its id names is one that writes its slot:
-   `claims-build.md`, 2.2), 31 `CodeIdRow` (its id is the first 8 bytes
-   of its hash and not zero: `claims-build.md`, 3.1), 32 `ClaimGasRow`
+   `claims-build.md`, 2.2), 32 `ClaimGasRow`
    (`claims-build.md`, 4.2; that the record changed by its rule needs
    the row before and the block, and is not looked at here): the bytes
    are exactly a packing of the row (the strict reader) and the key is
    the row's. 8 (notify): nothing, as in a block. Any other table is
-   refused; a remove record's key must be of one of these tables, and
-   not of 30, 31 or 32, whose rows are never removed, nor the status
+   refused (31 among them, which is the number of no table: no code is
+   bound to a name shorter than its hash, `claims-build.md`, H.4); a
+   remove record's key must be of one of these tables, and
+   not of 30 or 32, whose rows are never removed, nor the status
    row's own key (1): the node writes that row where every block ends
    and no service removes it in a block, so the delta of no block has
    its removal (`claims-build.md`, 4.3; test

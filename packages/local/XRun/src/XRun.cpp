@@ -23,6 +23,12 @@ namespace
 std::uint64_t XRun::post(RunMode mode, Action action, MicroSeconds maxTime, MethodNumber callback)
 {
    checkAuth(getSender());
+   // A verify run has sender 0 and names its code by hash, and `verify`
+   // alone forms one (doc/consensus/claims-build.md, H.5). Through here an
+   // action has the poster's account as its sender, so no row in the mode
+   // `verify` is written here: the node's root would refuse it where it is
+   // run.
+   check(mode != RunMode::verify, "a verify run is posted by verify");
    check(action.sender == getSender(), "Wrong sender");
    auto   table = Native::subjective().open<RunTable>();
    RunRow row{
@@ -61,18 +67,17 @@ std::uint64_t XRun::verify(Checksum256       transactionHash,
                            MethodNumber      callback)
 {
    checkAuth(getSender());
-   VerifyArgs args{transactionHash, std::move(claim), std::move(proof)};
-   Action     act{.sender  = AccountNumber{},
-                  .service = args.claim.service,
-                  .method  = MethodNumber("verifySys"),
-                  .rawData = psio::to_pssz(args)};
-   auto       table = Native::subjective().open<RunTable>();
-   RunRow     row{
-           .id           = 0,
-           .mode         = RunMode::verify,
-           .maxTime      = maxTime,
-           .action       = std::move(act),
-           .continuation = {.service = getSender(), .method = callback},
+   // The entry of a claim's code is formed in one place for everything
+   // written in C++ (`makeVerify`, psibase/serviceEntry.hpp): an action by
+   // hash, sender 0, service 0, the claim's hash before the arguments.
+   Action act   = makeVerify(transactionHash, claim, proof);
+   auto   table = Native::subjective().open<RunTable>();
+   RunRow row{
+       .id           = 0,
+       .mode         = RunMode::verify,
+       .maxTime      = maxTime,
+       .action       = std::move(act),
+       .continuation = {.service = getSender(), .method = callback},
    };
    if (auto prev = table.last())
       row.id = prev->id + 1;

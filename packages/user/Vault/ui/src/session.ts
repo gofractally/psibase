@@ -8,6 +8,7 @@ import { accountNumber, portableWrapKey, serviceSecret, settingsKey, stateKey } 
 import { type AnswerKind, answer as answerAsk, answerSecret, ask as makeAsk, openAnswer } from "./ask";
 import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPrivate, masterFrom, plainPrivate, publicKeyOf } from "./app-keys";
 import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
+import { backupFileWords } from "./opened-with-words";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -40,17 +41,17 @@ export const idOf = async (account: string) => store.vaultId(bytesToHex(await ch
 
 export type State = "none" | "locked" | "unlocked";
 
-export const stateOf = async (account: string): Promise<State> => {
-    const id = await idOf(account);
-    const record = await store.load(id);
-    if (!record) return "none";
-    return (await store.recall(id)) ? "unlocked" : "locked";
-};
+/**
+ * THE STATE OF THE ACCOUNT'S OWN VAULT, AS AN APP IS TOLD IT AND AS THE VAULT'S OWN PAGE DRAWS IT (store.ts `ownState`;
+ * answer.ts, page.ts): a vault that carries the mark of a new account's making is nobody's yet, and is "none", open or
+ * locked.
+ */
+export const ownStateOf = async (account: string): Promise<State> => store.ownState(await idOf(account));
 
-/** The account's keys, if its vault is unlocked in this browser. */
+/** The account's keys, if its vault is the account's own and unlocked in this browser (store.ts `recallOwn`). */
 export const keysOf = async (account: string): Promise<Keys | undefined> => {
     const id = await idOf(account);
-    const v = await store.recall(id);
+    const v = await store.recallOwn(id);
     if (!v) return undefined;
     const scope = { chainId: await chainId(), account };
     return keysFrom(v, scope, await store.readContents(id, stateKey(v, scope)));
@@ -67,21 +68,24 @@ const keysFrom = (v: Uint8Array, scope: { chainId: Uint8Array; account: string }
 /**
  * Makes one of a service's erasable sub-seeds: 32 random bytes, kept in
  * the vault's state. From then on they are something that must not be lost
- * while the keys under them are needed. The vault must be unlocked.
+ * while the keys under them are needed. The vault must be the account's
+ * own (store.ts `recallOwn`), and unlocked.
  */
 export const createErasable = async (account: string, service: string, name: string) => {
     if (!name.startsWith(ERASABLE) || name.length > 32) throw new Error("That is not a name for an erasable sub-seed.");
     const id = await idOf(account);
-    const v = await store.recall(id);
+    const v = await store.recallOwn(id);
     if (!v) throw new Error("the vault is locked");
     try {
         const key = stateKey(v, { chainId: await chainId(), account });
-        const contents = await store.readContents(id, key);
         const at = `${service}\n${name}`;
-        contents.erasable ??= {};
-        if (contents.erasable[at]) throw new Error("That sub-seed exists already.");
-        contents.erasable[at] = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-        await store.writeContents(id, key, contents);
+        // (Made on the state that is there when it is written: store.ts `editContents`. Of two that ask for the same
+        // sub-seed in the same moment one makes it, and the other is told that it exists.)
+        await store.editContents(id, key, (contents) => {
+            contents.erasable ??= {};
+            if (contents.erasable[at]) throw new Error("That sub-seed exists already.");
+            contents.erasable[at] = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+        });
     } finally {
         v.fill(0);
     }
@@ -98,11 +102,11 @@ export const destroyErasable = async (account: string, service: string, name: st
     try {
         const id = await idOf(account);
         const key = stateKey(v, { chainId: await chainId(), account });
-        const contents = await store.readContents(id, key);
         const at = `${service}\n${name}`;
-        if (!contents.erasable?.[at]) throw new Error("That sub-seed is already gone.");
-        delete contents.erasable[at];
-        await store.writeContents(id, key, contents);
+        await store.editContents(id, key, (contents) => {
+            if (!contents.erasable?.[at]) throw new Error("That sub-seed is already gone.");
+            delete contents.erasable[at];
+        });
     } finally {
         v.fill(0);
     }
@@ -128,6 +132,11 @@ export class NeedsPasskey extends Error {
  * - A vault: it is unlocked if the key opens one of its wrappers. If it
  *   opens none the vault is left exactly as it is: it is never replaced
  *   because it would not open.
+ * - A vault that carries the mark of a new account's making holds
+ *   nothing (store.ts `VaultRecord.provisional`): where the key opens
+ *   none of its wrappers and the caller found the passkey to be the
+ *   account's (`foundOwn`), it is started again, as a first vault is
+ *   made.
  *
  * `fresh`: the passkey was used just now for the vault's own page, which
  * may then do the one thing it asked for.
@@ -139,8 +148,8 @@ export const openWith = async (
     fresh: boolean,
     /**
      * The passkey was just made for an account that does not exist yet
-     * (store.ts `provisional`). Otherwise the account exists and the
-     * passkey is known to be its own.
+     * (store.ts `provisional`). Otherwise the account exists; whether the
+     * passkey was found to be its own is `foundOwn`'s to say.
      */
     forNewAccount = false,
     /**
@@ -156,30 +165,67 @@ export const openWith = async (
      * it. None (a caller from before 2026-12-10, a test): as it was, a V
      * made at random.
      */
-    derived?: Uint8Array,
+    derived: Uint8Array | undefined,
     /**
      * WHAT WAS JUST USED WAS THE ACCOUNT'S SECRET KEY, typed in a passkey's place (passkey/ops.ts `openedByKey`),
      * and no passkey. Noted on the vault's record once it has made or opened the vault (store.ts `noteOpenedBy`):
      * while the vault is locked its pages then ask for the key, and name no passkey to the device.
      */
-    byKey = false,
+    byKey: boolean,
+    /**
+     * WHAT THIS UNLOCK READ WHERE IT BEGAN: where the person was asked for the passkey, or, where the passkey was
+     * answered on another page, before what it unlocked was read from where it is held (passkey/ops.ts
+     * `unlockBegins`). EVERY WRITE BELOW TO THE VAULT'S RECORD HOLDS ITSELF TO IT, inside its own transaction
+     * (store.ts `Begun`): a lock since then, a sign-out's too, or a sign-up that made the vault anew, and the opening
+     * gives up with `LockedMeanwhile`, the vault as the other left it (gofractally/psibase#3462). AND THE STAMP OF
+     * THE OPENING (store.ts `Opens`): an opening is written with one or not at all.
+     */
+    began: store.Opens,
+    /**
+     * THIS IS THE VAULT'S OWN UNLOCK, AND THE PASSKEY PASSED THE TEST A VAULT IS MADE UNDER (passkey/ops.ts
+     * `openOwnWith`; passkey/whose.ts `mayMakeVault`): where the key opens no wrapper of a LOCKED vault, the vault's
+     * secret that is held from its backup file (`restoreVault`) is taken. For every other caller it is not: what is
+     * held stays where it is.
+     */
+    takesHeld: boolean,
+    /**
+     * THE CALLER FOUND THE PASSKEY TO BE THE ACCOUNT'S BY THE KEY: it makes the signing key the chain names for the
+     * account, the chain's record having been read (passkey/whose.ts `whoseIs`). Only then is a key that opens no
+     * wrapper of an OPEN vault given one, and its use taken for the proof (`fresh`). For every other caller it is
+     * not: at an open vault such a key opens nothing, as at a locked one, and the vault is left exactly as it is. A
+     * key that opens a wrapper is the vault's own, whatever is said here.
+     *
+     * AND ONLY THEN DOES A VAULT THAT CARRIES THE MARK BECOME THE ACCOUNT'S OWN (store.ts `VaultRecord.provisional`):
+     * the mark goes in that opening, and no other opening that is not for a new account opens such a vault at all,
+     * whatever its key opens.
+     *
+     * WHERE THE KEY OPENS NONE OF THAT VAULT'S WRAPPERS, THE VAULT IS STARTED AGAIN, open or locked alike: a vault's
+     * secret is the account's own passkey's, and a vault that carries the mark holds nothing. Its record is replaced
+     * by a vault made as a first one is made: this passkey's own secret (`derived`), the check value of it, its one
+     * wrapper, no mark, and the count of the vault it replaces and one more (store.ts `create`, which is asked for
+     * it and holds it to the count this unlock read). What is held from a backup file under the name is neither taken
+     * nor ended by it. A VAULT WITHOUT THE MARK IS NEVER REPLACED.
+     */
+    foundOwn: boolean,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
-    let record = await store.load(id);
+    const found = await store.load(id);
     // A vault left by a sign-up that was given up holds nothing and was
     // wrapped for a passkey that is gone: a new sign-up starts it again.
-    if (record?.provisional && forNewAccount && startAgain) record = undefined;
+    const record = found?.provisional && forNewAccount && startAgain ? undefined : found;
+    // A VAULT THAT CARRIES THE MARK IS NOBODY'S YET (store.ts `VaultRecord.provisional`). It is opened for the new
+    // account it was made for (`forNewAccount`), or TOGETHER WITH THE MARK GOING, which is where the caller found
+    // the passkey to be the account's by the key (`foundOwn`; the mark goes further down, `confirm`). FOR EVERY OTHER
+    // OPENING THE KEY OPENS NOTHING, said before anything of the vault is read or written: that the key opens a
+    // wrapper says only that it is the passkey the vault was made with, and nobody tested whose that is.
+    if (record?.provisional && !forNewAccount && !foundOwn) throw new Error("wrong-passkey");
     let outcome: "created" | "restored" | "unlocked" = "unlocked";
     let v: Uint8Array | undefined;
-    if (!record) {
-        const restoring = forNewAccount ? undefined : await store.takeRestore(id);
-        // V COMES FROM THE PASSKEY (2026-12-10): P. A backup file's V is the vault it was saved from, whatever
-        // made that one.
-        v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
-        await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount, !!derived && same(v, derived));
-        outcome = restoring ? "restored" : "created";
-    } else {
-        for (const wrapper of record.wrappers) {
+    // THE COUNT EVERY WRITE BELOW IS HELD TO: the one this unlock read where it began; and, once it has made the
+    // vault itself, the one that making wrote (over a vault a sign-up left it moves the count: store.ts `create`).
+    let since = began.locks;
+    try {
+        for (const wrapper of record?.wrappers ?? []) {
             try {
                 v = await store.unwrap(id, key, wrapper);
                 break;
@@ -187,43 +233,127 @@ export const openWith = async (
                 // Not this wrapper's key.
             }
         }
-        if (!v) {
-            // The account's passkey was replaced (it was recovered with a
-            // new one). If the vault is unlocked here, V is at hand: it is
-            // wrapped for the new passkey too, checked to open with it,
-            // and from now on the new passkey opens the vault (section
-            // 10). If the vault is locked, nothing here can read V, and
-            // the vault is left exactly as it is: it comes back from its
-            // backup file.
-            const open = await store.recall(id);
-            if (!open) throw new Error("wrong-passkey");
-            const added = await store.wrap(id, key, credentialId, open);
-            const again = await store.unwrap(id, key, added);
-            if (again.length !== open.length || again.some((b, i) => b !== open[i])) throw new Error("wrong-passkey");
-            again.fill(0);
-            await store.addWrapper(id, added);
-            v = open;
+        // A VAULT THAT CARRIES THE MARK, OF WHICH THE KEY OPENS NO WRAPPER, IS STARTED AGAIN (this opening is then one
+        // whose caller found the passkey to be the account's: said above, where the record was read). It holds
+        // nothing, and a vault's secret is the account's own passkey's: the vault is made below as a first one is
+        // made, over the record that is there, open or locked. A vault without the mark is never replaced.
+        const again = !!record?.provisional && !forNewAccount && !v;
+        if (!record || again) {
+            // (Nothing that is held from a backup file is taken where a vault is started again, and nothing of it is
+            // ended: it stays where it is for its minutes.)
+            const restoring = forNewAccount || again ? undefined : await store.takeRestore(id);
+            // V COMES FROM THE PASSKEY (2026-12-10): P. A backup file's V is the vault it was saved from, whatever
+            // made that one.
+            v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
+            // (Wrapped BEFORE the vault is made: the making reads and writes in one transaction, which waits for
+            // nothing. It makes nothing where what this unlock read as it began no longer stands.)
+            // THE CHECK VALUE OF V (gofractally/psibase#3461; store.ts `VaultRecord.check`) IS WRITTEN BY THE MAKING
+            // ITSELF: sealed here, while V is at hand, and handed to the one write that makes the record. A vault's
+            // record is never without it, however the making ends after that write.
+            const checkKey = stateKey(v, { chainId: await chainId(), account });
+            const check = await store.sealCheck(id, checkKey).finally(() => checkKey.fill(0));
+            // (THE MAKING IS ASKED TO START A VAULT AGAIN only by a sign-up's opening and by the one above: a first
+            // making that read no record is told there is a vault where a sign-up made one meanwhile. store.ts
+            // `create`.)
+            since = await store.create(id, await store.wrap(id, key, credentialId, v), check, restoring?.state, forNewAccount, !!derived && same(v, derived), began, forNewAccount || again);
+            began.made?.(since);
+            outcome = restoring ? "restored" : "created";
+        } else {
+            let fromFile = false;
+            if (!v) {
+                // THE KEY OPENS NO WRAPPER: the account's passkey was replaced (it was recovered with a new one), or
+                // the key is not the account's at all. (Of a vault that is kept: one that carries the mark was started
+                // again above, unless it is opened for the new account it was made for.)
+                //
+                // If the vault is unlocked here, V is at hand. WHERE THE CALLER FOUND THE PASSKEY TO BE THE ACCOUNT'S
+                // (`foundOwn`), V is wrapped for the new passkey too, checked to open with it, and from now on the
+                // new passkey opens the vault (section 10). Any other key opens nothing here: an open vault wraps its
+                // secret for none but the account's passkey, and it is left open as it was.
+                //
+                // If the vault is locked, nothing here can read V, and the vault is left exactly as it is. UNLESS
+                // THIS IS THE VAULT'S OWN UNLOCK AND THE VAULT'S SECRET IS HELD FROM ITS BACKUP FILE (`takesHeld`,
+                // `restoreVault`; gofractally/psibase#3461): what is held is taken, and IT IS CHECKED HERE AGAIN
+                // against the record's check value, whatever the form found. This is the one place a wrapper is
+                // added: no caller can add one of a secret that was not checked here. One that is not this vault's,
+                // and any where the record has no check: the vault is left exactly as it is.
+                const open = await store.recall(id);
+                if (open && !foundOwn) {
+                    open.fill(0);
+                    throw new Error("wrong-passkey");
+                }
+                const held = open || !takesHeld ? undefined : await store.takeRestore(id);
+                const brought = open ?? held?.v;
+                if (!brought) throw new Error("wrong-passkey");
+                // (From here it is wiped with `v`, however this ends.)
+                v = brought;
+                fromFile = !open;
+                if (fromFile) {
+                    const checkKey = stateKey(v, { chainId: await chainId(), account });
+                    try {
+                        if (!(await store.opensCheck(id, checkKey, record.check))) throw new Error("wrong-passkey");
+                    } finally {
+                        checkKey.fill(0);
+                    }
+                }
+                const added = await store.wrap(id, key, credentialId, brought);
+                const again = await store.unwrap(id, key, added);
+                if (again.length !== brought.length || again.some((b, i) => b !== brought[i])) throw new Error("wrong-passkey");
+                again.fill(0);
+                // (Added BESIDE the wrappers that are there, and only where the vault was not locked since this
+                // unlock began. A secret from the file: only where the record still has the check it opened, inside
+                // the write. store.ts `addWrapper`.)
+                if (!(await store.addWrapper(id, added, since, fromFile ? record.check : undefined))) throw new Error("wrong-passkey");
+            }
+            // AN UNLOCK THAT HAD NO NEED OF IT ENDS WHAT IS HELD FROM A BACKUP FILE FOR THIS VAULT: the key at hand
+            // opens the vault, and a secret that waits for a passkey has nothing left to wait for. (A key that opened
+            // nothing has left by now, and what is held stays for its minutes.)
+            if (!fromFile) await store.dropRestore(id).catch(() => undefined);
         }
-    }
-    // A VAULT WHOSE V IS NOT P (made before 2026-12-10, or from a backup file of one) keeps P beside its V, the
-    // first time the passkey is used here: everything that hung off V stays as it was, and what is to be the same
-    // on every device (the settings key) comes from P. Kept once: a later passkey's P does not take its place.
-    // (Keeping P never stops a vault from opening: if it cannot be kept now, it is at the passkey's next use.)
-    if (derived) {
-        try {
-            if (same(v, derived)) await store.markRooted(id);
-            else await store.keepPortable(id, portableWrapKey(v, { chainId: await chainId(), account }), derived);
-        } catch {
-            // Not kept this time.
+        // A VAULT WHOSE V IS NOT P (made before 2026-12-10, or from a backup file of one) keeps P beside its V, the
+        // first time the passkey is used here: everything that hung off V stays as it was, and what is to be the same
+        // on every device (the settings key) comes from P. Kept once: a later passkey's P does not take its place.
+        // (Keeping P never stops a vault from opening: if it cannot be kept now, it is at the passkey's next use. Nor
+        // is it kept where the vault's count moved since this unlock began: the opening then ends further down.)
+        if (derived) {
+            try {
+                if (same(v, derived)) await store.markRooted(id, since);
+                else await store.keepPortable(id, portableWrapKey(v, { chainId: await chainId(), account }), derived, since);
+            } catch {
+                // Not kept this time.
+            }
         }
+        // A RECORD FROM BEFORE THE MAKING WROTE THE CHECK VALUE OF V (above) is given it at its next opening, while V
+        // is at hand. Not a vault made just now: its record has it. Once, and never replaced: the write looks at the
+        // record as it is then, and what this opening read of it is looked at here only to spare the sealing. (As
+        // with P: keeping it never stops a vault from opening.)
+        if (record && !record.check) {
+            const checkKey = stateKey(v, { chainId: await chainId(), account });
+            try {
+                await store.keepCheck(id, checkKey, since);
+            } catch {
+                // Not kept this time.
+            } finally {
+                checkKey.fill(0);
+            }
+        }
+        // (FROM HERE A COUNT THAT MOVED ENDS THE OPENING, `LockedMeanwhile`: the vault was locked since this unlock
+        // began, or a sign-up made it anew and the record is another vault's.)
+        // (THE MARK GOES HERE, of a record that carried it: this opening is then one whose caller found the passkey to
+        // be the account's, as said where the record was read.)
+        if (!forNewAccount) await store.confirm(id, since);
+        // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
+        await store.noteOpenedBy(id, byKey, since);
+        // V IS KEPT, AND THE VAULT OPEN FROM HERE, ONLY WHERE IT WAS NOT LOCKED SINCE THIS UNLOCK BEGAN: where it was,
+        // this fails with `LockedMeanwhile` and the vault stays locked. That the passkey was just used (`fresh`) is
+        // said in the same write, and so is the account's epoch this opening is held to (`Opens.stamp`, asked for
+        // here and not before: a key that opened nothing has left by now). WHERE THE ONE WHO OPENS THE VAULT HAS NO
+        // EPOCH TO HOLD IT TO, the asking fails here in that one's own words, and no opening is written: the vault,
+        // made a moment ago or there before, stays locked (passkey/ops.ts `openVaultWith`).
+        await store.remember(id, v, since, fresh, began.stamp());
+        return outcome;
+    } finally {
+        v?.fill(0);
     }
-    if (!forNewAccount) await store.confirm(id);
-    // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
-    await store.noteOpenedBy(id, byKey);
-    await store.remember(id, v);
-    v.fill(0);
-    if (fresh) await store.markProved(id);
-    return outcome;
 };
 
 const same = (a: Uint8Array, b: Uint8Array) => {
@@ -552,19 +682,26 @@ export const importPhrase = async (account: string, service: string, name: strin
     const phrase = cleanPhrase(text);
     if (!phrase) throw new Error("That is not a recovery phrase: check each word and their order.");
     if (!name.startsWith(IMPORTED) || name.length > 32) throw new Error("That is not a name for an imported phrase.");
+    const id = await idOf(account);
+    // (The vault's count of locks, read BEFORE its secret is: what is kept again below is kept only where the vault
+    // was not locked since.)
+    const since = store.locksOf(await store.load(id));
     const v = await secretByPasskey(account);
     try {
-        const id = await idOf(account);
         const key = stateKey(v, { chainId: await chainId(), account });
-        const contents = await store.readContents(id, key);
         const at = `${service}\n${name}`;
-        if (contents.imported[at]) throw new Error("A phrase was already brought in under that name.");
-        if (Object.entries(contents.imported).some(([k, p]) => k.startsWith(`${service}\n`) && p === phrase))
-            throw new Error("That phrase was brought in before.");
-        contents.imported[at] = phrase;
-        await store.writeContents(id, key, contents);
-        // Usable at once, as after any passkey prompt.
-        await store.remember(id, v);
+        await store.editContents(id, key, (contents) => {
+            if (contents.imported[at]) throw new Error("A phrase was already brought in under that name.");
+            if (Object.entries(contents.imported).some(([k, p]) => k.startsWith(`${service}\n`) && p === phrase))
+                throw new Error("That phrase was brought in before.");
+            contents.imported[at] = phrase;
+        });
+        // Usable at once, as after any passkey prompt. NOT WHERE THE VAULT WAS LOCKED MEANWHILE (its account was
+        // signed out in another tab while the phrase was being kept): the phrase is kept, and the vault stays locked.
+        // (The same opening, kept again: held to the account's epoch as it was. store.ts `rememberAgain`.)
+        await store.rememberAgain(id, v, since).catch((e: unknown) => {
+            if (!(e instanceof store.LockedMeanwhile)) throw e;
+        });
     } finally {
         v.fill(0);
     }
@@ -609,16 +746,66 @@ interface BackupFile {
 const backupAad = (file: Pick<BackupFile, "chainId" | "account">) =>
     utf8ToBytes(`${BACKUP_KIND}/1\n${file.chainId}:${file.account}`);
 
-const passwordKey = async (password: string, kdf: BackupFile["kdf"], usage: KeyUsage) => {
-    if (kdf.name !== "scrypt" || kdf.N > 2 ** 20 || kdf.r > 16 || kdf.p > 4)
-        throw new Error("This backup was made in a way this version cannot read.");
-    const raw = await scryptAsync(utf8ToBytes(password.normalize("NFKC")), hexToBytes(kdf.salt), {
-        N: kdf.N,
-        r: kdf.r,
-        p: kdf.p,
-        dkLen: 32,
-    });
+/**
+ * The key a password makes with these numbers and this salt. THE NUMBERS ARE THE CALLER'S TO HAVE CHECKED: the vault's
+ * own (`SCRYPT`), or a file's after `formOf`.
+ */
+const passwordKey = async (password: string, numbers: typeof SCRYPT, salt: Uint8Array, usage: KeyUsage) => {
+    const raw = await scryptAsync(utf8ToBytes(password.normalize("NFKC")), salt, { N: numbers.N, r: numbers.r, p: numbers.p, dkLen: 32 });
     return crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, [usage]);
+};
+
+/**
+ * What the reader says of a file whose own form is at fault: never the password's sentence. (Every sentence the reader
+ * says of a file is one of opened-with-words.ts `backupFileWords`.)
+ */
+const UNREADABLE = backupFileWords.unreadable;
+/**
+ * THE MOST WORK A FILE MAY ASK OF THE HASHING: N times r, twice what the vault itself writes (`SCRYPT`: 2^20, about
+ * 128 MB). The memory the hashing takes is 128 bytes times that: a file is text from outside, and one that names more
+ * is not hashed at all.
+ */
+const MAX_WORK = 2 ** 21;
+
+/**
+ * The bytes a field of a file holds as hex; of `bytes` bytes exactly, where that is said. Anything else is a fault of
+ * the file.
+ */
+const fileBytes = (text: unknown, bytes?: number): Uint8Array => {
+    if (typeof text !== "string" || text.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(text)) throw new Error(UNREADABLE);
+    if (bytes !== undefined && text.length !== 2 * bytes) throw new Error(UNREADABLE);
+    return hexToBytes(text);
+};
+
+/**
+ * THE FORM OF A BACKUP FILE, CHECKED WHOLE BEFORE ITS PASSWORD IS USED (gofractally/psibase#3461). A file is input
+ * from outside: every fault of ITS OWN says the file's sentence here, by these lines, and nothing of a file reaches
+ * the hashing or the opening unchecked.
+ *   - the key function: scrypt, by name; its numbers whole and at least 1, N a power of two and at least 2 (what the
+ *     hashing takes), none above what this version reads, and N times r within `MAX_WORK`;
+ *   - the salt, the nonce (12 bytes) and the sealed bytes: hex;
+ *   - the state, where the file has one: its nonce and its bytes, hex. (It lies outside what the password seals.)
+ * What only the password can tell (sealed bytes that were changed or cut, a network or an account written into another
+ * vault's file) is not a matter of form: such a file is well formed and does not open.
+ */
+const formOf = (file: BackupFile) => {
+    const kdf: Partial<Record<keyof BackupFile["kdf"], unknown>> | null | undefined = file.kdf;
+    if (typeof kdf !== "object" || kdf === null || kdf.name !== "scrypt") throw new Error(UNREADABLE);
+    const whole = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1;
+    const { N, r, p } = kdf;
+    if (!whole(N) || !whole(r) || !whole(p)) throw new Error(UNREADABLE);
+    if (N > 2 ** 20 || r > 16 || p > 4 || N * r > MAX_WORK) throw new Error(UNREADABLE);
+    // (A power of two, at least 2. N is at most 2^20 here.)
+    if (N < 2 || (N & (N - 1)) !== 0) throw new Error(UNREADABLE);
+    const state: Partial<Record<"nonce" | "data", unknown>> | null | undefined = file.state;
+    if (state !== undefined && (typeof state !== "object" || state === null)) throw new Error(UNREADABLE);
+    return {
+        numbers: { N, r, p },
+        salt: fileBytes(kdf.salt),
+        nonce: fileBytes(file.nonce, 12),
+        data: fileBytes(file.data),
+        state: state && { nonce: fileBytes(state.nonce), data: fileBytes(state.data) },
+    };
 };
 
 /** The text of a backup file for the account's vault, after the passkey. */
@@ -628,11 +815,12 @@ export const backupFile = async (account: string, password: string): Promise<str
     const v = await secretByPasskey(account);
     try {
         const head = { chainId: bytesToHex(await chainId()), account };
-        const kdf = { name: "scrypt" as const, ...SCRYPT, salt: bytesToHex(crypto.getRandomValues(new Uint8Array(16))) };
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const kdf = { name: "scrypt" as const, ...SCRYPT, salt: bytesToHex(salt) };
         const nonce = crypto.getRandomValues(new Uint8Array(12));
         const data = await crypto.subtle.encrypt(
             { name: "AES-GCM", iv: nonce, additionalData: backupAad(head) as BufferSource },
-            await passwordKey(password, kdf, "encrypt"),
+            await passwordKey(password, SCRYPT, salt, "encrypt"),
             v as BufferSource,
         );
         const record = await store.load(await idOf(account));
@@ -655,45 +843,82 @@ export const backupFile = async (account: string, password: string): Promise<str
 };
 
 /**
- * Reads a vault from a backup file and holds it until the account's
- * passkey is used: it is then wrapped under that passkey (`openWith`), with
- * the same secret and so the same keys. Only where the account has no
- * vault: one that exists is never replaced.
+ * WHAT A BACKUP FILE OF `account`'S VAULT HOLDS, opened with its password: the vault's secret (the caller wipes it),
+ * the state as the file kept it, and the file's hint of what opened the vault last (exactly `true` or not there).
+ *
+ * IN THIS ORDER, each with a sentence of its own: what the file is (its kind and version); whose (this network, this
+ * account); ITS FORM, WHOLE (`formOf`), before the password is used; and only then the password. The one catch below
+ * is around the hashing and the opening alone: whatever fails there for a well-formed file is the password's to tell.
  */
-export const restoreVault = async (account: string, text: string, password: string) => {
-    const id = await idOf(account);
-    if (await store.load(id)) throw new Error("This account already has a vault in this browser.");
+const readBackup = async (account: string, text: string, password: string): Promise<{ v: Uint8Array; state?: store.VaultRecord["state"]; byKey: boolean }> => {
     let file: BackupFile;
     try {
         file = JSON.parse(text);
     } catch {
-        throw new Error("That is not a vault backup file.");
+        throw new Error(backupFileWords.notAFile);
     }
-    if (file?.kind !== BACKUP_KIND || file.version !== 1) throw new Error("That is not a vault backup file.");
+    if (file?.kind !== BACKUP_KIND || file.version !== 1) throw new Error(backupFileWords.notAFile);
     const here = bytesToHex(await chainId());
-    if (file.chainId !== here) throw new Error("That backup is of a vault on another network.");
-    if (file.account !== account) throw new Error(`That backup is of ${file.account}'s vault, not ${account}'s.`);
+    if (file.chainId !== here) throw new Error(backupFileWords.otherNetwork);
+    if (file.account !== account) throw new Error(backupFileWords.otherAccount(file.account, account));
+    const form = formOf(file);
     let v: Uint8Array;
     try {
         v = new Uint8Array(
             await crypto.subtle.decrypt(
-                { name: "AES-GCM", iv: hexToBytes(file.nonce) as BufferSource, additionalData: backupAad(file) as BufferSource },
-                await passwordKey(password, file.kdf, "decrypt"),
-                hexToBytes(file.data) as BufferSource,
+                { name: "AES-GCM", iv: form.nonce as BufferSource, additionalData: backupAad(file) as BufferSource },
+                await passwordKey(password, form.numbers, form.salt, "decrypt"),
+                form.data as BufferSource,
             ),
         );
     } catch {
-        throw new Error("The password does not open that backup.");
+        throw new Error(backupFileWords.wrongPassword);
     }
-    if (v.length !== 32) throw new Error("That backup is damaged.");
-    await store.holdRestore(
-        id,
-        v,
-        file.state && { nonce: hexToBytes(file.state.nonce), data: hexToBytes(file.state.data) },
-        // (The file's hint, exactly `true` or not there: it goes with what is held to the unlock that follows.)
-        file.byKey === true,
-    );
-    v.fill(0);
+    if (v.length !== 32) {
+        v.fill(0);
+        throw new Error(backupFileWords.damaged);
+    }
+    return { v, state: form.state ?? undefined, byKey: file.byKey === true };
+};
+
+/**
+ * READS A VAULT FROM ITS BACKUP FILE AND HOLDS ITS SECRET UNTIL THE ACCOUNT'S PASSKEY IS USED, which then wraps it
+ * (`openWith`): the same secret, and so the same keys.
+ *
+ * WHERE THE ACCOUNT HAS NO VAULT HERE, the vault is restored: what is held is the file's secret, its state, and its
+ * hint of what opened the vault last.
+ *
+ * WHERE IT HAS ONE (gofractally/psibase#3461: a locked vault that no passkey at hand opens), THE FILE MUST BE THIS
+ * VAULT'S OWN, which it is exactly where its secret opens the record's check value (store.ts `VaultRecord.check`).
+ * "The same account on the same network" is not that: an account has two vaults with two secrets once a second
+ * browser made one. A file of another vault is refused in words, and so is every file where the record has no check:
+ * nothing is written and nothing is held. OF THE VAULT'S OWN FILE THE SECRET ALONE IS HELD: the record's own state
+ * stands (what was destroyed since the file was saved stays destroyed), and so does its mark of what opens it. The
+ * vault that exists is never replaced.
+ */
+export const restoreVault = async (account: string, text: string, password: string) => {
+    const id = await idOf(account);
+    const record = await store.load(id);
+    // (Before the file is read: nothing a file holds can be checked against such a record. `hasCheck` is also what the
+    // vault's pages ask before they offer the file for a locked vault: what is refused here is not offered there.)
+    if (record && !store.hasCheck(record)) throw new Error(backupFileWords.notCheckable);
+    const read = await readBackup(account, text, password);
+    try {
+        if (!record) {
+            // (The file's hint goes with what is held to the unlock that follows.)
+            await store.holdRestore(id, read.v, read.state, read.byKey);
+            return;
+        }
+        const checkKey = stateKey(read.v, { chainId: await chainId(), account });
+        try {
+            if (!(await store.opensCheck(id, checkKey, record.check))) throw new Error(backupFileWords.otherVault(account));
+        } finally {
+            checkKey.fill(0);
+        }
+        await store.holdRestore(id, read.v);
+    } finally {
+        read.v.fill(0);
+    }
 };
 
 /** A request, made through Supervisor, to show one of a service's phrases or to take one in. */

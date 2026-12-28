@@ -22,7 +22,7 @@ clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 clpsi background ;  clpsi background on|off exchange1               # "Background transactions": the apps that asked, and your switch for each
 clpsi -a https://psibase.example checkers                            # the code each of the network's key checkers holds now
-clpsi -a https://psibase.example checkers verify-r1                  # one checker account's id alone, 16 hex digits
+clpsi -a https://psibase.example checkers verify-r1                  # the hash of one checker account's code alone, 64 hex digits
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
@@ -34,14 +34,13 @@ whose host only redirects to another app's (the network's own name does), is ref
 answering server chose.
 
 `clpsi checkers` touches nothing under the home: it names its node with `-a` every time (the
-remembered network is not looked for), needs no sign-in and no vault, and sends no token. It prints the node's list of key checkers (`GET /common/checkers`) as the node
-gave it, a line `<account> <16 hex digits>` for each entry, the id's 8 bytes in their order; with
-an account, that account's id alone, and a failed run (exit 1, one line on the error stream) where
-the list holds no entry for it, holds it twice, or holds it with an id of 8 zero bytes. Where the
+remembered network is not looked for), needs no sign-in and no vault, and sends no token. It prints the node's list of key checkers (`GET /common/checkers`),
+a line `<account> <64 hex digits>` for each entry: the hash of the code the account holds, its 32
+bytes in their order; with an account, that account's hash alone, and a failed run (exit 1, one
+line on the error stream) where the list holds no entry for it. The list is read as a signing
+reads it: one that is no whole number of entries, lists an account twice, or gives a hash of 32
+zero bytes is refused whole, with or without an account, and nothing of it is printed. Where the
 node gives no list, the line is one of the three sentences a client plugin is told by the host.
-`--as-account-text` (with an account) writes the id as the text of an account, its 8 bytes read as
-a little-endian number: what a claim's `service` member takes in JSON until that member is
-renamed; the option goes when it is.
 
 Options, before or after the command: `-a <node>`, `--proxy unix:<socket>`,
 `--ca <directory>` (the directory that holds the authority's `ca.pem`; or `PSIBASE_CA`), `--dev <service>=<dir>` (load `client/client-plugin.wasm` and
@@ -142,7 +141,7 @@ another network; clpsi itself calls, there, only that network's own
 | `../psibase_broker` | **its own crate, shared by every host**: the policy, with no I/O (`broker.rs`): one user per broker; `login` first; `from` stamped; a view talks only to its own app's plugin; instance and request ids; stale replies dropped; origin; timeouts; one transaction across plugins; when the user is asked. And the schema-driven JSON conversion (`reflect.rs`). clpsi links it; built for `wasm32-unknown-unknown` it is `supervisor.wasm` (`wasm.rs` there says the interface) |
 | `wasm.rs` | a module under wasmtime (no component model, no WASI): the `psi` imports, the three exports. A module importing anything else does not load, except the few imports of Rust's standard library a `wasm32-wasip1` build has, which get inert stand-ins |
 | `driver.rs` | the host's services behind the broker: GraphQL of the plugin's own service, subscriptions on the event socket, transactions, questions, persistent tables, the screen |
-| `events.rs` | the one event socket (`x-events`): queries answered at a block and followed by events; reset, gap, 1013, 1008 and reconnecting; the chain's head for tapos |
+| `events.rs` | the one event socket (`x-events`): queries answered at a block and followed by events; reset, gap, 1013, 1008, 1012 and reconnecting; the node's close for the rule between two apps' hosts, after which the socket rests; the chain's head for tapos |
 | `node.rs` | HTTP (sign-in, queries, push, an app's files) and the WebSocket, over TLS or a unix socket |
 | `vaultd.rs` | the vault as its own security domain: `clpsi vault serve`, a process that runs `vault.wasm` (`../psibase_vault`: no imports at all) and keeps the key files; and clpsi's side of the unix socket to it |
 | `screen.rs` | what is on the terminal: clpsi's frame around the view's region, questions, the reserved colour |
@@ -442,8 +441,10 @@ protects the key at rest, not a session that is open.
   key where the account is managed, in the browser (with its owner key); a terminal that is still signed in then
   shows "<account>'s key was replaced: sign in again".
 - A key that the node does not take for the account (a hand-off of the wrong key) is put
-  aside, and what was kept for it is removed. A new hand-off for an account replaces the key
-  and what was kept for it.
+  aside, and what was kept for it is removed. A new hand-off for an account replaces the key.
+  Where clpsi already keeps a passphrase for that account's key, the new key goes under that
+  one and the store is not written again; a key the hand-off puts aside stays openable under
+  it until the sign-out. Only where nothing is kept is a new passphrase made and kept.
 - The broker process and the vault process never read or write what is kept. The terminal's
   process reads it and LENDS ONE: in its hello, what it keeps for the key the session signs
   with, and for no other key of the vault (a broker process acts for one account), with one
@@ -462,12 +463,20 @@ protects the key at rest, not a session that is open.
   the session, and the terminal's own process opens the next account's key.) No type that
   holds a passphrase is `Debug` (`keep::never_debug` makes a `derive(Debug)` on one a
   compile error), and none is written to the developer's log. When the broker
-  process has put a key under the lent new passphrase, it says so as the session ends, and
-  the terminal's process keeps it then. (Between those two moments, a fraction of a second,
-  the key is under a passphrase that only the two processes' memory holds: a terminal
-  killed exactly then leaves a key that is asked for and cannot be opened once the vault
-  locks; signing in with the browser again replaces it. Where one process does both, a guest
-  signing in or `--private`, the passphrase is kept BEFORE the key is put under it.)
+  process has put a key under the lent new passphrase and the key stays there, it tells
+  its terminal, and the terminal's process keeps the passphrase then, for that key and in
+  place of what it kept for it. Where the node took the sign-in, it says so as the session
+  ends. (Between those two moments, a fraction of a second, the key is under a passphrase
+  that only the two processes' memory holds: a terminal killed exactly then leaves a key
+  that is asked for and cannot be opened once the vault locks; signing in with the browser
+  again replaces it.) Where the vault was LOCKED and took the key in, no node is asked and
+  no session ends for the key: the broker process says so at once, with a `keep` record
+  that carries the key's name and no passphrase, and waits for no answer. (A terminal that
+  has gone before the record reached it leaves the key under a passphrase nobody keeps, as
+  above; a terminal of a clpsi from before this record passes over it, and its key is
+  asked for after the unlock, as it was.) A store that could not be written then is said
+  when the terminal's session ends. Where one process does both, a guest signing in or
+  `--private`, the passphrase is kept BEFORE the key is put under it.
 - NOT changed: the sign-in screen's "I have a key file" still takes a passphrase the user
   types, and so do `clpsi key generate` and `clpsi key import`.
 
@@ -576,6 +585,16 @@ it: it served another app's plugin; or another app's plugin
 added to it; unattended that needs `--yes`) and for what a plugin itself
 asks (`host.ask`). The rule is the broker's (`must_confirm`), not clpsi's.
 
+One kind of what crosses apps is not asked about: a transaction that holds
+an action of an account-control service (`accounts` and the service it
+fronts, the `auth-` services, `staged-tx`, `packages`, `transact`,
+`key-roots`). Such an action is approved in its owning app's own view, and
+clpsi's question, which is about the whole transaction, is not that
+approval. The broker refuses the transaction where it leaves and clpsi is
+not handed it: the plugin is answered `an action of <service> is never
+signed on a confirmation: it is approved in a page of <app>`, with a person
+at the terminal, with nobody, or under `--yes`.
+
 What no view asked for (a plugin acting on an event, a timer or a wake) is
 not signed, with one way through: SENDING IN THE BACKGROUND
 (`packages/user/Supervisor/BACKGROUND-SEND.md` is the rule, the same in the
@@ -628,9 +647,19 @@ the request the opener was serving.
   redirect to the wallet's own view that profiles uses.
 - **Fuel is refilled only where `vserver` has a client plugin.** Before a
   transaction is signed the broker asks the fuel app's plugin (see `Fuel`
-  in the design page); nothing serves that plugin from a package yet, so
-  it is named with `--dev vserver=<dir>`. Without it clpsi logs once that
-  fuel is not kept up, and an account that only ever uses clpsi runs dry
+  in the design page). The `VirtualServer` package serves that plugin
+  (`/client/client-plugin.wasm`, and the terminal view `/cli/cli.wasm`)
+  from `vserver`'s site; `--dev vserver=<dir>` names a directory in its
+  place. Where the site's answer is about the file and gives no module
+  (404, or any status but 401, 403 and 5xx; a file that is no module),
+  clpsi logs once that fuel is not kept up and asks nobody again in that
+  run. Where the fetch got no answer about the file (the sign-in not
+  taken, 401 or 403, 5xx, the node not reached) clpsi logs that once and
+  asks again at each transaction. What the plugins add leads the
+  transaction; where it holds an account-control service's action, none
+  of it does and the log names the service. A chain of the `Minimal` set
+  installs no `VirtualServer` and bills nothing. Where a network bills
+  and fuel is not kept up, an account that only ever uses clpsi runs dry
   in the end (its transactions then fail with the kind `out-of-fuel`).
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.

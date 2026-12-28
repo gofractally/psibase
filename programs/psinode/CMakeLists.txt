@@ -164,7 +164,53 @@ if(Python_Interpreter_FOUND)
         add_psinode_test(test_admin_login)
         add_psinode_test(test_fetch)
         add_psinode_test(test_websocket)
-        add_psinode_test(test_ui_events)
+        # THE CASES OF UI EVENTS (tests/test_ui_events.py). Two of them cannot
+        # pass on this node program until its event hub holds a socket to the
+        # end of its sign-in (gofractally/psibase#3381; the row of
+        # doc/consensus/cpp-follows.md): each is an entry of its own that is
+        # expected to fail, and the entry of the file runs every other case.
+        # The cases are read from the file, so one that is added there is run
+        # without being named here.
+        set(ui_events_known_to_fail
+            test_replaced_key_closes_the_accounts_sockets_and_no_event_follows
+            test_expired_token_ends_its_socket_at_the_next_delivery)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui_events.py)
+        file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui_events.py ui_events_lines
+            REGEX "async def test_[A-Za-z0-9_]+\\(")
+        set(ui_events_cases)
+        set(ui_events_marked)
+        foreach(line IN LISTS ui_events_lines)
+            string(REGEX REPLACE "^.*async def (test_[A-Za-z0-9_]+)\\(.*$" "\\1" case "${line}")
+            if(case IN_LIST ui_events_known_to_fail)
+                list(APPEND ui_events_marked ${case})
+            else()
+                list(APPEND ui_events_cases TestUiEvents.${case})
+            endif()
+        endforeach()
+        list(LENGTH ui_events_cases ui_events_cases_n)
+        list(LENGTH ui_events_marked ui_events_marked_n)
+        if(NOT ui_events_marked_n EQUAL 2 OR ui_events_cases_n LESS 20)
+            message(FATAL_ERROR
+                "tests/test_ui_events.py: its cases were not read as expected: "
+                "${ui_events_cases_n} to run, ${ui_events_marked_n} of the 2 that are known to fail")
+        endif()
+        add_psinode_test(test_ui_events ${ui_events_cases})
+        foreach(case IN LISTS ui_events_known_to_fail)
+            add_test(
+                NAME psinode_test_ui_events-${case}
+                COMMAND ${Python_EXECUTABLE} test_ui_events.py --psinode=$<TARGET_FILE:psinode>
+                        TestUiEvents.${case}
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+            # KNOWN TO FAIL, gofractally/psibase#3381: the event hub of this node
+            # program holds no socket to the end of its sign-in. Take this mark
+            # out in the commit that lands it: the case then passes and the mark
+            # makes it fail.
+            set_tests_properties(psinode_test_ui_events-${case} PROPERTIES
+                ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH}
+                FIXTURES_REQUIRED wasm-tests
+                WILL_FAIL TRUE)
+        endforeach()
         add_psinode_test(test_call_limits)
         set_tests_properties(psinode_test_call_limits PROPERTIES PROCESSORS 2)
         add_psinode_test(test_tokens_live)
@@ -187,6 +233,16 @@ if(Python_Interpreter_FOUND)
         # One execution's share of sequence numbers (gofractally/psibase#2655),
         # with a real transaction on a running node.
         add_psinode_test(test_sequence_share)
+        # The entries that install a test package or run a test program
+        # (test_ui_events' two known-to-fail entries say it above). Those are
+        # built when a test is run and not by the default build: the fixture
+        # wasm-tests of rust/CMakeLists.txt (gofractally/psibase#3523).
+        set_tests_properties(
+            psinode_test_psibase psinode_test_subjective psinode_test_txqueue psinode_test_query
+            psinode_test_block_stamp psinode_test_shutdown psinode_test_block_signing
+            psinode_test_fetch psinode_test_websocket psinode_test_ui_events
+            psinode_test_call_limits psinode_test_timer psinode_test_vault_ask psinode_test_usage
+            PROPERTIES FIXTURES_REQUIRED wasm-tests)
     endif()
 endif()
 

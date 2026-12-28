@@ -391,6 +391,13 @@ pub struct TraceReport {
     /// head later than the one it had when the transaction was pushed (see
     /// [`replay`]).
     pub later_head: u64,
+    /// The same ones, each by its place in the recorded list
+    /// (`Options::recorded`; two recorded transactions can have one id).
+    pub equal_later: Vec<usize>,
+    /// Those that were not applied and are equal on none of the heads
+    /// offered, each by its place in the recorded list. `differences` has
+    /// a line for each.
+    pub equal_on_none: Vec<usize>,
     /// Not compared, each with the reason.
     pub skipped: Vec<String>,
     pub actions_compared: u64,
@@ -737,11 +744,10 @@ fn speculative_run(
     bc.start(None, Default::default(), 0, 0)
         .map_err(|e| e.to_string())?;
     // A posted run names its mode. The two a node posts for a transaction:
-    // the proof of a claim (`verifySys`, mode `verify`) and the transaction
-    // itself (`transact::execTrx`, mode `speculative`, which `callRun` runs
-    // as `transaction`).
-    let verify = action.method == psibase::MethodNumber::from("verifySys")
-        && action.sender == psibase::AccountNumber::default();
+    // the check of a claim (mode `verify`) and the transaction itself
+    // (`transact::execTrx`, mode `speculative`, which `callRun` runs as
+    // `transaction`).
+    let verify = claims_run(&action);
     let tc = TransactionContext::new(
         &bc,
         Rc::new(psibase::SignedTransaction::default()),
@@ -781,6 +787,15 @@ fn speculative_run(
     Ok(trace)
 }
 
+/// Whether a recorded run is the check of a claim. It is known by THE FORM
+/// of its action, which names code by its hash: `service` 0 and `sender` 0
+/// (doc/consensus/claims-build.md, H.5). Not by a method's name: a run of
+/// `verifyPop` is one too.
+fn claims_run(action: &psibase::Action) -> bool {
+    action.service == psibase::AccountNumber::default()
+        && action.sender == psibase::AccountNumber::default()
+}
+
 /// The root action of a recorded trace, if it is not `processTransaction`.
 fn recorded_run(trace: &serde_json::Value) -> Option<psibase::Action> {
     let action = &trace["actionTraces"][0]["action"];
@@ -818,6 +833,8 @@ fn describe(trx: &psio::pssz::Nested<psibase::Transaction>) -> String {
 
 /// A recorded transaction that is in no block, until it is compared.
 struct Pending<'a> {
+    /// Its place in the recorded list (`Options::recorded`).
+    index: usize,
     recorded: &'a traces::Recorded,
     trx: psibase::SignedTransaction,
     /// The head the capture read before it pushed.
@@ -844,6 +861,7 @@ fn unequal(tr: &mut TraceReport, pending: &Pending<'_>, last_tried: BlockNum) {
         ));
     }
     tr.differences.push(difference);
+    tr.equal_on_none.push(pending.index);
 }
 
 /// Executes the blocks of `chain` from block 2, comparing as it goes.
@@ -876,16 +894,31 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
     // (`RunQueue.cpp`, `WasmThreadPool::Impl::run`: `getHead()`, then
     // `callRun`), as `run_queue::RunQueue::run_one` does here. A block that
     // becomes the head between the capture's first read and that moment is
-    // the state the run sees, and every such trace holds the block it ran
-    // in (`virtual-server::useNetSys` asks `transact::currentBlock`). So the
-    // run is on one of the heads from `head` to `headAfter`, and that is
-    // what is compared: the trace made here on `head` and, only if it
-    // differs, on each later head up to `headAfter`. Equal on one of them
-    // is equal (counted in `later_head` when it is not the first); equal on
-    // none is reported with the difference at `head`.
+    // the state the run sees. So the run is on one of the heads from `head`
+    // to `headAfter`, and that is what is compared: the trace made here on
+    // `head` and, only if it differs, on each later head up to `headAfter`.
+    // Equal on one of them is equal (counted in `later_head` and listed in
+    // `equal_later` when it is not the first); equal on none is reported
+    // with the difference at `head` and listed in `equal_on_none`.
+    //
+    // **What makes a failed trace depend on the head.** No call puts the
+    // block into the trace: the price of the network once asked `transact`
+    // for the block, and billing now reads the block's time from the status
+    // row and calls no service for it. What depends on the head is the
+    // block the transaction NAMES, by an index: the low 7 bits of the
+    // number of the head it was made for (`psibase::named_block`). On the
+    // head before that one the index names the block 128 earlier, and a
+    // chain of fewer than 130 blocks has none: `transact` refuses with
+    // "the transaction names a block this chain does not hold". From head
+    // 130 on the index names an older block there instead, and WHICH block
+    // it is, by its id, is only in what the keys signed. So the failed
+    // trace of an unsigned transaction made for head 130 or later is the
+    // same on the head before, and so is that of a transaction that fails
+    // before the named block is looked at (a claim that names code the
+    // chain does not hold).
     let mut applied_by_id: BTreeMap<Checksum256, &traces::Recorded> = BTreeMap::new();
     let mut not_applied: BTreeMap<BlockNum, Vec<Pending>> = BTreeMap::new();
-    for recorded in &options.recorded {
+    for (index, recorded) in options.recorded.iter().enumerate() {
         let trx = match psio::from_pssz::<psibase::SignedTransaction>(&recorded.packed) {
             Ok(trx) => trx,
             Err(e) => {
@@ -912,6 +945,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         report.trace_report.recorded += 1;
         match recorded.head.or(recorded.head_after) {
             Some(head) => not_applied.entry(head).or_default().push(Pending {
+                index,
                 recorded,
                 trx,
                 first: head,
@@ -1178,6 +1212,7 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 None => {
                     if num != pending.first {
                         tr.later_head += 1;
+                        tr.equal_later.push(pending.index);
                     }
                 }
                 Some(difference) => {
@@ -1208,4 +1243,49 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recorded trace with this root action, as a capture's JSON has it.
+    fn recorded(sender: &str, service: &str, method: &str, data: &[u8]) -> serde_json::Value {
+        serde_json::json!({"actionTraces": [{"action": {
+            "sender": sender,
+            "service": service,
+            "method": method,
+            "rawData": hex(data),
+        }}]})
+    }
+
+    /// Test 9a of H.8 (doc/consensus/claims-build.md, H.5), the door of
+    /// this tool. A RECORDED RUN IS TAKEN FOR A CLAIM'S BY ITS FORM: its
+    /// action names code by its hash, with no service and no sender. So a
+    /// recorded run of `verifyPop` is one, as a run of `verifySys` is, and
+    /// is run again in the mode `verify`. A run of a service is not,
+    /// whatever its method is called, nor is one with a sender: each is
+    /// run again as a transaction's is.
+    #[test]
+    fn a_recorded_run_is_a_claims_by_its_form() {
+        let code = [0x5c; 32];
+        let mut data = code.to_vec();
+        data.extend_from_slice(b"the arguments");
+        for method in ["verifySys", "verifyPop"] {
+            let run = recorded_run(&recorded("", "", method, &data)).expect("a recorded run");
+            assert_eq!(
+                run,
+                psibase::action_by_hash(&code, method.parse().unwrap(), b"the arguments")
+            );
+            assert!(claims_run(&run), "{method}, of code named by its hash");
+        }
+        for (sender, service) in [("", "transact"), ("alice", "verify-sig"), ("alice", "")] {
+            let run = recorded_run(&recorded(sender, service, "verifySys", &data))
+                .expect("a recorded run");
+            assert!(
+                !claims_run(&run),
+                "the method of a claim's entry, of {service:?} by {sender:?}"
+            );
+        }
+    }
 }

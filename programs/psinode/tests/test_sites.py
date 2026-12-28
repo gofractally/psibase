@@ -1255,6 +1255,271 @@ class TestSites(unittest.TestCase):
                 self.assertIn('__Secure-VISITOR=' + t.token, cookies, door.__name__)
                 self.assertNotIn('__Host-SESSION', cookies, door.__name__)
 
+    # A VISITOR'S COOKIE THAT STANDS IS LEFT AS IT IS (`ifNoVisitor`;
+    # gofractally/psibase#3532). The sign-in page posts the form of the
+    # last step of a sign-in to its own host before the person has finished
+    # signing in, for the network-wide cookie alone (`visitorOnly`) and with
+    # a short max age. A browser may already hold that cookie with a longer
+    # life, and the form would replace it. With `ifNoVisitor=1` the route
+    # sets the cookie only if this browser has none that stands; where one
+    # stands the answer is the same page, and sets nothing.
+    #
+    # The route is never shown the cookie. The chain's HTTP service tells
+    # it whether one stands, by its own reading (the one its gate goes by),
+    # in a header that it removes from every request first. A copy of the
+    # route that is not told (the node's own, which answers the hosts of
+    # the node's services and is not called by that service) refuses the
+    # form: it does not set the cookie all the same.
+    #
+    # One chain; each step is reported under its own name (subTest). The
+    # first is asked outside a step, because the others compare with its
+    # page.
+    @testutil.psinode_test
+    def test_accept_session_leaves_a_visitor_cookie_that_stands(self, cluster):
+        t = self.session_doors(cluster)
+        a = t.a
+        transact = Transact(a)
+        # bob's sign-in is the visitor this browser has already; the form
+        # brings alice's (t.token). A cookie that is set names alice's.
+        bobs = transact.login('bob')
+        stands = '__Secure-VISITOR=' + bobs
+        asked = {'token': t.token, 'path': '/', 'maxAge': '600',
+                 'visitorOnly': '1', 'ifNoVisitor': '1'}
+        told = 'X-Psibase-Visitor-Stands'
+        refused = (400, '', 'Bad sign-in request')
+        def ask(form=asked, cookie=None, host='supervisor', more={}):
+            '''The form, as the sign-in page posts it: (status, the cookies set, the text)'''
+            headers = dict(t.supervisor, **more)
+            if cookie is not None:
+                headers['Cookie'] = cookie
+            with a.post('/common/accept-session', host, data=form, headers=headers) as reply:
+                return reply.status_code, reply.headers.get('Set-Cookie', ''), reply.text
+        def visitor_set(cookies):
+            '''What was set as the visitor's cookie: (its value, its max age), or None'''
+            found = re.search(r'__Secure-VISITOR=([^;]*);.*?Max-Age=(\d+)', cookies)
+            return found and (found.group(1), found.group(2))
+        def said(form):
+            return {name: form.get(name) for name in ('visitorOnly', 'ifNoVisitor')}
+
+        # No visitor's cookie on the request: the cookie is set, with the
+        # form's max age, and no session with it.
+        #
+        # A guard: it passed before the route knew the field, which it then
+        # passed over. Fails if the route is not told (the form is then
+        # refused), or leaves the cookie out where none stands.
+        status, cookies, page = ask()
+        self.assertEqual(status, 200, page)
+        self.assertEqual(visitor_set(cookies), (t.token, '600'), cookies)
+        self.assertNotIn('__Host-SESSION', cookies)
+
+        # Fails if the cookie is set where this browser has one that
+        # stands, or if the answer differs in its status or its page.
+        with self.subTest('a cookie that stands is left as it is'):
+            self.assertEqual(ask(cookie=stands), (200, '', page))
+
+        # A cookie that names nobody does not stand, and is replaced: a
+        # value that is no token, a token whose signature was changed, and
+        # a sign-in that was given up (the same value stood until then).
+        #
+        # Fails if the route is told of a cookie that is merely there, and
+        # not of one that the node reads as somebody.
+        with self.subTest('a cookie that names nobody is replaced'):
+            given_up = transact.login('bob')
+            self.assertEqual(ask(cookie='__Secure-VISITOR=' + given_up), (200, '', page))
+            bearer = {'Authorization': 'Bearer ' + given_up}
+            with a.post('/logout', 'transact', headers=bearer) as reply:
+                reply.raise_for_status()
+            for value in ['abc.def.ghi', bobs[:-4] + 'AAAA', given_up]:
+                status, cookies, text = ask(cookie='__Secure-VISITOR=' + value)
+                self.assertEqual((status, text), (200, page), value[:40])
+                self.assertEqual(visitor_set(cookies), (t.token, '600'), value[:40])
+
+        # The field is `1` or it is not there, and it comes with
+        # `visitorOnly=1` only: a form that asks for a session is not one
+        # that may leave a cookie out. Whether or not a cookie stands.
+        #
+        # Fails if a form that says anything else is answered as if it had
+        # said `1`, or as if it had not asked.
+        with self.subTest('what the form may say'):
+            no_visitor_only = {k: v for k, v in asked.items() if k != 'visitorOnly'}
+            bad = [no_visitor_only, dict(asked, visitorOnly='0')]
+            bad += [dict(asked, ifNoVisitor=value) for value in ['0', 'yes', '', 'true', '11']]
+            for form in bad:
+                for cookie in [None, stands]:
+                    self.assertEqual(ask(form, cookie), refused, (said(form), cookie is not None))
+
+        # Only the node says whether a cookie stands. What a request
+        # carries under the header's name is removed before the route is
+        # asked: "one stands" with no cookie sets the cookie, and "none
+        # stands" beside one that stands sets nothing.
+        #
+        # Fails if a request's own header reaches the route.
+        with self.subTest("a request's own header is not believed"):
+            status, cookies, text = ask(more={told: '1'})
+            self.assertEqual((status, text), (200, page))
+            self.assertEqual(visitor_set(cookies), (t.token, '600'), cookies)
+            self.assertEqual(ask(cookie=stands, more={told: '0'}), (200, '', page))
+
+        # Without the field the route is as it was: the cookie is set, and
+        # one that stands is replaced (a person who signs in to an account
+        # is from then on the visitor this browser has).
+        #
+        # A guard: it passed before. Fails if the route leaves the cookie
+        # out because one stands, for a form that did not ask for that.
+        with self.subTest('without the field a cookie that stands is replaced'):
+            as_before = {k: v for k, v in asked.items() if k != 'ifNoVisitor'}
+            status, cookies, text = ask(as_before, stands)
+            self.assertEqual((status, text), (200, page))
+            self.assertEqual(visitor_set(cookies), (t.token, '600'), cookies)
+
+        # The entering page's post does not take the field. It ignored a
+        # field it did not know, so a form that asked there would have had
+        # the cookie replaced without a word: it is refused.
+        #
+        # Fails if /common/enter answers a form with the field as it
+        # answers one without it.
+        with self.subTest('the entering page refuses the field'):
+            for more in [{'ifNoVisitor': '1'}, {'ifNoVisitor': '1', 'visitorOnly': '1'},
+                         {'ifNoVisitor': '0'}, {'ifNoVisitor': ''}]:
+                self.assertEqual(t.enter('supervisor', **more), refused, more)
+
+        # The node's own copy of the route answers the hosts of the node's
+        # services, and x-http calls it with the request as it came: nobody
+        # tells it whether a cookie stands, and a header of that name is
+        # the client's. So it refuses the form, with or without a cookie,
+        # whatever such a header says. (Without the field it sets the
+        # cookie there as before: test_visitor_cookie_at_a_node_service_host.)
+        #
+        # Fails if that copy sets the cookie all the same, leaves it out,
+        # or goes by a header that a client sent.
+        with self.subTest("the node's own copy is not told, and refuses"):
+            for host in ['x-events', 'x-admin']:
+                for more in [{}, {told: '0'}, {told: '1'}]:
+                    for cookie in [None, stands]:
+                        self.assertEqual(ask(cookie=cookie, host=host, more=more), refused,
+                                         (host, more, cookie is not None))
+
+        # A 200 TO THE FORM WITH THE FIELD MEANS THAT THIS BROWSER HAS A
+        # VISITOR'S COOKIE THAT STANDS once the answer is taken: one stood
+        # and nothing was set, or the one that was set stands. The sign-in
+        # page goes on only on a 200, and leans on that.
+        #
+        # So a form with the field and a max age of 0 is refused, whether or
+        # not a cookie stands: it asks for nothing. Without the field such a
+        # form takes the cookie away, as before.
+        #
+        # Fails if a form that asks for a cookie with no life is answered
+        # 200; the last lines are a guard, and fail if a max age of 0 is
+        # refused of a form that did not carry the field.
+        with self.subTest('with the field, a max age of 0 asks for nothing'):
+            no_max_age = {k: v for k, v in asked.items() if k != 'maxAge'}
+            for form in [no_max_age] + [dict(asked, maxAge=value) for value in ['0', '000', '']]:
+                for cookie in [None, stands]:
+                    self.assertEqual(ask(form, cookie), refused,
+                                     (form.get('maxAge'), cookie is not None))
+            no_field = {k: v for k, v in dict(asked, maxAge='0').items() if k != 'ifNoVisitor'}
+            status, cookies, text = ask(no_field)
+            self.assertEqual((status, text), (200, page))
+            self.assertEqual(visitor_set(cookies), (t.token, '0'), cookies)
+
+        # And the cookie that is set has to stand. Where none stands the
+        # route asks the node, before it sets anything, whether the form's
+        # token would stand as a visitor's cookie at this host: the reading
+        # the gate goes by, of a request that carries that cookie and
+        # nothing else. A token that names nobody is refused, 401, and
+        # nothing is set: one whose signature was changed, a sign-in that
+        # was given up, and a sign-in that ended when its account's
+        # authority was set again. (The last two are each set first, while
+        # they stand: that they ended is all that differs.)
+        #
+        # 401, and not the 403 that a form from another origin than the
+        # sign-in page's is answered (two steps on).
+        #
+        # THE NODE'S SIGN FOR A TOKEN IT PASSED OVER, the header
+        # `WWW-Authenticate` with `Bearer error="invalid_token"`, is the
+        # node's to write and no service's. The node writes it for the
+        # token a request carries AS ITS OWN SESSION, on whatever answer
+        # the request gets. So it is on this refusal where the request's
+        # own session cookie is the form's token: the cookie is passed
+        # over by the same reading that refuses the form.
+        #
+        # Where a cookie stands the form's token is not asked about: the
+        # browser has what the form is for, and the answer is the page.
+        #
+        # Fails if a token is set that is of a token's form and names
+        # nobody; if the refusal has the status of the other origin's; or
+        # if the form's token is judged where a cookie stands.
+        head, _, signature = t.token.rpartition('.')
+        resigned = head + '.' + ('B' if signature[0] == 'A' else 'A') + signature[1:]
+        passed_over = 'Bearer error="invalid_token"'
+        def challenged(form, more):
+            '''The form with these headers beside it: (status, the challenge on the answer)'''
+            with a.post('/common/accept-session', 'supervisor', data=form,
+                        headers=dict(t.supervisor, **more)) as reply:
+                return reply.status_code, reply.headers.get('WWW-Authenticate')
+        with self.subTest("a form's token that names nobody is not set"):
+            not_ours = (401, '', 'Not a session of this network')
+            given_up = transact.login('alice')
+            ended = transact.login('bob')
+            for token in [given_up, ended]:
+                status, cookies, text = ask(dict(asked, token=token))
+                self.assertEqual((status, text), (200, page))
+                self.assertEqual(visitor_set(cookies), (token, '600'), cookies)
+            bearer = {'Authorization': 'Bearer ' + given_up}
+            with a.post('/logout', 'transact', headers=bearer) as reply:
+                reply.raise_for_status()
+            # (every sign-in of bob's ends here, the one in `stands` too)
+            a.push_action('bob', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+            a.wait(new_block())
+            alices = '__Secure-VISITOR=' + t.token
+            for why, token in [('signed by nobody', resigned), ('given up', given_up),
+                               ('authority set again', ended)]:
+                form = dict(asked, token=token)
+                self.assertEqual(ask(form), not_ours, why)
+                self.assertEqual(challenged(form, {'Cookie': '__Host-SESSION=' + token}),
+                                 (401, passed_over), why)
+                self.assertEqual(ask(form, alices), (200, '', page), why)
+
+        # The sign is not this route's, and is no part of its refusal: it
+        # comes on a 200 as well. A request whose own session cookie was
+        # passed over, with a form whose token stands and no visitor's
+        # cookie: the cookie is set, the answer is the page, and the node
+        # says of the request's own session what it says on any answer.
+        # (The sign-in page takes a 200 whatever it carries.)
+        #
+        # A guard: it passed before. Fails if the sign is kept off this
+        # route's 200, or if a request that carries it is refused.
+        with self.subTest("the node's sign for the request's own session, on a 200"):
+            own = '__Host-SESSION=' + resigned
+            status, cookies, text = ask(cookie=own)
+            self.assertEqual((status, text), (200, page))
+            self.assertEqual(visitor_set(cookies), (t.token, '600'), cookies)
+            self.assertEqual(challenged(asked, {'Cookie': own}), (200, passed_over))
+
+        # A form that did not come from the sign-in page's origin is
+        # refused as before, 403, whatever its token is: where the form
+        # came from is asked before its token is, so the two refusals stay
+        # apart and a page of another origin learns nothing of a token by
+        # posting it. And the 403 carries no sign.
+        #
+        # THE REQUEST CARRIES NO SESSION OF ITS OWN, cookie or bearer: the
+        # node puts the sign on whatever answer a request gets whose own
+        # bearer was passed over, or whose own session cookie was where
+        # the request names no other origin. With neither, a sign on this
+        # answer could only be the route's.
+        #
+        # A guard: it passed before. Fails if the form's token is asked
+        # about for a form from another origin, or if the route's refusal
+        # of another origin carries the sign.
+        with self.subTest('from another origin the form is refused as before'):
+            elsewhere = {'Origin': 'https://alice.%s' % a.hostname}
+            for why, token in [('a sign-in that stands', t.token), ('signed by nobody', resigned)]:
+                form = dict(asked, token=token)
+                status, cookies, text = ask(form, more=elsewhere)
+                self.assertEqual((status, cookies), (403, ''), (why, text))
+                self.assertIn("Sign-in wasn't completed", text, why)
+                self.assertEqual(challenged(form, elsewhere), (403, None), why)
+
     # What a site's configuration row does to a file as served: single-page
     # routing, the site-wide policy, the caching switch and the proxy, alone
     # and together. Content reached through a proxy is served under the

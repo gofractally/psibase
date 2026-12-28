@@ -121,10 +121,10 @@ if(DEFINED IS_WASM)
     # other wasm tests read theirs: each is copied, when the build is
     # configured, into psibase-common-tests-vectors/ of the build directory,
     # and the definitions are names under it. No path of the source tree is
-    # in the program: it runs wherever that folder is beside it. The two
-    # tests that write their vector file write the copy (the last test of
-    # inclusion_proof.cpp and of tx_proof_vectors.cpp say how the tree's
-    # file is made again).
+    # in the program: it runs wherever that folder is beside it. The test
+    # that writes its vector file writes the copy (the last test of
+    # tx_proof_vectors.cpp says how the tree's file is made again);
+    # inclusion_proof.cpp only reads its file, which its Rust maker writes.
     #
     # A refusal ends a wasm program, which has no exceptions. The lines that
     # expect one are compiled for the native program alone
@@ -143,7 +143,7 @@ if(DEFINED IS_WASM)
             doc/consensus/vectors/signed-transaction.json
             doc/consensus/vectors/signing-head.json
             doc/consensus/vectors/claim-gas.json
-            doc/consensus/vectors/code-id.json
+            doc/consensus/vectors/code-hash.json
             doc/consensus/host-api.json
             packages/system/Transact/test/tx-proof-vectors.json)
         get_filename_component(vector_name ${vector} NAME)
@@ -158,7 +158,7 @@ if(DEFINED IS_WASM)
 
     add_executable(psibase-common-tests ${psibase_common_tests_sources})
     # (PSIBASE_CLAIMS_VECTORS_DIR: signed-transaction.json,
-    # signing-head.json, claim-gas.json and code-id.json are read from it.)
+    # signing-head.json, claim-gas.json and code-hash.json are read from it.)
     target_compile_definitions(psibase-common-tests PRIVATE
         PSIBASE_ACCOUNT_NAME_VECTORS="${psibase_common_tests_vectors}/account-names.json"
         PSIBASE_BLOCK_HEADER_V2_VECTORS="${psibase_common_tests_vectors}/block-header-v2.json"

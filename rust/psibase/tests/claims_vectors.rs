@@ -1,16 +1,15 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
 //! to the vector files a generator wrote that imports neither node's code:
 //! `signed-transaction.json`, `claim-gas.json`, `code-hash.json`,
-//! `stored-code.json`, and `code-id.json` until the binding of an id
-//! leaves. And to one member of the cost file the engine
+//! `stored-code.json`. And to one member of the cost file the engine
 //! writes, `claim-gas-costs.json`: the divisor of a page.
 
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
-    account, bind_code_id, code_id, compress_code, inflate_code, inflated_size, method,
-    named_block, recent_block_slots, sha256, signed_hash, signed_hash_preimage, stored_module,
-    Checksum256, NoSigningHead, NotCode, SigningHead, Tapos, TimePointSec, Transaction,
-    FIRST_BLOCK, MAX_INFLATED_CODE, NO_BLOCK_ID, TRANSACTION_TAG,
+    account, compress_code, inflate_code, inflated_size, method, named_block, recent_block_slots,
+    sha256, signed_hash, signed_hash_preimage, stored_module, Checksum256, NoSigningHead, NotCode,
+    SigningHead, Tapos, TimePointSec, Transaction, FIRST_BLOCK, MAX_INFLATED_CODE, NO_BLOCK_ID,
+    TRANSACTION_TAG,
 };
 use serde_json::Value;
 
@@ -1259,98 +1258,22 @@ fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
     );
 }
 
+/// The hash that names code is of the bytes as they are given, whatever
+/// they are (`codes` of `code-hash.json`).
 #[test]
-fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
-    let file = vectors("code-id.json");
-    for case in cases(&file, "ids") {
-        let code_hash = sha256(&hex(&case["code"]));
-        assert_eq!(code_hash, hash(&case["codeHash"]), "{}", case["name"]);
+fn the_hash_of_code_is_as_the_vectors_say() {
+    let file = vectors("code-hash.json");
+    let mut seen = 0;
+    for case in cases(&file, "codes") {
         assert_eq!(
-            code_id(&code_hash).to_vec(),
-            hex(&case["codeId"]),
+            sha256(&hex(&case["code"])),
+            hash(&case["codeHash"]),
             "{}",
             case["name"]
         );
+        seen += 1;
     }
-    let mut outcomes = std::collections::BTreeSet::new();
-    for case in cases(&file, "binding") {
-        let name = case["name"].as_str().unwrap();
-        let put = hash(&case["put"]);
-        let bound = (!case["bound"].is_null()).then(|| {
-            // The case is about ONE id: what is bound has the id of what is put.
-            assert_eq!(
-                hex(&case["bound"]["codeId"]),
-                code_id(&put).to_vec(),
-                "{name}"
-            );
-            hash(&case["bound"]["codeHash"])
-        });
-        let result = bind_code_id(bound.as_ref(), &put);
-        let outcome = if result.is_ok() {
-            "accepted"
-        } else {
-            "refused"
-        };
-        assert_eq!(
-            outcome,
-            case["outcome"].as_str().unwrap(),
-            "{name}: {result:?}"
-        );
-        // What the id is bound to afterwards: the code put where it was
-        // accepted, what it was before where it was refused.
-        let after = if result.is_ok() { Some(put) } else { bound };
-        match after {
-            Some(h) => assert_eq!(hash(&case["after"]["codeHash"]), h, "{name}: after"),
-            None => assert!(case["after"].is_null(), "{name}: after"),
-        }
-        outcomes.insert(format!("{result:?}"));
-    }
-    assert_eq!(outcomes.len(), 3, "accepted, taken and zero: {outcomes:?}");
-
-    // Where a node keeps what is bound: native table 31. The row and its
-    // key are the file's bytes, and each of the file's rows that is taken
-    // is a row this library writes for its hash.
-    let table = &file["table"];
-    assert_eq!(n32(&table["number"]), u32::from(psibase::CODE_ID_TABLE));
-    let row = psibase::CodeIdRow::of_code(&hash(&table["row"]["codeHash"]));
-    assert_eq!(row.codeId.to_vec(), hex(&table["row"]["codeId"]));
-    assert_eq!(psio::to_pssz(&row), hex(&table["row"]["value"]));
-    assert_eq!(psio::to_key(&row.key()), hex(&table["row"]["key"]));
-    assert_eq!(
-        (psio::to_pssz(&row).len(), psio::to_key(&row.key()).len()),
-        (40, 11)
-    );
-    assert!(row.id_is_of_its_hash());
-    let mut taken = 0;
-    for case in cases(table, "rows") {
-        if case["outcome"] != "accepted" {
-            continue;
-        }
-        let value = hex(&case["value"]);
-        let row: psibase::CodeIdRow = psio::from_pssz(&value).unwrap();
-        assert_eq!(
-            row,
-            psibase::CodeIdRow::of_code(&row.codeHash),
-            "{}",
-            case["name"]
-        );
-        assert_eq!(
-            psio::to_key(&row.key()),
-            hex(&case["key"]),
-            "{}",
-            case["name"]
-        );
-        assert!(row.id_is_of_its_hash(), "{}", case["name"]);
-        taken += 1;
-    }
-    assert_eq!(taken, 2);
-    // An id that is not its hash's, and the id of zero bytes
-    let other = psibase::CodeIdRow {
-        codeId: [7u8; 8],
-        ..row
-    };
-    assert!(!other.id_is_of_its_hash());
-    assert!(!psibase::CodeIdRow::of_code(&[0u8; 32]).id_is_of_its_hash());
+    assert_eq!(seen, 3);
 }
 
 /// How a node enters the code a claim names (doc/consensus/claims-build.md,

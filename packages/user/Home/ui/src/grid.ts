@@ -14,7 +14,7 @@
 //
 // This file is what the dock makes of that list. Nothing in it asks anything, and nothing in it draws: who reads
 // and writes the settings, who asks the chain, and who is told, is main.ts.
-import { type HomeSettings, MAX_APPS, type Named, isApp } from "./desk";
+import { type AppSettings, type HomeSettings, MAX_APPS, type Named, isApp, lessGone } from "./desk";
 import type { DockApp } from "./store";
 
 /**
@@ -36,11 +36,6 @@ export const listWithout = (names: readonly string[], app: string): string[] => 
  */
 export const added = (names: readonly string[], app: string): Partial<HomeSettings> => ({ apps: listWith(names, app) });
 
-/** What the account's settings hold app by app that goes with an app (`removed`). */
-type Given = { [K in "reach" | "media" | "asks"]?: Record<string, boolean> | undefined };
-/** A setting without `app`'s entry, where it has one of its own (a name every object carries by itself is no entry); undefined: it names the app nowhere. */
-const less = (of: Record<string, boolean> | undefined, app: string): Record<string, boolean> | undefined =>
-    of && Object.prototype.hasOwnProperty.call(of, app) ? Object.fromEntries(Object.entries(of).filter(([name]) => name !== app)) : undefined;
 /**
  * WHAT "Remove" WRITES, in its one write: the list without `app`, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT. Its
  * entries of "may reach you when closed" (`reach`), of the camera and microphone (`media`) and its block from asking
@@ -51,12 +46,11 @@ const less = (of: Record<string, boolean> | undefined, app: string): Record<stri
  * key by key, when the file is next read (common-lib settings.ts), and a key that did not change is left the file's.
  * NOT TAKEN: what the person refused the app (`hostsRefused`: it grants nothing, and Settings shows it for any app);
  * and what the supervisor keeps for the app on this device, which is not the dock's.
+ * THE TAKING-OUT IS THE ONE THE DROP ON THIS DEVICE USES (desk.ts `lessGone`): here the one app is gone from all three.
  */
-export const removed = (now: Given | undefined, names: readonly string[], app: string): Partial<HomeSettings> => {
-    const reach = less(now?.reach, app);
-    const media = less(now?.media, app);
-    const asks = less(now?.asks, app);
-    return { apps: listWithout(names, app), ...(reach ? { reach } : {}), ...(media ? { media } : {}), ...(asks ? { asks } : {}) };
+export const removed = (now: AppSettings | undefined, names: readonly string[], app: string): Partial<HomeSettings> => {
+    const gone = new Set([app]);
+    return { apps: listWithout(names, app), ...lessGone(now, { allowed: gone, blocks: gone }) };
 };
 
 /**

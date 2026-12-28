@@ -6,42 +6,19 @@
 import { bytesToHex } from "@noble/hashes/utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver } from "./browser.testkit";
 import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { accountNumber } from "./derive";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 
 /** A device: its own database. `use()` puts it in front (what `indexedDB` is from then on). */
 const browser = () => {
     const rows = new Map<string, unknown>();
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    const idb = {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
+    // (The stand-in the vault's tests share: browser.testkit.ts.)
+    const idb = fakeIndexedDBOver(rows);
     return { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
 };
 
@@ -68,8 +45,8 @@ const settingsOf = async (account: string, app: string) => {
     const key = await session.settingsKeyOf(account, app, v);
     return key && bytesToHex(key);
 };
-const open = (k: ReturnType<typeof passkey>, account: string, more: { forNewAccount?: boolean; startAgain?: boolean; legacy?: boolean } = {}) =>
-    session.openWith(account, k.key, k.credentialId, false, more.forNewAccount ?? false, more.startAgain ?? more.forNewAccount ?? false, more.legacy ? undefined : k.p);
+const open = (k: ReturnType<typeof passkey>, account: string, more: { forNewAccount?: boolean; startAgain?: boolean; legacy?: boolean; foundOwn?: boolean } = {}) =>
+    openVault(session, store, account, k.key, k.credentialId, { forNewAccount: more.forNewAccount, startAgain: more.startAgain, derived: more.legacy ? undefined : k.p, foundOwn: more.foundOwn });
 
 describe("the vault secret from the passkey", () => {
     it("has this value (passkey secret = 2a x64, chain = 07 x32, account alice): 32 bytes, worked out apart from this code", () => {
@@ -179,12 +156,12 @@ describe("a vault from before (its V made at random in a browser)", () => {
 });
 
 describe("more than one passkey", () => {
-    it("a second passkey, where the vault is unlocked: it opens the same vault, and the first passkey's P stands", async () => {
+    it("a second passkey, found to be the account's, where the vault is unlocked: it opens the same vault, and the first passkey's P stands", async () => {
         browser().use();
         const [first, second] = [passkey(0x2a, "alice"), passkey(0x2b, "alice")];
         await open(first, "alice");
         const was = { v: await vOf("alice"), settings: await settingsOf("alice", "home") };
-        expect(await open(second, "alice")).toBe("unlocked");
+        expect(await open(second, "alice", { foundOwn: true })).toBe("unlocked");
         expect((await store.load(idOf("alice")))?.wrappers.length).toBe(2);
         await store.lock(idOf("alice"));
         expect(await open(second, "alice")).toBe("unlocked");

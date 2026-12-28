@@ -1,5 +1,7 @@
-# The `producers` service in Rust: the same account, actions, rules and texts as
-# ../src/Producers.cpp. A workspace of its own until it is wired into the build.
+# The `producers` service in Rust: what the Producers package holds as the
+# account `producers` (the top build's `cargo_psibase_service`). A workspace
+# of its own: its release profile is the service's alone, and so is its
+# stack (named below).
 [package]
 name = "producers-service"
 version = "0.29.0"
@@ -9,18 +11,38 @@ publish = false
 [package.metadata.psibase]
 # The stack, in bytes: what the linker of the module is told (cargo-psibase
 # reads this key), so the module is the same from whatever directory it is
-# built. One page of memory to start with, as the C++ system services have:
-# the stack is 16 KiB and lies first in memory, below the data, so running
-# out of it traps.
-stack-size = 16384
+# built. One page of memory to start with, as the C++ system services
+# have. The stack lies first in memory, below the data, so running out of
+# it traps.
+#
+# 24 KiB, where most system services have 16: 16 KiB was this service's
+# edge. With five actions taken out and nothing else changed, the
+# compiler laid the frames out anew and one path ran out of stack: the
+# proposal that carries at once and finds a set pending (the test
+# `one_producer_decides_at_once`), which runs in 17 KiB and not in 16.
+# Nothing in the tree measures a service's deepest stack, so this is
+# that path's need and 7 KiB over it. It leaves about 15 KiB of the
+# first page to the heap.
+# MEASURED ON 27 DECEMBER 2026, AT THE REMOVAL OF THE FIVE ACTIONS, and
+# not again since: the decisions that freeze an account and that upgrade
+# or go back came after it, and no path of theirs has been measured.
+# What is known of them is that the service's whole suite, with the
+# largest upgrade the floors allow, runs in these 24 KiB.
+# (The measuring that is missing: gofractally/psibase#3448.)
+stack-size = 24576
 
 [dependencies]
 psio = { path = "../../../../external/psio/rust/psio" }
 psibase = { path = "../../../../rust/psibase", version = "0.29.0" }
 psibase_service = { path = "../../../../rust/psibase_service", version = "0.29.0" }
 psibase_macros = { path = "../../../../rust/psibase_macros", version = "0.29.0" }
+producers-core = { path = "../core", version = "0.29.0" }
 serde = { version = "1.0.208", features = ["derive"] }
 async-graphql = "=7.0.17"
+
+# The tests sign transactions with keys of their own.
+[dev-dependencies]
+p256 = { version = "0.13", features = ["ecdsa", "pem", "ecdsa-core"] }
 
 [workspace]
 

@@ -980,12 +980,11 @@ impl ForkDb {
             {
                 return Err(Error::msg(format!("Not a producer {}", sig.account)));
             }
-            let auth_revision = producers
+            let auth_state = producers
                 .auth_state()
                 .ok_or_else(|| Error::msg("Auth services not loaded"))?
-                .revision
-                .clone();
-            self.verify_revision(auth_revision, preimage.as_ref(), &sig.claim, &sig.rawData)?;
+                .listed();
+            self.verify_revision(auth_state, preimage.as_ref(), &sig.claim, &sig.rawData)?;
             signers.push(sig.account);
         }
         signers.sort();

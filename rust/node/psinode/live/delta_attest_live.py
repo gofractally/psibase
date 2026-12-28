@@ -35,11 +35,13 @@ Phases (each boots a chain of its own):
          includes one itself
 
   rotate three CFT producers (--rotate-producers, --rotate-algorithm)
-         that sign with keys of their own, and every key is changed in
-         one setConsensus (gofractally/psibase#2496): every checkpoint
-         around the change is attested on every node, but those whose
-         own block is within the change (C9), which the leaders' logs
-         name. A producer whose commit was not in the chain when its key
+         that sign with keys of their own, and one of them takes
+         another key (its own takeKey: a producer takes one at most
+         once a day, and no action changes every key at once any more,
+         as gofractally/psibase#2496 ran it): every checkpoint around
+         the change is attested on every node, but those whose own
+         block is within the change (C9), which the leaders' logs name.
+         A producer whose commit was not in the chain when its key
          changed signs it again
 
   stopall seven BFT producers are stopped cleanly, the leader second to
@@ -179,27 +181,32 @@ class Live(delta_join_live.Live):
         return node
 
     def new_key(self, node):
-        """A secp256k1 key the node makes and keeps: its claim. The key
-        itself is read from the node's config file, where the node wrote
-        it: the transactions that change the producers are signed with
-        the producers' keys (`self.signers`)."""
+        """A secp256k1 key the node makes and keeps, as the node answers
+        it: the word of the key's type (the name of the type's checker
+        account) and the key's bytes. No claim: a claim is formed of it
+        with the hash of the code that account holds on the chain
+        (psinode.producer_claim). The key itself is read from the node's
+        config file, where the node wrote it: the transactions that
+        change the producers are signed with the producers' keys
+        (`self.signers`)."""
         import psinode
         with node.api().post('/native/admin/keys', service='x-admin',
                              json={'service': psinode.verifier_for_key_type('secp256k1')}) as reply:
             reply.raise_for_status()
-            claim = reply.json()[0]
+            held = reply.json()[0]
         with open(os.path.join(node.dir, 'config')) as f:
             raws = re.findall(r'^key\s*=.*?rawData[\\"]+:[\\"]+([0-9A-Fa-f]+)', f.read(), re.M)
         key = psinode.PrivateKey(bytes.fromhex(raws[-1]))
         # A transaction signed with this key claims the key's bytes AS THE
-        # NODE GAVE THEM, checked by the service the node named. (The signer
-        # asks a key for exactly these two, and reads the id of that
-        # service's code from the node when it signs: psinode.key_claim.)
-        public = bytes.fromhex(claim['rawData'])
+        # NODE GAVE THEM, checked by the code of the account the node named.
+        # (The signer asks a key for exactly these two, and reads the hash
+        # of that account's code from the node when it signs:
+        # psinode.key_claim.)
+        public = bytes.fromhex(held['rawData'])
         key.spki_der = lambda: public
-        key.verifier = claim['service']
-        self.signers[claim['rawData']] = key
-        return claim
+        key.verifier = held['service']
+        self.signers[held['rawData']] = key
+        return held
 
     def proof_of_possession(self, a, b, keys):
         """POST /native/admin/keys/prove: a node proves that it holds the
@@ -208,17 +215,22 @@ class Live(delta_join_live.Live):
         that the verify service takes such a proof is the test
         consensus_sim/candidate_key.rs)."""
         import psibase
+        import psinode
         def ask(node, account, claim):
             with node.api().post('/native/admin/keys/prove', service='x-admin',
                                  json={'account': account, 'claim': claim}) as reply:
                 return reply.status_code, (reply.json() if reply.status_code == 200 else reply.text)
-        claim = keys['a']
+        # The claims of the two keys: each names the code that checks the
+        # key by the hash the chain's node gives for it now, all 32 bytes
+        checkers = a.api().checkers()
+        claim = psinode.producer_claim(checkers, keys['a'])
+        of_b = psinode.producer_claim(checkers, keys['b'])
         status, first = ask(a, 'alice', claim)
         raw = bytes.fromhex(claim['rawData'])
-        service = psibase.AccountNumber.parse(claim['service']).value.to_bytes(8, 'little')
-        # PSSZ of {service, rawData}: the size of the fixed part, the
-        # service, the place of the bytes, the bytes
-        packed = (12).to_bytes(4, 'little') + service + (12).to_bytes(4, 'little') + raw
+        code_hash = bytes.fromhex(claim['verifier'])
+        # PSSZ of {verifier, rawData}: the size of the fixed part, the 32
+        # bytes of the hash, the place of the bytes, the bytes
+        packed = (36).to_bytes(4, 'little') + code_hash + (36).to_bytes(4, 'little') + raw
         digest = hashlib.sha256(b'psibase:candidate-key:v1'
                                 + psibase.AccountNumber.parse('alice').value.to_bytes(8, 'little') + packed).hexdigest()
         self.check(status == 200 and first['digest'].lower() == digest and len(first['proof']) == 128
@@ -229,26 +241,30 @@ class Live(delta_join_live.Live):
         other = ask(a, 'bob', claim)[1]
         self.check(again == first and other['digest'] != first['digest'] and other['proof'] != first['proof'],
                    'keys: asked again the proof is the same; for another account it is another')
-        status, text = ask(a, 'alice', keys['b'])
+        status, text = ask(a, 'alice', of_b)
         self.check(status == 404 and 'this node holds no key for that claim' in text,
                    'keys: a is asked to prove the key of b: %s %s' % (status, text[:100]))
-        status, text = ask(b, 'alice', keys['b'])
+        status, text = ask(b, 'alice', of_b)
         self.check(status == 200, 'keys: b proves its own: %s' % status)
 
     def set_keyed(self, node, producers, signed_by, algorithm='BftConsensus'):
-        """setConsensus (BFT) signed with the keys of the claims `signed_by`.
-        First each producer registers its key as a candidate, with the
-        proof of the node that holds it (psinode.py, register_candidates):
-        the Producers service takes no key into a set without one."""
-        node.api().register_candidates(producers, provers=[n.api() for n in self.nodes if n.running()],
-                                       keys=[self.signers[c['rawData']] for c in signed_by])
-        return node.api().push_action('producers', 'producers', 'setConsensus',
-                                      {'consensus': {algorithm: {'producers': producers}}},
-                                      keys=[self.signers[c['rawData']] for c in signed_by])
+        """The producers `producers`, each with its key, by the producers'
+        own acts (psinode.py, set_producers), signed with the producers'
+        keys `signed_by`. Each producer registers its key as a
+        candidate, with the proof of the node that holds it; a producer
+        in force takes a new key itself, alone (takeKey: one producer at
+        a time, and each at most once a day); the set is the decision of
+        the producers in force."""
+        return node.api().set_producers(producers, 'bft' if algorithm == 'BftConsensus' else 'cft',
+                                        provers=[n.api() for n in self.nodes if n.running()],
+                                        keys=[self.signers[held['rawData']] for held in signed_by])
 
     def phase_rotate(self):
         algorithm = self.args.rotate_algorithm
         names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'][:self.args.rotate_producers]
+        if len(names) < 2:
+            # (a took its one key of the day where the set got its keys)
+            raise ValueError('rotate needs two producers or more: the key that changes is another producer\'s than a\'s')
         what = 'rotate (%d, %s)' % (len(names), algorithm)
         self.chain('rotate')
         self.packages = ['Minimal', 'Explorer', 'TestUsers', 'AuthSig']
@@ -267,19 +283,26 @@ class Live(delta_join_live.Live):
         keyed_at = a.head()[0]
         wait('attested under the first keys',
              lambda: min((attested_of(q) or (0,))[0] for q in producers) >= keyed_at + 5 * SPAN, limit=400)
-        # every key changed in one change
-        new = {q.name: self.new_key(q) for q in producers}
+        # ONE KEY CHANGES, the second producer's. A producer takes a key
+        # of its own at most once a day (takeKey) and nothing else gives
+        # a seated producer another key: a took its first above, and the
+        # others were seated with theirs by the set, which is no taking.
+        # So the change here is one producer's own takeKey, which is one
+        # change of consensus, as the checks below expect. (What this no
+        # longer runs: every producer's key changed in one change,
+        # gofractally/psibase#2496. No action makes that change any more.)
+        new = dict(keys)
+        new[names[1]] = self.new_key(producers[1])
         asked = a.head()[0]
         producers_new = [{'name': n, 'auth': new[n]} for n in names]
         signed = [self.signers[keys[n]['rawData']] for n in names]
-        a.api().register_candidates(producers_new, provers=[q.api() for q in producers], keys=signed)
         if self.args.rotate_push_at is not None:
             # (to place the change against the checkpoints: the block
             # that announces it is the next one or the one after)
             wait('the head to push at', lambda: a.head()[0] % SPAN == self.args.rotate_push_at % SPAN, limit=30)
         pushed_at = a.head()[0]
-        a.api().push_action('producers', 'producers', 'setConsensus',
-                            {'consensus': {algorithm: {'producers': producers_new}}}, keys=signed)
+        a.api().set_producers(producers_new, 'bft' if algorithm == 'BftConsensus' else 'cft',
+                              provers=[q.api() for q in producers], keys=signed)
         pushed = a.head()[0]
         wait('blocks after the change', lambda: a.head()[0] >= pushed + 12 * SPAN, limit=400)
         first = (asked - 3 * SPAN) // SPAN * SPAN + SPAN - 1
@@ -304,7 +327,7 @@ class Live(delta_join_live.Live):
                           ', '.join('%d, in the change begun at block %d' % (c, within[c]) for c in sorted(within)) or 'none',
                           missing or 'none'))
         self.check(all(pushed_at < begun <= c < begun + SPAN for c, begun in within.items()) and len(within) <= 1,
-                   '%s: setConsensus was pushed at head %d; the checkpoints within the change, whose commits the leaders left out and said so (checkpoint, the block that announced the change): %s'
+                   '%s: the key was taken at head %d; the checkpoints within the change, whose commits the leaders left out and said so (checkpoint, the block that announced the change): %s'
                    % (what, pushed_at, sorted(within.items()) or 'none: no checkpoint was within it'))
         again = self.logged(producers, r'signs its commit to its set at block \d+ again')
         replaced = self.logged(producers, r'held under the key it had is replaced')
@@ -411,7 +434,7 @@ class Live(delta_join_live.Live):
         self.signers = {}
         keys = {p.name: self.new_key(p) for p in producers}
         self.check(all(k['service'] == 'verify-k1' and len(k['rawData']) > 60 for k in keys.values()),
-                   'each of the seven nodes made a secp256k1 key; the claims name verify-k1')
+                   'each of the seven nodes made a secp256k1 key; its type is named verify-k1')
         self.proof_of_possession(a, producers[1], keys)
         auth = lambda names: [{'name': n, 'auth': keys[n]} for n in names]
         names = [p.name for p in producers]
@@ -1088,7 +1111,7 @@ def main():
     parser.add_argument('--stopall-rounds', type=int, default=2)
     parser.add_argument('--rotate-producers', type=int, default=3)
     parser.add_argument('--rotate-push-at', type=int, default=None,
-                        help='phase rotate: push setConsensus when the head is this modulo the checkpoint span')
+                        help='phase rotate: the key is taken when the head is this modulo the checkpoint span')
     parser.add_argument('--rotate-algorithm', default='CftConsensus', choices=['CftConsensus', 'BftConsensus'])
     parser.add_argument('--rate', type=int, default=3000000)
     parser.add_argument('--prune-blocks', type=int, default=240,

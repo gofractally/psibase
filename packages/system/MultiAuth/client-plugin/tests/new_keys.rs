@@ -1,15 +1,15 @@
 //! A NEW KEY, A KEY THAT STAYS, AND WHAT COULD NOT BE READ: the plugin
 //! against a played host (no node, no broker), and its pure parts directly.
 //!
-//! A NEW KEY is handed in with no checker. No page works out an id: the
-//! plugin gives the key the id of the code that the checker account of its
+//! A NEW KEY is handed in with no checker. No page works out a hash: the
+//! plugin gives the key the hash of the code that the checker account of its
 //! type holds now, from the node's list (`host::key_checkers`, read by the
 //! library's reader), by the library's one function for a key no auth
 //! service has stored yet (`psibase::Checkers::for_key`). A KEY THAT STAYS
-//! is handed back with the 8 bytes the record holds for it and is taken as
+//! is handed back with the 32 bytes the record holds for it and is taken as
 //! it was read: never replaced. The list is asked only where a key is new.
 //!
-//! AN ID OF 8 ZERO BYTES names no code: the reader of a record refuses it,
+//! A HASH OF 32 ZERO BYTES names no code: the reader of a record refuses it,
 //! and so does the packing of a member.
 //!
 //! A RECORD THAT COULD NOT BE READ while a send is wrapped does not stop
@@ -56,12 +56,21 @@ fn list(case: &str) -> psibase::Checkers {
 /// The list in which each key type's default checker account holds code
 /// of its own, and what `verify-r1` and `verify-k1` hold in it.
 const THREE: &str =
-    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids";
-const R1_NOW: [u8; 8] = [0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72];
-const K1_NOW: [u8; 8] = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
-/// The id a record holds for a key that stays: code no checker account of
-/// the list holds.
-const STORED: [u8; 8] = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes";
+const R1_NOW: [u8; 32] = [
+    0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72, 0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04, 0x39,
+    0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a, 0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11,
+];
+const K1_NOW: [u8; 32] = [
+    0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
+    0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
+];
+/// The hash a record holds for a key that stays: code no checker account
+/// of the list holds.
+const STORED: [u8; 32] = [
+    0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d, 0x52, 0xe9, 0x06, 0xb4, 0x1c, 0x77, 0xd8, 0x20,
+    0x93, 0x4a, 0x65, 0x0e, 0xf1, 0x38, 0xac, 0x5b, 0x07, 0xc2, 0x19, 0x6d, 0xe4, 0x80, 0x3f, 0xb6,
+];
 
 /// A key's DER SubjectPublicKeyInfo: the type's fixed head, and a point
 /// (which no reader here examines).
@@ -111,24 +120,24 @@ type Propose = (
     Option<u32>,
 );
 
-/// The keys of a packed `setRecord`: (the id each claim names, the key).
-fn claimed(set_record: &[u8]) -> Vec<([u8; 8], Vec<u8>)> {
+/// The keys of a packed `setRecord`: (the hash each claim names, the key).
+fn claimed(set_record: &[u8]) -> Vec<([u8; 32], Vec<u8>)> {
     let (_, packed, ..) = psio::from_pssz::<SetRecord>(set_record).unwrap();
     packed
         .iter()
         .filter_map(|member| member.key.as_ref())
-        .map(|claim| (psibase::claimed_code_id(claim), claim.rawData.clone()))
+        .map(|claim| (claim.verifier, claim.rawData.clone()))
         .collect()
 }
 
 /// THE FAULT: a new key (handed in with no checker) refused, packed under
-/// a made-up id (zeros, the checker account's number, another type's
-/// entry), or under an id a page worked out. It is given the id of the
+/// a made-up hash (zeros, the checker account's number, another type's
+/// entry), or under one a page worked out. It is given the hash of the
 /// code that the checker account of ITS type holds now in the node's list,
 /// by the library's one function; and what is then packed is the key as a
-/// claim under exactly that id.
+/// claim under exactly that hash.
 #[test]
-fn a_new_key_is_given_the_id_its_types_checker_account_holds_now() {
+fn a_new_key_is_given_the_hash_of_the_code_its_types_checker_account_holds_now() {
     let checkers = list(THREE);
     let mut members = vec![person("alice"), key(&[], p256()), key(&[], k1())];
     assert_eq!(
@@ -142,26 +151,18 @@ fn a_new_key_is_given_the_id_its_types_checker_account_holds_now() {
     );
     assert_eq!(members[1].checker, R1_NOW);
     assert_eq!(members[2].checker, K1_NOW);
-    // The library's function, and no other rule: the same ids.
+    // The library's function, and no other rule: the same hashes.
     assert_eq!(checkers.for_key(&p256()), Ok(R1_NOW));
     assert_eq!(checkers.for_key(&k1()), Ok(K1_NOW));
-    assert_ne!(
-        R1_NOW,
-        psibase::AccountNumber::from_exact("verify-r1")
-            .unwrap()
-            .value
-            .to_le_bytes(),
-        "the account's number is no id"
-    );
     assert!(!members.iter().any(is_new_key));
     let sent = set_record_args("acme-llc", &members, 1, 1, false, 86_400).unwrap();
     assert_eq!(claimed(&sent), [(R1_NOW, p256()), (K1_NOW, k1())]);
 }
 
-/// THE FAULT: the checker of a key that STAYS replaced by the id of the
+/// THE FAULT: the checker of a key that STAYS replaced by the hash of the
 /// code its type's checker account holds now (the service takes a key
-/// under other 8 bytes for a new key, and the key could never be given
-/// back the id it had). A key that came with 8 bytes is taken as it was
+/// under other 32 bytes for a new key, and the key could never be given
+/// back the hash it had). A key that came with 32 bytes is taken as it was
 /// read, whatever the list says of its type.
 #[test]
 fn a_key_that_came_with_its_checker_is_taken_as_it_was_read_and_never_replaced() {
@@ -181,7 +182,7 @@ fn a_key_that_came_with_its_checker_is_taken_as_it_was_read_and_never_replaced()
     assert_eq!(stays[0].checker, STORED);
 }
 
-/// THE FAULT: a new key given a made-up id where the list has no checker
+/// THE FAULT: a new key given a made-up hash where the list has no checker
 /// for its type, or the other members settled while one could not be.
 /// Nothing is settled, and the words say why, in the library's words.
 #[test]
@@ -212,12 +213,12 @@ fn a_new_key_is_refused_in_words_where_the_list_has_no_checker_for_its_type() {
     assert!(not_a_key[0].checker.is_empty());
 }
 
-/// THE FAULT: a stored id of 8 zero bytes read as a key's checker (in a
+/// THE FAULT: a stored hash of 32 zero bytes read as a key's checker (in a
 /// claim they mean "no code": the node's list is refused for such an
 /// entry by its reader), or packed as one. The record is not read, and the
 /// member is not packed; each says so in words.
 #[test]
-fn a_checker_of_8_zero_bytes_is_refused_where_a_record_is_read_and_where_a_member_is_packed() {
+fn a_checker_of_32_zero_bytes_is_refused_where_a_record_is_read_and_where_a_member_is_packed() {
     let record = |checker: serde_json::Value| {
         serde_json::json!({
             "account": "acme-llc",
@@ -228,20 +229,22 @@ fn a_checker_of_8_zero_bytes_is_refused_where_a_record_is_read_and_where_a_membe
         })
     };
     assert_eq!(
-        read_record(&record(serde_json::json!([0, 0, 0, 0, 0, 0, 0, 0])))
+        read_record(&record(serde_json::json!(vec![0; 32])))
             .unwrap_err()
             .text(),
-        "the shared-account service's answer: a checker of 8 zero bytes, which name no code"
+        "the shared-account service's answer: a checker of 32 zero bytes, which name no code"
     );
-    // (Any other 8 bytes are an id, also with zeros among them.)
-    let read = read_record(&record(serde_json::json!([0, 0, 0, 0, 0, 0, 0, 1]))).unwrap();
-    assert_eq!(read.members[1].checker, [0, 0, 0, 0, 0, 0, 0, 1]);
+    // (Any other 32 bytes are a hash, also with zeros among them: here all but the last.)
+    let mut nearly = [0u8; 32];
+    nearly[31] = 1;
+    let read = read_record(&record(serde_json::json!(nearly))).unwrap();
+    assert_eq!(read.members[1].checker, nearly);
 
     assert_eq!(
-        set_record_args("acme-llc", &[key(&[0; 8], p256())], 1, 1, false, 0)
+        set_record_args("acme-llc", &[key(&[0; 32], p256())], 1, 1, false, 0)
             .unwrap_err()
             .text(),
-        "a key's checker is 8 zero bytes, which name no code"
+        "a key's checker is 32 zero bytes, which name no code"
     );
 }
 
@@ -397,7 +400,7 @@ fn propose(host: &Host, request: u64, members: Vec<Member>) -> (Result<Vec<u8>, 
 }
 
 /// The keys of the `setRecord` inside the one `propose` handed over.
-fn keys_submitted(seen: &Seen) -> Vec<([u8; 8], Vec<u8>)> {
+fn keys_submitted(seen: &Seen) -> Vec<([u8; 32], Vec<u8>)> {
     let actions = seen
         .submitted
         .as_ref()
@@ -410,11 +413,11 @@ fn keys_submitted(seen: &Seen) -> Vec<([u8; 8], Vec<u8>)> {
 }
 
 /// THE FAULT: the plugin's `propose_set_record` sending a new key under
-/// anything but the id the node lists for its type's checker NOW (it did
+/// anything but the hash the node lists for its type's checker NOW (it did
 /// not read the list, or read it and did not use it); or reading the list
 /// for a record with no new key, or replacing a key that stays.
 #[test]
-fn a_proposed_record_carries_a_new_key_under_the_lists_id_and_a_kept_key_as_it_was_read() {
+fn a_proposed_record_carries_a_new_key_under_the_lists_hash_and_a_kept_key_as_it_was_read() {
     signed_in();
     let bytes = list_bytes(THREE);
     let host = Host {
@@ -478,7 +481,7 @@ fn nothing_is_sent_where_a_new_key_cannot_be_given_its_checker() {
     assert_eq!(
         said(Ok(list_bytes("one byte short").as_slice()), 24),
         "the node's list of this chain's checkers cannot be read: \
-         its 47 bytes are no whole number of 16-byte entries"
+         its 119 bytes are no whole number of 40-byte entries"
     );
 }
 

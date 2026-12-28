@@ -1,4 +1,5 @@
 #include <services/local/XAdmin.hpp>
+#include <services/local/XEvents.hpp>
 #include <services/local/XRun.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/local/XTransact.hpp>
@@ -3111,6 +3112,26 @@ void RTransact::onRelease(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
       sendTrialFailed(*errorTxId, trace, false);
 }
 
+namespace
+{
+   // THE NODE'S EVENT SERVICE IS TOLD OF A TOKEN THAT IS GIVEN UP
+   // (gofractally/psibase#3381). It holds each of its sockets to a token,
+   // and a socket whose token is given up elsewhere is to be closed then,
+   // not when it next asks something: `id` is what the token was retired
+   // under. Called after the retirement is written, so the token is no
+   // session whatever becomes of this call.
+   //
+   // The service is not part of every node, and a service that is not
+   // there cannot be called. It is told only where it has asked about a
+   // token since the node started (EventSocketsRow): where it has not, it
+   // holds no socket to any.
+   void tellEventSockets(const std::string& id)
+   {
+      if (RTransact::Session{}.open<EventSocketsTable>().get({}))
+         to<LocalService::XEvents>().tokenRetired(id);
+   }
+}  // namespace
+
 std::string RTransact::login(std::string rootHost)
 {
    auto sender = getSender();
@@ -3164,6 +3185,7 @@ void RTransact::retireLogin(std::string id, std::int64_t exp)
          table.remove(row);
       table.put(retired);
    }
+   tellEventSockets(retired.id);
 }
 
 namespace
@@ -3390,6 +3412,32 @@ SessionLookup RTransact::lookupSession(HttpRequest request)
                         .cookiePassedOver = cookiePassedOver};
 }
 
+BoundSession RTransact::getBoundSession(HttpRequest request)
+{
+   check(getSender() == LocalService::XEvents::service, "Wrong sender");
+   auto         found = findSessionToken(request);
+   BoundSession result;
+   // (a bearer: what the caller's socket says its token as)
+   if (found.session && found.bearer)
+   {
+      if (!found.session->jti.empty())
+         result.id = retiredKey(*found.session);
+      result.exp = found.session->exp;
+      // From here on the caller may hold a socket to a token
+      // (tellEventSockets). One read, with no section, but for the first.
+      auto table = Session{}.open<EventSocketsTable>();
+      if (!table.get({}))
+      {
+         PSIBASE_SUBJECTIVE_TX
+         {
+            table.put({.bound = true});
+         }
+      }
+   }
+   result.session = sessionInfoOf(std::move(found));
+   return result;
+}
+
 std::string RTransact::newAnonToken(std::string rootHost)
 {
    check(getSender() == HttpServer::service, "Wrong sender");
@@ -3452,6 +3500,7 @@ void RTransact::retireToken(HttpRequest request)
                            table.remove(row);
                         table.put(RetiredTokenRow{retiredKey(*decoded), decoded->exp});
                      }
+                     tellEventSockets(retiredKey(*decoded));
                   });
    }
 }
@@ -3828,12 +3877,12 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       // The key is one no service has stored. What checks its signature is
       // the code that this account of the table of verifiers holds NOW,
       // where the account is a verifier of this chain (psibase/checker.hpp,
-      // checkerId): the id is read from the chain's state while this
-      // request is answered, and no id is taken from the request. The node
+      // checkerHash): the hash is read from the chain's state while this
+      // request is answered, and none is taken from the request. The node
       // runs that code as it runs the code of a transaction's claim, and
       // only its `true` is a yes: an abort, no value and every other value
       // are a no (doc/consensus/claims-build.md, 3.5).
-      const auto checker = checkerId(verifier);
+      const auto checker = checkerHash(verifier);
       if (!checker)
          return make400("That service holds no code this chain runs to check a key");
       check(checkerAccepts(*checker, sha256(message.data(), message.size()), data.key, data.sig),
@@ -3974,13 +4023,14 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          {
             return make400("Login failed");
          }
-         // THEN EACH CLAIM'S PROOF, by the code the claim's 8 bytes name: an
-         // id (doc/consensus/claims-build.md, 3.2), never an account. The
-         // node runs that code as it runs the code of a transaction's claim,
-         // and only its `true` is a yes: an abort, no value and every other
-         // value are a no. An id of 8 zero bytes and an id no code of this
-         // chain has are the node's to refuse, in its words for a
-         // transaction's claim, and end the request.
+         // THEN EACH CLAIM'S PROOF, by the code the claim's 32 bytes name:
+         // the hash of the code as it is stored (doc/consensus/
+         // claims-build.md, H.2), never an account. The node runs that code
+         // as it runs the code of a transaction's claim, and only its `true`
+         // is a yes: an abort, no value and every other value are a no. A
+         // hash of 32 zero bytes and a hash no code of this chain has are
+         // the node's to refuse, in its words for a transaction's claim, and
+         // end the request.
          //
          // A sign-in names no block and is never put in one: its keys
          // signed the hash with 32 zero bytes in the block's place.
@@ -3988,7 +4038,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          for (std::size_t i = 0; i < trx.proofs.size(); ++i)
          {
             const Claim claim = claims[i].unpack();
-            check(checkerAccepts(claimedCodeId(claim), signedFor, claim.rawData, trx.proofs[i]),
+            check(checkerAccepts(claim.verifier, signedFor, claim.rawData, trx.proofs[i]),
                   "the claim's code did not accept the proof");
          }
          // Once: after everything else has been checked, so that a login

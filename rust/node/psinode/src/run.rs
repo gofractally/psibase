@@ -582,24 +582,37 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
     Ok(())
 }
 
-/// The keys of `--key`: each must prove its own claim. The node does not
-/// sign yet, so this is all it does with them; a key whose proof its own
-/// claim does not accept would never produce a valid block.
+/// The keys of `--key`: each must sign what its own public half accepts.
+/// The node does not sign yet, so this is all it does with them; a key
+/// whose signature its own public half does not accept would never produce
+/// a valid block.
+///
+/// IT CHECKS A KEY AND RUNS NO CLAIM'S CODE (doc/consensus/claims-build.md,
+/// 5.5): the key's type is asked of the key's own bytes, and the signature
+/// is checked natively. The claim each prover is asked by names code that
+/// is no chain's: a prover answers for its key under any code.
 pub fn check_keys(options: &Options) -> Result<usize, String> {
     let data = b"psinode-rs key check";
-    let claims = options.key_claims();
-    for claim in &claims {
-        let proof = options.keys.prove(data, claim).map_err(|e| e.to_string())?;
+    let keys = options.held_keys();
+    for key in &keys {
+        let claim = psibase::Claim {
+            verifier: psibase::sha256(b"psinode-rs key check: no chain, any code"),
+            rawData: key.rawData.clone(),
+        };
+        let proof = options
+            .keys
+            .prove(data, &claim)
+            .map_err(|e| e.to_string())?;
         psinode_prover::NativeEcdsaVerifier
-            .exec_verify_proof(&psibase::sha256(data), claim, &proof)
+            .exec_verify_proof(&psibase::sha256(data), &claim, &proof)
             .map_err(|e| {
                 format!(
                     "key {}: {e}",
-                    psio::hex::to_hex(psinode_prover::fingerprint(&claim.rawData))
+                    psio::hex::to_hex(psinode_prover::fingerprint(&key.rawData))
                 )
             })?;
     }
-    Ok(claims.len())
+    Ok(keys.len())
 }
 
 /// `--dump-state`: the state at the stored head, then exit.
@@ -1378,7 +1391,7 @@ struct Embedded {
 pub const UNVERIFIED_MARKER: &str = "TRANSACTION-PROOFS-NOT-VERIFIED";
 
 fn may_sign(options: &Options, settings: &Settings) -> bool {
-    settings.producer != psibase::AccountNumber::default() || !options.key_claims().is_empty()
+    settings.producer != psibase::AccountNumber::default() || !options.held_keys().is_empty()
 }
 
 /// `Err` if this node may sign and its database is marked

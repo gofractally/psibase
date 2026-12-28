@@ -14,44 +14,18 @@
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
 import { type PrivateKey, idOfPrivate, signedBy } from "../keystore-codec";
+import { openVault } from "../vault.testkit";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const OTHER_CHAIN = new Uint8Array(32).fill(8);
 
 type Rows = Map<string, unknown>;
-/** The browser's database over `rows`, as far as the store uses it. `reads`: told the id of each row as it is read. */
-const database = (rows: Rows, reads: (id: string) => void) => {
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => (reads(id), request(tx, rows.get(id))),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    return {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-};
+/** The browser's database over `rows`, as far as the store uses it: the stand-in the vault's tests share (../browser.testkit.ts). `reads`: told the id of each row as it is read. */
+const database = (rows: Rows, reads: (id: string) => void) => fakeIndexedDBOver(rows, reads);
 
 /** One document of the vault's host. */
 interface Place {
@@ -71,9 +45,12 @@ interface Place {
 /** What one host's documents share. */
 let transit: Map<string, string>;
 let asked: string[];
-let cookies: Map<string, string>;
-/** The browser does not keep what a script of the vault's writes into the cookies: a write changes nothing. */
-let jarRefuses: boolean;
+/**
+ * The host's cookies, in the jar the vault's tests share (../browser.testkit.ts), which takes a cookie out where a
+ * script's write says so. Its `refuses = "writes"`: the browser does not keep what a script of the vault's writes into
+ * the cookies, and a write changes nothing.
+ */
+let jar: Jar;
 let now: Place;
 
 /** Everything that follows runs in `place`: its window and its database are the ones found. */
@@ -103,18 +80,8 @@ const open = async (own: boolean, chain = CHAIN): Promise<Place> => {
 beforeEach(() => {
     transit = new Map();
     asked = [];
-    cookies = new Map();
-    jarRefuses = false;
-    vi.stubGlobal("document", {
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(text: string) {
-            if (jarRefuses) return;
-            const [name, value] = text.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    jar = fakeJar();
+    vi.stubGlobal("document", jar.document());
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(now.chain)));
         const method = init?.method ?? "GET";
@@ -142,9 +109,11 @@ const signedIn = async (own: Place, account: string, secret: number): Promise<Pr
     at(own);
     const root = rootFrom(own.chain, new Uint8Array(64).fill(secret));
     const n = accountNumber(account);
-    await own.session.openWith(account, vaultWrapKey(own.chain, root, n), new Uint8Array(16).fill(secret), false, false, false, vaultSecretOf(own.chain, root, n));
+    // (Both at the account's present epoch, as the unlock that signs an account in stamps both.)
+    const epoch = own.epoch.presentEpoch(account);
+    await openVault(own.session, own.store, account, vaultWrapKey(own.chain, root, n), new Uint8Array(16).fill(secret), { derived: vaultSecretOf(own.chain, root, n), stamp: epoch });
     const key = signing();
-    await own.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, own.epoch.presentEpoch(account));
+    await own.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, epoch);
     return key;
 };
 
@@ -352,7 +321,7 @@ describe("A SIGN-OUT THAT LANDS WHILE THE VAULT'S OWN PAGE WAITS ON ITS QUESTION
         const sealed = (await seal(own, request, "alice"))!;
         own.reads = undefined;
         expect(landed).toBeGreaterThan(0);
-        expect(cookies.get("__Host-VE-alice")).toBe("2");
+        expect(jar.value("__Host-VE-alice")).toBe("2");
         const { openWith, decodeCarriedKey, CARRIED_KEY } = frame.transport;
         const plain = await openWith(pending.privateKey, { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false }, CARRIED_KEY, "alice", { message: sealed, key: transit.get("signer")! });
         expect(decodeCarriedKey(plain).epoch).toBe(1);
@@ -434,9 +403,9 @@ describe("THE BROWSER DOES NOT KEEP THE RAISED EPOCH (its cookie is refused): th
         frame.epoch.presentEpoch("alice");
         expect(frame.epoch.raiseEpoch("alice")).toBe(true);
         expect(frame.epoch.epochs()).toEqual({ alice: 2 });
-        jarRefuses = true;
+        jar.refuses = "writes";
         expect(frame.epoch.raiseEpoch("alice")).toBe(false);
-        jarRefuses = false;
+        jar.refuses = "nothing";
         expect(frame.epoch.raiseEpoch("no account")).toBe(false);
     });
 
@@ -446,7 +415,7 @@ describe("THE BROWSER DOES NOT KEEP THE RAISED EPOCH (its cookie is refused): th
         const frame = await open(false);
         await finish(frame, "alice", await seal(own, await begin(frame, "alice"), "alice"));
         const before = kept(frame).length;
-        jarRefuses = true;
+        jar.refuses = "writes";
         asked.length = 0;
         await expect(signOut(frame, "alice")).rejects.toThrow("This browser did not keep what the vault has to remember about alice");
         expect([before, kept(frame).length]).toEqual([1, 0]);
@@ -457,7 +426,7 @@ describe("THE BROWSER DOES NOT KEEP THE RAISED EPOCH (its cookie is refused): th
         const frame = await open(false);
         frame.epoch.presentEpoch("alice");
         await expect(signOut(frame, "alice")).resolves.toEqual({});
-        expect(cookies.get("__Host-VE-alice")).toBe("2");
+        expect(jar.value("__Host-VE-alice")).toBe("2");
     });
 });
 
@@ -567,7 +536,7 @@ describe("what the frame does not keep (`pk/key-finish` answers that it kept not
         expect(kept(moved.frame)).toEqual([]);
 
         const unread = await sealedFor("bob");
-        cookies.clear();
+        for (const name of jar.names()) jar.remove(name);
         expect(await finish(unread.frame, "bob", unread.sealed)).toBe(false);
         expect(kept(unread.frame)).toEqual([]);
     });

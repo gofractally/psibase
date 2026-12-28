@@ -12,6 +12,7 @@ import { failure } from "./events";
 import { SIGN_IN_REFUSED } from "./failure";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
+import { notTaken as answerNotTaken } from "./not-taken";
 import { OWN_NAMES, createPql } from "./pql";
 import { QUERY_WORDS_SHOWN, refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
@@ -99,11 +100,29 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         const token = env.token();
         return token ? { Authorization: `Bearer ${token}` } : {};
     };
+    // WHETHER AN ANSWER SAYS THAT THE SIGN-IN IS NOT TAKEN: the one rule (./not-taken.ts). ONLY THE NODE'S SIGN SAYS
+    // IT, on whatever answer the request got; the status does not. (Read by the status, an app's service that
+    // refuses one read of its own plugin with a 403 would have the token asked for again; where the key store has no
+    // other, the session would end on every page of every app, under a token the node took.)
+    // A REQUEST THAT CARRIED NO TOKEN (`under`, the headers it left with, has no `Authorization`) can get no sign:
+    // there the node's 401 says "sign in", and a 403 is the answerer's own word there too.
+    // Every answer read here is of a host of this network (`env.sibling`). An outside host's never comes this way:
+    // the host is handed its status, content type and body, and no header (host.ts `outside`).
+    const notTaken = (res: Response, under: Record<string, string>): boolean => answerNotTaken(res, "Authorization" in under);
     // THE FLOOR (floor.ts): "answer at this block or later if you can". A node that knows the header waits
     // for the block, for a bounded time; one that does not answers at once, as it always did. No new
     // preflight comes of it: these requests are preflighted already (their content type, the token), and
     // the node allows whatever header a preflight asks for.
     const floor = (atLeast: number | undefined): Record<string, string> => (blockNumber(atLeast) ? { [AT_LEAST_BLOCK]: String(atLeast) } : {});
+    // THE REQUEST ITSELF FAILED: a failure of the kind `host` (the host could not do what was asked of it), the
+    // sentence of what was thrown after it as it is. A sentence with no kind before it is read by a client plugin as
+    // the answering module's own word (rust/psibase_client_plugin `failure_parts`), and the browser's "the network is
+    // away" is no word of a service. WHICH FAILURES ARE THESE is decided by where the request ended, never by a word
+    // of the sentence: the two awaits of `send` that are the request (the node was not reached: `fetch` threw; a
+    // 200's body broke off while it came). An answer of the node is not one, whatever its status. THE FAILURE CARRIES
+    // THE MARK OF ONE (failure.ts `failedAsRequest`), for those that put words of their own over a failed read of an
+    // answer.
+    const requestFailed = (e: unknown) => Object.assign(new Error(failure("host", String((e as Error)?.message ?? e))), { requestFailed: true });
     // A query AS IT IS, to the door of its content type. (What a plugin or the host asks goes through
     // `post` below, which compiles GraphQL text for a service that takes pql.)
     const send = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number) => {
@@ -111,20 +130,27 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         // `/pql-schema` (door.ts): the same session, the same floor, the same stamp of the answer.
         const to = door(contentType);
         if (to?.method === "GET" && body.length > 0) throw new Error(failure("host", `a query for ${contentType} has no body`));
+        const under = authorized();
         const res = await fetch(
             env.sibling(app, to?.path ?? "/graphql"),
             to?.method === "GET"
-                ? { method: "GET", headers: { ...authorized(), ...floor(atLeast) } }
+                ? { method: "GET", headers: { ...under, ...floor(atLeast) } }
                 : {
                       method: "POST",
-                      headers: { "Content-Type": to?.contentType ?? contentType, ...authorized(), ...floor(atLeast) },
+                      headers: { "Content-Type": to?.contentType ?? contentType, ...under, ...floor(atLeast) },
                       body: body as BodyInit,
                   },
-        );
-        if (res.status === 401 || res.status === 403) {
+        ).catch((e: unknown) => {
+            throw requestFailed(e);
+        });
+        // THE SIGN-IN IS NOT TAKEN (`notTaken`): what came with the answer, a 200's body too, was made for nobody
+        // and is not handed on.
+        if (notTaken(res, under)) {
             if (tellRefused) env.refused?.();
             throw new Error(SIGN_IN_REFUSED);
         }
+        // ANY OTHER ANSWER THAT IS NOT OK, a 401 and a 403 too, is the service's own word about this query: the
+        // query fails in the service's words, and nothing of the sign-in's follows.
         if (!res.ok)
             throw new Error(refusedQuery(res.status, await res.text().catch(() => "")));
         // The block the answer is as of, where the node says it (gofractally/psibase#2357).
@@ -136,7 +162,11 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         const waited = res.headers.get(WAITED);
         return {
             ...(waited !== null && /^[0-9]{1,9}$/.test(waited.trim()) ? { waited: Number(waited.trim()) } : {}),
-            body: new Uint8Array(await res.arrayBuffer()),
+            body: new Uint8Array(
+                await res.arrayBuffer().catch((e: unknown) => {
+                    throw requestFailed(e);
+                }),
+            ),
             block: Number.isSafeInteger(block) && block > 0 ? block : 0,
             id: /^[0-9a-fA-F]{64}$/.test(id) ? id.toLowerCase() : "",
         };
@@ -153,12 +183,24 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         },
     });
     const post = pql.post;
-    /** Why an app's client plugin file was not had, for every answer that is neither the file nor "not there". */
-    const notGiven = (app: string, status: number) => {
-        if (status !== 401 && status !== 403) return new Error(failure("refused", `the node did not give ${app}'s client plugin (${status})`));
+    /**
+     * THE SIGN-IN IS NOT TAKEN (`notTaken`), AT A FILE OF AN APP'S SITE (its client plugin): the
+     * answer is NO ANSWER ABOUT THE FILE, WHATEVER ITS STATUS. It is not the file (a 2xx), and it is not "the app has
+     * none" (a 404). A site's stored file is the same for everyone and never carries the node's sign; an answer at a
+     * file's path that does came from a server that is told who asks, and it was told "nobody". So this is read
+     * FIRST, before the status, as at a query (`send`): the frames are asked for the token again, and the asking
+     * FAILS, so that the next page that asks tries again.
+     */
+    const signInNotTaken = () => {
         env.refused?.();
         return new Error(SIGN_IN_REFUSED);
     };
+    /**
+     * Why a file of an app's site (`what`) was not had, for an answer that is neither the file nor "not there" and
+     * says nothing of the sign-in: a 401 or a 403 with no sign, to a request that carried a token, is the answerer's
+     * own word about the file, said with its status like any other.
+     */
+    const notGiven = (app: string, what: string, res: Response) => new Error(failure("refused", `the node did not give ${app}'s ${what} (${res.status})`));
     return {
         user,
         ...(env.told ? { told: env.told } : {}),
@@ -172,27 +214,34 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
-            const res = await fetch(env.sibling(app, PLUGIN_PATH), { headers: authorized() });
+            const under = authorized();
+            const res = await fetch(env.sibling(app, PLUGIN_PATH), { headers: under });
+            // A token the node no longer takes (the user signed out of an app a moment ago: the token
+            // was retired, and this host has not been told the new one yet; the node's sign is on the
+            // answer, `notTaken`) is a REFUSAL, as for a query, whatever the answer's status
+            // (`signInNotTaken`): this load FAILS, so that the next page that asks tries again.
+            if (notTaken(res, under)) throw signInNotTaken();
             if (res.ok) return res;
             // ONLY "not there" says the app has no client plugin (the host keeps that answer until
-            // it asks again: host.ts `fresh`). A token the node no longer takes (the user signed out
-            // of an app a moment ago: the token was retired, and this host has not been told the new
-            // one yet) is a REFUSAL, as for a query: the frames are asked for the token again, and
-            // this load FAILS, so that the next page that asks tries again. So does any other answer
-            // (the node is busy, or cannot say): what could not be asked is not "there is none".
+            // it asks again: host.ts `fresh`). Any other answer fails the load too (the node is busy,
+            // or cannot say, or the answerer refuses in words of its own): what could not be asked is
+            // not "there is none".
             if (res.status === 404) return undefined;
-            throw notGiven(app, res.status);
+            throw notGiven(app, "client plugin", res);
         },
         pluginAgain: async (app, tag, atLeast) => {
             // CONDITIONALLY: "not if it is still the file of this content id". A request that states
             // its own condition goes to the node whatever the browser's cache holds, and the node's
             // "not modified" comes back as it is. The block is a request to wait, as for a query.
+            const under = authorized();
             const res = await fetch(env.sibling(app, PLUGIN_PATH), {
-                headers: { ...authorized(), ...(tag === undefined ? {} : { "If-None-Match": tag }), ...floor(atLeast) },
+                headers: { ...under, ...(tag === undefined ? {} : { "If-None-Match": tag }), ...floor(atLeast) },
             });
             // (The node stamps no 304: it stands for an answer that may be of long before.)
             const block = blockNumber(Number(res.headers.get("Psibase-Block") ?? 0));
             if (res.status === 304) return { file: "same", block };
+            // (The node puts its sign on no 304. An answer that carries it says nothing about the file: `signInNotTaken`.)
+            if (notTaken(res, under)) throw signInNotTaken();
             if (res.ok) {
                 // A node that answers a conditional request with the whole file: the content id says whether it is the same.
                 if (tag === undefined || res.headers.get("ETag") !== tag) return { file: res, block };
@@ -200,7 +249,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
                 return { file: "same", block };
             }
             if (res.status === 404) return { file: "none", block };
-            throw notGiven(app, res.status);
+            throw notGiven(app, "client plugin", res);
         },
         // WHOSE PART OF THE ACCOUNT NAMES an answer is read with (pql.ts, `namesOf`): `read` is a plugin's
         // read of its own service, and uses that app's; `query` and `stamped` are the host's own questions

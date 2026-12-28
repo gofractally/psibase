@@ -82,20 +82,20 @@ namespace psibase
 
    // See psibase/checker.hpp. The one use of the run mode `verify` in the
    // SDK, and with `callInto` the one place that makes the node's `call`.
-   bool checkerAccepts(const CodeId&         id,
+   bool checkerAccepts(const Checksum256&    hash,
                        const Checksum256&    signedHash,
                        std::span<const char> key,
                        std::span<const char> proof)
    {
-      // The id as a number: its 8 bytes, the first the lowest (3.2). The
-      // claim that is handed to the code names the code itself.
-      std::uint64_t code = 0;
-      for (std::size_t i = 0; i < id.size(); ++i)
-         code |= std::uint64_t{id[i]} << (8 * i);
-      const auto args = psio::to_pssz(
-          VerifyArgs{signedHash,
-                     Claim{AccountNumber{code}, std::vector<char>(key.begin(), key.end())},
-                     std::vector<char>(proof.begin(), proof.end())});
+      // The claim the code is shown and the action by hash are formed from
+      // the one hash, so the claim names the code that is asked. The
+      // action is the library's one (`makeVerify`, psibase/
+      // serviceEntry.hpp): `service` 0 and the 32 bytes of the hash before
+      // the arguments (doc/consensus/claims-build.md, H.5). The sender,
+      // below, is this service's own account, which the rule of every
+      // call asks of it. The twin of Rust's `asks_code`
+      // (rust/psibase/src/verifier.rs).
+      const auto action = makeVerify(signedHash, keyClaim(hash, key), proof);
       // A buffer of this question's own, zeroed. The node states the full
       // size of what the code returned, whatever fits here, and a negative
       // number for an abort, whose bytes it writes here in place of a
@@ -108,8 +108,9 @@ namespace psibase
       // service is dropped by an abort below; and after an abort of the
       // code this run goes on.
       char       answer[1] = {0};
-      const auto size      = raw::call(getReceiver().value, code, MethodNumber{"verifySys"}.value,
-                                       args.data(), static_cast<std::uint32_t>(args.size()),
+      const auto size      = raw::call(getReceiver().value, action.service.value,
+                                       action.method.value, action.rawData.data(),
+                                       static_cast<std::uint32_t>(action.rawData.size()),
                                        CallFlags::runModeVerify, answer, sizeof(answer));
       return size == 1 && answer[0] == 1;
    }

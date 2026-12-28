@@ -1,5 +1,6 @@
-// Lean signature verification service: same interface as the Botan-based
-// VerifySig (verifySys), built only from the pieces verification needs.
+// Lean signature verification service, with the same interface as the
+// Botan-based VerifySig (verifySys), built only from the pieces
+// verification needs.
 //   secp256k1 (K1): libsecp256k1
 //   secp256r1 (R1, P-256): selected at build time (LEAN_R1_BEARSSL or LEAN_R1_P256M)
 // Keys are DER SubjectPublicKeyInfo; signatures are 64 bytes, r || s.

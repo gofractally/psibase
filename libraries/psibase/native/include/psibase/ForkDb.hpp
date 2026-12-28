@@ -27,6 +27,7 @@
 #include <limits>
 #include <psio/to_hex.hpp>
 
+#include <psibase/deploymentTree.hpp>
 #include <ranges>
 #include <set>
 
@@ -376,6 +377,14 @@ namespace psibase
          // Reads the active producer set from the database
          Database db{systemContext->sharedDatabase, revision};
          auto     session = db.startRead();
+         // The state holds the deployment tree its head names
+         // (doc/consensus/deployment-directory.md, 7.4): the header has
+         // the root, the id is that header's, and the root row names the
+         // root. Every caller passes a state of this node's own store,
+         // which nobody else wrote: one that fails is this node's own
+         // damage (a StoreFailure), and a node that meets it where it
+         // opens its store does not start.
+         deployment::checkOwnHead(db, info);
          auto     status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
          if (!status)
          {
@@ -403,6 +412,13 @@ namespace psibase
             nextProducers(prev.nextProducers),
             nextProducersBlockNum(prev.nextProducersBlockNum)
       {
+         // Every header has the root of the deployment tree, the first
+         // block's too (doc/consensus/deployment-directory.md, section
+         // 2): a block without it gets no state, and so is never
+         // executed. (Where a block arrives, insert, the block itself is
+         // kept before this is asked, as before any failure here: it
+         // stays known, with no state, until it is collected.)
+         (void)deployment::rootOf(info.header);
          // Handling of the producer schedule must match BlockContext::writeRevision
          if (prev.endsJointConsensus())
          {
@@ -832,6 +848,10 @@ namespace psibase
          if (info.header.blockNum <= prevBlockNum)
             return;
          checkLink(info.header.blockNum, info.header.previous);
+         // Every header has the root of the deployment tree, whatever
+         // blocks lie between it and the one before
+         // (doc/consensus/deployment-directory.md, section 2)
+         (void)deployment::rootOf(info.header);
          maybeAdvance();
          if (info.header.newConsensus)
          {
@@ -2120,6 +2140,17 @@ namespace psibase
                                        const std::vector<snapshot::StateSignature>& signatures)
       {
          check(loader.complete(), "Incomplete snapshot");
+         // THE HEAD CHECK COMES FIRST: the state that came has a head, the
+         // head's header has the root of the deployment tree and is the
+         // header of the head's id, and the state's root row names that
+         // root (doc/consensus/deployment-directory.md, 7.3). Two rows
+         // are read, before any signature is verified and before the
+         // state is hashed: a peer cannot have this node do that work for
+         // a snapshot one row refuses. The state is this node's own rows
+         // with the snapshot's put on top of them, so it is a plain
+         // refusal, laid to what came. From here to where this state is
+         // written as the state of its block nothing writes a row of it.
+         (void)takenStatus(loader.revision);
          // verify signatures
          PSIBASE_LOG(logger, info)
              << "Verifying snapshot with producers: " << *loader.validator->producers;
@@ -2149,8 +2180,7 @@ namespace psibase
          loader.validator->records = {};
          // The last header given, if it is the snapshot's block or the
          // one before it, is that block or the one it builds on.
-         if (const auto status = getStatus(revision);
-             loader.validator->lastHeader && status.head)
+         if (const auto status = takenStatus(revision); loader.validator->lastHeader && status.head)
          {
             const auto& [last, lastId] = *loader.validator->lastHeader;
             const auto& head           = *status.head;
@@ -2164,7 +2194,7 @@ namespace psibase
          }
          if (records.firstBlock)
          {
-            check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
+            check(readLightHeader(*records.firstBlock).blockId == takenStatus(revision).chainId,
                   "The first block that came with the snapshot is not the first block of "
                   "the chain");
          }
@@ -2849,6 +2879,8 @@ namespace psibase
       {
          auto info = BlockInfo::fromPacked(bytes);
          check(!info.header.authCode, "a header of a light record has authCode");
+         // As every header: it has the root of the deployment tree
+         (void)deployment::rootOf(info.header);
          return info;
       }
 
@@ -3784,7 +3816,26 @@ namespace psibase
          return getStatus(head->revision).chainId;
       }
 
+      // The status row of a state this node's store has for a block it
+      // executed or took, with the state held to the head the row names
+      // (doc/consensus/deployment-directory.md, 7.4). The state was
+      // written by this node, so one that is not the state of its head is
+      // the store's failure (deployment::checkOwnHead: a StoreFailure).
       StatusRow getStatus(ConstRevisionPtr revision) const
+      {
+         return statusHeld(std::move(revision), deployment::checkOwnHead);
+      }
+      // The status row of the state of a snapshot's loader (this node's
+      // own rows with the snapshot's put on top of them), with the state
+      // held to the head the row names (7.3 of the same document). A
+      // state that fails that is refused in plain words, laid to what
+      // came (deployment::checkHead).
+      StatusRow takenStatus(ConstRevisionPtr revision) const
+      {
+         return statusHeld(std::move(revision), deployment::checkHead);
+      }
+      StatusRow statusHeld(ConstRevisionPtr revision,
+                           void (*headCheck)(Database&, const BlockInfo&)) const
       {
          check(!!revision, "Missing revision for state signature");
          // look up active producers
@@ -3793,6 +3844,7 @@ namespace psibase
          auto     status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
          check(!!status, "Missing status row");
          check(!!status->head, "StatusRow missing head");
+         headCheck(db, *status->head);
          return std::move(*status);
       }
 

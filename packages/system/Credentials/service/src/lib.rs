@@ -73,11 +73,11 @@ pub mod service {
             VirtualServer::call_as(CRED_SYS).bill_to_sub(credential.id.to_string());
         }
 
-        // The claim was checked by the code its id names. It counts only
+        // The claim was checked by the code its hash names. It counts only
         // where that code is what a verifier allowed for this type of key
         // holds now (doc/consensus/claims-build.md, 3.3).
         assert!(
-            psibase::is_current_checker(psibase::claimed_code_id(claim), &claim.rawData),
+            psibase::is_current_checker(&claim.verifier, &claim.rawData),
             "Claim must name a verifier allowed for its key",
         );
 
@@ -169,7 +169,7 @@ pub mod service {
     }
 
     /// Gets the `id` of the active credential: the one whose key a claim of
-    /// the transaction carries. A claim counts only where the code its id
+    /// the transaction carries. A claim counts only where the code its hash
     /// names is what a verifier allowed for the key holds now, as in
     /// `checkAuthSys`: any stored code can check a claim, so the key a
     /// claim carries says nothing by itself
@@ -182,7 +182,7 @@ pub mod service {
         let mut active_id = None;
         let now = psibase::seconds_of(Transact::call().currentBlock().time);
         for claim in claims {
-            if !psibase::is_current_checker(psibase::claimed_code_id(&claim), &claim.rawData) {
+            if !psibase::is_current_checker(&claim.verifier, &claim.rawData) {
                 continue;
             }
             if let Some(credential) = table.get(&psibase::sha256(&claim.rawData)) {

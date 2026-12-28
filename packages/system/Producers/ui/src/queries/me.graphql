@@ -1,0 +1,6 @@
+# What the signed-in account is: a producer in force, an account that has
+# offered a node, both or neither; and when it may next take a key of its
+# own. Answered from what the plugin holds.
+query {
+  me { producer candidate ownKeyNotBefore }
+}

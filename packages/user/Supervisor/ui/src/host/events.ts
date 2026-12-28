@@ -20,7 +20,13 @@
 //     the blocks since the answer (`EventsGap`): the socket stays;
 //   - the node no longer takes the token the connection said (it closes it
 //     with 4401, ../token-ended.ts): NOT MADE AGAIN ON A TIMER. See THE
-//     TOKEN'S END below.
+//     TOKEN'S END below;
+//   - the node refused a message for what the page that opened the socket
+//     may ask (it closes it with 4403, ../socket-closes.ts): NOT MADE AGAIN
+//     AT ALL. See THE PAGE REFUSED below;
+//   - the chain goes on from another branch and the node closed the
+//     connection for it (1012, ../socket-closes.ts): made again AT ONCE. See
+//     ANOTHER BRANCH below.
 //
 // A NODE THAT HAS NO PLACE IS NOT ASKED ITS QUERIES AGAIN BECAUSE TIME
 // PASSED. It said it is full; every subscription asked once more on a timer
@@ -95,13 +101,56 @@
 // it is forgotten, and neither a probe nor a moment connects with the token
 // the node refused. A probe closed so is not a probe that came to nothing.
 //
+// THE PAGE REFUSED. The node asks its one rule between two apps' hosts for
+// every message that names a service, by where the socket was opened from
+// and before it looks at any token; a message the rule refuses, with no
+// query in it, closes the connection with 4403. A connection made again
+// from the same place, with the same subscriptions, would be closed the
+// same way, whatever token it said: on a timer that is the node asked every
+// few seconds for as long as the tab lives, which its rule forbids. (No
+// socket of this host can meet the close as the node is today: the host's
+// socket is opened at the supervisor's origin, which the rule lets through.
+// This is the defence for the day one can.) So THE SOCKET RESTS, for as long
+// as this host lives:
+//   - what was subscribed ends ONCE, in the host's own sentence
+//     (`NO_LIVE_UPDATES`), and the state told is "not live" with it, once;
+//   - NOTHING IS SCHEDULED, and NOTHING MAKES A CONNECTION AGAIN: not another
+//     token (`reconnect`), not a person's moment, not a query nobody asked
+//     before, not a probe's timer set earlier (`connect` makes none);
+//   - nobody is asked for a token (`refused` is not told): signing in again
+//     does not change what a page may ask;
+//   - A LATER SUBSCRIPTION IS KEPT AND NOT SENT: its call stays open and is
+//     told nothing more (the state says why, and it was said);
+//   - the close's number and the node's words go to the console, once, and
+//     to no page and no plugin.
+// A probe closed so is not a probe that came to nothing either. (A message
+// WITH a query the rule refuses is answered 403 under the query's number,
+// and the socket stays: `answer`, which the host fails that one call for.)
+//
+// ANOTHER BRANCH. Where the chain goes on from another branch, the node
+// closes each socket whose token it looked at in a block of the branch it
+// left, with the ordinary code 1012. Nothing says that the token ended and
+// nothing dropped. A connection THE NODE HAD SAID IS SUBSCRIBED is made
+// again AT ONCE: no pause, the count of failures as it was, no token asked
+// of anybody, and the state told is "connecting", not "stale". What was
+// subscribed ends as at the node's reset notice, the holder told first
+// (`reset`, with no block named: 0), and whoever made it asks again; that
+// goes with the new connection. One the node had NOT said is subscribed
+// takes the pause of a drop, which grows: a node that closes every
+// connection so is not asked round and round.
+//
 // THE TIMERS, and what each asks:
-//   - after a DROPPED connection (any close but 1013 and the token's end,
-//     or one that could not be made): the next one, after a pause that grows
-//     to 10 s. A connection that was lost is being made again; it is no poll
-//     of a node that said no.
+//   - after a DROPPED connection (any close but 1013, the token's end, the
+//     page refused and a kept connection's 1012, or one that could not be
+//     made): the next one, after a pause that grows to 10 s. A connection
+//     that was lost is being made again; it is no poll of a node that said
+//     no.
 //   - after THE TOKEN'S END: none; unless the holder did not ask, then the
 //     pause of a drop.
+//   - after THE PAGE REFUSED: none, and none that was set before makes a
+//     connection.
+//   - after a kept connection's close for ANOTHER BRANCH: none; the next
+//     connection is made in the same turn.
 //   - after a close for HAVING NO PLACE: the probe, 30 to 60 s on, and the
 //     next after each probe that came to nothing. THIS IS THE ONE TIMER THAT
 //     ASKS A NODE THAT SAID NO, by the owner's word; what it asks is whether
@@ -130,7 +179,9 @@
 //                 ("live") or a moment's connection drops ("stale"): an
 //                 attempt is not a change of state, and nobody is told of
 //                 one ("connecting" is not said, and "not live" is not said
-//                 again for the same reason).
+//                 again for the same reason). Or, with `NO_LIVE_UPDATES`
+//                 for its reason, the node refused the page: THE PAGE
+//                 REFUSED, above; it stays so for good.
 //
 // THE HOST'S OWN LISTENERS (`register`) travel on the same connection: events
 // of a service that the host itself listens to, whether or not a plugin
@@ -138,9 +189,9 @@
 // them, and one like any other.
 //
 // THE NODE KEEPS ONE FILTER FOR A SERVICE ON A SOCKET
-// (packages/local/XEvents/src/XEvents.cpp: a `subscribe` erases the socket's
-// filter for the service and adds the new one, lines 182-183; a `query` does
-// the same, 231-232; an `unsubscribe` removes it whoever asked, 169). So:
+// (packages/local/XEvents/src/XEvents.cpp `recv`: a `subscribe` erases the
+// socket's filter for the service and adds the new one; a `query` does the
+// same once it has answered; an `unsubscribe` removes it whoever asked). So:
 //   - WHAT IS SENT FOR A SERVICE IS ONE FILTER: the bits and the kinds of
 //     every listener of it, OR-ed (`merged`). Never one listener's alone:
 //     that would end every other's.
@@ -167,8 +218,9 @@
 // that is no query either, no timer caused it, and it is told a block with
 // the next connection.
 import { fullWaitMs } from "../node-full";
+import { CLOSE_BETWEEN_HOSTS, CLOSE_BRANCH_SWITCHED } from "../socket-closes";
 import { CLOSE_TOKEN_ENDED } from "../token-ended";
-import { SIGN_IN_REFUSED, failure } from "./failure";
+import { NO_LIVE_UPDATES, SIGN_IN_REFUSED, failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI, eventOf } from "./codec";
 
 export type SocketState =
@@ -244,7 +296,10 @@ export type EventSocketHandlers = {
     events(sub: number, block: number, time: number, bodies: Uint8Array[]): void;
     /** The subscription is over; `reason` is a failure with a kind. */
     ended(sub: number, reason: string): void;
-    /** The node's reset notice (the chain switched forks; `block`: the block it names, the last that did not change), told once, before the subscriptions are ended for it. */
+    /**
+     * The node's reset notice (the chain switched forks; `block`: the block it names, the last that did not change), told once, before the subscriptions are ended for it.
+     * Told the same way, with 0 (no block is named), where the node closed a connection it had kept because the chain goes on from another branch (ANOTHER BRANCH, at the top).
+     */
     reset?(block: number): void;
     /**
      * THE NODE NO LONGER TAKES THE TOKEN THIS CONNECTION SAID (it closed it with `CLOSE_TOKEN_ENDED`): told ONCE for
@@ -299,6 +354,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
      * socket's, and `reconnect` makes the next connection. Unset by every connection that is made.
      */
     let tokenAwaited = false;
+    /**
+     * THE NODE CLOSED A CONNECTION FOR WHAT THE PAGE THAT OPENED IT MAY ASK, AND THE SOCKET RESTS (`pageRefused`): set
+     * once and never unset. While it is set `connect` makes no connection, whoever asks it to and whatever timer
+     * was set before; what is subscribed to meanwhile is kept and not sent.
+     */
+    let rests = false;
     /**
      * THE CONNECTION UNDER WAY IS A PROBE: bare. Who this is and the listeners' filters (the request every connection
      * opens with, the block's among them; and a service's filter again if a listener of it is registered meanwhile)
@@ -479,6 +540,43 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         deps.setTimeout(connect, pause());
     };
 
+    /**
+     * THE NODE CLOSED THE CONNECTION FOR WHAT THE PAGE THAT OPENED IT MAY ASK (THE PAGE REFUSED, at the top). A probe's
+     * too: the node answered by its rule, which is not a probe that came to nothing, and no next one is scheduled.
+     * `text`: the node's words, for the console alone.
+     */
+    const pageRefused = (text: string) => {
+        if (stopped) return;
+        socket = undefined;
+        open = false;
+        live = false;
+        notHeard();
+        // (BEFORE anybody is told: whoever is told may subscribe again in the same turn, and that connects nothing.)
+        rests = true;
+        // (The number and the node's words: for whoever reads the console, and for no page and no plugin.)
+        const close = `${CLOSE_BETWEEN_HOSTS} ${text}`.trim();
+        console.warn(`Supervisor: the node closed the event socket for what this page may ask (${close}): it is not made again`);
+        endAll(NO_LIVE_UPDATES);
+        on.state({ status: "not live", reason: NO_LIVE_UPDATES });
+    };
+
+    /**
+     * THE NODE CLOSED A CONNECTION IT HAD SAID IS SUBSCRIBED BECAUSE THE CHAIN GOES ON FROM ANOTHER BRANCH (ANOTHER
+     * BRANCH, at the top). THIS IS NOT A FAILURE: nothing dropped, so there is no pause, the count of failures is as
+     * it was, nobody is asked for a token and no state but the next connection's "connecting" is told.
+     */
+    const branchLeft = () => {
+        if (stopped) return;
+        socket = undefined;
+        open = false;
+        live = false;
+        notHeard();
+        // As at the node's reset notice: the holder first, once, then the subscriptions. (The close names no block.)
+        on.reset?.(0);
+        endAll(failure("reset", "the chain switched forks"));
+        if (!socket) connect();
+    };
+
     const received = (data: ArrayBuffer) => {
         let message;
         try {
@@ -584,7 +682,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
 
     /** `probe`: a bare connection (see the top); made only where the node's last word is that it has no place. */
     function connect(probe = false) {
-        if (stopped) return;
+        // (Nor where the node refused the page: the socket rests, whoever asks and whatever timer was set before.)
+        if (stopped || rests) return;
         tokenAwaited = false;
         // (An attempt at a node that said it has no place is no change of state: "not live" until it is subscribed or drops.)
         if (!noPlace) on.state({ status: "connecting" });
@@ -629,10 +728,14 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
         mine.onclose = (event) => {
             if (socket !== mine) return;
             const text = event?.reason ?? "";
+            // (A connection the node had not said is subscribed, closed so, is a drop: its pause grows, below.)
+            if (event?.code === CLOSE_BRANCH_SWITCHED && live) return branchLeft();
             switch (event?.code) {
                 // (By the number alone: the words that come with it are the node's to change.)
                 case CLOSE_TOKEN_ENDED:
                     return tokenRefused();
+                case CLOSE_BETWEEN_HOSTS:
+                    return pageRefused(text);
                 case 1013:
                     return lost(failure("no-place", `the node is busy (${text}): what is shown is not live`), true);
                 case 1008:

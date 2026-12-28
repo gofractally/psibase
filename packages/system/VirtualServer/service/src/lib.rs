@@ -202,33 +202,6 @@ mod tx_cache;
 ///   13,824. (The bound is the key's and the row's form: a slot is one byte
 ///   and the row is 33 bytes. A state delta's put is held to both and its
 ///   removal is refused, doc/consensus/claims-build.md 2.2.)
-/// - `CODE_ID_TABLE` (31): what each id of code is bound to, put by the node
-///   when a row of stored code (table 3) is written whose id was not bound
-///   (native_functions.rs `bind_code`; the node program written in C++ does
-///   not have it yet). No service can put or remove there, and BY EXECUTION
-///   a binding is never changed and never removed. (A state taken from
-///   another node is taken as it is: a state delta's removal of a binding is
-///   refused, but its put of a well-formed row over one is not,
-///   doc/consensus/claims-build.md 3.1.) One row for each code the chain
-///   ever stored, 73 as a row is counted (a key of 11 bytes, a value of 40).
-///   It has no bound, and is left out for another reason. After the first
-///   block A BINDING IS PUT ONLY WITH A COUNTED CODE ROW, in the one write
-///   (rust/node/psinode-native/src/native_functions.rs:1663-1669: the binding
-///   after the row's checks and before its count; a put whose condition does
-///   not hold binds nothing), AND THAT COUNT IS NEVER TAKEN BACK: a code row
-///   is never counted as removed (doc/consensus/storage-billing.md). So the
-///   73 of a binding stand behind at least 337 counted: the smallest service
-///   there is, 41 bytes, is counted with 37 + 4 * 41 = 201, which costs
-///   201 + 136. (By the node's rule alone the least is 123, still more than
-///   73: a row of another vmType with an empty stream, 37 + 47 = 84, which
-///   costs 84 + 12 + 27. `setcode` stores no such row.) COUNTED, NOT PAID:
-///   the node counts, and where a transaction has no payer nobody pays
-///   (billing.rs `settle_storage`: a transaction of the boot, which stores
-///   every service but the first block's by `setCode`, or billing not
-///   enabled). Where an account is billed, it pays for the count less what
-///   the same root action removed of its own (`Disk::settle_root_action`),
-///   and it gets nothing back for the code: what a payer gets back is what
-///   the node counted as removed.
 /// - `DEPLOYMENT_TABLE` (33): the deployment tree, whose rows the node puts
 ///   and removes at the end of a block
 ///   (rust/node/psinode-native/src/deployments.rs `finish`; the node program
@@ -269,12 +242,11 @@ mod tx_cache;
 /// the producers' service writes the status row too, with the pending
 /// producers, through the counted write, so what the row grows by in that
 /// write is in "consumed" though the row is one of these.
-pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 6] = [
+pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 5] = [
     psibase::STATUS_TABLE,
     psibase::DELTA_COMMIT_TABLE,
     psibase::DELTA_ATTEST_TABLE,
     psibase::RECENT_BLOCK_TABLE,
-    psibase::CODE_ID_TABLE,
     psibase::DEPLOYMENT_TABLE,
 ];
 
@@ -352,9 +324,8 @@ mod service {
     /// prealloc and puts it on the curve as bytes nobody paid for. A table
     /// that joins the list lowers both, on a chain whose start runs
     /// afterwards, by what its rows that are there at the start are counted
-    /// as (54 for each row of table 30, 73 for each of table 31): the
-    /// node's own rows are in neither the prealloc nor what is counted
-    /// after it.
+    /// as (54 for each row of table 30): the node's own rows are in neither
+    /// the prealloc nor what is counted after it.
     fn get_prealloc() -> u64 {
         let native = db_used_bytes(DbId::Native, |key| !crate::is_node_own_row(key));
         let service = db_used_bytes(DbId::Service, |_| true);
@@ -1494,11 +1465,8 @@ mod service {
     /// fuel and half as tokens.
     #[action]
     fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
-        assert_eq!(
-            get_sender(),
-            psibase::services::invite::SERVICE,
-            "Unauthorized"
-        );
+        // (`invite`: the account of the Invite package, which is not in the base)
+        assert_eq!(get_sender(), account!("invite"), "Unauthorized");
         // (A payment to the inviter must never fail: it is an account
         // that exists, and not this service, whose balance pays.)
         assert!(

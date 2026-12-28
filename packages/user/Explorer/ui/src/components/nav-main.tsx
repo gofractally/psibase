@@ -1,11 +1,10 @@
-import { useChainStats, useHead } from "@/store/use-live-chain";
+import { useHead } from "@/store/use-live-chain";
 import {
     Activity,
     Boxes,
     GitFork,
     Globe,
     LayoutGrid,
-    Radio,
     ShieldCheck,
     Timer,
     UserRound,
@@ -32,7 +31,6 @@ const items = [
     { to: "/consensus", label: "Consensus", icon: ShieldCheck },
     { to: "/forks", label: "Forks", icon: GitFork },
     { to: "/time-gaps", label: "Time gaps", icon: Timer },
-    { to: "/providers", label: "Providers", icon: Radio },
     { to: "/services", label: "Services", icon: LayoutGrid },
     { to: "/network", label: "Network", icon: Globe },
 ];
@@ -40,13 +38,10 @@ const items = [
 export function NavMain() {
     const location = useLocation();
     const head = useHead();
-    const stats = useChainStats();
     const { data: currentUser } = useCurrentUser();
 
     const badgeFor = (to: string) => {
         if (to === "/blocks" && head) return `#${formatNumber(head.blockNum)}`;
-        if (to === "/providers" && stats.producers.length)
-            return String(stats.producers.length);
         return null;
     };
 

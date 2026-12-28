@@ -4,14 +4,19 @@
 #include <psibase/package.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/verifier.hpp>
+#include <psio/wrappers.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/Producers.hpp>
 #include <services/system/SetCode.hpp>
 #include "TestChainSchemas.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using namespace psibase;
@@ -21,9 +26,12 @@ using namespace UserService;
 namespace
 {
    // These are the services that MUST be installed at genesis
-   // - Anything that is used in the genesis block
+   // - Anything that is used in the genesis block: Transact, and
+   //   Producers, which is sent the chain's first producers there
+   //   (getGenesisBlockActions)
    // - SetCode to install the remaining services at the beginning
    //   of the next block.
+   // (The three of EssentialServices::with_key, rust/psibase/src/package.rs.)
    //
    // Every verifier that is being installed goes into the genesis block
    // too. The set of verify services is part of the consensus state: after
@@ -32,7 +40,7 @@ namespace
    // transactions of a boot would be refused.
    const std::vector<AccountNumber> essentialServices = []
    {
-      std::vector<AccountNumber> result{Transact::service, SetCode::service};
+      std::vector<AccountNumber> result{Transact::service, Producers::service, SetCode::service};
       for (auto type : keyTypes)
          for (auto service : allowedVerifiers(type))
             result.push_back(service);
@@ -85,6 +93,37 @@ namespace
       check(psibase::show(false, trace) == "", "Failed to deploy genesis services");
    }
 
+   // What the chain's FIRST BLOCK holds between the genesis transaction and
+   // `startBoot`, as one transaction (the twin of genesis_block_actions in
+   // rust/psibase/src/boot.rs, in its order): the registration and the
+   // postinstall of the package that holds transact, then THE CHAIN'S
+   // FIRST PRODUCERS.
+   //
+   // `producers` takes `setProducers` while the chain has no producers and
+   // refuses it after that ("the producers are changed by their own
+   // decisions"). A chain whose first block names none is given that
+   // block's own producer by the node, in office from its second block.
+   // So the action is the first block's and no later block's. (The fault:
+   // sent among the actions of the blocks after it, it was refused, and
+   // every boot ended there.)
+   std::vector<Action> getGenesisBlockActions(std::span<PackagedService> service_packages)
+   {
+      std::vector<Action> actions;
+      for (auto& s : service_packages)
+      {
+         if (s.hasService(Transact::service))
+         {
+            s.regServer(actions);
+            s.postinstall(actions, service_packages);
+         }
+      }
+
+      transactor<Producers> psys{Producers::service, Producers::service};
+      std::vector<Producer> producerConfig = {{"firstprod"_a, {}}};
+      actions.push_back(psys.setProducers(producerConfig));
+      return actions;
+   }
+
    // Ranges [first, last) of a list of actions that are each ONE
    // transaction's: the switch of a site kept in Files (its path, the
    // app's code entry and the file store's follow publish nothing apart:
@@ -111,10 +150,6 @@ namespace
       {
          s.setSchema(actions);
       }
-
-      transactor<Producers> psys{Producers::service, Producers::service};
-      std::vector<Producer> producerConfig = {{"firstprod"_a, {}}};
-      actions.push_back(psys.setProducers(producerConfig));
 
       for (auto& s : service_packages)
       {
@@ -267,6 +302,43 @@ namespace
       return result;
    }
 
+   // WHAT `producers.propose` TAKES: one change of the kinds the producers
+   // decide. The service's own declaration is the Rust one
+   // (rust/psibase/src/services/producers.rs, `Change`), and the C++
+   // declaration of Producers does not have the producers' decisions yet
+   // (doc/consensus/cpp-follows.md). Until it has, the kinds are declared
+   // here, in the order of their numbers, for the packing alone: this
+   // tester asks for one kind, the whole set. A set names 128 accounts
+   // at most, and that bound is part of how it is packed. The bytes of
+   // one proposal are held by the test
+   // `a_proposal_of_a_set_is_these_bytes` of packages/system/Producers/core.
+   struct ProducersSet
+   {
+      bool                              bft;
+      psio::bounded<AccountNumber, 128> producers;
+      PSIO_REFLECT(ProducersSet, bft, producers)
+   };
+   // (Kind 1 is an account too: it is declared as the number an account
+   // is, which packs the same, so that no two kinds have one C++ type.)
+   using ProducersChange = std::variant<AccountNumber,   // 0: a candidate joins
+                                        std::uint64_t,   // 1: a producer leaves
+                                        ProducersSet,    // 2: the whole set, and its form
+                                        std::uint8_t,    // 3: the most producers
+                                        std::uint32_t>;  // 4: the time between snapshots
+
+   std::vector<AccountNumber> producerNames(const ConsensusData& data)
+   {
+      return std::visit(
+          [](const auto& consensus)
+          {
+             std::vector<AccountNumber> names;
+             for (const auto& producer : consensus.producers)
+                names.push_back(producer.name);
+             return names;
+          },
+          data);
+   }
+
 }  // namespace
 
 std::string TestChain::defaultPackageDir()
@@ -284,6 +356,13 @@ void TestChain::boot(const std::vector<std::string>& names, bool installUI)
    startBlock();
    auto numEssential = countEssentialPackages(packages);
    pushGenesisTransaction(*this, packages, numEssential);
+   // (the first block's own actions, the producers among them: before
+   // `startBoot`, as the Rust boot orders its first block)
+   {
+      auto trace = pushTransaction(makeTransaction(getGenesisBlockActions(packages)), {});
+      if (auto error = psibase::show(false, trace); error != "")
+         abortMessage("Failed to boot: " + error);
+   }
    Whole                    whole;
    auto                     actions = getInitialActions(packages, numEssential, installUI, whole);
    auto                     transactions = makeTransactions(*this, std::move(actions), whole);
@@ -307,16 +386,23 @@ void TestChain::boot(const std::vector<std::string>& names, bool installUI)
    }
    setAutoBlockStart(true);
    startBlock();
-   // THE BOOT ENDS WITH ITS OWN CHANGE OF CONSENSUS IN OFFICE
-   // (gofractally/psibase#3472). The producers are asked for by one of the
-   // boot's transactions (getInitialActions), and a change of consensus is
-   // in office two blocks after the block that asks. This wait replaces a
-   // dependence on bytes: whether a chain was handed over with the change
-   // still waiting was decided by what follows `setProducers`. Where that
-   // fits into the same transaction (groupActions) it is the boot's last
-   // block that asks, and in the block after it, a test's first, setcode
-   // refused a verify service and the change took office one block into
-   // the test.
+   // THE BOOT ENDS WITH NO CHANGE OF CONSENSUS WAITING
+   // (gofractally/psibase#3472). The chain's producers are named in its
+   // first block (getGenesisBlockActions). That block commits itself and
+   // the start of the block after it puts them in office: they are in
+   // office from the chain's second block, before the first of the
+   // transactions pushed above, however many those are and wherever
+   // their bytes are cut. (While one of those transactions asked for the
+   // producers, which one it was depended on the bytes that followed
+   // `setProducers`. Where it was the last, the change was still waiting
+   // in the block after the boot, a test's first: setcode refused a
+   // verify service there, and the change took office one block into the
+   // test.)
+   //
+   // So the loop below starts no block for the producers. It holds the
+   // boot to its heading: a change that a transaction pushed above left
+   // waiting is waited for here, and one that stays waiting ends the boot
+   // in these words.
    //
    // The bound is not reached on a right node. A block made here names the
    // block before it as committed (startBlock), so a change asked for in
@@ -541,4 +627,54 @@ AccountNumber DefaultTestChain::addService(const char* acc,
                                            bool        show /* = false */)
 {
    return addService(AccountNumber(acc), filename, show);
+}
+
+void DefaultTestChain::setProducers(const std::vector<AccountNumber>& names, bool bft)
+{
+   auto statusNow = [&] { return kvGet<StatusRow>(StatusRow::db, statusKey()).value(); };
+   // Finishes blocks until no change of the producers is waiting
+   auto settle = [&]
+   {
+      for (int i = 0; i < 20; ++i)
+      {
+         if (!statusNow().consensus.next)
+            return;
+         startBlock();
+      }
+      abortMessage("a change of the producers did not end in 20 blocks");
+   };
+
+   settle();
+   const auto inForce = producerNames(statusNow().consensus.current.data);
+   check(!inForce.empty(), "the chain has no producers");
+   for (auto name : names)
+   {
+      if (std::ranges::find(inForce, name) != inForce.end())
+         continue;
+      if (!from(name).to<Producers>().getCandidate(name).returnVal())
+         expect(from(name)
+                    .to<Producers>()
+                    .regCandidate(std::string{}, Claim{}, std::vector<char>{})
+                    .trace());
+   }
+
+   // The C++ declaration of Producers has no `propose` yet: the action
+   // is sent by its name, with its one argument packed as declared above.
+   const ProducersChange change{std::in_place_index<2>,
+                                ProducersSet{bft, psio::bounded<AccountNumber, 128>(names)}};
+   const auto            proposal = psio::to_pssz(std::tuple(change));
+   for (auto proposer : inForce)
+   {
+      if (statusNow().consensus.next)
+         break;
+      expect(pushTransaction(makeTransaction({Action{.sender  = proposer,
+                                                     .service = Producers::service,
+                                                     .method  = MethodNumber{"propose"},
+                                                     .rawData = proposal}})));
+   }
+
+   settle();
+   const auto now = statusNow().consensus.current.data;
+   check(producerNames(now) == names && std::holds_alternative<BftConsensus>(now) == bft,
+         "the producers' set was not decided");
 }

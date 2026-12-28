@@ -173,7 +173,9 @@ TEST_CASE("wif: the node's signer")
       auto          claim = prover.get();
       auto          expected =
           spki(unhex(str(v[key->compressed ? "publicKeyCompressed" : "publicKeyUncompressed"])));
-      CHECK(claim.service == verifier::k1);
+      // (Which code the claim names is not this test's: a claim names its
+      // code by the hash of the code, which a signer has from a chain and
+      // a key alone does not give.)
       CHECK(std::vector<unsigned char>(claim.rawData.begin(), claim.rawData.end()) == expected);
 
       std::string_view message   = "a block";

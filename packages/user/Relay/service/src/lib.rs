@@ -315,7 +315,7 @@ pub mod service {
     use relay_core::{
         channel_id, message_key, message_leaf, ChainId, ChannelId, CheckpointClaim, DescentClaim,
         EventsClaim, Record, RelayClaim, Voided, CLOCK_MARGIN, MAX_DAYS, PROOF_DAYS, RELAY,
-        VOID_WINDOW,
+        VERIFY_RELAY, VOID_WINDOW,
     };
 
     fn own_chain() -> ChainId {
@@ -367,11 +367,19 @@ pub mod service {
     }
 
     /// WHETHER THE TRANSACTION NOW RUNNING CARRIES THIS CLAIM: its digest,
-    /// as a claim for `verify-rly`, which the node had checked against
-    /// its proof before any action ran. Nothing else of the
-    /// transaction's claims is read.
+    /// as a claim that names the code the account `verify-rly` holds at
+    /// this moment, by its hash (doc/consensus/claims-build.md, 5.6,
+    /// place 2). The node had run the code each claim names against its
+    /// proof before any action ran, so a claim that names the code held
+    /// now was checked by it. Where the account is no verify service of
+    /// this chain, or its code was replaced since the claim was formed,
+    /// no claim is among. Nothing else of the transaction's claims is
+    /// read.
     fn carried(claim: &RelayClaim) -> bool {
-        claim.is_among(&transact::Wrapper::call().getTransaction().claims)
+        let Some(checker) = checker_hash(VERIFY_RELAY) else {
+            return false;
+        };
+        claim.is_among(&transact::Wrapper::call().getTransaction().claims, &checker)
     }
 
     /// This chain's block time, in seconds since 1970: the one clock by

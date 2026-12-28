@@ -6,25 +6,28 @@
 // real one, and what the command prints is compared with what this program
 // read from that node ITSELF, by a road that is not the command's.
 //
+// NOT RUN IN THIS FORM. The file was turned by reading to a list that gives
+// each account the whole hash of its code (40 bytes an entry); it needs a
+// chain of that form, booted by its keeper, and has met none.
+//
 // WHAT IT HOLDS, each a PASS or a FAIL line (status 1 on any FAIL):
 //   1. This program reads the chain's own list, not through clpsi: GET
 //      /common/checkers of transact's host over the node's socket, asking
-//      for bytes; the bytes as they come, 16 for each entry (the account's
-//      number, its 8 bytes least significant first, then the id's 8).
+//      for bytes; the bytes as they come, 40 for each entry (the account's
+//      number, its 8 bytes least significant first, then the 32 bytes of
+//      the hash of the code it holds). And the list is one a signing goes
+//      by: no account twice, no hash of 32 zero bytes. (The command reads
+//      the list as a signing does and refuses such a list whole: there
+//      would be nothing to compare.)
 //   2. `clpsi ... checkers`: its lines are exactly that list, entry for
-//      entry, in the node's order: `<account> <16 lowercase hex digits>`.
+//      entry, in the node's order: `<account> <64 lowercase hex digits>`,
+//      the account's text as the tree's own name codec writes its number
+//      (packages/shared-ui/lib/account-codec.ts, `accountName`).
 //   3. For every account of the list: `clpsi ... checkers <account>` prints
-//      that entry's 16 hex digits and nothing else.
-//   4. For every account: `clpsi ... checkers <account> --as-account-text`
-//      prints the text of the account whose number is the id's 8 bytes read
-//      least significant first. The text is compared with the one the
-//      tree's own name codec writes for that number (packages/shared-ui/lib/
-//      account-codec.ts, `accountName`: a name, or `#` and 13 characters,
-//      `+n` for a low byte), and it is read back through the codec to the
-//      same number.
-//   5. An account that is not in the list, and a name no account has (it
+//      that entry's 64 hex digits and nothing else.
+//   4. An account that is not in the list, and a name no account has (it
 //      holds no code): nothing printed, exit 1, and the command's sentence.
-//   6. The command made no home: the folder it was told is its home does
+//   5. The command made no home: the folder it was told is its home does
 //      not exist after all these runs.
 // It prints the list it read and how many entries that is. It holds NO
 // count and NO order of its own: whatever the node lists is the list.
@@ -44,7 +47,7 @@
 //   CODEC         (not needed) another path of the name codec
 //   TMPDIR        the run's temporary folder. This program writes nothing;
 //                 the home it names for clpsi lies under it and is never
-//                 made (step 6).
+//                 made (step 5).
 //
 //   node rust/clpsi/tests/checkers_on_node.mjs
 //
@@ -72,10 +75,10 @@ const HOST = given("PSIBASE_HOST");
 const SOCKET = path.join(given("CHAIN_DIR"), "socket");
 const CLPSI = given("CLPSI");
 const CODEC = path.resolve(process.env.CODEC ?? path.join(here, "../../../packages/shared-ui/lib/account-codec.ts"));
-const { accountName, accountNumberFromString } = await import(pathToFileURL(CODEC).href);
+const { accountName } = await import(pathToFileURL(CODEC).href);
 
 // A home for clpsi that does not exist. `clpsi checkers` reads and writes
-// nothing under its home, so it is still not there at the end (step 6).
+// nothing under its home, so it is still not there at the end (step 5).
 const HOME = path.join(os.tmpdir(), `clpsi-checkers-on-node-${process.pid}`);
 
 let failed = 0;
@@ -130,10 +133,10 @@ const isTheList =
     !answer.error &&
     answer.status === 200 &&
     answer.type.split(";")[0].trim().toLowerCase() === "application/octet-stream" &&
-    answer.body.length % 16 === 0;
+    answer.body.length % 40 === 0;
 hold(
     1,
-    "the node answers its list of key checkers: 200, bytes, 16 for each entry",
+    "the node answers its list of key checkers: 200, bytes, 40 for each entry",
     isTheList,
     answer.error ?? `status ${answer.status}, content type "${answer.type}", ${answer.body.length} bytes`,
 );
@@ -143,14 +146,30 @@ if (!isTheList) {
 }
 
 const entries = [];
-for (let at = 0; at < answer.body.length; at += 16) {
+for (let at = 0; at < answer.body.length; at += 40) {
     const number = answer.body.readBigUInt64LE(at);
-    const id = answer.body.subarray(at + 8, at + 16);
-    entries.push({ number, account: accountName(number), id, hex: id.toString("hex") });
+    const hash = answer.body.subarray(at + 8, at + 40);
+    entries.push({ number, account: accountName(number), hash, hex: hash.toString("hex") });
 }
 console.log(`the node's list: ${entries.length} entries, ${answer.body.length} bytes`);
 for (const entry of entries) {
     console.log(`  ${entry.account} ${entry.hex}`);
+}
+
+// A list a signing goes by. All 32 bytes of a hash are looked at: one that
+// only begins with zero bytes names code as any other does.
+const twice = entries.filter((entry) => entries.filter((other) => other.number === entry.number).length > 1);
+const noCode = entries.filter((entry) => entry.hash.every((byte) => byte === 0));
+const goneBy = twice.length === 0 && noCode.length === 0;
+hold(
+    1,
+    "the list is one a signing goes by: no account twice, no hash of 32 zero bytes",
+    goneBy,
+    `twice: ${[...new Set(twice.map((entry) => entry.account))].join(", ") || "none"}; 32 zero bytes: ${noCode.map((entry) => entry.account).join(", ") || "none"}`,
+);
+if (!goneBy) {
+    // The command refuses such a list whole: nothing to compare it with.
+    finish();
 }
 
 // ---------------------------------------------------------------------
@@ -169,18 +188,6 @@ const ran = (run, exit, printed, said) =>
     !run.error && run.exit === exit && run.printed === printed && run.said === said;
 const shown = (run) => JSON.stringify(run);
 
-/** What the command says of one entry, as its contract has it: the id, or
- *  why it gives none (an account listed twice; an id that names no code). */
-function saidOf(entry, id) {
-    if (entries.filter((other) => other.number === entry.number).length > 1) {
-        return [1, "", `clpsi: the node's list of key checkers holds ${entry.account} twice\n`];
-    }
-    if (entry.id.every((byte) => byte === 0)) {
-        return [1, "", `clpsi: ${entry.account} holds no code\n`];
-    }
-    return [0, `${id}\n`, ""];
-}
-
 // 2. The whole list.
 const whole = clpsi("checkers");
 hold(
@@ -191,36 +198,15 @@ hold(
 );
 
 for (const entry of entries) {
-    // 3. One account: its id's bytes in their order, alone.
+    // 3. One account: its hash's 32 bytes in their order, alone.
     const one = clpsi("checkers", entry.account);
-    hold(3, `\`clpsi checkers ${entry.account}\` prints its id alone`, ran(one, ...saidOf(entry, entry.hex)), shown(one));
-
-    // 4. The id as an account's text: the number its 8 bytes are, least
-    // significant first, as the tree's codec writes it; and read back.
-    const idNumber = entry.id.readBigUInt64LE(0);
-    const text = accountName(idNumber);
-    const asText = clpsi("checkers", entry.account, "--as-account-text");
-    hold(
-        4,
-        `\`clpsi checkers ${entry.account} --as-account-text\` prints the text of its id's number`,
-        ran(asText, ...saidOf(entry, text)),
-        `${shown(asText)}, the codec writes ${JSON.stringify(text)}`,
-    );
-    if (asText.exit === 0) {
-        const back = accountNumberFromString(asText.printed.replace(/\n$/, ""));
-        hold(
-            4,
-            `the text printed for ${entry.account} reads back to its id's 8 bytes`,
-            back === idNumber,
-            `${JSON.stringify(asText.printed)} reads back as ${back}, the id's number is ${idNumber}`,
-        );
-    }
+    hold(3, `\`clpsi checkers ${entry.account}\` prints its hash alone`, ran(one, 0, `${entry.hex}\n`, ""), shown(one));
 }
 if (!entries.length) {
-    console.log("the list is empty: steps 3 and 4 had no account to ask for");
+    console.log("the list is empty: step 3 had no account to ask for");
 }
 
-// 5. No entry: an account that holds code and checks no key, and a name no
+// 4. No entry: an account that holds code and checks no key, and a name no
 // account has. (Each is taken only if the node does not list it.)
 const listed = new Set(entries.map((entry) => entry.account));
 const probes = [
@@ -230,25 +216,22 @@ const probes = [
 for (const [what, names] of probes) {
     const name = names.find((candidate) => !listed.has(candidate));
     if (name === undefined) {
-        hold(5, `${what}: a name the node does not list`, false, `it lists all of ${names.join(", ")}`);
+        hold(4, `${what}: a name the node does not list`, false, `it lists all of ${names.join(", ")}`);
         continue;
     }
-    const none = [1, "", `clpsi: the node's list of key checkers holds no entry for ${name}\n`];
-    for (const form of [[], ["--as-account-text"]]) {
-        const run = clpsi("checkers", name, ...form);
-        hold(
-            5,
-            `${what} (${["checkers", name, ...form].join(" ")}): nothing printed, exit 1, "holds no entry"`,
-            ran(run, ...none),
-            shown(run),
-        );
-    }
+    const run = clpsi("checkers", name);
+    hold(
+        4,
+        `${what} (checkers ${name}): nothing printed, exit 1, "holds no entry"`,
+        ran(run, 1, "", `clpsi: the node's list of key checkers holds no entry for ${name}\n`),
+        shown(run),
+    );
 }
 
-// 6. No home was made. (What a faulty clpsi made of it is taken away, the
+// 5. No home was made. (What a faulty clpsi made of it is taken away, the
 // two files it could write and the folder, by name.)
 const made = fs.existsSync(HOME);
-hold(6, "the command made no home", !made, `${HOME} exists`);
+hold(5, "the command made no home", !made, `${HOME} exists`);
 if (made) {
     for (const name of ["session.json", "session.tmp"]) {
         fs.rmSync(path.join(HOME, name), { force: true });

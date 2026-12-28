@@ -18,6 +18,7 @@
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { encodeRequest, newRequestKey } from "../enter/transport";
 import { FILE_HEADS, HOST_CHECKERS, fromHex, packCheckers } from "./new-form.testkit";
 
@@ -27,36 +28,8 @@ const INVITE = `https://invite.${NETWORK}`;
 const APP = "notes";
 
 type Rows = Map<string, unknown>;
-/** The browser's database over `rows`, as far as the store uses it. */
-const database = (rows: Rows) => {
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    return {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-};
+/** The browser's database over `rows`, as far as the store uses it: the stand-in the vault's tests share (../browser.testkit.ts). */
+const database = (rows: Rows) => fakeIndexedDBOver(rows);
 
 /** What the page wrote into the element of an id. */
 let elements: Map<string, { textContent: string; hidden: boolean; replaceChildren: () => void }>;
@@ -69,7 +42,6 @@ let posted: [{ ask: string; n: number }, string][];
  * and where it sent the visitor (`go <address>`).
  */
 let seen: string[];
-let cookies: Map<string, string>;
 
 /** What an invitation's page answers: the sign-up may go on; the account is created; and, were it asked, a claim of two actions and that it sent what it was handed. */
 const ANSWERS: Record<string, object> = {
@@ -88,7 +60,6 @@ beforeEach(async () => {
     elements = new Map();
     posted = [];
     seen = [];
-    cookies = new Map();
     (globalThis as { indexedDB?: unknown }).indexedDB = database(new Map());
     let hears: ((event: unknown) => void) | undefined;
     const opener = {
@@ -121,17 +92,14 @@ beforeEach(async () => {
         search: `?${new URLSearchParams({ do: "invite", account: "alice", app: APP, path: "/", return: `${INVITE}/i/abc1234` })}`,
         replace: (address: string) => void seen.push(`go ${address}`),
     });
-    vi.stubGlobal("document", {
-        title: "",
-        getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(written: string) {
-            const [name, value] = written.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    vi.stubGlobal(
+        "document",
+        // (Its cookies are the jar the vault's tests share, ../browser.testkit.ts: no stand-in of this file's own.)
+        Object.assign(fakeJar().document(), {
+            title: "",
+            getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
+        }),
+    );
     // THE NODE, as this page's own host: the chain's id and the network's name, the signing head (the first of
     // doc/consensus/vectors/signed-transaction.json), the list of the code that checks a key, and the slots (the
     // request the vault's frame under the app's page left for the app; whatever is put is kept).

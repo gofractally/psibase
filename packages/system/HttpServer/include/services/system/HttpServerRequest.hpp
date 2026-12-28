@@ -173,6 +173,18 @@ namespace SystemService::http_detail
    /// request carried under this name is removed with the other.
    inline constexpr std::string_view hostSessionHeader = "X-Psibase-Host-Session";
 
+   /// The header by which the last step of a sign-in
+   /// (`POST /common/accept-session`) is told whether this browser has a
+   /// visitor's cookie that stands (gofractally/psibase#3532): `1` where
+   /// the node reads the cookie as somebody, `0` where the browser has
+   /// none or the one it has names nobody. A service is never shown that
+   /// cookie (stripAuthenticationHeaders), and the route may be asked to
+   /// leave one that stands as it is. Only the node sets it, only on a
+   /// POST to that route, and always one of the two values there: a route
+   /// that finds neither was not told. Whatever a request carried under
+   /// this name is removed with the other two.
+   inline constexpr std::string_view visitorStandsHeader = "X-Psibase-Visitor-Stands";
+
    /// WHAT A REPLY THROUGH `/proxy/<service>/...` MAY BE
    /// (gofractally/psibase#2328, 4.3). Such a reply is another service's
    /// answer delivered on the asking host's origin, for that host's page
@@ -279,8 +291,12 @@ namespace SystemService::http_detail
 
    inline void stripViaHeader(psibase::HttpRequest& request)
    {
-      std::erase_if(request.headers, [](const auto& header)
-                    { return header.matches(viaHeader) || header.matches(hostSessionHeader); });
+      std::erase_if(request.headers,
+                    [](const auto& header)
+                    {
+                       return header.matches(viaHeader) || header.matches(hostSessionHeader) ||
+                              header.matches(visitorStandsHeader);
+                    });
    }
 
    /// How long a browser may keep the answer to a preflight, in seconds.
@@ -355,6 +371,35 @@ namespace SystemService::http_detail
       if (host.empty())
          return std::nullopt;
       return host;
+   }
+
+   /// The label of the host `source` under the root host `root` (which
+   /// names no port), if it is a host under it.
+   inline std::optional<std::string_view> labelUnder(std::string_view source, std::string_view root)
+   {
+      if (source.size() > root.size() + 1 &&
+          psibase::iequal(source.substr(source.size() - root.size()), root) &&
+          source[source.size() - root.size() - 1] == '.')
+         return source.substr(0, source.size() - root.size() - 1);
+      return std::nullopt;
+   }
+
+   /// Whether `origin`, the text of an Origin header, names a host of the
+   /// network whose root host is `root`: the root host, or a host under
+   /// it. THE HOST IS READ OUT OF THE TEXT AS THE RULE BETWEEN TWO APPS'
+   /// HOSTS READS IT (hostOfUrl and labelUnder, which fromAnotherSubdomain
+   /// goes by). A door that lets a page in by its Origin and then holds
+   /// the page to that rule asks this, so that no text is a host of the
+   /// network to the door and something else to the rule
+   /// (gofractally/psibase#3424: the handshake of the events socket, which
+   /// read `https://other.example/.<root>` as ending in the root).
+   inline bool originOfNetwork(std::string_view origin, std::string_view root)
+   {
+      root        = root.substr(0, root.find(':'));
+      auto source = hostOfUrl(origin);
+      if (!source)
+         return false;
+      return psibase::iequal(*source, root) || labelUnder(*source, root).has_value();
    }
 
    /// True for a top-level page load, where a redirect is the right answer.
@@ -569,15 +614,8 @@ namespace SystemService::http_detail
       own                  = own.substr(0, own.find(':'));
       root                 = root.substr(0, root.find(':'));
       // The label of `source` under the root, if it is a host under it
-      auto labelOf = [&](std::string_view source) -> std::optional<std::string_view>
-      {
-         if (source.size() > root.size() + 1 &&
-             psibase::iequal(source.substr(source.size() - root.size()), root) &&
-             source[source.size() - root.size() - 1] == '.')
-            return source.substr(0, source.size() - root.size() - 1);
-         return std::nullopt;
-      };
-      auto site = req.getHeader("sec-fetch-site");
+      auto labelOf = [&](std::string_view source) { return labelUnder(source, root); };
+      auto site    = req.getHeader("sec-fetch-site");
       if (site && *site == "same-site")
       {
          auto source = sourceHost(req);
@@ -617,7 +655,11 @@ namespace SystemService::http_detail
    /// of `target` (an account under the root host `root`) is refused
    /// because a page of another app's host makes it. The one place that
    /// decides it; the chain's HTTP service answers such a request 403, and
-   /// x-http charges it to no account.
+   /// x-http charges it to no account. A query over the events socket is
+   /// asked the same (HttpServer::query): it is a request of the page that
+   /// opened the socket, whose origin x-events names on it. So is what a
+   /// message on that socket asks of a service's events, before anything
+   /// of the message is applied (HttpServer::hostsRefusal).
    ///
    /// What is let through:
    ///  - every request to the supervisor's host (every app embeds its

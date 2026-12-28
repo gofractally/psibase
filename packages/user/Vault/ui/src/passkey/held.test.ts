@@ -9,6 +9,8 @@ import type { Unlocked } from "./passkey";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const HANDLE = "ab".repeat(24);
+/** The secret of the hold it is kept under, as the host's cookies keep one (../enter/epoch.ts): its cookie's id, and its 32 bytes. */
+const SECRET = { id: "AAAAAAAAAAA", value: new Uint8Array(32).fill(9) };
 
 /** What a use of the passkey whose secret is `prf` unlocks: as `unlockWith` makes it from the device's answer. */
 const unlockedBy = (prf: Uint8Array): Unlocked => {
@@ -28,9 +30,9 @@ describe("what a passkey unlocked, kept and opened again", () => {
         const prf = new Uint8Array(64).fill(0x5a);
         // (At the making: kept under its handle. It may be wiped by whoever made it: what is kept is its own copy.)
         const made = unlockedBy(prf);
-        const held = await sealHeld(made, { made: undefined }, HANDLE, Date.now() + 60_000);
+        const held = await sealHeld(made, { made: undefined }, HANDLE, Date.now() + 60_000, SECRET);
         made.root.fill(0);
-        const kept = (await openHeld(held, HANDLE))!;
+        const kept = (await openHeld(held, HANDLE, SECRET.value))!;
         // (Later: the passkey is used again, and gives the same secret.)
         const used = unlockedBy(prf);
         expect(keysOf(kept, "prod")).toEqual(keysOf(used, "prod"));
@@ -42,8 +44,20 @@ describe("what a passkey unlocked, kept and opened again", () => {
     });
 
     it("is opened only under the handle it was kept under", async () => {
-        const held = await sealHeld(unlockedBy(new Uint8Array(64).fill(1)), {}, HANDLE, Date.now() + 60_000);
-        expect(await openHeld(held, "cd".repeat(24))).toBeUndefined();
-        expect((await openHeld(held, HANDLE))?.credentialId).toBe("Y3JlZA");
+        const held = await sealHeld(unlockedBy(new Uint8Array(64).fill(1)), {}, HANDLE, Date.now() + 60_000, SECRET);
+        expect(await openHeld(held, "cd".repeat(24), SECRET.value)).toBeUndefined();
+        expect((await openHeld(held, HANDLE, SECRET.value))?.credentialId).toBe("Y3JlZA");
+    });
+
+    it("is opened only WITH THE SECRET OF ITS HOLD (gofractally/psibase#3451): with any other 32 bytes, one bit apart or all zero, nothing; and the record names its secret by its id", async () => {
+        const held = await sealHeld(unlockedBy(new Uint8Array(64).fill(1)), {}, HANDLE, Date.now() + 60_000, SECRET);
+        const oneBitApart = SECRET.value.slice();
+        oneBitApart[31] ^= 1;
+        expect({
+            oneBitApart: (await openHeld(held, HANDLE, oneBitApart))?.credentialId,
+            allZero: (await openHeld(held, HANDLE, new Uint8Array(32)))?.credentialId,
+            itsOwn: (await openHeld(held, HANDLE, SECRET.value))?.credentialId,
+            named: held.secret,
+        }).toEqual({ oneBitApart: undefined, allZero: undefined, itsOwn: "Y3JlZA", named: SECRET.id });
     });
 });

@@ -231,16 +231,16 @@ pub fn changed(account: &str) -> Vec<u8> {
 // --------------------------------------------------- the node's checkers
 
 /// A node's list of checkers, written by its layout: for each entry the
-/// account's number, least significant byte first, and the 8 bytes of the
-/// id of the code it holds (here as hex), 16 bytes an entry and nothing
+/// account's number, least significant byte first, and the 32 bytes of the
+/// hash of the code it holds (here as hex), 40 bytes an entry and nothing
 /// else.
 pub fn checker_list(entries: &[(&str, &str)]) -> Vec<u8> {
     let mut out = Vec::new();
-    for (account, code_id) in entries {
+    for (account, code_hash) in entries {
         out.extend(number(account).to_le_bytes());
-        let id = unhex(code_id);
-        assert_eq!(id.len(), 8, "an id is 8 bytes: {code_id}");
-        out.extend(id);
+        let hash = unhex(code_hash);
+        assert_eq!(hash.len(), 32, "a hash is 32 bytes: {code_hash}");
+        out.extend(hash);
     }
     out
 }

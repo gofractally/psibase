@@ -462,22 +462,26 @@ export interface HomeSettings {
     /**
      * "MAY REACH ME WHEN CLOSED", app by app, where the account said so: whether another account's page of that app
      * may reach this account through the introducer while the app's own page is not open here (peer.ts). An app
-     * that is not named has the default (`REACH_DEFAULT`). The app's entry goes with the app when the person removes
-     * it from the home screen (grid.ts `removed`): added again, it starts as any app does.
+     * that is not named has the default (`REACH_DEFAULT`). The app's entry goes with the app, in the same write when
+     * the person removes it from the home screen (grid.ts `removed`), and dropped on this device where the app is off
+     * the account's list otherwise (`goneApps`): added again, it starts as any app does.
      */
     reach?: Record<string, boolean>;
     /**
      * "MAY USE THE CAMERA AND MICROPHONE", app by app, where the account said so: whether the dock lets that app's
      * frame ask the browser for them (the frame's `allow`). The browser still asks the person, for the dock's own
-     * site. An app that is not named has the default (`MEDIA_DEFAULT`). The app's entry goes with the app when the
-     * person removes it from the home screen (grid.ts `removed`).
+     * site. An app that is not named has the default (`MEDIA_DEFAULT`). The app's entry goes with the app, in the same
+     * write when the person removes it from the home screen (grid.ts `removed`), and dropped on this device where the
+     * app is off the account's list otherwise (`goneApps`).
      */
     media?: Record<string, boolean>;
     /**
      * "MAY ASK FOR APPROVALS", app by app, where the account said so: `false` for an app whose requests for another
      * app's approval page the person BLOCKED from the dock's bar (arrive.ts `askRuling`). The app is the one whose
      * page asks, not the one whose page would answer. An app that is not named may ask. Only blocked apps are kept
-     * here: "Allow again" takes the app's entry out, and so does the app leaving the account's list (main.ts `dropAsks`, `asksWithout`).
+     * here: "Allow again" takes the app's entry out; so does the person removing the app from the home screen, in the
+     * same write (grid.ts `removed`); and it is dropped on this device where the dock knows it may not frame the app
+     * otherwise (`goneApps`).
      */
     asks?: Record<string, boolean>;
     /**
@@ -501,11 +505,113 @@ export const asksBlocking = (asks: Record<string, boolean> | undefined, app: str
 /** The setting with `app` allowed again: its entry is gone. */
 export const asksAllowing = (asks: Record<string, boolean> | undefined, app: string): Record<string, boolean> => Object.fromEntries(Object.entries(asks ?? {}).filter(([name]) => name !== app));
 /**
- * THE SETTING WITHOUT THE APPS WHOSE BLOCK WAS DROPPED (they left the account's list: main.ts `dropAsks`): a block does
- * not outlive the app's removal, so an app the person adds again starts as any app does.
+ * WHAT THE ACCOUNT ALLOWED OR REFUSED AN APP GOES WITH THE APP, AND DROPPING IT SIGNS NOTHING (gofractally/psibase#3494;
+ * the block: gofractally/psibase#3428). Three of the settings are kept app by app, and each goes on ITS OWN "WHEN"
+ * (what-goes.ts `whatGoes` says for which apps it holds now):
+ *
+ *   `reach`, `media`  "allowed": THE APP IS NOT IN THE ACCOUNT'S LIST, once the list is read. The dock's
+ *                     settings show those two switches only for an app of the list: off it nobody could take them back;
+ *   `asks`            "blocks": THE DOCK KNOWS IT MAY NOT FRAME THE APP. An app it still frames can still ask, so a
+ *                     block on it still means something.
+ *
+ * THAT IS THE ONE DIFFERENCE (`GOES_ON`); THE WAY IS ONE (`goneApps`). What goes is dropped ON THIS DEVICE: the page's
+ * memory, and a note in the device's store for each "when" (`GONE_NOTE`), read again when the account's settings are
+ * opened. From then the settings hold without those entries (`now`), one that says no as well: an app the person adds
+ * again is one they never decided anything for. THE ACCOUNT'S SETTINGS FILE IS NOT WRITTEN FOR IT: a write is a
+ * transaction of the account's, of bytes the vault seals, and the person did nothing here to cause one (their own
+ * "Remove" is a write, and takes the app's entries in it: grid.ts `removed`). The drop RIDES THE NEXT WRITE THE PERSON
+ * CAUSES (`riding`: each of the three that names a dropped app, without it; a setting that names none is not written),
+ * and the notes are cleared with it.
+ *
+ * WHAT IT DOES NOT HOLD: a device that never read the list without the app (removed and added again between two
+ * readings here) drops nothing, and what its copy or the file keeps for the app holds there.
  */
-export const asksWithout = (asks: Record<string, boolean> | undefined, gone: ReadonlySet<string>): Record<string, boolean> | undefined =>
-    asks && gone.size ? Object.fromEntries(Object.entries(asks).filter(([app]) => !gone.has(app))) : asks;
+type ByApp = "reach" | "media" | "asks";
+/** The three settings that are kept app by app. */
+export type AppSettings = Pick<HomeSettings, ByApp>;
+/** One of the two "when"s, named as `whatGoes` names the apps it holds for. */
+export type GoneWhen = "allowed" | "blocks";
+const GOES_ON: Readonly<Record<ByApp, GoneWhen>> = { reach: "allowed", media: "allowed", asks: "blocks" };
+const BY_APP = Object.keys(GOES_ON) as ByApp[];
+/** The device's note of what was dropped on a "when", an account's own (`noteOf`). (A block's is where it was before the other was kept.) */
+const GONE_NOTE: Readonly<Record<GoneWhen, string>> = { allowed: "home.allowed.gone.v1", blocks: "home.asks.gone.v1" };
+const WHENS = Object.keys(GONE_NOTE) as GoneWhen[];
+const noteOf = (when: GoneWhen, account: string) => `${GONE_NOTE[when]}.${account}`;
+/**
+ * EACH OF THE THREE THAT NAMES AN APP OF `gone`, WITHOUT IT: read by its own entries. One that names none is not here,
+ * and one the account does not keep is not made. THE ONE TAKING-OUT, for both roads: what is dropped on this device
+ * (`goneApps`), and the person's own "Remove", where the one app is gone on both "when"s (grid.ts `removed`).
+ */
+export const lessGone = (now: AppSettings | undefined, gone: Readonly<Record<GoneWhen, ReadonlySet<string>>>): AppSettings =>
+    Object.fromEntries(
+        BY_APP.flatMap((key) => {
+            const all = Object.entries(now?.[key] ?? {});
+            const stay = all.filter(([app]) => !gone[GOES_ON[key]].has(app));
+            return stay.length === all.length ? [] : [[key, Object.fromEntries(stay)]];
+        }),
+    );
+/** Where the notes are kept: the device's store, under the account in use (nobody: nothing is noted, and nothing read). */
+export type GoneDevice = { account(): string | null | undefined; store(): Pick<Storage, "getItem" | "setItem" | "removeItem"> };
+export const goneApps = (device: GoneDevice) => {
+    const gone: Record<GoneWhen, Set<string>> = { allowed: new Set(), blocks: new Set() };
+    const note = () => {
+        const account = device.account();
+        if (!account) return;
+        try {
+            const store = device.store();
+            for (const when of WHENS) {
+                if (gone[when].size) store.setItem(noteOf(when, account), JSON.stringify([...gone[when]]));
+                else store.removeItem(noteOf(when, account));
+            }
+        } catch {
+            // Not noted: the drop holds until this page is loaded again.
+        }
+    };
+    return {
+        /** THE ACCOUNT'S SETTINGS WERE OPENED: what this device noted as dropped for it holds from now, and nothing of the account before. */
+        read(): void {
+            const account = device.account();
+            for (const when of WHENS) {
+                gone[when].clear();
+                if (!account) continue;
+                try {
+                    const kept: unknown = JSON.parse(device.store().getItem(noteOf(when, account)) ?? "[]");
+                    if (Array.isArray(kept)) for (const app of kept) if (isApp(app)) gone[when].add(app);
+                } catch {
+                    // No note.
+                }
+            }
+        },
+        /** THE SETTINGS AS THEY HOLD NOW: without what was dropped. Whatever the page reads of the three, it reads of this. */
+        now<T extends AppSettings>(settings: T | undefined): T | undefined {
+            return settings && { ...settings, ...lessGone(settings, gone) };
+        },
+        /** What the page hands the rule (what-goes.ts `Holds`): the apps the settings name AS THEY HOLD NOW, those of each "when" apart. */
+        named(settings: AppSettings | undefined): { blocked: string[]; allowed: string[] } {
+            const now = { ...settings, ...lessGone(settings, gone) };
+            const on = (when: GoneWhen) => [...new Set(BY_APP.filter((key) => GOES_ON[key] === when).flatMap((key) => Object.keys(now[key] ?? {})))];
+            return { blocked: on("blocks"), allowed: on("allowed") };
+        },
+        /** THE RULE SAID WHAT GOES (`whatGoes`): it is dropped here, and noted where any of it is new. */
+        drop(goes: Readonly<Record<GoneWhen, readonly string[]>>): void {
+            let more = false;
+            for (const when of WHENS)
+                for (const app of goes[when])
+                    if (!gone[when].has(app)) {
+                        gone[when].add(app);
+                        more = true;
+                    }
+            if (more) note();
+        },
+        /** A WRITE THE PERSON CAUSES: what rides it. From here the drop is the settings' own: nothing is held, and the notes are cleared. */
+        riding(settings: AppSettings | undefined): AppSettings {
+            const rides = lessGone(settings, gone);
+            for (const when of WHENS) gone[when].clear();
+            note();
+            return rides;
+        },
+    };
+};
 /**
  * The apps whose frame may ask for the camera and microphone until the account says otherwise: NONE. An app is a
  * name on the chain, and no name is trusted with them unasked: the person gives it, app by app, in the dock's
@@ -763,8 +869,9 @@ export const makeFront = <Id>() => {
 /**
  * THE ACCOUNT'S PANEL, ITS WAYS TO AN ACCOUNT THAT IS NOT IN THE LIST, in the order they are drawn. They are two
  * different things and are worded so that neither is read as the other: MAKING a new account, right under the
- * accounts to switch to, is the rows that make one under an auth service (`make`: roles-hooks.ts `makeAccountWays`,
- * handed in), each the service's own page shown in the dock, and the only rows with a "＋"; LOGGING IN to an
+ * accounts to switch to, is the rows that make one under an auth service (`make`: those of roles-hooks.ts
+ * `makeAccountWays` whose page the dock would frame, `makeWaysDrawn`, handed in by account-ways.ts, where the rows
+ * are drawn), each the service's own page shown in the dock, and the only rows with a "＋"; LOGGING IN to an
  * account that exists (the sign-in page, in its own words for it) ends the list.
  * The dock has no row of its own that makes an account: the ways to one are the auth services'.
  */

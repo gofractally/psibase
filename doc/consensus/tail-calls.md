@@ -50,8 +50,8 @@ and what each must do; section 9 says how to read it.
 NO CODE THAT CHECKS A CLAIM MAKES A TAIL CALL, whatever a chain's default becomes. Code checks
 a claim in one of two ways (`claims-build.md`, 3.2). A verify service of the consensus, which
 is an account flagged for verify mode, checks a producer's claim: its rule is of the account's
-row, and comes first here. Stored code that is named by its id checks a transaction's claim:
-its rule is of the bytes, CODE NAMED BY ITS ID at the end of this section.
+row, and comes first here. Stored code that is named by its hash checks a transaction's claim:
+its rule is of the bytes, CODE NAMED BY ITS HASH at the end of this section.
 
 VERIFY CODE IS STORED WITHOUT TAIL CALLS. The code of a flagged account is never code that may
 make a tail call. The node holds this where the code is stored, so that no block can lead to
@@ -155,43 +155,43 @@ an account that verify mode cannot run:
   (`rust/node/psinode-native/src/verify_prover.rs`), which checks what a producer signed: a
   block, a message of the consensus, a commit to a delta set, a snapshot's signature.
 
-CODE NAMED BY ITS ID. A transaction's claim names its checker by the id of stored code; that
-code may call other code by its id; and a service may have a claim checked by code it names by
-its id (`claims-build.md`, 3.2 and 3.5). No account's row is read there, and no flag. An id is
-the first 8 bytes of the hash of the stored bytes and carries no version. So the rule is of
-the bytes: code named by its id is judged and run by the rules of version 0, whatever version
+CODE NAMED BY ITS HASH. A transaction's claim names its checker by the hash of stored code,
+all 32 bytes; that code may call other code by its hash; and a service may have a claim checked
+by code it names by its hash (`claims-build.md`, 3.2, 3.5 and H.2). No account's row is read
+there, and no flag. The hash is of the stored bytes and carries no version. So the rule is of
+the bytes: code named by its hash is judged and run by the rules of version 0, whatever version
 its row is stored under.
 
 (a) BYTES WITH A TAIL CALL IN THEM ARE REFUSED, before anything of them runs (a start function
 included), with
 
-    code named by its id has a tail call: it is run by the rules of code version 0, which have none
+    code named by its hash has a tail call: it is run by the rules of code version 0, which have none
 
 That is so for the code a claim names, for code that such code calls, and for the code a
 service asks: the claim is refused, and the run of the service that asked ends with the text.
 A chain may hold such bytes under version 2 and run them as a service all the same. What
 refuses is the admission of version 0 (section 2: it reads every instruction of every
-function, reachable or not), made where the node loads the code to run it by its id. Nothing
+function, reachable or not), made where the node loads the code to run it by its hash. Nothing
 is left to a compiler: the bytes are refused before one is given them. The text is for a
 module whose refusal by that admission is the refusal of a tail-call instruction. A module
 that the limits for proofs refuse at something admission reads before its first tail call is
 refused with the text of that (`claims-build.md`, 3.2, V4): refused either way. (The text is
-of code named by its id alone. Anywhere else a tail call that a version does not admit has
+of code named by its hash alone. Anywhere else a tail call that a version does not admit has
 admission's own text, section 2, as before.)
 
 (b) BYTES WITH NO TAIL CALL IN THEM, STORED UNDER VERSION 2 ALONE (or under 1), ARE RUN, and by
 the rules of version 0: judged by its admission and compiled for its float profile, the strict
 one. The version of a row says where the bytes are and nothing about how they are run by
-their id. For whoever writes a checker: the limits its code is judged and run under are the
+their hash. For whoever writes a checker: the limits its code is judged and run under are the
 chain's limits FOR PROOFS (native table 6; `claims-build.md`, 3.2), not those for
 transactions. THE FLOAT PROFILE IS NOTHING SUCH CODE CAN SHOW. The profiles differ in the
 relaxed multiply-add alone (one step under versions 1 and 2, two under version 0:
 `psizam_unfused_madd`, `rust/node/psizam/src/engine/config.rs`), which is a vector operator,
-and code named by its id holds no vector and no float (`claims.md`, section 7): bytes that
-would answer differently as a service of version 1 or 2 and by their id are refused by
-their id, under whichever version they are stored. (Before that rule such bytes were run
-by their id, in two steps, and this paragraph said that the same bytes can answer
-differently the two ways.)
+and code named by its hash holds no vector and no float (`claims.md`, section 7): bytes that
+would answer differently as a service of version 1 or 2 and by their hash are refused by
+their hash, under whichever version they are stored. (Before that rule such bytes were run
+where a claim named them, in two steps, and this paragraph said that the same bytes can
+answer differently the two ways.)
 
 (c) A NODE THAT HOLDS THE BYTES COMPILED FOR VERSION 2, because a service of that version ran
 them, AND A NODE THAT DOES NOT, GIVE THE SAME ANSWER in (a) and in (b). A node keeps a compiled
@@ -199,11 +199,11 @@ module by three things: the hash of the code, every member of the limits it was 
 under, and the code version (`CodeKey`, `rust/node/psizam/src/engine/cache.rs`: the map of a
 thread and the map of the process are by it; a module kept on disk is by those three, the
 engine's own options and the identity of the build: `artifact_key` of the same file,
-`build_identity` of `rust/node/psizam/src/engine/config.rs`). A check by id asks for version
+`build_identity` of `rust/node/psizam/src/engine/config.rs`). A check by hash asks for version
 0. So
 it never finds what was compiled for version 2: bytes with a tail call are judged again each
 time, and refused, however often a service has run them; bytes without one are compiled a
-second time, for version 0. And a service of version 2 never finds what a check by id left
+second time, for version 0. And a service of version 2 never finds what a check by hash left
 compiled. A node's own shortcut for a claim it ran before (its token, `claims-build.md`, 3.2)
 stands for a run that was taken and for no other, so a claim that was refused is checked
 again wherever it is checked. A RULE FOR WHOEVER CHANGES ADMISSION: neither the key of a
@@ -212,7 +212,7 @@ loaded without being judged again, and it holds the costs admission measured for
 was compiled; a token stands for a run that is not made again), so a change of what any
 version admits or measures must raise `ARTIFACT_REVISION` (`config.rs`, part of the build's
 identity), and where it is of version 0, by whose rules a claim's code is run, it must see
-too that no token made before the change is taken. (Followed where code named by its id
+too that no token made before the change is taken. (Followed where code named by its hash
 came to hold no float and no vector: the revision is 2. And where no code came to hold the
 type externref, `claims.md`, section 7: the revision is 3. And where the compiler came to
 be handed a module without its author's custom sections, the same section: the revision is
@@ -220,25 +220,24 @@ be handed a module without its author's custom sections, the same section: the r
 that takes it made the run and remembers it,
 `claims-build.md`, 4.5, so no token outlives the program that made it.)
 
-- Held by the node's tests `verify_mode_makes_no_tail_call_by_account_or_by_id` and
-  `code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled`
+- Held by the node's tests `verify_mode_makes_no_tail_call_in_code_named_by_its_hash` and
+  `code_named_by_its_hash_is_answered_the_same_whatever_the_node_has_compiled`
   (`rust/node/psinode-native/tests/tail_calls.rs`). Each row of stored code that is named by
-  its id is put by a service in a transaction, and the node binds its id where it takes the
-  row. One row of stored code is written into the database by the test: a row of version 1
+  its hash is put by a service in a transaction. One row of stored code is written into the database by the test: a row of version 1
   that holds the bytes with a tail call, with its account's row. No block stores it (the put
   of it is refused, which the test holds too); it is there to show that the text of (a) is
-  of code named by its id alone.
+  of code named by its hash alone.
   - (a) is shown for each of the three ways in, and with bytes whose start function would end
     the run.
   - (b) is shown with bytes stored under version 2 alone, for each of the three ways in, and
     with bytes stored under version 1 alone. Code that tells the float profiles apart (it
     would accept only where a multiply-add is computed in two steps) returns nothing as the
-    service of version 2 it is, and is refused by its id for its vector operators, stored
+    service of version 2 it is, and is refused by its hash for its vector operators, stored
     under version 2 or under version 1.
   - (c) is shown in one process, in both orders, each with bytes of its own, with the count
     of what the node compiled: a service of version 2 first and then a claim, and a claim
     first and then the service. And with the code of the vector operators: refused by its
-    id before the node compiled it as a service and after, with nothing compiled for the
+    hash before the node compiled it as a service and after, with nothing compiled for the
     refusal.
 - NOT SHOWN by a test: two processes; a module kept on disk, which the nodes of the tests do
   not have (that its key carries the version is read from the code); what is said of the
@@ -896,13 +895,13 @@ Nothing of this is built. From this text and the vectors:
    `isVerify`: the execution context of the wasmtime engine
    (`libraries/psibase/native/src/ExecutionContextWasmtime.cpp`) and the execution context of
    the other engines (`libraries/psibase/native/src/ExecutionContext.cpp`).
-   Where that program comes to run code named by its id (`claims-build.md`, 3.2 and 3.5,
-   which it has not built), it holds CODE NAMED BY ITS ID of section 1 there: the code is
+   Where that program comes to run code named by its hash (`claims-build.md`, 3.2 and 3.5,
+   which it has not built), it holds CODE NAMED BY ITS HASH of section 1 there: the code is
    admitted and compiled for version 0 whatever version its row is stored under; a module
    that this admission refuses for a tail-call instruction is refused with the text of (a),
    before a compiler is given it; and a compiled module is kept and looked for by the code
    version it was compiled for (item 5), so that what a service of version 2 left compiled
-   is not what a check by id finds.
+   is not what a check by hash finds.
 10. `cpp-reference/vm-reference` takes `--version N`; a test reads `vectors/tail-calls.json` and
     holds the admission verdicts, the costs and the lines of every run; a test reads
     `gas-vectors-tail-calls.txt` on an engine of version 2.

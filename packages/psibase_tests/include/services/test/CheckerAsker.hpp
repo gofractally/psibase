@@ -26,27 +26,38 @@ namespace TestService
    /// a test holds the SDK's reading of what a code answered. The twin of
    /// the Rust SDK's stand-in, rust/node/conformance/asker.
    ///
-   /// It takes the id from whoever calls it, which a real service must
-   /// never do: a service asks the id the chain's record gives for the key
-   /// (3.5, "Where the id comes from").
+   /// It takes the hash from whoever calls it, which a real service must
+   /// never do: a service asks the code the chain's record gives for the
+   /// key (3.5, "Where the id comes from").
    struct CheckerAsker : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"checkerasker"};
 
-      /// Whether the code `id` names accepts `proof` for `key` and `hash`:
-      /// the answer of `checkerAccepts`
-      bool accepts(psibase::CodeId      id,
+      /// Whether the code of the hash `code` accepts `proof` for `key` and
+      /// `hash`: the answer of `checkerAccepts`
+      bool accepts(psibase::Checksum256 code,
                    psibase::Checksum256 hash,
                    std::vector<char>    key,
                    std::vector<char>    proof);
+
+      /// FROM OUTSIDE THE SDK'S FUNCTION: the code of the hash `code` is
+      /// asked, in the run mode `verify`, with a claim that names `named`.
+      /// `checkerAccepts` never asks so: the claim it forms names the code
+      /// it asks. For the test of that. `true` only where the code
+      /// returned exactly the one byte 01.
+      bool acceptsNaming(psibase::Checksum256 code,
+                         psibase::Checksum256 named,
+                         psibase::Checksum256 hash,
+                         std::vector<char>    key,
+                         std::vector<char>    proof);
 
       /// Two questions in one action, the answers as they came: what a
       /// code answered the first time is no part of the second answer, and
       /// a refusal by the first does not end the action. (A proof for each
       /// question: the stand-in code of these tests, CheckerStub, picks its
       /// answer by the proof.)
-      TwoAnswers acceptsTwice(psibase::CodeId      first,
-                              psibase::CodeId      second,
+      TwoAnswers acceptsTwice(psibase::Checksum256 first,
+                              psibase::Checksum256 second,
                               psibase::Checksum256 hash,
                               std::vector<char>    key,
                               std::vector<char>    firstProof,
@@ -54,14 +65,17 @@ namespace TestService
 
       /// The run mode `verify` asked of the SDK's ordinary call, which
       /// every typed call of an action goes through: the SDK refuses.
-      bool byCall(psibase::CodeId id);
+      /// (The action is one by hash: `service` 0, and the hash as its
+      /// data.)
+      bool byCall(psibase::Checksum256 code);
 
       /// The same of the call into the caller's own buffer
-      bool byCallInto(psibase::CodeId id);
+      bool byCallInto(psibase::Checksum256 code);
    };
    PSIO_REFLECT(CheckerAsker,
-                method(accepts, id, hash, key, proof),
+                method(accepts, code, hash, key, proof),
+                method(acceptsNaming, code, named, hash, key, proof),
                 method(acceptsTwice, first, second, hash, key, firstProof, secondProof),
-                method(byCall, id),
-                method(byCallInto, id))
+                method(byCall, code),
+                method(byCallInto, code))
 }  // namespace TestService

@@ -8,7 +8,6 @@ use exports::config::plugin::{
     accounts::Guest as AccountsGuest,
     branding::Guest as Branding,
     packaging::Guest as Packaging,
-    producers::Guest as Producers,
     settings::Guest as Settings,
     sites::Guest as Sites,
     staged::Guest as Staged,
@@ -27,7 +26,6 @@ use virtual_server::plugin::types::{
 use exports::config::plugin::packaging::{
     InstalledPackage, PackageInfo, PackageOpFull, PackageOpInfo, PackagePreference, PackageSource,
 };
-use exports::config::plugin::producers::ClaimType;
 
 use transact::plugin::api::set_propose_latch;
 
@@ -47,60 +45,6 @@ impl Settings for ConfigPlugin {
         set_propose_latch(Some("transact"))?;
 
         transact::plugin::network::set_snapshot_time(seconds)
-    }
-}
-
-impl Producers for ConfigPlugin {
-    fn set_cft_consensus(prods: Vec<String>) -> Result<(), Error> {
-        set_propose_latch(Some("producers"))?;
-
-        producers::plugin::api::set_cft_consensus(&prods[..])
-    }
-
-    fn set_bft_consensus(prods: Vec<String>) -> Result<(), Error> {
-        set_propose_latch(Some("producers"))?;
-
-        producers::plugin::api::set_bft_consensus(&prods[..])
-    }
-
-    fn set_producers(prods: Vec<String>) -> Result<(), Error> {
-        set_propose_latch(Some("producers"))?;
-
-        producers::plugin::api::change_producers(&prods[..])
-    }
-
-    fn add_producer(name: String) -> Result<(), Error> {
-        set_propose_latch(Some("producers"))?;
-
-        producers::plugin::api::add_producer(&name)
-    }
-
-    fn remove_producer(name: String) -> Result<(), Error> {
-        set_propose_latch(Some("producers"))?;
-
-        producers::plugin::api::remove_producer(&name)
-    }
-
-    fn set_max_prods(max_prods: u8) -> Result<(), Error> {
-        set_propose_latch(Some("producers"))?;
-
-        producers::plugin::api::set_max_prods(max_prods)
-    }
-
-    fn register_candidate(endpoint: String, claim: ClaimType, proof: Vec<u8>) -> Result<(), Error> {
-        assert_caller_self();
-        producers::plugin::api::register_candidate(&endpoint, &claim, &proof)
-    }
-
-    fn unregister_candidate() -> Result<(), Error> {
-        assert_caller_self();
-        producers::plugin::api::unregister_candidate();
-        Ok(())
-    }
-
-    fn graphql(query: String) -> Result<String, Error> {
-        assert_caller_self();
-        producers::plugin::authorized::graphql(&query)
     }
 }
 

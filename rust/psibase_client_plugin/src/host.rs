@@ -1203,13 +1203,13 @@ fn account_of_result(bytes: &[u8]) -> psio::pssz::PsszResult<Option<AccountNumbe
 
 /// WHICH CODE CHECKS THE KEYS OF THIS CHAIN NOW: the body of the node's
 /// `GET /common/checkers`, exactly as the node gave it. A key is kept with
-/// the id of the code that checks it, 8 bytes, and never with an account;
-/// this is the one way from such an id to the checker account that holds
-/// the code now, for a name a person reads.
+/// the hash of the code that checks it, 32 bytes, and never with an
+/// account; this is the one way from such a hash to the checker account
+/// that holds the code now, for a name a person reads.
 ///
 /// The answer is BYTES, packed as [`read_file`]'s are, and the host does
-/// not read them: 16 for each entry (the account's number, least
-/// significant byte first, then the id). The one reader of them is the
+/// not read them: 40 for each entry (the account's number, least
+/// significant byte first, then the hash). The one reader of them is the
 /// crate `psibase_checker_list` (`of_bytes`), which the plugin links; it
 /// takes the answer whole or refuses it whole. This runtime does not link
 /// it: a plugin that asks nothing of the kind does not carry it.

@@ -94,26 +94,32 @@ asks the node's JSON packer nothing. Also new here: Home's quiet return after th
 was started again and the sign-in pages' carried key (#3308), and a test that hands a
 plugin its answers through the real broker module and the real host (#3305).
 
-**New in this tip: A CLAIM NAMES THE CODE OF ITS CHECKER** (the second part of step 3; #3275).
-The 8 bytes of a claim that held an account's number hold the id of the verify code: the
-first 8 bytes of the hash of the stored (compressed) code. The node runs that code, whichever
-account holds it. Rules and bytes: `doc/consensus/claims.md`, and `claims-build.md` 3.3 and
-3.4. What a builder meets:
+**New in this tip: A CLAIM NAMES THE CODE OF ITS CHECKER BY ITS WHOLE HASH** (#3275; decided
+27 December 2026). A claim's first member, `verifier`, is the hash of the stored (compressed)
+verify code, all 32 bytes. An earlier tip had the first 8 bytes of that hash there, and
+before that an account's number: neither is read any more, and nothing binds a shorter name
+to code (native table 31 is gone). The node runs the code of that hash, whichever account
+holds it. Rules and bytes: `doc/consensus/claims.md`, and `claims-build.md`, "The whole
+hash" (H.2 to H.5). What a builder meets:
 
-- Verify code is entered by the action `verifySys` and accepts only by returning `true`.
-- `GET /common/checkers` lists this chain's checkers: 16 bytes an entry, an account's number
-  and the id of the code that account holds now.
-- The key service's record gives `checker` (8 bytes) beside each key. The member `verifier`
-  (an account's name) is gone from its query. A signer names the id the record holds, read
-  for each signing, and never works an id out from an account's name.
+- Verify code is entered by the action `verifySys`, with sender 0, service 0 and its own
+  hash before its arguments, and accepts only by returning `true`.
+- `GET /common/checkers` lists this chain's checkers: 40 bytes an entry, an account's number
+  and the hash of the code that account holds now.
+- The key service's record gives `checker` (32 bytes) beside each key. The member `verifier`
+  (an account's name) is gone from its query. A signer names the hash the record holds, read
+  for each signing, and never works a hash out from an account's name.
+- The node's own call for its keys (`/native/admin/keys`) still answers a KEY: the word of
+  its type under `service`, and its bytes. That pair is no claim: whoever forms a producer's
+  claim reads the hash of the type's checker from `GET /common/checkers`.
 - `setcode` lets an account hold stored code without running it (`holdCode`, `releaseCode`).
-  The key services hold the code of every id they store a key with, so giving a standard
+  The key services hold the code of every hash they store a key with, so giving a standard
   checker's account other code leaves every stored key checked by the code it was stored
   with.
 - A record is read by a prepared query at `POST /pql` (`application/x-pql`): by the
   browser's host, by the terminal client and by the key service's two plugins (the http
-  plugin has `post-pql`). Ids travel as bytes there. The service's text door (`/graphql`)
-  still answers; it writes an id as a list of eight numbers (#3368): build nothing on that.
+  plugin has `post-pql`). Hashes travel as bytes there. The service's text door (`/graphql`)
+  still answers; it writes a hash as a list of 32 numbers (#3368): build nothing on that.
 - The key service's two plugins read ONE account's record and a recovery partner's two
   lists (the accounts it stands for, the accounts that wait on it), each list whole, page
   by page, or not at all. Added after the package set of this tip was built: a set built
@@ -292,48 +298,25 @@ account where a claim now names code, so the Rust tester answers "the claim name
 chain does not hold". The C++ declaration of `setcode` lacks `authEntry`, `holdCode`,
 `releaseCode` and `setEntry`, so the two `psio_twins` tests are red. Tracked in #3374.
 
-Two database handles open from the start (gofractally/psibase#3406). Rust side: the node,
-the library. The C++ side lacks: the two entries in an instance's table and the refusal to
-close them (`BucketSet`, the two places an instance is made); `call` refused on an index
-thread whatever it names, with `standardOpen` and `standardOpenRefusal` removed. (The C++
-service library does use the two for a service's own tables since 27 December, issue #3406:
-`startingHandle` in `libraries/psibase/common/include/psibase/Table.hpp`, used in
-`libraries/psibase/service/src/Table.cpp`. It was written by reading and has been compiled
-nowhere yet; the stored C++ half of the conformance pair, `sdkconform-cpp.wasm`, is still of
-the library as it was until a build makes it again. Its open has chain tests, the twins of
-the Rust library's: four cases named "starting handles: ..." in
-`packages/psibase_tests/test/test_modes.cpp` and one in `test.cpp`, on the services
-`TestModes` and `TestServiceEntry`; written by reading too, first compiled and run by the
-next Linux build.) Meanwhile that program gives a service's first handle the number 0,
-answers a service's 63rd and 64th own handle where the Rust node program refuses
-them, does not refuse `kvClose` of 0 or 1 in the rule's words, and cannot follow a chain
-whose services use handle 0 or 1; on an index thread it still answers `db::open` of a
-service's own rows, which the Rust node program refuses like every call there. Tests that
-end otherwise in the node program written in C++, red there until its twin: the cases of the
-conformance test that name a handle number, the seven named `starting handles: ...` among
-them; the index event and block vector tests (every service of the two files uses handle 0,
-and the case `fails-call-db-open-of-its-own-rows` ends there); the test that holds its index
-gas to `doc/consensus/host-api.json`, where `call` is now `refused`. THEY ARE NOT MARKED
-YET: no list of that program's tests names them. The marks are made from the first run of
-these tests on the Linux build machine, compiled there.
-
-WHAT STOPS ON THE NODE PROGRAM WRITTEN IN C++ THE DAY THIS LANDS, and it is the largest
-group: every chain started on it. A service built with the new Rust service library opens
-its own tables with `kvOpenAt(0, ...)`, and in that program handle 0 is no handle
-("Invalid bucket"), or the first one the service opened. The smallest package set,
-`Minimal`, holds the billing service, which has a Rust build only and whose `init` the
-start of a chain runs: its first line reads a row of its own. So, once the packages are
-built with this library, by reading: each of the 34 entries `psinode_test_...`
-(`programs/psinode/CMakeLists.txt`) that starts a chain fails in the start, and under the
-tester written in C++ so does every package test, and every case of the run that compares
-the two testers, in which a Rust-built service opens a table of its own (the token service
-has a Rust build only). None of it was run, and which entries reach such an open was not
-established one by one. A build with the Rust tester and the Rust node program, which is
-what every build runs, is not touched. WHAT BRINGS IT BACK IS STEP 1 ON THE C++ SIDE ALONE:
-the two entries in an instance's table. The C++ service library needed no change for it.
-It has since been changed to open a service's own tables from the two handles as the Rust
-library does, so a service built from either library stops on that program until step 1 is
-there.
+Two database handles open from the start (gofractally/psibase#3406). Both node programs and
+both service libraries have it. The node program written in C++ followed in merge
+`6d90e6ef1e` (gofractally/psibase#3511): an instance's table starts with the two entries and
+refuses to close them (`BucketSet`, the two places an instance is made), and `call` is
+refused on an index thread whatever it names. `standardOpen` went with that merge;
+`standardOpenRefusal` and its 25 vectors, which nothing read any more, with the commit after
+it. The run of that merge: its native test entries on a macOS machine (arm64, the wasmtime
+engine, a build with the Rust tester), where `PsizamTests`, `IndexEventVectorsTests`,
+`HostApiConformanceTests` and the one unmarked case of `IndexBlockVectorsTests`, red there
+for the lack, pass. NOT RUN YET with it: that C++ on Linux, and any chain started on the node
+program written in C++ (the entries `psinode_test_...` of `programs/psinode/CMakeLists.txt`),
+which before the merge stopped at a service's first open beneath handle 0. The C++ service
+library uses the two for a service's own tables (`startingHandle` in
+`libraries/psibase/common/include/psibase/Table.hpp`, used in
+`libraries/psibase/service/src/Table.cpp`); its chain tests, the cases named "starting
+handles: ..." in `packages/psibase_tests/test/test_modes.cpp`, passed on the Linux build
+machine at `becb3265e6`. The stored C++ half of the conformance pair, `sdkconform-cpp.wasm`,
+is not the file a build of that commit makes (127,960 bytes there, 130,954 stored); the two
+tests that read it pass with either file.
 The rows are in `doc/consensus/cpp-follows.md`.
 
 Found beside it, and older than this change: the two node programs do not refuse alike a
@@ -577,6 +560,34 @@ Red on this tip, and known:
   named; mended here with two more.
 - `rs-test-VirtualServer`, 29 tests: they count a code row by its stored length where the
   service counts it as the node does. The tests are mended on the budget's branch.
+- `the_sdks_agree` (the Rust node's tests, `rust/node/psinode-native/tests/system_services.rs`),
+  with no mark on it. The stored C++ half of the conformance pair,
+  `rust/node/psinode-native/tests/data/sdkconform-cpp.wasm`, was built before the claims of
+  the chain's record were widened to the 32 bytes of a hash, and reads today's status row in
+  the old form: at the step `status` the Rust service answers "status: ok, 13 bytes" and the
+  stored C++ module "status: NOT as expected". GREEN WHEN the stored file is the module a
+  whole build of this tip makes: the target `SdkConform` of the wasm build
+  (`packages/psibase_tests/CMakeLists.txt`, `service(SdkConform ...)`) leaves
+  `SdkConform.wasm` at the top of the build folder, and it is copied over the stored file
+  (`tools/methods/README.md`, "Refresh the node fixtures"; `tools/check-stored-modules.py`
+  names this module as the one it does not build). No build of this tip has made it yet, so
+  that the new module agrees is expected and not shown.
+- The readers of an account's stored keys, with no mark on them: they take a key's checker
+  as the 32 bytes of a hash, and two files of `auth-sig` still hold what the service
+  answered when a checker was 8 bytes: `packages/system/AuthSig/schema.bin` and the written
+  members of `packages/system/AuthSig/test/vectors/record-pql.json` (its hand-written
+  `record` members hold 32 bytes already). Red by that alone:
+  `stored_keys_are_asked_and_read_as_auth_sigs_own_vector_has_them`
+  (`rust/psibase/tests/stored_keys_vector.rs`); under `AuthSig-client-tests`, 10 tests of
+  `auth-sig-record` and 26 of `auth-sig-client-plugin`; under `plugin-components-tests`, 8
+  tests of `auth-sig`'s plugin (`helpers::tests`). Every one of these targets compiles; the
+  tests fail where they read the file's answers ("a key's checker is not the 32 bytes of a
+  hash"). GREEN WHEN the service's own test writes the two files again on a whole build of
+  this tip (`t-AuthSig-pql-test` with `PSIO_WRITE_FIXTURES=1`, one writing case a run, five
+  runs: the head of `packages/system/AuthSig/test/src/AuthSig-pql-test.cpp` has the order),
+  and that test then passes without the variable. Nobody writes those bytes by hand. After
+  the files land, the record reader's one maker of a key is narrowed to take 32 bytes and
+  nothing else by its type (`packages/system/AuthSig/record/src/lib.rs`, `key`).
 - `rs-tests`: two tests of `psio_twins` (the C++ declaration of `setcode` lacks `authEntry`,
   `holdCode`, `releaseCode` and `setEntry`). `rs-test-terminal`: one test of the vault
   process, red on Linux (#2716).
@@ -680,15 +691,16 @@ To follow now, for what is on this branch today:
 - **Templates, the skill, tail calls: nothing.** The first two teach plugin calls and name no
   checker, key or `setCode`. Verify code cannot be stored under code version 2.
 
-At this branch's next move a claim names the CODE of its checker: 8 bytes, the beginning of the
-hash of the stored code, where today it is an account's number (`doc/consensus/claims.md` and
-`claims-build.md`, 3.3 and 3.4, in that tree). It will require of your branch:
+A claim names the CODE of its checker: the hash of the stored code, all 32 bytes, where at
+your base it is an account's number (`doc/consensus/claims.md` and `claims-build.md`, H.2 to
+H.5, in this tree). It requires of your branch:
 
 - `tickets` admits by `c.service == VERIFY_TKT` (`services/tickets.rs`, `tickets_host.rs`).
-  Those 8 bytes will be a code id: decide by the id of the code your checker's account holds.
+  The claim's first member is `verifier`, a code's hash: decide by the hash of the code your
+  checker's account holds.
 - `verify_tkt.rs` compares the claim with its own account, returns nothing, and calls
-  `verify-r1` by account. A checker will accept only by returning `true`, and one checker
-  reaches another by the id of its code.
+  `verify-r1` by account. A checker accepts only by returning `true`, is told no name of its
+  own, and reaches another checker by the hash of that checker's code.
 - `Tickets/verify/Cargo.toml` asks the flag `isVerify`. Only the chain's own authority sets
   it, and code that a claim names does not need it.
 - The plugin's `tx.evidence("verify-tkt", ...)` stays as it is: the host writes the id.
@@ -737,7 +749,7 @@ own tests pass; that merge is made on the project lead's word, not before.
 | Home's quiet return after a restart; the sign-in pages' carried key | #3308 | #3208 | whole |
 | A plugin's answers through the real broker module and the real host (a test) | #3305 | #3303 | whole |
 | Tail calls for code stored under code version 2 | to come | #2260 | whole on the Rust node program; not in the node program written in C++ |
-| Claims by code id: both libraries, the Rust node program, the key services, the signers | to come | #3275 | whole in Rust; the node program written in C++ builds, its native rows differ (above) |
+| Claims by the whole hash of the code: both libraries, the Rust node program, the key services, the signers | to come | #3275 | whole in Rust; the node program written in C++ follows (`doc/consensus/cpp-follows.md`) |
 | A record read by a prepared query at `/pql`: the browser's host, the terminal client, the key service's plugins | to come | #3275 | whole for one account's record and for a partner's two lists; the refusal of a list as an answer to come |
 | The tester tells a test chain of a refused proof check | to come | #3275 | whole (Rust tester) |
 | The deployment root in every block header: rule text, vectors, the Rust node program, `setcode`'s entries, the browser's reader | to come | #3374 | whole in the Rust node program and the Rust `setcode`; in the node program written in C++ the row of code entries alone (native table 34, merge `2a1bdfbd3c`): no tree, no root in a header, no check of a root |
@@ -747,7 +759,7 @@ own tests pass; that merge is made on the project lead's word, not before.
 | A client plugin is handed `login` from the host alone | to come | #3385 | whole |
 | The Ex pages and plugin; the terminal client's quiet renewal; the sign-in pages' refusal of node-service names, the recorded prepared query, key roots' askers, the Accounts plugin's `set_entry`, a replaced key said in words | to come | #2599 | whole, each at its builder's tip |
 | The key service's plugins answer a partner's lists to the service's own page only | to come | #3383 | whole |
-| The browser host says in words that a replaced key ended a sign-in; a plugin's status in one request; `psibase code-id` | to come | #3275 | whole |
+| The browser host says in words that a replaced key ended a sign-in; a plugin's status in one request; `psibase code-hash` | to come | #3275 | whole |
 | The budget metered and billed | to come | #3275 | not yet (built in Rust on its own branch) |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
 

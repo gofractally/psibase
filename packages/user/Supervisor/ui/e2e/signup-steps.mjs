@@ -18,6 +18,24 @@ export const visible = (page, sel) => page.locator(sel).first().isVisible().catc
 export const HOW = "#providers button >> nth=0";
 export const NAME_FORM = "main form";
 
+/** The word a walk keeps in the place of a handle (`noHandle`). */
+export const HANDLE_NOT_KEPT = "not-kept";
+/**
+ * AN ADDRESS AS A WALK KEEPS OR PRINTS IT: THE HANDLE OF WHAT A PASSKEY UNLOCKED IS LEFT OUT. The sign-in page hands
+ * the vault's own page that handle in its address (the `pk` mark of the address's query), and a walk can write one
+ * there too. What a walk records of a tab's addresses and of a window's requests, and what it prints of an address
+ * where a step fails, has a fixed word in the place of that mark's value. Everything else of the address is as it
+ * was: the other marks (those whose names only begin so, `pk_error`, `pk_message`, `pk_state`, among them) and all
+ * that follows `#`. Text that has no such mark, or is no address, is given back as it is.
+ * (Held by Supervisor ui src/walk-keeps-no-handle.test.ts.)
+ */
+export const noHandle = (address) => {
+    const text = String(address);
+    const hash = text.indexOf("#");
+    const upTo = hash < 0 ? text.length : hash;
+    return text.slice(0, upTo).replace(/([?&]pk=)[^&]*/g, `$1${HANDLE_NOT_KEPT}`) + text.slice(upTo);
+};
+
 /** Every host a passkey was asked for on, by anyone, in the whole run. */
 export const promptedAt = [];
 /**
@@ -32,9 +50,10 @@ export const equip = async (p, page, hasPrf, from) => {
     });
     page.on("pageerror", (e) => p.log.push(`[pageerror] ${e.message.slice(0, 300)}`));
     page.on("response", (r) => {
-        if (r.status() >= 400) p.log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
+        if (r.status() >= 400) p.log.push(`[http ${r.status()}] ${r.request().method()} ${noHandle(r.url()).slice(0, 150)}`);
     });
-    page.on("framenavigated", (f) => f === page.mainFrame() && p.visited.push(f.url()));
+    // (THE TAB'S ROAD, each address without the handle of what a passkey unlocked: `noHandle`.)
+    page.on("framenavigated", (f) => f === page.mainFrame() && p.visited.push(noHandle(f.url())));
     const cdp = await p.context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {

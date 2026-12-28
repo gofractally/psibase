@@ -1,7 +1,8 @@
 //! THE CHECKER A KEY'S CLAIM NAMES (gofractally/psibase#3275).
 //!
-//! A claim is a key and 8 bytes that name what checks a signature made with
-//! it. Which 8 bytes is not this terminal's to choose:
+//! A claim is a key and the hash of the CODE that checks a signature made
+//! with it: 32 bytes, all of them. Which hash is not this terminal's to
+//! choose:
 //!
 //! - A KEY AN AUTH SERVICE STORED is claimed with the checker the account's
 //!   record holds BESIDE THAT KEY. An account may store its key with another
@@ -12,21 +13,25 @@
 //!   taken by the key the vault holds ([`ForClaim::claim_checker`]):
 //!   nobody hands a checker in.
 //! - A KEY NO RECORD HOLDS, where the node SAID so (the account has no
-//!   record, or its record has not this key), is claimed with the id of the
-//!   CODE that the default checker ACCOUNT of the key's type holds NOW, as
-//!   the node's `GET /common/checkers` gives it
+//!   record, or its record has not this key), is claimed with the hash of
+//!   the CODE that the default checker ACCOUNT of the key's type holds NOW,
+//!   as the node's `GET /common/checkers` gives it
 //!   ([`crate::checkers::Checkers`]), and the node decides
-//!   ([`of_a_key_no_record_holds`], the one place). That id is read from
+//!   ([`of_a_key_no_record_holds`], the one place). That hash is read from
 //!   nowhere else, and no account's name or number ever stands in for it.
 //! - A PIECE OF EVIDENCE (an app's own proof, attached by its plugin) is no
 //!   key's claim, and its checker is no key checker. The plugin names an
 //!   ACCOUNT, and the claim names the CODE that account holds NOW, by its
-//!   id: the first 8 bytes of the code's hash, as `setcode` says it just
-//!   before the signing ([`EvidenceCode`], [`code_id`]: the row is there,
-//!   it holds code, the chain runs it; NO FLAG is asked). The id is written
-//!   by the host alone ([`ForClaim::evidence_checker`]), which refuses
-//!   there every id that a KEY's claim could carry, whatever account holds
-//!   the code.
+//!   hash, as `setcode` says it just before the signing ([`EvidenceCode`],
+//!   [`code_hash`]: the row is there, it holds code, the chain runs it; NO
+//!   FLAG is asked). The hash is written by the host alone
+//!   ([`ForClaim::evidence_checker`]), which refuses there every hash that
+//!   a KEY's claim could carry, whatever account holds the code.
+//!
+//! NO PART OF A HASH IS READ BY ITSELF. Two hashes are the same code only
+//! where all 32 bytes are the same, and the one hash that names no code is
+//! 32 zero bytes: a hash that begins with zero bytes names code as any
+//! other does.
 //!
 //! A record that could not be read, a key with nothing beside it, a checker
 //! that is not understood, a network whose checkers have none for the key's
@@ -48,13 +53,16 @@
 //! record changes in a member this terminal does not read answers it as
 //! before, and one that changes a member it does read says so
 //! ([`StoredKeys::read`]), and nothing is signed with a stored key until
-//! clpsi is built against its schema.
+//! clpsi is built against its schema. What stands beside a key comes in
+//! the width that schema file gives it and is taken only as a hash's 32
+//! bytes (`whole_hash`): a clpsi built against a schema file of another
+//! width reads no record that holds a key.
 //!
 //! WHERE a claim's checker was taken from is said in clpsi's own log, a line
 //! for each claim ([`TakenFrom`]): whose claim, and the place of the record
 //! or that no record holds the key. Never the key, never the checker.
 //!
-//! The 8 bytes of a claim are not the label a key is DERIVED under
+//! The hash in a claim is not the label a key is DERIVED under
 //! (`psibase_vault::derivation`): that one is a constant of the vault, the
 //! checker account's NUMBER, and never moves, whatever code the account
 //! holds. [`ClaimChecker`] is a type of its own so that neither can be
@@ -63,14 +71,15 @@
 
 use crate::checkers::Checkers;
 use anyhow::{anyhow, bail, Result};
-use psibase::AccountNumber;
+use psibase::{AccountNumber, Checksum256};
 
 // THE QUESTION FOR AN ACCOUNT'S RECORD, prepared against the schema auth-sig's
 // query service publishes (`GET /pql-schema`), as its own build wrote it to
 // the file named here. The text is, character for character, the one the
 // library asks at run time (`QUERY` in rust/psibase/src/checkers.rs): the
 // two stand or fall together. The account is a parameter, given as its
-// number; `checker` is the 8 bytes stored with a key.
+// number; `checker` is the hash stored with a key, in the width the schema
+// file gives it, and taken only where that is 32 bytes (`whole_hash`).
 psio_pql_macros::pql_query! {
     mod question,
     schema = "../../packages/system/AuthSig/schema.bin",
@@ -81,32 +90,35 @@ psio_pql_macros::pql_query! {
     query = "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
 }
 
-/// The 8 bytes a claim names its checker by, as they stand in the packed
-/// transaction: bytes from where the claim is formed, never a number.
+/// The hash a claim names its checker by: the 32 bytes of the hash of the
+/// code that checks, as they stand in the packed transaction. Compared
+/// whole, and never a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClaimChecker([u8; 8]);
+pub struct ClaimChecker(Checksum256);
 
 impl ClaimChecker {
-    /// WHAT AN ACCOUNT'S RECORD SAYS BESIDE A KEY, as the 8 bytes of that
+    /// WHAT AN ACCOUNT'S RECORD SAYS BESIDE A KEY, as the hash of that
     /// key's claim: THE ONE PLACE that knows the form the record says it in.
     ///
-    /// Today the record says THE 8 BYTES THEMSELVES: the id of the code
-    /// that checks the key's signatures, in the order a claim carries them.
-    /// They are taken as they stand, never as text, a number or an
-    /// account. Eight zero bytes name no code: that is nothing beside the
-    /// key (none). Whatever the record says later, only this function
-    /// moves; nothing here reads any other form.
-    pub fn of_record(said: [u8; 8]) -> Option<ClaimChecker> {
-        (said != [0; 8]).then_some(ClaimChecker(said))
+    /// The record says THE 32 BYTES THEMSELVES: the hash of the code that
+    /// checks the key's signatures, in the order a claim carries them. They
+    /// are taken as they stand, never as text, a number or an account.
+    /// THIRTY-TWO ZERO BYTES, AND NOTHING ELSE, name no code: that is
+    /// nothing beside the key (none). A hash that only begins with zero
+    /// bytes names code as any other does. Whatever the record says later,
+    /// only this function moves; nothing here reads any other form.
+    pub fn of_record(said: Checksum256) -> Option<ClaimChecker> {
+        (said != [0; 32]).then_some(ClaimChecker(said))
     }
 
     /// The claim that names this checker, of `key`: a key's DER, or, of a
     /// piece of evidence, the bytes its plugin handed. THE ONE PLACE where
-    /// the 8 bytes are put where the library's claim has them: its first
-    /// member, which a transaction packs as those 8 bytes in their order.
+    /// the hash is put where the library's claim has it: its member
+    /// `verifier`, which a transaction packs as those 32 bytes in their
+    /// order.
     pub fn claim(self, key: Vec<u8>) -> psibase::Claim {
         psibase::Claim {
-            service: AccountNumber::new(u64::from_le_bytes(self.0)),
+            verifier: self.0,
             rawData: key.into(),
         }
     }
@@ -118,7 +130,7 @@ fn cannot_check(account: AccountNumber) -> anyhow::Error {
 }
 
 /// A KEY NO RECORD HOLDS: its claim names the CODE that the default checker
-/// account of the key's type holds NOW, by the id the node's checkers give
+/// account of the key's type holds NOW, by the hash the node's checkers give
 /// for that account. THE ONLY PLACE in this terminal where a checker is
 /// taken from anything but an account's record, reached only where the node
 /// SAID that no record holds the key ([`ForClaim::claim_checker`]): an
@@ -128,7 +140,7 @@ fn cannot_check(account: AccountNumber) -> anyhow::Error {
 /// `checkers`: what the node answered just now, or why it gave none. Where
 /// it gave none, or lists no entry for the account, this network cannot be
 /// signed for with a key of this type: that is said, and nothing is
-/// claimed. No other id stands in, and no account's number.
+/// claimed. No other hash stands in, and no account's number.
 fn of_a_key_no_record_holds(
     key: &[u8],
     checkers: &Result<Checkers, String>,
@@ -138,8 +150,8 @@ fn of_a_key_no_record_holds(
     let checkers = checkers
         .as_ref()
         .map_err(|why| anyhow!("{why}: nothing was signed"))?;
-    match checkers.entry(account) {
-        Some(entry) => Ok(ClaimChecker(entry.codeId)),
+    match checkers.held_by(account) {
+        Some(hash) => Ok(ClaimChecker(hash)),
         None => Err(cannot_check(account)),
     }
 }
@@ -191,12 +203,29 @@ impl std::fmt::Display for Place {
 }
 
 /// A key of a record (its DER) and what the record says beside it, as the
-/// record says it: 8 bytes, read by [`ClaimChecker::of_record`] alone.
+/// record says it: 32 bytes, read by [`ClaimChecker::of_record`] alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pair {
     place: Place,
     key: Vec<u8>,
-    beside: [u8; 8],
+    beside: Checksum256,
+}
+
+/// Why a record is not read whose checker beside a key is not 32 bytes
+/// ([`whole_hash`]).
+const NOT_A_HASH: &str = "a key's checker is not the 32 bytes of a hash";
+
+/// WHAT THE PREPARED QUESTION'S READER GAVE BESIDE A KEY, AS A HASH: its 32
+/// bytes as they stand, and NO OTHER FORM IS EVER TAKEN. Bytes of another
+/// width are no hash: none is given, and nothing is filled up or cut.
+///
+/// The width is a parameter because the type the reader gives `checker` is
+/// not written in this program: `pql_query!` takes it from auth-sig's
+/// schema file when clpsi is built. Under a schema file whose `checker` is
+/// not 32 bytes clpsi still builds, and reads no record that holds a key
+/// ([`StoredKeys::read`]).
+fn whole_hash<const WIDTH: usize>(said: [u8; WIDTH]) -> Option<Checksum256> {
+    said.as_slice().try_into().ok()
 }
 
 /// The keys an account's auth-sig record holds, each with what the record
@@ -235,7 +264,9 @@ impl StoredKeys {
     /// its own words; nothing is guessed from it: bytes that are no answer
     /// to this question, a member the service could not answer, a question
     /// it refused, or a service whose record is of other definitions than
-    /// the question was prepared for.
+    /// the question was prepared for. A record that says what stands
+    /// beside a key in another width than a hash's 32 bytes is not read
+    /// either ([`whole_hash`]).
     pub fn read(account: AccountNumber, answer: &[u8]) -> Result<StoredKeys> {
         use psio::graphql::prepared::Answer;
         let unread = |why: &str| Self::unread(account, why);
@@ -261,25 +292,30 @@ impl StoredKeys {
                 pairs: Vec::new(),
             });
         };
-        // What stands beside each key, as it is said: read by
-        // `ClaimChecker::of_record`, and only for the key that signs.
+        // What stands beside each key, as it is said: its 32 bytes
+        // ([`whole_hash`]; a record that says it in another width is not
+        // read), then read by `ClaimChecker::of_record`, and only for the
+        // key that signs.
+        let not_a_hash = || unread(NOT_A_HASH);
         let mut pairs = vec![
             Pair {
                 place: Place::Owner,
                 key: record.owner.key.0,
-                beside: record.owner.checker,
+                beside: whole_hash(record.owner.checker).ok_or_else(not_a_hash)?,
             },
             Pair {
                 place: Place::Active,
                 key: record.active.key.0,
-                beside: record.active.checker,
+                beside: whole_hash(record.active.checker).ok_or_else(not_a_hash)?,
             },
         ];
-        pairs.extend(record.prior_owners.into_iter().map(|prior| Pair {
-            place: Place::PriorOwner,
-            key: prior.key.0,
-            beside: prior.checker,
-        }));
+        for prior in record.prior_owners {
+            pairs.push(Pair {
+                place: Place::PriorOwner,
+                key: prior.key.0,
+                beside: whole_hash(prior.checker).ok_or_else(not_a_hash)?,
+            });
+        }
         Ok(StoredKeys { account, pairs })
     }
 
@@ -339,20 +375,22 @@ impl ForClaim {
         Ok((checker, TakenFrom { account, place }))
     }
 
-    /// THE CHECKER A PIECE OF EVIDENCE NAMES: the id of the code that
+    /// THE CHECKER A PIECE OF EVIDENCE NAMES: the hash of the code that
     /// `account`, the account the app's plugin named, holds now (`codes`:
     /// [`EvidenceCode`], read for this signing). Where the account holds no
     /// code the chain runs, or what it holds could not be read, that is
     /// said and no claim is made.
     ///
-    /// AND EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS ID. This is the one
-    /// place that rule is kept: an id that a KEY's claim could carry is
+    /// AND EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS CODE. This is the one
+    /// place that rule is kept: a hash that a KEY's claim could carry is
     /// refused, whatever account holds the code. Those are, as this signing
-    /// read them: every id the network's key checkers hold now, and every
-    /// id the sender's own record holds beside a key (through
+    /// read them: every hash the network's key checkers hold now, and every
+    /// hash the sender's own record holds beside a key (through
     /// [`ClaimChecker::of_record`], so it follows the record's form). An
-    /// app that could attach a proof under such an id could have its
-    /// "proof" counted as an account's signature.
+    /// app that could attach a proof under such a hash could have its
+    /// "proof" counted as an account's signature. THE SAME CODE IS THE SAME
+    /// 32 BYTES: code whose hash only begins as a key checker's does is
+    /// other code, and evidence may name it.
     ///
     /// Where the node gave no key checkers the first of the two is not
     /// known, and no evidence is signed for: nothing is taken to be no key
@@ -362,13 +400,17 @@ impl ForClaim {
         account: AccountNumber,
         codes: &EvidenceCode,
     ) -> Result<ClaimChecker> {
-        let id = codes
+        let hash = codes
             .of(account)
             .map_err(|none| anyhow!("{}", none.said(account)))?;
         let checkers = self.checkers.as_ref().map_err(|why| {
             anyhow!("{why}: no evidence is signed for where the network's key checkers are not known: nothing was signed")
         })?;
-        if let Some(entry) = checkers.entries().iter().find(|entry| entry.codeId == id) {
+        if let Some(entry) = checkers
+            .entries()
+            .iter()
+            .find(|entry| entry.code_hash == hash)
+        {
             let holder = entry.account;
             if holder == account {
                 bail!("{account} checks the signatures of accounts on this network: no evidence names it: nothing was signed");
@@ -377,17 +419,17 @@ impl ForClaim {
         }
         let sender = self.stored.account;
         for pair in &self.stored.pairs {
-            if ClaimChecker::of_record(pair.beside) == Some(ClaimChecker(id)) {
+            if ClaimChecker::of_record(pair.beside) == Some(ClaimChecker(hash)) {
                 let place = pair.place;
                 bail!("{account} holds the code that checks {sender}'s {place} key: no evidence names it: nothing was signed");
             }
         }
-        Ok(ClaimChecker(id))
+        Ok(ClaimChecker(hash))
     }
 }
 
 /// Why an account's code is not named by evidence, as `setcode` answered
-/// for the account just now ([`code_id`]).
+/// for the account just now ([`code_hash`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoCode {
     /// The network has no code row for the account.
@@ -421,55 +463,59 @@ impl NoCode {
     }
 }
 
-/// THE ID OF THE CODE AN ACCOUNT HOLDS NOW, from what `setcode` answers for
-/// the account (`code(account) { codeHash vmType }`: its code row, or null):
-/// the first 8 bytes of the code's hash, in their order. THE ONE TEST of
-/// "this account holds code the chain runs to check a proof": the row is
-/// there, its hash is a hash and not all zeros (`setcode.setFlags` writes a
-/// row without code for any number), and its `vmType` is 0. NO FLAG is
-/// asked or read: an app's checker is not one of the chain's own verify
-/// services, and the node reads no flag for a transaction's claim.
-pub fn code_id(row: &serde_json::Value) -> std::result::Result<[u8; 8], NoCode> {
+/// THE HASH OF THE CODE AN ACCOUNT HOLDS NOW, from what `setcode` answers
+/// for the account (`code(account) { codeHash vmType }`: its code row, or
+/// null): the 32 bytes its 64 hex digits give, in their order. THE ONE TEST
+/// of "this account holds code the chain runs to check a proof": the row is
+/// there, its hash is a hash and not 32 zero bytes (`setcode.setFlags`
+/// writes a row without code for any number), and its `vmType` is 0. A hash
+/// that only begins with zero bytes is code. NO FLAG is asked or read: an
+/// app's checker is not one of the chain's own verify services, and the
+/// node reads no flag for a transaction's claim.
+pub fn code_hash(row: &serde_json::Value) -> std::result::Result<Checksum256, NoCode> {
     use serde_json::Value;
     if row.is_null() {
         return Err(NoCode::NoRow);
     }
     let unread = |why: &str| NoCode::Unread(why.to_string());
-    let hash = row
+    let no_hash = || unread("its code row gives no hash of 64 hex digits");
+    let text = row
         .get("codeHash")
         .and_then(Value::as_str)
-        .filter(|hash| hash.len() == 64 && hash.bytes().all(|digit| digit.is_ascii_hexdigit()))
-        .ok_or_else(|| unread("its code row gives no hash of 64 hex digits"))?;
+        .filter(|text| text.len() == 64)
+        .ok_or_else(no_hash)?;
+    // (Digit by digit: a sign is no digit, and no number's reader that
+    // takes one is asked.)
+    let mut hash: Checksum256 = [0; 32];
+    for (byte, pair) in hash.iter_mut().zip(text.as_bytes().chunks(2)) {
+        let digit = |at: usize| char::from(pair[at]).to_digit(16).ok_or_else(no_hash);
+        *byte = (digit(0)? * 16 + digit(1)?) as u8;
+    }
     let kind = row
         .get("vmType")
         .and_then(Value::as_u64)
         .ok_or_else(|| unread("its code row gives no vmType"))?;
-    if hash.bytes().all(|digit| digit == b'0') {
+    if hash == [0; 32] {
         return Err(NoCode::Empty);
     }
     if kind != 0 {
         return Err(NoCode::NotRun(kind));
     }
-    let mut id = [0u8; 8];
-    for (at, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hash[2 * at..2 * at + 2], 16)
-            .map_err(|_| unread("its code row gives no hash of 64 hex digits"))?;
-    }
-    Ok(id)
+    Ok(hash)
 }
 
 /// THE CODE THE ACCOUNTS A TRANSACTION'S EVIDENCE NAMES HOLD NOW, as
-/// `setcode` answered just now: for each account asked about, the id of its
-/// code ([`code_id`]) or why it has none to name. Read from the node with
-/// the head for ONE signing ([`crate::node::Node::evidence_code`]), handed
-/// to that signing, and dropped: the next reads again, because an account's
-/// code may be replaced between two transactions.
+/// `setcode` answered just now: for each account asked about, the hash of
+/// its code ([`code_hash`]) or why it has none to name. Read from the node
+/// with the head for ONE signing ([`crate::node::Node::evidence_code`]),
+/// handed to that signing, and dropped: the next reads again, because an
+/// account's code may be replaced between two transactions.
 ///
 /// A plugin names an ACCOUNT, and the broker and the host decide by that
-/// account. Only here does an id come of it, and only the host writes it
+/// account. Only here does a hash come of it, and only the host writes it
 /// into a claim ([`ForClaim::evidence_checker`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EvidenceCode(Vec<(AccountNumber, std::result::Result<[u8; 8], NoCode>)>);
+pub struct EvidenceCode(Vec<(AccountNumber, std::result::Result<Checksum256, NoCode>)>);
 
 impl EvidenceCode {
     /// The accounts to ask about: those the pieces of evidence name
@@ -533,11 +579,11 @@ impl EvidenceCode {
                 .iter()
                 .enumerate()
                 .map(|(n, account)| {
-                    let id = match data.get(&format!("a{n}")) {
-                        Some(row) => code_id(row),
+                    let hash = match data.get(&format!("a{n}")) {
+                        Some(row) => code_hash(row),
                         None => Err(NoCode::Unread("the answer says nothing of it".to_string())),
                     };
-                    (*account, id)
+                    (*account, hash)
                 })
                 .collect(),
         )
@@ -553,13 +599,13 @@ impl EvidenceCode {
         )
     }
 
-    /// The id of the code `account` holds, or why it has none to name. An
-    /// account that was not asked about has none.
-    fn of(&self, account: AccountNumber) -> std::result::Result<[u8; 8], NoCode> {
+    /// The hash of the code `account` holds, or why it has none to name.
+    /// An account that was not asked about has none.
+    fn of(&self, account: AccountNumber) -> std::result::Result<Checksum256, NoCode> {
         self.0
             .iter()
             .find(|(asked, _)| *asked == account)
-            .map(|(_, id)| id.clone())
+            .map(|(_, hash)| hash.clone())
             .unwrap_or_else(|| Err(NoCode::Unread("it was not asked about".to_string())))
     }
 }
@@ -571,7 +617,7 @@ pub(crate) mod tests {
         holds, table, the_standard_checkers, K1_HOLDS, NO_SUCH_PATH, R1_HOLDS,
     };
     use psibase::services::auth_sig::SubjectPublicKeyInfo;
-    use psibase::{VERIFY_BR1, VERIFY_K1, VERIFY_R1};
+    use psibase::VERIFY_K1;
     use serde_json::{json, Value};
 
     /// How the record is asked for, as a test's node sees it (at auth-sig's
@@ -587,16 +633,15 @@ pub(crate) mod tests {
         SubjectPublicKeyInfo(der.to_vec()).to_string()
     }
 
-    /// A pair of a record: a key, and the 8 bytes the record holds beside
-    /// it.
+    /// A pair of a record: a key, and the hash the record holds beside it.
     #[derive(Debug, Clone)]
     pub(crate) struct Held {
         key: SubjectPublicKeyInfo,
-        checker: [u8; 8],
+        checker: Checksum256,
     }
 
-    /// A pair of a record: a key (its text) and the 8 bytes beside it.
-    pub(crate) fn pair_id(key: &str, checker: [u8; 8]) -> Held {
+    /// A pair of a record: a key (its text) and the hash beside it.
+    pub(crate) fn pair_hash(key: &str, checker: Checksum256) -> Held {
         let key = key
             .parse::<SubjectPublicKeyInfo>()
             .ok()
@@ -604,11 +649,22 @@ pub(crate) mod tests {
         Held { key, checker }
     }
 
-    /// A pair of a record: a key (its text) and, beside it, 8 bytes that
-    /// none of the tests' checkers holds code under: the number of the
-    /// account `beside` ([`number`]). To a record any 8 bytes are an id.
+    /// A pair of a record: a key (its text) and, beside it, the hash of
+    /// some code that none of the tests' checkers holds: the made-up hash
+    /// of the words `beside` ([`made_up`]). To a record any 32 bytes but
+    /// 32 zeros are a hash.
     pub(crate) fn pair(key: &str, beside: &str) -> Held {
-        pair_id(key, number(AccountNumber::from_exact(beside).unwrap()))
+        pair_hash(key, made_up(beside))
+    }
+
+    /// A MADE-UP HASH of some code, of the words a test calls that code
+    /// by: the SHA-256 of the words. It is made of no account's number and
+    /// of no part of one, and none of the tests' checkers holds code of it
+    /// ([`the_standard_checkers`]). A claim carries it as the record gave
+    /// it.
+    pub(crate) fn made_up(words: &str) -> Checksum256 {
+        use sha2::Digest;
+        sha2::Sha256::digest(words.as_bytes()).into()
     }
 
     /// The body of auth-sig's answer where the question ran and no member
@@ -629,28 +685,44 @@ pub(crate) mod tests {
         answered(&packed(owner, active, priors), &[])
     }
 
-    /// The data of that answer: the packed value of what the question
-    /// selects, for an account with this record.
-    fn packed(owner: Held, active: Held, priors: Vec<Held>) -> Vec<u8> {
-        let account = question::DataAccount {
+    /// A hash as the member a record's `checker` is written into takes it.
+    /// The member has the type the schema file gives it, so the width is
+    /// taken from the member: in 32 bytes it is the hash itself. Under a
+    /// schema file of another width it is as much of the hash as the
+    /// member takes, and the reader under test refuses such a record
+    /// ([`whole_hash`]): a build against such a file reads no stored key,
+    /// and its tests of one are red.
+    fn as_its_member_takes_it<const WIDTH: usize>(hash: Checksum256) -> [u8; WIDTH] {
+        std::array::from_fn(|at| hash.get(at).copied().unwrap_or(0))
+    }
+
+    /// What the question selects of an account with this record, in the
+    /// types the prepared question gives.
+    fn selected(owner: Held, active: Held, priors: Vec<Held>) -> question::DataAccount {
+        question::DataAccount {
             owner: question::DataAccountOwner {
                 key: owner.key,
-                checker: owner.checker,
+                checker: as_its_member_takes_it(owner.checker),
             },
             active: question::DataAccountActive {
                 key: active.key,
-                checker: active.checker,
+                checker: as_its_member_takes_it(active.checker),
             },
             prior_owners: priors
                 .into_iter()
                 .map(|prior| question::DataAccountPriorOwners {
                     key: prior.key,
-                    checker: prior.checker,
+                    checker: as_its_member_takes_it(prior.checker),
                 })
                 .collect(),
-        };
+        }
+    }
+
+    /// The data of that answer: the packed value of what the question
+    /// selects, for an account with this record.
+    fn packed(owner: Held, active: Held, priors: Vec<Held>) -> Vec<u8> {
         psio::to_pssz(&question::Data {
-            account: Some(account),
+            account: Some(selected(owner, active, priors)),
         })
     }
 
@@ -710,23 +782,15 @@ pub(crate) mod tests {
         ForClaim::new(stored(account, answer), Ok(table(&the_standard_checkers())))
     }
 
-    /// The 8 bytes a transaction's claim names its checker by, as the
+    /// The 32 bytes a transaction's claim names its checker by, as the
     /// transaction packs them.
-    pub(crate) fn bytes_of(claim: &psibase::Claim) -> [u8; 8] {
-        psio::to_pssz(&claim.service).try_into().unwrap()
+    pub(crate) fn bytes_of(claim: &psibase::Claim) -> Checksum256 {
+        psio::to_pssz(&claim.verifier).try_into().unwrap()
     }
 
-    /// The 8 bytes a test's record holds beside a key it names `account`
-    /// for ([`pair`]): the account's number as a transaction packs it.
-    /// They stand for an id that none of the tests' checkers holds code
-    /// under, and a claim carries them as the record gave them.
-    pub(crate) fn number(account: AccountNumber) -> [u8; 8] {
-        account.value.to_le_bytes()
-    }
-
-    /// The 8 bytes of a code's id (16 hex digits).
-    pub(crate) fn id(hex: &str) -> [u8; 8] {
-        holds(VERIFY_R1, hex).codeId
+    /// The 32 bytes of a code's hash (64 hex digits, of either case).
+    pub(crate) fn hash(hex: &str) -> Checksum256 {
+        unhex(hex).try_into().unwrap()
     }
 
     /// The shape of a P-256 key's DER around a point filled with `fill`.
@@ -754,13 +818,13 @@ pub(crate) mod tests {
     }
 
     /// What the claim of `key` names, for the record `answer` of alice and
-    /// what the node gave for the checkers: the claim's 8 bytes, or the
+    /// what the node gave for the checkers: the claim's 32 bytes, or the
     /// refusal's words.
     fn names_on(
         answer: &[u8],
         checkers: Result<Checkers, String>,
         key: &[u8],
-    ) -> Result<[u8; 8], String> {
+    ) -> Result<Checksum256, String> {
         StoredKeys::read(alice(), answer)
             .and_then(|stored| ForClaim::new(stored, checkers).claim_checker(key))
             .map(|(checker, _)| bytes_of(&checker.claim(key.to_vec())))
@@ -768,9 +832,8 @@ pub(crate) mod tests {
     }
 
     /// The same on the tests' network ([`the_standard_checkers`]): the
-    /// default checker account of each key type holds code, and its id is
-    /// NOT the account's number.
-    fn names(answer: &[u8], key: &[u8]) -> Result<[u8; 8], String> {
+    /// default checker account of each key type holds code.
+    fn names(answer: &[u8], key: &[u8]) -> Result<Checksum256, String> {
         names_on(answer, Ok(table(&the_standard_checkers())), key)
     }
 
@@ -786,30 +849,28 @@ pub(crate) mod tests {
     #[test]
     fn the_claim_names_the_checker_the_record_holds_beside_the_key_not_the_default_one() {
         let key = r1(0x11);
-        let claim = for_claim("alice", &record_holding(&pem(&key), "verify-br1"))
+        let claim = for_claim("alice", &record_holding(&pem(&key), "code B"))
             .claim_checker(&key)
             .unwrap()
             .0
             .claim(key.clone());
         assert_eq!(
             (bytes_of(&claim), claim.rawData[..].to_vec()),
-            (number(VERIFY_BR1), key.clone())
+            (made_up("code B"), key.clone())
         );
     }
 
-    /// NOTHING BESIDE A KEY is, in the answer's form, 8 zero bytes: an id
-    /// that names no code. (Before, a record said nothing in three ways,
-    /// and could say something that was no checker's name; a record now
-    /// says 8 bytes at every key, and these 8 are the one thing it can say
-    /// that is no checker.) It is refused at the place the key stands at,
-    /// and no other pair of the key stands in. THE FAULT: the 8 zero bytes
-    /// claimed (the chain runs no code under them), or the key claimed with
-    /// the default checker of its type.
+    /// NOTHING BESIDE A KEY is, in the answer's form, 32 zero bytes: the
+    /// one hash that names no code, and the one thing a record can say
+    /// that is no checker. It is refused at the place the key stands at,
+    /// and no other pair of the key stands in. THE FAULT: the 32 zero
+    /// bytes claimed (the chain runs no code under them), or the key
+    /// claimed with the default checker of its type.
     #[test]
     fn a_key_the_record_holds_with_nothing_beside_it_is_refused() {
         let (key, other) = (r1(0x11), r1(0x22));
-        let nothing = pair_id(&pem(&key), [0; 8]);
-        let good = |key: &[u8]| pair(&pem(key), "verify-br1");
+        let nothing = pair_hash(&pem(&key), [0; 32]);
+        let good = |key: &[u8]| pair(&pem(key), "code B");
         assert_eq!(
             [
                 names(&record(nothing.clone(), nothing.clone(), Vec::new()), &key),
@@ -824,6 +885,66 @@ pub(crate) mod tests {
         );
     }
 
+    /// A HASH THAT BEGINS WITH EIGHT ZERO BYTES IS A HASH LIKE ANY OTHER:
+    /// only 32 zero bytes name no code. A key stored with such a hash is
+    /// claimed with it, whole. THE FAULT: the first eight bytes of what
+    /// stands beside a key looked at by themselves (the key is then said
+    /// to have nothing beside it, and its account cannot sign).
+    #[test]
+    fn a_key_stored_with_a_hash_that_begins_with_eight_zero_bytes_is_claimed_with_it() {
+        let key = r1(0x11);
+        let held = pair_hash(&pem(&key), hash(ZERO_FIRST));
+        assert_eq!(
+            names(&record(held.clone(), held, Vec::new()), &key),
+            Ok(hash(ZERO_FIRST))
+        );
+    }
+
+    /// WHAT STANDS BESIDE A KEY IS A HASH ONLY IN ITS 32 BYTES. The reader
+    /// the prepared question gives says it in the width the schema file
+    /// has; taken from it are 32 bytes as they stand, and bytes of any
+    /// other width give no hash. THE FAULT: a shorter one filled up with
+    /// zeros, or a longer one cut to its first 32 bytes (a claim would
+    /// then name code that nobody stored beside the key).
+    #[test]
+    fn what_stands_beside_a_key_is_a_hash_only_in_its_32_bytes() {
+        let whole = made_up("code B");
+        let (mut short, mut long) = ([0; 31], [0xff; 33]);
+        short.copy_from_slice(&whole[..31]);
+        long[..32].copy_from_slice(&whole);
+        assert_eq!(
+            [
+                whole_hash(whole),
+                whole_hash(short),
+                whole_hash(long),
+                whole_hash([0x5a; 8]),
+                whole_hash([0u8; 0]),
+            ],
+            [Some(whole), None, None, None, None]
+        );
+    }
+
+    /// A RECORD THAT HOLDS A KEY IS READ ONLY BY A clpsi BUILT AGAINST A
+    /// SCHEMA FILE THAT GIVES WHAT STANDS BESIDE A KEY 32 BYTES: the claim
+    /// then names the record's hash, whole. Built against a file of another
+    /// width, the record is refused in the words below and nothing is
+    /// signed. THE FAULT, under such a file: what the file gives taken for
+    /// a hash (filled up with zeros), or the key taken for one no record
+    /// holds and claimed with the default checker of its type.
+    #[test]
+    fn a_record_that_holds_a_key_is_read_only_where_the_schema_file_gives_32_bytes() {
+        let key = r1(0x11);
+        let held = || pair(&pem(&key), "code B");
+        let width = std::mem::size_of_val(&selected(held(), held(), Vec::new()).owner.checker);
+        let read = match width {
+            32 => Ok(made_up("code B")),
+            _ => Err("alice's keys could not be read from the network \
+                      (a key's checker is not the 32 bytes of a hash): nothing was signed"
+                .to_string()),
+        };
+        assert_eq!(names(&record(held(), held(), Vec::new()), &key), read);
+    }
+
     /// THE FAULT: the checker of the ACTIVE pair taken whatever key signs
     /// (the read `active { key checker }` alone), for a key that is the
     /// account's owner key.
@@ -831,11 +952,11 @@ pub(crate) mod tests {
     fn the_checker_is_the_one_beside_the_key_that_signs_not_the_active_keys() {
         let (owner, active) = (r1(0x11), r1(0x22));
         let answer = record(
-            pair(&pem(&owner), "verify-br1"),
-            pair(&pem(&active), "verify-r1"),
+            pair(&pem(&owner), "code B"),
+            pair(&pem(&active), "code A"),
             Vec::new(),
         );
-        assert_eq!(names(&answer, &owner), Ok(number(VERIFY_BR1)));
+        assert_eq!(names(&answer, &owner), Ok(made_up("code B")));
     }
 
     /// THE FAULT: for a key that is the owner key AND the active key, with
@@ -845,11 +966,11 @@ pub(crate) mod tests {
     fn a_key_that_is_owner_and_active_is_claimed_as_the_owner_key() {
         let key = r1(0x11);
         let answer = record(
-            pair(&pem(&key), "verify-br1"),
-            pair(&pem(&key), "verify-r1"),
+            pair(&pem(&key), "code B"),
+            pair(&pem(&key), "code A"),
             Vec::new(),
         );
-        assert_eq!(names(&answer, &key), Ok(number(VERIFY_BR1)));
+        assert_eq!(names(&answer, &key), Ok(made_up("code B")));
     }
 
     /// THE FAULT: the prior owner keys of a record not read: a key that is
@@ -858,14 +979,14 @@ pub(crate) mod tests {
     fn a_prior_owner_key_is_claimed_with_the_checker_beside_it() {
         let (now, prior) = (r1(0x11), r1(0x33));
         let answer = record(
-            pair(&pem(&now), "verify-r1"),
-            pair(&pem(&now), "verify-r1"),
+            pair(&pem(&now), "code A"),
+            pair(&pem(&now), "code A"),
             vec![
-                pair(&pem(&r1(0x44)), "verify-r1"),
-                pair(&pem(&prior), "verify-br1"),
+                pair(&pem(&r1(0x44)), "code A"),
+                pair(&pem(&prior), "code B"),
             ],
         );
-        assert_eq!(names(&answer, &prior), Ok(number(VERIFY_BR1)));
+        assert_eq!(names(&answer, &prior), Ok(made_up("code B")));
     }
 
     /// THE FAULT: for a key that is the active key and a prior owner key,
@@ -874,25 +995,23 @@ pub(crate) mod tests {
     fn a_key_that_is_active_and_a_prior_owner_key_is_claimed_as_the_active_key() {
         let (owner, key) = (r1(0x11), r1(0x22));
         let answer = record(
-            pair(&pem(&owner), "verify-r1"),
-            pair(&pem(&key), "verify-r1"),
-            vec![pair(&pem(&key), "verify-br1")],
+            pair(&pem(&owner), "code A"),
+            pair(&pem(&key), "code A"),
+            vec![pair(&pem(&key), "code B")],
         );
-        assert_eq!(names(&answer, &key), Ok(number(VERIFY_R1)));
+        assert_eq!(names(&answer, &key), Ok(made_up("code A")));
     }
 
-    /// A KEY NO RECORD HOLDS, where the node said so, is claimed by THE ID
-    /// OF THE CODE that the default checker account of its type holds now,
-    /// as the node's checkers give it, and the node decides. The ids here
-    /// are not the accounts' numbers. THE FAULT: the account's number
-    /// claimed (as before the change: a chain that takes a key's claim by
-    /// its code's id then refuses every such key); such a key refused here
-    /// (an account of an auth service that stores no key could no longer
-    /// sign in); or a checker of the record claimed that stands beside
-    /// another key.
+    /// A KEY NO RECORD HOLDS, where the node said so, is claimed by THE
+    /// HASH OF THE CODE that the default checker account of its type holds
+    /// now, all 32 bytes as the node's checkers give them, and the node
+    /// decides. THE FAULT: the hash of another type's checker claimed;
+    /// such a key refused here (an account of an auth service that stores
+    /// no key could no longer sign in); or a checker of the record claimed
+    /// that stands beside another key.
     #[test]
-    fn a_key_no_record_holds_is_claimed_by_the_id_of_the_code_its_types_checker_holds_now() {
-        let other = record_holding(&pem(&r1(0x55)), "verify-br1");
+    fn a_key_no_record_holds_is_claimed_by_the_hash_of_the_code_its_types_checker_holds_now() {
+        let other = record_holding(&pem(&r1(0x55)), "code B");
         // (The last: the answer the running service gave for an account
         // with no record, as its own vector has it.)
         let nobody = unhex(the_vectors_cases()[0]["answer"].as_str().unwrap());
@@ -905,20 +1024,20 @@ pub(crate) mod tests {
                 names(&nobody, &r1(0x11)),
             ],
             [
-                Ok(id(R1_HOLDS)),
-                Ok(id(K1_HOLDS)),
-                Ok(id(R1_HOLDS)),
-                Ok(id(K1_HOLDS)),
-                Ok(id(R1_HOLDS))
+                Ok(hash(R1_HOLDS)),
+                Ok(hash(K1_HOLDS)),
+                Ok(hash(R1_HOLDS)),
+                Ok(hash(K1_HOLDS)),
+                Ok(hash(R1_HOLDS))
             ]
         );
     }
 
     /// A NETWORK WHOSE CHECKERS HAVE NONE FOR THE KEY'S TYPE cannot check a
     /// key of that type: that is said, and nothing is claimed, so nothing
-    /// is signed. The same for the empty table, which is an answer. THE
-    /// FAULT: something claimed there all the same (the account's number,
-    /// as before the change, or the id of another account's entry).
+    /// is signed. The same for the empty list, which is an answer. THE
+    /// FAULT: something claimed there all the same (the hash of another
+    /// account's entry).
     #[test]
     fn a_network_with_no_checker_for_the_keys_type_is_said_to_have_none_and_nothing_is_claimed() {
         let k1_alone = table(&[holds(VERIFY_K1, K1_HOLDS)]);
@@ -935,8 +1054,7 @@ pub(crate) mod tests {
     /// WHERE THE NODE GAVE NO CHECKERS (a node of before the change knows
     /// no such path), that is said, in the node's own words, for a key no
     /// record holds, and nothing is claimed. THE FAULT: something claimed
-    /// where the table could not be read (the account's number, as before
-    /// the change).
+    /// where the list could not be read.
     #[test]
     fn where_the_node_gave_no_checkers_a_key_no_record_holds_is_refused_in_the_nodes_words() {
         assert_eq!(
@@ -952,10 +1070,10 @@ pub(crate) mod tests {
     #[test]
     fn where_the_node_gave_no_checkers_a_key_the_record_holds_is_claimed_all_the_same() {
         let key = r1(0x11);
-        let held = record_holding(&pem(&key), "verify-br1");
+        let held = record_holding(&pem(&key), "code B");
         assert_eq!(
             names_on(&held, Err(NO_SUCH_PATH.to_string()), &key),
-            Ok(number(VERIFY_BR1))
+            Ok(made_up("code B"))
         );
     }
 
@@ -969,9 +1087,9 @@ pub(crate) mod tests {
     fn the_log_says_at_which_place_of_the_record_the_checker_stood() {
         let (owner, active, prior) = (r1(0x11), r1(0x22), r1(0x33));
         let answer = record(
-            pair(&pem(&owner), "verify-br1"),
-            pair(&pem(&active), "verify-r1"),
-            vec![pair(&pem(&prior), "verify-br1")],
+            pair(&pem(&owner), "code B"),
+            pair(&pem(&active), "code A"),
+            vec![pair(&pem(&prior), "code B")],
         );
         assert_eq!(
             [logged(&answer, &owner), logged(&answer, &active), logged(&answer, &prior)],
@@ -988,7 +1106,7 @@ pub(crate) mod tests {
     /// key's type was claimed, which is the one thing it is read for.
     #[test]
     fn the_log_says_that_no_record_holds_the_key_where_none_does() {
-        let other = record_holding(&pem(&r1(0x55)), "verify-br1");
+        let other = record_holding(&pem(&r1(0x55)), "code B");
         assert_eq!(
             [logged(NO_RECORD, &r1(0x11)), logged(&other, &r1(0x11))],
             ["the claim's checker for alice: no record holds this key"; 2]
@@ -1083,7 +1201,7 @@ pub(crate) mod tests {
     /// read up to.
     #[test]
     fn a_record_of_another_shape_is_not_read_as_far_as_it_goes() {
-        let good = || pair(&pem(&r1(0x11)), "verify-r1");
+        let good = || pair(&pem(&r1(0x11)), "code A");
         let whole = packed(good(), good(), Vec::new());
         let not_the_record = || unread("the answer is not a value of the type the query selects");
         assert_eq!(
@@ -1293,9 +1411,9 @@ pub(crate) mod tests {
 
     /// THE ANSWERS THE RUNNING SERVICE GAVE ARE READ, BY THE TYPES THE
     /// MACRO GIVES, AS THE RECORDS THEY WERE WRITTEN FROM: all five of the
-    /// vector, each key with the 8 bytes beside it in their order, the
-    /// account with no record as none. THE FAULT: the same as above (an
-    /// answer is then no value of the type prepared here).
+    /// vector, each key with the hash beside it, its 32 bytes in their
+    /// order, the account with no record as none. THE FAULT: the same as
+    /// above (an answer is then no value of the type prepared here).
     #[test]
     fn the_vectors_answers_are_read_as_the_records_they_were_written_from() {
         use psio::graphql::prepared::Answer;
@@ -1424,20 +1542,25 @@ pub(crate) mod tests {
         json!({ "data": data }).to_string().into_bytes()
     }
 
-    /// The hash of some code whose id is `id`: those 8 bytes, then `fill`.
-    pub(crate) fn hash_of(id: [u8; 8], fill: u8) -> String {
-        let mut bytes = id.to_vec();
+    /// The hash, as `setcode` says one, of OTHER code that begins as the
+    /// code of `hash` does: that hash's first eight bytes, then `fill`.
+    /// (Two hashes are the same code only where all 32 bytes are the same.)
+    pub(crate) fn begins_as(hash: Checksum256, fill: u8) -> String {
+        let mut bytes = hash[..8].to_vec();
         bytes.resize(32, fill);
         bytes.iter().map(|byte| format!("{byte:02X}")).collect()
     }
 
-    /// A code's hash as `setcode` says one, and the id of that code: the
-    /// hash's first 8 bytes. (Its last 8: dc327aa4... are not.)
+    /// A code's hash as `setcode` says one ([`hash`] gives its 32 bytes).
     pub(crate) const A_HASH: &str =
         "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4";
-    pub(crate) const ITS_ID: &str = "8f434346648f6b96";
     /// The hash of a code row that holds no code.
     const NO_CODE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+    /// A hash whose first eight bytes are zero and whose other bytes are
+    /// not (the made-up one of doc/consensus/vectors/checkers.json's case
+    /// of that name): it names code as any other does.
+    pub(crate) const ZERO_FIRST: &str =
+        "00000000000000009d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
 
     fn shop() -> AccountNumber {
         AccountNumber::from_exact("shop").unwrap()
@@ -1446,13 +1569,13 @@ pub(crate) mod tests {
     /// What the claim of a piece of evidence names that names `account`,
     /// where alice signs: for her record `answer`, what the node gave for
     /// the checkers, and the row `setcode` gave for the account. The
-    /// claim's 8 bytes, or the refusal's words.
+    /// claim's 32 bytes, or the refusal's words.
     fn evidence_names_on(
         answer: &[u8],
         checkers: Result<Checkers, String>,
         account: AccountNumber,
         row: Value,
-    ) -> Result<[u8; 8], String> {
+    ) -> Result<Checksum256, String> {
         let codes = EvidenceCode::read(&[account], &code_answer(&[row]));
         StoredKeys::read(alice(), answer)
             .and_then(|stored| ForClaim::new(stored, checkers).evidence_checker(account, &codes))
@@ -1462,29 +1585,46 @@ pub(crate) mod tests {
 
     /// The same for `shop`, where alice has no record, on the tests'
     /// network ([`the_standard_checkers`]).
-    fn evidence_names(row: Value) -> Result<[u8; 8], String> {
+    fn evidence_names(row: Value) -> Result<Checksum256, String> {
         evidence_names_on(NO_RECORD, Ok(table(&the_standard_checkers())), shop(), row)
     }
 
     /// How each refusal of an account's code is said, of `shop`.
-    fn not_named(why: &str) -> Result<[u8; 8], String> {
+    fn not_named(why: &str) -> Result<Checksum256, String> {
         Err(format!("{why}: nothing was signed"))
     }
 
-    /// A PIECE OF EVIDENCE IS CLAIMED BY THE ID OF THE CODE ITS ACCOUNT
-    /// HOLDS: the first 8 bytes of the code's hash, in their order,
-    /// whichever case the hash's digits are written in. THE FAULT: the
-    /// account's number claimed (as before the change: a chain that takes a
-    /// claim by its code's id runs nothing for it), or other bytes of the
-    /// hash than its first 8.
+    /// A PIECE OF EVIDENCE IS CLAIMED BY THE HASH OF THE CODE ITS ACCOUNT
+    /// HOLDS: all 32 bytes, in the order the row's 64 digits give them,
+    /// whichever case the digits are written in. The expected bytes are
+    /// written out here, so that the test's own reading of digits is not
+    /// what it is held to. THE FAULT: the hash cut short (its first eight
+    /// bytes and zeros after them), or its bytes in another order.
     #[test]
-    fn a_piece_of_evidence_is_claimed_by_the_first_8_bytes_of_the_hash_of_its_accounts_code() {
+    fn a_piece_of_evidence_is_claimed_by_the_whole_hash_of_its_accounts_code() {
+        let whole: Checksum256 = [
+            0x8f, 0x43, 0x43, 0x46, 0x64, 0x8f, 0x6b, 0x96, 0xdf, 0x89, 0xdd, 0xa9, 0x01, 0xc5,
+            0x17, 0x6b, 0x10, 0xa6, 0xd8, 0x39, 0x61, 0xdd, 0x3c, 0x1a, 0xc8, 0x8b, 0x59, 0xb2,
+            0xdc, 0x32, 0x7a, 0xa4,
+        ];
         assert_eq!(
             [
                 evidence_names(code_row(A_HASH, 0)),
                 evidence_names(code_row(&A_HASH.to_lowercase(), 0)),
             ],
-            [Ok(id(ITS_ID)), Ok(id(ITS_ID))]
+            [Ok(whole), Ok(whole)]
+        );
+    }
+
+    /// A ROW WHOSE HASH BEGINS WITH EIGHT ZERO BYTES HOLDS CODE: only 32
+    /// zero bytes are a row without code. Evidence names it, whole. THE
+    /// FAULT: the first eight bytes of a row's hash looked at by themselves
+    /// (the account is then said to hold no code).
+    #[test]
+    fn a_code_row_whose_hash_begins_with_eight_zero_bytes_holds_code_and_is_named() {
+        assert_eq!(
+            evidence_names(code_row(ZERO_FIRST, 0)),
+            Ok(hash(ZERO_FIRST))
         );
     }
 
@@ -1501,7 +1641,7 @@ pub(crate) mod tests {
                 evidence_names(with(json!(["isVerify"]))),
                 evidence_names(with(json!(["allowSubjectiveMode"]))),
             ],
-            [Ok(id(ITS_ID)), Ok(id(ITS_ID)), Ok(id(ITS_ID))]
+            [Ok(hash(A_HASH)), Ok(hash(A_HASH)), Ok(hash(A_HASH))]
         );
     }
 
@@ -1517,8 +1657,8 @@ pub(crate) mod tests {
     }
 
     /// A ROW WITHOUT CODE (`setcode.setFlags` writes one for any number: its
-    /// hash is all zeros) is not named. THE FAULT: the 8 zero bytes of that
-    /// hash claimed as an id.
+    /// hash is 32 zero bytes) is not named. THE FAULT: the zero bytes of
+    /// that hash claimed.
     #[test]
     fn a_code_row_that_holds_no_code_is_not_named() {
         assert_eq!(
@@ -1561,24 +1701,38 @@ pub(crate) mod tests {
         );
     }
 
-    /// A ROW WHOSE HASH IS NO HASH could not be read. THE FAULT: an id made
-    /// of whatever the row gives as far as it goes (the first 16 characters
-    /// of a text that is no hash of 64 hex digits).
+    /// A ROW WHOSE HASH IS NO HASH could not be read: a text that is
+    /// shorter or longer than 64 characters, one with a character that is
+    /// no hex digit (in the first or in the second place of a byte), one
+    /// with a sign where a digit belongs, a row with no hash. THE FAULT: a
+    /// hash made of whatever the row gives as far as it goes; a sign taken
+    /// for a digit (a number's reader takes `+F` for 15).
     #[test]
     fn a_code_row_whose_hash_is_no_hash_is_not_read() {
         let unread = not_named(
             "the code shop holds could not be read from the network (its code row gives no hash of 64 hex digits)",
         );
         let longer = format!("{A_HASH}00");
-        let no_digit = format!("{}G", &A_HASH[..63]);
+        let no_digit_last = format!("{}G", &A_HASH[..63]);
+        let no_digit_first = format!("G{}", &A_HASH[1..]);
+        let signed = format!("+{}", &A_HASH[1..]);
         assert_eq!(
             [
                 evidence_names(code_row(&A_HASH[..16], 0)),
                 evidence_names(code_row(&longer, 0)),
-                evidence_names(code_row(&no_digit, 0)),
+                evidence_names(code_row(&no_digit_last, 0)),
+                evidence_names(code_row(&no_digit_first, 0)),
+                evidence_names(code_row(&signed, 0)),
                 evidence_names(json!({ "vmType": 0 })),
             ],
-            [unread.clone(), unread.clone(), unread.clone(), unread]
+            [
+                unread.clone(),
+                unread.clone(),
+                unread.clone(),
+                unread.clone(),
+                unread.clone(),
+                unread
+            ]
         );
     }
 
@@ -1643,7 +1797,7 @@ pub(crate) mod tests {
         asked: &[AccountNumber],
         answer: &[u8],
         account: AccountNumber,
-    ) -> Result<[u8; 8], String> {
+    ) -> Result<Checksum256, String> {
         for_claim("alice", NO_RECORD)
             .evidence_checker(account, &EvidenceCode::read(asked, answer))
             .map(|checker| bytes_of(&checker.claim(vec![7; 32])))
@@ -1655,8 +1809,8 @@ pub(crate) mod tests {
     /// row (an account with no code would be claimed with another's).
     #[test]
     fn each_account_is_read_from_its_own_row_of_the_answer() {
-        let other = hash_of(id("77a79e4eef215b72"), 0x11);
-        let answer = code_answer(&[code_row(A_HASH, 0), Value::Null, code_row(&other, 0)]);
+        let other = made_up("other code");
+        let answer = code_answer(&[code_row(A_HASH, 0), Value::Null, code_row(&hex(&other), 0)]);
         let asked = [
             shop(),
             mall(),
@@ -1669,19 +1823,19 @@ pub(crate) mod tests {
                 read_names(&asked, &answer, asked[2]),
             ],
             [
-                Ok(id(ITS_ID)),
+                Ok(hash(A_HASH)),
                 Err(
                     "mall has no code on this network: no evidence names it: nothing was signed"
                         .to_string()
                 ),
-                Ok(id("77a79e4eef215b72")),
+                Ok(other),
             ]
         );
     }
 
-    /// AN ACCOUNT THAT WAS NOT ASKED ABOUT has no id: none of another
-    /// account stands in. THE FAULT: the first row's id taken for whatever
-    /// account is looked up.
+    /// AN ACCOUNT THAT WAS NOT ASKED ABOUT has no hash: none of another
+    /// account stands in. THE FAULT: the first row's hash taken for
+    /// whatever account is looked up.
     #[test]
     fn an_account_that_was_not_asked_about_is_not_named() {
         let answer = code_answer(&[code_row(A_HASH, 0)]);
@@ -1732,23 +1886,50 @@ pub(crate) mod tests {
         );
     }
 
-    /// EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS ID: an account that holds
-    /// THE CODE A KEY CHECKER ACCOUNT OF THIS NETWORK HOLDS NOW is refused,
+    /// EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS CODE: an account that
+    /// holds THE CODE A KEY CHECKER ACCOUNT OF THIS NETWORK HOLDS NOW (the
+    /// same hash, in whichever case its row writes the digits) is refused,
     /// though it is another account, and the refusal names both accounts
-    /// and no id. THE FAULT: evidence decided by the account's name alone
+    /// and no hash. THE FAULT: evidence decided by the account's name alone
     /// (an app deploys a copy of a key checker's code under its own account,
     /// and its "proof" is then counted as an account's signature).
     #[test]
     fn evidence_whose_account_holds_the_code_of_a_key_checker_is_refused() {
         assert_eq!(
             [
-                evidence_names(code_row(&hash_of(id(R1_HOLDS), 0x11), 0)),
-                evidence_names(code_row(&hash_of(id(K1_HOLDS), 0x22), 0)),
+                evidence_names(code_row(R1_HOLDS, 0)),
+                evidence_names(code_row(&K1_HOLDS.to_uppercase(), 0)),
             ],
             [
                 not_named("shop holds the code verify-r1 checks the signatures of accounts with on this network: no evidence names it"),
                 not_named("shop holds the code verify-k1 checks the signatures of accounts with on this network: no evidence names it"),
             ]
+        );
+    }
+
+    /// THE SAME CODE IS THE SAME 32 BYTES. Code whose hash only BEGINS as
+    /// a key checker's does (the same first eight bytes, others after
+    /// them) is other code: no key's claim carries its hash, and evidence
+    /// names it, whole. So for the code a key checker of the network
+    /// holds, and for the code the sender's record holds beside a key. THE
+    /// FAULT, one for each: the network's hashes compared by their first
+    /// eight bytes; what stands beside a key compared so (an app's own
+    /// checker is refused as a copy of a key checker it is none of).
+    #[test]
+    fn code_whose_hash_only_begins_as_a_key_checkers_does_is_other_code_and_is_named() {
+        let near_the_networks = begins_as(hash(R1_HOLDS), 0x11);
+        let near_the_records = begins_as(made_up("code B"), 0x33);
+        assert_eq!(
+            [
+                evidence_names(code_row(&near_the_networks, 0)),
+                evidence_names_on(
+                    &record_holding(&pem(&r1(0x11)), "code B"),
+                    Ok(table(&the_standard_checkers())),
+                    shop(),
+                    code_row(&near_the_records, 0),
+                ),
+            ],
+            [Ok(hash(&near_the_networks)), Ok(hash(&near_the_records))]
         );
     }
 
@@ -1760,7 +1941,7 @@ pub(crate) mod tests {
     fn evidence_that_names_an_account_the_network_lists_as_a_key_checker_is_refused() {
         let newer = AccountNumber::from_exact("verify-new").unwrap();
         let mut listed = the_standard_checkers().to_vec();
-        listed.push(holds(newer, ITS_ID));
+        listed.push(holds(newer, A_HASH));
         assert_eq!(
             evidence_names_on(NO_RECORD, Ok(table(&listed)), newer, code_row(A_HASH, 0)),
             Err("verify-new checks the signatures of accounts on this network: no evidence names it: nothing was signed".to_string())
@@ -1769,16 +1950,16 @@ pub(crate) mod tests {
 
     /// ... AND THE CODE THE SENDER'S OWN RECORD HOLDS BESIDE A KEY, at
     /// whichever place of the record: a key's claim of that account could
-    /// carry that id, though no key checker of the network holds the code
-    /// now. (What a record says beside a key is read by
+    /// carry that hash, though no key checker of the network holds the
+    /// code now. (What a record says beside a key is read by
     /// [`ClaimChecker::of_record`], the one place that knows its form.)
     /// THE FAULT: only the network's list looked at; or only the record's
     /// owner and active keys (a prior owner key still signs for something).
     #[test]
     fn evidence_whose_accounts_code_the_senders_record_holds_beside_a_key_is_refused() {
-        // (The code of the id that alice's record names by "verify-br1":
-        // no checker of the tests' network holds it.)
-        let stored_with = code_row(&hash_of(number(VERIFY_BR1), 0x33), 0);
+        // (The code alice's record holds beside a key as "code B": no
+        // checker of the tests' network holds it.)
+        let stored_with = code_row(&hex(&made_up("code B")), 0);
         let (one, other) = (pem(&r1(0x11)), pem(&r1(0x22)));
         let at = |owner: &str, active: &str, priors: &[&str]| {
             let answer = record(
@@ -1803,21 +1984,21 @@ pub(crate) mod tests {
         };
         assert_eq!(
             [
-                at("verify-br1", "verify-r1", &[]),
-                at("verify-r1", "verify-br1", &[]),
-                at("verify-r1", "verify-r1", &["verify-k1", "verify-br1"]),
-                at("verify-r1", "verify-r1", &["verify-k1"]),
+                at("code B", "code A", &[]),
+                at("code A", "code B", &[]),
+                at("code A", "code A", &["code C", "code B"]),
+                at("code A", "code A", &["code C"]),
             ],
             [
                 checks("owner"),
                 checks("active"),
                 checks("prior owner"),
-                Ok(number(VERIFY_BR1)),
+                Ok(made_up("code B")),
             ]
         );
     }
 
-    /// WHERE THE NODE GAVE NO KEY CHECKERS, which ids a key's claim could
+    /// WHERE THE NODE GAVE NO KEY CHECKERS, which hashes a key's claim could
     /// carry is not known, and no evidence is signed for: that is said, in
     /// the node's words. THE FAULT: evidence taken there as if the network
     /// had no key checker (a copy of a key checker's code would pass on a

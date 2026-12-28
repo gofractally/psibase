@@ -116,9 +116,8 @@ class Line(delta_join_live.Live):
         wait('all are at a\'s head', lambda: min(n.head()[0] for n in nodes) >= a.head()[0] - 1, limit=180)
         peers = lambda: [n.status()['peers'] for n in nodes]
         self.check(peers() == line, 'the nodes are a line: %s have %s peers (%s: nothing else connects them)' % (', '.join(names), peers(), line))
-        mode = 'BftConsensus' if a_.consensus == 'bft' else 'CftConsensus'
-        a.api().push_action('producers', 'producers', 'setConsensus',
-                            {'consensus': {mode: {'producers': [{'name': n.name, 'auth': {'service': '', 'rawData': ''}} for n in nodes]}}})
+        # (the producers decide their set themselves: psinode.py, set_producers)
+        a.api().set_producers(names, 'bft' if a_.consensus == 'bft' else 'cft')
         wait('%d producers' % len(nodes), lambda: self.producers_are(a, names), limit=240)
         head = a.head()[0]
         wait('ten blocks under %d producers (%s)' % (len(nodes), a_.consensus), lambda: a.head()[0] >= head + 10, limit=180)

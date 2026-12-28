@@ -543,6 +543,14 @@ endfunction()
 #
 # A crate's manifest is also an input of the configure step: it decides
 # which crates the lists above are made from.
+#
+# ONE AT A TIME INTO A TARGET DIRECTORY. cargo lets one build at a time
+# into a target directory, and ninja would start every package of a
+# workspace at once: each would hold one of ninja's places while it waits
+# for cargo's lock, and steps that could run would have none. So the
+# packaging steps of one target directory are in a pool of their own, named
+# for the directory, which lets one run at a time.
+# tools/build-time/check-rust-services.py holds a configured build to it.
 function(cargo_psibase_package)
     cmake_parse_arguments(ARG "" "PATH;OUTPUT;TARGET_DIR" "DEPENDS" ${ARGN})
 
@@ -558,6 +566,14 @@ function(cargo_psibase_package)
     set(cargo-psibase ${PSIBASE_CARGO_PSIBASE})
     set(work-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-packages)
     set(stamp ${work-dir}/${TARGET_NAME}.stamp)
+
+    # The pool of this target directory (see above).
+    file(RELATIVE_PATH pool ${CMAKE_BINARY_DIR} ${ARG_TARGET_DIR})
+    string(MAKE_C_IDENTIFIER "cargo_${pool}" pool)
+    get_property(pools GLOBAL PROPERTY JOB_POOLS)
+    if(NOT "${pool}=1" IN_LIST pools)
+        set_property(GLOBAL APPEND PROPERTY JOB_POOLS ${pool}=1)
+    endif()
 
     # `cargo metadata` of a workspace is asked for once in a configure run:
     # the files of the workspaces already read are handed to the next call.
@@ -634,6 +650,7 @@ set(DATA [[${data}]])
             ${PSIBASE_TESTER_EXECUTABLE} psibase-tester
             ${ARG_DEPENDS}
         COMMENT "Packaging ${PACKAGE_NAME} with cargo-psibase"
+        JOB_POOL ${pool}
         VERBATIM
     )
     add_custom_target(${TARGET_NAME}_ext DEPENDS ${stamp})

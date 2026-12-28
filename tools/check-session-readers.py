@@ -4,7 +4,9 @@
 Who a request is from is read from its session by the transaction service
 (`RTransact::getSession`; `getUser`, which is its account; `lookupSession`,
 which is the session and whether a token the request carried was passed
-over). The session may have come as a token in the Authorization header,
+over; `getBoundSession`, which is the session of a bearer token with what
+an event socket keeps of the token, for x-events alone). The session may
+have come as a token in the Authorization header,
 which the sender put there and means, or as a cookie, which a browser adds
 to whatever any page of the network asks of the host. A session cookie that
 comes with a request naming another origin is therefore nobody, account or
@@ -85,7 +87,7 @@ import tempfile
 # Every action of the transaction service that answers with a session. A
 # read by a name that is not here is not seen at all: an action that is
 # added there is added here.
-NAMES = 'getSession|getUser|lookupSession'
+NAMES = 'getSession|getUser|lookupSession|getBoundSession'
 # A call, or the method's name in quotes. Not getUserConf, not a name that
 # only ends in one of these, and not the name given to a macro
 # (`method(getUser, request)`).
@@ -135,6 +137,14 @@ NAMED = [
      'account, told to the entering post (POST /common/enter), a route that takes the '
      'post from the sign-in page alone, which is another origin by design, and uses of '
      'what it is told only that there is an account'),
+    # The request that is read is built at the read, as for a token alone,
+    # and carries the token as a visitor's cookie: that is the cookie the
+    # question is about (gofractally/psibase#3532).
+    ('packages/user/CommonApi/src/CommonApi.cpp', 'after', 'return !session.visitor.empty();',
+     "a request built where it is read, whose one header is a visitor's cookie written "
+     "from the token of a form (POST /common/accept-session with `ifNoVisitor`): no "
+     "browser's cookie is in it and no session is read from it. Of the answer only whether "
+     'it names a visitor is taken, as yes or no, and nobody is served as anyone by it'),
 ]
 
 # From the repository's top. '*' crosses folders in a git pathspec.
@@ -365,6 +375,9 @@ def cases_on_lines():
          'auto found = to<RTransact>().lookupSession(std::move(credentials));\n'
          'user       = found.session.user;\n'
          'tokenPassedOver = found.bearerPassedOver || found.cookiePassedOver;', [None]),
+        ('the session of a bound token, as it comes (the fourth name)', ANYWHERE,
+         'auto bound = to<RTransact>().getBoundSession(request);\n'
+         'row->user  = bound.session.user.value_or(AccountNumber{});', [None]),
         ('held, but too far below to be about this read', ANYWHERE,
          'auto session = to<RTransact>().getSession(request);\n' + '\n' * HELD_LINES +
          'auto user = http_detail::sessionUser(session.user, session.bearer, request);', [None]),
@@ -467,6 +480,13 @@ def cases_on_lines():
          '    .target  = "/",\n'
          '    .headers = {{"authorization", "Bearer " + *request.token}},\n'
          '});', ['token']),
+        ('a token out of a message, with what an event socket keeps of it', ANYWHERE,
+         'return to<RTransact>().getBoundSession(HttpRequest{\n'
+         '    .host    = host,\n'
+         '    .method  = "GET",\n'
+         '    .target  = "/",\n'
+         '    .headers = {{"authorization", "Bearer " + token}},\n'
+         '});', ['token']),
         ('a token out of a form', ANYWHERE,
          'auto named = to<SystemService::RTransact>().getUser(\n'
          '    HttpRequest{.host    = request.host,\n'
@@ -487,6 +507,7 @@ def cases_on_lines():
          'bool getUserConf(psibase::AccountNumber account, uint8_t index);\n'
          'method(getUser, request),\n'
          'method(lookupSession, request),\n'
+         'method(getBoundSession, request),\n'
          'auto row = forgetSession(socket);', []),
     ]
     # The transaction service's own, and each named place by its own words
@@ -510,7 +531,9 @@ RULES_TAKEN_OUT = [
     ('a name that only ends in one of the reads\' names is no read', 'READ',
      re.compile(r'(?:%s)\s*\(|"(?:%s)"' % (NAMES, NAMES))),
     ('a read by the name lookupSession is a read', 'READ',
-     re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (('getSession|getUser',) * 2))),
+     re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (('getSession|getUser|getBoundSession',) * 2))),
+    ('a read by the name getBoundSession is a read', 'READ',
+     re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (('getSession|getUser|lookupSession',) * 2))),
     ('a read that is held passes', 'HELD', ()),
     ('held means within a few lines of the read', 'HELD_LINES', 1000),
     ('a read of a token alone passes', 'BEARER', re.compile(r'(?!)')),
@@ -602,6 +625,14 @@ def wrong_on_trees(scratch):
               'user       = found.session.user;\n'})))
     if status != 1 or ('%s:1: ' % path) not in said:
         wrong.append('a looked-up session taken as it comes in %s: exit %d, said: %s'
+                     % (path, status, said.strip()))
+    # ... and so is one whose only read is by the fourth, `getBoundSession`
+    path = 'packages/local/XBound/src/XBound.cpp'
+    status, said = checked(tree('raw-bound', dict(good, **{
+        path: 'auto bound = to<RTransact>().getBoundSession(request);\n'
+              'row->user  = bound.session.user.value_or(AccountNumber{});\n'})))
+    if status != 1 or ('%s:1: ' % path) not in said:
+        wrong.append('the session of a bound token taken as it comes in %s: exit %d, said: %s'
                      % (path, status, said.strip()))
     # An entry of the lists that no read matches: told, and exit 1
     for path in list(OWN)[:1] + [NAMED[0][0]]:

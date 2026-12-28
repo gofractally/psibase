@@ -55,8 +55,8 @@ namespace
       KeyPair              pair() const { return {pub, priv}; }
    };
 
-   // A key as the query service reports it. The id of the code that checks
-   // the key (`checker`, 8 bytes) is not asked for in this file:
+   // A key as the query service reports it. The hash of what checks the
+   // key (`checker`, 32 bytes) is not asked for in this file:
    // AuthSig-pql-test.cpp holds what is handed out for it. (`verifier`, an
    // account's name, is gone from the query.)
    struct KeyShown

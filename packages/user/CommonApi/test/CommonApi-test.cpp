@@ -1,7 +1,8 @@
 // GET /common/checkers (doc/consensus/claims-build.md, 3.4): the checkers
-// of this chain and the id of the code each holds now, as bytes: 16 for each
-// entry (the account's number, then the id) and nothing else, in the order of
-// the table of verifiers, answered to anybody and never out of a cache.
+// of this chain and the hash of what each holds now, as bytes: 40 for each
+// entry (the account's number, then the 32 bytes of the hash) and nothing
+// else, in the order of the table of verifiers, answered to anybody and
+// never out of a cache.
 //
 // What the SERVER must answer is held to doc/consensus/vectors/checkers.json:
 // each accepted case there that a server can be in (every account of it is
@@ -73,10 +74,10 @@ namespace
 
    struct Entry
    {
-      std::string account;  // the account's number, decimal
-      std::string codeId;   // 16 hex digits
+      std::string account;   // the account's number, decimal
+      std::string codeHash;  // 64 hex digits
    };
-   PSIO_REFLECT(Entry, account, codeId)
+   PSIO_REFLECT(Entry, account, codeHash)
    struct Case
    {
       std::string                       name;
@@ -101,26 +102,38 @@ namespace
       return AccountNumber{number};
    }
 
-   // A code hash that begins with `id` (hex): the rest is filled with bytes
-   // that are not zero, so that nothing of it can be read as "no code".
-   Checksum256 hashOf(std::string_view id)
+   // The hash an entry of the file gives, all 32 bytes of it.
+   Checksum256 hashOf(std::string_view text)
    {
-      auto bytes = unhex(id);
-      REQUIRE(bytes.size() == 8);
+      auto        bytes = unhex(text);
       Checksum256 hash;
+      REQUIRE(bytes.size() == hash.size());
       for (std::size_t i = 0; i < hash.size(); ++i)
-         hash[i] = i < 8 ? static_cast<std::uint8_t>(bytes[i]) : static_cast<std::uint8_t>(0xc0 + i);
+         hash[i] = static_cast<std::uint8_t>(bytes[i]);
       return hash;
    }
 
-   // 16 bytes: the account's number, little-endian, and the first 8 bytes of
-   // the code's hash, in order.
+   // A hash for a row that must not be listed: no byte of it is zero, so
+   // that nothing of it can be read as "nothing stored".
+   Checksum256 anotherHash()
+   {
+      Checksum256 hash;
+      for (std::size_t i = 0; i < hash.size(); ++i)
+         hash[i] = static_cast<std::uint8_t>(0xc0 + i);
+      return hash;
+   }
+
+   // The bytes of one entry
+   constexpr std::size_t entryBytes = 40;
+
+   // 40 bytes: the account's number, little-endian, and the 32 bytes of
+   // the hash, in order.
    void append(std::vector<char>& out, AccountNumber account, const Checksum256& hash)
    {
       for (int i = 0; i < 8; ++i)
          out.push_back(static_cast<char>(account.value >> (8 * i)));
-      for (int i = 0; i < 8; ++i)
-         out.push_back(static_cast<char>(hash[i]));
+      for (const auto byte : hash)
+         out.push_back(static_cast<char>(byte));
    }
 
    // What the rule says of the chain's own rows: an entry for each account
@@ -185,7 +198,7 @@ namespace
 // only, may be kept by a cache, cannot be read by a page of another origin,
 // lists an account in another place than the table's, lists an account of the
 // table this chain does not have (verify-384 here), or writes an entry in
-// another form than 16 bytes (a count in front, an id of another length).
+// another form than 40 bytes (a count in front, a hash cut short).
 TEST_CASE("common-api answers the chain's checkers to anybody, in the table's order")
 {
    DefaultTestChain t;
@@ -193,19 +206,20 @@ TEST_CASE("common-api answers the chain's checkers to anybody, in the table's or
    // The default chain: the three checkers the auth-sig package depends on,
    // and no verify-384.
    auto expected = fromRows(t);
-   REQUIRE(expected.size() == 3 * 16);
+   REQUIRE(expected.size() == 3 * entryBytes);
    REQUIRE(!t.kvGet<CodeRow>(CodeRow::db, codeKey(verifier::p384)).has_value());
 
    auto reply = ask(t);
    requireAnswer(reply);
    CHECK(hex(reply.body) == hex(expected));
-   // The accounts, in the table's order (the ids are whatever was built).
-   REQUIRE(reply.body.size() == 3 * 16);
+   // The accounts, in the table's order (the hashes are whatever was
+   // built).
+   REQUIRE(reply.body.size() == 3 * entryBytes);
    for (std::size_t i = 0; i < 3; ++i)
    {
       std::uint64_t account = 0;
       for (int b = 7; b >= 0; --b)
-         account = account << 8 | static_cast<unsigned char>(reply.body[16 * i + b]);
+         account = account << 8 | static_cast<unsigned char>(reply.body[entryBytes * i + b]);
       CHECK(AccountNumber{account} == table[i]);
    }
 
@@ -225,9 +239,9 @@ TEST_CASE("common-api answers the chain's checkers to anybody, in the table's or
       REQUIRE(row->codeHash != Checksum256{});
       auto after = ask(t);
       requireAnswer(after);
-      CHECK(after.body.size() == 2 * 16);
+      CHECK(after.body.size() == 2 * entryBytes);
       CHECK(hex(after.body) == hex(fromRows(t)));
-      CHECK(hex(after.body) == hex(std::span<const char>{expected}.first(2 * 16)));
+      CHECK(hex(after.body) == hex(std::span<const char>{expected}.first(2 * entryBytes)));
    }
 
    // Fails when a name of the table is taken for a checker: anybody can
@@ -254,7 +268,7 @@ TEST_CASE("common-api answers the chain's checkers to anybody, in the table's or
       auto after = ask(t);
       requireAnswer(after);
       // k1, r1, 384: br1 lost its flag above
-      REQUIRE(after.body.size() == 3 * 16);
+      REQUIRE(after.body.size() == 3 * entryBytes);
       CHECK(hex(after.body) == hex(fromRows(t)));
       // (the two changes above were of one block, which asking ended)
       settle(t);
@@ -264,18 +278,18 @@ TEST_CASE("common-api answers the chain's checkers to anybody, in the table's or
                   .succeeded());
       auto all = ask(t);
       requireAnswer(all);
-      REQUIRE(all.body.size() == 4 * 16);
+      REQUIRE(all.body.size() == 4 * entryBytes);
       CHECK(hex(all.body) == hex(fromRows(t)));
       // br1 is third, before 384, though it became a checker after it
-      CHECK(hex(std::span<const char>{all.body}.subspan(32, 8)) ==
-            hex(std::span<const char>{expected}.subspan(32, 8)));
+      CHECK(hex(std::span<const char>{all.body}.subspan(2 * entryBytes, 8)) ==
+            hex(std::span<const char>{expected}.subspan(2 * entryBytes, 8)));
    }
 }
 
 // Held to the vector file. Each accepted case a server can be in is made the
 // chain's state by writing the code rows of the table's accounts as they
-// are (a test's own write between blocks: the ids of the file are of code
-// this build does not have), and the answer is the case's bytes.
+// are (a test's own write between blocks: the hashes of the file are of
+// bytes this build does not have), and the answer is the case's bytes.
 //
 // An account of the table that the case does not list is given a row that
 // fails the test in ONE way, a different one from case to case and account
@@ -318,21 +332,21 @@ TEST_CASE("common-api answers the bytes of doc/consensus/vectors/checkers.json")
          if (listed != c.entries->end())
          {
             row.flags    = CodeRow::isVerify;
-            row.codeHash = hashOf(listed->codeId);
+            row.codeHash = hashOf(listed->codeHash);
          }
          else
          {
             switch ((which + place) % 3)
             {
                case 0:  // code, and no flag
-                  row.codeHash = hashOf("93a44bbb96c75121");
+                  row.codeHash = anotherHash();
                   break;
                case 1:  // the flag, and no code
                   row.flags = CodeRow::isVerify;
                   break;
                default:  // the flag and code, of another kind of machine
                   row.flags    = CodeRow::isVerify;
-                  row.codeHash = hashOf("93a44bbb96c75121");
+                  row.codeHash = anotherHash();
                   row.vmType   = 1;
                   break;
             }
@@ -349,7 +363,9 @@ TEST_CASE("common-api answers the bytes of doc/consensus/vectors/checkers.json")
       CHECK(hex(reply.body) == c.packed);
       ++served;
    }
-   // The empty list, one entry, the three defaults, and all four with two
-   // accounts holding one code: a file that lost them tests nothing.
-   CHECK(served == 4);
+   // The empty list, one entry, the three defaults, all four with two
+   // accounts holding one hash, and the three with a hash whose first
+   // eight bytes are zero (a row a server lists as any other: no part of a
+   // hash is read by itself). A file that lost them tests nothing.
+   CHECK(served == 5);
 }

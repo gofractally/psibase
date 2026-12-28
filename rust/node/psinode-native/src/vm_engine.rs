@@ -20,9 +20,7 @@ use psizam::engine::{
 use std::sync::OnceLock;
 
 /// C++ `setCode` (`VmEngine.cpp:138-166`): gives an account that has none
-/// its code. Used by the genesis action only. The code's id is bound as
-/// it is when a service stores code (native table 31), and the first
-/// block is refused where the binding rule refuses.
+/// its code. Used by the genesis action only.
 pub fn set_code(
     database: &Database,
     service: AccountNumber,
@@ -47,7 +45,6 @@ pub fn set_code(
     account.vmVersion = vm_version;
     database.kv_put(CodeRow::DB, &account.key(), &account)?;
 
-    crate::native_functions::bind_code(database, &code_hash)?;
     let key = nt::code_by_hash_key(&code_hash, vm_type, vm_version);
     let code_obj = match database.kv_get::<CodeByHashRow, _>(CodeByHashRow::DB, &key)? {
         Some(existing) => existing,
@@ -289,7 +286,7 @@ impl WasmCache {
             claim_engines_unmade: None,
         })
     }
-    /// THE CACHE A RUN OF VERIFY CODE NAMED BY ITS ID IS COMPILED AND RUN
+    /// THE CACHE A RUN OF VERIFY CODE NAMED BY ITS HASH IS COMPILED AND RUN
     /// ON, whichever cache its thread has (doc/consensus/claims-build.md,
     /// 4.4): the engines that count a claim's gas, on which a run has the
     /// gas it was given and no other. One rule for the check of a
