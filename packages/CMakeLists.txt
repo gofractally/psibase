@@ -148,10 +148,26 @@ add_subdirectory(user)
 add_subdirectory(psibase_tests)
 
 if(DEFINED IS_WASM)
+    # psibase_tests holds nothing but the tests' services and programs:
+    # built by the target wasm-tests, not by the default build
+    # (wasm/CMakeLists.txt).
+    wasm_test_only_directory(psibase_tests)
+    # One test service stays in the default build: MockTransact. The
+    # consensus tests of the node written in C++ (libraries/net/test) boot
+    # their chains with MockTransact.wasm, and their entries are not given
+    # the fixture wasm-tests.
+    if(TARGET MockTransact)
+        set_target_properties(MockTransact PROPERTIES EXCLUDE_FROM_ALL OFF)
+    endif()
+
     add_sys_cargo_psibase_test(AuthDyn)
     add_sys_cargo_psibase_test(Credentials)
     add_sys_cargo_psibase_test(StagedTx)
     add_sys_cargo_psibase_test(VirtualServer)
+    # Its tests give a chain two test services of this build, Nest.wasm and
+    # MockCpuLimit.wasm (service/src/tests/call_limits.rs, differential.rs).
+    set_tests_properties(rs-test-VirtualServer PROPERTIES
+        FIXTURES_REQUIRED "cargo-psibase-system-tests;wasm-tests")
     # Shared accounts (gofractally/psibase#2536): the basic auth service
     # (members with levels, proposals, the unsigned send, the definer's
     # door, its queries) and the registry of roles.
