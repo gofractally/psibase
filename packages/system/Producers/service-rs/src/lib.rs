@@ -932,11 +932,20 @@ pub mod service {
     // (`Consensus::listed`), and of no account. Said here for the sake
     // of whoever registers: a key under other code could never be
     // seated, and its account would learn it only at its admission.
+    //
+    // IN A CHAIN'S FIRST BLOCK THERE IS NO RECORD TO ASK, and nothing is
+    // asked. No producers are in office (what `setProducers` knows the
+    // first block by), and the node writes the list of the chain's
+    // verify code at that block's end: a record that lists nothing
+    // would refuse every key, and no first set could have one. What a
+    // first block seats is the node's to hold to its rule.
     fn check_listed(claim: &Claim) {
+        let status = get_status();
+        if producers_of(&status.consensus.current.data).is_empty() {
+            return;
+        }
         check(
-            record_to_come(&get_status())
-                .listed(&claim.verifier)
-                .is_some(),
+            record_to_come(&status).listed(&claim.verifier).is_some(),
             "a producer's claim names code the consensus does not list",
         );
     }
