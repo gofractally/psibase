@@ -507,7 +507,6 @@ LISTED = together(
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
         packages/user/Relay/live/two-chains.sh
-        rust/node/psinode-config/capture/log_capture.py
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
         rust/node/psinode-native/tests/data/index-block-vectors.txt
@@ -525,8 +524,6 @@ LISTED = together(
         doc/consensus/claims.md
         doc/consensus/cpp-follows.md
         doc/consensus/tail-calls.md
-        doc/src/development/front-ends/reference/external.md
-        tools/schema-docs/page/tokens.client.schema.graphql
     '''),
     listed(SET, 'none', STAYS, '''
         rust/node/psinode-options/capture/config_check.py  service, then rawData=1
@@ -546,6 +543,7 @@ LISTED = together(
         programs/psinode/tests/test_signer_claims.py  "service": "verify-=1  service, then rawData=1
         programs/psinode/tests/test_snapshot.py  verifier_for_key_type=2
         programs/psinode/tests/test_vault.py  verifier_for_key_type=1
+        rust/node/psinode-config/capture/log_capture.py  "service": "verify-=1
     ''', why=KEY_ASKED),
     listed(SET, 'none', STAYS, '''
         tools/schema-docs/page/docs.js  code id=1
@@ -595,6 +593,7 @@ LISTED = together(
         rust/node/psizam/tests/engine.rs  8 bytes or 16 hex beside code=2
         rust/psibase/src/app_deploy.rs  8 bytes or 16 hex beside code=1
         rust/psibase/src/native_tables.rs  8 bytes or 16 hex beside code=1
+        tools/schema-docs/page/tokens.client.schema.graphql  8 bytes=1
         tools/check-stored-modules.py  8 bytes or 16 hex beside code=2
     ''', why=WIDE_OF),
     listed(SET, 'none', STAYS, '''
