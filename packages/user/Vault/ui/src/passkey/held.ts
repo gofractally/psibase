@@ -71,6 +71,11 @@ export interface Facts {
 interface Payload extends Facts {
     root: string;
     chainId: string;
+    /**
+     * What was given was the account's secret key, typed, and no passkey (passkey.ts `Unlocked.byKey`): kept with the
+     * root, which cannot say it. Not a fact a caller gives (`Facts`): it is what `unlockWith` said.
+     */
+    byKey?: true;
 }
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -180,7 +185,7 @@ const isPayload = (read: Partial<Payload>): read is Payload =>
 
 /** What was kept, from its opened bytes. */
 const keptOf = (plain: Uint8Array, until: number): Kept => {
-    const { root: rootHex, chainId: chainHex, ...facts } = JSON.parse(new TextDecoder().decode(plain)) as Payload;
+    const { root: rootHex, chainId: chainHex, byKey, ...facts } = JSON.parse(new TextDecoder().decode(plain)) as Payload;
     const root = unhex(rootHex);
     const chainId = unhex(chainHex);
     const secret = guestSecret(chainId, root);
@@ -189,6 +194,8 @@ const keptOf = (plain: Uint8Array, until: number): Kept => {
         root,
         guest: { publicKey: publicKeyHex(secret), secret },
         credentialId: facts.credentialId,
+        // (Said only where the sealed payload says it: read in one place, ops.ts `openedByKey`.)
+        ...(byKey === true ? { byKey: true as const } : {}),
         userId: facts.userId,
         notes: facts.notes,
         notesWritten: facts.notesWritten,
@@ -229,6 +236,7 @@ export const sealHeld = async (unlocked: Unlocked, facts: Omit<Facts, "credentia
         notes: unlocked.notes,
         notesWritten: unlocked.notesWritten,
         ...facts,
+        ...(unlocked.byKey === true ? { byKey: true as const } : {}),
     };
     const plain = new TextEncoder().encode(JSON.stringify(payload));
     try {

@@ -20,7 +20,6 @@ import {
     type Suite,
     bip32Derive,
     bip32Master,
-    derivedSecret,
     erasableSubSeed,
     fixedSubSeed,
     serviceSecret,
@@ -299,10 +298,5 @@ export class Keys {
         return seed.startsWith(IMPORTED)
             ? this.importedPhrase(owner, seed)
             : phraseOf(this.subSeed(owner, seed));
-    }
-
-    /** Bytes for the owner's own use, from a sub-seed and a label. */
-    deriveSecret(owner: string, seed: string, label: string, length: number): Uint8Array {
-        return derivedSecret(this.subSeed(owner, seed), label, length);
     }
 }

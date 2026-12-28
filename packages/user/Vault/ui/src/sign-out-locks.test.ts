@@ -36,7 +36,7 @@ import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
-import { activeSecret, exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { activeSecret, exportedKeyPem, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import type { Adopted } from "./passkey/wire";
 import type { VaultRecord } from "./store";
 import { openVault } from "./vault.testkit";
@@ -147,7 +147,7 @@ const NEW_PASSKEY = 0x2b;
 /** The account's signing key as the passkey `secret` makes it, its keys' numbers being an account's first. */
 const signingKey = (secret: number, account = ACCOUNT): PrivateKey => ({
     curve: "k1",
-    secret: activeSecret(CHAIN, rootFrom(CHAIN, new Uint8Array(64).fill(secret)), accountNumber(account), 0n, 0n),
+    secret: activeSecret(CHAIN, rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(secret))), accountNumber(account), 0n, 0n),
 });
 
 /**
@@ -157,7 +157,7 @@ const signingKey = (secret: number, account = ACCOUNT): PrivateKey => ({
  */
 const signIn = async (place: Place, secret: number, account = ACCOUNT): Promise<Adopted["vault"]> => {
     at(place);
-    const used = { credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" as const };
+    const used = { credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(32).fill(secret), secretIs: "answer" as const };
     const { handle } = await place.ops.holdAndDescribe(await place.passkey.unlockWith(used));
     return ((await place.ops.passkeyOp({ op: "pk/adopt", handle, account, ownerSeq: "0", activeSeq: "0" })) as Adopted).vault;
 };
@@ -216,7 +216,7 @@ const vaultOfOtherChain = async (own: Place): Promise<Place> => {
     node = OTHER_CHAIN;
     const moved = await open("own", own.kept);
     const n = accountNumber(ACCOUNT);
-    const root = rootFrom(OTHER_CHAIN, new Uint8Array(64).fill(PASSKEY));
+    const root = rootOfSeed(OTHER_CHAIN, seedOf(OTHER_CHAIN, new Uint8Array(32).fill(PASSKEY)));
     // (A first vault: its passkey was found to be the account's.)
     await openVault(moved.session, moved.store, ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(OTHER_CHAIN, root, n), foundOwn: true });
     node = CHAIN;
@@ -516,7 +516,7 @@ describe("FRAMES KEPT APART: the frame that is told of a sign-out does not reach
 // (keystore.ts `forgetStaleKeys`, store.ts `lockOpenedBefore`), before it looks at any key.
 describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF, a signing key of the account's own kept beside it or none", () => {
     /** What a use of the passkey `secret` is, as the vault's passkey page has it. */
-    const usedOf = (secret: number) => ({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" as const });
+    const usedOf = (secret: number) => ({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(32).fill(secret), secretIs: "answer" as const });
     /**
      * AN UNLOCK OF THE ACCOUNT'S VAULT, BEGUN in `own`: what it holds itself to is read here (passkey/ops.ts
      * `unlockBegins`, which is what `beginUnlock` reads for the vault's passkey page), and `open` is the opening held
@@ -610,7 +610,7 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
     it("A VAULT THAT IS OPEN SINCE BEFORE AN OPENING WAS STAMPED (its record has no stamp) does not stand, though nobody signed out: the first page of the vault that starts locks it, ONCE. The passkey opens it again, and it then stays open", async () => {
         const own = await open("own");
         const n = accountNumber(ACCOUNT);
-        const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
+        const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(PASSKEY)));
         await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n), foundOwn: true });
         stampTakenOut(own);
         // (The account's epoch reads 1, as its first reader makes it.)
@@ -638,7 +638,7 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
     it("AN OPENING WITH NO STAMP IS NOT WRITTEN AGAIN (it was written before an opening was stamped, and no page's start has locked it yet): a phrase is brought in, which keeps the vault's opening again. The phrase is kept, and the opening that is there stays byte for byte as it was, for the next page's start to lock", async () => {
         const own = await open("own");
         const n = accountNumber(ACCOUNT);
-        const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
+        const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(PASSKEY)));
         await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { fresh: true, derived: vaultSecretOf(CHAIN, root, n), foundOwn: true });
         stampTakenOut(own);
         /** The opening as the record keeps it: its nonce and its sealed bytes (a new sealing has a new nonce), and its stamp. */

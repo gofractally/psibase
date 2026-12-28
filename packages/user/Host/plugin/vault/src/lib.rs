@@ -169,13 +169,6 @@ impl Keys for HostVault {
             text(&value, "ticket")?
         ))
     }
-
-    fn derive_secret(seed: String, label: String, length: u32) -> Result<String, Error> {
-        text(
-            &ask(json!({ "op": "derive-secret", "seed": seed, "label": label, "length": length }))?,
-            "secret",
-        )
-    }
 }
 
 bindings::export!(HostVault with_types_in bindings);

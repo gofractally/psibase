@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
-import { activeSecret, exportedKeyPem, ownerSecret, publicKeyHex, rootFrom, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
+import { activeSecret, exportedKeyPem, ownerSecret, publicKeyHex, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
 import { userIdFor } from "../passkey/labels";
 import type { VaultRecord } from "../store";
 import { openVault } from "../vault.testkit";
@@ -36,7 +36,7 @@ const N = accountNumber("alice");
 /** What a passkey makes from: one that makes alice's keys, and the visitor's own, which makes none of hers. */
 const HERS = 0x2a;
 const VISITORS = 0x2b;
-const rootOf = (secret: number) => rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+const rootOf = (secret: number) => rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(secret)));
 
 /** An element of the page, as far as the page's script uses one. */
 interface Played {
@@ -110,7 +110,7 @@ const heldFrom = async (secret: number, saysAlice = false) => {
     const passkeys = await import("../passkey/passkey");
     const { holdAndDescribe } = await import("../passkey/ops");
     const says = saysAlice ? { userId: userIdFor("alice", bytesToHex(CHAIN), true) } : {};
-    return (await holdAndDescribe(await passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey", ...says }))).handle;
+    return (await holdAndDescribe(await passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(32).fill(secret), secretIs: "answer", ...says }))).handle;
 };
 /** A key brought in for alice from a key file is kept in this storage, as the vault keeps one it is handed with her name: no vault of hers beside it. */
 const keyBroughtIn = async () => {

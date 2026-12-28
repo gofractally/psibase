@@ -28,7 +28,7 @@ import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { ERASABLE, IMPORTED } from "./core";
 import { accountNumber, stateKey } from "./derive";
 import { ownUnlockSays } from "./opened-with-words";
-import { activeSecret, exportedKeyPem, ownerSecret, publicKeyHex, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { activeSecret, exportedKeyPem, ownerSecret, publicKeyHex, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { userIdFor } from "./passkey/labels";
 import type { VaultRecord } from "./store";
 import { openVault } from "./vault.testkit";
@@ -70,7 +70,7 @@ afterEach(() => {
 
 /** What a passkey makes for `account`: its vault's wrap key and P, as passkey/ops.ts `openVaultWith` makes them. */
 const passkey = (secret: number, account: string) => {
-    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+    const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(secret)));
     const n = accountNumber(account);
     return { key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
 };
@@ -261,13 +261,13 @@ const openingEnded = (run: Promise<unknown>): Promise<unknown> =>
 const used = (secret: number, says?: string) =>
     passkeys.unlockWith({
         credentialId: new Uint8Array(16).fill(secret),
-        secret: new Uint8Array(64).fill(secret),
-        secretIs: "passkey",
+        secret: new Uint8Array(32).fill(secret),
+        secretIs: "answer",
         ...(says ? { userId: userIdFor(says, bytesToHex(CHAIN)) } : {}),
     });
 /** The chain's record of alice, her keys being those the passkey `secret` makes (passkey/whose.ts reads it). */
 const chainNaming = (secret: number) => {
-    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+    const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(secret)));
     const n = accountNumber("alice");
     return { owner: { key: publicKeyHex(ownerSecret(CHAIN, root, n, 0n)), seq: 0n }, active: { key: publicKeyHex(activeSecret(CHAIN, root, n, 0n, 0n)), seq: 0n } };
 };

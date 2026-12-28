@@ -1,7 +1,8 @@
 //! The suite-3 derivation (`psibase_vault::derivation`) against vectors made
-//! apart from it: `packages/user/Vault/vectors/derivation-v3.json`, written
-//! by a script of Python's standard library alone (hashlib and plain
-//! big-integer curve arithmetic), and read by the browser vault's tests too
+//! apart from it: `packages/user/Vault/vectors/derivation-v3.json`, all of
+//! it written by a script of Python's standard library alone (hashlib, its
+//! own base58 and plain big-integer curve arithmetic), and read by the
+//! browser vault's tests too
 //! (`packages/user/Vault/ui/src/passkey/derivation-v3.test.ts`). Every
 //! public key here is made by a curve library from the private key this
 //! crate derives, so a vector that matches holds the hash chain, the
@@ -103,10 +104,14 @@ fn the_vectors_are_of_this_suite_and_these_key_types() {
         ("vaultWrap", d::purpose::VAULT_WRAP),
         ("vaultSecret", d::purpose::VAULT_SECRET),
         ("typeSeed", d::purpose::TYPE_SEED),
+        ("seed", d::purpose::SEED),
     ] {
         assert_eq!(purposes[name], purpose, "{name}");
     }
-    assert_eq!(purposes.as_object().unwrap().len(), 9);
+    assert_eq!(d::purpose::SEED, 11);
+    assert_eq!(purposes.as_object().unwrap().len(), 10);
+    // (10 is reserved: no purpose here has it.)
+    assert!(purposes.as_object().unwrap().values().all(|p| p != 10));
     // A key type's label is the account number of its verify service, as
     // every other program computes an account's number.
     let verifiers = v["verifiers"].as_object().unwrap();
@@ -133,20 +138,14 @@ fn each_case_the_root_the_seeds_and_each_seeds_key_of_each_type() {
             "{name}"
         );
         let secret: [u8; 64] = fixed(&case["secret"]);
-        let root = d::passkey_root(&chain, &secret);
+        let root = d::root_from(&chain, &secret);
         assert_eq!(hex(&root), case["root"], "{name}: root");
-        // The secret key shown for the root is the root; typed back, it is
-        // that root. W is in neither.
-        let shown = d::exported_secret_key(&root);
-        assert_eq!(shown, case["secretKey"].as_str().unwrap(), "{name}");
-        assert_ne!(shown, case["secret"].as_str().unwrap(), "{name}");
-        assert_eq!(d::typed_secret_key(&shown), Some(root), "{name}");
         check_below(name, case, &chain, &root);
     }
 }
 
-/// What a root makes on one network, against one of the file's `cases` or
-/// `secretKeys`.
+/// What a root makes on one network, against one of the file's `cases`,
+/// `passkeys` or `secretKeys`.
 fn check_below(name: &str, case: &Value, chain: &[u8; 32], root: &[u8; 64]) {
     let account = number(&case["accountNumber"]);
     {
@@ -215,78 +214,218 @@ fn check_below(name: &str, case: &Value, chain: &[u8; 32], root: &[u8; 64]) {
     }
 }
 
-/// A SECRET KEY TYPED IN PLACE OF A PASSKEY IS THE ROOT of the network it is
-/// typed on: the file's `secretKeys`, each a key as a person types it and
-/// what its 64 bytes, used as the root as they are, make there.
+/// From a network's seed: the seed as it is written, W, the root, and what
+/// the root makes there. One of the file's `passkeys` or `secretKeys`.
+fn check_from_seed(name: &str, case: &Value, chain: &[u8; 32], seed: &[u8; 32]) {
+    assert_eq!(hex(seed), case["seed"], "{name}: seed");
+    assert_eq!(
+        d::exported_secret_key(seed).as_deref(),
+        case["secretKey"].as_str(),
+        "{name}: the seed as it is written"
+    );
+    let w = d::widened(seed);
+    assert_eq!(hex(&w), case["secret"], "{name}: W");
+    assert_eq!(
+        hex(&d::root_from(chain, &w)),
+        case["root"],
+        "{name}: root of W"
+    );
+    let root = d::root_of_seed(chain, seed);
+    assert_eq!(hex(&root), case["root"], "{name}: root of the seed");
+    assert_eq!(
+        psibase_names::account_number_from_str(case["account"].as_str().unwrap()),
+        number(&case["accountNumber"]),
+        "{name}"
+    );
+    check_below(name, case, chain, &root);
+}
+
+/// A passkey's answer, this network's seed of it, the seed written as a
+/// secret key, W, the root and what the root makes: the file's `passkeys`.
 #[test]
-fn a_secret_key_typed_is_the_root_of_the_network_it_is_typed_on() {
+fn a_passkeys_answer_its_seed_the_seed_written_w_the_root_and_what_it_makes() {
+    let v = vectors();
+    let passkeys = v["passkeys"].as_array().unwrap();
+    assert!(passkeys.len() >= 3);
+    for p in passkeys {
+        let name = p["name"].as_str().unwrap();
+        let chain: [u8; 32] = fixed(&p["chainId"]);
+        let answer: [u8; 32] = fixed(&p["answer"]);
+        let seed = d::passkey_seed(&chain, &answer);
+        check_from_seed(name, p, &chain, &seed);
+    }
+}
+
+/// One passkey on two networks has two seeds, so two secret keys, two roots
+/// and other keys: a key that leaks is of one network.
+#[test]
+fn one_passkey_on_two_networks_has_two_seeds_and_two_secret_keys() {
+    let v = vectors();
+    let (here, there) = (&v["passkeys"][0], &v["passkeys"][1]);
+    assert_eq!(here["answer"], there["answer"]);
+    let answer: [u8; 32] = fixed(&here["answer"]);
+    let (chain_here, chain_there): ([u8; 32], [u8; 32]) =
+        (fixed(&here["chainId"]), fixed(&there["chainId"]));
+    assert_ne!(chain_here, chain_there);
+    let (seed_here, seed_there) = (
+        d::passkey_seed(&chain_here, &answer),
+        d::passkey_seed(&chain_there, &answer),
+    );
+    assert_ne!(seed_here, seed_there);
+    assert_ne!(seed_here, answer);
+    let (shown_here, shown_there) = (
+        d::exported_secret_key(&seed_here).unwrap(),
+        d::exported_secret_key(&seed_there).unwrap(),
+    );
+    assert_eq!(shown_here, here["secretKey"].as_str().unwrap());
+    assert_eq!(shown_there, there["secretKey"].as_str().unwrap());
+    assert_ne!(shown_here, shown_there);
+    // The key shown here, typed there, is a seed there: not the passkey's.
+    let strayed = d::typed_secret_key(&shown_here).expect("a secret key");
+    assert_eq!(strayed, seed_here);
+    let strayed_root = d::root_of_seed(&chain_there, &strayed);
+    assert_ne!(hex(&strayed_root), there["root"].as_str().unwrap());
+    assert_ne!(hex(&strayed_root), here["root"].as_str().unwrap());
+}
+
+/// A SECRET KEY TYPED IN PLACE OF A PASSKEY HOLDS THE SEED of the network it
+/// is typed on: the file's `secretKeys`, each a key as a person types it and
+/// what its 32 bytes, used as the seed as they are, make there.
+#[test]
+fn a_secret_key_typed_holds_the_seed_of_the_network_it_is_typed_on() {
     let v = vectors();
     let keys = v["secretKeys"].as_array().unwrap();
-    assert!(keys.len() >= 3);
-    let mut pasted = 0;
+    assert!(keys.len() >= 4);
+    let (mut pasted, mut older) = (0, 0);
     for case in keys {
         let name = case["name"].as_str().unwrap();
         let chain: [u8; 32] = fixed(&case["chainId"]);
         let typed = case["typed"].as_str().unwrap();
-        let root = d::typed_secret_key(typed).unwrap_or_else(|| panic!("{name}: a secret key"));
-        assert_eq!(
-            hex(&root),
-            case["root"],
-            "{name}: the typed bytes are the root"
-        );
-        assert_eq!(case["root"], case["secretKey"], "{name}");
-        // Shown again, it is the key that was typed, as a key is written.
-        assert_eq!(
-            d::exported_secret_key(&root),
-            case["secretKey"].as_str().unwrap(),
+        let seed = d::typed_secret_key(typed)
+            .unwrap_or_else(|why| panic!("{name}: not read as a secret key: {}", why.name()));
+        check_from_seed(name, case, &chain, &seed);
+        pasted += usize::from(typed.contains(' '));
+        older += usize::from(typed.len() == 51 && typed.starts_with('5'));
+        // Written again it is the one form a key is written in.
+        let written = case["secretKey"].as_str().unwrap();
+        assert_eq!(written.len(), 52, "{name}");
+        assert!(
+            written.starts_with('K') || written.starts_with('L'),
             "{name}"
         );
-        pasted += usize::from(typed != case["secretKey"].as_str().unwrap());
-        assert_eq!(
-            psibase_names::account_number_from_str(case["account"].as_str().unwrap()),
-            number(&case["accountNumber"]),
-            "{name}"
-        );
-        check_below(name, case, &chain, &root);
     }
     assert!(pasted >= 1, "no key is as a person pastes it");
+    assert!(older >= 1, "no key is in the older form");
 
-    // The same key typed on two networks: the same root (it is the root),
-    // and other keys on each.
-    let (here, there) = (&keys[0], &keys[1]);
-    assert_eq!(here["typed"], there["typed"]);
-    assert_ne!(here["chainId"], there["chainId"]);
-    assert_eq!(
-        d::typed_secret_key(here["typed"].as_str().unwrap()),
-        d::typed_secret_key(there["typed"].as_str().unwrap())
-    );
-    assert_eq!(here["root"], there["root"]);
-    assert_ne!(here["ownerSeed"], there["ownerSeed"]);
+    // A passkey's secret key typed where it was shown is the passkey's own
+    // seed and root there; typed on another network it is the same seed and
+    // neither network's root of the passkey.
+    let (here, there) = (&v["passkeys"][0], &v["passkeys"][1]);
+    assert_eq!(keys[0]["typed"], here["secretKey"]);
+    assert_eq!(keys[0]["chainId"], here["chainId"]);
+    assert_eq!(keys[0]["root"], here["root"]);
+    assert_eq!(keys[1]["typed"], here["secretKey"]);
+    assert_eq!(keys[1]["chainId"], there["chainId"]);
+    assert_eq!(keys[1]["seed"], here["seed"]);
+    assert_ne!(keys[1]["root"], here["root"]);
+    assert_ne!(keys[1]["root"], there["root"]);
 }
 
-/// A passkey's answer on two networks is two different roots, so two
-/// different secret keys: the key shown on one is not the passkey's root on
-/// the other.
+/// What is typed and is no secret key is read as none, each for its reason:
+/// the file's `refused`.
 #[test]
-fn a_passkeys_secret_key_is_of_one_network() {
+fn what_is_typed_and_is_no_secret_key_is_refused_for_its_reason() {
     let v = vectors();
-    let keys = v["secretKeys"].as_array().unwrap();
-    let here: [u8; 32] = fixed(&keys[0]["chainId"]);
-    let there: [u8; 32] = fixed(&keys[1]["chainId"]);
-    assert_ne!(here, there);
-    let secret = d::passkey_secret(&[0xa1; 32]);
-    let shown_here = d::exported_secret_key(&d::passkey_root(&here, &secret));
-    let shown_there = d::exported_secret_key(&d::passkey_root(&there, &secret));
-    assert_ne!(shown_here, shown_there);
-    assert_ne!(shown_here, hex(&secret));
-    assert_ne!(shown_there, hex(&secret));
-    // The key shown here, typed there, is a root there: not the passkey's.
-    let strayed = d::typed_secret_key(&shown_here).unwrap();
-    assert_ne!(strayed, d::passkey_root(&there, &secret));
-    assert_ne!(
-        d::owner_seed(&there, &strayed, 1, 0),
-        d::owner_seed(&there, &d::passkey_root(&there, &secret), 1, 0)
+    let refused = v["refused"].as_array().unwrap();
+    let mut reasons = std::collections::BTreeSet::new();
+    for r in refused {
+        let what = r["what"].as_str().unwrap();
+        let reason = r["reason"].as_str().unwrap();
+        assert_eq!(
+            d::typed_secret_key(r["typed"].as_str().unwrap()).map_err(d::NotAKey::name),
+            Err(reason),
+            "{what}"
+        );
+        reasons.insert(reason);
+    }
+    assert_eq!(
+        reasons.into_iter().collect::<Vec<_>>(),
+        [
+            "check",
+            "empty",
+            "not-a-key",
+            "start",
+            "test-network",
+            "too-long",
+            "too-short"
+        ]
     );
+}
+
+/// 32 bytes as a seed: themselves where they are a key number, and made one
+/// by the key numbers' own rule where they are not. The file's `seedRule`.
+#[test]
+fn thirty_two_bytes_as_a_seed() {
+    let v = vectors();
+    let rule = v["seedRule"].as_array().unwrap();
+    for what in ["one", "n-1", "zero", "n", "all ones"] {
+        assert!(rule.iter().any(|r| r["what"] == what), "{what}");
+    }
+    for r in rule {
+        let what = r["what"].as_str().unwrap();
+        let bytes: [u8; 32] = fixed(&r["bytes"]);
+        let seed = d::as_seed(&bytes);
+        assert_eq!(hex(&seed), r["seed"], "{what}");
+        // A seed is a key number by the curve library's own test, and every
+        // seed can be written and read back.
+        k256::SecretKey::from_slice(&seed).expect("1 <= seed < n on secp256k1");
+        let written = d::exported_secret_key(&seed).expect("a seed is written");
+        assert_eq!(d::typed_secret_key(&written), Ok(seed), "{what}");
+    }
+}
+
+/// A key is written from a key number only, as 52 characters that start
+/// with K or L.
+#[test]
+fn a_secret_key_is_written_from_a_key_number_only() {
+    assert_eq!(d::exported_secret_key(&[0; 32]), None);
+    assert_eq!(d::exported_secret_key(&signer::SECP256K1_ORDER), None);
+    // (Bitcoin's own example of the form.)
+    let example: [u8; 32] = fixed(&Value::from(
+        "0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d",
+    ));
+    assert_eq!(
+        d::exported_secret_key(&example).as_deref(),
+        Some("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617")
+    );
+    assert_eq!(
+        d::as_typed("  Kwd MAj\r\nGme\t0OIl-r:Y"),
+        "KwdMAjGmerY",
+        "spaces, line ends and what is no character of a key are dropped; no case is changed"
+    );
+}
+
+/// The seed of an answer is the leading 32 bytes of the network's own hash
+/// of it, written out here: another on every network, and not the answer.
+#[test]
+fn the_seed_of_an_answer_is_the_leading_half_of_the_networks_hash_of_it() {
+    let (chain, answer) = ([7u8; 32], [0xa1u8; 32]);
+    let mut hash = Sha512::new();
+    hash.update([3, 0, 0, 0, 11]);
+    hash.update(chain);
+    hash.update(answer);
+    let want: [u8; 64] = hash.finalize().into();
+    assert_eq!(d::passkey_seed(&chain, &answer)[..], want[..32]);
+    assert_ne!(
+        d::passkey_seed(&[8; 32], &answer),
+        d::passkey_seed(&chain, &answer)
+    );
+    // W is SHA-512 of the label and the seed's 32 bytes: no network is in it.
+    let mut hash = Sha512::new();
+    hash.update(b"psibase/vault/passkey-secret/v1\n");
+    hash.update([0x5a; 32]);
+    let want: [u8; 64] = hash.finalize().into();
+    assert_eq!(d::widened(&[0x5a; 32]), want);
 }
 
 /// The verify-384 signer module's vectors (what a loader holds a fetched
@@ -417,71 +556,6 @@ fn a_private_key_is_never_zero_and_always_below_the_order_over_many_seeds() {
         seen.insert(key.to_vec());
     }
     assert_eq!(seen.len(), 6000);
-}
-
-/// A passkey's answer, the W it is made into, W's root on one network, that
-/// root written as a secret key and typed back, and what the root makes: the
-/// file's `passkeys`, which the browser vault's code wrote.
-#[test]
-fn a_passkeys_answer_its_root_and_the_root_typed_back_as_a_secret_key_are_one_root_and_keys() {
-    let v = vectors();
-    let passkeys = v["passkeys"].as_array().unwrap();
-    assert!(passkeys.len() >= 2);
-    let public = |seed: &[u8; 64], chain: &[u8; 32]| {
-        let key = d::k1_private_key(chain, seed);
-        hex(k256::SecretKey::from_slice(&key)
-            .expect("a secp256k1 private key")
-            .public_key()
-            .to_encoded_point(true)
-            .as_bytes())
-    };
-    for p in passkeys {
-        let name = p["name"].as_str().unwrap();
-        let chain: [u8; 32] = fixed(&p["chainId"]);
-        let answer: [u8; 32] = fixed(&p["answer"]);
-        let account = psibase_names::account_number_from_str(p["account"].as_str().unwrap());
-        assert_ne!(account, 0, "{name}");
-
-        // By the passkey.
-        let secret = d::passkey_secret(&answer);
-        assert_eq!(hex(&secret), p["secret"], "{name}: W");
-        let root = d::passkey_root(&chain, &secret);
-        assert_eq!(hex(&root), p["root"], "{name}: root");
-
-        // The root, shown (it is not W); then typed back, as a person
-        // pastes it: the root itself, with nothing done to it.
-        let shown = d::exported_secret_key(&root);
-        assert_eq!(shown, p["secretKeyText"].as_str().unwrap(), "{name}");
-        assert_eq!(p["secretKeyText"], p["root"], "{name}");
-        assert_ne!(p["secretKeyText"], p["secret"], "{name}");
-        let pasted = format!(" 0x{}\n", shown.to_uppercase().replace("AB", "A B"));
-        let typed_root = d::typed_secret_key(&pasted).expect("a secret key");
-        assert_eq!(typed_root, root, "{name}: the root of the key typed back");
-
-        for (root, way) in [(&root, "passkey"), (&typed_root, "typed")] {
-            let owner = d::owner_seed(&chain, root, account, number(&p["ownerSeq"]));
-            let active = d::active_seed(&chain, &owner, account, number(&p["activeSeq"]));
-            let guest = d::guest_seed(&chain, root);
-            assert_eq!(public(&owner, &chain), p["ownerPublicKey"], "{name} {way}");
-            assert_eq!(
-                public(&active, &chain),
-                p["activePublicKey"],
-                "{name} {way}"
-            );
-            assert_eq!(public(&guest, &chain), p["guestPublicKey"], "{name} {way}");
-        }
-    }
-}
-
-#[test]
-fn a_secret_key_is_exactly_128_hex_digits_as_typed() {
-    let key = "5a".repeat(64);
-    assert_eq!(d::typed_secret_key(&key), Some([0x5a; 64]));
-    assert_eq!(d::exported_secret_key(&[0x5a; 64]), key);
-    assert_eq!(d::typed_secret_key(&key[..64]), None);
-    assert_eq!(d::typed_secret_key(&key[..127]), None);
-    assert_eq!(d::typed_secret_key(&format!("{key}5")), None);
-    assert_eq!(d::typed_secret_key(""), None);
 }
 
 #[test]

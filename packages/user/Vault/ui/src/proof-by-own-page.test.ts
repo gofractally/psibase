@@ -162,7 +162,7 @@ const passkeyPage = async (address: string) => {
 const vaultOf = async (account: string, locked: boolean) => {
     const passkeys = await import("./passkey/passkey");
     const ops = await import("./passkey/ops");
-    const kept = await passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(PASSKEY.id), secret: passkeys.passkeySecret({ first: new Uint8Array(32).fill(PASSKEY.answers) })!, secretIs: "passkey" });
+    const kept = await passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(PASSKEY.id), secret: passkeys.passkeyAnswer({ first: new Uint8Array(32).fill(PASSKEY.answers) })!, secretIs: "answer" });
     try {
         expect(await ops.openVaultWith(kept, account, false, await ops.unlockBegins(account), false, false, false, true)).toBe("created");
     } finally {
