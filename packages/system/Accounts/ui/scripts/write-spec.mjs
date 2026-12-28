@@ -39,14 +39,18 @@ const pageFaults = () => {
     if (!fs.existsSync(to)) return ["SPEC.md: not there"];
     const want = specMarkdown().split("\n");
     const have = fs.readFileSync(to, "utf8").split("\n");
-    // The item of a line: the one it names, or the one named last before it (an item's "needs" is on the line after it).
-    const itemOf = (line) => {
-        for (let at = Math.min(line, want.length - 1); at >= 0; at--) {
-            const named = /\(`([^`]+)`(?:, requirement of `[^`]+`)?\)/.exec(want[at]);
-            if (named) return named[1];
-        }
-        return "the head";
+    // The item a line of the table written out is the line OF: in the build list the line ends with the item's name,
+    // in the table the name ends the first cell and the class follows it. (What an item needs may hold a name in
+    // brackets of its own, as an address in code type: that is not the item's.)
+    const ids = new Set(SPEC.map((row) => row.id));
+    const name = "\\(`([^`]+)`(?:, requirement of `[^`]+`)?\\)";
+    const named = (text = "") => {
+        const id = (new RegExp(`^- .* ${name}$`).exec(text) ?? new RegExp(`^\\| .*? ${name} \\| [abch]: `).exec(text))?.[1];
+        return ids.has(id) ? id : undefined;
     };
+    // The item of a line: the one whose line it is, or for the line under it in the build list (what the item needs)
+    // the one above. Any other line (the head, a heading) is no item's.
+    const itemOf = (line) => named(want[line]) ?? (want[line]?.startsWith("  - ") ? named(want[line - 1]) : undefined) ?? "no item";
     const around = (text, at) => JSON.stringify((text ?? "").slice(Math.max(0, at - 30), at + 30));
     const faults = [];
     const differs = (line) => {
