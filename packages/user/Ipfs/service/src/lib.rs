@@ -37,7 +37,12 @@
 //! node or folder whose release has begun can be named by nothing. So a
 //! file that is named and not whole is a fault of this service, and its
 //! queries say so loudly; "no such content" is only ever said of an id or
-//! a path that nothing names.
+//! a path that nothing names. (ONE CASE IS NOT THIS SERVICE'S FAULT, and
+//! is said in the same words: a node that joined by a snapshot from a
+//! peer, or by state deltas, has every row here and none of the bytes of
+//! the replicated tier, which neither carries yet,
+//! gofractally/psibase#3522. A node that followed the chain from its
+//! first block, or was started from an image, has them all.)
 //!
 //! ONLY THE ACCOUNT ITSELF CHANGES ITS FILES: every action that takes a
 //! path works under the sender's own top row, and there is no way to name
@@ -199,6 +204,17 @@ pub mod tables {
 
     /// A chunk's size, count and tier, keyed by the sha-256 of its bytes.
     /// The bytes are not in this row: `CHUNK_DATA`.
+    ///
+    /// THIS ROW'S BYTES ARE PART OF THE IMAGE FORMAT. A node reads every
+    /// row of this table when it writes an image of a chain (a snapshot
+    /// file) and when it loads one, through the format's own declaration
+    /// of the row (`core::stored_chunk::Row`), and takes no row that is
+    /// not exactly that: a node which does not read the row as it is
+    /// writes no image of the chain and loads none. So a change of this
+    /// row (a member more, another order or width, another key) is a
+    /// change of every node's reader, made there in the same change, and
+    /// not a change of this service alone. `tests/format_row.rs` holds the
+    /// two declarations together.
     #[table(name = "ChunkTable", index = 1)]
     #[derive(
         Debug,

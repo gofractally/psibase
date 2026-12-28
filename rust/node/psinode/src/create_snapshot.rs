@@ -6,9 +6,11 @@
 //! create-snapshot [-b] [-z] [-s KEY]... DATABASE SNAPSHOT-FILE`). Here it
 //! is native code against the node's database layer, offered as the binary
 //! `psinode-rs-create-snapshot` (`src/bin/`). It reads what the C++ program
-//! reads, in its order, and writes the same bytes: the file has no time, no
-//! host name and nothing unordered in it, so from one store the two
-//! programs write one file (`tests/create_snapshot.rs` compares them).
+//! reads, in its order, and writes the same bytes but for the rows of the
+//! write-only database (item 2 below), which the C++ program does not
+//! write yet. The file has no time, no host name and nothing unordered in
+//! it, so from one store the two programs write one file but for those
+//! rows (`tests/create_snapshot.rs` compares them without them).
 //!
 //! What is written:
 //!

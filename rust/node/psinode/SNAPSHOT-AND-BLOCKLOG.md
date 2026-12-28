@@ -41,9 +41,8 @@ databases go backwards (`:307-313`):
 
 Included: all of `service` and `native`, and of `writeOnly` the bytes of
 the file store's replicated chunks (Rust programs; "Rows of 1" below).
-Excluded: every other row of `writeOnly` (a node's history index, its
-record of the transactions pushed to it), the event
-databases, every node-local row but the block data rows above (so: no
+Excluded: every other row of `writeOnly` (a node's history index), the
+event databases, every node-local row but the block data rows above (so: no
 keys, no node configuration, no usage counters, no consensus record).
 
 **Rows of 1: the rule of the format** (gofractally/psibase#3522; the Rust
@@ -108,11 +107,18 @@ state no write of the store made: nothing is taken on a guess of what
 such a row names.
 
 The loader empties `writeOnly` first, as it always did, so after a load
-the database holds the file's rows and no other. The header's version
-stays 0: there is no file without these rows for a state that names such
-chunks, no option to leave them out, and no reader of the older form. A
-file an older program made of a chain with pages is refused with the
-third line above.
+the database holds the file's rows and no other.
+
+THE HEADER'S VERSION STAYS 0, ON PURPOSE. There is one form of the file,
+not two: rows of database 1 are in a file exactly when its state names
+chunks in the replicated tier. A file of a chain that keeps no such chunk
+is the same from both kinds of program, byte for byte, and a number in the
+header would say nothing that the state does not say. The Rust programs
+have no option to leave the rows out and no reader for a file without
+them: a file an older program made of a chain with pages is refused with
+the third line above. Nothing in the header tells a reader what made a
+file; it finds out at the first row of database 1, or at the end of the
+rows without the ones it needs, and refuses in the words above.
 
 `psinode-rs-create-snapshot` reads the rows at the state of the
 snapshot's block, checks each as a loader would, and makes NO FILE of a
@@ -603,9 +609,24 @@ as the head.
 ### What the Rust tool does
 
 `psinode-rs-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE` reads what
-the C++ program reads in its order and **writes the same bytes** (compared
-in `tests/create_snapshot.rs` and in every live phase that makes a
-snapshot), but for the rows of database 1. Differences:
+the C++ program reads in its order and **writes the same bytes but for the
+rows of database 1**, which only it writes. What is compared today:
+
+- `tests/create_snapshot.rs` compares the two programs' files of one
+  directory WITHOUT the rows of database 1, and holds the Rust file's rows
+  of database 1 to that file's own state (one for each chunk the state
+  names in the replicated tier, in key order, each of the length and hash
+  its small row gives).
+- The live phases of `live/sync_live.py` that make a snapshot compare the
+  two programs' files WHOLE and give each program's file to the other
+  program's loader. They were not changed when the Rust programs got this
+  rule and have not been run since; they are registered only in a build
+  that has the node program written in C++. On a chain whose state names
+  replicated chunks (every chain with pages) that comparison and those
+  loads fail until the C++ programs have the rule
+  (`doc/consensus/cpp-follows.md`).
+
+Differences:
 
 | | C++ | Rust | Why |
 |---|---|---|---|

@@ -2154,10 +2154,12 @@ pub mod compress {
 /// THE SMALL ROW IS DECLARED TWICE: here ([`stored_chunk::Row`], which a
 /// node reads it by) and by the service's table of chunks (`tables::Chunk`,
 /// which gives it its schema, and whose key the table makes). What holds
-/// the two together: the service's tests in `service/src/tests/format_row.rs`,
-/// which need no chain (the table's row read here member for member, and
-/// the other way round; the key the table makes against [`stored_chunk::row_key`]),
-/// its test of the rows it writes on a chain, and `vectors/chunk-rows.json`.
+/// the two together: two conversions in the service's `store.rs`, which
+/// do not compile unless the two have the same members by name and type;
+/// the service's tests in `service/src/tests/format_row.rs`, which need
+/// no chain (the table's row read here member for member, and the other
+/// way round; the key the table makes against [`stored_chunk::row_key`]);
+/// its test of the rows it writes on a chain; and `vectors/chunk-rows.json`.
 ///
 /// The service's account is given as its number (the value of the
 /// chain's `AccountNumber`): this crate does not depend on the chain's.
@@ -2264,6 +2266,13 @@ pub mod stored_chunk {
     }
 
     /// A chunk's small row, as the service's table of chunks has it.
+    ///
+    /// ITS BYTES ARE PART OF THE IMAGE FORMAT: a node takes, from its own
+    /// state when it writes a snapshot file and from a file when it loads
+    /// one, only a row that is exactly this. A change of the row is made
+    /// here and in the service's table at once (the service's tests of
+    /// `tests/format_row.rs` fail otherwise), and it is a change of every
+    /// node that reads images, not of the service alone.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
     pub struct Row {
         /// The sha-256 of the chunk's bytes.

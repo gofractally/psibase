@@ -145,9 +145,8 @@ pub const NOT_A_CHUNK_ROW: &str =
 // true is the state itself: each is the bytes of a chunk a signed row
 // names, by its hash.
 //
-// Every other row of that database is a node's own (its history index,
-// its record of the transactions pushed to it): never written to a
-// snapshot, never taken from one.
+// Every other row of that database is a node's own (its history index):
+// never written to a snapshot, never taken from one.
 //
 // What the store's rows are is the store's own format
 // (`psibase::files_format::stored_chunk`): which rows a chunk has, their

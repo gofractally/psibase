@@ -980,7 +980,12 @@ the section.
    (`state-deltas.md`, section 14). The record kinds, the key order and
    the order of the databases are the delta format's: nothing is special.
 2. `events0` (delta number 2, `DbId::WriteOnly`, the history index) is in
-   no block's delta. It is each node's own and is not consensus.
+   no block's delta and under no root: it is not consensus. The history
+   index is each node's own. The bytes of the file store's replicated
+   chunks are rows of that database too, and are not a node's own: a row
+   of `service` names each by its hash, and a snapshot file carries them
+   (gofractally/psibase#3522; `rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md`,
+   "Rows of 1"). No delta carries them.
 3. **When the writes enter the write log.** An index thread keeps the
    records of its own writes while it works. The thread that executes
    the block appends them to the block's write log after the join and

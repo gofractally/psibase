@@ -798,9 +798,15 @@ The test `a_chunks_two_rows_are_at_the_keys_the_format_gives…` puts those
 chunks through `putChunks` and holds the rows the service wrote equal to
 the vectors.
 
-**What an image holds** (gofractally/psibase#3522). Every node holds the
-replicated tier whole, so a chain started from an image (a snapshot file)
-serves the pages the chain it was cut from served. The image carries, as
+**What an image holds** (gofractally/psibase#3522). A node that followed
+the chain from its first block, or was started from an image (a snapshot
+file), holds the replicated tier whole, so a chain started from an image
+serves the pages the chain it was cut from served. (OPEN: a snapshot that
+comes from a peer, and a join by state deltas, carry none of these bytes
+yet; a node that joined that way has the small rows and not the bytes.
+And what follows is the rule of the Rust programs so far: the snapshot
+programs written in C++ neither write these rows nor take them,
+`doc/consensus/cpp-follows.md`.) The image carries, as
 rows of database 1 between its rows of `service` and those of `native`,
 the bytes of EVERY chunk whose small row in the image's own state says
 tier 1, whatever its count (a chunk nothing holds any more has its rows
@@ -843,11 +849,12 @@ image. (`rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md`, "Rows of 1".)
   WRITE-ONLY BYTE IS COUNTED AND NOT CHARGED:
   the write-only database has no price yet. That has to be settled
   before the replicated tier holds anything that matters. That nodes keep
-  the tier is settled (gofractally/psibase#3522): every node holds the
-  bytes of every replicated chunk, an image carries them and a load checks
-  them ("What an image holds", above). What a node may still drop from
-  that database is what is its own: its history index, its record of the
-  transactions pushed to it.
+  the tier is settled (gofractally/psibase#3522): a node that followed the
+  chain from its first block, or was started from an image, holds the
+  bytes of every replicated chunk; an image carries them and a load checks
+  them ("What an image holds", above, which says what is open). What a
+  node may still drop from that database is what is its own: its history
+  index.
 
 ## A file of more than one chunk, as a reply
 
