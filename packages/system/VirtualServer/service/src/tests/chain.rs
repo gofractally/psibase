@@ -1431,16 +1431,29 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
         Vec::<i64>::new()
     );
     assert_eq!(super::helpers::stored_after(&chain), 0);
-    let first = proven(psibase::services::tokens::TransferFlags::PROVE);
-    first.get()?;
-    // With one, what the system writes for it is the tree's growth, and
-    // well inside the budget (`Transact`, `merkleTreeBudget`). It waits
-    // for the next settlement; by the time it is read here the start of
-    // the next block has emptied the tree again, so what waits may be
-    // nothing, and is never less.
-    let grown = super::helpers::stored_after(&chain);
+    // With one, what the system writes for it is the tree's growth: a
+    // hash at least, and well inside the budget (`Transact`,
+    // `merkleTreeBudget`). It waits for the next settlement, and is read
+    // BEFORE THE NEXT BLOCK STARTS: that start empties the tree's row
+    // again and rewrites the merkle service's row of the range, longer
+    // or shorter, so the figure read after it is not this transaction's
+    // and can be less than nothing (`stored_after`).
+    let (first, grown) = super::helpers::stored_before_the_start(
+        &chain,
+        Tokens::pack_from(alice).transfer(
+            token,
+            Address::own(alice),
+            Address::own(bob),
+            5.into(),
+            "".into(),
+            vec![],
+            psibase::services::tokens::TransferFlags::PROVE,
+            psibase::services::tokens::Terms::NONE,
+        ),
+    );
+    assert!(first.error.is_none(), "{:?}", first.error_text());
     assert!(
-        (0..=4096).contains(&grown),
+        (super::helpers::ONE_HASH..=4096).contains(&grown),
         "the tree grew by {grown} billed bytes"
     );
     proven(psibase::services::tokens::TransferFlags::PROVE).get()?;
@@ -1621,15 +1634,18 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(
     // it is proven.
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 500_0000).get()?;
     let credit = credit_of(&chain, alice, None);
-    let taking = Wrapper::push_from(&chain, alice).refresh_res();
-    taking.get()?;
-    assert_eq!(token_calls(&taking.trace), vec!["transfer".to_string()]);
     // The tree is stored after settlement. It is a small row, and every
     // byte it grows by is counted (gofractally/psibase#2509), with the
-    // next settlement.
-    let grown = super::helpers::stored_after(&chain);
+    // next settlement: a hash at least. (Read before the next block
+    // starts: what that start does to the tree's row and to the merkle
+    // service's row of the range is not this transaction's, and can be
+    // less than nothing; `stored_after`.)
+    let (taking, grown) =
+        super::helpers::stored_before_the_start(&chain, Wrapper::pack_from(alice).refresh_res());
+    assert!(taking.error.is_none(), "{:?}", taking.error_text());
+    assert_eq!(token_calls(&taking), vec!["transfer".to_string()]);
     assert!(
-        (0..=4096).contains(&grown),
+        (super::helpers::ONE_HASH..=4096).contains(&grown),
         "the tree grew by {grown} billed bytes"
     );
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);

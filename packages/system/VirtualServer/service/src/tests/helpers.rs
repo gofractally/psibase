@@ -412,12 +412,54 @@ impl Records {
 
 /// What the settlement of the transaction just applied stored itself,
 /// net, in billed bytes: what waits in `transact`'s row for the next
-/// settlement ([`Waiting`]), the row apart; 0 when nothing waits. Read
-/// right after the transaction: what the save of the event tree's root
-/// stored after that settlement is in it too, and what the start of the
-/// block since stored (which empties the tree again).
+/// settlement ([`Waiting`]), the row apart; 0 when nothing waits. What
+/// the save of the event tree's root stored after that settlement is in
+/// it too.
+///
+/// AND WHAT THE START OF A BLOCK SINCE STORED, where one has started (the
+/// tester starts a block after every call it pushes for a test). After a
+/// transaction with no proven event that is nothing. AFTER ONE WITH A
+/// PROVEN EVENT IT IS NOT, AND IT CAN BE LESS THAN NOTHING. Such a start
+/// empties the tree's row, so what the save added comes off again; and
+/// the merkle service takes the block's root into its row of the range,
+/// which holds one hash for each set bit of the count of blocks: a root
+/// that completes subtrees leaves that row SHORTER than it was (five
+/// hashes to three is 120 billed bytes less), and at a range's end the
+/// row goes. Read after such a start the figure is the start's and says
+/// nothing of the transaction: for a transaction with a proven event it
+/// is read before the start ([`stored_before_the_start`]).
+///
+/// (ONE CASE IS LEFT AS IT IS: the start of the block that ends a range,
+/// every 128th by default, removes the range's row whatever the block
+/// before it held, so a figure read after THAT start is less by the row
+/// even with no proven event in the transaction. No test here reads one
+/// that far along its chain.)
 pub(super) fn stored_after(chain: &psibase::Chain) -> i64 {
     waiting(chain).net()
+}
+
+/// THE LEAST A PROVEN EVENT LEAVES WAITING, for the first transaction of
+/// its block that has one and whose settlement stored nothing itself: the
+/// tree's row, which the block's start left empty, is saved after the
+/// settlement with one hash in it, 32 bytes longer, and a row is counted
+/// at least a byte more for each byte it is longer
+/// (`psibase::storage_cost`).
+pub(super) const ONE_HASH: i64 = 32;
+
+/// PUSHES `action` AS A TRANSACTION OF ITS OWN AND READS WHAT IT LEFT
+/// WAITING ([`stored_after`]) BEFORE THE NEXT BLOCK STARTS; then starts
+/// that block, as the tester does after a call it pushes for a test, so
+/// the blocks are the same as with such a call. Returns the trace and
+/// the figure. For a transaction with a proven event: see
+/// [`stored_after`].
+pub(super) fn stored_before_the_start(
+    chain: &psibase::Chain,
+    action: psibase::Action,
+) -> (psibase::TransactionTrace, i64) {
+    let trace = push_actions(chain, vec![action]);
+    let waits = stored_after(chain);
+    chain.start_block();
+    (trace, waits)
 }
 
 /// What is in an escrow, asked by its beneficiary. Asked as a query, which is

@@ -981,30 +981,45 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     // What was stored after settlement, net: it waits in `Transact`'s
     // row, and the service is told of it with the next settlement, for
     // the capacity curve; nobody is charged (gofractally/psibase#2437).
-    // (Read after the start of the next block, which empties the tree of
-    // proven events again: what waits is never less than nothing.)
+    //
+    // WHERE IT IS READ. After a transaction with no proven event, as it
+    // lies: the start of the next block, which the tester has made by
+    // then, stores nothing. After one WITH a proven event, BEFORE that
+    // start (`stored_before_the_start`): such a start empties the tree's
+    // row and rewrites the merkle service's row of the range, longer or
+    // shorter than it was, so the figure read after it is the start's
+    // and can be less than nothing (it was -120 here, in case 3, on the
+    // first run of this test that read it there: five hashes of the
+    // range folded to three).
     let after = |trace: &TransactionTrace| {
         assert_eq!(settlements(trace), 1);
         super::helpers::stored_after(&chain)
     };
+    // What one proven event leaves waiting: the tree's row grown by a
+    // hash at least, and well inside the budget the system write is
+    // given (`Transact`, `merkleTreeBudget`).
+    let tree = super::helpers::ONE_HASH..=4096;
 
     // 1. The sender asks for a proof of its own transfer (flag 1): the
     //    tree's growth is written after settlement, on the system account.
-    let proven = Tokens::push_from(&chain, alice).transfer(
-        token,
-        Address::own(alice),
-        Address::own(bob),
-        5.into(),
-        "".into(),
-        vec![],
-        psibase::services::tokens::TransferFlags::PROVE,
-        psibase::services::tokens::Terms::NONE,
+    let (proven, grown) = super::helpers::stored_before_the_start(
+        &chain,
+        Tokens::pack_from(alice).transfer(
+            token,
+            Address::own(alice),
+            Address::own(bob),
+            5.into(),
+            "".into(),
+            vec![],
+            psibase::services::tokens::TransferFlags::PROVE,
+            psibase::services::tokens::Terms::NONE,
+        ),
     );
-    proven.get()?;
-    assert_eq!(token_calls(&proven.trace), Vec::<String>::new());
-    let grown = after(&proven.trace);
+    assert!(proven.error.is_none(), "{:?}", proven.error_text());
+    assert_eq!(token_calls(&proven), Vec::<String>::new());
+    assert_eq!(settlements(&proven), 1);
     assert!(
-        (0..=4096).contains(&grown),
+        tree.contains(&grown),
         "the tree grew by {grown} billed bytes"
     );
     // Without one, nothing is written after settlement at all.
@@ -1056,10 +1071,13 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     let left = credit_of(&chain, bob, None);
     assert!(left < 3 * credit && left > 0);
     // ... which was proven: the tree grew, after settlement, on the
-    // system account, and the transaction was settled once.
+    // system account, and the transaction was settled once. (`store`
+    // starts no block after its transaction: this is read before the
+    // next start. With the tree's growth, the rows of the transfer
+    // settlement made wait too.)
     let grown = after(&charged);
     assert!(
-        (0..=4096).contains(&grown),
+        tree.contains(&grown),
         "the tree grew by {grown} billed bytes"
     );
 
@@ -1087,13 +1105,17 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
         "dave has {left} left, a block's CPU costs {block}"
     );
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, dave, 100_0000).get()?;
-    let sent = Wrapper::push_from(&chain, dave).conf_buffer(None);
-    sent.get()?;
-    assert_eq!(token_calls(&sent.trace), vec!["transfer".to_string()]);
-    assert_eq!(called_in(&sent.trace, "startTransaction", "transfer"), 1);
-    let grown = after(&sent.trace);
+    // (The proof is emitted at the start, and moves the tree in memory:
+    // its row is saved after settlement all the same, so the growth
+    // waits here as in the two cases above.)
+    let (sent, grown) =
+        super::helpers::stored_before_the_start(&chain, Wrapper::pack_from(dave).conf_buffer(None));
+    assert!(sent.error.is_none(), "{:?}", sent.error_text());
+    assert_eq!(token_calls(&sent), vec!["transfer".to_string()]);
+    assert_eq!(called_in(&sent, "startTransaction", "transfer"), 1);
+    assert_eq!(settlements(&sent), 1);
     assert!(
-        (0..=4096).contains(&grown),
+        tree.contains(&grown),
         "the tree grew by {grown} billed bytes"
     );
     // And with nothing waiting, nothing moves.
