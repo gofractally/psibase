@@ -422,6 +422,22 @@ pub mod service {
         }
     }
 
+    // SIGNING OUT EVERYWHERE: the sender's own number, by one. A sign-in's
+    // token is held to the number, so every sign-in of the account made
+    // before this ends. No argument: nobody moves another account's
+    // number by it.
+    #[action]
+    fn signOut() {
+        let name = get_sender();
+        let account_table = AccountTable::read_write();
+        let Some(mut row) = account_table.get_index_pk().get(&name) else {
+            does_not_exist(name)
+        };
+        row.authSequence += 1;
+        account_table.put(&row).unwrap();
+        auth_seq_moved(name);
+    }
+
     #[action]
     fn exists(name: AccountNumber) -> bool {
         AccountTable::read().get_index_pk().get(&name).is_some()

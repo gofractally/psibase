@@ -728,6 +728,7 @@ namespace
          CALL(Transact, "transact", execTrx, genesisPacked, true, gateway);
       CALL(Accounts, "accounts", newAccount, alice, AccountNumber{"auth-sig"},
            NewAccountMode::requireNew);
+      CALL(Accounts, "accounts", signOut);
       CALL(AuthSigService, "auth-sig", newAccount, alice,
            SystemService::AuthSig::KeySpec{spki, 7, AccountNumber{"verify-r1"}},
            SystemService::AuthSig::KeySpec::of(spki),

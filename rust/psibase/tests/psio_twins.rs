@@ -1078,6 +1078,11 @@ fn rust_callers_pack_what_cpp_packs() {
         hex(&new_account.rawData),
         hex(&call("accounts", "newAccount"))
     );
+    // (signOut takes no argument: the one byte of an empty list)
+    let sign_out = accounts::Wrapper::pack().signOut();
+    assert_eq!(hex(&sign_out.rawData), hex(&call("accounts", "signOut")));
+    assert_eq!(hex(&sign_out.rawData), "00");
+    assert_eq!(sign_out.method, MethodNumber::from("signOut"));
     let set_producers = producers::Wrapper::pack().setProducers(vec![producer.clone()]);
     assert_eq!(
         hex(&set_producers.rawData),
@@ -1227,7 +1232,7 @@ fn rust_and_cpp_declare_the_same_services() {
         accounts, auth_sig, http_server, nft, packages, producers, sites, tokens, transact,
     };
     arguments!(transact: startBoot, checkFirstAuth, execTrx);
-    arguments!(accounts: newAccount);
+    arguments!(accounts: newAccount, signOut);
     arguments!(auth_sig: newAccount);
     arguments!(packages: postinstall, setSchema);
     arguments!(sites: storeSys);
