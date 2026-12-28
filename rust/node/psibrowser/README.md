@@ -125,13 +125,16 @@ The administration app (2026-12-04): loaded in the window by script, its
 dashboard renders and its own requests are answered (11 of 11) with no
 sign-in. The menu items themselves were not clicked by anything.
 
-**Under a local name the supervisor did not start inside an app's page**
-(2026-12-04: "Failed to set HOSTDB-KEY cookie"; the cookie is
-`SameSite=Strict` and WebKit counts `supervisor.<x>.localhost` inside
-`<app>.<x>.localhost` as another site; #2376 says the same of Safari).
-Since then the supervisor's page asks the node which value stands (#2378)
-and no longer compares what it reads back, so the words of that error
-have changed; this case was not run again. With `--name psinet.example`
+**Under a local name the supervisor does not start inside an app's page**
+(the cookie is `SameSite=Strict` and WebKit counts
+`supervisor.<x>.localhost` inside `<app>.<x>.localhost` as another site;
+#2376 says the same of Safari). On 2026-12-04 the error was "Failed to
+set HOSTDB-KEY cookie". Since #2378 the supervisor's page asks the node
+which value stands, and where the browser has kept none after two tries
+the start fails with "This browser has not kept what this network needs
+to remember you here." That is held by a unit test of the page; the case
+was not run again in this browser since 2026-12-04. With `--name
+psinet.example`
 (2026-12-04, a new data directory): the window loaded
 `https://www.psinet.example/`, `x-admin` under it had no such error and 78
 of its requests answered, and the scripted sign-up went from a new name to
