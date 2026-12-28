@@ -683,7 +683,6 @@ LISTED = together(
         libraries/psibase/native/tests/StorageTimeoutTests.cpp
         packages/system/Db/test/StoredRowVectors.hpp
         packages/system/Producers/src/Producers.cpp
-        packages/system/SetCode/test/RSetCode-test.cpp
         programs/snapshot/LightValidator.hpp
         programs/snapshot/create-snapshot.cpp
         programs/snapshot/load-snapshot.cpp
@@ -691,7 +690,6 @@ LISTED = together(
     listed(CPP, CPP_FOLLOWS, TEXT, '''
         doc/verify-sig/lean/VerifySig.cpp
         libraries/net/test/test_snapshot_tools.cpp
-        packages/system/AuthSig/test/src/AuthSig-control-test.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
         rust/clpsi/src/checker.rs
