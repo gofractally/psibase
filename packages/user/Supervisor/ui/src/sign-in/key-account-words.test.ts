@@ -1,10 +1,12 @@
 // AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY, in words (gofractally/psibase#3310): what its row of the chooser
-// says and does (chooser-row.ts), what the first screen says when no passkey was used (no-passkey.ts), and what is
-// never noted as "the passkey this browser uses" (passkey-hint.ts).
+// says and does (chooser-row.ts), what the first screen says when no passkey was used (no-passkey.ts), what the pages
+// say when the key that was typed does not control the account that was named (not-its-key.ts), and what is never
+// noted as "the passkey this browser uses" (passkey-hint.ts).
 import { describe, expect, it } from "vitest";
 
 import { chooserOther, chooserRow, pressRow } from "./chooser-row";
 import { noPasskeyNotice, sendingWords } from "./no-passkey";
+import { inUseWords, keyOfferWords, notItsKeyNotice } from "./not-its-key";
 import { HAS_PASSKEY_KEY, notePasskeyUsed } from "./passkey-hint";
 
 /** Signed out of the dock: each is listed, and its row logs in. */
@@ -130,6 +132,51 @@ describe("what the first screen says when no passkey was used for a name that is
     // screen's "Other options". "Log in" opens the form for its key file.)
     it("THE ACCOUNT'S KEY WAS BROUGHT IN FROM A KEY FILE: it says so, and claims no passkey and no secret key typed", () => {
         expect(noPasskeyNotice("kit", "key-file")).toBe("No passkey was used. kit signs in here with its key file.");
+    });
+});
+
+describe("what the first screen says when what was used does not control the account that was named (`notItsKeyNotice`)", () => {
+    it("A SECRET KEY WAS TYPED: the sentence names the key, and says nothing of a passkey or of a name that is taken", () => {
+        expect(notItsKeyNotice("pat", true, undefined)).toBe("That secret key does not open pat.");
+    });
+    it("a secret key was typed, whatever a label would say: a typed key says nothing of whose it is", () => {
+        expect(notItsKeyNotice("pat", true, { account: "kay", here: true })).toBe("That secret key does not open pat.");
+    });
+    it("A PASSKEY THAT SAYS NOTHING OF AN ACCOUNT: word for word as before", () => {
+        expect(notItsKeyNotice("pat", false, undefined)).toBe("pat is taken, and this passkey does not control it.");
+    });
+    it("a passkey that says it was made for this very account: the same sentence, as before", () => {
+        expect(notItsKeyNotice("pat", false, { account: "pat", here: true })).toBe("pat is taken, and this passkey does not control it.");
+    });
+    it("a passkey made for another account of this network: whose it is, and which one to pick, as before", () => {
+        expect(notItsKeyNotice("pat", false, { account: "kay", here: true })).toBe("That is the passkey for kay. Choose the one named pat.");
+    });
+    it("a passkey made for an account of another network: nothing is said of whose it is, as before", () => {
+        expect(notItsKeyNotice("pat", false, { account: "kay", here: false })).toBe("pat is taken, and this passkey does not control it.");
+    });
+});
+
+describe("the account step's offer to whoever holds the owner key of an account that what was used does not control (`keyOfferWords`)", () => {
+    it("a passkey was used: the line under the title is word for word as before", () => {
+        expect(keyOfferWords("pat", false).lede).toBe("If you hold the owner key of pat, you can let this passkey sign for it. The owner key stays where it is and keeps control of the account.");
+    });
+    it("a passkey was used: the first step is word for word as before", () => {
+        expect(keyOfferWords("pat", false).step1).toBe("1. Save this file. It holds only this passkey's public signing key for the account.");
+    });
+    it("A SECRET KEY WAS TYPED: the line under the title names the key that would sign", () => {
+        expect(keyOfferWords("pat", true).lede).toBe("If you hold the owner key of pat, you can let this secret key sign for it. The owner key stays where it is and keeps control of the account.");
+    });
+    it("A SECRET KEY WAS TYPED: the first step says whose signing key the file holds", () => {
+        expect(keyOfferWords("pat", true).step1).toBe("1. Save this file. It holds only the public signing key this secret key makes for the account.");
+    });
+});
+
+describe("the account step's line where an account is in use and nothing is offered (`inUseWords`)", () => {
+    it("a passkey was used: word for word as before", () => {
+        expect(inUseWords("pat", false)).toBe("pat is in use and this passkey does not control it.");
+    });
+    it("A SECRET KEY WAS TYPED: the line names the key", () => {
+        expect(inUseWords("pat", true)).toBe("pat is in use and this secret key does not control it.");
     });
 });
 

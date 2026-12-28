@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { ERASABLE, IMPORTED } from "./core";
 import { accountNumber, stateKey } from "./derive";
-import { exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { exportedKeyPem, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import type { VaultRecord, Wrapper } from "./store";
 import { type OpenedHow, openVault } from "./vault.testkit";
 
@@ -83,7 +83,7 @@ afterEach(() => {
 
 /** What a passkey makes for alice: her vault's wrap key and P, as passkey/ops.ts `openVaultWith` makes them. */
 const passkey = (secret: number) => {
-    const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+    const root = rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(secret)));
     const n = accountNumber("alice");
     return { key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(secret) };
 };
@@ -91,7 +91,7 @@ const passkey = (secret: number) => {
 const OWN = 0x2a;
 const LATER = 0x2b;
 /** What a use of the passkey `secret` unlocks, as the vault's pages have it after the passkey's answer. */
-const used = (secret: number) => passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" });
+const used = (secret: number) => passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(32).fill(secret), secretIs: "answer" });
 
 const record = () => rows.get(ID) as VaultRecord | undefined;
 /** Whether alice's vault is open here, asked as its pages ask. */

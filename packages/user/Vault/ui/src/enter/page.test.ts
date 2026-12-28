@@ -32,7 +32,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
-import { activeSecret, ownerSecret, publicKeyHex, rootFrom, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
+import { activeSecret, ownerSecret, publicKeyHex, rootOfSeed, seedOf, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
 import type { VaultRecord } from "../store";
 import { type OpenedHow, openVault } from "../vault.testkit";
 import { encodeRequest, newRequestKey } from "./transport";
@@ -46,7 +46,7 @@ const N = accountNumber("alice");
 /** What a passkey makes from: the one the vault here was made with, and another. */
 const MADE_WITH = 0x2a;
 const ANOTHER = 0x2b;
-const rootOf = (secret: number) => rootFrom(CHAIN, new Uint8Array(64).fill(secret));
+const rootOf = (secret: number) => rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(secret)));
 
 /** An element of the page, as far as the page's script uses one. */
 interface Played {
@@ -275,7 +275,7 @@ const heldFrom = async (secret: number, says?: string) => {
     const passkeys = await import("../passkey/passkey");
     const { holdAndDescribe } = await import("../passkey/ops");
     const { userIdFor } = await import("../passkey/labels");
-    const used = { credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" as const, ...(says ? { userId: userIdFor(says, bytesToHex(CHAIN)) } : {}) };
+    const used = { credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(32).fill(secret), secretIs: "answer" as const, ...(says ? { userId: userIdFor(says, bytesToHex(CHAIN)) } : {}) };
     return (await holdAndDescribe(await passkeys.unlockWith(used))).handle;
 };
 /** Alice's own vault and no signing key of hers beside it, so that the page goes on by the passkey; `locked`: the vault locked since (not by its holder). */

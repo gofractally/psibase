@@ -163,7 +163,7 @@ enum Command {
     /// GIVEN one-time key and port; what arrives is written as JSON, and
     /// nothing touches the vault or a node
     SignIn {
-        /// The one-time private key (P-256): a PKCS #8 PEM file, or a file of 64 hex digits
+        /// The one-time private key (P-256): a PKCS #8 PEM file
         #[arg(long)]
         test_key: PathBuf,
         /// The port on 127.0.0.1 to listen on (1024 to 65535)
@@ -1091,14 +1091,13 @@ async fn run(cli: Cli) -> Result<()> {
             match command {
                 VaultCommand::Serve => vaultd::serve(home).await,
                 VaultCommand::Stop => {
-                    println!(
-                        "{}",
-                        if VaultClient::new(&home).stop() {
-                            "the vault process ended: its keys are locked"
-                        } else {
-                            "no vault process runs"
-                        }
-                    );
+                    let vault = VaultClient::new(&home);
+                    // A process that runs on, or may, is this command's
+                    // failure: said in words, with status 1.
+                    match vault.stop().said(vault.pid()) {
+                        Ok(line) => println!("{line}"),
+                        Err(why) => bail!("{why}"),
+                    }
                     Ok(())
                 }
                 VaultCommand::Status => {
@@ -1809,6 +1808,14 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     }
 }
 
+/// The one-time key of `psicl sign-in --test-key` as its file writes it: a
+/// P-256 private key in PKCS #8 PEM, and in no other form.
+fn test_key_of(text: &str) -> Result<p256::SecretKey> {
+    use p256::pkcs8::DecodePrivateKey;
+    p256::SecretKey::from_pkcs8_pem(text.trim())
+        .map_err(|_| anyhow!("the test key is a P-256 private key in a PKCS #8 PEM file"))
+}
+
 /// `psicl sign-in --test-key`: the terminal's half of the browser sign-in
 /// as the sign-in page's own tests need it. Two JSON lines: the link and
 /// code; then the record that arrived (its private key as its public key),
@@ -1822,23 +1829,12 @@ fn test_sign_in(
     chain: &str,
     root: &str,
 ) -> Result<()> {
-    use p256::pkcs8::DecodePrivateKey;
     if std::env::var("PSICL_TEST_SIGN_IN").as_deref() != Ok("1") {
         bail!("`psicl sign-in --test-key` is for tests of the sign-in page: it signs nothing in. Set PSICL_TEST_SIGN_IN=1 to run it.");
     }
     let text =
         std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
-    let text = text.trim();
-    let secret = if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let bytes: Vec<u8> = (0..32)
-            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
-            .collect();
-        p256::SecretKey::from_slice(&bytes).map_err(|_| anyhow!("not a P-256 private key"))?
-    } else {
-        p256::SecretKey::from_pkcs8_pem(text).map_err(|_| {
-            anyhow!("the test key is a P-256 private key: PKCS #8 PEM, or 64 hex digits")
-        })?
-    };
+    let secret = test_key_of(&text)?;
     let nonce = match nonce {
         Some(nonce) => handoff::unb64(&nonce)?,
         None => handoff::random(16)?,
@@ -2130,6 +2126,24 @@ mod tests {
             "-N"
         ])
         .is_err());
+    }
+
+    /// The one-time key of the sign-in's test command is read from a PEM
+    /// file, the form a P-256 key is written in, and from nothing else.
+    #[test]
+    fn the_sign_in_test_key_is_a_pem_file_and_no_hex() {
+        use p256::pkcs8::EncodePrivateKey;
+        let key = p256::SecretKey::from_slice(&[0x11; 32]).unwrap();
+        let pem = key.to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap();
+        assert_eq!(
+            test_key_of(pem.as_str()).unwrap().to_bytes(),
+            key.to_bytes()
+        );
+        // The same 32 bytes as 64 hex digits: no key is written so.
+        assert_eq!(
+            test_key_of(&"11".repeat(32)).unwrap_err().to_string(),
+            "the test key is a P-256 private key in a PKCS #8 PEM file"
+        );
     }
 
     /// A command psicl shows a person carries such a value as ONE word.

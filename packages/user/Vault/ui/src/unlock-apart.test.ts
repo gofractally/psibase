@@ -30,7 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Jar, fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
-import { activeSecret, exportedKeyPem, rootFrom } from "./passkey/account-keys";
+import { activeSecret, exportedKeyPem, rootOfSeed, seedOf } from "./passkey/account-keys";
 import type { VaultRecord } from "./store";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -177,7 +177,7 @@ const fresh = () => {
 };
 
 /** What a use of alice's passkey unlocks, as a page of the vault has it after the passkey's answer. */
-const used = (place: Place) => place.passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(0x2a), secret: new Uint8Array(64).fill(0x2a), secretIs: "passkey" });
+const used = (place: Place) => place.passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(0x2a), secret: new Uint8Array(32).fill(0x2a), secretIs: "answer" });
 /** How `run` ended: what it answered, or the words it failed with. */
 const ending = (run: Promise<unknown>): Promise<unknown> =>
     run.then(
@@ -509,7 +509,7 @@ describe("THE OPENING OF ALICE'S VAULT IS STAMPED BY THE RULE HER KEY IS STAMPED
 describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VAULT'S OWN STORAGE (`pk/forget-account`), and the passkey's answer of an unlock that BEGAN BEFORE IT on the vault's own page arrives inside it", () => {
     const DIGEST = "11".repeat(32);
     /** Alice's signing key as her passkey makes it, her keys' numbers being an account's first. */
-    const signingKey = (): PrivateKey => ({ curve: "k1", secret: activeSecret(CHAIN, rootFrom(CHAIN, new Uint8Array(64).fill(0x2a)), accountNumber("alice"), 0n, 0n) });
+    const signingKey = (): PrivateKey => ({ curve: "k1", secret: activeSecret(CHAIN, rootOfSeed(CHAIN, seedOf(CHAIN, new Uint8Array(32).fill(0x2a))), accountNumber("alice"), 0n, 0n) });
     /** Whether the key store on the vault's own page signs with her key, asked as the plugins ask it (`ks/sign`): true, or the code it refuses with. */
     const signs = () =>
         inPlace(own, async () => {

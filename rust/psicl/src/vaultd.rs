@@ -1501,6 +1501,78 @@ pub fn to_sign(mut transaction: psibase::Transaction, sign_for: &SignFor) -> Res
     })
 }
 
+/// What came of telling the vault process to stop. Four things, kept
+/// apart: a process that runs on is never said to have ended, and one that
+/// may run on is never said to be gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stopped {
+    /// Nothing answers at the home's socket.
+    NoProcess,
+    /// The process took the stop and answered it with no refusal: it ends
+    /// after that answer (`serve`), and its keys are locked.
+    Ended,
+    /// The process answered a refusal, in these words: it runs on, and
+    /// holds what it held.
+    Refused(String),
+    /// The stop could not be written, or what came back is nothing this
+    /// psicl reads as an answer: whether the process ended is not known.
+    NoAnswer,
+}
+
+impl Stopped {
+    /// What `psicl vault stop` says of it. `Ok`: the line, where the home
+    /// has no vault process now. `Err`: the failure, where one runs on or
+    /// may; those words never say that it ended or that its keys are
+    /// locked. `pid`: what the home's `vault.pid` names, where it can be
+    /// read.
+    pub fn said(&self, pid: Option<u32>) -> std::result::Result<&'static str, String> {
+        match self {
+            Stopped::NoProcess => Ok("no vault process runs"),
+            Stopped::Ended => Ok("the vault process ended: its keys are locked"),
+            Stopped::Refused(why) => {
+                let (runs, process) = match pid {
+                    Some(pid) => (
+                        format!("it still runs (pid {pid})"),
+                        format!("the process {pid}"),
+                    ),
+                    None => ("it still runs".to_string(), "that process".to_string()),
+                };
+                Err(format!(
+                    "the vault process did not end: {runs}, and its keys are as they were. It refused the stop (\"{why}\"): a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end {process} itself. The keys' files stay"
+                ))
+            }
+            Stopped::NoAnswer => Err(
+                "the stop was not answered in a way this psicl can read: whether the vault process ended is not known. `psicl vault status` says whether one runs"
+                    .to_string(),
+            ),
+        }
+    }
+}
+
+/// A stop, said to a vault process over a connection that is open, and
+/// what came of it.
+///
+/// THE ANSWER IS READ WHETHER OR NOT THE STOP WAS WRITTEN. A process that
+/// turns this program away (`serve`: the peer is not its own program's
+/// file) writes its refusal and closes without reading anything, sometimes
+/// before the stop is written and sometimes after. The refusal is there to
+/// be read both times, and it is what says that the process runs on. The
+/// answer's version is not looked at: a process of another version is
+/// ended by this too.
+fn told_to_stop(stream: &mut (impl Read + Write)) -> Stopped {
+    let written = write_frame(stream, &psio::to_pssz(&VaultClient::named("stop", ""))).is_ok();
+    let Ok(frame) = read_frame(stream) else {
+        return Stopped::NoAnswer;
+    };
+    match psio::from_pssz::<Answer>(&frame) {
+        Ok(Answer {
+            error: Some(why), ..
+        }) => Stopped::Refused(why),
+        Ok(_) if written => Stopped::Ended,
+        _ => Stopped::NoAnswer,
+    }
+}
+
 /// The channel to the vault process. Every call is one request and its
 /// answer; nothing of a key but its public half and signatures comes back
 /// (and, to `export`, the key the user asked to take out).
@@ -1771,8 +1843,14 @@ impl VaultClient {
     }
     /// Drops the lock of this home and every sealed box (the vault process
     /// is ended): for a password nobody has. The keys' files stay.
+    ///
+    /// Only where no process is left. One that runs on holds the lock's
+    /// key and its sealed boxes, and goes on answering under the password
+    /// this drops: there it fails in words and removes nothing.
     pub fn reset(&self) -> Result<()> {
-        self.stop();
+        if let Err(why) = self.stop().said(self.pid()) {
+            bail!("nothing was dropped, and the vault's password is as it was: {why}");
+        }
         match std::fs::remove_file(self.home.path("vault.lock")) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1850,14 +1928,22 @@ impl VaultClient {
             })?
             .bytes)
     }
-    /// Ends the vault process, if one runs: every key is locked.
-    pub fn stop(&self) -> bool {
-        let Ok(mut stream) = UnixStream::connect(socket_path(&self.home)) else {
-            return false;
-        };
-        let sent = write_frame(&mut stream, &psio::to_pssz(&Self::named("stop", ""))).is_ok();
-        let _ = read_frame(&mut stream);
-        sent
+    /// Tells the vault process to stop, if one runs, and says what came of
+    /// it: only a process that answered the stop has ended.
+    pub fn stop(&self) -> Stopped {
+        match UnixStream::connect(socket_path(&self.home)) {
+            Ok(mut stream) => told_to_stop(&mut stream),
+            Err(_) => Stopped::NoProcess,
+        }
+    }
+    /// The pid the home's vault process wrote (`vault.pid`), where it can
+    /// be read.
+    pub fn pid(&self) -> Option<u32> {
+        std::fs::read_to_string(self.home.path("vault.pid"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     }
     pub fn is_running(&self) -> bool {
         UnixStream::connect(socket_path(&self.home)).is_ok()
@@ -4007,7 +4093,8 @@ mod tests {
                 "{said}"
             );
         }
-        assert!(vault.stop());
+        // (Its answer to the stop has no version either: it ended all the same.)
+        assert_eq!(vault.stop(), super::Stopped::Ended);
         assert!(format!("{:#}", vault.status().unwrap_err())
             .contains(&format!("it speaks {}", super::VERSION + 1)));
         // This version's own process is talked to.
@@ -4019,6 +4106,207 @@ mod tests {
         );
         let _ = std::fs::remove_file(super::socket_path(&home));
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// A home of a test's own with a vault process PLAYED on its socket:
+    /// it takes one connection and does `turn` with it. The home is taken
+    /// away file by file when the test ends, whatever the test did.
+    struct Played(crate::config::Home);
+    impl Played {
+        fn with(
+            tag: &str,
+            turn: impl FnOnce(&mut std::os::unix::net::UnixStream) + Send + 'static,
+        ) -> Played {
+            // (A short path: a socket's name is at most about a hundred bytes.)
+            let dir =
+                std::path::PathBuf::from(format!("/tmp/psicl-vs-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let home = crate::config::Home(dir);
+            let listener =
+                std::os::unix::net::UnixListener::bind(super::socket_path(&home)).unwrap();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                turn(&mut stream);
+            });
+            Played(home)
+        }
+        /// What `stop` comes to against the played process.
+        fn told_to_stop(&self) -> super::Stopped {
+            super::VaultClient::new(&self.0).stop()
+        }
+    }
+    impl Drop for Played {
+        fn drop(&mut self) {
+            for name in ["vault.sock", "vault.lock"] {
+                let _ = std::fs::remove_file(self.0.path(name));
+            }
+            let _ = std::fs::remove_dir(&self.0 .0);
+        }
+    }
+
+    /// What `serve` answers a peer that is not its own program.
+    const TURNED_AWAY: &str = "the vault process answers psicl only";
+    fn turned_away() -> Vec<u8> {
+        psio::to_pssz(&super::Answer {
+            error: Some(TURNED_AWAY.to_string()),
+            version: Some(super::VERSION),
+            ..super::Answer::default()
+        })
+    }
+    /// A played process that takes the stop off its socket, so that the
+    /// stop WAS written, and then turns it away as `serve` does: the
+    /// refusal, and the connection is over.
+    fn refuses(stream: &mut std::os::unix::net::UnixStream) {
+        let _ = super::read_frame(stream);
+        let _ = super::write_frame(stream, &turned_away());
+    }
+    /// A played process that answers the stop as `serve` does before it
+    /// ends: plainly.
+    fn ends(stream: &mut std::os::unix::net::UnixStream) {
+        let _ = super::read_frame(stream);
+        let plainly = psio::to_pssz(&super::Answer {
+            version: Some(super::VERSION),
+            ..super::Answer::default()
+        });
+        let _ = super::write_frame(stream, &plainly);
+    }
+
+    /// `psicl vault stop` SAYS WHAT HAPPENED. A vault process turns away a
+    /// psicl whose program file is not its own (a second build; an update
+    /// into another folder) and runs on with what it held: that is
+    /// "refused", in the process's words, and never "ended".
+    /// FAULT CAUGHT: the stop called done once it was written, whatever
+    /// came back (such a psicl printed "the vault process ended: its keys
+    /// are locked" of a process that ran on, unlocked).
+    #[test]
+    fn a_vault_process_told_to_stop_that_refuses_is_said_to_run_on_in_its_words() {
+        let played = Played::with("refused", refuses);
+        assert_eq!(
+            played.told_to_stop(),
+            super::Stopped::Refused(TURNED_AWAY.to_string())
+        );
+    }
+
+    /// THE OTHER ORDER, which a socket's path cannot be made to give: the
+    /// process wrote its refusal and closed BEFORE the stop could be
+    /// written. One end of a pair is the process's: it writes the refusal
+    /// and is closed. The other end is handed to what `stop` does once it
+    /// is connected. The refusal is read all the same. (That nothing can
+    /// be written on this connection is asserted with it: with the
+    /// process's end still open this would be the test above.)
+    /// FAULT CAUGHT: the answer not read where the stop could not be
+    /// written (then "no vault process runs", or "no answer", was said of
+    /// a process that had said in words that it runs on).
+    #[test]
+    fn told_to_stop_reads_a_refusal_written_before_the_stop_could_be() {
+        let (mut ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        super::write_frame(&mut theirs, &turned_away()).unwrap();
+        drop(theirs);
+        let came = super::told_to_stop(&mut ours);
+        assert_eq!(
+            (came, super::write_frame(&mut ours, b"").is_err()),
+            (super::Stopped::Refused(TURNED_AWAY.to_string()), true)
+        );
+    }
+
+    /// A process that takes the stop and closes with no answer: whether it
+    /// ended is not known.
+    /// FAULT CAUGHT: a stop that was written called "ended" though nothing
+    /// came back.
+    #[test]
+    fn a_vault_process_told_to_stop_that_closes_with_no_answer_is_no_answer() {
+        let played = Played::with("silent", |stream| {
+            let _ = super::read_frame(stream);
+        });
+        assert_eq!(played.told_to_stop(), super::Stopped::NoAnswer);
+    }
+
+    /// What comes back is nothing this psicl reads as an answer: not known
+    /// either.
+    /// FAULT CAUGHT: anything that came back after the stop taken for the
+    /// end.
+    #[test]
+    fn a_vault_process_told_to_stop_that_answers_what_is_no_answer_is_no_answer() {
+        let played = Played::with("garbled", |stream| {
+            let _ = super::read_frame(stream);
+            let _ = super::write_frame(stream, &[0xff; 3]);
+        });
+        assert_eq!(played.told_to_stop(), super::Stopped::NoAnswer);
+    }
+
+    /// A process that answers the stop plainly has ended.
+    /// FAULT CAUGHT: a plain answer to the stop not taken for the end.
+    #[test]
+    fn a_vault_process_told_to_stop_that_answers_plainly_has_ended() {
+        let played = Played::with("ended", ends);
+        assert_eq!(played.told_to_stop(), super::Stopped::Ended);
+    }
+
+    /// Nothing answers at the home's socket: no process.
+    /// FAULT CAUGHT: a home with no vault process said to hold one that
+    /// gave no answer.
+    #[test]
+    fn told_to_stop_where_nothing_answers_says_no_process() {
+        let home = crate::config::Home(std::path::PathBuf::from(format!(
+            "/tmp/psicl-vs-none-{}",
+            std::process::id()
+        )));
+        assert_eq!(
+            super::VaultClient::new(&home).stop(),
+            super::Stopped::NoProcess
+        );
+    }
+
+    /// `reset` REMOVES NOTHING WHERE THE PROCESS DID NOT END: a process
+    /// that runs on still answers under the password the reset would drop.
+    /// FAULTS CAUGHT: the lock's file removed whatever the stop came to;
+    /// the file removed first and the failure said afterwards.
+    #[test]
+    fn reset_fails_and_removes_nothing_where_the_vault_process_refuses_the_stop() {
+        let played = Played::with("reset-refused", refuses);
+        let lock = played.0.path("vault.lock");
+        std::fs::write(&lock, b"a lock").unwrap();
+        let reset = super::VaultClient::new(&played.0).reset();
+        assert_eq!((reset.is_err(), lock.exists()), (true, true));
+    }
+
+    /// And where the process ended, the lock's file is dropped, as before.
+    /// FAULT CAUGHT: a reset that fails though the process ended.
+    #[test]
+    fn reset_drops_the_lock_where_the_vault_process_ended() {
+        let played = Played::with("reset-ended", ends);
+        let lock = played.0.path("vault.lock");
+        std::fs::write(&lock, b"a lock").unwrap();
+        let reset = super::VaultClient::new(&played.0).reset();
+        assert_eq!((reset.is_ok(), lock.exists()), (true, false));
+    }
+
+    /// WHAT `psicl vault stop` SAYS OF EACH OUTCOME: a line where the home
+    /// has no vault process now; a failure where one runs on or may. Of a
+    /// process that refused: that it still runs, its pid where the home's
+    /// `vault.pid` could be read, the process's own words, and never that
+    /// its keys are locked.
+    /// FAULT CAUGHT: a process that refused said to hold locked keys.
+    #[test]
+    fn what_vault_stop_says_of_each_outcome() {
+        use super::Stopped;
+        let refused = Stopped::Refused("THE PROCESS'S WORDS".to_string());
+        assert_eq!(
+            [
+                Stopped::NoProcess.said(Some(7)),
+                Stopped::Ended.said(Some(7)),
+                refused.said(Some(7)),
+                refused.said(None),
+                Stopped::NoAnswer.said(Some(7)),
+            ],
+            [
+                Ok("no vault process runs"),
+                Ok("the vault process ended: its keys are locked"),
+                Err("the vault process did not end: it still runs (pid 7), and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"): a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end the process 7 itself. The keys' files stay".to_string()),
+                Err("the vault process did not end: it still runs, and its keys are as they were. It refused the stop (\"THE PROCESS'S WORDS\"): a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end that process itself. The keys' files stay".to_string()),
+                Err("the stop was not answered in a way this psicl can read: whether the vault process ended is not known. `psicl vault status` says whether one runs".to_string()),
+            ]
+        );
     }
 
     /// AN EXPORT IS ASKED THE VAULT'S PASSWORD EVERY TIME, unlocked or not (the owner: the password "protects

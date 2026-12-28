@@ -694,9 +694,6 @@ LISTED = together(
     listed(BROWSER, 'Hc', TEXT, '''
     '''),
     listed(BROWSER, 'none', STAYS, '''
-        packages/user/Vault/ui/src/passkey/secret-key.test.ts  whose id=1
-    ''', why=CHAIN),
-    listed(BROWSER, 'none', STAYS, '''
         packages/user/Supervisor/ui/e2e/manage-keys.mjs  named by its id=1
         packages/user/Supervisor/ui/e2e/request-record.plants.mjs  an id is=1
     ''', why=REQUEST),
