@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { transactionBytes } from "@psibase/common-lib";
+import { readSigningHead } from "@psibase/common-lib/tapos";
 
 import { fromHex } from "../host/host";
 import { accountNumber, actionsOf, signedOf, taposOf } from "../host/transaction";
@@ -13,7 +13,7 @@ const VECTORS = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../.
     signingHead: { packed: string }[];
     claim: { name: string; verifier: string }[];
 };
-const HEAD = transactionBytes.readSigningHead(fromHex(VECTORS.signingHead[0].packed));
+const HEAD = readSigningHead(fromHex(VECTORS.signingHead[0].packed));
 /** The hash of the code that checks a key's claim: the same file's, by the name of its case. */
 const KEY_CHECKER = fromHex(VECTORS.claim.find((c) => c.name === "a key's claim")!.verifier);
 const ACTION = { sender: "larimerllc", service: "auth-multi", method: "sendApproved", data: Uint8Array.of(1, 2, 3) };

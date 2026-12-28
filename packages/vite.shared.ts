@@ -192,6 +192,18 @@ export function createPsibaseConfig(
                     ? `${commonLibSourcePath}/account.ts`
                     : "/common/account.js",
         },
+        // A transaction's header for a signer and the reader of the chain's
+        // signing head, by themselves: the node's own /common/tapos.js. The
+        // one part of the library that takes the format library with it,
+        // which the library's own entry does not hold. (Before that entry,
+        // as the account module is.)
+        {
+            find: /^@psibase\/common-lib\/tapos$/,
+            replacement:
+                isDevServer || bundleCommonLib
+                    ? `${commonLibSourcePath}/tapos.ts`
+                    : "/common/tapos.js",
+        },
         {
             find: /^@psibase\/common-lib.*$/,
             replacement:
@@ -271,7 +283,7 @@ export function createPsibaseConfig(
                         "/common/rootdomain.mjs",
                         ...(bundleCommonLib
                             ? []
-                            : ["/common/common-lib.js", "/common/account.js"]),
+                            : ["/common/common-lib.js", "/common/account.js", "/common/tapos.js"]),
                     ],
                     makeAbsoluteExternalsRelative: false,
                 },

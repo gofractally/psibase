@@ -17,6 +17,7 @@
 //
 // The transactions are SEQUENCED (gofractally/psibase#2512).
 import { fetchCheckers, siblingUrl } from "@psibase/common-lib";
+import { readSigningHead } from "@psibase/common-lib/tapos";
 import { transactions } from "wasm-transpiled";
 
 import { adminFetch } from "./admin-fetch";
@@ -94,7 +95,7 @@ export const asProducer = async (how: AsProducer) => {
             producer: how.producer,
             key: producerKey,
             ...(how.development ? {} : { touch: () => vault.touch(how.passkeys) }),
-            head: () => signingHead((address, init) => adminFetch(address, init), siblingUrl(null, "transact", "/common/tapos/head")),
+            head: () => signingHead((address, init) => adminFetch(address, init), siblingUrl(null, "transact", "/common/tapos/head"), readSigningHead),
             checkers: () => fetchCheckers(siblingUrl(null, "transact")),
             build,
             sign: async (signedHash, touch) => {

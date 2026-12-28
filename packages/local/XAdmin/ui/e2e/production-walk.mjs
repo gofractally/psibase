@@ -60,6 +60,14 @@
 //                  default: the node is stopped by its PID and the chain
 //                  directory removed
 //
+// THE SHARED LIBRARY MUST BE BUILT: the walk reads the chain's head with
+// the library's own reader, from its built entry (`headReader`). That is
+// tapos.mjs beside this file, or, in this tree,
+// packages/user/CommonApi/common/packages/common-lib/dist/tapos.js. A COPY
+// OF THIS WALK IN A RUN FOLDER NEEDS tapos.mjs BESIDE IT (a copy of that
+// dist/tapos.js), as it needs apps.txt: tools/landing/production-walk.sh
+// lays out both. Where it is in neither place, nothing is made or started.
+//
 // NO KEY AND NO SECRET IS WRITTEN TO DISK BY THIS WALK, but the TLS
 // listener's own key (which the node reads from a file and which signs
 // nothing of the chain). The producer's account and its blocks are on keys
@@ -424,16 +432,38 @@ export const askChain = async (name, target, init = {}) => {
     return asked();
 };
 /**
- * THE CHAIN'S SIGNING HEAD, as `GET /common/tapos/head` answers it (doc/consensus/claims.md, section 8): 67 packed
- * bytes, cut here by hand as a program that is not the page would. The first byte is the size of the rest (66);
- * then, little-endian: the head's number (4 bytes), the head's time in seconds (8), the byte that names a block
- * (1), that block's number (4) and its whole id (32), whether that block is final (1), and the pair a budget for
- * proofs is counted in (8 and 8), which no walk reads. `reply`: an answer of `ask` or `askChain`.
+ * THE READER OF THE CHAIN'S SIGNING HEAD: the shared library's own (common-lib `readSigningHead`, which is the
+ * format library's reader), and no cutting by hand. A walk is run by plain node, which takes that reader from the
+ * library's BUILT entry `./tapos`: the file tapos.mjs beside this walk (a walk that is run from a copy has it copied
+ * beside it, as apps.txt is), else common-lib's dist/tapos.js at its place in the walk's tree (the library's build
+ * makes it). Looked for and loaded once. Throws, in words, where the file is in neither place or holds no reader:
+ * `partOne` asks for it before anything is made.
  */
-export const signingHeadOf = (reply) => {
-    const b = reply.bytes;
-    expect(b.length === 67 && b[0] === 66, `the chain's head is not the 67 packed bytes: ${b.length} byte(s), "${reply.text.slice(0, 120)}"`);
-    return { headNum: b.readUInt32LE(1), headTime: Number(b.readBigInt64LE(5)), refBlockIndex: b[13], refBlockNum: b.readUInt32LE(14), refBlockId: b.subarray(18, 50).toString("hex"), isFinal: b[50] === 1 };
+let headReading;
+const headReader = () =>
+    (headReading ??= (async () => {
+        const here = path.dirname(fileURLToPath(import.meta.url));
+        const places = [path.join(here, "tapos.mjs"), path.join(here, "../../../../user/CommonApi/common/packages/common-lib/dist/tapos.js")];
+        const file = places.find((f) => fs.existsSync(f));
+        expect(file, `the walk reads the chain's head with the shared library's built entry, and it is neither beside this walk as tapos.mjs (${places[0]}; a walk that is run from a copy has it copied beside it) nor at its place in the walk's tree (${places[1]}; common-lib's build makes it)`);
+        const { readSigningHead } = await import(pathToFileURL(file).href);
+        expect(typeof readSigningHead === "function", `the shared library's built entry holds no reader of a head: ${file}`);
+        return readSigningHead;
+    })());
+/**
+ * THE CHAIN'S SIGNING HEAD, as `GET /common/tapos/head` answers it (doc/consensus/claims.md, section 8): one packed
+ * record, read by `headReader`, which takes a head that gained a member and refuses bytes that are no head. The
+ * members are that reader's: `headNum`, `refBlockIndex` and `refBlockNum` numbers, `headTime` whole seconds as a
+ * bigint, `refBlockId` 32 bytes, `isFinal`, and the pair a budget for proofs is counted in. `reply`: an answer of
+ * `ask` or `askChain`.
+ */
+export const signingHead = async (reply) => {
+    const read = await headReader();
+    try {
+        return read(new Uint8Array(reply.bytes));
+    } catch (e) {
+        throw new Error(`the chain's head was not read (${e.message}): ${reply.bytes.length} byte(s), "${reply.text.slice(0, 120)}"`);
+    }
 };
 /**
  * THE NODE'S LIST OF KEY CHECKERS, as `GET /common/checkers` answers it (doc/consensus/claims-build.md, 3.4), cut
@@ -832,6 +862,8 @@ const firstContact = async (context) => {
 };
 
 export const partOne = async (options = {}) => {
+    // (The reader of the chain's head, before a chain is made for it: where it is not there, nothing is made or started.)
+    await headReader();
     const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
     const build = path.resolve(options.build);
     const set = options.packageSet ?? "prod";
@@ -1709,7 +1741,7 @@ export const partOne = async (options = {}) => {
         const head = async () => {
             const reply = await askChain(`producers.${host}`, "/common/tapos/head", { headers: { Accept: "application/octet-stream" } });
             expect(reply.status === 200, `the chain's head: ${reply.status} ${reply.text.slice(0, 120)}`);
-            return signingHeadOf(reply).headNum;
+            return (await signingHead(reply)).headNum;
         };
         const first = await head();
         await pause(2500);

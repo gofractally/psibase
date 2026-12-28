@@ -1757,6 +1757,7 @@ psibase_package(
         SITE      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
         SITE      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
         SITE      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/tapos.js      common/tapos.js
         SITE GLOB ${COMMON_API}/common/resources/*.mjs                        common/
         SITE GLOB ${THIRD_FILES}                                              common
         SITE      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
@@ -2322,6 +2323,7 @@ psibase_package(
         DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
         DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
         DATA      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
+        DATA      ${COMMON_API}/common/packages/common-lib/dist/tapos.js      common/tapos.js
         DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/
         DATA GLOB ${THIRD_FILES}                                              common
         DATA      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}

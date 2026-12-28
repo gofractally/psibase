@@ -34,6 +34,10 @@
             "import": "./dist/cid.js",
             "default": "./dist/cid.js"
         },
+        "./tapos": {
+            "import": "./dist/tapos.js",
+            "default": "./dist/tapos.js"
+        },
         "./prompts": {
             "import": "./dist/prompts.js",
             "require": "./dist/prompts.js",
@@ -45,7 +49,7 @@
     ],
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts && vite build --config vite.preferences.config.ts && vite build --config vite.cid.config.ts'",
+        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts && vite build --config vite.preferences.config.ts && vite build --config vite.cid.config.ts && vite build --config vite.tapos.config.ts'",
         "preview": "vite preview",
         "test": "node --test test/*.test.mjs",
         "format": "prettier --write 'src/**/*.ts'"

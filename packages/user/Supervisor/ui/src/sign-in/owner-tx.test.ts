@@ -13,8 +13,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Tapos as Header } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
-import { readSigningHead, signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { type Tapos as Header, readSigningHead } from "@psibase/common-lib/tapos";
 import { fromHex, toHex } from "../host/host";
 import { claimsOf, packSignedTransaction, packTransaction, signedOf, taposOf } from "../host/transaction";
 import { pushAsOwnerToBlock, pushSignedToBlock } from "./owner-tx";
@@ -26,8 +26,8 @@ vi.mock("../host/signed-log", () => ({ noteSending: () => undefined, noteRespons
 // signing and gives the one the page gets (not set: as it is). Everything else of the module is the library's own.
 type Sequenced = Header & { sequence: number };
 const made = vi.hoisted(() => ({ header: undefined as undefined | ((header: Sequenced) => Sequenced) }));
-vi.mock("../../../../CommonApi/common/packages/common-lib/src/tapos", async (original) => {
-    const library = await original<typeof import("../../../../CommonApi/common/packages/common-lib/src/tapos")>();
+vi.mock("@psibase/common-lib/tapos", async (original) => {
+    const library = await original<typeof import("@psibase/common-lib/tapos")>();
     return { ...library, sequencedTapos: (...given: Parameters<typeof library.sequencedTapos>): Sequenced => (made.header ?? ((header: Sequenced) => header))(library.sequencedTapos(...given)) };
 });
 

@@ -8,7 +8,8 @@ import { resolve } from "node:path";
 import { sha256 } from "@noble/hashes/sha256";
 import { describe, expect, it } from "vitest";
 
-import { type SigningHead, readSigningHead, signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
 import { type KeyRow, type RootsDoors, keyRowsAsked, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";

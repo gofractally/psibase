@@ -22,9 +22,10 @@
 // and signed by its vault. No page, plugin or message supplies a byte of
 // it. EVERY OTHER WAY to send an action of `key-roots` stays closed: the
 // service is on the denylist of ./consent.ts.
-// (These two modules of the shared library, from their source: they import nothing, and the frame takes nothing else with them.)
+// (These two modules of the shared library, from their source: they import nothing, and the frame takes nothing else with them. Of the library's entry `./tapos`, the head's type alone.)
 import { limitDoesNotCover } from "../../../../CommonApi/common/packages/common-lib/src/refusal";
-import { HASH_SIGN_AHEAD_SECONDS, type SigningHead, signatureBudget, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { HASH_SIGN_AHEAD_SECONDS, signatureBudget, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import type { SigningHead } from "@psibase/common-lib/tapos";
 import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";

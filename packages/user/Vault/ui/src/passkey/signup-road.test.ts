@@ -38,7 +38,8 @@ const text = (id: string) => elements.get(id)?.textContent ?? "";
 let posted: [{ ask: string; n: number }, string][];
 /**
  * EVERYTHING ANOTHER PARTY SAW OF THE PAGE, IN TURN: what it sent the opener (`opener <what>`), what it asked of its
- * own host (`<method> <path>`), and where it sent the visitor (`go <address>`).
+ * own host (`<method> <path>`), that it asked for a passkey (`passkey asked`), that it closed its window (`closed`),
+ * and where it sent the visitor (`go <address>`).
  */
 let seen: string[];
 
@@ -82,7 +83,7 @@ beforeEach(async () => {
         response: {},
         getClientExtensionResults: () => ({ prf: { enabled: true, results: { first: new Uint8Array(32).fill(0x2a) } } }),
     };
-    vi.stubGlobal("navigator", { credentials: { create: async () => passkey } });
+    vi.stubGlobal("navigator", { credentials: { create: async () => (seen.push("passkey asked"), passkey) } });
     vi.stubGlobal("location", {
         protocol: "https:",
         host: `vault.${NETWORK}`,
@@ -169,5 +170,26 @@ describe("a sign-up in the window an invitation's page opened, ONCE THAT PAGE SA
             "opener done",
             `go https://${APP}.${NETWORK}/common/enter?path=%2F&arrived=1`,
         ]);
+    });
+});
+
+// THE READER OF THE CHAIN'S HEAD IS A FILE OF ITS OWN (signing.ts `headReader`: the shared library's entry `./tapos`),
+// asked for when this sign-up starts, at the early check. Here the file does not come: asking for it fails, as a
+// browser's asking does where the file is not answered. Everything else answers as above: the invitation's page says
+// the sign-up may go on, and the host's list can check the key.
+describe("a sign-up in the window an invitation's page opened, WHERE THE READER OF THE CHAIN'S HEAD DID NOT COME", () => {
+    const ENTRY = "@psibase/common-lib/tapos";
+    afterEach(() => vi.doUnmock(ENTRY));
+
+    it("NO PASSKEY IS ASKED FOR: the round ends at the early check. The invitation's page is told `no-answer`, once, and this window is closed", { timeout: 30_000 }, async () => {
+        vi.doMock(ENTRY, () => {
+            throw new TypeError("Failed to fetch dynamically imported module");
+        });
+        vi.resetModules();
+        await import("./page");
+        // (Until the round has gone one way or the other: the opener is told it failed, or a passkey is asked for.)
+        await vi.waitFor(() => expect(seen.filter((s) => s === "opener failed" || s === "passkey asked")).not.toEqual([]), { timeout: 20_000, interval: 5 });
+        expect(seen.filter((s) => s.startsWith("opener ") || s === "passkey asked" || s === "closed")).toEqual(["opener standing", "opener failed", "closed"]);
+        expect(posted.at(-1)).toEqual([{ code: "no-answer", invite: 1, n: 0, ask: "failed" }, INVITE]);
     });
 });

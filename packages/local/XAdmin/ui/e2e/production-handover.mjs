@@ -21,7 +21,7 @@
 //                              page says "(Upgraded.)" and whose faucet rule `freshness` is 24). THE EXPORTED
 //                              KEY IS ON DISK DURING THAT RUN; the walk deletes it at its end.
 // Run from a directory that holds node_modules/playwright-core, part 1 as production-walk-node.mjs, Home's
-// e2e/lib.mjs and apps.txt, as tools/landing/production-walk.sh lays them out.
+// e2e/lib.mjs, apps.txt and tapos.mjs (common-lib's built entry), as tools/landing/production-walk.sh lays them out.
 //
 // NOT SHOWN: a real passkey device (Chromium's virtual one, with PRF); Safari; an act of `root`'s from a page.
 // Each step names the fault it catches.

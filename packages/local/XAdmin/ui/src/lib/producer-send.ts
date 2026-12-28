@@ -30,12 +30,17 @@
 // signed among them), nothing is signed again by itself: it is told, and
 // the person presses again.
 //
-// Nothing here reads `window`, and the page's wasm and its `fetch` are
-// handed in (src/lib/open-signup.ts), so that the order is held by a test
-// (test/producer-send.test.mjs).
+// Nothing here reads `window`, and the page's wasm, its `fetch` and the
+// reader of a head are handed in (src/lib/open-signup.ts), so that the
+// order is held by a test (test/producer-send.test.mjs). Of the shared
+// library's entry `./tapos` this module takes the types alone: the head's
+// reader is the format library's, which the test's plain `node` does not
+// load.
+import type { SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
+
 import { accountNumber } from "../../../../../user/CommonApi/common/packages/common-lib/src/account-number.ts";
 import { type Checker, cannotCheckHere, checkerOf } from "../../../../../user/CommonApi/common/packages/common-lib/src/checkers.ts";
-import { type SigningHead, readSigningHead, whatAKeySigns } from "../../../../../user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
+import { whatAKeySigns } from "../../../../../user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
 import { verifierFor } from "../../../../../user/CommonApi/common/packages/common-lib/src/verifier.ts";
 
 type Fetch = (address: string, init: { method: "GET"; cache: "no-store"; headers: { Accept: string } }) => Promise<Response>;
@@ -45,16 +50,17 @@ export const NO_HEAD = "This node's chain has no block yet: it has not been boot
 
 /**
  * The chain's signing head, asked now at `address` (`/common/tapos/head`,
- * packed bytes) and never of a cache. Each way it can fail is said in
- * words of its own.
+ * packed bytes) and never of a cache, and read by `read`: the one reader
+ * of a head (`readSigningHead` of the shared library's entry `./tapos`),
+ * which the page hands in. Each way it can fail is said in words of its own.
  */
-export const signingHead = async (ask: Fetch, address: string): Promise<SigningHead> => {
+export const signingHead = async (ask: Fetch, address: string, read: typeof readSigningHead): Promise<SigningHead> => {
     const reply = await ask(address, { method: "GET", cache: "no-store", headers: { Accept: "application/octet-stream" } });
     if (reply.status === 404) throw new Error(NO_HEAD);
     if (!reply.ok) throw new Error(`The chain did not say where its head is (${reply.status}).`);
     const bytes = new Uint8Array(await reply.arrayBuffer());
     try {
-        return readSigningHead(bytes);
+        return read(bytes);
     } catch (e) {
         throw new Error(`The chain's answer about its head is not one (${(e as Error).message}). Nothing was signed.`);
     }

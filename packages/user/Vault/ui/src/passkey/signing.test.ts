@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "./account-keys";
-import { FILE_HEADS, HOST_CHECKERS, fromHex, hashOfCode, headOfCase, packCheckers, toHex } from "./new-form.testkit";
+import { FILE_HEAD, FILE_HEADS, HOST_CHECKERS, fromHex, hashOfCode, headOfCase, packCheckers, toHex } from "./new-form.testkit";
 import { askCheckers, askHead, cannotSignHere, claimChecker, noNewPasskey } from "./signing";
 
 // THE SIGNING HEAD AS THE PAGE ASKS FOR IT (doc/consensus/claims.md, section 8): `GET /common/tapos/head` answers
@@ -128,6 +128,32 @@ describe("before a passkey is made: can this network check an account's key at a
         });
         said.push(await cannotSignHere(askCheckers));
         expect(said).toEqual(["no-answer", "no-answer", "no-answer"]);
+    });
+
+    // A ROAD THAT SIGNS ON THIS PAGE hands the check the reader of a head too (`headReader`, a file of its own): it is
+    // asked for at the check, and the check waits for it.
+    /** A reader of a head that comes, or does not; `times`: how often it was asked for. */
+    const reader = (comes: boolean) => {
+        const asked = { times: 0 };
+        const ask = async () => {
+            asked.times++;
+            if (!comes) throw new TypeError("Failed to fetch dynamically imported module");
+            return () => FILE_HEAD;
+        };
+        return { asked, ask };
+    };
+    it("WITH THE READER OF A HEAD HANDED IN: a list that can check the key and a reader that came, nothing stands in the way; the reader was asked for, once", async () => {
+        host(packCheckers(HOST_CHECKERS));
+        const { ask, asked } = reader(true);
+        expect([await cannotSignHere(askCheckers, ask), asked.times]).toEqual([undefined, 1]);
+    });
+    it("a reader that DID NOT COME is `no-answer`, though the list can check the key", async () => {
+        host(packCheckers(HOST_CHECKERS));
+        expect(await cannotSignHere(askCheckers, reader(false).ask)).toBe("no-answer");
+    });
+    it("a list that cannot check the key at all keeps ITS code where the reader did not come either: pressing again does not mend it", async () => {
+        host(packCheckers(without("verify-k1")));
+        expect(await cannotSignHere(askCheckers, reader(false).ask)).toBe("network-cannot");
     });
 });
 

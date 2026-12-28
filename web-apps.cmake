@@ -99,6 +99,7 @@ add_page_build(CommonApiCommonLib_js ${COMMON_LIB_DIR}
         ${COMMON_LIB_DIR}/dist/common-lib.js
         ${COMMON_LIB_DIR}/dist/account.js
         ${COMMON_LIB_DIR}/dist/preferences.js
+        ${COMMON_LIB_DIR}/dist/tapos.js
         ${COMMON_LIB_DIR}/dist/common-lib.umd.cjs
     DEPENDS ${YARN_INSTALL_STAMP}
     COMMAND yarn build

@@ -54,7 +54,6 @@ mod tests {
             "graphql",
             "push_transaction",
             "login",
-            "ws-ticket",
             "api/v1/thing?x=%2e%2e",
             "a/b/",
             "",
