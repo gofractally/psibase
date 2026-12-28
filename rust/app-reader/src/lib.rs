@@ -36,6 +36,12 @@
 //! | `[cli]` | `cli/` | `cli/cli.wasm.br` |
 //! | `[pages]` | `site/` | `site/` |
 //!
+//! AN APP IS ONE PRIMARY ACCOUNT. `account` names it; the sub-accounts
+//! are those of the parts in the table above and no table names the code
+//! of another account, so a sub-account's name as `account`
+//! (`tickets+255`) is refused. A program of another primary account is
+//! an app of its own, with its own description.
+//!
 //! `<project>` is the project's name, which is the account's unless the
 //! description says another at the top (`name = "auth-any-cpp"`): a second
 //! project that is built into the same account's code says one, so that
@@ -493,6 +499,9 @@ impl Reader<'_> {
             let line = self.line_of(root, name);
             match name {
                 "account" => match item.as_str() {
+                    Some(text) if text.contains('+') => {
+                        return fault(line, format!("`account` is a primary account's name, and `{text}` is a sub-account: an app has its sub-accounts through its parts ([query] is +1, [index.N] is +<N+1>, [validate] is +255)"));
+                    }
                     Some(text) if !text.is_empty() => {
                         account = Some(text.to_string());
                         account_line = line;
