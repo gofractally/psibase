@@ -275,10 +275,10 @@ TEST_CASE("code by hash: a transaction's claim", "[code-by-hash]")
       // The trace has the action as it was entered: no sender, no
       // service, and the hash before the arguments. The code was handed
       // the arguments alone, or it could not have read them.
-      CHECK(ran.root.action.sender == AccountNumber{});
-      CHECK(ran.root.action.service == AccountNumber{});
       CHECK(ran.root.action.method == verifySys);
       const auto args = arguments(signedHash, claim, mirrored);
+      CHECK(ran.root.action.sender == AccountNumber{});
+      CHECK(ran.root.action.service == AccountNumber{});
       REQUIRE(ran.root.action.rawData.size() == 32 + args.size());
       CHECK(std::equal(mirror.hash.begin(), mirror.hash.end(), ran.root.action.rawData.begin(),
                        [](unsigned char a, char b) { return a == static_cast<unsigned char>(b); }));

@@ -731,8 +731,10 @@ TEST_CASE("consensus change: the writes of a service that would change both", "[
 //   replaced: taken, the other's row holds the hash. Then the five on the
 //   other: refused, though the list shows the first with the hash until
 //   the block ends.
-// - 12: the producers are asked for again under the new code of the first
-//   account (the three steps of 5.2). Until that is in office the five
+// - 12: (here alone: the first account is given the old code again for
+//   a moment, and does not hold it for the list, which has it with the
+//   new one.) The producers are asked for again under the new code of the
+//   first account (the three steps of 5.2). Until that is in office the five
 //   are refused on the second account, and from now on the first
 //   account's new code stays too.
 // - 14: taken once the producers have moved: the five on the second
@@ -858,8 +860,16 @@ TEST_CASE("consensus change: the code under a producer's claim stays", "[consens
    REQUIRE(node.finish() != nullptr);
    CHECK((entries() == inOrder({{xAccount, fresh.hash}, {yAccount, old.hash}})));
 
-   // Block 12: the producer is asked for again, under the new code
+   // Block 12. First a step the Rust node program's test does not have: AN
+   // ENTRY HOLDS THE HASH IT HAS, AND NO OTHER. X is listed with the new
+   // code. Given the old code again, with the flag, its row does not hold
+   // the old hash for the list: Y's row is still the one that does, and
+   // the five on Y are refused. Then X has the new code again.
    bc = node.start(11);
+   node.put(bc, {row(codeRow(x, old, CodeRow::isVerify))});
+   refused(bc, y, old, "with the code under an account that is listed with another");
+   node.put(bc, {row(codeRow(x, fresh, CodeRow::isVerify))});
+   // The producer is asked for again, under the new code
    CHECK(asksFor(bc, y) == "");
    refused(bc, y, old, "under the claim still in office");
    refused(bc, x, fresh, "under the pending claim");
