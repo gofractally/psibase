@@ -9379,7 +9379,7 @@ of code where no name does. It is about 14,200, and can be off by a third either
 | the words that say "id" of code where no name does: comments, the names of tests, texts | not counted | 400 | by a search (H.10): about 370 lines of four phrases and about 230 of three wider ones beside a word for code, in about 240 files, 115 of which the 17 names do not find. A line each, and a part of them in other keepers' files |
 | THIS SET'S | 9,800 | 12,900 | the check of H.10 is Hb's and is not in this figure |
 | the browser's hosts and pages: their keeper's, listed in H.10 and edited in no step of this set | 700 | 1,000 | `inclusion-proof.ts`, `consent.ts`, `transaction.ts` and their tests; `world.wit` of `Host`; `record.graphql`; the words above in its files. ITS KEEPER READS THIS FIGURE AS TOO SMALL (H.10: 35 files more by its own search, the pages that show a key's checker among them) and gives none in its place |
-| `rust/clpsi`: its keeper's, compiled with the tool, changed by its keeper's commit in Hc's landing | not counted | 300 | its `Claim` formed with `service` and read by it; `code_id` of 8 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it, and reads it as too small (H.10) |
+| `rust/clpsi`: its keeper's, compiled with the tool, changed by its keeper's commit in Hc's landing | not counted | 300 | its `Claim` was formed with `service` and read by it, and its `code_id` gave 8 bytes; by its keeper's commit the claim is formed with `verifier` and the code is named by `code_hash`, 32 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it, and reads it as too small (H.10) |
 | TOGETHER | 10,500 | 14,200 | |
 
 Beside the lines: 18 stored modules are made again (`tools/check-stored-modules.py
@@ -9723,12 +9723,15 @@ looked at).
 
 `rust/clpsi` IS ANOTHER KEEPER'S, AND IT IS COMPILED WITH THE TOOL. It is a member of the
 Rust workspace (`rust/Cargo.toml`) and is built by the same command as `psibase`
-(`CMakeLists.txt`: `cargo build -r --bin psibase --bin clpsi`). It forms a
-`psibase::Claim` with the member `service`, an account made from 8 bytes, and reads that
-member back (`src/checker.rs`; read), and its `code_id` gives 8 bytes. So it does not
-compile once the member is widened, and "no edit of it is planned here", as this text
-had it, could not stand. IT CHANGES IN Hc, BY ITS KEEPER'S COMMIT, WHICH RIDES IN Hc'S
-LANDING (RULED). The browser side keeps it, and nobody of this set edits it. Its keeper
+(`CMakeLists.txt`: `cargo build -r --bin psibase --bin clpsi`). Before its keeper's
+commit it forms a `psibase::Claim` with the member `service`, an account made from 8
+bytes, and reads that member back (`src/checker.rs`; read), and its `code_id` gives 8
+bytes. So it does not compile once the member is widened, and "no edit of it is planned
+here", as this text had it, could not stand. IT CHANGES IN Hc, BY ITS KEEPER'S COMMIT,
+WHICH RIDES IN Hc'S LANDING (RULED). In that commit the two have the names of the width:
+the claim's member is `verifier`, and what gave 8 bytes as `code_id` gives the 32 bytes
+of the hash as `code_hash` (its keeper's names; not read here, that commit being on its
+own line until the landing). The browser side keeps it, and nobody of this set edits it. Its keeper
 is told before Hc's first commit, with this list and the library's new names (H.7); and
 Hc does not land without that commit, which the check holds (below). By a search three
 of its sources hold about 110 lines that name an id or the member, some for another
