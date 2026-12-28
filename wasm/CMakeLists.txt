@@ -66,13 +66,62 @@ endif()
 function(native_test N)
 endfunction()
 
+# What only the tests need is not part of the default build
+# (gofractally/psibase#3523): the test programs, the test services and the
+# schema generators of those services. A build is mostly made for the
+# packages, and these were half of its work. The target wasm-tests builds
+# them all; each one keeps its own target too (Accounts-test, Nest, ...).
+#
+# The main project has a target of the same name, which builds this one and
+# the test packages, and ctest builds that before any entry that reads a
+# test program, a test service or a test package: such an entry requires the
+# fixture wasm-tests (its setup is the entry build-wasm-tests of
+# rust/CMakeLists.txt). By hand, in the main build directory:
+#   cmake --build . --target wasm-tests
+#
+# wasm_test_only(<target>...): the targets leave `all` and join wasm-tests.
+add_custom_target(wasm-tests)
+function(wasm_test_only)
+    set_target_properties(${ARGN} PROPERTIES EXCLUDE_FROM_ALL ON)
+    add_dependencies(wasm-tests ${ARGN})
+endfunction()
+
+# wasm_test_only_service(<service>): a test service, with its schema
+# generator and its schema where it has them (psibase_schema).
+function(wasm_test_only_service service)
+    wasm_test_only(${service})
+    if(TARGET ${service}-schema)
+        wasm_test_only(${service}-schema-gen ${service}-schema)
+    endif()
+endfunction()
+
+# wasm_test_only_directory(<directory>): every target of a directory that
+# holds nothing but tests, and of the directories below it. Call it after
+# the add_subdirectory of that directory.
+function(wasm_test_only_directory directory)
+    get_property(targets DIRECTORY ${directory} PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS targets)
+        get_target_property(type ${target} TYPE)
+        # (an interface library is headers and options: nothing is built)
+        if(NOT type STREQUAL "INTERFACE_LIBRARY")
+            wasm_test_only(${target})
+        endif()
+    endforeach()
+    get_property(below DIRECTORY ${directory} PROPERTY SUBDIRECTORIES)
+    foreach(subdirectory IN LISTS below)
+        wasm_test_only_directory(${subdirectory})
+    endforeach()
+endfunction()
+
 function(add_wasm_test N)
     add_test(
         NAME t-${N}
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} -v ${N}.wasm -s
     )
-    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}")
+    set_tests_properties(t-${N} PROPERTIES
+        ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}"
+        FIXTURES_REQUIRED wasm-tests)
 endfunction()
 
 function(add_wasm_test_release N)
@@ -87,7 +136,9 @@ function(native_and_wasm_test N)
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} ${N}.wasm -s
     )
-    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}")
+    set_tests_properties(t-${N} PROPERTIES
+        ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}"
+        FIXTURES_REQUIRED wasm-tests)
 endfunction()
 
 function(copy_headers from to)
@@ -459,5 +510,6 @@ if(BUILD_RELEASE_WASM)
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} TransferBench-test.wasm -s
     )
     set_tests_properties(t-TransferBench-test-one-pool-slot PROPERTIES
-        ENVIRONMENT "NODE_PATH=dist;PSIBASE_WASMTIME_POOL=1;${PSIBASE_TESTER_ENVIRONMENT}")
+        ENVIRONMENT "NODE_PATH=dist;PSIBASE_WASMTIME_POOL=1;${PSIBASE_TESTER_ENVIRONMENT}"
+        FIXTURES_REQUIRED wasm-tests)
 endif()

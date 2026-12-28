@@ -615,13 +615,23 @@ if(DEFINED WASI_SDK_PREFIX)
         RAuthSig RAuthDelegate RDynLd REvents RPackages
         RHttpServer RSetCode RTransact SetCode
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
-        PSubjectiveService CounterService AsyncQueryService
-        SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk XSendFiles ServerId
-        UiEmitter VerifyMirror Nest Calls GraphqlProxy)
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex
+        GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
+    endforeach()
+    # The test services that the test packages pack (below, test-packages/).
+    # They are not built by the default build of the wasm project but by its
+    # target wasm-tests, with every other test service and test program:
+    # the step wasm-tests-step, after the project itself.
+    set(TEST_SERVICES PSubjectiveService CounterService AsyncQueryService
+        SubjectiveCounterService KeepSocketService Loop XSocketListService
+        WSEcho XDelay XVaultAsk XSendFiles ServerId UiEmitter VerifyMirror Nest Calls)
+    set(WASM_TEST_BYPRODUCTS)
+    foreach(s ${TEST_SERVICES})
+        list(APPEND WASM_TEST_BYPRODUCTS
+            ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
     endforeach()
 
     ExternalProject_Add(wasm
@@ -666,6 +676,36 @@ if(DEFINED WASI_SDK_PREFIX)
     )
     file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"wasm\")\n")
     ExternalProject_Add_StepTargets(wasm test)
+
+    # What only the tests need is not part of the default build
+    # (gofractally/psibase#3523; wasm/CMakeLists.txt says what leaves it).
+    # This step builds it in the wasm project. It is not part of `all`: the
+    # target wasm-tests (below, with the test packages) asks for it, and so
+    # does a test package by the service it packs. The wasm project is asked
+    # as its own build step asks it: by make's own variable where make
+    # builds, so that the jobs of `make -j` go on into it, else by
+    # `cmake --build`, whose number of jobs is CMAKE_BUILD_PARALLEL_LEVEL.
+    if(CMAKE_GENERATOR MATCHES "Make")
+        set(wasm_tests_build $(MAKE) wasm-tests)
+    else()
+        set(wasm_tests_build ${CMAKE_COMMAND} --build . --target wasm-tests)
+    endif()
+    add_custom_target(wasm-tests-step
+        COMMAND ${wasm_tests_build}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wasm
+        BYPRODUCTS ${WASM_TEST_BYPRODUCTS}
+        COMMENT "Building the test programs and test services of the wasm project"
+        VERBATIM
+    )
+    add_dependencies(wasm-tests-step wasm)
+    # `wasm-test` runs the wasm project's own ctest, which has no entry that
+    # builds: the test programs are built before it.
+    ExternalProject_Add_StepDependencies(wasm test wasm-tests-step)
+    # t-psibase-common-tests runs a test program too, and the directory that
+    # adds the entry is shared (libraries/psibase/common/tests): its fixture
+    # is said here. (ctest reads this file after the wasm project's.)
+    file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake
+        "set_tests_properties(t-psibase-common-tests PROPERTIES FIXTURES_REQUIRED wasm-tests)\n")
     install(CODE "include(${CMAKE_CURRENT_BINARY_DIR}/wasm/cmake_install.cmake)" COMPONENT libpsibase)
 else()
     message(WARNING "WASI_SDK_PREFIX isn't defined; skipping wasm")
@@ -2711,7 +2751,7 @@ psibase_package(
         FLAGS isPrivileged
         SERVER psubj
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # With LLVM a service takes seconds to compile, the largest tens of seconds,
@@ -2741,7 +2781,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CounterService-schema.json
         SERVER counter
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2756,7 +2796,7 @@ psibase_package(
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/psibase_tests/src/AsyncQueryService.json
         FLAGS isPrivileged
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2770,7 +2810,7 @@ psibase_package(
         SERVER s-counter
         FLAGS isPrivileged allowSubjectiveMode allowCallbackMode
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2783,7 +2823,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/KeepSocketService-schema.json
         SERVER s-keepsock
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2794,7 +2834,7 @@ psibase_package(
     SERVICE loop
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Loop.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Loop-schema.json
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2808,7 +2848,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XSocketListService-schema.json
         SERVER x-socklist
         FLAGS isPrivileged
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2819,7 +2859,7 @@ psibase_package(
     SERVICE ui-emitter
         WASM ${CMAKE_CURRENT_BINARY_DIR}/UiEmitter.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/UiEmitter-schema.json
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # One service under thirteen names: calls nested within one service and
@@ -2838,7 +2878,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Calls itself and its copies, as deep and as wide as asked, for tests"
     ${NEST_SERVICES}
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2851,7 +2891,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/WSEcho.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/WSEcho-schema.json
         SERVER x-echo
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2864,7 +2904,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/XDelay.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XDelay-schema.json
         SERVER x-delay
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # Asks the node's vault what a test hands it (the host function `vault`)
@@ -2878,7 +2918,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk-schema.json
         SERVER x-vaultask
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # Keeps files and answers with the send-file header a test asks for
@@ -2892,7 +2932,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles-schema.json
         SERVER x-sendfile
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2908,7 +2948,7 @@ psibase_package(
     SERVICE x-r-server
         WASM ${CMAKE_CURRENT_BINARY_DIR}/ServerId.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/ServerId-schema.json
-        DEPENDS wasm
+        DEPENDS wasm-tests-step
     PACKAGE_DEPENDS "XHttp(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2925,7 +2965,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror-schema.json
         FLAGS isVerify
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # One service under 37 names, which makes the calls a tree describes: the
@@ -2948,10 +2988,21 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Makes the calls a tree describes, in any run mode, for tests"
     ${CALLS_SERVICES}
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XSendFiles XWithServer UiEmitter VerifyMirror Nest Calls)
+# The test packages and their index are not part of the default build
+# either (gofractally/psibase#3523). The target wasm-tests builds them, and
+# with them every test program and test service of the wasm project
+# (wasm-tests-step, above). ctest builds it before an entry that reads any
+# of these: the entry build-wasm-tests of rust/CMakeLists.txt, the setup of
+# the fixture wasm-tests.
+set(TEST_PACKAGES PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList
+    WSEcho XDelay XVaultAsk XSendFiles XWithServer UiEmitter VerifyMirror Nest Calls)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 ${TEST_PACKAGES})
+set_target_properties(${TEST_PACKAGES} test-index PROPERTIES EXCLUDE_FROM_ALL ON)
+add_custom_target(wasm-tests)
+add_dependencies(wasm-tests wasm-tests-step ${TEST_PACKAGES} test-index)
 
 ExternalProject_Add(
     reserved-names

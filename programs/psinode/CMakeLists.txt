@@ -208,6 +208,7 @@ if(Python_Interpreter_FOUND)
             # makes it fail.
             set_tests_properties(psinode_test_ui_events-${case} PROPERTIES
                 ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH}
+                FIXTURES_REQUIRED wasm-tests
                 WILL_FAIL TRUE)
         endforeach()
         add_psinode_test(test_call_limits)
@@ -232,6 +233,16 @@ if(Python_Interpreter_FOUND)
         # One execution's share of sequence numbers (gofractally/psibase#2655),
         # with a real transaction on a running node.
         add_psinode_test(test_sequence_share)
+        # The entries that install a test package or run a test program
+        # (test_ui_events' two known-to-fail entries say it above). Those are
+        # built when a test is run and not by the default build: the fixture
+        # wasm-tests of rust/CMakeLists.txt (gofractally/psibase#3523).
+        set_tests_properties(
+            psinode_test_psibase psinode_test_subjective psinode_test_txqueue psinode_test_query
+            psinode_test_block_stamp psinode_test_shutdown psinode_test_block_signing
+            psinode_test_fetch psinode_test_websocket psinode_test_ui_events
+            psinode_test_call_limits psinode_test_timer psinode_test_vault_ask psinode_test_usage
+            PROPERTIES FIXTURES_REQUIRED wasm-tests)
     endif()
 endif()
 
