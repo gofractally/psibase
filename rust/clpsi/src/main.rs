@@ -240,11 +240,8 @@ enum Command {
     Apps,
     /// The code each of the network's key checkers holds now, as the node named with -a lists it (nothing this terminal remembers is read): clpsi -a https://psibase.example checkers
     Checkers {
-        /// One checker account: its id alone, 16 hex digits
+        /// One checker account: the hash of its code alone, 64 hex digits
         account: Option<String>,
-        /// The id as the text of an account: what a claim's `service` member takes in JSON until that member is renamed (this option goes when it is)
-        #[arg(long, requires = "account")]
-        as_account_text: bool,
     },
     /// The vault process: the user's keys, in a process of their own
     Vault {
@@ -1213,11 +1210,8 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Checkers {
-            account,
-            as_account_text,
-        } => {
-            for line in checkers_said(&cli.node, account.as_deref(), as_account_text).await? {
+        Command::Checkers { account } => {
+            for line in checkers_said(&cli.node, account.as_deref()).await? {
                 println!("{line}");
             }
             Ok(())
@@ -1255,7 +1249,7 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// `clpsi checkers [<account> [--as-account-text]]`: the lines it prints
+/// `clpsi checkers [<account>]`: the lines it prints
 /// ([`checkers::said_of_list`]) of the list the node named with `-a` gives
 /// now. The list is read with the one request a signing and a client
 /// plugin's `key_checkers` are answered from
@@ -1267,11 +1261,7 @@ async fn run(cli: Cli) -> Result<()> {
 /// written, no vault and no broker is asked, nobody is signed in and no
 /// token is sent. That is why the node is named every time: the network
 /// clpsi remembers is kept in the home.
-async fn checkers_said(
-    options: &NodeOptions,
-    account: Option<&str>,
-    as_account_text: bool,
-) -> Result<Vec<String>> {
+async fn checkers_said(options: &NodeOptions, account: Option<&str>) -> Result<Vec<String>> {
     // (What was typed is looked at before the node is asked anything.)
     let account = match account {
         Some(typed) => Some((typed, checkers::account_asked(typed)?)),
@@ -1290,7 +1280,7 @@ async fn checkers_said(
         .checkers_asked()
         .await
         .map_err(|none| anyhow!("{}", none.to_a_plugin()))?;
-    checkers::said_of_list(&list, account, as_account_text)
+    checkers::said_of_list(&list, account)
 }
 
 /// `clpsi background [list | on <app> | off <app>]` on one account's

@@ -1375,7 +1375,7 @@ impl Node {
     /// reply is the list ([`crate::checkers::list_of_reply`]: status 200,
     /// said to be bytes), or which way there is none
     /// ([`crate::checkers::NoList`]). Two read it: a signing
-    /// ([`Node::checkers`], which unpacks the body), and a client plugin
+    /// ([`Node::checkers`], which reads the body), and a client plugin
     /// that asks the host for the list (the host service `key_checkers`),
     /// which is handed the bytes as they are.
     pub async fn checkers_asked(&self) -> Result<Vec<u8>, crate::checkers::NoList> {
@@ -1412,7 +1412,8 @@ impl Node {
     /// ([`crate::checkers::Checkers`]), as this node answers them: what the
     /// claim of a key no record holds names its checker by. The one
     /// request ([`Node::checkers_asked`]), made just before every signing,
-    /// and its body unpacked; nothing is kept: the next signing asks again.
+    /// and its body read ([`crate::checkers::of_reply`]); nothing is kept:
+    /// the next signing asks again.
     ///
     /// No answer, or one that is not the table, is WHY THERE IS NONE, in
     /// words ([`crate::checkers::NO_CHECKERS`] begins them). That is no
@@ -1420,7 +1421,7 @@ impl Node {
     /// table ([`crate::checker::ForClaim`]) and nowhere else.
     pub async fn checkers(&self) -> Result<crate::checkers::Checkers, String> {
         let reply = self.checkers_asked().await;
-        crate::checkers::Checkers::of_reply(reply.as_deref()).map_err(|why| format!("{why:#}"))
+        crate::checkers::of_reply(reply.as_deref()).map_err(|why| format!("{why:#}"))
     }
 
     /// WHAT A SIGNER READS FOR ITS KEY'S CLAIM just before it signs for
@@ -3123,13 +3124,14 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// asked for the keys the account's record holds, once, and then for
     /// the network's key checkers, once: the signer is handed both as the
     /// node gave them, so that its key's claim names the checker the
-    /// record holds beside that key (here: not the default one of the
-    /// key's type; and the node, one of before the change, gives no key
-    /// checkers: a key the record holds is signed in with all the same).
+    /// record holds beside that key (here: the hash of code no checker of
+    /// the tests' network holds; and the node, one of before the change,
+    /// gives no key checkers: a key the record holds is signed in with all
+    /// the same).
     #[tokio::test]
     async fn a_login_asks_for_the_head_once_and_is_signed_for_no_block_under_the_heads_pair() {
         use crate::checker::tests::{
-            bytes_of, is_record_asked, number, pem, r1, record_answer, record_holding, RECORD_LINE,
+            bytes_of, is_record_asked, made_up, pem, r1, record_answer, record_holding, RECORD_LINE,
         };
         use crate::checkers::tests::CHECKERS_LINE;
         let user = AccountNumber::from_exact("alice").unwrap();
@@ -3139,7 +3141,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             ..a_signing_head()
         };
         let key = r1(0x11);
-        let record = record_holding(&pem(&key), "verify-br1");
+        let record = record_holding(&pem(&key), "code B");
         let (node, seen, whole) = node_playing(move |line, request| match line {
             HEAD_LINE => head_answer(&head),
             "POST /login HTTP/1.1" => (
@@ -3184,7 +3186,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                         setup: 70_000
                     },
                 },
-                Ok(number(psibase::VERIFY_BR1))
+                Ok(made_up("code B"))
             )]
         );
         assert_eq!(
@@ -3206,7 +3208,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn a_login_sent_again_names_the_checker_the_node_gives_when_it_is_formed() {
         use crate::checker::tests::{
-            bytes_of, id, is_record_asked, number, pem, r1, record_answer, record_holding,
+            bytes_of, hash, is_record_asked, made_up, pem, r1, record_answer, record_holding,
             NO_RECORD,
         };
         use crate::checkers::tests::{
@@ -3223,8 +3225,8 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         for (records, tables) in [
             (
                 [
-                    record_holding(&pem(&key), "verify-r1"),
-                    record_holding(&pem(&key), "verify-br1"),
+                    record_holding(&pem(&key), "code A"),
+                    record_holding(&pem(&key), "code B"),
                 ],
                 [
                     the_standard_checkers().to_vec(),
@@ -3280,9 +3282,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             [
                 (
                     Ok("t0ken".to_string()),
-                    vec![number(psibase::VERIFY_R1), number(psibase::VERIFY_BR1)]
+                    vec![made_up("code A"), made_up("code B")]
                 ),
-                (Ok("t0ken".to_string()), vec![id(R1_HOLDS), id(P384_HOLDS)]),
+                (
+                    Ok("t0ken".to_string()),
+                    vec![hash(R1_HOLDS), hash(P384_HOLDS)]
+                ),
             ]
         );
     }
@@ -3348,7 +3353,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         use crate::checker::tests::{
             pem, r1, record_answer, record_holding, the_question_for, RECORD_LINE,
         };
-        let record = record_holding(&pem(&r1(0x11)), "verify-br1");
+        let record = record_holding(&pem(&r1(0x11)), "code B");
         let (mut node, seen, whole) = node_playing(move |_, _| record_answer(record.clone())).await;
         node.token = Held::of(Some("alices-session".into()));
         node.stored_keys(AccountNumber::from_exact("alice").unwrap())
@@ -3389,21 +3394,21 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     ///
     /// THE VECTOR'S ANSWER, PLAYED AS THE NODE'S, COMES OUT AS WHAT THE
     /// TERMINAL THEN SIGNS BY AND SAYS: for each key the record was written
-    /// with, its claim names the 8 bytes written beside that key, and the
-    /// log says the place it stands at; for the account with no record a
-    /// key is no record's, the log says so, and its claim names the code
-    /// its type's default checker holds now.
+    /// with, its claim names the hash written beside that key, all 32
+    /// bytes, and the log says the place it stands at; for the account
+    /// with no record a key is no record's, the log says so, and its claim
+    /// names the code its type's default checker holds now.
     ///
     /// THE FAULT: another account asked about; what stands beside one key
-    /// claimed for another (the last case holds another id beside its owner
-    /// key than beside its active key).
+    /// claimed for another (the last case holds another hash beside its
+    /// owner key than beside its active key).
     #[tokio::test]
     async fn the_record_is_asked_and_read_as_the_running_service_was_asked_and_answered() {
         use crate::checker::tests::{
-            bytes_of, hex, id, r1, record_answer, the_account_of, the_vectors_cases, unhex,
+            bytes_of, hash, hex, r1, record_answer, the_account_of, the_vectors_cases, unhex,
         };
         use crate::checkers::tests::{table, the_standard_checkers, R1_HOLDS};
-        // What the terminal makes of a key: the 8 bytes its claim names
+        // What the terminal makes of a key: the 32 bytes its claim names
         // (hex), and what its log says of where they were taken from.
         type Claimed = Result<(String, String), String>;
         let (mut posted, mut asked) = (Vec::new(), Vec::new());
@@ -3434,7 +3439,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             let keys = match record.is_null() {
                 true => vec![(
                     r1(0x11),
-                    hex(&id(R1_HOLDS)),
+                    hex(&hash(R1_HOLDS)),
                     format!("the claim's checker for {account}: no record holds this key"),
                 )],
                 false => {
@@ -3475,7 +3480,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn a_node_that_answers_nobody_401_is_asked_once_more_as_a_guest_and_never_again() {
         use crate::checker::tests::{
-            bytes_of, is_record_asked, number, pem, r1, record_answer, record_holding, RECORD_LINE,
+            bytes_of, is_record_asked, made_up, pem, r1, record_answer, record_holding, RECORD_LINE,
         };
         const GUEST_LINE: &str = "POST /guest-login HTTP/1.1";
         fn guests_token() -> (&'static str, String, Vec<u8>) {
@@ -3494,7 +3499,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         }
         let alice = AccountNumber::from_exact("alice").unwrap();
         let key = r1(0x11);
-        let record = record_holding(&pem(&key), "verify-br1");
+        let record = record_holding(&pem(&key), "code B");
         let (node, seen, whole) = node_playing(move |line, request| {
             let as_guest = String::from_utf8_lossy(request)
                 .to_ascii_lowercase()
@@ -3517,7 +3522,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         assert_eq!(
             (names, seen.lock().unwrap().clone()),
             (
-                Ok(number(psibase::VERIFY_BR1)),
+                Ok(made_up("code B")),
                 vec![
                     RECORD_LINE.to_string(),
                     GUEST_LINE.to_string(),
@@ -3683,7 +3688,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn what_a_signer_reads_for_its_claim_is_asked_of_the_node_anew_for_every_signing() {
         use crate::checker::tests::{
-            bytes_of, id, is_record_asked, r1, record_answer, NO_RECORD, RECORD_LINE,
+            bytes_of, hash, is_record_asked, r1, record_answer, NO_RECORD, RECORD_LINE,
         };
         use crate::checkers::tests::{checkers_answer, holds, CHECKERS_LINE, P384_HOLDS, R1_HOLDS};
         let alice = AccountNumber::from_exact("alice").unwrap();
@@ -3707,7 +3712,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         assert_eq!(
             (named, seen.lock().unwrap().clone()),
             (
-                vec![id(R1_HOLDS), id(P384_HOLDS)],
+                vec![hash(R1_HOLDS), hash(P384_HOLDS)],
                 vec![
                     RECORD_LINE.to_string(),
                     CHECKERS_LINE.to_string(),

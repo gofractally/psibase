@@ -22,7 +22,7 @@ clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 clpsi background ;  clpsi background on|off exchange1               # "Background transactions": the apps that asked, and your switch for each
 clpsi -a https://psibase.example checkers                            # the code each of the network's key checkers holds now
-clpsi -a https://psibase.example checkers verify-r1                  # one checker account's id alone, 16 hex digits
+clpsi -a https://psibase.example checkers verify-r1                  # the hash of one checker account's code alone, 64 hex digits
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
@@ -34,14 +34,13 @@ whose host only redirects to another app's (the network's own name does), is ref
 answering server chose.
 
 `clpsi checkers` touches nothing under the home: it names its node with `-a` every time (the
-remembered network is not looked for), needs no sign-in and no vault, and sends no token. It prints the node's list of key checkers (`GET /common/checkers`) as the node
-gave it, a line `<account> <16 hex digits>` for each entry, the id's 8 bytes in their order; with
-an account, that account's id alone, and a failed run (exit 1, one line on the error stream) where
-the list holds no entry for it, holds it twice, or holds it with an id of 8 zero bytes. Where the
+remembered network is not looked for), needs no sign-in and no vault, and sends no token. It prints the node's list of key checkers (`GET /common/checkers`),
+a line `<account> <64 hex digits>` for each entry: the hash of the code the account holds, its 32
+bytes in their order; with an account, that account's hash alone, and a failed run (exit 1, one
+line on the error stream) where the list holds no entry for it. The list is read as a signing
+reads it: one that is no whole number of entries, lists an account twice, or gives a hash of 32
+zero bytes is refused whole, with or without an account, and nothing of it is printed. Where the
 node gives no list, the line is one of the three sentences a client plugin is told by the host.
-`--as-account-text` (with an account) writes the id as the text of an account, its 8 bytes read as
-a little-endian number: what a claim's `service` member takes in JSON until that member is
-renamed; the option goes when it is.
 
 Options, before or after the command: `-a <node>`, `--proxy unix:<socket>`,
 `--ca <directory>` (the directory that holds the authority's `ca.pem`; or `PSIBASE_CA`), `--dev <service>=<dir>` (load `client/client-plugin.wasm` and

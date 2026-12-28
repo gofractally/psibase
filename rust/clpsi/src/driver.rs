@@ -507,7 +507,7 @@ pub struct ValidatorNow {
     /// It holds code the chain runs to check a proof: its code row is
     /// there, with a hash that is not that of a row without code, and of
     /// `vmType` 0 (`setcode`'s `code(account)`, by the one test every
-    /// account evidence names is put to: [`crate::checker::code_id`]).
+    /// account evidence names is put to: [`crate::checker::code_hash`]).
     ///
     /// NO FLAG is asked (gofractally/psibase#3275): the flag `isVerify`
     /// says "one of the chain's own verify services", which an app's
@@ -553,7 +553,7 @@ pub fn own_validator(app: AccountNumber) -> Option<AccountNumber> {
 /// not what a package lists ([`package_services`]).
 ///
 /// What this list bounds is WHICH ACCOUNT a plugin may name. That the code
-/// the named account holds is not a key checker's is looked at by its id,
+/// the named account holds is not a key checker's is looked at by its hash,
 /// at every signing ([`crate::checker::ForClaim::evidence_checker`]).
 pub fn allowed_verifiers(
     app: AccountNumber,
@@ -795,7 +795,7 @@ where
                 format!(r#"query {{ code(account: "{account}") {{ codeHash vmType }} }}"#),
             )
             .await?;
-            validator.has_code = crate::checker::code_id(&row["code"]).is_ok();
+            validator.has_code = crate::checker::code_hash(&row["code"]).is_ok();
         }
     }
     Ok(allowed_verifiers(
@@ -5126,7 +5126,7 @@ impl Driver {
     /// the accounts its evidence names hold now
     /// ([`crate::node::Node::evidence_code`]), one request for all of
     /// them. A piece of evidence names an account; its claim names that
-    /// account's CODE, by the id read here ([`Driver::push`]). Asked for
+    /// account's CODE, by the hash read here ([`Driver::push`]). Asked for
     /// every signing and kept for none, as the rest is. A transaction with
     /// no evidence asks nothing of it.
     fn ask_head(&mut self, id: u64) {
@@ -5179,9 +5179,9 @@ impl Driver {
     ///
     /// `codes`: the code the accounts the transaction's evidence names hold
     /// now, as the node gave it with that head. EACH PIECE'S CLAIM NAMES
-    /// THE CODE ITS ACCOUNT HOLDS, by its id
+    /// THE CODE ITS ACCOUNT HOLDS, by its hash
     /// ([`crate::checker::ForClaim::evidence_checker`]): the plugin named
-    /// an account, and the id is written here and nowhere before. An
+    /// an account, and the hash is written here and nowhere before. An
     /// account that holds no code the chain runs, one whose code could not
     /// be read, and one whose code is a key checker's: the plugin is told
     /// why, nothing is signed, nothing is pushed, and nothing is tried
@@ -5244,7 +5244,7 @@ impl Driver {
                 // signature before their proofs (`assemble_with`). Their
                 // data are the plugin's bytes: nothing here reads them,
                 // and which key signs does not depend on them. What checks
-                // each is the code its account holds now, by its id.
+                // each is the code its account holds now, by its hash.
                 claims: evidence
                     .iter()
                     .map(|piece| -> Result<psibase::Claim> {
@@ -6887,11 +6887,12 @@ pub(crate) mod tests {
 
     /// What auth-sig answers of the driver's user, in these tests: a record
     /// whose owner and active key are the user's key in the test's vault,
-    /// stored with the default checker of its type (the user has no key
-    /// there: no record).
+    /// stored with the hash of some code, "code A"
+    /// (`crate::checker::tests::made_up`; the user has no key there: no
+    /// record).
     pub(crate) fn the_users_record(driver: &Driver) -> Vec<u8> {
         match driver.vault.public_key(&driver.user) {
-            Ok(key) => crate::checker::tests::record_holding(&key, "verify-r1"),
+            Ok(key) => crate::checker::tests::record_holding(&key, "code A"),
             Err(_) => crate::checker::tests::NO_RECORD.to_vec(),
         }
     }
@@ -7098,10 +7099,11 @@ pub(crate) mod tests {
             };
             let story = Story::default();
             // The account's record, as auth-sig gives it: alice stored her
-            // key with a checker that is NOT the default one of its type.
+            // key with code that is NOT what the default checker of its
+            // type holds on the tests' network.
             let record = crate::checker::tests::record_holding(
                 &driver.vault.public_key("alice").unwrap(),
-                "verify-br1",
+                "code B",
             );
             // (Its key checkers: none. It is a node of before the change,
             // which knows no such path; a key the record holds is signed
@@ -7211,7 +7213,7 @@ pub(crate) mod tests {
             );
             // THE KEY'S CLAIM names the checker the account's record holds
             // beside that key, which is not the default one of its type.
-            let claims: Vec<([u8; 8], Vec<u8>)> = stated
+            let claims: Vec<([u8; 32], Vec<u8>)> = stated
                 .claims
                 .iter()
                 .map(|claim| {
@@ -7224,7 +7226,7 @@ pub(crate) mod tests {
             assert_eq!(
                 claims,
                 [(
-                    crate::checker::tests::number(psibase::VERIFY_BR1),
+                    crate::checker::tests::made_up("code B"),
                     driver.vault.spki("alice").unwrap()
                 )],
                 "refused in the form: {form}"
@@ -7264,10 +7266,10 @@ pub(crate) mod tests {
     /// Three transactions of alice, signed one after the other; between
     /// them she stores her key again, as the node tells it:
     ///
-    /// 1. with a checker that is not the default one of the key's type:
-    ///    the claim that is pushed names that one;
-    /// 2. with the default one: the claim names the default one (the
-    ///    answer of the first signing was not kept);
+    /// 1. with the hash of one code ("code B"): the claim that is pushed
+    ///    names that one;
+    /// 2. with the hash of another ("code A"): the claim names that other
+    ///    (the answer of the first signing was not kept);
     /// 3. with nothing beside the key: the plugin is told that, and nothing
     ///    is pushed (no checker stands in for the one that is not there).
     ///
@@ -7276,7 +7278,7 @@ pub(crate) mod tests {
     /// the same, and nothing is said of the checkers nobody needed.
     #[tokio::test]
     async fn the_claim_names_the_checker_the_record_holds_now_and_none_where_it_holds_none() {
-        use crate::checker::tests::number;
+        use crate::checker::tests::made_up;
         let (mut driver, shop, _one, _two, home) = two_terminals("checker");
         let mall = a_mall(&mut driver);
         alice_can_sign(&mut driver, &home);
@@ -7289,11 +7291,11 @@ pub(crate) mod tests {
             &story,
             crate::node::tests::a_signing_head(),
             vec![
-                crate::checker::tests::record_holding(&key, "verify-br1"),
-                crate::checker::tests::record_holding(&key, "verify-r1"),
+                crate::checker::tests::record_holding(&key, "code B"),
+                crate::checker::tests::record_holding(&key, "code A"),
                 crate::checker::tests::record(
-                    crate::checker::tests::pair_id(&key, [0; 8]),
-                    crate::checker::tests::pair(&another, "verify-r1"),
+                    crate::checker::tests::pair_hash(&key, [0; 32]),
+                    crate::checker::tests::pair(&another, "code A"),
                     Vec::new(),
                 ),
             ],
@@ -7310,7 +7312,7 @@ pub(crate) mod tests {
         assert_eq!(
             (pushed(requests), first),
             (
-                vec![(number(psibase::VERIFY_BR1), true)],
+                vec![(made_up("code B"), true)],
                 failure(kind::CHAIN, psibase::NAMES_NO_BLOCK)
             )
         );
@@ -7318,10 +7320,7 @@ pub(crate) mod tests {
         assert_eq!(
             (pushed(requests), second),
             (
-                vec![
-                    (number(psibase::VERIFY_BR1), true),
-                    (number(psibase::VERIFY_R1), true)
-                ],
+                vec![(made_up("code B"), true), (made_up("code A"), true)],
                 failure(kind::CHAIN, psibase::NAMES_NO_BLOCK)
             )
         );
@@ -7356,13 +7355,13 @@ pub(crate) mod tests {
     }
 
     /// What was pushed to a test's node so far (`requests`: every request
-    /// it got, whole): of each transaction's first claim, the 8 bytes it
+    /// it got, whole): of each transaction's first claim, the 32 bytes it
     /// names its checker by, as they are packed, and whether the claim is
     /// of the key `spki`.
     fn first_claims(
         requests: &std::sync::Mutex<Vec<Vec<u8>>>,
         spki: &[u8],
-    ) -> Vec<([u8; 8], bool)> {
+    ) -> Vec<([u8; 32], bool)> {
         requests
             .lock()
             .unwrap()
@@ -7415,7 +7414,7 @@ pub(crate) mod tests {
         let (node, requests) = a_node_that_tells(
             &Story::default(),
             head,
-            vec![crate::checker::tests::record_holding(&key, "verify-r1")],
+            vec![crate::checker::tests::record_holding(&key, "code A")],
             vec![crate::checkers::tests::no_such_path()],
             crate::refusal::answer("service", "", &hex, &words),
         )
@@ -7459,14 +7458,14 @@ pub(crate) mod tests {
     /// the other, on a node that answers the n-th asking for the network's
     /// key checkers with the n-th of them and refuses every push.
     ///
-    /// What came of it: of each transaction that was pushed, the 8 bytes
+    /// What came of it: of each transaction that was pushed, the 32 bytes
     /// its first claim names its checker by, as they are packed, and
     /// whether that claim is of her key; what the plugin was answered each
     /// time; and what the node was asked, in the order it was asked.
     async fn alice_who_has_no_record_signs(
         name: &str,
         checkers: Vec<NodeSays>,
-    ) -> (Vec<([u8; 8], bool)>, Vec<String>, Vec<String>) {
+    ) -> (Vec<([u8; 32], bool)>, Vec<String>, Vec<String>) {
         let (mut driver, shop, _one, _two, home) = two_terminals(name);
         let mall = a_mall(&mut driver);
         alice_can_sign(&mut driver, &home);
@@ -7507,14 +7506,14 @@ pub(crate) mod tests {
         asked
     }
 
-    /// A KEY NO RECORD HOLDS IS CLAIMED BY THE ID OF THE CODE ITS TYPE'S
+    /// A KEY NO RECORD HOLDS IS CLAIMED BY THE HASH OF THE CODE ITS TYPE'S
     /// CHECKER ACCOUNT HOLDS, AS THE NODE GIVES IT. verify-r1 holds code:
-    /// the claim that is pushed names that code by its id, which is not
-    /// the account's number (as it was before the change: a chain that
-    /// takes a key's claim by its code's id refuses that).
+    /// the claim that is pushed names that code by its hash, all 32 bytes
+    /// as the node's list has them (and not verify-k1's, which the list
+    /// has first).
     #[tokio::test]
-    async fn a_key_no_record_holds_is_pushed_with_the_id_of_the_code_the_node_gives() {
-        use crate::checker::tests::id;
+    async fn a_key_no_record_holds_is_pushed_with_the_hash_of_the_code_the_node_gives() {
+        use crate::checker::tests::hash;
         use crate::checkers::tests::{checkers_answer, holds, K1_HOLDS, R1_HOLDS};
         use psibase::{VERIFY_K1, VERIFY_R1};
         let listed = checkers_answer(&[holds(VERIFY_K1, K1_HOLDS), holds(VERIFY_R1, R1_HOLDS)]);
@@ -7522,7 +7521,7 @@ pub(crate) mod tests {
         assert_eq!(
             came,
             (
-                vec![(id(R1_HOLDS), true)],
+                vec![(hash(R1_HOLDS), true)],
                 vec![failure(kind::CHAIN, psibase::NAMES_NO_BLOCK)],
                 asked_for(&[true])
             )
@@ -7533,12 +7532,12 @@ pub(crate) mod tests {
     /// NONE. Between two transactions the code of verify-r1 is replaced, as
     /// the node tells it: the second claim names the new code (the answer
     /// of the first signing was not kept). Both claims are of her one key:
-    /// what the node answers for the checkers reaches the 8 bytes of the
+    /// what the node answers for the checkers reaches the hash in the
     /// claim and nothing of the key.
     #[tokio::test]
     async fn the_networks_key_checkers_are_read_for_every_signing_and_the_code_held_now_is_claimed()
     {
-        use crate::checker::tests::id;
+        use crate::checker::tests::hash;
         use crate::checkers::tests::{checkers_answer, holds, P384_HOLDS, R1_HOLDS};
         use psibase::VERIFY_R1;
         let came = alice_who_has_no_record_signs(
@@ -7553,7 +7552,7 @@ pub(crate) mod tests {
         assert_eq!(
             came,
             (
-                vec![(id(R1_HOLDS), true), (id(P384_HOLDS), true)],
+                vec![(hash(R1_HOLDS), true), (hash(P384_HOLDS), true)],
                 vec![refused.clone(), refused],
                 asked_for(&[true, true])
             )
@@ -7561,7 +7560,7 @@ pub(crate) mod tests {
     }
 
     /// A NETWORK WHOSE CHECKERS HAVE NONE FOR THE KEY'S TYPE: the plugin is
-    /// told that, and nothing is pushed. No number stands in for the id
+    /// told that, and nothing is pushed. Nothing stands in for the hash
     /// that is not there, and nothing is tried again.
     #[tokio::test]
     async fn on_a_network_with_no_checker_for_the_keys_type_the_plugin_is_told_and_nothing_is_pushed(
@@ -7621,10 +7620,10 @@ pub(crate) mod tests {
     }
 
     /// alice's record as these tests' node gives it unless a test says
-    /// other: her key (its text), stored with the default checker of its
-    /// type.
+    /// other: her key (its text), stored with the hash of some code,
+    /// "code A" (`crate::checker::tests::made_up`).
     fn her_key_alone(key: &str) -> Vec<Vec<u8>> {
-        vec![crate::checker::tests::record_holding(key, "verify-r1")]
+        vec![crate::checker::tests::record_holding(key, "code A")]
     }
 
     /// alice, who can sign, at shop's view on terminal 2, with shop's
@@ -7737,10 +7736,10 @@ pub(crate) mod tests {
             self.story.lock().unwrap().clone()
         }
 
-        /// What was pushed so far: of each transaction, every claim (the 8
-        /// bytes it names its checker by, as they are packed, and its
+        /// What was pushed so far: of each transaction, every claim (the
+        /// 32 bytes it names its checker by, as they are packed, and its
         /// data), and every proof after the key's signature.
-        fn pushed(&self) -> Vec<(Vec<([u8; 8], Vec<u8>)>, Vec<Vec<u8>>)> {
+        fn pushed(&self) -> Vec<(Vec<([u8; 32], Vec<u8>)>, Vec<Vec<u8>>)> {
             self.requests
                 .lock()
                 .unwrap()
@@ -7802,23 +7801,22 @@ pub(crate) mod tests {
         asked
     }
 
-    /// A PIECE OF EVIDENCE IS PUSHED WITH THE ID OF THE CODE ITS ACCOUNT
+    /// A PIECE OF EVIDENCE IS PUSHED WITH THE HASH OF THE CODE ITS ACCOUNT
     /// HOLDS. Shop's plugin names two accounts, shop and shop's validator;
     /// `setcode` says the code each holds, AND NO FLAG OF EITHER (none is
     /// asked for: the rows these tests' node gives have none). What is
     /// pushed: the key's claim, by the checker alice's record holds beside
     /// her key; then each piece's claim in the plugin's order, its data the
-    /// plugin's bytes and its checker THE FIRST 8 BYTES OF THE HASH of its
-    /// account's code; and each piece's proof after the key's signature.
+    /// plugin's bytes and its checker THE WHOLE HASH of its account's code,
+    /// 32 bytes; and each piece's proof after the key's signature.
     ///
-    /// THE FAULT: the account's number claimed for a piece (as before the
-    /// change: a chain that takes a claim by its code's id runs nothing for
-    /// such a claim, and the proof is checked by nobody).
+    /// THE FAULT: one account's hash claimed for both pieces (the proof of
+    /// the other is then checked by code that is not its account's).
     #[tokio::test]
-    async fn evidence_is_pushed_with_the_id_of_the_code_its_account_holds() {
-        use crate::checker::tests::{code_row, hash_of, id, number, A_HASH, ITS_ID};
-        let other = id("77a79e4eef215b72");
-        let rows = [code_row(A_HASH, 0), code_row(&hash_of(other, 0x11), 0)];
+    async fn evidence_is_pushed_with_the_hash_of_the_code_its_account_holds() {
+        use crate::checker::tests::{code_row, hash, hex, made_up, A_HASH};
+        let other = made_up("other code");
+        let rows = [code_row(A_HASH, 0), code_row(&hex(&other), 0)];
         let mut shop = a_shop("evidence-id", her_key_alone, vec![code_says(&rows)]).await;
         let answered = shop
             .sends_with(7, 71, vec![a_piece("shop", 7), a_piece("shop+255", 5)])
@@ -7828,8 +7826,8 @@ pub(crate) mod tests {
             (
                 vec![(
                     vec![
-                        (number(psibase::VERIFY_R1), shop.spki.clone()),
-                        (id(ITS_ID), vec![7; 32]),
+                        (made_up("code A"), shop.spki.clone()),
+                        (hash(A_HASH), vec![7; 32]),
                         (other, vec![5; 32]),
                     ],
                     vec![vec![8; 40], vec![6; 40]],
@@ -7843,13 +7841,13 @@ pub(crate) mod tests {
     /// accounts its evidence names (an account that two pieces name: once),
     /// after the head, the account's keys and the network's key checkers,
     /// and before the push. THE FAULT: asked more than once for a signing
-    /// (once for the list by account and once for the id, say).
+    /// (once for the list by account and once for the hash, say).
     #[tokio::test]
     async fn the_code_of_the_evidences_accounts_is_asked_once_for_a_signing() {
-        use crate::checker::tests::{code_row, hash_of, id, A_HASH};
+        use crate::checker::tests::{code_row, hex, made_up, A_HASH};
         let rows = [
             code_row(A_HASH, 0),
-            code_row(&hash_of(id("77a79e4eef215b72"), 0x11), 0),
+            code_row(&hex(&made_up("other code")), 0),
         ];
         let mut shop = a_shop("evidence-once", her_key_alone, vec![code_says(&rows)]).await;
         let pieces = vec![
@@ -7868,10 +7866,10 @@ pub(crate) mod tests {
     /// carries none).
     #[tokio::test]
     async fn the_host_asks_setcode_for_the_hash_and_the_kind_of_the_code_and_for_no_flag() {
-        use crate::checker::tests::{code_row, hash_of, id, A_HASH};
+        use crate::checker::tests::{code_row, hex, made_up, A_HASH};
         let rows = [
             code_row(A_HASH, 0),
-            code_row(&hash_of(id("77a79e4eef215b72"), 0x11), 0),
+            code_row(&hex(&made_up("other code")), 0),
         ];
         let mut shop = a_shop("evidence-query", her_key_alone, vec![code_says(&rows)]).await;
         let pieces = vec![
@@ -7895,21 +7893,21 @@ pub(crate) mod tests {
     /// account no longer holds is checked by nothing).
     #[tokio::test]
     async fn the_code_of_evidence_is_read_for_every_signing_and_the_code_held_now_is_claimed() {
-        use crate::checker::tests::{code_row, hash_of, id, A_HASH, ITS_ID};
-        let newer = id("77a79e4eef215b72");
+        use crate::checker::tests::{code_row, hash, hex, made_up, A_HASH};
+        let newer = made_up("newer code");
         let codes = vec![
             code_says(&[code_row(A_HASH, 0)]),
-            code_says(&[code_row(&hash_of(newer, 0x11), 0)]),
+            code_says(&[code_row(&hex(&newer), 0)]),
         ];
         let mut shop = a_shop("evidence-anew", her_key_alone, codes).await;
         shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
         shop.sends_with(8, 72, vec![a_piece("shop", 7)]).await;
-        let named: Vec<[u8; 8]> = shop
+        let named: Vec<[u8; 32]> = shop
             .pushed()
             .iter()
             .map(|(claims, _)| claims.last().unwrap().0)
             .collect();
-        assert_eq!(named, [id(ITS_ID), newer]);
+        assert_eq!(named, [hash(A_HASH), newer]);
     }
 
     /// NO EVIDENCE, NO ASKING OF `setcode`: a transaction that carries no
@@ -7939,7 +7937,7 @@ pub(crate) mod tests {
     /// nothing at all (it does not answer). After each the node was asked
     /// for the head, the keys, the checkers and the code, once, and for
     /// nothing more. THE FAULT: a piece signed for all the same, with some
-    /// id in the place of the one that is not there.
+    /// hash in the place of the one that is not there.
     #[tokio::test]
     async fn evidence_whose_account_has_no_code_to_name_is_not_signed_for_and_nothing_is_tried_again(
     ) {
@@ -7996,18 +7994,18 @@ pub(crate) mod tests {
         );
     }
 
-    /// EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS ID: TODAY'S CODE. Shop
+    /// EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS CODE: TODAY'S CODE. Shop
     /// holds a copy of the code verify-r1 holds on this network (another
-    /// account, the same id: the host's list by account has shop, and the
-    /// broker let the piece through by its name). The plugin is told, in
-    /// words that name both accounts, and nothing is signed or pushed. THE
-    /// FAULT: evidence decided by the account's name alone (an app's
+    /// account, the same hash: the host's list by account has shop, and
+    /// the broker let the piece through by its name). The plugin is told,
+    /// in words that name both accounts, and nothing is signed or pushed.
+    /// THE FAULT: evidence decided by the account's name alone (an app's
     /// "proof" would be counted where an account's signature is).
     #[tokio::test]
     async fn evidence_whose_account_holds_the_code_of_a_key_checker_is_not_signed_for() {
-        use crate::checker::tests::{code_row, hash_of, id};
+        use crate::checker::tests::code_row;
         use crate::checkers::tests::R1_HOLDS;
-        let copy = code_says(&[code_row(&hash_of(id(R1_HOLDS), 0x11), 0)]);
+        let copy = code_says(&[code_row(R1_HOLDS, 0)]);
         let mut shop = a_shop("evidence-key-code", her_key_alone, vec![copy]).await;
         let told = shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
         assert_eq!(
@@ -8024,21 +8022,20 @@ pub(crate) mod tests {
     /// holds a prior owner key with another checker than any the network
     /// lists now, and shop holds that code. (What the record says beside a
     /// key is read by `ClaimChecker::of_record`, the one place that knows
-    /// its form; of today's form these 8 bytes are what it makes.) The
-    /// plugin is told, and nothing is signed or pushed. THE FAULT: only the
-    /// network's list of today looked at.
+    /// its form.) The plugin is told, and nothing is signed or pushed. THE
+    /// FAULT: only the network's list of today looked at.
     #[tokio::test]
     async fn evidence_whose_account_holds_the_code_a_key_of_the_sender_is_stored_with_is_not_signed_for(
     ) {
-        use crate::checker::tests::{code_row, hash_of, number, pair, pem, r1, record};
+        use crate::checker::tests::{code_row, hex, made_up, pair, pem, r1, record};
         let once = |key: &str| {
             vec![record(
-                pair(key, "verify-r1"),
-                pair(key, "verify-r1"),
-                vec![pair(&pem(&r1(0x22)), "verify-br1")],
+                pair(key, "code A"),
+                pair(key, "code A"),
+                vec![pair(&pem(&r1(0x22)), "code B")],
             )]
         };
-        let copy = code_says(&[code_row(&hash_of(number(psibase::VERIFY_BR1), 0x11), 0)]);
+        let copy = code_says(&[code_row(&hex(&made_up("code B")), 0)]);
         let mut shop = a_shop("evidence-stored-code", once, vec![copy]).await;
         let told = shop.sends_with(7, 71, vec![a_piece("shop", 7)]).await;
         assert_eq!(
@@ -12866,21 +12863,21 @@ pub(crate) mod tests {
 
     /// THE BYTES ARE GIVEN AS THEY CAME: the host does not read the list,
     /// so a body that is no list (bytes that end within an entry; a page of
-    /// text said to be bytes; an entry whose id is 8 zero bytes, which this
-    /// terminal's own reader refuses whole) goes to the plugin unchanged.
-    /// THE FAULT: the list unpacked by the host and packed again for the
+    /// text said to be bytes; an entry whose hash is 32 zero bytes, which a
+    /// signing's reader refuses whole) goes to the plugin unchanged.
+    /// THE FAULT: the list read by the host and packed again for the
     /// plugin (the plugin is then told what this host makes of the bytes,
     /// and of bytes it cannot read, nothing).
     #[tokio::test]
     async fn bytes_that_are_no_list_reach_the_plugin_as_the_node_gave_them() {
         use crate::checkers::tests::the_standard_checkers;
         let list = psio::to_pssz(&the_standard_checkers().to_vec());
-        let mut zero_id = list[..16].to_vec();
-        zero_id[8..].fill(0);
+        let mut zero_hash = list[..40].to_vec();
+        zero_hash[8..].fill(0);
         let bodies = [
-            list[..15].to_vec(),
+            list[..39].to_vec(),
             b"<html>sign in</html>".to_vec(),
-            zero_id,
+            zero_hash,
         ];
         let (says, asked) = (bodies.clone(), std::sync::atomic::AtomicUsize::new(0));
         let (mut driver, plugin, _home, _, _) = a_driver_on("checkers-as-came", move |_, _| {

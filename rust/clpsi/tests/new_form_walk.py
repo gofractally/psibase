@@ -30,8 +30,9 @@ makes accounts whose keys are in a scratch vault, and shows thirteen things:
      DEFAULT (bob: a P-256 key stored with verify-br1, where the default of
      the type is verify-r1) signs in and has one transaction applied. The
      claim of a stored key names the checker the account's record holds
-     beside that key (8 bytes: the id of the code that checks it; the walk
-     holds them to the ids `clpsi checkers` reads from the node's list),
+     beside that key (32 bytes: the hash of the code that checks it; the
+     walk holds them to the hashes `clpsi checkers` reads from the node's
+     list),
      read from the node just before each signing by a prepared question
      (rust/clpsi/src/checker.rs); the auth service counts no other claim. A
      client that names the default checker of the key's type for every key
@@ -61,9 +62,9 @@ makes accounts whose keys are in a scratch vault, and shows thirteen things:
      reach the same signing as `clpsi login`, and say so in the log;
   8. AN ACCOUNT WHOSE ACTIVE KEY IS ANOTHER THAN ITS OWNER KEY (carol): a
      secp256k1 owner key, a P-256 active key stored with verify-br1, so the
-     two places of her record hold different ids. A sign-in and a
+     two places of her record hold different hashes. A sign-in and a
      transaction under the active key, a sign-in under the owner key (a
-     secp256k1 signature by the vault): each claim names the id of its own
+     secp256k1 signature by the vault): each claim names the hash of its own
      place. The terminal cannot change a key (auth-sig's client plugin only
      reads), so the changes of steps 8 to 10 are sent with the tool, signed
      by her owner key: a key THE WALK MAKES NEW AT EVERY RUN from the
@@ -71,7 +72,7 @@ makes accounts whose keys are in a scratch vault, and shows thirteen things:
      owner reads, which goes with the folder and is never printed;
   9. A KEY'S CHECKER REPLACED, THEN THE KEY. The same active key stored with
      its type's default checker: the next sign-in and transaction are taken
-     only with the new id, so the record was read again and not remembered
+     only with the new hash, so the record was read again, not remembered
      (and the node's word to the token of the sign-in before the change is
      told). Then another active key: the old one is refused, as a key no
      record holds, and the new one taken. What the node says after that
@@ -82,22 +83,22 @@ makes accounts whose keys are in a scratch vault, and shows thirteen things:
      TOLD, not held); confirmed by her partner, the old owner key is
      refused and the new one taken;
  11. A KEY NO RECORD HOLDS, TAKEN: dan's auth service takes every claim
-     (auth-any). The key of step 1, with the same id, signs in as dan and
-     has a transaction applied: the code that id names is run and says yes.
+     (auth-any). The key of step 1, with the same hash, signs in as dan and
+     has a transaction applied: the code of that hash is run and says yes.
      It proves nothing about who dan is;
  12. A CHECKER ACCOUNT GIVEN OTHER CODE, as the walk's last act on its
      chain: the tool gives verify-r1 the code of a test service that takes
      no signature (the build folder's test-services/VerifyMirror), sent as
      the account itself; the walk sends it fuel first, since an account the
      chain's own packages made has nothing to pay with (who pays is not
-     the step's subject). The node's list then has another id for verify-r1
-     and the same for every other checker. alice's record still holds the
-     id her key was stored with, which no checker account holds any more:
-     her sign-in is taken and a transaction of hers applied, checked by the
-     code that id names. dan's key is in no record, so its claim names the
-     code verify-r1 holds NOW: that sign-in is refused, in the node's words
-     for a proof the claim's code did not accept. An account made while the
-     other code stands (erin) is told, not held;
+     the step's subject). The node's list then has another hash for
+     verify-r1 and the same for every other checker. alice's record still
+     holds the hash her key was stored with, whose code no checker account
+     holds any more: her sign-in is taken and a transaction of hers applied,
+     checked by the code of that hash. dan's key is in no record, so its
+     claim names the code verify-r1 holds NOW: that sign-in is refused, in
+     the node's words for a proof the claim's code did not accept. An
+     account made while the other code stands (erin) is told, not held;
  13. clpsi's own log says of every claim it made for a signing the walk
      holds, in steps 1 to 12, where its checker was taken from: the place
      of the account's record the key stands at, or that no record holds
@@ -111,7 +112,7 @@ What a plugin is handed is clpsi's to say and nobody else's: steps 3 and 4
 read it from the line clpsi writes in its log for every applied transaction
 (driver.rs, `OwnActions::said`), which has lengths and no answer's value.
 
-THE PLANTED FAULTS. The lines a find would turn on (an id beside a key, the
+THE PLANTED FAULTS. The lines a find would turn on (a hash beside a key, the
 place a claim's checker was taken from, the token a screen lists, what
 became of a sign-in) are held by `Walk.hold`, each with a planted fault: a
 wrong expectation. Every line of clpsi's log that step 13 compares has one.
@@ -173,8 +174,8 @@ HOST = 'clpsi-new-form.localhost'
 LOG = os.environ.get('CLPSI_WALK_LOG')
 # Where an account stands with the network's token, as the tokens service says: no row until it accepts it.
 BALANCE = 'query { address(tokenId: 1, trustee: "%s", beneficiary: "%s", kind: 0, tag: "0") { amount } }'
-# What an account's auth-sig record holds beside its owner key and beside its active key: `checker`, the 8 bytes each is
-# stored with (the id of the code that checks its signatures; in a text answer a list of 8 numbers). The walk asks in
+# What an account's auth-sig record holds beside its owner key and beside its active key: `checker`, the 32 bytes each is
+# stored with (the hash of the code that checks its signatures; in a text answer a list of 32 numbers). The walk asks in
 # text: it has no compiler for the prepared question clpsi posts to /pql. clpsi's own asking is what steps 1 to 5 run.
 RECORD = 'query { account(name: "%s") { owner { checker } active { checker } } }'
 # clpsi's line in its own log for every claim it makes for a key (rust/clpsi/src/checker.rs, `TakenFrom`): whose claim,
@@ -356,7 +357,7 @@ class Walk:
 
     @staticmethod
     def beside(answer):
-        """The 8 bytes an answer of `stored` shows beside the owner key and beside the active key, each as 16 hex digits;
+        """The 32 bytes an answer of `stored` shows beside the owner key and beside the active key, each as 64 hex digits;
         None where the answer is no record with them."""
         try:
             record = json.loads(answer.split(' ', 1)[1])['data']['account']
@@ -365,10 +366,10 @@ class Walk:
             return None
 
     def checker(self, name):
-        """The id of the code the checker account `name` holds now, as `clpsi checkers` reads it from the node's own list
-        (GET /common/checkers): 16 hex digits."""
+        """The hash of the code the checker account `name` holds now, as `clpsi checkers` reads it from the node's own list
+        (GET /common/checkers): 64 hex digits. NOT RUN IN THIS FORM: no walk has met a node whose list gives whole hashes."""
         said = self.clpsi('checkers', name)
-        found = re.fullmatch(r'([0-9a-f]{16})\n', said.stdout)
+        found = re.fullmatch(r'([0-9a-f]{64})\n', said.stdout)
         if said.returncode != 0 or not found:
             raise Failed('clpsi checkers %s: exit %d: %s' % (name, said.returncode, (said.stderr or said.stdout).strip()[-400:]))
         return found.group(1)
@@ -382,7 +383,7 @@ class Walk:
         return [line for line in lines if CLAIM in line]
 
     def listed(self):
-        """The node's list of checkers as `clpsi checkers` prints it: for each account the id of the code it holds now."""
+        """The node's list of checkers as `clpsi checkers` prints it: for each account the hash of the code it holds now."""
         shown = self.clpsi('checkers')
         rows = [line.split() for line in shown.stdout.splitlines() if line.strip()]
         if shown.returncode != 0 or not rows or any(len(row) != 2 for row in rows):
@@ -679,18 +680,18 @@ class Walk:
         say('   the node\'s list of checkers (GET /common/checkers), each entry as `clpsi checkers` prints it:')
         for line in listed.stdout.splitlines():
             say('      ' + line)
-        ids = dict((name, self.checker(name)) for name in ('verify-r1', 'verify-br1'))
+        hashes = dict((name, self.checker(name)) for name in ('verify-r1', 'verify-br1'))
         for name in ('verify-r1', 'verify-br1'):
-            say('   the node lists for %s, as `clpsi checkers` reads it, the code %s' % (name, ids[name]))
-        if ids['verify-r1'] == ids['verify-br1']:
+            say('   the node lists for %s, as `clpsi checkers` reads it, the code %s' % (name, hashes[name]))
+        if hashes['verify-r1'] == hashes['verify-br1']:
             raise Failed('the node lists one code for verify-r1 and for verify-br1: this step cannot tell their claims apart')
-        self.ids = ids
+        self.hashes = hashes
         held = dict((account, self.stored(account)) for account in ('alice', 'bob'))
         for account in ('alice', 'bob'):
             say('   the node says of %s\'s record, asked by the walk itself: %s' % (account, held[account]))
-        if (self.beside(held['alice']) != [ids['verify-r1']] * 2
-                or self.beside(held['bob']) != [ids['verify-br1']] * 2):
-            raise Failed('the node does not show the id of verify-r1\'s code beside both of alice\'s keys and the id of '
+        if (self.beside(held['alice']) != [hashes['verify-r1']] * 2
+                or self.beside(held['bob']) != [hashes['verify-br1']] * 2):
+            raise Failed('the node does not show the hash of verify-r1\'s code beside both of alice\'s keys and the hash of '
                          'verify-br1\'s beside both of bob\'s')
         signed = self.signing('the sign-in as bob', FROM_RECORD % ('bob', 'owner'), 'login', 'bob', fault=NO_RECORD % 'bob')
         say('   exit %d' % signed.returncode)
@@ -846,17 +847,17 @@ class Walk:
                   'the account carol, on that key as owner and as active; her partner is the tool\'s sender (root)', '   the tool: ')
         self.fuel('carol')
         self.vault_key('carol-act')
-        ids = self.ids
-        ids['verify-k1'] = self.checker('verify-k1')
-        say('   the node lists for verify-k1, as `clpsi checkers` reads it, the code %s' % ids['verify-k1'])
-        if len(set(ids.values())) != 3:
+        hashes = self.hashes
+        hashes['verify-k1'] = self.checker('verify-k1')
+        say('   the node lists for verify-k1, as `clpsi checkers` reads it, the code %s' % hashes['verify-k1'])
+        if len(set(hashes.values())) != 3:
             raise Failed('the node lists one code for two of verify-k1, verify-r1 and verify-br1: this step cannot tell their claims apart')
         self.record_change('carol\'s active key set to the key `carol-act`, STORED WITH THE CHECKER verify-br1 (auth-sig setActive, signed by her owner key)',
                            'carol', 'setActive', {'active': self.spec('carol-act', 'verify-br1')}, self.owner_file)
         record = self.stored('carol')
         say('   the node says of carol\'s record, asked by the walk itself: ' + record)
-        self.hold('the ids carol\'s record holds beside her owner key and beside her active key', self.beside(record),
-                  [ids['verify-k1'], ids['verify-br1']], [ids['verify-k1'], ids['verify-r1']])
+        self.hold('the hashes carol\'s record holds beside her owner key and beside her active key', self.beside(record),
+                  [hashes['verify-k1'], hashes['verify-br1']], [hashes['verify-k1'], hashes['verify-r1']])
         token = self.taken('the sign-in as carol under her active key', FROM_RECORD % ('carol', 'active'), 'carol', '--key', 'carol-act',
                            fault=FROM_RECORD % ('carol', 'owner'))
         before = self.balance(token, 'carol')
@@ -868,11 +869,11 @@ class Walk:
         token = self.taken('the sign-in as carol under her owner key (a secp256k1 signature by the vault)', FROM_RECORD % ('carol', 'owner'),
                            'carol', fault=FROM_RECORD % ('carol', 'active'))
         say('   TAKEN under each key, and the transaction under the active key APPLIED (%s): the node counts a claim only with' % block)
-        say('   the id its record holds beside THAT key, and the two places hold different ids.')
+        say('   the hash its record holds beside THAT key, and the two places hold different hashes.')
         return token
 
     def replaced(self, token):
-        ids = self.ids
+        hashes = self.hashes
         say()
         say('9. A KEY\'S CHECKER REPLACED, THEN THE KEY: the record is read again at every signing, not remembered')
         self.record_change('THE SAME active key, stored with the default checker of its type now (auth-sig setActive, signed by her owner key)',
@@ -880,8 +881,8 @@ class Walk:
         say('   the node says to the token of the sign-in BEFORE that change, asked by the walk itself for carol\'s balance: ' + self.balance(token, 'carol'))
         record = self.stored('carol')
         say('   the node says of carol\'s record, asked by the walk itself: ' + record)
-        self.hold('the ids carol\'s record holds after the checker of her active key was replaced', self.beside(record),
-                  [ids['verify-k1'], ids['verify-r1']], [ids['verify-k1'], ids['verify-br1']])
+        self.hold('the hashes carol\'s record holds after the checker of her active key was replaced', self.beside(record),
+                  [hashes['verify-k1'], hashes['verify-r1']], [hashes['verify-k1'], hashes['verify-br1']])
         kept = self.taken('the sign-in as carol under the same active key, its checker replaced', FROM_RECORD % ('carol', 'active'),
                           'carol', '--key', 'carol-act', fault=FROM_RECORD % ('carol', 'owner'))
         number = self.free_token()
@@ -891,7 +892,7 @@ class Walk:
         say('   after, the node says of token %d, asked by the walk itself: %s' % (number, there))
         if '"issuer":"carol"' not in there.replace(' ', ''):
             raise Failed('the node does not show a token of carol\'s at that number: ' + there)
-        say('   TAKEN AND APPLIED (%s) with the id the record holds NOW: the same key, and the claims of step 8 named another.' % block)
+        say('   TAKEN AND APPLIED (%s) with the hash the record holds NOW: the same key, and the claims of step 8 named another.' % block)
         self.vault_key('carol-act2')
         self.record_change('ANOTHER active key: `carol-act2`, stored with the default checker of its type (auth-sig setActive, signed by her owner key)',
                            'carol', 'setActive', {'active': self.spec('carol-act2')}, self.owner_file)
@@ -910,7 +911,7 @@ class Walk:
         say('   REFUSED under the key that was replaced (no record holds it now), TAKEN under the one that replaced it.')
 
     def owner_replaced(self):
-        ids = self.ids
+        hashes = self.hashes
         say()
         say('10. THE OWNER KEY REPLACED: requested by the owner key, it WAITS (the account is paused); then her partner confirms it')
         self.vault_key('carol-own2')
@@ -926,8 +927,8 @@ class Walk:
         say('   after, the node says of carol, asked by the walk itself: ' + self.state('carol'))
         record = self.stored('carol')
         say('   and of her record: ' + record)
-        self.hold('the ids carol\'s record holds after her owner key was replaced', self.beside(record),
-                  [ids['verify-r1'], ids['verify-r1']], [ids['verify-k1'], ids['verify-r1']])
+        self.hold('the hashes carol\'s record holds after her owner key was replaced', self.beside(record),
+                  [hashes['verify-r1'], hashes['verify-r1']], [hashes['verify-k1'], hashes['verify-r1']])
         self.refused('the sign-in as carol under the owner key that was replaced', NO_RECORD % 'carol', 'carol',
                      fault=FROM_RECORD % ('carol', 'owner'))
         self.taken('the sign-in as carol under her new owner key', FROM_RECORD % ('carol', 'owner'), 'carol', '--key', 'carol-own2',
@@ -948,7 +949,7 @@ class Walk:
         block = self.applied('dan\'s transaction under the key `other` (accept_token)', NO_RECORD % 'dan', 'accept_token', {'token': 1},
                              fault=FROM_RECORD % ('dan', 'owner'))
         self.balance_made(token, 'dan', before)
-        say('   TAKEN AND APPLIED (%s): the key and the id step 1 was refused with for alice. No record holds the key, so its' % block)
+        say('   TAKEN AND APPLIED (%s): the key and the hash step 1 was refused with for alice. No record holds the key, so its' % block)
         say('   claim names the code the node\'s list gives for the key\'s type; the node ran that code and it said yes. It proves')
         say('   nothing about who dan is: his auth service takes every claim.')
 
@@ -960,7 +961,7 @@ class Walk:
         record = self.stored('alice')
         say('   before: the node lists for verify-r1 the code %s, and says of alice\'s record, asked by the walk itself: %s' % (old, record))
         if old is None or self.beside(record) != [old] * 2:
-            raise Failed('alice\'s record does not hold, beside both keys, the id of the code verify-r1 holds: this step has nothing to show')
+            raise Failed('alice\'s record does not hold, beside both keys, the hash of the code verify-r1 holds: this step has nothing to show')
         # WHO PAYS is not this step's subject. An account the chain's own packages made has nothing to pay with for a
         # transaction of its own (the node refuses it: "verify-r1 has insufficient resource balance"), so the walk sends
         # it fuel from the treasury first, as it does for every account it makes.
@@ -979,15 +980,15 @@ class Walk:
         new = after.get('verify-r1')
         self.hold('whether the node still lists verify-r1, and whether with the code it held before', ('verify-r1' in after, new == old),
                   (True, False), (True, True))
-        others = lambda ids: sorted((name, code) for name, code in ids.items() if name != 'verify-r1')
+        others = lambda hashes: sorted((name, code) for name, code in hashes.items() if name != 'verify-r1')
         wrong = dict(before)
         wrong['verify-k1'] = new
-        self.hold('the ids the node lists for the other checkers', others(after), others(before), others(wrong))
+        self.hold('the hashes the node lists for the other checkers', others(after), others(before), others(wrong))
 
         # A KEY STORED BEFORE: alice's record names the code her key was stored with, which is verify-r1's no more.
         record = self.stored('alice')
         say('   the node says of alice\'s record after that, asked by the walk itself: ' + record)
-        self.hold('the ids alice\'s record holds after verify-r1 was given other code', self.beside(record), [old] * 2, [new] * 2)
+        self.hold('the hashes alice\'s record holds after verify-r1 was given other code', self.beside(record), [old] * 2, [new] * 2)
         self.hold('whether a checker account of the node\'s list still holds the code alice\'s record names', old in after.values(), False, True)
         self.taken('the sign-in as alice, whose record names code that verify-r1 holds no more', FROM_RECORD % ('alice', 'owner'), 'alice',
                    fault=NO_RECORD % 'alice')
@@ -1121,7 +1122,7 @@ def main():
         say('the plugin was handed what its own actions answered, read from the node\'s replies: nothing, and a value; an account')
         say('whose key is stored with another checker than its type\'s default signed in and had a transaction applied; the wallet\'s')
         say('view came to be live; the sign-in screen signed in; an account signed under its active key and under its owner key,')
-        say('each claim with the id of its own place; a replaced checker and replaced keys were followed at the next signing; a key')
+        say('each claim with the hash of its own place; a replaced checker and replaced keys were followed at the next signing; a key')
         say('no record holds was taken for an account that takes every claim; a checker account was given other code: a key stored')
         say('before went on signing by the code its record names, and the key no record holds was refused by the code that account')
         say('holds now; clpsi\'s log says of every claim where its checker was taken from.')

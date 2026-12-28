@@ -673,13 +673,6 @@ LISTED = together(
         libraries/net/test/test_snapshot_tools.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
-        rust/clpsi/src/checker.rs
-        rust/clpsi/src/checkers.rs
-        rust/clpsi/src/driver.rs
-        rust/clpsi/src/main.rs
-        rust/clpsi/tests/checkers_command.rs
-        rust/clpsi/tests/checkers_on_node.mjs
-        rust/clpsi/tests/new_form_walk.py
     '''),
     # For a file of the browser side that holds the width of a checker IN
     # CODE: it refuses or throws at a checker that is not 8 bytes, or not
@@ -701,7 +694,6 @@ LISTED = together(
     listed(BROWSER, '5m', TEXT, '''
     '''),
     listed(BROWSER, 'Hc', TEXT, '''
-        rust/clpsi/README.md
     '''),
     listed(BROWSER, 'none', STAYS, '''
         packages/user/Vault/ui/src/passkey/secret-key.test.ts  whose id=1
