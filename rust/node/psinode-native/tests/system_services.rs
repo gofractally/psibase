@@ -14226,6 +14226,375 @@ fn auth_multi_passes_the_gateway_facts_on_to_a_members_service() {
     );
 }
 
+// ONE SIGN-IN IS ONE MEMBER, AND IT NEEDS NO KEY. Where a shared account's
+// own transaction is asked about, the things a member can be met by are
+// each KEY among the claims and, where a node's gateway asks and the
+// request carries a sign-in, that ONE sign-in. One thing counts for one
+// member. A member that is a stored key is met by a key only. A member that
+// is an account is asked about for a key with that key's claim alone and NO
+// sign-in named, and for the sign-in with NO claim. So at a gateway an
+// account that is left to its host is never met by a key, and is met by its
+// own sign-in with no claim at all; and one sign-in is one approval,
+// whatever accounts it stands behind (the same person in two capacities
+// approves twice by a proposal, not here). Where no gateway asks there is
+// no sign-in to pair with, whatever the call names: a block is applied
+// with no gateway.
+// FAULTS (before this change, found by the second reading of it): the
+// sign-in went along with every key's question, so one sign-in and two
+// keys that are nobody's were two approvals where the second member is an
+// account the first owns; and a question with no claim was refused before
+// any member was asked, so a member left to its host was not met by its
+// sign-in alone.
+// The stored Rust modules of auth-multi, auth-any and auth-delg.
+
+/// Makes `name` an account that is left to its host
+fn host_account(chain: &mut Chain, now: &mut i64, name: &str) {
+    plain_account(chain, now, name);
+    let data = psio::to_pssz(&(vec![1u8, 2, 3],));
+    let kept = by_itself(chain, now, action(name, "auth-any", "setHost", data));
+    assert_eq!(kept, Ok(Vec::new()));
+}
+
+/// Makes `name` an account of `auth-delg` whose owner is `owner`
+fn owned_account(chain: &mut Chain, now: &mut i64, name: &str, owner: &str) {
+    let mode = NewAccountMode::RequireNew;
+    let arguments = psio::to_pssz(&(account(name), account(owner), mode));
+    let made = by_itself(
+        chain,
+        now,
+        action(owner, "auth-delg", "newAccount", arguments),
+    );
+    assert_eq!(made.map(|_| ()), Ok(()));
+}
+
+/// Makes the shared account `team` whose members are these accounts,
+/// `needed` of them for a send ([`members_become`])
+fn team_of_accounts(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    team: &str,
+    names: &[&str],
+    needed: u8,
+) {
+    let first = k1_key(73);
+    let starts = [key_member(genesis_id(VERIFY_K1_WASM), &first.spki)];
+    multi_team(chain, now, team, &starts, 1);
+    members_become(chain, now, nonce, team, &first, names, needed);
+}
+
+/// The claim a transaction carries for this K1 key
+fn k1_claim(key: &Key) -> Claim {
+    Claim {
+        service: checker(VERIFY_K1_WASM),
+        rawData: key.spki.clone().into(),
+    }
+}
+
+/// Two claims of keys that are nobody's
+fn claims_of_nobody() -> [Claim; 2] {
+    [k1_claim(&k1_key(74)), k1_claim(&k1_key(75))]
+}
+
+/// What `auth-multi` answers about a send of the shared account `team`,
+/// asked outright as anybody may ask it: with these flags, these claims
+/// and this sign-in named (`None`: nobody's)
+fn shared_account_asked(
+    chain: &mut Chain,
+    team: &str,
+    flags: u32,
+    claims: &[Claim],
+    signed_in: Option<&str>,
+) -> Result<bool, String> {
+    let question = auth_question(flags, team, asked_action(), claims, Some(signed_in));
+    chain
+        .call_started(team, "auth-multi", "checkAuthSys", question)
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+}
+
+// THE FIRST FAULT, as the second reading gave it: `team` needs two of its
+// two members, `hostmember`, who is left to its host, and `hostowned`, an
+// account of `auth-delg` that `hostmember` owns. One sign-in as
+// `hostmember` is yes for each of them asked by itself, and it is ONE
+// approval.
+#[test]
+fn auth_multi_counts_one_sign_in_for_one_member() {
+    let (mut chain, mut now) = multi_chain("gateway-multi-one-sign-in", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const EITHER: &str = "teameither";
+    const HOST: &str = "hostmember";
+    const OWNED: &str = "hostowned";
+    host_account(&mut chain, &mut now, HOST);
+    owned_account(&mut chain, &mut now, OWNED, HOST);
+    let both = [HOST, OWNED];
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &both, 2);
+    // (the same two members, one needed)
+    team_of_accounts(&mut chain, &mut now, &mut nonce, EITHER, &both, 1);
+    let [c1, c2] = claims_of_nobody();
+    let two = [c1.clone(), c2];
+    let mut ask = |team: &str, flags: u32, claims: &[Claim], signed_in: Option<&str>| {
+        shared_account_asked(&mut chain, team, flags, claims, signed_in)
+    };
+
+    // THE FAULT: one sign-in and two claims of keys that are nobody's
+    assert_eq!(
+        ask(TEAM, GATEWAY_FLAG, &two, Some(HOST)),
+        Ok(false),
+        "two claims of nobody's and the one sign-in"
+    );
+    // ... and with one such claim, and with none: the sign-in is one
+    // thing, and it is met by one member
+    assert_eq!(
+        ask(TEAM, GATEWAY_FLAG, &[c1.clone()], Some(HOST)),
+        Ok(false),
+        "one claim of nobody's and the one sign-in"
+    );
+    assert_eq!(
+        ask(TEAM, GATEWAY_FLAG, &[], Some(HOST)),
+        Ok(false),
+        "the one sign-in alone"
+    );
+    // (each of the two is met by that sign-in: where one is needed it is
+    // enough, with no claim)
+    assert_eq!(
+        ask(EITHER, GATEWAY_FLAG, &[], Some(HOST)),
+        Ok(true),
+        "one needed"
+    );
+    // (the owned account's own sign-in is nobody's approval: its owner
+    // decides)
+    assert_eq!(
+        ask(EITHER, GATEWAY_FLAG, &two, Some(OWNED)),
+        Ok(false),
+        "one needed, the owned account's sign-in"
+    );
+
+    // IN A BLOCK, AS BEFORE: no gateway asks, each member's service says
+    // yes for any claim, and two keys are two members
+    assert_eq!(ask(TEAM, 0, &two, None), Ok(true), "a block, two claims");
+    assert_eq!(ask(TEAM, 0, &[c1], None), Ok(false), "a block, one claim");
+}
+
+// THE SECOND FAULT: `team` needs its one member, who is left to its host.
+// A transaction of a password account carries no claim and no signature:
+// the member is met by its own sign-in with no claim.
+#[test]
+fn auth_multi_meets_a_host_member_by_its_sign_in_with_no_claim() {
+    let (mut chain, mut now) = multi_chain("gateway-multi-no-claim", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    const OTHER: &str = "otherhost";
+    host_account(&mut chain, &mut now, HOST);
+    host_account(&mut chain, &mut now, OTHER);
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &[HOST], 1);
+    let mut ask = |signed_in: Option<&str>| {
+        shared_account_asked(&mut chain, TEAM, GATEWAY_FLAG, &[], signed_in)
+    };
+
+    // THE FAULT
+    assert_eq!(ask(Some(HOST)), Ok(true), "the member's own sign-in");
+    // nobody's sign-in, another account's, and the shared account's own
+    assert_eq!(ask(None), Ok(false), "nobody signed in");
+    assert_eq!(ask(Some(OTHER)), Ok(false), "another's sign-in");
+    assert_eq!(ask(Some(TEAM)), Ok(false), "the shared account's own");
+}
+
+// A KEY AND A SIGN-IN ARE TWO THINGS: `team` needs two of its two members,
+// `hostmember`, who is left to its host, and a key. The key's claim meets
+// the key, the sign-in meets the account: two approvals. Without the
+// sign-in a second key meets nobody: at a gateway the account is not met
+// by a key.
+#[test]
+fn auth_multi_pairs_a_sign_in_with_one_member_and_a_key_with_another() {
+    let first = k1_key(73);
+    let (mut chain, mut now) = multi_chain("gateway-multi-key-and-sign-in", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    const OTHER: &str = "otherhost";
+    host_account(&mut chain, &mut now, HOST);
+    host_account(&mut chain, &mut now, OTHER);
+    let starts = [key_member(genesis_id(VERIFY_K1_WASM), &first.spki)];
+    multi_team(&mut chain, &mut now, TEAM, &starts, 1);
+    assert_eq!(
+        accounts_join_the_first_key(&mut chain, &mut now, &mut nonce, TEAM, &first, &[HOST], 2),
+        Some((vec![(Some(account(HOST)), false), (None, true)], 2, 2))
+    );
+    let (of_the_key, [of_nobody, _]) = (k1_claim(&first), claims_of_nobody());
+    let mut ask = |claims: &[Claim], signed_in: Option<&str>| {
+        shared_account_asked(&mut chain, TEAM, GATEWAY_FLAG, claims, signed_in)
+    };
+
+    // the key's claim and the account's sign-in: two
+    let the_key = [of_the_key.clone()];
+    assert_eq!(ask(&the_key, Some(HOST)), Ok(true), "the key, the sign-in");
+    // either alone: one
+    assert_eq!(ask(&the_key, None), Ok(false), "the key alone");
+    assert_eq!(ask(&[], Some(HOST)), Ok(false), "the sign-in alone");
+    // the key and another account's sign-in: one
+    assert_eq!(ask(&the_key, Some(OTHER)), Ok(false), "another's sign-in");
+    // the key and a key that is nobody's, with nobody signed in: at a
+    // gateway the account is not met by a key
+    let two_keys = [of_the_key, of_nobody.clone()];
+    assert_eq!(ask(&two_keys, None), Ok(false), "two keys, no sign-in");
+    // a key that is nobody's and the sign-in: the key member is met by its
+    // own key only
+    assert_eq!(
+        ask(&[of_nobody], Some(HOST)),
+        Ok(false),
+        "nobody's key, the sign-in"
+    );
+}
+
+// WHERE NO GATEWAY ASKS THERE IS NO SIGN-IN TO PAIR WITH, whatever the call
+// names: anybody may send this question as an action, with any sign-in
+// named, and that action runs in a block. And a block is as it was: a
+// member that is left to its host is met there by ANY key's claim (its
+// service asks nothing in a block), as an open account is.
+#[test]
+fn auth_multi_pairs_no_sign_in_where_no_gateway_asks() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    let (mut chain, mut now) = multi_chain("gateway-multi-no-bit", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    host_account(&mut chain, &mut now, HOST);
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &[HOST], 1);
+    let [of_nobody, _] = claims_of_nobody();
+    for flags in [0, FIRST_AUTH_FLAG] {
+        let mut ask = |claims: &[Claim], signed_in: Option<&str>| {
+            shared_account_asked(&mut chain, TEAM, flags, claims, signed_in)
+        };
+        // a sign-in named and no claim: no
+        assert_eq!(ask(&[], Some(HOST)), Ok(false), "{flags:#x}, a sign-in");
+        assert_eq!(ask(&[], None), Ok(false), "{flags:#x}, nothing");
+        // one claim of a key that is nobody's: yes, as in a block today
+        let one = [of_nobody.clone()];
+        assert_eq!(ask(&one, None), Ok(true), "{flags:#x}, a claim");
+        assert_eq!(ask(&one, Some(HOST)), Ok(true), "{flags:#x}, both");
+    }
+}
+
+// A MEMBER THAT IS ITSELF A SHARED ACCOUNT is asked as any member that is an
+// account: for the sign-in with no claim, and the sign-in is one thing
+// there too. So one sign-in meets a member account that needs ONE of its
+// members and not one that needs TWO: neither where its two members are
+// each left to its host (`teampair`), nor where the second is an account
+// the first owns (`teamkin`), each of which that sign-in opens.
+#[test]
+fn auth_multi_counts_one_sign_in_once_inside_a_member_that_is_a_shared_account() {
+    let (mut chain, mut now) = multi_chain("gateway-multi-nested", Vec::new());
+    let mut nonce = 0u32;
+    const ONE: &str = "hostone";
+    const TWO: &str = "hosttwo";
+    const OWNED: &str = "hostowned";
+    // (inner account, its members, how many it needs; the account above it)
+    let teams: [(&str, [&str; 2], u8, &str); 3] = [
+        ("teameither", [ONE, TWO], 1, "overeither"),
+        ("teampair", [ONE, TWO], 2, "overpair"),
+        ("teamkin", [ONE, OWNED], 2, "overkin"),
+    ];
+    host_account(&mut chain, &mut now, ONE);
+    host_account(&mut chain, &mut now, TWO);
+    owned_account(&mut chain, &mut now, OWNED, ONE);
+    for (inner, members, needed, over) in teams {
+        team_of_accounts(&mut chain, &mut now, &mut nonce, inner, &members, needed);
+        team_of_accounts(&mut chain, &mut now, &mut nonce, over, &[inner], 1);
+    }
+    let two = claims_of_nobody();
+    // what each inner account and the account above it answer: with the
+    // sign-in alone, and with two claims of nobody's beside it
+    let mut answers = |signed_in: Option<&str>| {
+        teams.map(|(inner, _, _, over)| {
+            [inner, over].map(|team| {
+                let alone = shared_account_asked(&mut chain, team, GATEWAY_FLAG, &[], signed_in);
+                let beside = shared_account_asked(&mut chain, team, GATEWAY_FLAG, &two, signed_in);
+                assert_eq!(alone, beside, "{team} under {signed_in:?}");
+                alone.unwrap()
+            })
+        })
+    };
+    // (either, pair, kin), each as [the inner account, the one above it]
+    let (yes, no) = ([true, true], [false, false]);
+    assert_eq!(answers(Some(ONE)), [yes, no, no], "one sign-in");
+    assert_eq!(answers(Some(TWO)), [yes, no, no], "the other sign-in");
+    assert_eq!(answers(Some(OWNED)), [no, no, no], "the owned account's");
+    assert_eq!(answers(None), [no, no, no], "nobody signed in");
+}
+
+// THROUGH TRANSACT: a shared account's own transaction, as a node's
+// gateway asks about it before it runs it (`checkFirstAuth`) and tries it
+// (`execTrx`). `team` needs its one member, who is left to its host; the
+// transaction carries no claim. Transact asks `auth-multi` with the
+// gateway's two facts, and `auth-multi` asks the member's service for the
+// sign-in with no claim.
+#[test]
+fn a_shared_accounts_send_is_let_in_at_a_gateway_under_a_host_members_sign_in() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    let (mut chain, mut now) = multi_chain("gateway-multi-transact", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const HOST: &str = "hostmember";
+    // (who asks, and another account)
+    plain_account(&mut chain, &mut now, "bob");
+    host_account(&mut chain, &mut now, HOST);
+    team_of_accounts(&mut chain, &mut now, &mut nonce, TEAM, &[HOST], 1);
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let the_send = || vec![asks_its_auth_service(TEAM)];
+
+    // what the gateway told; whether the transaction is let in
+    let cases: [(Option<Option<&str>>, bool); 5] = [
+        (None, false),
+        (Some(None), false),
+        (Some(Some(HOST)), true),
+        (Some(Some(TEAM)), false),
+        (Some(Some("bob")), false),
+    ];
+    for (told, let_in) in cases {
+        let gateway = told.and_then(gateway_told);
+        let (trace, answer) = first_auth_checked(&mut chain, the_send(), gateway);
+        let when = format!("the gateway told {told:?}");
+        // the one question of Transact's, with no claim
+        let flags = if told.is_some() {
+            READ_ONLY_FLAG | GATEWAY_FLAG
+        } else {
+            READ_ONLY_FLAG
+        };
+        assert_eq!(
+            auth_questions_in(&trace, "auth-multi"),
+            vec![auth_question(flags, TEAM, asked_action(), &[], told)],
+            "{when}: the question"
+        );
+        // what the member's service is asked: about the member, with the
+        // flags whole, no claim and the sign-in; with no sign-in, nothing
+        let of_the_member = match told {
+            Some(Some(_)) => vec![auth_question(flags, HOST, asked_action(), &[], told)],
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            auth_questions_in(&trace, "auth-any"),
+            of_the_member,
+            "{when}: the member's question"
+        );
+        let expected = if let_in {
+            yes.clone()
+        } else {
+            Err(no_authority_for(TEAM))
+        };
+        assert_eq!(answer, expected, "{when}");
+    }
+
+    // the trial: it runs under the member's sign-in and under no other
+    let (_, result) = tried(&mut chain, the_send(), gateway_told(None));
+    assert_eq!(result, Err(no_authority_for(TEAM)));
+    let (_, result) = tried(&mut chain, the_send(), gateway_told(Some("bob")));
+    assert_eq!(result, Err(no_authority_for(TEAM)));
+    let (_, result) = tried(&mut chain, the_send(), gateway_told(Some(HOST)));
+    assert_eq!(result, Ok(()));
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
