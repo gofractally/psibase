@@ -17,12 +17,14 @@
 #include <psibase/block.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/serviceEntry.hpp>
 
 #include <psio/key.hpp>
 
 #include <catch2/catch_all.hpp>
 #include <rapidjson/document.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +33,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -835,4 +838,190 @@ TEST_CASE("claims: the hash of code is as the vectors say")
       CHECK(sha256(code.data(), code.size()) == hash(member(c, "codeHash")));
    }
    CHECK(codes.Size() == 3);
+}
+
+// HOW A NODE ENTERS THE CODE A CLAIM NAMES (doc/consensus/claims-build.md,
+// H.5; `entry` of code-hash.json): ONE action, which the file gives as two
+// values. AS IT IS ENTERED (`action`, what a trace shows): sender 0,
+// service 0, `verifySys`, and the 32 bytes of the claim's hash in front of
+// the arguments. WHAT THE CODE IS HANDED (`handed`): the same action
+// without the 32 bytes. The action is the library's (`makeVerify`, formed
+// by `actionByHash`), and so is what takes the hash off it
+// (`verifyRunNames`, `codeNamed`).
+//
+// THE CODE IS HANDED THE CLAIM IN ITS PLAIN FORM, WHATEVER THE TRANSACTION
+// CARRIED. One case is made from a transaction whose claim has a longer
+// fixed part (`transaction`, and `carried`, the claim's bytes in it): the
+// action the library makes for that transaction's claim
+// (`makeVerifyByHash`) is the file's, and its arguments hold the claim
+// packed from what was read, not the bytes that were carried.
+//
+// The twin of `the_entry_to_a_claims_code_is_the_files_bytes`
+// (rust/psibase/tests/claims_vectors.rs).
+TEST_CASE("claims: the entry to a claim's code is the bytes of the vectors")
+{
+   const auto  file   = load("code-hash.json");
+   const auto& entry  = member(file, "entry");
+   const auto  verify = MethodNumber{"verifySys"};
+   {
+      // (the method's number, least significant byte first)
+      const auto bytes = unhex(member(entry, "method"));
+      REQUIRE(bytes.size() == 8);
+      std::uint64_t number = 0;
+      for (std::size_t i = 0; i < bytes.size(); ++i)
+         number |= std::uint64_t{static_cast<unsigned char>(bytes[i])} << (8 * i);
+      CHECK(verify.value == number);
+   }
+   const auto holds = [](std::span<const char> all, std::span<const char> part)
+   { return std::search(all.begin(), all.end(), part.begin(), part.end()) != all.end(); };
+   const auto bytesOf = [](std::span<const char> bytes)
+   { return std::vector<char>(bytes.begin(), bytes.end()); };
+   std::size_t seen = 0, beginsWithZero = 0, fromATransaction = 0;
+   for (const auto& c : cases(entry, "cases").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto  code    = hash(member(c, "codeHash"));
+      const auto  signed_ = hash(member(c, "signedHash"));
+      const auto  proof   = unhex(member(c, "proof"));
+      const auto  args    = unhex(member(c, "args"));
+      const auto  entered = unhex(member(c, "action"));
+      const Claim claim{code, unhex(member(c, "rawData"))};
+      CHECK(!claim.namesNoCode());
+
+      // As it is entered
+      const Action action = makeVerify(signed_, claim, proof);
+      CHECK(action.sender == AccountNumber{});
+      CHECK(action.service == AccountNumber{});
+      CHECK(action.method == verify);
+      // (the hash, then the arguments)
+      std::vector<char> data;
+      for (const auto byte : code)
+         data.push_back(static_cast<char>(byte));
+      data.insert(data.end(), args.begin(), args.end());
+      CHECK(action.rawData == data);
+      CHECK(psio::to_pssz(action) == entered);
+      // (the one former of such an action gives it from the three parts)
+      CHECK(psio::to_pssz(actionByHash(code, verify, args)) == entered);
+
+      // What the code is handed: the library takes the hash off, and the
+      // rest is the arguments alone. The root of a verify run and a call
+      // read the same action alike.
+      const auto named = verifyRunNames(action);
+      REQUIRE(named);
+      CHECK(named.codeHash == code);
+      CHECK(bytesOf(named.arguments) == args);
+      const auto called = codeNamed(action);
+      REQUIRE(called);
+      CHECK(called.codeHash == code);
+      CHECK(bytesOf(called.arguments) == args);
+      const Action handed{.sender  = action.sender,
+                          .service = action.service,
+                          .method  = action.method,
+                          .rawData = bytesOf(named.arguments)};
+      CHECK(psio::to_pssz(handed) == unhex(member(c, "handed")));
+
+      // What the code unpacks is what the node packed, and packed again
+      // it is the file's bytes.
+      REQUIRE(psio::validate_pssz<VerifyArgs>(args).ok());
+      const auto read = psio::from_pssz<VerifyArgs>(args);
+      CHECK(read.transactionHash == signed_);
+      CHECK(read.claim == claim);
+      CHECK(read.proof == proof);
+      CHECK(psio::to_pssz(read) == args);
+
+      // A case made from a transaction: the action for its claim is the
+      // file's, in whatever form the transaction carries the claim.
+      if (c.HasMember("transaction"))
+      {
+         auto       transaction = unhex(member(c, "transaction"));
+         const auto carried     = unhex(member(c, "carried"));
+         const auto plain       = psio::to_pssz(claim);
+         CHECK(carried != plain);
+         CHECK(holds(transaction, carried));
+         REQUIRE(psio::validate_pssz<Transaction>(transaction).ok());
+         SignedTransaction trx;
+         // (the bytes as they are, not packed again from what is read)
+         trx.transaction = psio::shared_pssz<Transaction>{std::move(transaction)};
+         trx.proofs.push_back(proof);
+         const Action of = makeVerifyByHash(trx, signed_, 0);
+         CHECK(psio::to_pssz(of) == entered);
+         CHECK(holds(of.rawData, plain));
+         CHECK(!holds(of.rawData, carried));
+         ++fromATransaction;
+      }
+      ++seen;
+      if (std::all_of(code.begin(), code.begin() + 8, [](auto byte) { return byte == 0; }))
+         ++beginsWithZero;
+   }
+   CHECK(seen == 5);
+   // (a hash whose first eight bytes are zero names code as any other)
+   CHECK(beginsWithZero >= 1);
+   // (and one case is a claim that a transaction carries in a longer form)
+   CHECK(fromATransaction == 1);
+}
+
+// AN ACTION BY HASH IS READ BACK to the hash and the arguments it was
+// formed from; what is no action by hash is refused in the words of its
+// fault, the service's before the sender's before the data's
+// (doc/consensus/claims-build.md, H.5). The twin of
+// `an_action_by_hash_gives_its_hash_and_its_arguments_back`
+// (rust/psibase/src/service_entry.rs).
+TEST_CASE("claims: an action by hash gives its hash and its arguments back")
+{
+   const auto bytesOf = [](std::span<const char> bytes)
+   { return std::vector<char>(bytes.begin(), bytes.end()); };
+   const auto  method = MethodNumber{"verifyPop"};
+   Checksum256 three;
+   three.fill(3);
+   for (const auto& arguments :
+        {std::vector<char>{}, std::vector<char>{1}, std::vector<char>(40, '\xab')})
+   {
+      const Action action = actionByHash(three, method, arguments);
+      CHECK(action.sender == AccountNumber{});
+      CHECK(action.service == AccountNumber{});
+      CHECK(action.method == method);
+      CHECK(action.rawData.size() == 32 + arguments.size());
+      for (const auto& named : {codeNamed(action), verifyRunNames(action)})
+      {
+         REQUIRE(named);
+         CHECK(named.codeHash == three);
+         CHECK(bytesOf(named.arguments) == arguments);
+      }
+   }
+   const std::vector<char> abc{'a', 'b', 'c'};
+   const Action            good = actionByHash(three, method, abc);
+   // 31 bytes of data hold no hash; 32 hold one and no argument
+   Action brief = good;
+   brief.rawData.resize(31);
+   CHECK(codeNamed(brief).refusal == byHashHasTheHash);
+   CHECK(verifyRunNames(brief).refusal == byHashHasTheHash);
+   CHECK(!codeNamed(brief));
+   brief.rawData.push_back(0);
+   CHECK(codeNamed(brief));
+   CHECK(codeNamed(brief).arguments.empty());
+   // A service that is not 0
+   Action account  = good;
+   account.service = AccountNumber{7};
+   CHECK(codeNamed(account).refusal == byHashHasService0);
+   CHECK(verifyRunNames(account).refusal == byHashHasService0);
+   // A sender that is not 0: the root's rule alone asks it
+   Action sent = good;
+   sent.sender = AccountNumber{7};
+   REQUIRE(codeNamed(sent));
+   CHECK(codeNamed(sent).codeHash == three);
+   CHECK(bytesOf(codeNamed(sent).arguments) == abc);
+   CHECK(verifyRunNames(sent).refusal == verifyRunHasSender0);
+   // Each fault is named before the next: the service's, the sender's,
+   // the data's
+   Action all  = sent;
+   all.service = AccountNumber{7};
+   all.rawData.resize(31);
+   CHECK(verifyRunNames(all).refusal == byHashHasService0);
+   all.service = AccountNumber{};
+   CHECK(verifyRunNames(all).refusal == verifyRunHasSender0);
+   // The three texts, to the byte
+   CHECK(byHashHasService0 == "an action that names code by its hash has service 0");
+   CHECK(verifyRunHasSender0 == "a verify run has sender 0");
+   CHECK(byHashHasTheHash ==
+         "an action that names code has the code's 32-byte hash before its arguments");
 }

@@ -121,10 +121,10 @@ if(DEFINED IS_WASM)
     # other wasm tests read theirs: each is copied, when the build is
     # configured, into psibase-common-tests-vectors/ of the build directory,
     # and the definitions are names under it. No path of the source tree is
-    # in the program: it runs wherever that folder is beside it. The two
-    # tests that write their vector file write the copy (the last test of
-    # inclusion_proof.cpp and of tx_proof_vectors.cpp say how the tree's
-    # file is made again).
+    # in the program: it runs wherever that folder is beside it. The test
+    # that writes its vector file writes the copy (the last test of
+    # tx_proof_vectors.cpp says how the tree's file is made again);
+    # inclusion_proof.cpp only reads its file, which its Rust maker writes.
     #
     # A refusal ends a wasm program, which has no exceptions. The lines that
     # expect one are compiled for the native program alone
