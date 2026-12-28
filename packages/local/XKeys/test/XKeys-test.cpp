@@ -8,6 +8,7 @@
 #include <psibase/verifier.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/AuthAny.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
@@ -354,6 +355,75 @@ TEST_CASE("x-keys asks only under a claim that names the code a checker of the k
    }
    // (and the refusals left x-keys as it was)
    CHECK(askNamed(real).first == HttpStatus::ok);
+}
+
+// x-keys ASKS AS A GATEWAY. A service of the node that holds a key asks
+// through x-keys as an account, and x-keys asks the account's auth service
+// whether the claim of that key is the account's. It is the node's own
+// road that asks, with no sign-in of the account behind it: the question
+// carries `AuthInterface::gatewayFlag` and no sign-in. An account that is
+// left to its host (auth-any, with host data) is then nobody's by a key:
+// its auth service says no, and x-keys refuses in its own words. An open
+// account is asked as, as before (it is anybody's at every door), and so
+// is the account whose key the caller holds.
+//
+// FAULT this keeps out: the question is asked with `readOnlyFlag` alone.
+// auth-any answers it as it answers a block's, with yes, and a service of
+// the node that holds any key at all acts as an account that is left to
+// its host.
+// FAULT: x-keys refuses every account on auth-any, so an open account,
+// which asks for nothing, is no longer asked as.
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester, as the
+// cases above (gofractally/psibase#3275).
+TEST_CASE("x-keys does not ask as an account that is left to its host")
+{
+   using SystemService::AuthAny;
+   DefaultTestChain t;
+   const auto       keyed  = AccountNumber{"alice123"};
+   const auto       open   = AccountNumber{"openacct"};
+   const auto       hosted = AccountNumber{"hosted"};
+   installCaller(t);
+   auto key = keyOf(t);
+   REQUIRE(t.to<AuthSig>()
+               .newAccount(keyed, KeySpec::of(key), KeySpec::of(key), std::nullopt)
+               .succeeded());
+   t.addAccount(open);
+   t.addAccount(hosted);
+   REQUIRE(t.from(hosted).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+   t.startBlock();
+
+   auto ask = [&](AccountNumber as)
+   {
+      const Action nop{.sender = as, .service = Nop::service, .method = MethodNumber{"nop"}};
+      auto         reply = t.post<HttpReply>(XKeysCaller::service, "/ask", JsonBody{nop});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto askedAs = [&](AccountNumber as)
+   {
+      auto [status, text] = ask(as);
+      INFO("as " << as.str() << ": " << text);
+      CHECK(status == HttpStatus::ok);
+   };
+
+   // The account whose key the caller holds, and an open account
+   askedAs(keyed);
+   askedAs(open);
+   // The account that is left to its host: refused, in x-keys' words
+   {
+      auto [status, text] = ask(hosted);
+      INFO(text);
+      CHECK(status == HttpStatus::internalServerError);
+      CHECK(text.find("the caller does not hold the keys of " + hosted.str()) != std::string::npos);
+   }
+   // (the refusal left x-keys as it was)
+   askedAs(keyed);
+   askedAs(open);
+
+   // The host data removed: the account is open again, and is asked as
+   REQUIRE(t.from(hosted).to<AuthAny>().setHost(std::vector<char>{}).succeeded());
+   t.startBlock();
+   askedAs(hosted);
 }
 
 // gofractally/psibase#2775. The tests run with -s, so a passing CHECK prints

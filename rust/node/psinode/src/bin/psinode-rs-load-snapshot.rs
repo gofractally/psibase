@@ -2,9 +2,11 @@
 //! of `psibase load-snapshot` (a wasm program that the C++ `psitest` runs;
 //! `psitest` is not ported). See `psinode::load_snapshot`.
 //!
-//! Exit status 0 and the C++ program's three lines on success; 1 and the
-//! C++ program's reason when the file is refused (the database is then as
-//! it was); 2 for a wrong command line.
+//! Exit status 0 and the C++ program's three lines on success, after a
+//! line of this program's own on what it took of the write-only database
+//! (the bytes of the file store's replicated chunks); 1 and the reason
+//! when the file is refused (the database is then as it was); 2 for a
+//! wrong command line.
 
 use std::path::PathBuf;
 
@@ -48,7 +50,10 @@ fn main() {
         eprintln!("{note}");
     }
     match result {
-        Ok(loaded) => eprintln!("{}", loaded.summary()),
+        Ok(loaded) => {
+            eprintln!("{}", loaded.write_only_line());
+            eprintln!("{}", loaded.summary());
+        }
         Err(refused) => {
             // (The C++ program ends without another line when the reason
             // is a signature it has already reported.)

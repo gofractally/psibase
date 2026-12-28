@@ -120,6 +120,18 @@ mod service {
         unimplemented!()
     }
 
+    /// Signs the sender out everywhere
+    ///
+    /// Moves the sender's own `authSequence` by one and says so to the
+    /// account (the UI event every write of the number emits). A
+    /// sign-in's token is held to the number, so every sign-in of the
+    /// account made before this ends, on every node that has the block.
+    /// Aborts if the sender is not an account.
+    #[action]
+    fn signOut() {
+        unimplemented!()
+    }
+
     #[action]
     fn freeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
         unimplemented!()

@@ -26,6 +26,17 @@
 //! other part runs as before.
 //!
 //! The capture's directories are never opened: each test works on a copy.
+//!
+//! THE ROWS OF THE WRITE-ONLY DATABASE (gofractally/psibase#3522). The Rust
+//! program writes, between `service` and `native`, the bytes of every chunk
+//! the state names in the file store's replicated tier, and the Rust loader
+//! takes no file without them. The C++ programs do not write or take those
+//! rows yet. Until they do, wherever a file of the C++ program is compared
+//! with the Rust program's of the same directory, the Rust program's is
+//! compared WITHOUT those rows ([`without_write_only`]), and the C++ loader
+//! is given the file without them. THE ALLOWANCE ENDS ITSELF: a file the
+//! C++ program made that holds such a row fails the test that compares it
+//! ([`assert_same_as_the_cpp_programs`]), which then says what to take out.
 
 mod common;
 
@@ -41,6 +52,7 @@ use psinode_storage::{DatabaseConfig, OpenMode};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const WRITE_ONLY: u32 = DbId::WriteOnly as u32;
 const BLOCK_LOG: u32 = DbId::BlockLog as u32;
 const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
 const FOOTER: u32 = 0xffff_ffff;
@@ -272,6 +284,11 @@ fn truncate(
 
 /// The Rust program's file of a directory.
 fn rs_create(dir: &Path, options: Options) -> Vec<u8> {
+    rs_try_create(dir, options).unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+}
+
+/// The Rust program's file of a directory, or why it makes none.
+fn rs_try_create(dir: &Path, options: Options) -> Result<Vec<u8>, String> {
     let shared = when_unlocked("create", || {
         SharedDatabase::open(
             dir,
@@ -281,14 +298,98 @@ fn rs_create(dir: &Path, options: Options) -> Vec<u8> {
     })
     .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let mut bytes = Vec::new();
-    let made = create_snapshot(&shared, options, &mut bytes)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let made = create_snapshot(&shared, options, &mut bytes).map_err(|failed| failed.0)?;
     assert_eq!(made.bytes, bytes.len() as u64);
+    let file = SnapshotFile::parse(&bytes).unwrap();
+    assert_eq!(made.rows.values().sum::<u64>() as usize, file.rows.len());
     assert_eq!(
-        made.rows.values().sum::<u64>() as usize,
-        SnapshotFile::parse(&bytes).unwrap().rows.len()
+        made.write_only_bytes,
+        file.rows
+            .iter()
+            .filter(|row| row.db == WRITE_ONLY)
+            .map(|row| row.value.len() as u64)
+            .sum::<u64>()
     );
-    bytes
+    assert_write_only_rows_are_the_named_chunks(&dir.display().to_string(), &file);
+    Ok(bytes)
+}
+
+/// The rows of the write-only database in a file the Rust program made,
+/// held to the file's OWN state: one for every chunk its rows of `service`
+/// name in the file store's replicated tier and no other, in the order of
+/// the keys, each the chunk's bytes (the length its small row gives, the
+/// hash that names it), all of them after `service` and before `native`.
+///
+/// Every file these tests make by the Rust program passes here. So where
+/// such a file is compared with one that has no such row (a file of the
+/// C++ program, [`without_write_only`]), the rows the comparison leaves
+/// out were judged already, against the state and not against the other
+/// file, which says nothing of them.
+fn assert_write_only_rows_are_the_named_chunks(what: &str, file: &SnapshotFile) {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    let store = psibase::services::ipfs::SERVICE.value;
+    let prefix = stored_chunk::row_prefix(store);
+    let named: Vec<stored_chunk::Row> = file
+        .rows
+        .iter()
+        .filter(|row| row.db == DbId::Service as u32 && row.key.starts_with(&prefix))
+        .map(|row| {
+            let read = stored_chunk::read_row(&row.value)
+                .unwrap_or_else(|| panic!("{what}: a row of the table of chunks is no chunk's"));
+            assert_eq!(
+                row.key,
+                stored_chunk::row_key(store, &read.hash),
+                "{what}: a chunk's small row is under the key of another hash"
+            );
+            read
+        })
+        .filter(|row| row.tier == REPLICATED)
+        .collect();
+    let held: Vec<&psinode_difftest::snapshot_file::Row> = file
+        .rows
+        .iter()
+        .filter(|row| row.db == WRITE_ONLY)
+        .collect();
+    assert_eq!(
+        held.iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
+        named
+            .iter()
+            .map(|row| stored_chunk::data_key(store, &row.hash))
+            .collect::<Vec<_>>(),
+        "{what}: the keys of the file's rows of the write-only database are not those of the chunks its state names, in their order"
+    );
+    for (row, chunk) in held.iter().zip(&named) {
+        assert_eq!(
+            (
+                row.value.len() as u64,
+                stored_chunk::fault(&chunk.hash, &row.value)
+            ),
+            (u64::from(chunk.size), None),
+            "{what}: the bytes under key {} are not that chunk's",
+            row.key
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<String>()
+        );
+    }
+    // Where they are: after every row of `service`, before every other.
+    let mut order: Vec<u32> = file.rows.iter().map(|row| row.db).collect();
+    order.dedup();
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "{what}: the file's databases are not each in one run, in the order of their numbers: {order:?}"
+    );
+}
+
+/// A file without its rows of the write-only database, and how many
+/// rows those were (the head of this file: the allowance for the C++
+/// programs).
+fn without_write_only(bytes: &[u8]) -> (Vec<u8>, usize) {
+    let mut file = SnapshotFile::parse(bytes).unwrap();
+    let before = file.rows.len();
+    file.rows.retain(|row| row.db != WRITE_ONLY);
+    let taken = before - file.rows.len();
+    (file.to_bytes(), taken)
 }
 
 /// The program gives the data of a block only if the node's row under
@@ -398,6 +499,37 @@ fn assert_same_file(what: &str, ours: &[u8], theirs: &[u8]) {
     );
 }
 
+/// A file the C++ program made NOW against the Rust program's of the same
+/// directory: the same file but for the rows of the write-only database,
+/// which the C++ program does not write yet. A file of the C++ program
+/// that holds such a row fails here: from that day the two are compared
+/// whole.
+fn assert_same_as_the_cpp_programs(what: &str, ours: &[u8], theirs: &[u8]) {
+    let in_theirs = without_write_only(theirs).1;
+    assert_eq!(
+        in_theirs, 0,
+        "{what}: THE C++ PROGRAM'S FILE HOLDS {in_theirs} ROWS OF THE WRITE-ONLY DATABASE: it writes them now. \
+         Compare the two files whole (assert_same_file), give the C++ loader the whole file, and take \
+         `without_write_only` and the note at the head of this file out"
+    );
+    assert_same_file(what, &without_write_only(ours).0, theirs);
+}
+
+/// A file of the capture against the Rust program's of the same
+/// directory. The capture's file is of whichever node the capture was
+/// made from: the Rust program's (the same file) or the C++ program's
+/// (the same but for the rows of the write-only database, which it has
+/// none of). In the second case the comparison cannot see those rows of
+/// ours: they are judged where the file was made, against its own state
+/// ([`assert_write_only_rows_are_the_named_chunks`], in `rs_try_create`).
+fn assert_same_as_the_captures(what: &str, ours: &[u8], theirs: &[u8]) {
+    if without_write_only(theirs).1 == 0 {
+        assert_same_file(what, &without_write_only(ours).0, theirs);
+    } else {
+        assert_same_file(what, ours, theirs);
+    }
+}
+
 fn blocks_of(file: &SnapshotFile, db: u32) -> Vec<u32> {
     file.rows
         .iter()
@@ -447,7 +579,7 @@ fn the_file_is_the_one_the_cpp_program_wrote_from_the_same_directory() {
             },
         );
         let theirs = std::fs::read(&path).unwrap();
-        assert_same_file(&format!("node {node}, {file}"), &ours, &theirs);
+        assert_same_as_the_captures(&format!("node {node}, {file}"), &ours, &theirs);
         eprintln!(
             "node {node}: {file}: {} bytes, identical to the capture's",
             ours.len()
@@ -468,12 +600,86 @@ fn the_file_is_the_one_the_cpp_program_wrote_from_the_same_directory() {
                     gzip: false,
                 },
             );
-            assert_same_file(&format!("node {node}, blocks {blocks}"), &ours, &theirs);
+            assert_same_as_the_cpp_programs(
+                &format!("node {node}, blocks {blocks}"),
+                &ours,
+                &theirs,
+            );
             eprintln!(
                 "node {node}: blocks={blocks}: {} bytes, identical to the C++ program's",
                 ours.len()
             );
         }
+    }
+}
+
+/// The file of a chain that a node ran holds, between its rows of
+/// `service` and those of `native`, the bytes of every chunk its own
+/// state names in the file store's replicated tier (every app's pages
+/// and client plugins are such chunks), in the order of their keys, and
+/// no other row of the write-only database: without them a chain started
+/// from the file names pages it cannot serve (gofractally/psibase#3522).
+/// (The same of a state made by hand, where no capture is needed:
+/// `src/create_snapshot.rs`, the tests of the module.)
+#[test]
+fn the_file_of_a_chain_holds_the_bytes_of_the_replicated_chunks_its_state_names() {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    let Some(kept) = kept() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = node_copy(&kept, "a", scratch.path());
+    let ipfs = psibase::services::ipfs::SERVICE.value;
+    for blocks in [false, true] {
+        let bytes = rs_create(
+            &dir,
+            Options {
+                blocks,
+                gzip: false,
+            },
+        );
+        let file = SnapshotFile::parse(&bytes).unwrap();
+        // The chunks the file's own rows of `service` name in that tier.
+        let named: Vec<stored_chunk::Row> = file
+            .db(DbId::Service)
+            .filter(|row| row.key.starts_with(&stored_chunk::row_prefix(ipfs)))
+            .map(|row| stored_chunk::read_row(&row.value).expect("a chunk's small row"))
+            .filter(|row| row.tier == REPLICATED)
+            .collect();
+        assert!(
+            !named.is_empty(),
+            "the capture's chain keeps no file in the store's replicated tier: nothing is shown"
+        );
+        // The file's rows of the write-only database are those chunks'
+        // bytes, each once, in that order, each of the length its row
+        // gives and with the hash that names it.
+        let held: Vec<_> = file.db(DbId::WriteOnly).collect();
+        assert_eq!(
+            held.iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
+            named
+                .iter()
+                .map(|row| stored_chunk::data_key(ipfs, &row.hash))
+                .collect::<Vec<_>>(),
+            "blocks {blocks}"
+        );
+        for (row, chunk) in held.iter().zip(&named) {
+            assert_eq!(row.value.len(), chunk.size as usize);
+            assert_eq!(stored_chunk::fault(&chunk.hash, &row.value), None);
+        }
+        // Where they are: after every row of `service`, before every row
+        // of `native`.
+        let first = file.rows.iter().position(|row| row.db == WRITE_ONLY);
+        let last = file.rows.iter().rposition(|row| row.db == WRITE_ONLY);
+        let (first, last) = (first.unwrap(), last.unwrap());
+        assert_eq!(last - first + 1, held.len());
+        assert!(file.rows[..first]
+            .iter()
+            .all(|row| row.db == DbId::Service as u32));
+        assert_eq!(file.rows[last + 1].db, DbId::Native as u32);
+        eprintln!(
+            "blocks={blocks}: {} bytes, of which {} rows of the write-only database with {} bytes",
+            bytes.len(),
+            held.len(),
+            held.iter().map(|row| row.value.len()).sum::<usize>()
+        );
     }
 }
 
@@ -520,10 +726,13 @@ fn the_rust_made_file_loads_in_both_nodes() {
             &again,
             &bytes,
         );
-        // the C++ loader, into a new directory
+        // the C++ loader, into a new directory: the file without its rows
+        // of the write-only database, which that loader does not take yet
+        // (the head of this file)
         if let Some(cpp) = cpp() {
+            let (plain, named) = without_write_only(&bytes);
             let path = scratch.path().join(format!("rs-{blocks}.snapshot"));
-            std::fs::write(&path, &bytes).unwrap();
+            std::fs::write(&path, &plain).unwrap();
             let target = scratch.path().join(format!("cpp-loaded-{blocks}"));
             let (status, text) = cpp.load(&target, &path);
             assert_eq!(
@@ -535,23 +744,35 @@ fn the_rust_made_file_loads_in_both_nodes() {
             // The C++ program's snapshot of what it loaded, and the Rust
             // program's of the same directory.
             let theirs = cpp.create(&target, &scratch.path().join("cpp-again.snapshot"), blocks);
-            assert_same_file(
+            assert_same_as_the_cpp_programs(
                 &format!("blocks {blocks}: loaded by the C++ and made again"),
-                &theirs,
                 &bytes,
+                &theirs,
             );
-            let ours = rs_create(
+            let ours = rs_try_create(
                 &target,
                 Options {
                     blocks,
                     gzip: false,
                 },
             );
-            assert_same_file(
-                &format!("blocks {blocks}: the directory the C++ loaded"),
-                &ours,
-                &bytes,
-            );
+            if named == 0 {
+                assert_same_file(
+                    &format!("blocks {blocks}: the directory the C++ loaded"),
+                    &ours.unwrap(),
+                    &bytes,
+                );
+            } else {
+                // What the C++ loader left is a state that names chunks
+                // whose bytes the directory does not have: of that the
+                // Rust program makes no file, and says which chunk.
+                let said = ours.expect_err("a file of a directory without the chunks' bytes");
+                assert!(
+                    said.starts_with("the state names chunk ")
+                        && said.ends_with("and this node does not have its bytes"),
+                    "blocks {blocks}: {said}"
+                );
+            }
             eprintln!("blocks={blocks}: the Rust-made file loads in both, and both make it again");
         }
     }
@@ -649,7 +870,9 @@ fn a_snapshot_file_loaded_and_made_again_is_the_same_file() {
         ("single/a.light.snapshot", false),
         ("single/a.snapshot", true),
         ("cluster/c.light.snapshot", false),
-        ("cluster/g.light.snapshot", false),
+        // (not `cluster/g.light.snapshot`: g joined by a peer's snapshot
+        // and makes no file while a transfer carries no row of the
+        // write-only database; `tests/snapshot.rs` holds its refusal)
     ] {
         let path = corpus.join(name);
         if !path.exists() {
@@ -934,17 +1157,17 @@ fn truncating_the_block_log() {
     // loads into a new C++ directory.
     if let Some(cpp) = cpp() {
         let theirs = cpp.create(&dir, &scratch.path().join("cpp-light.snapshot"), false);
-        assert_same_file(
+        assert_same_as_the_cpp_programs(
             "the C++ create-snapshot of the truncated directory",
-            &theirs,
             &light_before,
+            &theirs,
         );
         let path = scratch.path().join("cpp-whole.snapshot");
         let theirs = cpp.create(&dir, &path, true);
-        assert_same_file(
+        assert_same_as_the_cpp_programs(
             "the C++ create-snapshot --blocks of the truncated directory",
-            &theirs,
             &rs_create(&dir, whole),
+            &theirs,
         );
         let (status, text) = cpp.load(&scratch.path().join("cpp-loaded"), &path);
         assert_eq!(
@@ -1237,10 +1460,10 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
         assert_eq!(status, Some(0), "{text}");
         let theirs = std::fs::read(&path).unwrap();
         assert_eq!(&theirs[..10], &compressed[..10], "the gzip header");
-        assert_same_file(
+        assert_same_as_the_cpp_programs(
             "the C++ gzip, inflated",
-            &read_input("cpp", &theirs[..]).unwrap(),
             &expected,
+            &read_input("cpp", &theirs[..]).unwrap(),
         );
     }
 }

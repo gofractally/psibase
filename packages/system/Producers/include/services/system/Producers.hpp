@@ -232,10 +232,17 @@ namespace SystemService
       uint32_t antiThreshold(psibase::AccountNumber account);
 
       // Allows this service to be used as an auth service for `prods-weak` and `prods-strong`.
-      bool checkAuthSys(uint32_t                    flags,
-                        psibase::AccountNumber      sender,
-                        ServiceMethod               action,
-                        std::vector<psibase::Claim> claims);
+      //
+      // `signedIn`: the account whose sign-in the request carries, where a
+      // node's gateway asks; otherwise none. It and `flags` are passed on
+      // to each producer's own auth service as they came: at a gateway a
+      // producer whose account is left to its host is counted under its
+      // own sign-in and no other, and in a block as before.
+      bool checkAuthSys(uint32_t                              flags,
+                        psibase::AccountNumber                sender,
+                        ServiceMethod                         action,
+                        std::vector<psibase::Claim>           claims,
+                        std::optional<psibase::AccountNumber> signedIn);
       void canAuthUserSys(psibase::AccountNumber user);
 
       /// Get the accounts this auth service delegates authority to for a sender.
@@ -282,7 +289,7 @@ namespace SystemService
                 method(getMaxProds),
                 method(getThreshold, account),
                 method(antiThreshold, account),
-                method(checkAuthSys, flags, sender, action, claims),
+                method(checkAuthSys, flags, sender, action, claims, signedIn),
                 method(canAuthUserSys, user),
                 method(getDlgsSys, sender),
                 method(isAuthSys, sender, authorizers),

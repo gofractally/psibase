@@ -1,0 +1,25 @@
+[package]
+name = "psibase_signin"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The sign-in rules of a host's password accounts: the record, its check, the wait"
+license.workspace = true
+
+[dependencies]
+# Pure Rust, no operating system, no clock and no randomness of its own: the
+# time and the provider's secret are handed in.
+psio.workspace = true
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = { version = "0.10", default-features = false }
+# The stretch a device does before it sends anything. The version the
+# terminal client's lock uses.
+scrypt = { version = "=0.11.0", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true
+# An account's name as its number, as every other program computes it.
+psibase_names.workspace = true

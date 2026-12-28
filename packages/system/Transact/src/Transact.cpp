@@ -1227,14 +1227,21 @@ namespace SystemService
          table.put(row);
       }
 
+      // `gateway`: what a node's gateway told of the transaction, where
+      // the caller of `checkFirstAuth` or `execTrx` named one. The auth
+      // service is then asked with the bit that says so and with the
+      // gateway's sign-in, which may be nobody's. With none it is asked
+      // as before: no bit, and no sign-in named.
+      //
       // `authService`: the sender's, if the caller has it already (the
       // sender of the first action of a sequenced transaction: the call
       // that checks its sequence returns it).
-      void checkAuth(psio::pssz_view<Action>      act,
+      void checkAuth(psio::pssz_view<Action>       act,
                      const std::vector<Claim>&     claims,
                      bool                          first,
                      bool                          readOnly,
-                     std::optional<AccountNumber> knownAuthService = {})
+                     const std::optional<Gateway>& gateway,
+                     std::optional<AccountNumber>  knownAuthService = {})
       {
          auto authService =
              knownAuthService ? *knownAuthService : to<Accounts>().getAuthOf(act.sender());
@@ -1263,9 +1270,12 @@ namespace SystemService
          }
          if (readOnly)
             flags |= AuthInterface::readOnlyFlag;
+         if (gateway)
+            flags |= AuthInterface::gatewayFlag;
          // This can execute user defined code, so we must set the timer first
          if (!auth.checkAuthSys(flags, act.sender(), ServiceMethod{act.service(), act.method()},
-                                claims))
+                                claims,
+                                gateway ? gateway->signedIn : std::optional<AccountNumber>{}))
          {
             abortMessage(std::format("Authorization for {} -> {}::{} failed",
                                      act.sender().unpack().str(), act.service().unpack().str(),
@@ -1291,7 +1301,13 @@ namespace SystemService
       }  // namespace
 
    }  // namespace
-   bool Transact::checkFirstAuth(Checksum256 id, psio::pssz_view<psibase::Transaction> trx)
+   // `gateway`: what a node's gateway tells of the transaction, or none.
+   // ANYBODY MAY ASK, with any gateway: this is a question. It stores
+   // nothing and its answer lets nothing through, so the sender is not
+   // looked at.
+   bool Transact::checkFirstAuth(Checksum256                           id,
+                                 psio::pssz_view<psibase::Transaction> trx,
+                                 std::optional<Gateway>                gateway)
    {
       check(trx.actions().size() > 0, "transaction has no actions");
       auto _           = recurse();
@@ -1300,7 +1316,7 @@ namespace SystemService
       // lookup whoever asks can make: `Account::txSequence`.)
       bool enforceAuth = checkTapos(id, trx.tapos(), true, false);
       if (enforceAuth)
-         checkAuth(trx.actions().front(), trx.claims().unpack(), true, true);
+         checkAuth(trx.actions().front(), trx.claims().unpack(), true, true, gateway);
       return enforceAuth;
    }
 
@@ -1532,9 +1548,12 @@ namespace SystemService
       return claim_gas::gas(claim_gas::inForce(claimGasRecord(), named).limit, tapos.claimBudget);
    }
 
+   // `gateway`: what a node's gateway told of the transaction (see
+   // `checkAuth`); none for a transaction of a block.
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
-       bool                                                          speculative)
+       bool                                                          speculative,
+       const std::optional<Gateway>&                                 gateway)
    {
       ActionResults results;
       std::size_t   actionIndex = 0;
@@ -1634,7 +1653,7 @@ namespace SystemService
          if (enforceAuth)
          {
             auto first = psio::bytes(act).data() == psio::bytes(trx.actions()[0]).data();
-            checkAuth(act, claims, first, false,
+            checkAuth(act, claims, first, false, gateway,
                       first ? firstAuthService : std::optional<AccountNumber>{});
 
             if (first)
@@ -1769,14 +1788,17 @@ namespace SystemService
       return results;
    }
 
+   // `gateway`: as for `checkFirstAuth`. Every sender of the transaction
+   // is asked about with it, not the first alone.
    void Transact::execTrx(psio::pssz_view<psio::shared_pssz<psibase::Transaction>> transaction,
-                          bool                                                          speculative)
+                          bool                                                          speculative,
+                          std::optional<Gateway>                                        gateway)
    {
       check(trxData.data() == nullptr, "Cannot reenter execTrx");
       auto sender = getSender();
       check(sender == AccountNumber{} || sender == RTransact::service, "Wrong sender");
       auto _ = recurse();
-      processTransactionImpl(transaction, speculative);
+      processTransactionImpl(transaction, speculative, gateway);
    }
 
 #ifndef PSIBASE_GENERATE_SCHEMA
@@ -1809,8 +1831,10 @@ namespace SystemService
             "invalid arguments of processTransaction");
       auto args                   = psio::pssz_view<ProcessTransactionArgs>(packedArgs);
       psibase::internal::receiver = Transact::service;
-      // The result of this call is the result of the transaction
-      auto results = processTransactionImpl(args.transaction(), false);
+      // The result of this call is the result of the transaction.
+      // NO GATEWAY: a block's transaction is asked about as it always
+      // was, on every node the same.
+      auto results = processTransactionImpl(args.transaction(), false, std::nullopt);
       // Only here, where a block's transactions are applied: execTrx is a
       // trial run, which is in no block and may not emit.
       announceApplied();

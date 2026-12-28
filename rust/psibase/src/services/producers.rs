@@ -564,12 +564,17 @@ mod service {
         unimplemented!();
     }
 
+    /// * `signedIn`: the account whose sign-in the request carries,
+    ///               where a node's gateway asks; otherwise none. It and
+    ///               `flags` are passed on to each producer's own auth
+    ///               service as they came
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: AccountNumber,
         action: ServiceMethod,
         claims: Vec<Claim>,
+        signedIn: Option<AccountNumber>,
     ) -> bool {
         unimplemented!()
     }

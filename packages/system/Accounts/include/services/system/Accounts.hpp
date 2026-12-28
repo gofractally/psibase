@@ -222,6 +222,15 @@ namespace SystemService
       /// the account's auth service.
       void incAuthSeq(psibase::AccountNumber name);
 
+      /// Signs the sender out everywhere
+      ///
+      /// Moves the sender's own `authSequence` by one and says so to the
+      /// account ([AuthSeqMoved], as every write of the number does). A
+      /// sign-in's token is held to the number, so every sign-in of the
+      /// account made before this ends, on every node that has the block.
+      /// Aborts if the sender is not an account.
+      void signOut();
+
       /// Freeze each account. Records its auth service and switches it to `auth-none`.
       /// Sender must be the accounts service.
       void freeze(std::vector<psibase::AccountNumber> accounts, std::optional<std::string> memo);
@@ -256,6 +265,7 @@ namespace SystemService
                 method(useTxSeq, account, sequence),
                 method(exists, name),
                 method(incAuthSeq, name),
+                method(signOut),
                 method(freeze, accounts, attr(memo, utf8)),
                 method(unfreeze, accounts, attr(memo, utf8)),
                 //

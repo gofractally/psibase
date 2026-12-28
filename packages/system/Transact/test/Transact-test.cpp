@@ -6325,7 +6325,7 @@ TEST_CASE("Transact: a trial run uses no sequence and leaves no row")
    auto trial = [&](const SignedTransaction& trx)
    {
       transactor<Transact> transact{RTransact::service, Transact::service};
-      Action               act = transact.execTrx(trx.transaction, true);
+      Action               act = transact.execTrx(trx.transaction, true, std::nullopt);
       return psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
    };
    auto sequenced = sequencedTrx(t, {nopOf(c.alice, 1)}, now + 5);
@@ -7170,7 +7170,7 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
    auto trx = t.signTransaction(t.makeTransaction(c.actions(), 6));
    {
       transactor<Transact> transact{RTransact::service, Transact::service};
-      Action               act = transact.execTrx(trx.transaction, true);
+      Action               act = transact.execTrx(trx.transaction, true, std::nullopt);
       auto trial = psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
       INFO(trial.error.value_or(""));
       CHECK(!trial.error);
@@ -7555,6 +7555,555 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
    CHECK(asks(VirtualServer::service).failed(refused));
    CHECK(asks(Transact::service).failed(refused));
    CHECK(asked() == std::vector<Asked>{});
+}
+
+// WHAT A GATEWAY TELLS TRANSACT (`checkFirstAuth`, `execTrx`). A node runs
+// a transaction that came to it over HTTP twice before it is in any block:
+// it asks whether the first sender's auth service lets it in, and it runs
+// it on trial. Both actions take a last optional argument, `gateway`. A
+// caller that names one says by that alone that a node's gateway asks:
+// every question Transact asks an auth service for that transaction then
+// carries `AuthInterface::gatewayFlag` and the gateway's sign-in. A caller
+// that names none is answered as before, and a block names none.
+// (The cases of the Rust form are in
+// rust/node/psinode-native/tests/system_services.rs:
+// `transact_tells_the_first_senders_auth_service_what_a_gateway_told_it`,
+// `a_trial_holds_every_sender_to_what_the_gateway_told`,
+// `a_block_names_no_gateway` and
+// `the_new_arguments_are_refused_where_they_are_not_well_formed`.)
+namespace
+{
+   // The arguments of `checkAuthSys` as Transact packs them for `sender`'s
+   // action `accounts.exists`. (No sign-in named is no fifth argument: a
+   // last member that is absent is left out.)
+   std::vector<char> gatewayQuestion(std::uint32_t                flags,
+                                     AccountNumber                sender,
+                                     std::optional<AccountNumber> signedIn)
+   {
+      return psio::to_pssz(std::tuple(flags, sender,
+                                      ServiceMethod{Accounts::service, MethodNumber{"exists"}},
+                                      std::vector<Claim>{}, std::move(signedIn)));
+   }
+
+   // The arguments of every call of `checkAuthSys` of `service` that a
+   // transaction's trace holds
+   void authQuestionsBelow(const ActionTrace&              trace,
+                           AccountNumber                   service,
+                           std::vector<std::vector<char>>& out)
+   {
+      if (trace.action.service == service && trace.action.method == MethodNumber{"checkAuthSys"})
+         out.push_back(trace.action.rawData);
+      for (const auto& inner : trace.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            authQuestionsBelow(*below, service, out);
+   }
+   std::vector<std::vector<char>> authQuestionsIn(const TransactionTrace& trace,
+                                                  AccountNumber           service)
+   {
+      std::vector<std::vector<char>> out;
+      for (const auto& action : trace.actionTraces)
+         authQuestionsBelow(action, service, out);
+      return out;
+   }
+
+   // `sender` asks accounts whether it is an account
+   Action existsAskedBy(AccountNumber sender)
+   {
+      return transactor<Accounts>{sender, Accounts::service}.exists(sender);
+   }
+
+   // `checkFirstAuth` of a transaction of `actions`, asked by `asker` in a
+   // transaction of its own, with `gateway` packed where the last argument
+   // stands (an optional gateway, or bytes): the trace of the asker's
+   // transaction.
+   TransactionTrace firstAuthAsked(DefaultTestChain&   t,
+                                   AccountNumber       asker,
+                                   std::vector<Action> actions,
+                                   const auto&         gateway)
+   {
+      t.startBlock();
+      const auto trx    = t.makeTransaction(std::move(actions), 5);
+      const auto packed = psio::to_pssz(trx);
+      const auto id     = sha256(packed.data(), packed.size());
+      return t.pushTransaction(
+          t.makeTransaction({Action{.sender  = asker,
+                                    .service = Transact::service,
+                                    .method  = MethodNumber{"checkFirstAuth"},
+                                    .rawData = psio::to_pssz(std::tuple(id, trx, gateway))}}));
+   }
+
+   // Whether a trace ends with Transact's refusal of `sender`'s action
+   // `accounts.exists` for want of authority
+   bool noAuthorityFor(const TransactionTrace& trace, AccountNumber sender)
+   {
+      const auto words = "Authorization for " + sender.str() + " -> accounts::exists failed";
+      return trace.error && trace.error->find(words) != std::string::npos;
+   }
+
+   // A gateway as a later reader may have it: one more optional member
+   // after `signedIn`
+   struct GatewayOfLater
+   {
+      std::optional<AccountNumber> signedIn;
+      std::optional<std::uint32_t> more;
+      PSIO_REFLECT(GatewayOfLater, signedIn, more)
+   };
+}  // namespace
+
+// FAULT this keeps out: the bit is not set where a gateway is named, so an
+// account that is left to its host is let in with nobody signed in.
+// FAULT: the gateway's sign-in is not passed on, so the account's own
+// sign-in does not let it in.
+// FAULT: a trial hands the gateway to the first action alone, so a
+// signed-in account carries another account's action behind its own.
+// FAULT: the entry a block's transactions are applied through names a
+// gateway, so a block is refused that every other node applies.
+TEST_CASE("Transact: what a gateway told reaches the auth service of every sender it asks about")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             bob   = t.addAccount("bob"_a);
+   // alice is left to her host; bob is open
+   REQUIRE(t.from(alice).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+
+   constexpr auto readOnly  = AuthInterface::readOnlyFlag;
+   constexpr auto bit       = AuthInterface::gatewayFlag;
+   const auto     nobody    = std::optional<AccountNumber>{};
+   const auto     noGateway = std::optional<Gateway>{};
+   auto           told      = [](std::optional<AccountNumber> signedIn)
+   { return std::optional<Gateway>{Gateway{signedIn}}; };
+
+   // THE FIRST SENDER (`checkFirstAuth`, asked by bob): the sender, what
+   // the gateway told, and whether the sender is let in
+   struct Case
+   {
+      AccountNumber          sender;
+      std::optional<Gateway> gateway;
+      bool                   letIn;
+   };
+   const std::vector<Case> cases{
+       {alice, noGateway, true},  {alice, told(nobody), false}, {alice, told(alice), true},
+       {alice, told(bob), false}, {bob, noGateway, true},       {bob, told(nobody), true},
+       {bob, told(bob), true},    {bob, told(alice), true},
+   };
+   for (const auto& c : cases)
+   {
+      INFO("sender " << c.sender.str() << ", a gateway: " << c.gateway.has_value()
+                     << ", signed in: "
+                     << (c.gateway && c.gateway->signedIn ? c.gateway->signedIn->str() : "nobody"));
+      auto trace = firstAuthAsked(t, bob, {existsAskedBy(c.sender)}, c.gateway);
+      if (!c.letIn)
+      {
+         CHECK(noAuthorityFor(trace, c.sender));
+         continue;
+      }
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+      // The question about the sender is among those of the trace (the
+      // transaction that carries `checkFirstAuth` is bob's own, and
+      // Transact asks about that too), with the bit and the sign-in
+      const auto flags    = c.gateway ? readOnly | bit : readOnly;
+      const auto signedIn = c.gateway ? c.gateway->signedIn : nobody;
+      const auto asked    = authQuestionsIn(trace, AuthAny::service);
+      CHECK(std::ranges::count(asked, gatewayQuestion(flags, c.sender, signedIn)) == 1);
+      // ... and where no gateway is named, no question carries the bit
+      if (!c.gateway)
+         CHECK(std::ranges::count(asked, gatewayQuestion(flags | bit, c.sender, nobody)) == 0);
+   }
+
+   // A TRIAL (`execTrx`) HOLDS EVERY SENDER TO WHAT THE GATEWAY TOLD:
+   // bob's action first, then alice's
+   t.startBlock();
+   const auto both =
+       t.signTransaction(t.makeTransaction({existsAskedBy(bob), existsAskedBy(alice)}, 5));
+   auto tried = [&](std::optional<Gateway> gateway)
+   {
+      transactor<Transact> transact{RTransact::service, Transact::service};
+      Action               act = transact.execTrx(both.transaction, true, std::move(gateway));
+      return psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
+   };
+   // no gateway: it runs
+   {
+      auto trial = tried(noGateway);
+      INFO(trial.error.value_or(""));
+      CHECK(!trial.error);
+   }
+   // a gateway and nobody signed in, or bob (whose own action is the
+   // first): alice's action is not let through
+   CHECK(noAuthorityFor(tried(told(nobody)), alice));
+   CHECK(noAuthorityFor(tried(told(bob)), alice));
+   // under alice's sign-in it runs: bob is open
+   {
+      auto trial = tried(told(alice));
+      INFO(trial.error.value_or(""));
+      CHECK(!trial.error);
+   }
+
+   // A BLOCK NAMES NO GATEWAY: the same transaction is applied
+   auto applied = t.pushTransaction(both);
+   INFO(applied.error.value_or(""));
+   CHECK(!applied.error);
+}
+
+// A GATEWAY THAT IS NOT WELL FORMED: the same calls as for the Rust form,
+// with one expectation each.
+// 1. A gateway with a member after `signedIn` that no reader knows yet is
+//    READ: the member a reader knows is taken and the later one is passed
+//    over (a record grows by optional members at its end).
+// 2. A gateway that is not in its shortest form is REFUSED. A last member
+//    that is absent is left out by whoever writes the bytes: nobody signed
+//    in is not an absent `signedIn` written in its place, and no gateway is
+//    not an absent `gateway` written in its place.
+// A refusal is the entry's, before the action runs: "invalid argument
+// encoding for <method>: ", and then the codec's own words. The refusals
+// are asked for about bob, who is open: whatever is read in the argument's
+// place, he is let in, so only the reading of the bytes decides.
+// FAULT this keeps out: `checkFirstAuth` declares no `gateway`. Whatever
+// bytes stand in that place are then passed over as a later member is.
+TEST_CASE("Transact: a gateway that is not well formed")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             bob   = t.addAccount("bob"_a);
+   // alice is left to her host
+   REQUIRE(t.from(alice).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+
+   const auto flags  = AuthInterface::readOnlyFlag | AuthInterface::gatewayFlag;
+   const auto nobody = std::optional<AccountNumber>{};
+   const auto number = psio::to_pssz(alice);
+   REQUIRE(number.size() == 8);
+   auto then = [](std::vector<char> bytes, const std::vector<char>& more)
+   {
+      bytes.insert(bytes.end(), more.begin(), more.end());
+      return bytes;
+   };
+   auto asked = [&](AccountNumber sender, const auto& gateway)
+   { return firstAuthAsked(t, bob, {existsAskedBy(sender)}, gateway); };
+   auto questionWith = [&](const TransactionTrace& trace, std::optional<AccountNumber> signedIn)
+   {
+      return std::ranges::count(authQuestionsIn(trace, AuthAny::service),
+                                gatewayQuestion(flags, alice, signedIn)) == 1;
+   };
+
+   // Bytes in the place of the gateway are the gateway as written: a
+   // present gateway packs as its own bytes
+   REQUIRE(psio::to_pssz(Gateway{}) == std::vector<char>{0});
+   REQUIRE(psio::to_pssz(Gateway{alice}) == then({1, 1}, number));
+   REQUIRE(psio::to_pssz(std::tuple(Checksum256{}, Transaction{}, psio::to_pssz(Gateway{alice}))) ==
+           psio::to_pssz(
+               std::tuple(Checksum256{}, Transaction{}, std::optional<Gateway>{Gateway{alice}})));
+   // (the bytes of a gateway as every caller writes it are taken)
+   {
+      auto trace = asked(alice, psio::to_pssz(Gateway{alice}));
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+      CHECK(questionWith(trace, alice));
+   }
+
+   // 1. A LATER MEMBER: read, for the member that is known
+   {
+      // (two members written, the account, then the later member)
+      const auto later = psio::to_pssz(GatewayOfLater{alice, 7});
+      REQUIRE(later == then(then({2, 2, 10}, number), {7, 0, 0, 0}));
+      auto trace = asked(alice, later);
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+      CHECK(questionWith(trace, alice));
+   }
+   {
+      const auto later = psio::to_pssz(GatewayOfLater{nobody, 7});
+      REQUIRE(later == std::vector<char>{2, 2, 2, 7, 0, 0, 0});
+      CHECK(noAuthorityFor(asked(alice, later), alice));
+   }
+
+   // 2. NOT THE SHORTEST FORM: refused by the entry
+   const auto words =
+       "invalid argument encoding for " + MethodNumber{"checkFirstAuth"}.str() + ": ";
+   // (the shortest form of a gateway that names nobody is taken)
+   {
+      auto trace = asked(bob, psio::to_pssz(Gateway{}));
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+   }
+   // nobody signed in, written as an absent member (one member written,
+   // and it is absent)
+   CHECK(TraceResult(asked(bob, std::vector<char>{1, 1})).failed(words));
+   // no gateway, written as an absent argument
+   CHECK(TraceResult(asked(bob, std::vector<char>{})).failed(words));
+}
+
+// THE SIGN-IN DOOR ASKS AS A GATEWAY (r-transact, POST /login). The door
+// lets a request in as an account on the answer of the account's auth
+// service. It is a node's gateway that asks, and nobody is signed in yet:
+// the question carries `AuthInterface::gatewayFlag` and no sign-in. So an
+// account that is left to its host (auth-any, with host data) is not signed
+// in at this door, whoever asks and with whatever claims: its sign-in is
+// its host's to give. Every other account is answered as before: an open
+// account signs in with no key (below), an account with a key under its
+// key (the cases further up).
+namespace
+{
+   // A sign-in as `account` with no claim and no proof: all that an account
+   // which asks for no key signs in with. `number` tells one from the next.
+   HttpReply signInWithoutKey(TestChain&    t,
+                              AccountNumber account,
+                              AccountNumber anyService,
+                              std::uint32_t number)
+   {
+      const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                          std::chrono::system_clock::now()) +
+                                      std::chrono::seconds(10),
+                        .flags = Tapos::do_not_broadcast_flag};
+      transactor<LoginInterface> login{account, anyService};
+      return t.post(
+          Transact::service, "/login",
+          RawBody{"application/octet-stream",
+                  psio::to_pssz(signInWith(tapos, login.loginSys("psibase.io", number), {}))});
+   }
+}  // namespace
+
+// FAULT this keeps out: the door asks with `firstAuthFlag` alone. auth-any
+// then answers as it answers a block (yes, and nothing is read), and
+// whoever names an account that is left to its host is signed in as it.
+// FAULT: the door refuses every account on auth-any, so an open account,
+// which asks for nothing, cannot sign in.
+TEST_CASE("Nobody signs in at /login as an account that is left to its host")
+{
+   SignIns       f;
+   auto&         t      = f.t;
+   std::uint32_t number = 0;
+   auto          signIn = [&](AccountNumber account)
+   { return signInWithoutKey(t, account, f.getUser, ++number); };
+   // Signed in, and the token is the account's
+   auto taken = [&](AccountNumber account)
+   {
+      INFO("as " << account.str());
+      const auto token = tokenOfSignIn(signIn(account));
+      CHECK(f.who({bearer(token)}) == "200 \"" + account.str() + "\"");
+   };
+   // Refused by the account's auth service: no token
+   auto refused = [&](AccountNumber account)
+   {
+      auto reply = signIn(account);
+      INFO("as " << account.str() << ": " << replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(replyText(reply).find("Login failed") != std::string::npos);
+      CHECK(replyText(reply).find("access_token") == std::string::npos);
+   };
+
+   // Both are open: each signs in with no key
+   taken(f.alice);
+   taken(f.bob);
+
+   // alice is left to her host. Nobody signs in as her here; bob is open
+   // as before.
+   REQUIRE(t.from(f.alice).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+   refused(f.alice);
+   taken(f.bob);
+
+   // AN OWNED ACCOUNT IS ITS OWNER'S (auth-delg): the question goes on to
+   // the owner's service as it came. carol is alice's and is refused as
+   // alice is; dave is bob's and signs in as bob does.
+   auto carol = t.addAccount("carol"_a);
+   REQUIRE(t.from(carol).to<AuthDelegate>().setOwner(f.alice).succeeded());
+   REQUIRE(t.from(carol).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   auto dave = t.addAccount("dave"_a);
+   REQUIRE(t.from(dave).to<AuthDelegate>().setOwner(f.bob).succeeded());
+   REQUIRE(t.from(dave).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   refused(carol);
+   taken(dave);
+
+   // The host data removed: alice is open again, and carol with her
+   REQUIRE(t.from(f.alice).to<AuthAny>().setHost(std::vector<char>{}).succeeded());
+   taken(f.alice);
+   taken(carol);
+}
+
+// A PUSH OVER HTTP IS A GATEWAY'S, WITH NOBODY SIGNED IN (r-transact, POST
+// /push_transaction). The node looks at a pushed transaction twice before
+// it is in any block: the first sender's auth service is asked (the first
+// look), and the whole of it is run on trial. Both are a node's gateway
+// asking, and no sign-in is taken from the request: `Gateway{}`. So an
+// account that is left to its host (auth-any, with host data) sends no
+// action of a transaction that is pushed over HTTP: as the first sender it
+// is refused at the first look, as a later one in the trial. The road
+// through an app's host (`/proxy/transact/push_transaction`) is the same
+// door. An open account pushes as before. What another node sends (`recv`)
+// and what a block brings are taken as before: neither names a gateway.
+//
+// (A push that is held for a later block is tried by the same two steps
+// when its block has come. The tester has no timers: the case of that is
+// with the cases of the hold, programs/psinode/tests/test_block_stamp.py,
+// `test_held_push_of_a_hosts_account`.)
+namespace
+{
+   // `account` gives itself `data` as its host data
+   Action hostSetBy(AccountNumber account, std::vector<char> data)
+   {
+      return transactor<AuthAny>{account, AuthAny::service}.setHost(std::move(data));
+   }
+
+   // Transact's words for an action it refuses for want of authority
+   std::string noAuthorityWords(const Action& action)
+   {
+      return "Authorization for " + action.sender.str() + " -> " + action.service.str() +
+             "::" + action.method.str() + " failed";
+   }
+
+   // A chain with alice, who is left to her host, bob, who is open, and a
+   // service with a host of its own
+   struct HostsAccount
+   {
+      SignIns                 f;
+      DefaultTestChain&       t     = f.t;
+      AccountNumber           alice = f.alice;
+      AccountNumber           bob   = f.bob;
+      const std::vector<char> hers{1, 2, 3};
+
+      HostsAccount() { REQUIRE(t.from(alice).to<AuthAny>().setHost(hers).succeeded()); }
+
+      // The host data of `account` as the chain has it (asked by bob, in
+      // a block)
+      std::optional<std::vector<char>> hostOf(AccountNumber account)
+      {
+         return t.from(bob).to<AuthAny>().getHost(account).returnVal();
+      }
+      // The reply to a push of `actions`, not signed, at `host`, that
+      // waits for its block
+      HttpReply pushed(AccountNumber host, std::string_view path, std::vector<Action> actions)
+      {
+         t.startBlock();
+         return awaitReply(
+             t, t.asyncPost(host, path,
+                            PsszBody{t.signTransaction(t.makeTransaction(std::move(actions), 5))}));
+      }
+      // Refused before anything is run or kept for it: Transact's words
+      void refusedAtFirstLook(const HttpReply& reply, const Action& action)
+      {
+         INFO(static_cast<int>(reply.status) << " " << replyText(reply));
+         CHECK(static_cast<int>(reply.status) == 500);
+         CHECK(replyText(reply).find(noAuthorityWords(action)) != std::string::npos);
+      }
+      // Applied in a block
+      void applied(HttpReply reply)
+      {
+         INFO(static_cast<int>(reply.status) << " " << replyText(reply));
+         REQUIRE(static_cast<int>(reply.status) == 200);
+         auto answer = unpackReply<PushReply>(std::move(reply));
+         CHECK(answer.outcome == "ok");
+         CHECK(answer.block.has_value());
+      }
+   };
+
+   constexpr std::string_view pushPath        = "/push_transaction?wait_for=block";
+   constexpr std::string_view proxiedPushPath = "/proxy/transact/push_transaction?wait_for=block";
+}  // namespace
+
+// FAULT this keeps out: the first look names no gateway. auth-any answers
+// it as it answers a block, with yes, and whoever names an account that is
+// left to its host as a sender has the node take the transaction.
+// FAULT: the trial names no gateway, so such an account's action is taken
+// behind an open account's.
+// FAULT: every push of an account on auth-any is refused.
+// FAULT: a block is asked about as a gateway's push is, and a block that
+// every other node applies is refused here.
+TEST_CASE("A push over HTTP is let in as no account that is left to its host")
+{
+   HostsAccount c;
+   auto&        t     = c.t;
+   auto         carol = t.addAccount("carol"_a);
+
+   // THE FIRST LOOK: alice is the first sender
+   {
+      const auto action = hostSetBy(c.alice, {9});
+      c.refusedAtFirstLook(c.pushed(Transact::service, pushPath, {action}), action);
+      CHECK(c.hostOf(c.alice) == std::optional{c.hers});
+   }
+
+   // THE TRIAL HOLDS EVERY SENDER: bob, who is open, is the first sender,
+   // and alice's action is behind his. The first look lets it in; the
+   // trial fails at her action, and the transaction is in no block.
+   {
+      const auto action = hostSetBy(c.alice, {8});
+      auto       reply  = c.pushed(Transact::service, pushPath, {existsAskedBy(c.bob), action});
+      INFO(static_cast<int>(reply.status) << " " << replyText(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      auto answer = unpackReply<PushReply>(std::move(reply));
+      CHECK(answer.outcome == "trial_failed");
+      CHECK(!answer.block);
+      const auto trace = traceOf(std::move(answer));
+      REQUIRE(trace.error.has_value());
+      CHECK(trace.error->find(noAuthorityWords(action)) != std::string::npos);
+      CHECK(c.hostOf(c.alice) == std::optional{c.hers});
+   }
+
+   // AN OPEN ACCOUNT PUSHES AS BEFORE, also the push by which it gives
+   // itself host data. From then on it is left to its host, and its next
+   // push is refused as alice's is.
+   {
+      c.applied(c.pushed(Transact::service, pushPath, {existsAskedBy(c.bob)}));
+      c.applied(c.pushed(Transact::service, pushPath, {hostSetBy(carol, {4})}));
+      CHECK(c.hostOf(carol) == std::optional{std::vector<char>{4}});
+      const auto action = hostSetBy(carol, {});
+      c.refusedAtFirstLook(c.pushed(Transact::service, pushPath, {action}), action);
+      CHECK(c.hostOf(carol) == std::optional{std::vector<char>{4}});
+   }
+
+   // WHAT A BLOCK BRINGS IS APPLIED AS BEFORE: a block names no gateway
+   {
+      t.startBlock();
+      auto inBlock = t.pushTransaction(t.makeTransaction({hostSetBy(c.alice, {5, 6})}));
+      INFO(inBlock.error.value_or(""));
+      CHECK(!inBlock.error);
+      CHECK(c.hostOf(c.alice) == std::optional{std::vector<char>{5, 6}});
+   }
+}
+
+// THROUGH AN APP'S HOST (`POST /proxy/transact/push_transaction`, which
+// the HTTP service lets through with no sign-in and hands to r-transact
+// with nobody named): the same door. alice is refused there as at
+// transact's own host, and bob's push is taken there.
+// FAULT this keeps out: the road through an app's host does not come to
+// the door that names the gateway.
+TEST_CASE("A push through an app's host is let in as no account that is left to its host")
+{
+   HostsAccount c;
+   const auto   action = hostSetBy(c.alice, {7});
+   c.refusedAtFirstLook(c.pushed(c.f.getUser, proxiedPushPath, {action}), action);
+   CHECK(c.hostOf(c.alice) == std::optional{c.hers});
+   c.applied(c.pushed(c.f.getUser, proxiedPushPath, {existsAskedBy(c.bob)}));
+}
+
+// WHAT ANOTHER NODE SENDS IS TAKEN AS BEFORE (`recv`, which the HTTP
+// service calls for a producer's message, and nobody else may call). No
+// gateway is named for it: the gateway of the node it was pushed to has
+// looked at it, and what this node does with it is what it will do with
+// the block that carries it. It passes the first look and the trial and
+// is in a block.
+// FAULT this keeps out: a gateway is named for what another node sends,
+// so a transaction one producer's gateway let in is dropped by every other
+// producer and waits for the first one's turn.
+TEST_CASE("What another node sends is taken with no gateway named")
+{
+   HostsAccount c;
+   auto&        t = c.t;
+   t.startBlock();
+   const auto   trx = t.signTransaction(t.makeTransaction({hostSetBy(c.alice, {3, 3})}, 5));
+   const Action recv{.sender  = HttpServer::service,
+                     .service = RTransact::service,
+                     .method  = MethodNumber{"recv"},
+                     .rawData = psio::to_pssz(std::tuple(trx))};
+   auto         trace = psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, recv);
+   INFO(trace.error.value_or(""));
+   REQUIRE(!trace.error);
+   // (the trial, and the block)
+   t.runAll();
+   t.startBlock();
+   CHECK(c.hostOf(c.alice) == std::optional{std::vector<char>{3, 3}});
 }
 
 // A FAULTY BILLING SERVICE CANNOT STOP THE CHAIN (gofractally/psibase#3478).

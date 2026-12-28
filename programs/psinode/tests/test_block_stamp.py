@@ -588,6 +588,67 @@ class TestBlockStamp(unittest.TestCase):
         held(self.finish(one)[0])
         held(self.push(users[4], packed[16], after=after))
 
+    @testutil.psinode_test
+    def test_held_push_of_a_hosts_account(self, cluster):
+        # A push over HTTP is the node's gateway asking, with nobody signed
+        # in (gofractally/psibase#3521): at the first look, in the trial,
+        # and when a push that was held for a later block is tried. An
+        # account on auth-any that has host data is left to its host: no
+        # such push is let in as it, and nobody signs in as it at /login.
+        # An open account is answered as before at each of these.
+        #
+        # (The cases of the first look and the trial are in
+        # packages/system/Transact/test/Transact-test.cpp; the tester has
+        # no timers, so the try of a held push is shown here, on a node.)
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.install(sources=[testutil.test_packages()], packages=['Counter'])
+        a.wait(new_block())
+        self.accounts(a, ['holder-one', 'hosted-one'])
+        a.wait(new_block())
+        user = self.session(a, 'holder-one')
+
+        # While it is open, hosted-one counts, signs in, and gives itself
+        # host data, all over HTTP
+        (status, trace, _, _) = self.push(a, self.inc(a, 'hosted-one'))
+        self.assertEqual(status, 200, trace)
+        self.assertIsNone(trace['error'])
+        count = self.value(trace)
+        self.session(a, 'hosted-one')
+        a.push_action('hosted-one', 'auth-any', 'setHost', {'data': '010203'})
+        refused = 'Authorization for hosted-one -> counter::inc failed'
+        def words(said):
+            return said if isinstance(said, str) else str(said.get('error'))
+
+        # From then on nobody signs in as it at /login
+        with self.assertRaises(Exception) as login:
+            self.session(a, 'hosted-one')
+        self.assertIn('400', str(login.exception))
+        # A push as it is refused at the first look
+        (status, said, named, _) = self.push(a, self.inc(a, 'hosted-one'))
+        self.assertEqual(status, 500, said)
+        self.assertIn(refused, words(said))
+        # A push as it that is held for a later block, by a request that is
+        # signed in as another account, is refused when it is tried: it is
+        # answered when the block it named is the head, and is in no block
+        head = self.next_block(a)
+        (status, said, named, _) = self.push(user, self.inc(a, 'hosted-one'), after=head + 2)
+        self.assertIsNone(named, said)
+        self.assertIn(refused, words(said))
+        self.assertGreaterEqual(self.head(a), head + 2)
+        # None of these counted: the open account's count is the next one
+        (status, trace, _, _) = self.push(a, self.inc(a, 'holder-one'))
+        self.assertEqual(status, 200, trace)
+        self.assertIsNone(trace['error'])
+        self.assertEqual(self.value(trace), count + 1)
+        # A push of the open account that is held is applied, as before
+        head = self.next_block(a)
+        (status, trace, named, _) = self.push(user, self.inc(a, 'holder-one'), after=head + 2)
+        self.assertEqual(status, 200, trace)
+        self.assertIsNone(trace['error'])
+        self.assertEqual(self.value(trace), count + 2)
+        self.assertGreater(named, head + 1)
+
     def accounts(self, node, names):
         '''Makes accounts that anyone may act for'''
         node.push_transaction(Transaction(node.get_tapos(), actions=[

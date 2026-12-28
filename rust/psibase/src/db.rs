@@ -29,8 +29,16 @@ pub enum DbId {
     /// Data for RPC
     ///
     /// Write-only during transactions, and read-only during RPC.
-    /// Individual nodes may modify this database, expire data from this
-    /// database, or wipe it entirely at will.
+    ///
+    /// Two kinds of rows live here. What is a node's own (its history
+    /// index) an individual node may modify, expire or wipe at will. The
+    /// bytes of the chunks the file store keeps in its replicated tier
+    /// are not a node's own: a node that followed the chain from its
+    /// first block, or was started from an image (a snapshot file), holds
+    /// them whole; a snapshot file carries them, and a load checks each
+    /// against the state that names it. OPEN: a snapshot that comes from
+    /// a peer, and a state delta, carry none of them yet, so a node that
+    /// joined by either has the rows that name them and not the bytes.
     ///
     /// The first 64 bits of the key match the service.
     WriteOnly,

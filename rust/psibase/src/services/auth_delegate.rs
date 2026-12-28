@@ -12,12 +12,20 @@ mod service {
     /// transaction.
     ///
     /// This action forwards verification to the owning account
+    ///
+    /// What a node's gateway adds to the question is passed on unchanged:
+    /// `flags` whole, and `signedIn`, the account whose sign-in the
+    /// request carries. So an account whose owner is left to its host
+    /// (`auth-any` with host data) is sent as, at a gateway, only under
+    /// the owner's sign-in. The owned account's own sign-in is not the
+    /// owner's: it buys nothing here.
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: AccountNumber,
         action: ServiceMethod,
         claims: Vec<Claim>,
+        signedIn: Option<AccountNumber>,
     ) -> bool {
         unimplemented!()
     }

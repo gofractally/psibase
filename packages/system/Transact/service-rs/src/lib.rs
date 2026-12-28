@@ -253,6 +253,7 @@ pub mod service {
     use crate::tables::*;
     use crate::AuthTarget;
     use psibase::services::events;
+    use psibase::services::transact::Gateway;
     use psibase::*;
 
     const WRONG_SENDER: &str = "Wrong sender";
@@ -698,8 +699,12 @@ pub mod service {
         is_auth(&actions, &authorizers)
     }
 
+    // `gateway`: what a node's gateway tells of the transaction, or none
+    // (`psibase::services::transact::Gateway`). ANYBODY MAY ASK, with any
+    // gateway: this is a question. It stores nothing and its answer lets
+    // nothing through, so the sender is not looked at.
     #[action]
-    fn checkFirstAuth(id: Checksum256, transaction: Transaction) -> bool {
+    fn checkFirstAuth(id: Checksum256, transaction: Transaction, gateway: Option<Gateway>) -> bool {
         let _entered = enter();
         check(
             !transaction.actions.is_empty(),
@@ -716,13 +721,20 @@ pub mod service {
                 true,
                 true,
                 None,
+                gateway.as_ref(),
             );
         }
         enforce_auth
     }
 
+    // `gateway`: as for `checkFirstAuth`. Every sender of the transaction
+    // is asked about with it, not the first alone.
     #[action]
-    fn execTrx(transaction: psio::pssz::Nested<Transaction>, speculative: bool) {
+    fn execTrx(
+        transaction: psio::pssz::Nested<Transaction>,
+        speculative: bool,
+        gateway: Option<Gateway>,
+    ) {
         let _entered = enter();
         check(!in_transaction(), "Cannot reenter execTrx");
         let sender = get_sender();
@@ -731,7 +743,7 @@ pub mod service {
             WRONG_SENDER,
         );
         crate::state::recurse();
-        process_transaction(transaction.bytes(), speculative);
+        process_transaction(transaction.bytes(), speculative, gateway.as_ref());
     }
 
     // Names the service that bills, or none (see `BillingServiceTable`).
@@ -926,8 +938,10 @@ pub unsafe extern "C" fn processTransaction(args: *mut u8, args_len: u32) {
     let Ok(args) = psio::from_pssz::<psibase::ProcessTransactionArgs>(&packed) else {
         psibase::abort_message("invalid arguments of processTransaction")
     };
-    // The result of this call is the result of the transaction
-    let results = state::process_transaction(args.transaction.bytes(), false);
+    // The result of this call is the result of the transaction.
+    // NO GATEWAY: a block's transaction is asked about as it always was,
+    // on every node the same.
+    let results = state::process_transaction(args.transaction.bytes(), false, None);
     // Only here, where a block's transactions are applied: execTrx is a
     // trial run, which is in no block and may not emit.
     service::announce_applied();

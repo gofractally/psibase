@@ -43,13 +43,18 @@ std::vector<char> XKeys::askAs(psibase::Action action, psibase::Claim claim, std
    check(checkerAccepts(hash, askDigest(action), claim.rawData, proof),
          "the claim's code did not accept the proof");
    // And the key is the account's, by the claim as it is (the hash and the
-   // key): an account whose auth service asks for no key is not the
-   // caller's by that, and a key stored with another hash is not this
-   // claim's
+   // key): a key stored with another hash is not this claim's. THE
+   // QUESTION IS A GATEWAY'S, WITH NOBODY SIGNED IN: it is the node's own
+   // road that asks, and no sign-in of the account stands behind it. So an
+   // account that is left to its host (auth-any, with host data) is not
+   // the caller's by any key: its auth service says no. An open account
+   // asks for nothing, here as at every door, and is asked as. An auth
+   // service that goes by keys does not read the bit.
    auto authService = to<Accounts>().getAuthOf(action.sender);
    check(to<AuthInterface>(authService)
-             .checkAuthSys(AuthInterface::readOnlyFlag, action.sender,
-                           ServiceMethod{action.service, action.method}, std::vector<Claim>{claim}),
+             .checkAuthSys(AuthInterface::readOnlyFlag | AuthInterface::gatewayFlag, action.sender,
+                           ServiceMethod{action.service, action.method}, std::vector<Claim>{claim},
+                           std::nullopt),
          "the caller does not hold the keys of " + action.sender.str());
    return psibase::call(action);
 }
