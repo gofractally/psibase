@@ -11788,6 +11788,217 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
 }
 
 // ---------------------------------------------------------------------
+// THE GATEWAY CHECK: what a node's own HTTP gateway adds to the question
+// Transact asks an account's auth service (`checkAuthSys`). Two facts: a
+// bit of `flags` that says a node's gateway asks, and a new LAST OPTIONAL
+// argument, `signedIn`: whose sign-in the request carries. An auth service
+// that leaves an account to its host answers by them; every other auth
+// service answers as it did and is not taught the argument.
+
+/// The bit of `flags` that says a node's own gateway asks
+const GATEWAY_FLAG: u32 = 0x2000_0000;
+
+/// No action: what a sign-in asks about
+const NO_ACTION: (AccountNumber, MethodNumber) = (AccountNumber::new(0), MethodNumber::new(0));
+
+/// The arguments of `checkAuthSys`. `signed_in`: the fifth argument as a
+/// caller that names it packs it (`Some(None)`: named, and nobody is signed
+/// in); `None`: the four arguments of a caller that was not taught it.
+fn auth_question(
+    flags: u32,
+    sender: &str,
+    action: (AccountNumber, MethodNumber),
+    claims: &[Claim],
+    signed_in: Option<Option<&str>>,
+) -> Vec<u8> {
+    let (sender, claims) = (account(sender), claims.to_vec());
+    match signed_in {
+        None => psio::to_pssz(&(flags, sender, action, claims)),
+        Some(who) => psio::to_pssz(&(flags, sender, action, claims, who.map(account))),
+    }
+}
+
+/// One question the ways a caller can put it, each with its name: as
+/// before the gateway's facts; with the bit by a caller that was not
+/// taught the argument and passes `flags` on; with the bit and nobody
+/// signed in; with the bit and `sender`'s own sign-in; with the bit and
+/// the sign-in of `other`.
+fn the_ways_to_ask(
+    flags: u32,
+    sender: &str,
+    action: (AccountNumber, MethodNumber),
+    claims: &[Claim],
+    other: &str,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let gateway = flags | GATEWAY_FLAG;
+    let ask = |flags, signed_in| auth_question(flags, sender, action, claims, signed_in);
+    vec![
+        ("as before", ask(flags, None)),
+        ("the bit, four arguments", ask(gateway, None)),
+        ("the bit, nobody signed in", ask(gateway, Some(None))),
+        ("the bit, its own sign-in", ask(gateway, Some(Some(sender)))),
+        (
+            "the bit, another's sign-in",
+            ask(gateway, Some(Some(other))),
+        ),
+    ]
+}
+
+/// What `service` answers bob for each of these ways to ask, with the
+/// way's name
+fn asked_each_way(
+    chain: &mut Chain,
+    service: &str,
+    ways: Vec<(&'static str, Vec<u8>)>,
+) -> Vec<(&'static str, Result<Vec<u8>, String>)> {
+    ways.into_iter()
+        .map(|(way, question)| {
+            (
+                way,
+                chain.call_started("bob", service, "checkAuthSys", question),
+            )
+        })
+        .collect()
+}
+
+// AN AUTH SERVICE THAT WAS NOT TAUGHT THE FACTS ANSWERS AS BEFORE. The
+// stored modules of auth-none, auth-sig and credentials declare four
+// arguments. Each is asked the same question every way a caller can put
+// it now ([`the_ways_to_ask`]), and answers the same each time: a yes stays
+// a yes, a no a no and a refusal the same refusal. A sign-in buys nothing
+// where a key decides, and a call that carries the fifth argument is taken
+// by a module that does not declare it. (The gateway's carrier rests on
+// that: these services are not touched.)
+#[test]
+fn an_auth_service_not_taught_the_gateway_facts_answers_as_before() {
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let no: Result<Vec<u8>, String> = Ok(psio::to_pssz(&false));
+    let the_same = |chain: &mut Chain,
+                    service: &str,
+                    ways: Vec<(&'static str, Vec<u8>)>,
+                    expected: &Result<Vec<u8>, String>| {
+        for (way, answer) in asked_each_way(chain, service, ways) {
+            assert_eq!(&answer, expected, "{service}, asked {way}");
+        }
+    };
+
+    // A SIGN-IN THAT IS NOT NAMED IS NOT IN THE BYTES: the call of a caller
+    // that names nobody is the call of a caller that was not taught the
+    // argument.
+    assert_eq!(
+        auth_question(GATEWAY_FLAG, "alice", NO_ACTION, &[], Some(None)),
+        auth_question(GATEWAY_FLAG, "alice", NO_ACTION, &[], None)
+    );
+
+    // A chain with `alice` and `bob`, who need no key, and `keyholder`, an
+    // account of auth-sig
+    let (owner, active) = (k1_key(41), k1_key(42));
+    const USER: &str = "keyholder";
+    let mut chain = auth_sig_chain_of_one_keyholder("gateway-untaught", &owner, &active);
+
+    // auth-none: no, to everybody
+    for flags in [
+        0,
+        psibase::services::transact::auth_interface::FIRST_AUTH_FLAG,
+    ] {
+        let ways = the_ways_to_ask(flags, "alice", NO_ACTION, &[], "bob");
+        the_same(&mut chain, "auth-none", ways, &no);
+    }
+
+    // auth-sig: the account's key decides
+    let claim_of = |key: &Key| Claim {
+        service: checker(VERIFY_K1_WASM),
+        rawData: key.spki.clone().into(),
+    };
+    // with the key: yes
+    let ways = the_ways_to_ask(0, USER, NO_ACTION, &[claim_of(&active)], "alice");
+    the_same(&mut chain, "auth-sig", ways, &yes);
+    // with no key: no, whoever is signed in
+    let ways = the_ways_to_ask(0, USER, NO_ACTION, &[], "alice");
+    the_same(&mut chain, "auth-sig", ways, &no);
+    // with another key: no
+    let ways = the_ways_to_ask(0, USER, NO_ACTION, &[claim_of(&k1_key(43))], "alice");
+    the_same(&mut chain, "auth-sig", ways, &no);
+    // an account that has no key there: the same refusal
+    let ways = the_ways_to_ask(0, "alice", NO_ACTION, &[], "bob");
+    the_same(
+        &mut chain,
+        "auth-sig",
+        ways,
+        &Err("sender does not have a public key".to_string()),
+    );
+
+    // credentials: the credential's key decides, for `cred-sys` alone
+    let key = k1_key(44);
+    let mut chain = Chain::with_services(
+        "gateway-untaught-credentials",
+        transact_wasm(),
+        true,
+        vec![
+            ("credential", 0, CREDENTIALS_WASM.to_vec()),
+            // (what the service's `init` calls: here it answers nothing)
+            ("nft", 0, answers(None)),
+        ],
+        |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let new = |name: &str, auth: &str| {
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(account(name), account(auth), NewAccountMode::RequireNew)),
+                )
+            };
+            push(
+                bc,
+                boot,
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    new("alice", "auth-any"),
+                    new("bob", "auth-any"),
+                    new("cred-sys", "credential"),
+                    action("credential", "credential", "init", Vec::new()),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ],
+            )
+            .unwrap();
+        },
+    );
+    // alice issues a credential for the key that may send her `spend`
+    let spend = MethodNumber::from("spend");
+    chain
+        .call_started(
+            "alice",
+            "credential",
+            "issue",
+            psio::to_pssz(&(psibase::sha256(&key.spki), None::<u32>, vec![spend])),
+        )
+        .unwrap();
+    let allowed = (account("alice"), spend);
+    let claims = [claim_of(&key)];
+    let ways = the_ways_to_ask(0, "cred-sys", allowed, &claims, "alice");
+    the_same(&mut chain, "credential", ways, &yes);
+    // an action the credential does not allow: the same refusal
+    let other = (account("alice"), MethodNumber::from("keep"));
+    let answers = asked_each_way(
+        &mut chain,
+        "credential",
+        the_ways_to_ask(0, "cred-sys", other, &claims, "alice"),
+    );
+    for (way, answer) in &answers {
+        let refusal = answer.as_ref().expect_err(way);
+        assert!(
+            refusal.contains("not allowed using this credential"),
+            "credential, asked {way}: {refusal}"
+        );
+        assert_eq!(answer, &answers[0].1, "credential, asked {way}");
+    }
+}
+
+// ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
 // Rust service of a shared account (packages/system/MultiAuth/service;
