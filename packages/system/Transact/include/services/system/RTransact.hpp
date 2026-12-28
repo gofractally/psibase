@@ -606,6 +606,23 @@ namespace SystemService
    /// guest id or account name of whoever signed in on this browser, or
    /// empty. `bearer` is set when `user`/`guest` came from an Authorization
    /// header, which a caller attaches deliberately, rather than a cookie.
+   ///
+   /// `app` is the app the session's token was made for
+   /// (gofractally/psibase#3521): the account a signed sign-in named as
+   /// the service of its action, and `transact` for the account's own
+   /// token (a sign-in that names the transaction service; what `login`
+   /// and `loginFor` make for their sender). None where the token says
+   /// none: a guest's, and a token made before tokens said it. NOTHING IS
+   /// JUDGED BY IT YET: the lookup answers a session where it answered
+   /// one before, and no caller decides anything by this member.
+   ///
+   /// The last member, and optional, which is the one way a record is
+   /// made longer: a reader that does not declare the member reads on
+   /// without it, and a reader that does reads none in a record that has
+   /// not got it. The node's x-notify service keeps a copy of this
+   /// declaration in Rust (packages/local/XNotify/service/src/lib.rs);
+   /// its host test and this service's own test hold both to the same
+   /// bytes.
    struct SessionInfo
    {
       std::optional<psibase::AccountNumber> user;
@@ -618,10 +635,17 @@ namespace SystemService
       // what each used (gofractally/psibase#2328, 4.1).
       std::string                           anon;
       bool                                  bearer = false;
+      std::optional<psibase::AccountNumber> app;
       bool identified() const { return user.has_value() || !guest.empty(); }
       bool billable() const { return identified() || !visitor.empty(); }
    };
-   PSIO_REFLECT(SessionInfo, user, attr(guest, utf8), attr(visitor, utf8), attr(anon, utf8), bearer)
+   PSIO_REFLECT(SessionInfo,
+                user,
+                attr(guest, utf8),
+                attr(visitor, utf8),
+                attr(anon, utf8),
+                bearer,
+                app)
 
    /// What `lookupSession` answers: the session, as `getSession` says it,
    /// and whether a sign-in token the request carried was PASSED OVER
@@ -661,8 +685,21 @@ namespace SystemService
       bool bearerPassedOver = false;
       /// A value of the cookie `__Host-SESSION`
       bool cookiePassedOver = false;
+      /// For a bearer that is a good token and was made for another app
+      /// than the request is for (gofractally/psibase#3521). DECLARED AND
+      /// NEVER SET SO FAR: no token is held to its app yet, so no answer
+      /// has it, and nobody reads it.
+      ///
+      /// Optional, where the two above are not: a record is made longer
+      /// only by optional members at its end. A reader built before this
+      /// member reads an answer that has it, and a reader built with it
+      /// reads an answer that has not. A member that had to be there
+      /// would be refused both ways, and this service and the node's HTTP
+      /// service, which asks, are two packages that are not always
+      /// replaced in one step.
+      std::optional<bool> bearerWrongApp;
    };
-   PSIO_REFLECT(SessionLookup, session, bearerPassedOver, cookiePassedOver)
+   PSIO_REFLECT(SessionLookup, session, bearerPassedOver, cookiePassedOver, bearerWrongApp)
 
    /// What `getBoundSession` answers (gofractally/psibase#3381): the
    /// session a request's bearer token is, as `getSession` says it, and

@@ -44,8 +44,8 @@ fn read(answer: &str) -> (SessionInfo, String) {
 /// takes a record that has members at its end which the reader does not
 /// declare, and drops them: a copy that is behind the declaration reads
 /// on and says nothing. So the copy is held to bytes: what it reads of
-/// an answer it packs as the same bytes. The members before the last
-/// are named, each with what the request was: none of them has moved.
+/// an answer it packs as the same bytes. The members are named, each
+/// with what the request was: none of them has moved.
 ///
 /// Before the copy had the app: the first and the third answer were
 /// packed without their last member.
@@ -58,6 +58,7 @@ fn the_copy_of_the_lookups_answer_has_every_member_in_its_place() {
     assert_eq!(session.visitor, "alice");
     assert_eq!(session.anon, "");
     assert!(session.bearer);
+    assert_eq!(session.app, Some(account!("get-user")));
     assert_eq!(packed, ALICE_AT_AN_APP, "alice at an app");
 
     let (session, packed) = read(NOBODY);
@@ -66,6 +67,7 @@ fn the_copy_of_the_lookups_answer_has_every_member_in_its_place() {
     assert_eq!(session.visitor, "");
     assert_eq!(session.anon, "");
     assert!(!session.bearer);
+    assert_eq!(session.app, None);
     assert_eq!(packed, NOBODY, "nobody");
 
     let (session, packed) = read(ALICE_BY_HER_OWN);
@@ -74,5 +76,6 @@ fn the_copy_of_the_lookups_answer_has_every_member_in_its_place() {
     assert_eq!(session.visitor, "");
     assert_eq!(session.anon, "");
     assert!(session.bearer);
+    assert_eq!(session.app, Some(account!("transact")));
     assert_eq!(packed, ALICE_BY_HER_OWN, "alice by her own token");
 }

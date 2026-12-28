@@ -89,9 +89,9 @@ def token_like(real, key, **changes):
 
 def guests_token(real, key, id_, seconds=600):
     '''A guest's token, as r-transact writes one: no account, the guest's id,
-    no number of an account's row. It expires `seconds` from now.'''
+    no number of an account's row, no app. It expires `seconds` from now.'''
     return token_like(real, key, sub='', gst='guest-1', jti=id_, authSeq=None,
-                      exp=int(time.time()) + seconds)
+                      app=None, exp=int(time.time()) + seconds)
 
 def open_socket(node, url, headers):
     '''A socket to `url` whose opening request carries `headers`'''

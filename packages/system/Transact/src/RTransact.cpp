@@ -2679,6 +2679,20 @@ namespace
       // Optional, and "none" is NOT 0: an account's row starts at 0, and a
       // token with no number is one for a subject that has no row.
       std::optional<std::uint64_t> authSeq;
+      // THE APP THE TOKEN WAS MADE FOR (gofractally/psibase#3521): the
+      // account a signed sign-in names as the service of its action
+      // (`/login`). The account's OWN token says `transact`, in full: the
+      // one of a sign-in that names the transaction service, and the one
+      // `login` and `loginFor` make for their sender. Only a token that
+      // names an account has an app: a guest's and a browser's have none.
+      //
+      // Written as `sub` is, the text of the account's NUMBER: for a name
+      // too long to be its own number that is `#` and 13 characters, not
+      // the spelling. Whoever reads the member as text compares numbers.
+      //
+      // NOTHING IS JUDGED BY IT YET. A token is a session where it was
+      // one before, whatever app it names, and with none.
+      std::optional<AccountNumber> app;
    };
    PSIO_REFLECT(LoginTokenData,
                 sub,
@@ -2687,7 +2701,8 @@ namespace
                 attr(gst, utf8),
                 attr(jti, utf8),
                 attr(anon, utf8),
-                authSeq)
+                authSeq,
+                app)
 
    // The number of a table among a service's tables
    template <typename T, typename Tables>
@@ -3141,12 +3156,14 @@ std::string RTransact::login(std::string rootHost)
    auto exp = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now() +
                                                                  std::chrono::days(30));
    // The sender's own number, read now: none for a service of the node
-   // itself, which has no account (`authorityUnchanged`).
+   // itself, which has no account (`authorityUnchanged`). The token is the
+   // sender's own, made for no app: it says `transact`.
    return encodeJWT(getJWTKey(), LoginTokenData{.sub     = sender,
                                                 .aud     = std::move(rootHost),
                                                 .exp     = exp.time_since_epoch().count(),
                                                 .jti     = newTokenId(),
-                                                .authSeq = authSequenceOf(sender)});
+                                                .authSeq = authSequenceOf(sender),
+                                                .app     = Transact::service});
 }
 
 IssuedLogin RTransact::loginFor(std::string rootHost, std::uint32_t seconds)
@@ -3156,12 +3173,13 @@ IssuedLogin RTransact::loginFor(std::string rootHost, std::uint32_t seconds)
    auto exp = std::chrono::time_point_cast<std::chrono::seconds>(
        std::chrono::system_clock::now() + std::chrono::seconds(std::min(seconds, most)));
    IssuedLogin result{.id = newTokenId(), .exp = exp.time_since_epoch().count()};
-   // (the sender's own number, as in `login`)
+   // (the sender's own number and the sender's own token, as in `login`)
    result.token = encodeJWT(getJWTKey(), LoginTokenData{.sub     = sender,
                                                         .aud     = std::move(rootHost),
                                                         .exp     = result.exp,
                                                         .jti     = result.id,
-                                                        .authSeq = authSequenceOf(sender)});
+                                                        .authSeq = authSequenceOf(sender),
+                                                        .app     = Transact::service});
    return result;
 }
 
@@ -3386,6 +3404,8 @@ namespace
       if (auto& token = found.session)
       {
          result.bearer = found.bearer;
+         // (as the token says it: none for a guest's)
+         result.app = token->app;
          if (!token->gst.empty())
             result.guest = token->gst;
          else if (token->sub != AccountNumber{})
@@ -4071,12 +4091,16 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          // read above, in the state the auth service answered from: the
          // sign-in is of the account's authority as it is now, and ends
          // when that number moves (`authorityUnchanged`).
+         //
+         // And the app the sign-in was signed for: the service its action
+         // names. `transact` there is the account's own token.
          auto token =
              encodeJWT(getJWTKey(), LoginTokenData{.sub     = sender,
                                                    .aud     = std::string(rootHost(request)),
                                                    .exp     = exp.time_since_epoch().count(),
                                                    .jti     = newTokenId(),
-                                                   .authSeq = account->authSequence});
+                                                   .authSeq = account->authSequence,
+                                                   .app     = app});
          HttpReply           reply{.contentType = "application/json",
                                    .headers     = allowCors(request, AccountNumber{"supervisor"})};
          psio::to_ijson(LoginReply{token}, reply.body);

@@ -832,7 +832,12 @@ pub mod tables {
 }
 
 /// Who a request is from, as the chain's transaction service answers it
-/// (`RTransact::getSession`), field for field.
+/// (`RTransact::getSession`), field for field: a copy of `SessionInfo`
+/// in packages/system/Transact/include/services/system/RTransact.hpp,
+/// held to the bytes that service packs (`host_tests.rs`).
+///
+/// `app` is the app the session's token was made for, `transact` for
+/// the account's own token. This service decides nothing by it.
 #[derive(
     Debug,
     Clone,
@@ -849,6 +854,7 @@ pub struct SessionInfo {
     pub visitor: String,
     pub anon: String,
     pub bearer: bool,
+    pub app: Option<AccountNumber>,
 }
 
 // The chain tests run on a simulated node and are built as the service

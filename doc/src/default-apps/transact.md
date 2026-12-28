@@ -54,6 +54,20 @@ The full contract is `packages/system/Transact/PUSH-LEVELS.md`.
 
 The token can be submitted either in an `Authorization` header or in a cookie named `__Host-SESSION`.
 
+#### The app a token was made for
+
+A token that names an account says the app it was made for, in its member `app`: the service the
+sign-in's action names (https://github.com/gofractally/psibase/issues/3521). A sign-in that names
+`transact` gives the account's own token, which says `"app":"transact"` in full; the tokens the
+actions `login` and `loginFor` make for their sender say the same. A guest's token says none.
+
+The member is written as `sub` is: the text of the account's number. For a name too long to be
+its own number that text is `#` and 13 characters, not the spelling, so a reader of either
+member compares numbers.
+
+The lookup of a token (`r-transact`: `getSession`, `lookupSession`) answers the app with the
+session. Nothing is decided by it yet: a token is a sign-in wherever it was one before.
+
 #### What ends a sign-in
 
 A token that names an account is good for 30 days at most. It is a sign-in no longer
