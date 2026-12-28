@@ -13960,14 +13960,20 @@ fn auth_any_makes_an_account_with_its_host_data_in_one_action() {
         new_hosted(&mut chain, "alice", NEW, &more),
         "host data is at most 2048 bytes",
     );
+    // (`keyholder` is on auth-sig and has no host data: none is left
+    // behind for it by a refusal)
     refused_by(
         "accounts",
-        new_hosted(&mut chain, "alice", "bob", &[1]),
+        new_hosted(&mut chain, "alice", "keyholder", &[1]),
         "account already exists",
     );
     assert_eq!(account_made(&mut chain, NEW), None);
     assert_eq!(host_row(&chain, NEW), None);
-    assert_eq!(host_row(&chain, "bob"), None);
+    assert_eq!(host_row(&chain, "keyholder"), None);
+    assert_eq!(
+        account_made(&mut chain, "keyholder"),
+        Some((account("auth-sig"), 0))
+    );
     auth_any_answers(&mut chain, "bob", "alice", OPEN, "after a refusal");
 
     // MADE: on auth-any, with the bytes as they were given
