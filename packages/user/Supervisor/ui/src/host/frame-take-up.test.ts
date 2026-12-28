@@ -4,23 +4,56 @@
 // shown by the dock. Whether nothing is then left to take up is ./entered-as.ts `nothingLeft` (entered-as.test.ts);
 // here: that the frame asks with the right things, and that the legacy path is left out, or asked, for a real page.
 // (gofractally/psibase#2810. The host is a stand-in, as in frame-sign-out.test.ts.)
+//
+// EACH TEST ENDS ONLY WHEN THE FRAME HAS ENTERED EVERY PAGE THE TEST LOADED. The frame answers a page's `session`
+// (what `load` resolves with) from the taking up and one read of the key store. THE ENTERING of the page (frame.ts
+// `enter`) runs beside that and ends later: the page's host is started, which loads two modules; and where the page
+// is entered as an account the document's proofs are made, once, which loads two more and then reads this network's
+// address from `window`, and are told of the account (frame.ts `enteredFor`). A test that ends with the answer leaves
+// all of that under way, and so does the file: where the modules come after the file's environment is gone, the
+// frame reads a `window` that is no more ("window is not defined", once for each entering as an account).
+// Nothing is polled and nothing sleeps: THE FRAME'S OWN LAST ACT FOR A PAGE ends the wait (`entered`, `afterEach`):
+//   - a page entered as an account: the document's proofs are told of that account. What they are made with is not
+//     this test's (frame-signed-proofs.test.ts): they are stood in for here, and no pass is run;
+//   - a page entered as nobody: its host is handed the page (`attach`). (An account's host is not made here: the
+//     key store of this test has no token for it, and such a host waits for one, on a clock this file holds.)
 import { CLIENT_PLUGIN_REQUEST } from "@psibase/common-lib/messaging";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { takenUpKey } from "../signed-mark";
+
+/** THE FRAME'S LAST ACT FOR EACH PAGE IT HAS ENTERED, in order: `proofs <account>`, or `host <app>`. */
+const entered = vi.hoisted(() => {
+    const acts: string[] = [];
+    let wake: () => void = () => undefined;
+    return {
+        acts,
+        act: (what: string) => {
+            acts.push(what);
+            wake();
+        },
+        /** Resolves once `what` has come `times` times in all. Each act of the frame wakes it: nothing is polled. */
+        came: async (what: string, times: number) => {
+            while (acts.filter((act) => act === what).length < times) await new Promise<void>((woken) => (wake = woken));
+        },
+    };
+});
 
 vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
 vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
 vi.mock("./host", async (original) => ({
     ...(await original<typeof import("./host")>()),
     ClientHost: class {
-        attach() {}
+        attach(channel: { app: string }) {
+            entered.act(`host ${channel.app}`);
+        }
         detach() {}
         call() {}
         notBelow() {}
         end() {}
     },
 }));
+vi.mock("./signed-page", () => ({ documentProofs: () => (account: string | undefined) => entered.act(`proofs ${account}`) }));
 // WHO EACH APP IS ENTERED AS is the key store's record: here what a test says of the app, and nobody otherwise.
 const sealed = new Map<string, string>();
 vi.mock("./session-reader", async (original) => ({
@@ -51,6 +84,10 @@ const vaultAsked: string[] = [];
 const vault = new Map<string, { account: string; at: number }>();
 let frame: { handle(event: MessageEvent): void; reread(app: string): Promise<boolean> };
 beforeAll(async () => {
+    // THE CLOCK IS HELD (`setTimeout` alone), and never moved: a host in the frame that has no token for its account
+    // waits three seconds for one (remote.ts) and then tells its pages that the session is over. No test here waits
+    // for that; on the machine's clock each such wait would run on after the file.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://supervisor.${NETWORK}/host.html?host=frame`);
     Object.defineProperty(window, "origin", { configurable: true, value: `https://supervisor.${NETWORK}` });
     const { createClientPluginHost } = await import("./frame");
@@ -68,7 +105,19 @@ beforeAll(async () => {
         Promise.resolve("c0ffee"),
     );
 });
-afterEach(() => {
+// (What the frame left on the held clock goes with the clock: nothing of it is the machine's.)
+afterAll(() => void vi.useRealTimers());
+/** What the frame owes each page the test loaded: its last act for the page (`entered`). */
+const owed: Promise<string>[] = [];
+/** How often each act has been owed so far, in this file. */
+const due = new Map<string, number>();
+afterEach(async () => {
+    // THE FRAME HAS ENTERED EVERY PAGE THE TEST LOADED (see the top), before what the frame reads is cleared for the
+    // next test, and before the file may end.
+    for (const act of await Promise.all(owed.splice(0))) {
+        due.set(act, (due.get(act) ?? 0) + 1);
+        await entered.came(act, due.get(act)!);
+    }
     legacy.length = 0;
     vaultAsked.length = 0;
     vault.clear();
@@ -86,8 +135,12 @@ const loadAt = (origin: string, more: object = {}) => {
     post({ action: "session", id: 1, ...more });
     return answer;
 };
-/** The same, for a page of `app` at its own address on this network. */
-const load = (app: string, more: object = {}) => loadAt(originOf(app), more);
+/** The same, for a page of `app` at its own address on this network. The frame then owes the page its entering: the test does not end before it. */
+const load = (app: string, more: object = {}) => {
+    const answer = loadAt(originOf(app), more);
+    owed.push(answer.then((said: { user?: string | null }) => (said.user ? `proofs ${said.user}` : `host ${app}`)));
+    return answer;
+};
 /** Everything names `account` for `app`: the key store, the frame's note, the vault's frame. */
 const agreed = (app: string, account: string) => {
     sealed.set(app, account);

@@ -5,46 +5,42 @@
     "type": "module",
     "main": "./dist/common-lib.umd.cjs",
     "module": "./dist/common-lib.js",
-    "types": "./dist/index.d.ts",
     "exports": {
         ".": {
             "import": "./dist/common-lib.js",
             "require": "./dist/common-lib.umd.cjs",
-            "types": "./dist/index.d.ts",
             "default": "./dist/common-lib.js"
         },
         "./rpc": {
             "import": "./dist/rpc.js",
             "require": "./dist/rpc.js",
-            "types": "./dist/rpc.d.ts",
             "default": "./dist/rpc.js"
         },
         "./messaging": {
             "import": "./dist/messaging/index.js",
             "require": "./dist/messaging/index.js",
-            "types": "./dist/messaging/index.d.ts",
             "default": "./dist/messaging/index.js"
         },
         "./messaging/*": {
             "import": "./dist/messaging/*.js",
             "require": "./dist/messaging/*.js",
-            "types": "./dist/messaging/*.d.ts",
             "default": "./dist/messaging/*.js"
         },
         "./account": {
             "import": "./dist/account.js",
-            "types": "./dist/account.d.ts",
             "default": "./dist/account.js"
         },
         "./cid": {
             "import": "./dist/cid.js",
-            "types": "./dist/cid.d.ts",
             "default": "./dist/cid.js"
+        },
+        "./tapos": {
+            "import": "./dist/tapos.js",
+            "default": "./dist/tapos.js"
         },
         "./prompts": {
             "import": "./dist/prompts.js",
             "require": "./dist/prompts.js",
-            "types": "./dist/prompts.d.ts",
             "default": "./dist/prompts.js"
         }
     },
@@ -53,7 +49,7 @@
     ],
     "scripts": {
         "dev": "vite",
-        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts && vite build --config vite.preferences.config.ts && vite build --config vite.cid.config.ts'",
+        "build": "node ../../../../../if-build-needed.mjs 'tsc -b --noEmit && vite build && vite build --config vite.account.config.ts && vite build --config vite.preferences.config.ts && vite build --config vite.cid.config.ts && vite build --config vite.tapos.config.ts'",
         "preview": "vite preview",
         "test": "node --test test/*.test.mjs",
         "format": "prettier --write 'src/**/*.ts'"

@@ -7,7 +7,6 @@
 use crate::harness::*;
 use psibase::{Claim, ConsensusData};
 use psinode_prover::{PrivateKey, SoftwareProver};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 const VECTOR: &str = concat!(
@@ -17,6 +16,23 @@ const VECTOR: &str = concat!(
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The code the vector's claim names: the hash
+/// doc/consensus/vectors/checkers.json gives the account `verify-k1`. (A
+/// claim is the chain's, and whoever forms one reads the hash there; the
+/// vector has one that does not move with a build.)
+const K1_CODE: psibase::Checksum256 = [
+    0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
+    0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
+];
+
+/// The claim for the key `prover` holds, under the code of this hash.
+fn claim_of(prover: &SoftwareProver, code: psibase::Checksum256) -> Claim {
+    Claim {
+        verifier: code,
+        rawData: prover.key().rawData.into(),
+    }
 }
 
 /// A fixed test key (secp256k1), signing for `verify-k1`.
@@ -32,32 +48,14 @@ fn test_key() -> ([u8; 32], SoftwareProver) {
     )
 }
 
-/// `VerifyK1.wasm` of the C++ build `PSINODE_CPP_BUILD` names (ctest sets
-/// it). Without it the part of the test that runs the service is left
-/// out, unless `PSINODE_REQUIRE=1`.
-fn verify_k1() -> Option<Vec<u8>> {
-    let required = std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1");
-    let Some(build) = std::env::var_os("PSINODE_CPP_BUILD") else {
-        assert!(!required, "PSINODE_REQUIRE=1: PSINODE_CPP_BUILD is not set");
-        return None;
-    };
-    let file = PathBuf::from(build).join("VerifyK1.wasm");
-    match std::fs::read(&file) {
-        Ok(code) => Some(code),
-        Err(e) => {
-            assert!(!required, "PSINODE_REQUIRE=1: {}: {e}", file.display());
-            None
-        }
-    }
-}
-
 /// `POST /native/admin/keys/prove`: what the node answers to a body, by
 /// the body.
 #[test]
 fn the_answer_to_a_request_for_a_proof_by_its_body() {
     let (_secret, prover) = test_key();
     let claim = serde_json::to_value(
-        serde_json::from_str::<serde_json::Value>(&psio::to_ijson(&prover.claim())).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&psio::to_ijson(&claim_of(&prover, K1_CODE)))
+            .unwrap(),
     )
     .unwrap();
     let answer = |body: &str| psinode::producer::prove_key_answer(&prover, body.as_bytes());
@@ -71,7 +69,7 @@ fn the_answer_to_a_request_for_a_proof_by_its_body() {
     assert_eq!(reply["account"], "alice");
     assert_eq!(reply["claim"], claim);
     assert!(reply["proof"].is_string() && reply["digest"].is_string());
-    // digest, proof and the claim's rawData are upper-case hex
+    // digest, proof and the claim's two members are upper-case hex
     // (http-endpoints.md, keys/prove)
     let upper_hex = |text: &str| {
         !text.is_empty()
@@ -84,6 +82,7 @@ fn the_answer_to_a_request_for_a_proof_by_its_body() {
         ("digest", &reply["digest"]),
         ("proof", &reply["proof"]),
         ("rawData", &reply["claim"]["rawData"]),
+        ("verifier", &reply["claim"]["verifier"]),
     ] {
         let text = value
             .as_str()
@@ -95,6 +94,7 @@ fn the_answer_to_a_request_for_a_proof_by_its_body() {
         );
     }
     assert_eq!(reply["digest"].as_str().unwrap().len(), 64);
+    assert_eq!(reply["claim"]["verifier"].as_str().unwrap().len(), 64);
     // A member the request does not have is passed over.
     let extra =
         json(serde_json::json!({"account": "alice", "claim": claim, "more": [1, {"x": null}]}));
@@ -117,10 +117,10 @@ fn the_answer_to_a_request_for_a_proof_by_its_body() {
     );
     assert_eq!(
         refused(serde_json::json!({"account": "alice", "claim": {"rawData": claim["rawData"]}})),
-        (400, "missing required member \"service\"".to_string())
+        (400, "missing required member \"verifier\"".to_string())
     );
     assert_eq!(
-        refused(serde_json::json!({"account": "alice", "claim": {"service": claim["service"]}})),
+        refused(serde_json::json!({"account": "alice", "claim": {"verifier": claim["verifier"]}})),
         (400, "missing required member \"rawData\"".to_string())
     );
     // A member that is not of its type.
@@ -150,20 +150,39 @@ fn the_answer_to_a_request_for_a_proof_by_its_body() {
     );
     assert_eq!(
         refused(
-            serde_json::json!({"account": "alice", "claim": {"service": 1, "rawData": claim["rawData"]}})
+            serde_json::json!({"account": "alice", "claim": {"verifier": 1, "rawData": claim["rawData"]}})
         ),
-        (400, "member \"service\" is not a string".to_string())
+        (400, "member \"verifier\" is not a string".to_string())
     );
     assert_eq!(
         refused(
-            serde_json::json!({"account": "alice", "claim": {"service": claim["service"], "rawData": [1, 2]}})
+            serde_json::json!({"account": "alice", "claim": {"verifier": claim["verifier"], "rawData": [1, 2]}})
         ),
         (400, "member \"rawData\" is not a string".to_string())
     );
     let (status, _) = refused(
-        serde_json::json!({"account": "alice", "claim": {"service": claim["service"], "rawData": "xyz"}}),
+        serde_json::json!({"account": "alice", "claim": {"verifier": claim["verifier"], "rawData": "xyz"}}),
     );
     assert_eq!(status, 400, "rawData that is not hex");
+    // What names the code is the 32 bytes of a hash and nothing else: an
+    // account's name, a hash cut short and the old member are no claim.
+    for (what, named) in [
+        ("an account's name", serde_json::json!("verify-k1")),
+        ("a hash cut short", serde_json::json!("93A44BBB96C75121")),
+        ("33 bytes", serde_json::json!("00".repeat(33))),
+        ("no bytes", serde_json::json!("")),
+    ] {
+        let (status, _) = refused(
+            serde_json::json!({"account": "alice", "claim": {"verifier": named, "rawData": claim["rawData"]}}),
+        );
+        assert_eq!(status, 400, "{what} as the code of a claim");
+    }
+    assert_eq!(
+        refused(
+            serde_json::json!({"account": "alice", "claim": {"service": "verify-k1", "rawData": claim["rawData"]}})
+        ),
+        (400, "missing required member \"verifier\"".to_string())
+    );
     // Not JSON, and JSON that is not an object.
     for body in ["", "not json", "{\"account\": \"alice\"", "\u{0}"] {
         let (status, text) = answer(body).unwrap_err();
@@ -186,24 +205,48 @@ fn the_answer_to_a_request_for_a_proof_by_its_body() {
     );
 
     // The request, for a key the node does not hold: this alone is 404.
-    let other = SoftwareProver::generate(psibase::VERIFY_K1)
-        .unwrap()
-        .claim();
+    let other = claim_of(
+        &SoftwareProver::generate(psibase::VERIFY_K1).unwrap(),
+        K1_CODE,
+    );
     let other: serde_json::Value = serde_json::from_str(&psio::to_ijson(&other)).unwrap();
     assert_eq!(
         refused(serde_json::json!({"account": "alice", "claim": other})),
         (404, psinode::producer::NO_KEY_FOR_CLAIM.to_string())
     );
+    // A claim that names no code has no proof, whatever key it holds: the
+    // node's own key too.
+    let no_code = "00".repeat(32);
     assert_eq!(
-        refused(serde_json::json!({"account": "alice", "claim": {"service": "", "rawData": ""}})),
+        refused(
+            serde_json::json!({"account": "alice", "claim": {"verifier": no_code, "rawData": ""}})
+        ),
         (404, psinode::producer::NO_KEY_FOR_CLAIM.to_string())
     );
+    assert_eq!(
+        refused(
+            serde_json::json!({"account": "alice", "claim": {"verifier": no_code, "rawData": claim["rawData"]}})
+        ),
+        (404, psinode::producer::NO_KEY_FOR_CLAIM.to_string())
+    );
+    // The key is the node's under whatever code the claim names: the claim
+    // is the chain's, and the node does not know the chain's checkers.
+    let under_other: serde_json::Value = serde_json::from_slice(
+        &answer(
+            &serde_json::json!({"account": "alice", "claim": {"verifier": "5C".repeat(32), "rawData": claim["rawData"]}})
+                .to_string(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(under_other["claim"]["verifier"], "5C".repeat(32));
+    assert_ne!(under_other["digest"], reply["digest"]);
 }
 
 #[test]
 fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
     let (secret, prover) = test_key();
-    let claim = prover.claim();
+    let claim = claim_of(&prover, K1_CODE);
     let alice = account("alice");
     let (digest, proof) = psinode::producer::prove_candidate_key(&prover, alice, &claim)
         .unwrap()
@@ -222,10 +265,11 @@ fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
         .unwrap()
         .unwrap();
     assert_eq!(again, (digest, proof.clone()));
-    // A key the prover does not hold, and a claim that names no service.
-    let other = SoftwareProver::generate(psibase::VERIFY_K1)
-        .unwrap()
-        .claim();
+    // A key the prover does not hold, and a claim that names no code.
+    let other = claim_of(
+        &SoftwareProver::generate(psibase::VERIFY_K1).unwrap(),
+        K1_CODE,
+    );
     assert_eq!(
         psinode::producer::prove_candidate_key(&prover, alice, &other).unwrap(),
         None
@@ -244,15 +288,16 @@ fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
     let file = serde_json::json!({
         "definition": "The proof that a node holds a block key, for the account that registers the key as a candidate: POST /native/admin/keys/prove of the Rust node.",
         "note": [
-            "digest = SHA-256(tag ‖ account ‖ claimPacked): `tag` is ASCII with no terminator, `account` is the account's number as 8 bytes, least significant first (`accountBytes`), `claimPacked` is the PSSZ of the claim {service, rawData}.",
-            "`proof` is the signature of `digest` by the key of the claim, in the form the claim's verify service takes: its verify action accepts (digest, claim, proof).",
+            "digest = SHA-256(tag ‖ account ‖ claimPacked): `tag` is ASCII with no terminator, `account` is the account's number as a u64, least significant byte first (`accountBytes`), `claimPacked` is the PSSZ of the claim {verifier, rawData}: `verifier` is the 32 bytes of the hash of the code that checks the claim.",
+            "`proof` is the signature of `digest` by the key of the claim, in the form the claim's code takes: its verify action accepts (digest, claim, proof).",
+            "The claim's `verifier` is the hash checkers.json gives the account `verify-k1`. The key signs the digest, and the digest holds the claim whole: the same key under other code has another digest and another proof.",
             "`secretKey` is a test key (secp256k1, the 32 bytes of the scalar); its public key, compressed, as a DER SubjectPublicKeyInfo, is the claim's rawData. The signature is deterministic (RFC 6979), so `proof` is the proof of this key for this digest.",
             "All bytes are hex.",
         ],
         "tag": "psibase:candidate-key:v1",
         "account": alice.to_string(),
         "accountBytes": hex(&alice.value.to_le_bytes()),
-        "claim": {"service": claim.service.to_string(), "rawData": hex(&claim.rawData)},
+        "claim": {"verifier": hex(&claim.verifier), "rawData": hex(&claim.rawData)},
         "claimPacked": hex(&psio::to_pssz(&claim)),
         "preimage": hex(&preimage),
         "digest": hex(digest.as_ref()),
@@ -266,14 +311,21 @@ fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
         serde_json::from_str(&std::fs::read_to_string(VECTOR).expect("the vector")).unwrap();
     assert_eq!(stored, file);
 
-    // The service: a chain whose producer has the claim, so that the
-    // chain's verify services have `verify-k1` with the code of the
-    // build. What verifies a producer's signature there is asked for the
-    // digest, the claim and the proof.
-    let Some(code) = verify_k1() else {
-        eprintln!("VerifyK1.wasm is not there (PSINODE_CPP_BUILD): the service was not run");
-        return;
-    };
+    // The service: a chain whose verify services have `verify-k1` with
+    // the code the node's tests keep for it (`verify_k1` of the harness:
+    // the Rust form, which is the form the package VerifyK1 carries), and
+    // whose producer has the claim for the key UNDER THAT CODE: the hash
+    // of the code as this chain stores it. The vector's hash is a fixed
+    // one and need not be this one. What verifies a producer's signature
+    // there is asked for the digest, the claim and the proof. (The C++
+    // form of the service is not part of a default build; the ctest entry
+    // rust-node-cpp-verify-k1 runs that form.)
+    let code = verify_k1();
+    let claim = claim_of(&prover, verify_hash(&code));
+    let preimage = psibase::candidate_key_preimage(alice, &claim);
+    let (_, proof) = psinode::producer::prove_candidate_key(&prover, alice, &claim)
+        .unwrap()
+        .expect("the node holds the key");
     let mut sim = Sim::new(seed_or(601));
     sim.add("a");
     sim.boot(0, &cft(&["a"]));

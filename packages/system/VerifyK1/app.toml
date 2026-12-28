@@ -1,9 +1,58 @@
 # The verify-k1 app, described for the build (gofractally/psibase#3422).
 # The tree's own build does not read this file yet.
+#
+# This folder holds the service twice: src/ is the service in C++, which this
+# file describes, and service-rs/ is the same service in Rust, a crate built
+# by cargo-psibase from its own Cargo.toml, which the packages carry today.
 account = "verify-k1"
 
-# The crate in service-rs/. Its outside crate (k256) and its stack are in
-# its Cargo.toml and are not repeated here. (The folder also holds this
-# service in C++, src/, which is to be a project of its own.)
+# Every .cpp file in src/. The folder's include/ is given unasked. The stack
+# is the one the service's CMakeLists.txt links it with.
 [service]
-source = "service-rs"
+source = "src"
+uses = ["secp256k1"]
+stack-size = 32768
+
+# libsecp256k1 0.6.0: the archive of its tag v0.6.0, which the root
+# CMakeLists.txt fetches too, from the same address. `handle` is the handle
+# the file store gives that archive (`psibase files id <archive>`), taken
+# from the bytes that build holds to its hash (WASM_SECP256K1_SHA256); the
+# archive is larger than one chunk, so the handle is not that hash written
+# another way. Its header is in include/ and is asked for as <secp256k1.h>.
+#
+# `sources` are the three files its own build compiles into the library
+# (its src/CMakeLists.txt): the rest of src/ is headers, tests and tools.
+#
+# `defines` are what its own build makes of the options the root
+# CMakeLists.txt gives it: SECP256K1_ECMULT_WINDOW_SIZE=8 (the verification
+# table, 8 KiB), SECP256K1_ECMULT_GEN_KB=2 (COMB_BLOCKS and COMB_TEETH: the
+# smallest of its tables for signing) and
+# SECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128 (64-bit arithmetic, whose
+# 64x64->128 multiply is one wide-arithmetic instruction). No module, no
+# assembly and no Valgrind check is switched on there, and none has a define
+# here.
+#
+# The last define is what it makes of its option
+# SECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS: the library takes its two default
+# callbacks from the service, which defines them by including
+# <psibase/secp256k1Callbacks.hpp> (src/VerifyK1.cpp). WITHOUT THIS DEFINE THE
+# MODULE IS REFUSED AS A CLAIM'S CODE (gofractally/psibase#3527): the
+# library's own callbacks call fprintf, the C library's printing is linked
+# with them, and that holds floats, which a claim's code may not.
+[lib.secp256k1]
+handle = "bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q"
+locations = [
+    "https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz",
+]
+sources = [
+    "src/secp256k1.c",
+    "src/precomputed_ecmult.c",
+    "src/precomputed_ecmult_gen.c",
+]
+defines = [
+    "ECMULT_WINDOW_SIZE=8",
+    "COMB_BLOCKS=2",
+    "COMB_TEETH=5",
+    "USE_FORCE_WIDEMUL_INT128=1",
+    "USE_EXTERNAL_DEFAULT_CALLBACKS=1",
+]

@@ -3,6 +3,11 @@
 // refused ones too. The files are read where they are in the tree; they are
 // written by doc/consensus/vectors/claim_vectors.py, which packs by itself
 // and imports no node's code.
+//
+// THE FILE'S SIGNING HEADS are not read here: their reader is the format
+// library's (src/signing-head.ts), which plain `node` does not load, and
+// its tests run under vitest
+// (packages/user/Supervisor/ui/src/common-lib-signing-head.test.ts).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -14,15 +19,11 @@ const {
     HASH_SIGN_AHEAD_SECONDS,
     SEQUENCED_FLAG,
     SIGNATURE_CHECK_GAS,
-    bindCode,
     budgetGas,
     budgetOutcome,
     budgetValue,
     claimBudgetFor,
     codeHash,
-    codeId,
-    codeIdHex,
-    codeIdOfHex,
     namedBlock,
     packLoginData,
     packSignedTransaction,
@@ -31,7 +32,6 @@ const {
     pairInForce,
     pairMayChange,
     readSignedTransaction,
-    readSigningHead,
     readTapos,
     readTransaction,
     signatureBudget,
@@ -45,7 +45,7 @@ const {
 const vectors = (name) => JSON.parse(readFileSync(new URL(`../../../../../../../doc/consensus/vectors/${name}`, import.meta.url), "utf8"));
 const signed = vectors("signed-transaction.json");
 const gas = vectors("claim-gas.json");
-const code = vectors("code-id.json");
+const code = vectors("code-hash.json");
 
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const bytes = (text) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
@@ -91,9 +91,9 @@ const CREDIT = number("000000000000483b");
 const TRANSACT = number("000000b8f5f1d21f");
 const LOGIN_SYS = number("000000801be8b212");
 const credit = { sender: ALICE, service: TOKENS, method: CREDIT, rawData: bytes("00017f80ff") };
-// A secp256k1 key, claimed for the code whose id is the empty module's (code-id.json, the first id).
+// A secp256k1 key, claimed for the code whose hash is the empty module's (code-hash.json, the first of `codes`).
 const key = {
-    verifier: bytes("93a44bbb96c75121"),
+    verifier: bytes("93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"),
     rawData: bytes("3036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82"),
 };
 // What each case of the file holds beside its header, as the generator builds it (the first is the worked
@@ -104,7 +104,7 @@ const HOLDS = {
     "sequenced, an old block": { actions: [credit], claims: [key] },
     "two actions, two claims": {
         actions: [credit, { ...credit, rawData: new Uint8Array(0) }],
-        claims: [key, { verifier: bytes("191c49b64864b6ba"), rawData: bytes("0102") }],
+        claims: [key, { verifier: bytes("191c49b64864b6bae37c2a7fbb0251431b9f430d6b729697ef690b036898e7ad"), rawData: bytes("0102") }],
     },
     "no claim": { actions: [credit], claims: [] },
     // Its one action is `loginSys` of transact, with the data of the file's first loginData case (psibase.io, nonce 0x01020304).
@@ -120,7 +120,7 @@ test("a transaction is read back from the file's bytes", () => {
     for (const c of signed.transactions) assert.deepEqual(readTransaction(bytes(c.transaction)), transactionOf(c), c.name);
 });
 
-test("bytes that are not one transaction in its one form are refused", () => {
+test("bytes that are not one transaction in its plain form are refused", () => {
     const tx = bytes(signed.transactions[0].transaction);
     const u32 = (n) => Uint8Array.of(n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, n >>> 24);
     const notOne = {
@@ -137,10 +137,70 @@ test("bytes that are not one transaction in its one form are refused", () => {
     for (const [what, packed] of Object.entries(notOne)) assert.throws(() => readTransaction(packed), /not a packed transaction/, what);
 });
 
-test("a claim whose verifier is not 8 bytes, and a number that is not 64 bits, are not packed", () => {
+test("a claim whose verifier is not the 32 bytes of a hash, and a number that is not 64 bits, are not packed", () => {
     const tx = transactionOf(signed.transactions[0]);
-    assert.throws(() => packTransaction({ ...tx, claims: [{ ...key, verifier: key.verifier.subarray(0, 7) }] }), /a claim's verifier is 8 bytes/);
+    // (A byte short, a byte more, the width that left, nothing.)
+    for (const verifier of [key.verifier.subarray(0, 31), Uint8Array.of(...key.verifier, 0), key.verifier.subarray(0, 8), new Uint8Array(0)])
+        assert.throws(() => packTransaction({ ...tx, claims: [{ ...key, verifier }] }), /^RangeError: a claim's verifier is the 32 bytes of its code's hash$/, `${verifier.length} bytes`);
     assert.throws(() => packTransaction({ ...tx, actions: [{ ...credit, sender: 2n ** 64n }] }), /sender/);
+});
+
+// ---- signed-transaction.json: a claim alone, and what this reader does with each shape of one ----
+//
+// THIS MODULE'S READER IS A SIGNER'S: it takes a transaction in the plain form only, the one form
+// `packTransaction` writes. The cases of `refused` are refused by every reader. The cases of `takenLonger` are
+// TAKEN BY A NODE (the format's reader of a record reads a longer fixed part as its known members, and drops the
+// bytes they do not name) and REFUSED HERE: a signer signs only bytes it can show.
+
+/** The transaction the file's shaped cases are made of (the maker's `refused_case` and `longer_case`): this header and action, then the claims. */
+const shapedWith = (claims) => ({ tapos: { expiration: 1_800_000_008n, flags: 0, refBlockIndex: 387 & 0x7f, claimBudget: 0x2000 * claims.length }, actions: [credit], claims });
+/** What this reader says of bytes it does not take: of bytes it cannot read at all, and of bytes that are read but are not what it would write. */
+const NOT_TAKEN = /^Error: not a packed transaction( in its plain form: a signer signs only bytes it can show)?$/;
+const NOT_PLAIN = /^Error: not a packed transaction in its plain form: a signer signs only bytes it can show$/;
+
+test("a claim packs to the file's bytes and is read back from them: every case of `claim`", () => {
+    assert.ok(signed.claim.length >= 4);
+    for (const c of signed.claim) {
+        const claim = { verifier: bytes(c.verifier), rawData: bytes(c.rawData) };
+        const packed = hex(packTransaction(shapedWith([claim])));
+        // (One claim in a list: its 4-byte place, then the claim's own bytes, which are the last of the transaction.)
+        assert.ok(packed.endsWith("04000000" + c.packed), c.name);
+        assert.deepEqual(readTransaction(bytes(packed)).claims, [claim], c.name);
+    }
+    // The file has a hash whose first eight bytes are zero and the 32 zero bytes: both are read whole, as they stand.
+    assert.ok(signed.claim.some((c) => /^0{16}/.test(c.verifier) && !/^0{64}$/.test(c.verifier)));
+    assert.ok(signed.claim.some((c) => /^0{64}$/.test(c.verifier)));
+});
+
+test("a transaction with a claim no reader takes is refused: every case of `refused`, the form before the whole hash among them", () => {
+    assert.ok(signed.refused.length >= 15);
+    assert.ok(signed.refused.filter((c) => /form before the whole hash/.test(c.name)).length >= 3);
+    for (const c of signed.refused) {
+        assert.throws(() => readTransaction(bytes(c.transaction)), NOT_TAKEN, c.name);
+        // The outer record does not look inside the transaction it carries: it is read, and what it carried is refused.
+        const outer = readSignedTransaction(bytes(c.packed));
+        assert.equal(hex(outer.transaction), c.transaction, c.name);
+        assert.deepEqual(outer.proofs.map(hex), c.proofs, c.name);
+        assert.throws(() => readTransaction(outer.transaction), NOT_TAKEN, c.name);
+    }
+});
+
+test("a claim with a longer fixed part, which a node takes, is refused by this signer's reader, and its plain form is taken: every case of `takenLonger`", async () => {
+    assert.ok(signed.takenLonger.length >= 4);
+    const head = { refBlockIndex: 387 & 0x7f, refBlockId: bytes(signed.transactions[0].blockId) };
+    for (const c of signed.takenLonger) {
+        // (The case is of one claim, the last bytes of its transaction; the plain form differs from it.)
+        assert.ok(c.transaction.endsWith("04000000" + c.packed) && c.plain !== c.packed, c.name);
+        assert.throws(() => readTransaction(bytes(c.transaction)), NOT_PLAIN, c.name);
+        await assert.rejects(whatAKeySigns(bytes(c.transaction), head), NOT_PLAIN, c.name);
+        // The claim a node reads there, in the plain form: the same transaction but for the claim's own bytes.
+        const claim = { verifier: bytes(c.verifier), rawData: bytes(c.rawData) };
+        const plain = hex(packTransaction(shapedWith([claim])));
+        assert.ok(plain.endsWith("04000000" + c.plain), c.name);
+        assert.equal(plain.slice(0, -c.plain.length), c.transaction.slice(0, -c.packed.length), c.name);
+        assert.deepEqual(readTransaction(bytes(plain)).claims, [claim], c.name);
+        assert.equal(hex((await whatAKeySigns(bytes(plain), head)).id), hex(await transactionId(bytes(plain))), c.name);
+    }
 });
 
 test("the id is SHA-256 of the packed transaction", async () => {
@@ -305,58 +365,6 @@ const notSigned = () => {
 for (const [what, packed] of Object.entries(notSigned()))
     test(`no signed transaction: ${what}`, () => assert.throws(() => readSignedTransaction(packed), /^Error: not a packed signed transaction$/));
 
-// ---- signed-transaction.json: the head a signer reads (claims.md, section 8) ----
-
-const headOf = (c) => ({
-    headNum: c.headNum,
-    headTime: BigInt(c.headTime),
-    refBlockIndex: c.refBlockIndex,
-    refBlockNum: c.refBlockNum,
-    refBlockId: bytes(c.refBlockId),
-    isFinal: c.isFinal,
-    claimGasLimit: BigInt(c.claimGasLimit),
-    claimGasSetup: BigInt(c.claimGasSetup),
-});
-
-test("the head a signer reads is read from the file's 67 bytes", () => {
-    for (const c of signed.signingHead) assert.deepEqual(readSigningHead(bytes(c.packed)), headOf(c), c.name);
-});
-
-test("a head that gained members is read by the size it states: the known members, and the rest is passed over", () => {
-    const c = signed.signingHead[0];
-    // The size 70 in place of 66, and 4 bytes of members this reader does not know after the known ones.
-    assert.deepEqual(readSigningHead(Uint8Array.from([70, ...bytes(c.packed).subarray(1), 9, 9, 9, 9])), headOf(c));
-});
-
-test("bytes that are not a signing head are refused", () => {
-    const head = bytes(signed.signingHead[0].packed);
-    const notOne = {
-        nothing: new Uint8Array(0),
-        "one byte short of the size it states": head.subarray(0, 66),
-        "a size under the known members": Uint8Array.from([65, ...head.subarray(1)]),
-        "a size beyond its bytes": Uint8Array.from([67, ...head.subarray(1)]),
-        // The mark is the byte after the 32 of the id: 1 + 4 + 8 + 1 + 4 + 32 = 50.
-        "a final mark that is neither 0 nor 1": Uint8Array.from([...head.subarray(0, 50), 2, ...head.subarray(51)]),
-    };
-    for (const [what, packed] of Object.entries(notOne)) assert.throws(() => readSigningHead(packed), /not a packed signing head/, what);
-});
-
-test("bytes beyond the size a head states are not a head: its length is exactly one byte and that size", () => {
-    const head = bytes(signed.signingHead[0].packed);
-    // One byte after the 67.
-    assert.throws(() => readSigningHead(Uint8Array.from([...head, 0])), /not a packed signing head/);
-    // A head that gained 4 bytes of members and says so (70), and one byte after them.
-    assert.throws(() => readSigningHead(Uint8Array.from([70, ...head.subarray(1), 9, 9, 9, 9, 0])), /not a packed signing head/);
-});
-
-test("a head that contradicts itself is refused: an index that does not name its block, an id that is not its block's", () => {
-    const head = bytes(signed.signingHead[0].packed);
-    // Under the head 390 the index 4 names block 388, and the head says 387 (the index is the byte at 1 + 4 + 8 = 13).
-    assert.throws(() => readSigningHead(Uint8Array.from([...head.subarray(0, 13), 4, ...head.subarray(14)])), /index does not name its block/);
-    // A block's id begins with its number, most significant byte first: here 388 (00000184) where the block is 387.
-    assert.throws(() => readSigningHead(Uint8Array.from([...head.subarray(0, 18), 0, 0, 1, 0x84, ...head.subarray(22)])), /id does not begin with its number/);
-});
-
 // ---- the block an index names (claims.md, section 4) ----
 
 test("an index names the block the file says: every head and index of its list", () => {
@@ -472,28 +480,9 @@ test("hash mode's seconds ahead of the head's time are the libraries' one number
     assert.equal(HASH_SIGN_AHEAD_SECONDS, 8);
 });
 
-// ---- code-id.json ----
+// ---- code-hash.json ----
 
-test("the id of code is the first 8 bytes of the hash of its bytes, written as 16 hex digits", async () => {
-    for (const c of code.ids) {
-        assert.equal(hex(await codeHash(bytes(c.code))), c.codeHash, c.name);
-        assert.equal(codeIdHex(codeId(bytes(c.codeHash))), c.codeId, c.name);
-        assert.deepEqual([...codeIdOfHex(c.codeId)], [...bytes(c.codeHash)].slice(0, 8), c.name);
-    }
-});
-
-test("an id is 8 bytes of a hash of 32, and its text is 16 hex digits", () => {
-    const one = code.ids[0];
-    assert.throws(() => codeId(bytes(one.codeId)), /a code hash is 32 bytes/);
-    assert.throws(() => codeIdHex(bytes(one.codeHash)), /a code id is 8 bytes/);
-    assert.throws(() => codeIdOfHex(one.codeHash), /a code id is 16 hex digits/);
-    assert.throws(() => codeIdOfHex(one.codeId.slice(0, 15) + "g"), /a code id is 16 hex digits/);
-});
-
-test("an id is bound for good: the same code again is accepted, other code and the zero id are refused", () => {
-    for (const c of code.binding) {
-        const said = bindCode(c.bound === null ? null : bytes(c.bound.codeHash), bytes(c.put));
-        assert.equal(said.accepted ? "accepted" : "refused", c.outcome, c.name);
-        assert.equal(said.bound === null ? null : hex(said.bound), c.after === null ? null : c.after.codeHash, c.name);
-    }
+test("the hash of code is SHA-256 of its bytes as they are stored: every case of `codes`", async () => {
+    assert.ok(code.codes.length >= 3);
+    for (const c of code.codes) assert.equal(hex(await codeHash(bytes(c.code))), c.codeHash, c.name);
 });

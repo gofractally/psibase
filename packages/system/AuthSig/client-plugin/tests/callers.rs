@@ -126,17 +126,23 @@ fn list_on_one_page(field: &str) -> (Vec<String>, Vec<Vec<u8>>) {
     (accounts, pages)
 }
 
-/// The node's list of checkers, as a node answers it: 16 bytes an entry
-/// (the ids are those of doc/consensus/vectors/code-id.json).
+/// The node's list of checkers, as a node answers it: 40 bytes an entry
+/// (the hashes are those of doc/consensus/vectors/checkers.json).
 fn checkers() -> Vec<u8> {
     [
-        ("verify-k1", "93a44bbb96c75121"),
-        ("verify-r1", "98a79e4eef215b72"),
+        (
+            "verify-k1",
+            "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+        ),
+        (
+            "verify-r1",
+            "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+        ),
     ]
     .iter()
-    .flat_map(|(account, id)| {
+    .flat_map(|(account, hash)| {
         let number = AccountNumber::from_text(account).unwrap().value;
-        [number.to_le_bytes().to_vec(), unhex(id)].concat()
+        [number.to_le_bytes().to_vec(), unhex(hash)].concat()
     })
     .collect()
 }

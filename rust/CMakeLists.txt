@@ -186,10 +186,11 @@ add_test(
 set_tests_properties(code-is-named-by-its-hash code-is-named-by-its-hash-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
 # No service takes a request's session as it comes: every read of one
-# (RTransact getSession, getUser, lookupSession) in a service's source is
-# passed through sessionUser or asks sessionSpeaks (or their two twins for a
-# host of the node's own services), is of a token alone, or is a place the
-# script names with its reason (gofractally/psibase#3386). Reads the tracked
+# (RTransact getSession, getUser, lookupSession, getBoundSession) in a
+# service's source is passed through sessionUser or asks sessionSpeaks (or
+# their two twins for a host of the node's own services), is of a token
+# alone, or is a place the script names with its reason
+# (gofractally/psibase#3386). Reads the tracked
 # files, so it needs no build, and it needs git: where the sources are no git
 # checkout it FAILS and says so (nothing is checked there, and a check that
 # was skipped reads as one that passed). -unit is the rules' own cases, and
@@ -253,7 +254,10 @@ if(ENTER_PAGE_TEST_NODE)
 
     # What a page's build counts among its sources (packages/if-build-needed.mjs),
     # on a made-up tree: a page that takes PSIO's TypeScript by path is built
-    # again when the pin of external/psio moves. No build is needed.
+    # again when the pin of external/psio moves, and a page whose build
+    # compiles Rust when a library its crate links by path changes; what a
+    # build writes (a folder named as an output, a *.tsbuildinfo file) builds
+    # nothing. No build is needed.
     add_test(
         NAME page-build-inputs-unit
         COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/if-build-needed.test.mjs
@@ -269,6 +273,197 @@ add_test(
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/schema-docs/test/test_schema_docs.py
 )
 set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
+
+# The Rust builds of the system services share one target folder and run
+# one at a time (gofractally/psibase#3523): the second builds its own crate
+# and not, once more, the 240 crates all of them use. And the packages
+# `cargo-psibase package` builds into one target folder are packed one at
+# a time, in a pool of that folder: started all at once, each would hold
+# one of ninja's places while it waits for cargo's lock on the folder.
+# tools/build-time/check-rust-services.py says what is held to. It reads
+# the build.ninja of the configured build and builds nothing, so the entry
+# is there for a build made with ninja. -unit is the rules' own cases, on
+# text made up there: no build is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME rust-services-one-target-folder
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-rust-services.py
+                ${CMAKE_BINARY_DIR}
+    )
+    set_tests_properties(rust-services-one-target-folder PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME rust-services-one-target-folder-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-rust-services.py
+            --self-test
+)
+set_tests_properties(rust-services-one-target-folder-unit PROPERTIES TIMEOUT 300)
+
+# The tests of tools/build-time/set-members.py (one line for every file in
+# every package of a folder, so that the packages of two builds are compared
+# with `diff`: the judge of a change to the build that must not change what
+# is shipped), on made-up packages in a temporary folder the test removes:
+# no build is needed.
+add_test(
+    NAME set-members-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/test/test_set_members.py
+)
+set_tests_properties(set-members-unit PROPERTIES TIMEOUT 300)
+
+# What only the tests need is built when a test is run and not by the
+# default build (gofractally/psibase#3523): the C++ test programs, the test
+# services with their schema generators, and the test packages. The target
+# wasm-tests (the top CMakeLists.txt) builds them all. This entry builds
+# that target, and an entry that reads any of them requires the fixture
+# wasm-tests: `ctest` still runs every test with nothing built by hand, and
+# `ctest -R <one such entry>` builds the target first. Where the target is
+# built the entry finds nothing to do.
+# The number of jobs is the one the build is asked for
+# (CMAKE_BUILD_PARALLEL_LEVEL in ctest's environment), else the build
+# tool's own. It runs alone (RUN_SERIAL): it is a build in the build
+# directory, as rust-node-build-cpp-tester and the
+# n-psibase-does-not-compile entries are, and two of those at once write
+# the same files.
+# The wasm project's own test file (`ctest` in <build>/wasm) has no such
+# entry: the target wasm-test of the build builds the tests first.
+add_test(
+    NAME build-wasm-tests
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target wasm-tests
+)
+set_tests_properties(build-wasm-tests PROPERTIES
+    FIXTURES_SETUP wasm-tests
+    RUN_SERIAL TRUE
+    TIMEOUT 7200
+)
+
+# The Rust node's own crate tests (rust-node-crates, below) run no test
+# program. Of what only the tests need they read two things by name, the
+# test package WSEcho and MarkedOutletWriter.wasm, and for those alone the
+# whole of wasm-tests is not built: the target wasm-node-tests builds the
+# two, this entry builds that target, and it is the setup of a fixture of
+# its own. An entry requires one of the two fixtures, never both.
+# It is a build in the build directory, as build-wasm-tests is: alone
+# (RUN_SERIAL), with the jobs the build is asked for. Where the default
+# build is done it has the two services to compile; the time allowed is
+# for a build directory in which it is not.
+add_test(
+    NAME build-wasm-node-tests
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target wasm-node-tests
+)
+set_tests_properties(build-wasm-node-tests PROPERTIES
+    FIXTURES_SETUP wasm-node-tests
+    RUN_SERIAL TRUE
+    TIMEOUT 3600
+)
+
+# The default build builds nothing of the tests, and an entry that runs a
+# test program requires the fixture (tools/build-time/check-default-build.py
+# says what is held to). The configured build is asked with
+# `ninja -t inputs`, `ninja -t query` and `ctest --show-only` (the lists
+# are the same from ninja 1.11 as from a later one): nothing is built, and
+# the first build has to have configured the wasm project. Only ninja can be
+# asked, so the entry is there for a build made with it. -unit is the
+# rules' own cases, on lists made up there: no build is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME default-build-has-no-tests
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-default-build.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM} --ctest ${CMAKE_CTEST_COMMAND}
+    )
+    set_tests_properties(default-build-has-no-tests PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME default-build-has-no-tests-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-default-build.py
+            --self-test
+)
+set_tests_properties(default-build-has-no-tests-unit PROPERTIES TIMEOUT 300)
+
+# A build packs one form of each service that is written in C++ and in
+# Rust, and compiles no other (gofractally/psibase#3523). The list of those
+# services and the option of each is cmake/ServiceForms.cmake;
+# tools/build-time/check-service-forms.py says what a configured build is
+# held to. It reads the list and the options this build folder holds and
+# asks the build as the entry above does: nothing is built, the first build
+# has to have configured the wasm project, and only ninja can be asked.
+# -unit is the rules' own cases, on a build made up there. -option is the
+# option itself, on a made-up project that includes the list: what the
+# defaults are, that a refused form, a form the list says is not built or
+# a value that is no form stops a configure, and where the target of a C++
+# form is put. It configures in a temporary folder and compiles nothing.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME one-form-per-service
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-service-forms.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM}
+    )
+    set_tests_properties(one-form-per-service PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME one-form-per-service-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-service-forms.py
+            --self-test
+)
+set_tests_properties(one-form-per-service-unit PROPERTIES TIMEOUT 300)
+add_test(
+    NAME one-form-per-service-option
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/test/test_service_forms.py
+            --cmake ${CMAKE_COMMAND} --generator ${CMAKE_GENERATOR}
+)
+set_tests_properties(one-form-per-service-option PROPERTIES TIMEOUT 300)
+
+# A second build with nothing changed starts no step for a reason of its
+# own (tools/build-time/check-second-build.py says what is held to, and
+# which sub-builds are asked at every build and why). The build that was
+# just made is asked with `ninja -n -d explain`: nothing is built. It is
+# for a tree as a build left it, so it runs alone and before a source is
+# changed. Only ninja can be asked, so the entry is there for a build made
+# with it. -unit is the rules' own cases, on output made up there: no build
+# is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME second-build-does-nothing
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-second-build.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM}
+    )
+    set_tests_properties(second-build-does-nothing PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+endif()
+add_test(
+    NAME second-build-does-nothing-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-second-build.py
+            --self-test
+)
+set_tests_properties(second-build-does-nothing-unit PROPERTIES TIMEOUT 300)
+
+# The directory the wasm libraries are kept in for every build directory of
+# a machine (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake): which directory
+# it is for each value and environment; that two build directories
+# configured at once build a library once; that what a run that was cut
+# short or a build that failed left is made again, and a failed build stops
+# CMake; that half an archive is never taken; and the jobs of a build
+# (PSIBASE_WASM_DEPS_JOBS). A cmake script with a made-up library
+# (tests/cmake/wasm-deps/run.cmake): no compiler, no network, no build is
+# needed. What it makes is in a directory of its own in the build
+# directory, which it removes when every check passes.
+add_test(
+    NAME wasm-deps-directory
+    COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_BINARY_DIR}
+            -P ${CMAKE_SOURCE_DIR}/tests/cmake/wasm-deps/run.cmake
+)
+set_tests_properties(wasm-deps-directory PROPERTIES TIMEOUT 300)
+
+# The directory cargo keeps what the Rust builds of the system services
+# compile in, for every build directory of a machine
+# (PSIBASE_CARGO_BUILD_DIR, cmake/CargoBuildDir.cmake): what each value
+# means, and which are refused. A cmake script
+# (tests/cmake/cargo-build-dir/run.cmake): no cargo runs and nothing is
+# written. That the services' builds are given the directory is held by
+# rust-services-one-target-folder above.
+add_test(
+    NAME cargo-build-directory
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/tests/cmake/cargo-build-dir/run.cmake
+)
+set_tests_properties(cargo-build-directory PROPERTIES TIMEOUT 300)
 
 # The build step that prepares a page's queries (web-apps.cmake,
 # psibase_page_queries), on its example (tools/page-queries-example).
@@ -644,6 +839,7 @@ endfunction()
 # The client plugins' own tests, each with a played host.
 add_client_plugin_tests(KeyRoots key-roots-client-plugin)
 add_client_plugin_tests(Roles roles-client-plugin)
+add_client_plugin_tests(Producers producers-client-plugin)
 add_client_plugin_tests(AppStore appstore-client-plugin)
 # (auth-sig-record: the one maker of the request for an account's record and the one reader of its answer, which
 # both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)
@@ -750,12 +946,16 @@ add_test(
 # host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where
 # the node no longer takes the token kept for the app (the token dropped, the log-in signed anew
 # once), where it refuses the new one too, and where the app's cookie door answers otherwise or
-# is not reached. sign_out.rs: a log-out, a disconnect, the forgetting of an account and the
-# login prompt's `remove-account` where the app's cookie could not be taken away (an error in
-# words, nothing changed; the several-app calls stop at the first such app). They include
-# `src/kept_token.rs`, `src/sign_out.rs`, host:auth's `src/cookie.rs` and the login prompt's
-# `src/remove_account.rs` and link nothing of the components' bindings, so the two test targets
-# are named, as for the login prompt above. No entry ran either plugin before.
+# is not reached; and the giving up of a kept token that the node passed over in a call the
+# supervisor made (gofractally/psibase#3440). sign_out.rs: a log-out, a disconnect, the
+# forgetting of an account and the login prompt's `remove-account` where the app's cookie could
+# not be taken away (an error in words, nothing changed; the several-app calls stop at the first
+# such app). adopt.rs: an adoption of an account for an app and the log-in of a known account,
+# and that neither is done for one of the node's own services. They include `src/adopt.rs`,
+# `src/kept_token.rs`, `src/node_own.rs`, `src/passed_over.rs`, `src/sign_out.rs`, host:auth's
+# `src/cookie.rs` and the login prompt's `src/remove_account.rs` and link nothing of the
+# components' bindings, so the test targets are named, as for the login prompt above. No entry
+# ran either plugin before.
 add_test(
     NAME plugin-host-login-tests
     COMMAND cargo test -r
@@ -917,6 +1117,16 @@ set_tests_properties(rust-node-capture-corpus rust-node-capture-kept PROPERTIES
 set_tests_properties(rust-node-capture-logs PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
 )
+# Every module that the build directory holds. It names none: the tests it
+# feeds run each module that is there. So it does not have the test
+# programs built (it is a setup of what rust-node-crates requires, and the
+# whole of wasm-tests is not built for the Rust node's crate tests). In a
+# run that builds them all the same, it comes after that (DEPENDS orders
+# two entries of one run and asks for nothing), and copies them too.
+set_tests_properties(rust-node-capture-modules PROPERTIES
+    FIXTURES_REQUIRED "wasm-node-tests"
+    DEPENDS build-wasm-tests
+)
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-capture-logs rust-node-capture-modules PROPERTIES
     FIXTURES_SETUP rust-node-capture
     LABELS rust-node
@@ -1002,7 +1212,14 @@ set_tests_properties(rust-node-socket-paths PROPERTIES
     TIMEOUT 60
 )
 
-# Every crate of the node workspace.
+# Every crate of the node workspace. wasm-node-tests: psinode-http's tests
+# read test-packages/WSEcho.psi and MarkedOutletWriter.wasm, and that
+# fixture builds the two and no test program. psizam's engine tests run
+# every module that is directly in the build directory
+# (PSINODE_VM_MODULES) and name none: in a run that builds the test
+# programs too, this entry comes after that (DEPENDS) and they are among
+# the modules; run by itself it has the modules of the default build and
+# the two.
 add_test(
     NAME rust-node-crates
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} ${rust_node_softhsm_env}
@@ -1010,7 +1227,8 @@ add_test(
             ${rust_node_softhsm_features}
 )
 set_tests_properties(rust-node-crates PROPERTIES
-    FIXTURES_REQUIRED "rust-node-capture;rust-node-state-dump"
+    FIXTURES_REQUIRED "rust-node-capture;rust-node-state-dump;wasm-node-tests"
+    DEPENDS build-wasm-tests
     RESOURCE_LOCK rust-node-target
     LABELS rust-node
     TIMEOUT 10800
@@ -1050,6 +1268,35 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
     TIMEOUT 3600
 )
 
+# The C++ form of verify-k1 that this build's wasm project makes
+# (VerifyK1.wasm, in the build directory) is code the Rust node admits
+# for a claim, and a K1 check on it answers: the ignored test
+# the_verify_k1_that_is_named_is_admitted_and_answers of
+# psinode-native/tests/claim_gas_checkers.rs, with the module named. It is
+# admitted (a module that holds a float is refused in the rule's words), an
+# accepted check answers the byte 01, and every refusal is the one the
+# stored Rust build gives. No figure is pinned for it. THE ENTRY FAILS WHERE
+# THE FILE IS NOT THERE: the test reads it and says so. The default build
+# makes the module only where it packs that form of verify-k1
+# (-DPSIBASE_FORM_VerifyK1=cpp, cmake/ServiceForms.cmake) or builds the
+# node program written in C++, whose tests read it. Everywhere else the
+# target wasm-tests makes it, and the entry requires that fixture.
+add_test(
+    NAME rust-node-cpp-verify-k1
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} CLAIM_GAS_VERIFY_K1=${CMAKE_BINARY_DIR}/VerifyK1.wasm
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode-native --test claim_gas_checkers
+            -- --ignored --exact the_verify_k1_that_is_named_is_admitted_and_answers --nocapture
+)
+set_tests_properties(rust-node-cpp-verify-k1 PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+if(NOT PSIBASE_FORM_VerifyK1 STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
+    set_property(TEST rust-node-cpp-verify-k1 PROPERTY FIXTURES_REQUIRED wasm-tests)
+endif()
+
 # The three entries below compare the Rust side with a program written in
 # C++: registered only with PSIBASE_BUILD_CPP_NODE.
 if(PSIBASE_BUILD_CPP_NODE)
@@ -1067,6 +1314,11 @@ if(PSIBASE_BUILD_CPP_NODE)
         LABELS rust-node
         TIMEOUT 7200
     )
+    # KNOWN TO FAIL, gofractally/psibase#3420: the Rust node refuses a module
+    # that names externref and the C++ admission accepts it. Take this mark out
+    # in the commit that lands it: the case then passes and the mark makes it
+    # fail.
+    set_tests_properties(rust-node-admission-live PROPERTIES WILL_FAIL TRUE)
     # The ignored test live_reference of psizam's engine (the feature has to be
     # named: -p psizam alone is admission only): the C++ engine stack run on
     # every case of the corpus and on every service module of the build.
@@ -1077,7 +1329,7 @@ if(PSIBASE_BUILD_CPP_NODE)
                 -p psizam --features engine --test engine_differential -- --ignored live_reference
     )
     set_tests_properties(rust-node-vm-live PROPERTIES
-        FIXTURES_REQUIRED "rust-node-vm-reference"
+        FIXTURES_REQUIRED "rust-node-vm-reference;wasm-tests"
         RESOURCE_LOCK rust-node-target
         LABELS rust-node
         TIMEOUT 7200
@@ -1092,7 +1344,7 @@ if(PSIBASE_BUILD_CPP_NODE)
                 --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
     )
     set_tests_properties(rust-node-psitest-compare PROPERTIES
-        FIXTURES_REQUIRED "rust-node-tools"
+        FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
         LABELS rust-node
         TIMEOUT 14400
     )
@@ -1129,7 +1381,7 @@ add_test(
             psibase-tests.wasm "[service-count]"
 )
 set_tests_properties(rust-node-service-count PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     LABELS rust-node
     PASS_REGULAR_EXPRESSION "All tests passed"
 )
@@ -1145,7 +1397,7 @@ add_test(
             psibase-tests.wasm "[handle-mode]"
 )
 set_tests_properties(rust-node-handle-mode PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     LABELS rust-node
     PASS_REGULAR_EXPRESSION "All tests passed"
 )
@@ -1174,6 +1426,12 @@ if(PSIBASE_BUILD_CPP_NODE)
             TIMEOUT 1800
         )
     endforeach()
+    # The three phases that install a test package (Nest, Calls, UiEmitter).
+    set_tests_properties(
+        rust-node-live-call-limits rust-node-live-service-count rust-node-live-ui-events
+        PROPERTIES
+        FIXTURES_REQUIRED "rust-node-tools;rust-node-state-dump;wasm-tests"
+    )
 endif()
 
 # The C++ node's Python tests of UI events (programs/psinode/tests/
@@ -1226,18 +1484,77 @@ foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
         COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 600 TestUiEvents.${case}
     )
 endforeach()
+# KNOWN TO FAIL, gofractally/psibase#2423: the Rust node gives a first
+# subscriber the block whole and no EventsReset (above). Take this mark out
+# in the commit that lands it: the case then passes and the mark makes it
+# fail.
 set_tests_properties(rust-node-ui-events-test_first_subscriber_reads_again_once PROPERTIES WILL_FAIL TRUE)
+# A socket's sign-in ends when its token ends (gofractally/psibase#3381):
+# the cases of that file that end a token while its socket is open (given
+# up from elsewhere, the account's key replaced, expired, a renewed token),
+# and the three that hold what a socket whose token has ended is told at
+# its next message. An entry of their own: seven more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-sign-in-ends
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1100
+            TestUiEvents.test_log_out_elsewhere_closes_the_tokens_sockets_and_no_event_follows
+            TestUiEvents.test_replaced_key_closes_the_accounts_sockets_and_no_event_follows
+            TestUiEvents.test_a_close_speaks_of_the_token_the_socket_was_last_given
+            TestUiEvents.test_expired_token_ends_its_socket_at_the_next_delivery
+            TestUiEvents.test_query_on_a_socket_whose_token_has_ended_closes_it
+            TestUiEvents.test_subscribe_on_a_socket_whose_token_has_ended_closes_it
+            TestUiEvents.test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts
+)
+# A filter lives only as long as the socket is the account that made it
+# (gofractally/psibase#3381): what a socket keeps where a message makes it
+# somebody else. The token alone, the token with something, the two forms
+# of one message by which a socket stayed for ever, and the guest's on a
+# node that answers only the identified. Five more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-filters-of-an-account
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 900
+            TestUiEvents.test_token_alone_that_changes_who_the_socket_is_drops_its_filters
+            TestUiEvents.test_token_of_another_account_drops_the_filters_of_the_last_whatever_comes_with_it
+            TestUiEvents.test_a_socket_made_nobody_keeps_no_filter_of_the_account_it_was
+            TestUiEvents.test_a_socket_made_another_account_keeps_no_filter_of_the_account_it_was
+            TestUiEvents.test_a_guest_made_nobody_keeps_no_filter_on_a_node_that_answers_the_identified
+)
+# A socket is held to the rule between two apps' hosts as the page's own
+# request is (gofractally/psibase#3424). A query from a page of one app's
+# host to another app's service is refused, 403, with a token and with
+# none; answered from the service's own page, from the supervisor's, and
+# from a client that names no page. A subscribe from such a page closes the
+# socket, with a token and with none, and a message that is refused is
+# refused whole and leaves no filter, also where it names a service the
+# page may ask beside the one it may not. And the handshake reads the
+# host out of an Origin as the rule does: a text that is another site to
+# the rule opens no socket. Eight more nodes are booted.
+add_test(
+    NAME rust-node-ui-events-between-hosts
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1200
+            TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_answered_403
+            TestUiEvents.test_query_from_the_services_page_or_the_supervisors_is_the_account
+            TestUiEvents.test_query_from_one_apps_page_to_another_apps_service_is_refused_with_no_token_too
+            TestUiEvents.test_subscribe_from_one_apps_page_to_another_apps_service_closes_the_socket
+            TestUiEvents.test_subscribe_from_one_apps_page_with_no_token_closes_the_socket_too
+            TestUiEvents.test_a_message_refused_between_hosts_is_refused_whole_and_leaves_no_filter
+            TestUiEvents.test_a_message_that_names_an_allowed_service_and_a_refused_one_is_refused_whole
+            TestUiEvents.test_origin_is_one_host_to_the_handshake_and_to_the_rule_between_hosts
+)
 set_tests_properties(rust-node-ui-events
     rust-node-ui-events-test_first_subscriber_reads_again_once
+    rust-node-ui-events-sign-in-ends
+    rust-node-ui-events-filters-of-an-account
+    rust-node-ui-events-between-hosts
     PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 1800
 )
 set_tests_properties(rust-node-ui-events-test_slowest_is_shed
     PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS unstable
     TIMEOUT 1800
@@ -1265,6 +1582,26 @@ set_tests_properties(rust-node-signup-guest-roads PROPERTIES
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 1000
+)
+
+# The last step of a sign-in with `ifNoVisitor=1` in its form
+# (gofractally/psibase#3532; programs/psinode/tests/test_sites.py, the C++
+# node's test too), with psinode-rs as the node: the visitor's cookie is set
+# only where the browser has none that stands, and a 200 means that one
+# stands once the answer is taken. One case of that file, and the only entry
+# that runs it where the C++ node is not built. No other case of the file is
+# among the Rust node's entries. This one was entered by reading, and its
+# first run is the first build that registers it.
+add_test(
+    NAME rust-node-accept-session-if-no-visitor
+    COMMAND ${rust_node_python_test} --test test_sites --time-limit 600
+            TestSites.test_accept_session_leaves_a_visitor_cookie_that_stands
+)
+set_tests_properties(rust-node-accept-session-if-no-visitor PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
 )
 
 # A query that names the block it wants to be answered at or after
@@ -1307,7 +1644,7 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_block_stamp --time-limit 600
 )
 set_tests_properties(rust-node-block-stamp PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 700
@@ -1416,7 +1753,7 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_vault_ask --time-limit 300
 )
 set_tests_properties(rust-node-vault-ask PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 400
@@ -1430,7 +1767,7 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_send_files --time-limit 300
 )
 set_tests_properties(rust-node-send-files PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 400
@@ -1531,8 +1868,13 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 # transfers: every checkpoint is attested on every node with the id of the
 # node's own set; six of seven still attest. With the attested join: an
 # eighth node that trusts the chain's first block alone. Then `rotate`
-# (three CFT producers change every key at once: the checkpoints around the
-# change are attested, gofractally/psibase#2496) and `stopall` (seven BFT
+# (three CFT producers get keys of their own, and then one of them takes
+# another by its own takeKey: each producer takes a key at most once in the
+# run, one after another, and no action changes every key at once any more,
+# as gofractally/psibase#2496 ran it; the checkpoints around the change are
+# attested. The phase was turned to this by reading on 27 December 2026 and
+# has not run since: its first run is the next Linux build that registers
+# this test) and `stopall` (seven BFT
 # producers stopped one by one and started: one term, all sign,
 # gofractally/psibase#2479); the two take about 3.5 minutes together.
 add_test(

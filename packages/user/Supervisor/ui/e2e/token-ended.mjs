@@ -21,8 +21,9 @@
 //       BROWSER'S OWN REQUEST carried: `/common/whoami` with the token alone (the status, who the node names, and the
 //       `WWW-Authenticate` header, as sent), and a socket to the events service that says the token and nothing else
 //       (the close's code and reason, as sent). Both before the keys change (the token is a session) and after.
-//       The message is packed by the tree's own records (src/live/psio.ts) with the build's psio; nothing is packed
-//       by hand. THE TOKEN IS NEVER PRINTED AND IS KEPT IN NO FILE: a line says where it was read and how long it is.
+//       The message is packed by the tree's own records (src/host/codec.ts, which the supervisor's hosts pack with)
+//       with the build's psio; nothing is packed by hand. THE TOKEN IS NEVER PRINTED AND IS KEPT IN NO FILE: a line
+//       says where it was read and how long it is.
 //       WHAT THE PLAIN REQUEST IS ANSWERED, as this walk first found it on a node: with a token that has ended,
 //       `/common/whoami` is answered 200, NAMING NOBODY, with the challenge `Bearer error="invalid_token"`. The name
 //       and the challenge are held; the status is told and held by nothing.
@@ -31,22 +32,22 @@
 //       host always listens to), then ONE QUERY as a host sends one: a message of its own, under a number, with NO
 //       TOKEN in it (the account's signing key, asked of `auth-sig`'s `/graphql`: the query this walk asks by a
 //       plain request too). Before the keys change that socket is LEFT OPEN; after they changed, one more query is
-//       asked on it: what a host's live socket is told at its next query. The same records pack it (host/codec.ts
-//       declares them once more, for the worker).
+//       asked on it: what a host's live socket is told at its next query. The same records pack it.
 //       THE 401 THE EVENTS SERVICE GIVES A REFUSED QUERY, as the status of that query's result under its number
 //       (packages/local/XEvents XEvents.hpp `tokenNotTakenStatus`), IS NOT ON A HOST'S ROADS. BY READING
 //       (XEvents.cpp `refuseTokenNotTaken`) the node answers so only a message that carries the refused token AND a
 //       query. A host sends no such message: its token goes in the first request, which has no query, and its
 //       queries carry none. So on a host's roads the node's answer is the close, 4401.
-//       TWO MORE SOCKETS OF THE INSTRUMENT'S SPEAK AS THE HOME PAGE'S FEED DOES (src/live/socket.ts), whose message
-//       has both, in the feed's shapes and in no other: a connection's first message (the token it is admitted
-//       with, and the filter of the node's block event: the record a host's first request is, member for member),
-//       and AN APP'S QUERY: THE TOKEN AND THE QUERY IN ONE MESSAGE, under a number. The same records pack them.
-//       WHAT IS THE WALK'S THERE AND NOT THE FEED'S: which query (the feed sends what an app's plugin asked for, to
-//       that app's own service, with the user's token FOR THAT APP; the walk asks the one query it asks everywhere,
-//       of `auth-sig`, with the token it read), and under which number it asks again (the feed asks again under a
-//       NEW number, live/apps.ts `tokenRefused`; the walk asks again UNDER THE SAME: the road of a client that
-//       renews its sign-in and repeats its query on the connection it has).
+//       TWO MORE SOCKETS OF THE INSTRUMENT'S SEND THE TOKEN WITH A QUERY, IN ONE MESSAGE. THE SUPERVISOR SENDS ITS
+//       TOKEN IN A MESSAGE THAT HAS NO QUERY: its hosts in a connection's first request, with the filters
+//       (host/events.ts `opened`), a page's own events alone (own-events.ts `ask`). The node has a rule of its own
+//       for a token that comes WITH a query (packages/local/XEvents XEvents.hpp, "WHO A SOCKET IS, AND WHAT BECOMES
+//       OF A TOKEN", 3, 4 and 7), and this walk holds the node's answer to that message. What these two sockets
+//       send: a connection's first message (the token it is admitted with, and the filter of the node's block
+//       event: the record a host's first request is, member for member), and A QUERY WITH ITS TOKEN: THE TOKEN AND
+//       THE QUERY IN ONE MESSAGE, under a number. The same records pack them. The query is the one this walk asks
+//       everywhere, of `auth-sig`, with the token it read, and it is asked again UNDER THE SAME NUMBER: the road of
+//       a client that renews its sign-in and repeats its query on the connection it has.
 //       ONE is opened while the token is a session (step 1: its first message and one query, the token in both) and
 //       LEFT OPEN; after the keys changed the query is asked on it with the ENDED token (step 4), and again under
 //       the same number with a token the node takes: in step 4 with the SECOND BROWSER'S, where the node takes
@@ -101,8 +102,8 @@
 //      account. HELD, before the keys change, by the instrument: the node names the account for the token, sends no
 //      challenge, and does not close the socket that said it (one bounded look, SOCKET_LOOK_MS); and the socket
 //      that speaks as a host does is told it is subscribed, has its query answered 200 under its number, and is not
-//      closed; and the socket that speaks as the feed does has the query that came in one message with the token
-//      answered 200 under its number, and is not closed (it is left open).
+//      closed; and the socket that sends its token with its query has that query answered 200 under its number, and
+//      is not closed (it is left open).
 //   2  in the second browser "Sign out other devices" changes the keys. HELD: the chain has another signing key.
 //   3  THE FIRST BROWSER, NOTHING PRESSED: ONE look of QUIET_LOOK_MS. A WAIT FOR SOMETHING THAT, BY READING, DOES NOT
 //      COME (the node closes no socket by its own clock, and a filter the socket has goes on: XEvents.hpp). TOLD.
@@ -112,10 +113,10 @@
 //      that new socket was told before its close; and, of THE SOCKET LEFT OPEN SINCE STEP 1, whether it is still
 //      open, what it was sent since the keys changed, and what the node does with one query alone on it (the ground
 //      of gofractally/psibase#3381: nothing of it is held, and step 5 says why). TOLD AS WELL: whom the node names
-//      for the newest token the SECOND browser's requests carried; and, of THE FEED'S SOCKET LEFT OPEN SINCE STEP 1,
-//      whether it is still open, what it was sent since the keys changed, and what the node answers the query
-//      asked on it IN ONE MESSAGE WITH THE ENDED TOKEN (and, where the second browser's token is one the node
-//      takes, the same number asked again with that token).
+//      for the newest token the SECOND browser's requests carried; and, of THE SOCKET THAT SENT ITS TOKEN WITH ITS
+//      QUERY, LEFT OPEN SINCE STEP 1, whether it is still open, what it was sent since the keys changed, and what
+//      the node answers the query asked on it IN ONE MESSAGE WITH THE ENDED TOKEN (and, where the second browser's
+//      token is one the node takes, the same number asked again with that token).
 //   5  WHAT THE LIVE PAGE IS STILL SENT (gofractally/psibase#3381), ALL TOLD, NOTHING HELD. A third person signs up
 //      in a third browser and sends the account 1 of the network's token from the wallet's Send form, with a memo
 //      of the walk's own. The first browser is not touched. One look of FEED_LOOK_MS at it: the frames the node
@@ -142,13 +143,13 @@
 //      taken to the sign-in page already), then what that page offers. HELD: Home is the account's with ANOTHER
 //      token (the two are compared here and neither is printed), and the node names the account for the new one.
 //      TOLD: what the sign-in page showed, what was done there, where the tab is afterwards.
-//   8  THE FEED'S ROAD, BY THE INSTRUMENT, on a NEW socket that speaks as the feed does, admitted with the new token:
+//   8  THE TOKEN WITH THE QUERY, BY THE INSTRUMENT, on a NEW socket, admitted with the new token:
 //      the query in one message with the ENDED token, then the same number again in one message with the new token,
 //      then one look of FEED_STAY_MS with nothing sent (a wait for a close that, by reading, does not come). HELD:
 //      the first is answered 401 under its number and the socket is not closed; the second is answered 200 under
 //      the same number; the socket is not closed at the look's end. TOLD: what else that socket was sent; and, on
-//      the feed's socket left open since step 1 where step 4 did not ask it again, the number of step 4 again with
-//      the new token, and whether that socket is open at the end.
+//      the socket of that kind left open since step 1 where step 4 did not ask it again, the number of step 4 again
+//      with the new token, and whether that socket is open at the end.
 //
 // A HOST THAT SAYS "live" AS THE ACCOUNT AFTER THE SESSION WAS SAID TO BE OVER (step 6 tells how often). BY READING:
 // Home, nobody's from then on, frames the wallet's page again and tells it "no supervisor" (Home ui arrive.ts
@@ -214,7 +215,7 @@ const AFTER_LOOK_MS = 60000;
 const TOLD_MOST = 60;
 /** The instrument: how long its own socket is watched for a close after it said the token. */
 const SOCKET_LOOK_MS = 8000;
-/** Step 8: how long a feed's socket is watched, nothing sent, after its last answer (a wait for a close that, by reading, does not come). */
+/** Step 8: how long the new socket that sent the token with the query is watched, nothing sent, after its last answer (a wait for a close that, by reading, does not come). */
 const FEED_STAY_MS = 3000;
 /** How many hold lines a whole walk makes: 8 in step 1, 1 in step 2, 5 in step 4, 1 and the open line's two wrong lists in step 6, 2 in step 7, 4 in step 8. */
 const HOLDS_WHOLE = 23;
@@ -227,15 +228,22 @@ const CHALLENGE = 'Bearer error="invalid_token"';
 /** The words of Home's bar where nobody is signed in (Home ui arrive.ts `SIGN_CALL`). */
 const SIGN_CALL = "Sign in";
 
-// THE RECORDS OF THE EVENTS SOCKET, AS THE TREE DECLARES THEM (src/live/psio.ts `declare`), with the build's psio.
+// THE RECORDS OF THE EVENTS SOCKET, AS THE TREE DECLARES THEM (src/host/codec.ts `socketCodec`: what the
+// supervisor's hosts pack with), with the build's psio. That file names psio by ONE import, of the source
+// the build fetches; the walk takes the file's text and gives that one import the build's psio. Where the
+// import does not stand there exactly once, nothing is started. NOT RUN (written by reading).
 const psioDir = process.env.PSIO_JS ?? (process.env.PSIBASE ? path.resolve(process.env.PSIBASE, "../../../build/psio-js") : undefined);
 if (!psioDir || !fs.existsSync(path.join(psioDir, "dist/index.js"))) {
     console.error(`token-ended.mjs: the build's psio is not at ${psioDir ?? "(PSIO_JS and PSIBASE are both unset)"}/dist/index.js: the walk packs its one message with it. Nothing was started.`);
     process.exit(2);
 }
-const records = `${stripTypeScriptTypes(fs.readFileSync(path.join(here, "../src/live/psio.ts"), "utf8"))}\nexport { declare };`;
-const { declare, BLOCK_EVENT_BIT, KIND_UI } = await import(`data:text/javascript;base64,${Buffer.from(records).toString("base64")}`);
-const codec = declare(await import(pathToFileURL(path.join(psioDir, "dist/index.js")).href));
+const PSIO_SOURCE = '"../../../../../../external/psio/js/src/index"';
+const recordsText = stripTypeScriptTypes(fs.readFileSync(path.join(here, "../src/host/codec.ts"), "utf8")).split(PSIO_SOURCE);
+if (recordsText.length !== 2) {
+    console.error(`token-ended.mjs: src/host/codec.ts names psio ${recordsText.length - 1} time(s) as ${PSIO_SOURCE}, where the walk expects once: it cannot give the records the build's psio. Nothing was started.`);
+    process.exit(2);
+}
+const { socketCodec: codec, BLOCK_EVENT_BIT, KIND_UI } = await import(`data:text/javascript;base64,${Buffer.from(recordsText.join(JSON.stringify(pathToFileURL(path.join(psioDir, "dist/index.js")).href))).toString("base64")}`);
 
 // WHAT A HOST SAYS ON ITS SOCKET, IN THE SHAPES host/events.ts SENDS AND NO OTHER (the instrument's second socket):
 //   - EVERY CONNECTION'S FIRST REQUEST (`opened`): who everything after is read as, and one filter for each service
@@ -254,20 +262,19 @@ const SUB_LATER = 2;
 const hostFirst = (token) => Array.from(codec.pack({ token, subscribe: [{ service: accountNumber(TRANSACT), mask: BLOCK_EVENT_BIT, kinds: KIND_UI }] }));
 const hostQuery = (sub, name) => Array.from(codec.pack({ query: { sub, service: accountNumber(KEY_SERVICE), target: "/graphql", body: keyQuery(name) } }));
 
-// WHAT THE HOME PAGE'S FEED SAYS ON ITS SOCKET, IN THE SHAPES src/live/socket.ts SENDS AND NO OTHER (the
-// instrument's feed sockets):
-//   - A CONNECTION'S FIRST MESSAGE (`connect`, at its opening): the token the socket is admitted with, and the
-//     filter of the node's block event. It is the record a host's first request is, member for member.
-//   - AN APP'S QUERY (`query`): THE TOKEN AND THE QUERY IN ONE MESSAGE: a number, the service's number, a target and
-//     a body. (`mask` and `kinds`, which a plugin may leave out, are left out: live/plugin-output.ts `checkRequest`.)
-// The header says what of it is the walk's and not the feed's: which query, and the number it is asked again under.
+// THE `feed` NAMES BELOW ARE THE INSTRUMENT'S SOCKETS THAT SEND THE TOKEN WITH A QUERY, and what they send:
+//   - A CONNECTION'S FIRST MESSAGE (at its opening): the token the socket is admitted with, and the filter of the
+//     node's block event. It is the record a host's first request is, member for member.
+//   - A QUERY WITH ITS TOKEN: THE TOKEN AND THE QUERY IN ONE MESSAGE: a number, the service's number, a target and
+//     a body. (No `mask` and no `kinds`: host/codec.ts `pack` gives a query neither.)
+// The header says which query it is, and the number it is asked again under.
 const feedFirst = hostFirst;
 const feedQuery = (token, sub, name) => Array.from(codec.pack({ token, query: { sub, service: accountNumber(KEY_SERVICE), target: "/graphql", body: keyQuery(name) } }));
-/** The numbers the feed's queries go under: at the kept socket's opening; on the kept socket with the ended token AND AGAIN with a token the node takes; the same two on the new socket. */
+/** The numbers the queries that come with their token go under: at the kept socket's opening; on the kept socket with the ended token AND AGAIN with a token the node takes; the same two on the new socket. */
 const SUB_FEED_FIRST = 3;
 const SUB_FEED_KEPT = 4;
 const SUB_FEED_NEW = 5;
-/** The names the instrument's two feed sockets are kept under in the walk's window. */
+/** The names the instrument's two sockets that send the token with a query are kept under in the walk's window. */
 const FEED_KEPT = "kept";
 const FEED_NEW = "new";
 
@@ -584,7 +591,7 @@ const nodeLine = (n) => `the node answered the plain request ${n.status}, naming
 /** A close as a line says it: its code, its reason, and when (since `zero`). */
 const closeLine = (closed, zero) => `closed with ${closed.code} "${closed.reason}" ${since(closed.at, zero)}`;
 
-// THE INSTRUMENT'S SOCKETS THAT SPEAK AS THE HOME PAGE'S FEED DOES (`feedFirst`, `feedQuery`). Each stays in the
+// THE INSTRUMENT'S SOCKETS THAT SEND THE TOKEN WITH A QUERY (`feedFirst`, `feedQuery`). Each stays in the
 // walk's window under a name until it is closed there (`feedClose`) or the node closes it: a conversation on one goes
 // over several steps. The walk reads what one was sent as it comes, and unpacks it here.
 /** A socket made in the walk's window and kept there under `key`; `first` is sent at its opening, each as one message. Nothing is waited for. */
@@ -642,7 +649,7 @@ const feedLook = async (key, from, over, ms = SOCKET_LOOK_MS) => {
 };
 const answeredUnder = (sub) => (messages) => messages.some((m) => m.type === "result" && m.sub === sub);
 /**
- * ONE MESSAGE on the socket kept under `key`, where it is open (`message`: the feed's query, the token in it), and
+ * ONE MESSAGE on the socket kept under `key`, where it is open (`message`: a query with its token), and
  * the look after it, which ends when the node has answered under `sub` or closed the socket (`feedLook`). `asked`:
  * whether the message was sent. Undefined: no socket is kept under that name.
  */
@@ -668,11 +675,11 @@ const feedAsk = async (key, sub, message) => {
     return { messages: [], ...(await feedLook(key, start.from, answeredUnder(sub))), asked: true, at: start.at, bytes: message.length };
 };
 const feedClose = async (key) => (await instrument()).evaluate((key) => void window.__tokenEndedFeed?.[key]?.ws?.close(), key);
-/** The answers that came in a look at a feed socket, each as its status under its number, in order. */
+/** The answers that came in a look at one of these sockets, each as its status under its number, in order. */
 const feedAnswers = (seen) => (seen?.messages ?? []).filter((m) => m.type === "result").map((m) => m.answer);
-/** How a feed socket stood at a look's end, as a hold line has it: the code of its close, "not closed", or "not open" (it never opened, or the browser told no close). */
+/** How one of these sockets stood at a look's end, as a hold line has it: the code of its close, "not closed", or "not open" (it never opened, or the browser told no close). */
 const feedClosed = (seen) => (seen?.closed ? seen.closed.code : seen?.open ? "not closed" : "not open");
-/** How a feed socket stood at a look's end, as a line. `zero`: the moment a close's time is told from; none: no time is told. */
+/** How one of these sockets stood at a look's end, as a line. `zero`: the moment a close's time is told from; none: no time is told. */
 const feedStands = (seen, zero) =>
     seen.closed
         ? zero === undefined
@@ -683,12 +690,12 @@ const feedStands = (seen, zero) =>
           : seen.error
             ? `it could not be made (${seen.error.slice(0, 80)})`
             : "the browser says it is not open, and told no close";
-/** What a feed socket's opening came to, as a line: what it sent (lengths only: both messages carry the token), what it was told, how it stands. `query`: the number of the query sent with it, if one was. */
+/** What the opening of one of these sockets came to, as a line: what it sent (lengths only: both messages carry the token), what it was told, how it stands. `query`: the number of the query sent with it, if one was. */
 const feedOpenLine = (seen, query) =>
     !seen
         ? "THE INSTRUMENT MADE NO SUCH SOCKET"
-        : `${seen.opened ? `it opened, SENT the feed's first message (the token it is admitted with and the block event's filter, ${seen.sent[0]} bytes packed)${query === undefined ? "" : ` and then ONE MESSAGE WITH THE TOKEN AND A QUERY (number ${query}, ${seen.sent[1]} bytes)`}` : "IT DID NOT OPEN"}, was told ${seen.messages.length ? tally(seen.messages.map((m) => m.line)) : "nothing"}; ${feedStands(seen)}`;
-/** What one asking on a feed socket came to, as a line. `withWhat`: which token went in the message with the query. */
+        : `${seen.opened ? `it opened, SENT its first message (the token it is admitted with and the block event's filter, ${seen.sent[0]} bytes packed)${query === undefined ? "" : ` and then ONE MESSAGE WITH THE TOKEN AND A QUERY (number ${query}, ${seen.sent[1]} bytes)`}` : "IT DID NOT OPEN"}, was told ${seen.messages.length ? tally(seen.messages.map((m) => m.line)) : "nothing"}; ${feedStands(seen)}`;
+/** What one asking on one of these sockets came to, as a line. `withWhat`: which token went in the message with the query. */
 const feedAskLine = (asked, sub, withWhat) => {
     if (!asked) return "THE INSTRUMENT KEEPS NO SUCH SOCKET";
     if (!asked.asked) return `NOTHING WAS ASKED: the socket was NO LONGER OPEN (${asked.closed ? closeLine(asked.closed, asked.at) : "the browser says it is not open, and told no close"})`;
@@ -1042,7 +1049,7 @@ let d;
 let ended;
 /** The token the first browser holds once it has signed in again (step 7). Never printed. */
 let renewed;
-/** Step 4's second asking on the feed's socket left open, where it was made there (with the second browser's token); else step 8 makes it. */
+/** Step 4's second asking on the socket left open that sends its token with its query, where it was made there (with the second browser's token); else step 8 makes it. */
 let keptAgain;
 let keyBefore;
 /** Where the first browser stood when its sign-in ended: Home at the wallet's address. */
@@ -1076,13 +1083,14 @@ await step(c, `${C} signs up in a first browser and stands in Home at the wallet
     hold(`BEFORE the keys change, the socket that spoke as a host does: whether the node said it is subscribed`, node.host.subscribed, true, false);
     hold(`BEFORE the keys change, the socket that spoke as a host does: the answers to its query, each as its status under its number`, node.host.answers, [`200 under ${SUB_FIRST}`], [`401 under ${SUB_FIRST}`]);
     hold(`BEFORE the keys change, the socket that spoke as a host does: its close`, node.host.close, "not closed", 4401);
-    // THE FEED'S SOCKET (the header): opened while the token is a session, with the feed's first message and one
-    // query, THE TOKEN IN BOTH, and LEFT OPEN: step 4 asks on it (and step 8, where step 4 could not ask twice).
+    // THE SOCKET THAT SENDS ITS TOKEN WITH ITS QUERY (the header): opened while the token is a session, with its
+    // first message and one query, THE TOKEN IN BOTH, and LEFT OPEN: step 4 asks on it (and step 8, where step 4
+    // could not ask twice).
     await feedOpen(FEED_KEPT, [feedFirst(ended.value), feedQuery(ended.value, SUB_FEED_FIRST, C)]);
     const feed = await feedLook(FEED_KEPT, 0, answeredUnder(SUB_FEED_FIRST));
-    told(`THE INSTRUMENT'S SOCKET THAT SPEAKS AS THE HOME PAGE'S FEED DOES, opened with the token while it is a session and LEFT OPEN: ${feedOpenLine(feed, SUB_FEED_FIRST)}`);
-    hold(`BEFORE the keys change, the socket that spoke as the feed does: the answers to the query that came in one message with the token, each as its status under its number`, feedAnswers(feed), [`200 under ${SUB_FEED_FIRST}`], [`401 under ${SUB_FEED_FIRST}`]);
-    hold(`BEFORE the keys change, the socket that spoke as the feed does: its close`, feedClosed(feed), "not closed", 4401);
+    told(`THE INSTRUMENT'S SOCKET THAT SENDS THE TOKEN WITH A QUERY, opened with the token while it is a session and LEFT OPEN: ${feedOpenLine(feed, SUB_FEED_FIRST)}`);
+    hold(`BEFORE the keys change, the socket that sent its token with its query: the answers to the query that came in one message with the token, each as its status under its number`, feedAnswers(feed), [`200 under ${SUB_FEED_FIRST}`], [`401 under ${SUB_FEED_FIRST}`]);
+    hold(`BEFORE the keys change, the socket that sent its token with its query: its close`, feedClosed(feed), "not closed", 4401);
     return `${await seenAt(c.page)}; the frame said ${wordsSince(mark).join("; ")}; signing key #${keyBefore.seq} on the chain. TOLD, THE SOCKETS OF THE FIRST BROWSER'S WORKERS since the walk began (times since then): ${wireSaid(began, Infinity, began)}`;
 });
 
@@ -1145,14 +1153,14 @@ await step(c, `BY THE INSTRUMENT, the same token after the keys changed: the nod
                 : `the walk read NO token of ${C} in it`
         }`,
     );
-    // THE FEED'S SOCKET LEFT OPEN SINCE STEP 1 (the header): TOLD, HELD BY NOTHING. The query is asked on it IN ONE
-    // MESSAGE WITH THE ENDED TOKEN. By reading (XEvents.cpp `recv`): a message that brings a token has that token
-    // looked at, whatever token the socket holds; refused with a query, the query is answered 401 under its number
-    // and the socket is left as it was. (The mend of gofractally/psibase#3381 that is decided closes such a socket
-    // when the keys change: the line then says it was no longer open.)
+    // THE SOCKET THAT SENT ITS TOKEN WITH ITS QUERY, LEFT OPEN SINCE STEP 1 (the header): TOLD, HELD BY NOTHING. The
+    // query is asked on it IN ONE MESSAGE WITH THE ENDED TOKEN. By reading (XEvents.cpp `recv`): a message that
+    // brings a token has that token looked at, whatever token the socket holds; refused with a query, the query is
+    // answered 401 under its number and the socket is left as it was. (The mend of gofractally/psibase#3381 that is
+    // decided closes such a socket when the keys change: the line then says it was no longer open.)
     const sinceChange = ((await feedRead(FEED_KEPT))?.messages ?? []).map(readOf).filter((m) => m.at >= changedAt);
     const refused = await feedAsk(FEED_KEPT, SUB_FEED_KEPT, feedQuery(ended.value, SUB_FEED_KEPT, C));
-    told(`THE FEED'S SOCKET, opened with the token before the keys changed and LEFT OPEN: since the keys changed it had been sent ${sinceChange.length} message(s) [${tally(sinceChange.map((m) => m.line))}]. THE QUERY ON IT WITH THE ENDED TOKEN: ${feedAskLine(refused, SUB_FEED_KEPT, "THE ENDED TOKEN")}`);
+    told(`THE SOCKET THAT SENT ITS TOKEN WITH ITS QUERY, opened with the token before the keys changed and LEFT OPEN: since the keys changed it had been sent ${sinceChange.length} message(s) [${tally(sinceChange.map((m) => m.line))}]. THE QUERY ON IT WITH THE ENDED TOKEN: ${feedAskLine(refused, SUB_FEED_KEPT, "THE ENDED TOKEN")}`);
     if (secondSays?.names === C) {
         keptAgain = await feedAsk(FEED_KEPT, SUB_FEED_KEPT, feedQuery(second.value, SUB_FEED_KEPT, C));
         told(`THE SAME NUMBER AGAIN ON THAT SOCKET, with the second browser's token, which the node takes: ${feedAskLine(keptAgain, SUB_FEED_KEPT, "THE SECOND BROWSER'S TOKEN")}`);
@@ -1355,18 +1363,18 @@ await step(c, `${C} signs in again in the first browser by the control a person 
     return `${await seenAt(c.page)}; ${placeOf(c.page) === stood ? `BROUGHT BACK to the place the sign-in ended at (${stood})` : `NOT at the place the sign-in ended at (${stood})`}; the frame's words since the press, in order: ${wordsSince(mark).join("; ")}`;
 });
 
-await step(c, `THE FEED'S ROAD, BY THE INSTRUMENT: the token and the query in ONE message, as the home page's feed sends them. On a NEW socket, admitted with the new token, the query that comes with the ENDED token is answered 401 under its number and the socket stays open; the same number asked again on it with the new token is answered 200; and the socket is not closed afterwards`, async () => {
+await step(c, `THE TOKEN WITH THE QUERY, BY THE INSTRUMENT: the token and the query in ONE message. On a NEW socket, admitted with the new token, the query that comes with the ENDED token is answered 401 under its number and the socket stays open; the same number asked again on it with the new token is answered 200; and the socket is not closed afterwards`, async () => {
     // THE SOCKET LEFT OPEN SINCE STEP 1, TOLD: the number of step 4 again, in one message with the new token (where step 4 did not ask it again already).
-    if (keptAgain) told(`ON THE FEED'S SOCKET LEFT OPEN SINCE STEP 1 the number was asked again in step 4 already (with the second browser's token): nothing more is asked on it`);
-    else told(`ON THE FEED'S SOCKET LEFT OPEN SINCE STEP 1, the number that was asked with the ended token in step 4, AGAIN, with the new token: ${feedAskLine(await feedAsk(FEED_KEPT, SUB_FEED_KEPT, feedQuery(renewed.value, SUB_FEED_KEPT, C)), SUB_FEED_KEPT, "THE NEW TOKEN")}`);
-    // A NEW SOCKET, admitted with the new token (the feed's first message), then the two askings. HELD: it was made
+    if (keptAgain) told(`ON THE SOCKET THAT SENT ITS TOKEN WITH ITS QUERY, LEFT OPEN SINCE STEP 1, the number was asked again in step 4 already (with the second browser's token): nothing more is asked on it`);
+    else told(`ON THE SOCKET THAT SENT ITS TOKEN WITH ITS QUERY, LEFT OPEN SINCE STEP 1, the number that was asked with the ended token in step 4, AGAIN, with the new token: ${feedAskLine(await feedAsk(FEED_KEPT, SUB_FEED_KEPT, feedQuery(renewed.value, SUB_FEED_KEPT, C)), SUB_FEED_KEPT, "THE NEW TOKEN")}`);
+    // A NEW SOCKET, admitted with the new token (its first message), then the two askings. HELD: it was made
     // after the keys changed and is admitted with a token the node takes, so the mend of gofractally/psibase#3381
     // (the node closing, when the keys change, a socket whose token ended) does not touch it.
     await feedOpen(FEED_NEW, [feedFirst(renewed.value)]);
-    told(`A NEW SOCKET THAT SPEAKS AS THE FEED DOES, admitted with the new token: ${feedOpenLine(await feedLook(FEED_NEW, 0, (messages) => messages.some((m) => m.type === "subscribed")))}`);
+    told(`A NEW SOCKET THAT SENDS THE TOKEN WITH A QUERY, admitted with the new token: ${feedOpenLine(await feedLook(FEED_NEW, 0, (messages) => messages.some((m) => m.type === "subscribed")))}`);
     const refused = await feedAsk(FEED_NEW, SUB_FEED_NEW, feedQuery(ended.value, SUB_FEED_NEW, C));
     told(`ON THE NEW SOCKET, THE QUERY WITH THE ENDED TOKEN: ${feedAskLine(refused, SUB_FEED_NEW, "THE ENDED TOKEN")}`);
-    hold(`AFTER the keys changed, a NEW socket that spoke as the feed does: the answers to the query that came in one message WITH THE ENDED TOKEN, each as its status under its number`, feedAnswers(refused), [`401 under ${SUB_FEED_NEW}`], [`200 under ${SUB_FEED_NEW}`]);
+    hold(`AFTER the keys changed, a NEW socket that sent the token with the query: the answers to the query that came in one message WITH THE ENDED TOKEN, each as its status under its number`, feedAnswers(refused), [`401 under ${SUB_FEED_NEW}`], [`200 under ${SUB_FEED_NEW}`]);
     hold(`AFTER the keys changed, that socket once the node had answered the query with the ended token: its close`, feedClosed(refused), "not closed", 4401);
     const taken = await feedAsk(FEED_NEW, SUB_FEED_NEW, feedQuery(renewed.value, SUB_FEED_NEW, C));
     told(`ON THE NEW SOCKET, THE SAME NUMBER AGAIN, with the new token: ${feedAskLine(taken, SUB_FEED_NEW, "THE NEW TOKEN")}`);

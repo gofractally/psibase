@@ -33,12 +33,13 @@ use futures::executor::block_on;
 use k256::ecdsa::signature::hazmat::PrehashSigner;
 use psibase::services::{merkle, producers};
 use psibase::{
-    account, AccountNumber, Action, BftConsensus, BlockHeader, Chain, Checksum256, Claim,
-    Consensus, ConsensusData, JointConsensus, PendingConsensus, Producer, SignedTransaction,
-    StatusRow, Transaction, TransactionTrace,
+    account, AccountNumber, Action, BlockHeader, Chain, Checksum256, Claim, Consensus,
+    ConsensusData, JointConsensus, PendingConsensus, SignedTransaction, StatusRow, Transaction,
+    TransactionTrace,
 };
 #[allow(unused_imports)]
 use psibase::{Push, ServiceWrapper};
+use psio::pssz::BoundedList;
 use relay::Record;
 use relay_core::{
     block_signing_hash, channel_id, commit_signing_hash, key_services, message_key, settled,
@@ -93,16 +94,22 @@ impl Key {
         spki
     }
 
-    /// The key as a PRODUCER's claim (a block key in a consensus, a key a
-    /// producer registers, a key handed to the boot): the account
-    /// `verify-k1` and the public key. A producer's claim names its checker
-    /// by ACCOUNT. NOT A TRANSACTION'S CLAIM: that names the checker's code
-    /// by its id, read from the chain (`push_signed`).
-    pub fn claim(&self) -> Claim {
-        Claim {
+    /// The key AT REST, as it is handed to the boot: the public key with
+    /// the account `verify-k1`, which says the key's type. No claim: the
+    /// boot forms the claim, with the hash of the code it stores.
+    pub fn at_rest(&self) -> psibase::ClaimKey {
+        psibase::ClaimKey {
             service: account!("verify-k1"),
             rawData: self.public().into(),
         }
+    }
+
+    /// The key as a CLAIM ON `chain` (a block key in its consensus, a key
+    /// a producer registers there, a transaction's claim): the public key
+    /// under the hash of the code that chain's `verify-k1` holds, read
+    /// from the chain. Two chains may name other code for the same key.
+    pub fn claim(&self, chain: &Chain) -> Claim {
+        chain.key_claim(&self.public())
     }
 
     /// The signature `verify-k1` accepts over a hash: 64 bytes, r then s,
@@ -169,7 +176,7 @@ impl TestChain {
         let key = Key::new(seed);
         let account_key = Key::account(seed);
         let chain = Chain::new();
-        let block_key = psibase::AnyPublicKey { key: key.claim() };
+        let block_key = psibase::AnyPublicKey { key: key.at_rest() };
         let registry = Chain::test_registry();
         let mut names: Vec<String> = vec!["TestDefault".into(), "Merkle".into(), "Relay".into()];
         names.extend(packages.iter().map(|name| name.to_string()));
@@ -181,7 +188,7 @@ impl TestChain {
         let (boot, later) = psibase::create_boot_transactions_as(
             &Some(block_key),
             psibase::ProducerAccount::HeldByNode(&psibase::AnyPublicKey {
-                key: account_key.claim(),
+                key: account_key.at_rest(),
             }),
             PRODUCER,
             false,
@@ -225,14 +232,14 @@ impl TestChain {
         // One change of consensus at a time: whatever the boot announced
         // has ended before the next is asked for.
         this.settle();
-        let bft = ConsensusData::BftConsensus(BftConsensus {
-            producers: vec![Producer {
-                name: PRODUCER,
-                auth: this.key.claim(),
-                finality: None,
-            }],
-        });
-        this.as_producers(vec![producers::Wrapper::pack().setConsensus(bft)])
+        // The producers decide their own set and its form
+        // (gofractally/psibase#2484): the one producer in force decides
+        // alone, and keeps its seat with the key in force.
+        let bft = producers::Change::Set {
+            bft: true,
+            producers: BoundedList(vec![PRODUCER]),
+        };
+        this.as_producers(vec![producers::Wrapper::pack_from(PRODUCER).propose(bft)])
             .ok()
             .unwrap();
         this.settle();
@@ -257,7 +264,7 @@ impl TestChain {
         let consensus = self.status().consensus;
         assert!(
             consensus.next.is_none()
-                && consensus.current.data.producers()[0].auth == Key::new(seed).claim(),
+                && consensus.current.data.producers()[0].auth == Key::new(seed).claim(&self.chain),
             "the change of producers did not end"
         );
     }
@@ -271,37 +278,35 @@ impl TestChain {
         // A producer's key is one it has registered with a proof that it
         // holds it (gofractally/psibase#2484): the key's signature of the
         // digest made for the account and the claim, as a node answers
-        // `psibase prove-key`.
+        // `psibase prove-key`. A producer in force then takes the key it
+        // registered, alone (`takeKey`: once a day at most, so a test
+        // chain's producer changes its key once unless the test moves
+        // the chain's time on by a day).
         let key = Key::new(seed);
-        let proof = key.sign(&psibase::candidate_key_digest(PRODUCER, &key.claim()));
+        let claim = key.claim(&self.chain);
+        let proof = key.sign(&psibase::candidate_key_digest(PRODUCER, &claim));
         self.as_producers(vec![producers::Wrapper::pack_from(PRODUCER).regCandidate(
             "https://prod.example".into(),
-            key.claim(),
+            claim,
             proof.into(),
         )])
         .ok()
         .unwrap();
-        let bft = ConsensusData::BftConsensus(BftConsensus {
-            producers: vec![Producer {
-                name: PRODUCER,
-                auth: Key::new(seed).claim(),
-                finality: None,
-            }],
-        });
-        self.as_producers_in_block(vec![producers::Wrapper::pack().setConsensus(bft)])
+        self.as_producers_in_block(vec![producers::Wrapper::pack_from(PRODUCER).takeKey()])
             .ok()
             .unwrap();
     }
 
-    /// A producer's signature over a hash, with the key its claim names.
+    /// A producer's signature over a hash, with the key its claim holds:
+    /// a key signs the same bytes whatever code the claim names.
     fn sign_as(&self, auth: &Claim, hash: &Checksum256) -> Vec<u8> {
-        if *auth == self.key.claim() {
+        if auth.rawData[..] == self.key.public()[..] {
             return self.key.sign(hash);
         }
         let later = self.later.borrow();
         let seed = later
             .iter()
-            .find(|seed| Key::new(**seed).claim() == *auth)
+            .find(|seed| auth.rawData[..] == Key::new(**seed).public()[..])
             .expect("a producer's key this test chain was not given");
         Key::new(*seed).sign(hash)
     }
@@ -832,7 +837,7 @@ impl TestChain {
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
-        // (A claim names code by its id here, and no need goes by an id:
+        // (A claim names code by its hash here, and no need goes by a hash:
         // the budget is for the verifier of each key's type.)
         let verifiers: Vec<_> = keys
             .iter()
@@ -903,6 +908,24 @@ impl TestChain {
         trace
     }
 
+    /// THE CLAIMS OF A TRANSACTION THAT CARRIES RELAY PROOFS: each relay
+    /// claim's digest under the hash of the code the account `verify-rly`
+    /// holds on THIS chain, read here as a signer reads a key's checker.
+    pub fn relay_claims(&self, proofs: &[(RelayClaim, RelayProof)]) -> Vec<Claim> {
+        let checker = self.relay_checker();
+        proofs
+            .iter()
+            .map(|(claim, _)| claim.to_claim(&checker))
+            .collect()
+    }
+
+    /// The hash of the code the account `verify-rly` holds on this chain.
+    pub fn relay_checker(&self) -> Checksum256 {
+        self.chain
+            .code_hash_of(relay_core::VERIFY_RELAY)
+            .expect("the account `verify-rly` holds no code on this chain")
+    }
+
     /// PUSHES A TRANSACTION THAT CARRIES RELAY PROOFS: each claim's digest
     /// goes in the transaction's claims, and the claim with its proof
     /// beside it, exactly where a signature goes. The actions carry the
@@ -916,7 +939,7 @@ impl TestChain {
         let mut trx = Transaction {
             tapos: Default::default(),
             actions,
-            claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect(),
+            claims: self.relay_claims(proofs),
         };
         self.chain.fill_tapos(&mut trx, 2);
         trx.tapos.claimBudget = self.carried_budget(trx.claims.len());
@@ -942,7 +965,7 @@ impl TestChain {
         let mut trx = Transaction {
             tapos: Default::default(),
             actions,
-            claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect(),
+            claims: self.relay_claims(proofs),
         };
         self.chain.fill_tapos(&mut trx, 2);
         trx.tapos.claimBudget = self.carried_budget(trx.claims.len());

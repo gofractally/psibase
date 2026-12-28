@@ -15,7 +15,7 @@ import { requestForNoKey } from "./enter/request";
 import { signedTicket } from "./enter/ticket";
 import { accountNumber } from "./derive";
 import { type KeyStoreOp, keyStoreOp } from "./keystore";
-import { chainId, createErasable, keysOf, stateOf, ticketFor } from "./session";
+import { chainId, createErasable, keysOf, ownStateOf, ticketFor } from "./session";
 import * as store from "./store";
 
 interface WireRef {
@@ -93,7 +93,8 @@ export const answer = async (service: string, account: string, request: Op, epoc
     const direct = await store.seesOwnPage();
     const chainHex = async () => bytesToHex(await chainId());
     if (request.op === "status") {
-        if (direct) return { state: await stateOf(account) };
+        // (Of the account's OWN vault: one that carries the mark of a new account's making is none to an app.)
+        if (direct) return { state: await ownStateOf(account) };
         // Under an app's pages with nothing of the account placed there: that
         // is not "this account has no vault". It is answered as a vault that
         // has to be opened first, with this frame's request, so that the one
@@ -167,7 +168,7 @@ export const answer = async (service: string, account: string, request: Op, epoc
         // Nothing private is returned or taken here: only the id of a
         // request that the vault's page will put to the user, who must
         // then use the passkey.
-        if ((await stateOf(account)) === "none")
+        if ((await ownStateOf(account)) === "none")
             throw new VaultError("locked", "this account has no vault yet");
         checkTicket(request);
         const importing = request.op === "import-ticket";

@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
 import { headline, sitePath } from "../plugin/roles-host";
-import { actionsOf, answerOf, isAccount, saidOf, whyNotCounted, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
+import { actionsOf, answerOf, fromHex, isAccount, saidOf, whyNotCounted, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
 
 const propose = { sender: "alice", service: "auth-multi", method: "propose", data: "0a0b" };
 
@@ -135,27 +138,32 @@ describe("names in a send in a role, by the tree's shared rules (#2845)", () => 
 });
 
 // A KEY OF A LAYER'S SET (gofractally/psibase#3275). It was told to the dock with the NAME of a verify service, held to
-// an app's name. A key's checker is the id of the code that checks its signatures: 8 bytes beside the key, and an id
-// names no account.
-describe("a key of a layer's set comes with the id of the code that checks it, never with a name", () => {
-    const ID = Uint8Array.from([0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72]);
+// an app's name. A key's checker is the hash of the code that checks its signatures: 32 bytes beside the key, whole,
+// and a hash names no account.
+describe("a key of a layer's set comes with the hash of the code that checks it, never with a name", () => {
+    // (A hash of doc/consensus/vectors/checkers.json, read and not copied: the second of its list of the default checkers.)
+    const DEFAULTS = "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes";
+    const lists = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/checkers.json"), "utf8")) as { cases: { name: string; entries: { codeHash: string }[] }[] }).cases;
+    const DIGITS = lists.find((c) => c.name === DEFAULTS)!.entries[1]!.codeHash;
+    const HASH = fromHex(DIGITS);
     const key = Uint8Array.from([2, 3]);
     const keys = (...of: unknown[]) => answerOf({ tag: "keys", val: { keys: of, needed: 1 } });
-    it("the 8 bytes and the key are told to the dock as they are, each in its own member, the bytes in their order", () => {
-        expect(keys({ checker: ID, rawData: key })).toEqual({ kind: "keys", keys: [{ checker: "98a79e4eef215b72", data: "0203" }], needed: 1 });
+    it("the 32 bytes and the key are told to the dock as they are, each in its own member, the bytes in their order: all 64 digits of the hash", () => {
+        expect(keys({ checker: HASH, rawData: key })).toEqual({ kind: "keys", keys: [{ checker: DIGITS, data: "0203" }], needed: 1 });
     });
-    it("REFUSED, in the host's words: the name of a verify service (the record as it was, or a name where the id belongs); an id that is not 8 bytes as bytes; a name beside the id", () => {
+    it("REFUSED, in the host's words: the name of a verify service (the record as it was, or a name where the hash belongs); a hash that is not 32 bytes as bytes, its first eight (the form that left) among them; a name beside the hash", () => {
         const not = { kind: "refused", reason: "its auth plugin's answer could not be read" };
         const told: [string, unknown][] = [
             ["the record as it was: a verify service's name", { verifyService: "verify-sig", rawData: key }],
-            ["a name where the id belongs", { checker: "verify-sig", rawData: key }],
-            ["the id as hex text", { checker: "98a79e4eef215b72", rawData: key }],
-            ["the id as a list of numbers", { checker: [...ID], rawData: key }],
-            ["7 bytes", { checker: ID.slice(0, 7), rawData: key }],
-            ["9 bytes", { checker: Uint8Array.from([...ID, 0]), rawData: key }],
-            ["a name beside the id", { checker: ID, verifyService: "verify-sig", rawData: key }],
+            ["a name where the hash belongs", { checker: "verify-sig", rawData: key }],
+            ["the hash as hex text", { checker: DIGITS, rawData: key }],
+            ["the hash as a list of numbers", { checker: [...HASH], rawData: key }],
+            ["its first eight bytes: the form that left", { checker: HASH.slice(0, 8), rawData: key }],
+            ["31 bytes", { checker: HASH.slice(0, 31), rawData: key }],
+            ["33 bytes", { checker: Uint8Array.from([...HASH, 0]), rawData: key }],
+            ["a name beside the hash", { checker: HASH, verifyService: "verify-sig", rawData: key }],
         ];
-        for (const [what, one] of told) expect(keys({ checker: ID, rawData: key }, one), what).toEqual(not);
+        for (const [what, one] of told) expect(keys({ checker: HASH, rawData: key }, one), what).toEqual(not);
     });
 });
 

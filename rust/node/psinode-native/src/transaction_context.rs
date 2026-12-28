@@ -14,7 +14,7 @@ use crate::block_context::BlockContext;
 use crate::bucket_set::{call_flags, Bucket};
 use crate::db_mode::DbMode;
 use crate::error::{check, check_as, Cause, Error, Result};
-use crate::execution_context::{ExecutionContext, CALLER_SUDO};
+use crate::execution_context::{ExecutionContext, Named, CALLER_SUDO};
 use crate::native_functions::vm_options;
 use crate::socket::SocketAutoCloseSet;
 use crate::vm_engine::set_code;
@@ -23,7 +23,7 @@ use psibase as nt;
 use psibase::{
     AccountNumber, Action, ActionTrace, Checksum256, Claim, CodeRow, ConfigRow, GenesisActionData,
     MethodNumber, ProcessTransactionArgs, SignedTransaction, TransactionTrace, VMOptions,
-    VerifyArgs, WasmConfigRow,
+    WasmConfigRow,
 };
 use psizam::admission::Scope;
 use psizam::engine::EntryPoint;
@@ -301,30 +301,32 @@ pub enum ProofsOf {
 /// C++ `TransactionContextImpl`.
 struct TransactionContextImpl {
     wasm_config: RefCell<WasmConfigRow>,
-    execution_contexts: RefCell<BTreeMap<AccountNumber, Rc<ExecutionContext>>>,
+    /// One instance for each code this execution entered, by what names
+    /// the code ([`Named`]): never one for two.
+    execution_contexts: RefCell<BTreeMap<Named, Rc<ExecutionContext>>>,
     /// Alt execution contexts are used when executing in a different run
     /// mode. They are always run in a subjective mode, and may be reset when
     /// not currently executing.
     alt_mode: Cell<bool>,
-    alt_exec_contexts: RefCell<BTreeMap<AccountNumber, Rc<ExecutionContext>>>,
+    alt_exec_contexts: RefCell<BTreeMap<Named, Rc<ExecutionContext>>>,
     /// doc/consensus/service-count.md: the names this execution has called,
     /// and those called inside calls in another run mode (which a node
     /// applying a block does not make as the producer did: theirs is the
     /// producer's own bound and never a consensus outcome). How many each
     /// may hold is set where the execution starts.
-    called_services: RefCell<std::collections::BTreeSet<AccountNumber>>,
-    alt_called_services: RefCell<std::collections::BTreeSet<AccountNumber>>,
+    called_services: RefCell<std::collections::BTreeSet<Named>>,
+    alt_called_services: RefCell<std::collections::BTreeSet<Named>>,
     service_limit: Cell<u32>,
     alt_service_limit: Cell<u32>,
     /// The limit is the chain's, on a transaction: its message names it.
     service_limit_is_chains: Cell<bool>,
-    /// The ids of the codes this execution ran for a service's calls in the
-    /// run mode `verify` (doc/consensus/claims-build.md, 3.5): the code
-    /// that was asked and every code it called. They are counted with the
-    /// names of the group of the service that asked, once for each id, and
-    /// stay counted when the call ends.
-    asked_codes: RefCell<std::collections::BTreeSet<AccountNumber>>,
-    alt_asked_codes: RefCell<std::collections::BTreeSet<AccountNumber>>,
+    /// The codes this execution ran for a service's calls in the run mode
+    /// `verify` (doc/consensus/claims-build.md, 3.5), each by its hash:
+    /// the code that was asked and every code it called. They are counted
+    /// with the names of the group of the service that asked, once for
+    /// each code, and stay counted when the call ends.
+    asked_codes: RefCell<std::collections::BTreeSet<Named>>,
+    alt_asked_codes: RefCell<std::collections::BTreeSet<Named>>,
     /// The call in the run mode `verify` that is open, if one is (never
     /// one inside another: verify code may not ask).
     verify_call: RefCell<Option<VerifyCallCount>>,
@@ -363,8 +365,8 @@ pub struct TransactionContext {
     /// (`native_functions::SEQUENCE_SHARE`, gofractally/psibase#2655).
     pub sequence_taken: Cell<u32>,
     pub db_mode: Cell<DbMode>,
-    /// The code a claim names (verify mode by id) asked the node for a
-    /// call, whatever came of it: the outcome of the run then hangs on
+    /// The code a transaction's claim names asked the node for a call,
+    /// whatever came of it: the outcome of the run then hangs on
     /// more of the chain's state than its own code and the limits.
     pub verify_made_call: Cell<bool>,
     pub subjective_data: RefCell<Vec<Vec<u8>>>,
@@ -385,7 +387,8 @@ pub struct TransactionContext {
     /// instance is given it when it is entered and gives back what is
     /// left). `None` everywhere else: nothing is counted.
     pub fuel: Cell<Option<u64>>,
-    /// A RUN OF VERIFY CODE THAT IS COUNTED (verify mode by id): what the
+    /// A RUN OF VERIFY CODE THAT IS COUNTED (the code of a transaction's
+    /// claim, or of a service's question): what the
     /// node draws from `fuel` for it ([`ClaimDraws`]). Set with the gas
     /// ([`TransactionContext::count_claim`]).
     pub claim_draws: Cell<Option<ClaimDraws>>,
@@ -397,10 +400,16 @@ pub struct TransactionContext {
     pub claim_called: Cell<u64>,
     pub claim_pages: Cell<u64>,
     /// In that run: each code it called, where the check first entered
-    /// it, as its id and the hash the id named there. What a node's own
+    /// it, by its hash. What a node's own
     /// pre-check of a claim remembers of a run that made a call, and what
     /// its token is made over (`claim_memory`; claims-build.md, 4.5).
     pub claim_called_codes: RefCell<Vec<crate::claim_memory::Called>>,
+    /// IN THE LISTED MODE: the list the check was handed with the state it
+    /// runs on (doc/consensus/claims-build.md, 5.3, "Where P1's list comes
+    /// from"). The code of a producer's claim, and every code it calls, is
+    /// asked of it before the state is ([`TransactionContext::lists`]). A
+    /// context that was handed none lists nothing.
+    listed: Rc<[psibase::BlockHeaderAuthAccount]>,
     /// The proofs of the transaction this context runs ([`ProofsOf`]).
     pub proofs: RefCell<ProofsOf>,
     /// Time this context spent making instances, and running their start
@@ -436,6 +445,21 @@ pub struct TransactionContext {
     this: Weak<TransactionContext>,
 }
 
+/// WHAT CODE NAMED BY ITS HASH IS HANDED AS ITS ACTION
+/// (doc/consensus/claims-build.md, H.5, "What a trace records, and what
+/// the code is handed"): no sender, no name of its own, the method, and
+/// as data the arguments alone, the bytes after the 32 of the hash, which
+/// `psibase::code_named` gave. The trace keeps the action as it was
+/// entered (`ActionContext::entered_by_hash`).
+fn handed_by_hash(method: MethodNumber, arguments: &[u8]) -> Action {
+    Action {
+        sender: AccountNumber::default(),
+        service: AccountNumber::default(),
+        method,
+        rawData: arguments.to_vec(),
+    }
+}
+
 fn empty_trace() -> TransactionTrace {
     TransactionTrace {
         action_traces: Vec::new(),
@@ -451,7 +475,26 @@ impl TransactionContext {
         db_mode: DbMode,
     ) -> Rc<TransactionContext> {
         let tracing = block_context.system_context.trace;
-        Self::make(block_context, signed_transaction, db_mode, tracing)
+        Self::make(block_context, signed_transaction, db_mode, tracing, None)
+    }
+
+    /// A CONTEXT THAT CHECKS A PRODUCER'S CLAIM: the listed mode, on the
+    /// state of `block_context` and with the list that state stands for
+    /// (doc/consensus/claims-build.md, 5.3). The mode and the list come
+    /// together and in no other way: a context made in the listed mode by
+    /// [`TransactionContext::new`] has no list, and finds no code.
+    pub fn listed(
+        block_context: &Rc<BlockContext>,
+        list: Rc<[psibase::BlockHeaderAuthAccount]>,
+    ) -> Rc<TransactionContext> {
+        let tracing = block_context.system_context.trace;
+        Self::make(
+            block_context,
+            Rc::new(SignedTransaction::default()),
+            DbMode::verify_listed(),
+            tracing,
+            Some(list),
+        )
     }
 
     /// A context that keeps no trace: no copy is made of an action's
@@ -466,7 +509,7 @@ impl TransactionContext {
         signed_transaction: Rc<SignedTransaction>,
         db_mode: DbMode,
     ) -> Rc<TransactionContext> {
-        Self::make(block_context, signed_transaction, db_mode, false)
+        Self::make(block_context, signed_transaction, db_mode, false, None)
     }
 
     fn make(
@@ -474,6 +517,7 @@ impl TransactionContext {
         signed_transaction: Rc<SignedTransaction>,
         db_mode: DbMode,
         tracing: bool,
+        listed: Option<Rc<[psibase::BlockHeaderAuthAccount]>>,
     ) -> Rc<TransactionContext> {
         debug_assert!(block_context.writer.is_some() || db_mode.is_read_only());
         let system = &block_context.system_context;
@@ -517,6 +561,7 @@ impl TransactionContext {
             claim_called: Cell::new(0),
             claim_pages: Cell::new(0),
             claim_called_codes: RefCell::new(Vec::new()),
+            listed: listed.unwrap_or_else(|| Rc::from(Vec::new())),
             proofs: RefCell::new(ProofsOf::Unchecked),
             instantiate_time: Cell::new(Duration::ZERO),
             start_time: Cell::new(Duration::ZERO),
@@ -555,8 +600,8 @@ impl TransactionContext {
     /// `gas` and no more, across every code it enters, and the node draws
     /// from the same gas by `draws` (doc/consensus/claims-build.md, 4.1,
     /// 4.4). What is left afterwards is in `fuel`: nothing left is a run
-    /// over what it was given. A run of verify code named by its id that
-    /// is not told this has no gas and ends at once.
+    /// over what it was given. A run of the code of a transaction's claim
+    /// that is not told this has no gas and ends at once.
     pub fn count_claim(&self, gas: u64, draws: ClaimDraws) {
         self.fuel.set(Some(gas));
         self.claim_draws.set(Some(draws));
@@ -699,23 +744,32 @@ impl TransactionContext {
         Ok(CallOpen(&self.call_depth))
     }
 
-    /// C++ `countCall`: `service` receives a call, counted as
-    /// doc/consensus/service-count.md defines. Fails, before anything is
-    /// looked up or instantiated, if it is a service this execution has not
-    /// called and the execution may call no more.
+    /// Whether the list this context was handed has code of `hash`: the
+    /// library's one answer (`Consensus::listed_in`), asked for the code
+    /// of a producer's claim and for every code it calls.
+    pub fn lists(&self, hash: &Checksum256) -> bool {
+        psibase::Consensus::listed_in(&self.listed, hash).is_some()
+    }
+
+    /// C++ `countCall`: the code `service` names receives a call, counted
+    /// as doc/consensus/service-count.md defines. Fails, before anything is
+    /// looked up or instantiated, if it is code this execution has not
+    /// called and the execution may call no more. It is counted by what
+    /// names it ([`Named`]): an account, or the hash of code named by its
+    /// hash.
     ///
     /// While a service's call in the run mode `verify` is open (3.5 of
-    /// claims-build.md) `service` is the id of code, and it is counted
+    /// claims-build.md) the code is named by its hash, and it is counted
     /// twice over. In the call's own count, which starts at nothing with
     /// each such call and is held to the limits for proofs, as the count
     /// of the check of a transaction's claim is. And among what the group
-    /// of the service that asked has counted: a group's names and the ids
-    /// run for it are together at most the group's limit, an id is counted
-    /// there once in an execution however often it is run, and nothing is
-    /// given back when a call ends. So no call has more instances than the
+    /// of the service that asked has counted: a group's names and the
+    /// codes run for it are together at most the group's limit, a code is
+    /// counted there once in an execution however often it is run, and
+    /// nothing is given back when a call ends. So no call has more instances than the
     /// group has room left, and a group's instances and those of its open
     /// call are never more than its limit.
-    pub fn count_call(&self, service: AccountNumber) -> Result<()> {
+    pub fn count_call(&self, service: Named) -> Result<()> {
         let imp = &self.imp;
         let mut open = imp.verify_call.borrow_mut();
         let alt = match &*open {
@@ -776,6 +830,29 @@ impl TransactionContext {
             }
         }
         Ok(())
+    }
+
+    /// WHAT `getCalledServices` TELLS (doc/consensus/service-count.md,
+    /// "What a privileged service is told"): the accounts this execution
+    /// has counted so far in its own run mode, 8 bytes each with the low
+    /// byte first, the lowest number first. One walk of the names in
+    /// their order, made when a service asks: nothing is kept for it, and
+    /// a call between services does nothing more than it did.
+    ///
+    /// Not the names of calls in another run mode (theirs is the
+    /// producer's own count, which a node that applies the block does not
+    /// make), and not code named by its hash: the code a service asked,
+    /// which is counted beside the names, and the codes of a verify
+    /// execution, which has no account at all.
+    pub fn called_services(&self) -> Vec<u8> {
+        let called = self.imp.called_services.borrow();
+        let mut names = Vec::with_capacity(called.len() * 8);
+        for named in called.iter() {
+            if let Named::Account(account) = named {
+                names.extend_from_slice(&account.value.to_le_bytes());
+            }
+        }
+        names
     }
 
     /// C++ `isStartOfBlock`: the node's own transaction at the start of a
@@ -1010,8 +1087,8 @@ impl TransactionContext {
         let db = &self.block_context.db;
         let ac = ActionContext::new(db, action, self.tracing);
         let (ac, result) = match self
-            .count_call(psibase::TRANSACTION_SERVICE)
-            .and_then(|()| self.get_execution_context(psibase::TRANSACTION_SERVICE))
+            .count_call(Named::Account(psibase::TRANSACTION_SERVICE))
+            .and_then(|()| self.get_execution_context(Named::Account(psibase::TRANSACTION_SERVICE)))
         {
             Ok(ec) => {
                 let (ac, result) = ec.exec_process_transaction(self, ac);
@@ -1040,28 +1117,28 @@ impl TransactionContext {
         result
     }
 
+    /// The check of one claim, entered as every door enters a claim's code:
+    /// by the action the library's one place forms (`psibase::make_verify`:
+    /// claims-build.md, H.5).
     pub fn exec_verify_proof(&self, id: &Checksum256, claim: Claim, proof: Vec<u8>) -> Result<()> {
         self.prepare(nt::PROOF_WASM_CONFIG_TABLE, ServiceCount::Verify)?;
-        let data = VerifyArgs {
-            transactionHash: *id,
-            claim,
-            proof,
-        };
-        let action = Action {
-            sender: AccountNumber::default(),
-            service: data.claim.service,
-            method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&data),
-        };
-        self.exec_root_called(0, action)
+        self.exec_root_called(0, psibase::make_verify(id, &claim, &proof))
     }
 
     /// A root action entered through `called`.
     ///
-    /// In verify mode by id the root is the code a claim names, whichever
-    /// entry led here: V1 to V3 are made first, with the claim's texts,
-    /// before the code is counted or loaded (claims-build.md, 3.2). What
-    /// fails there has the action's trace as any root has.
+    /// THE ROOT OF A VERIFY RUN IS AN ACTION BY HASH, whichever door led
+    /// here (claims-build.md, H.5, "The root has a rule"): its `service` is
+    /// 0, its `sender` is 0 and its data begins with the 32 bytes of the
+    /// code's hash, each refused in its own words before anything is
+    /// counted or loaded. The rule is the library's
+    /// (`psibase::verify_run_names`). The trace records the action as it
+    /// was entered; the code is handed it without the 32 bytes.
+    ///
+    /// For the code of a transaction's claim V1 and V3 follow, with the
+    /// claim's texts, before the code is counted or loaded (H.3). For a
+    /// producer's claim the list is asked where the code is looked for
+    /// (P1: `execution_context::get_code`).
     ///
     /// In both verify modes the root is the code of a claim, a
     /// transaction's or a producer's, and it accepts by returning the one
@@ -1069,23 +1146,41 @@ impl TransactionContext {
     /// which leads here goes round it.
     fn exec_root_called(&self, caller_flags: u64, action: Action) -> Result<()> {
         let db = &self.block_context.db;
-        let service = action.service;
-        let ac = ActionContext::new(db, action, self.tracing);
-        let claimed = if self.db_mode.get().verify_by_id() {
-            crate::execution_context::check_claimed_code(db, service)
+        let mode = self.db_mode.get();
+        let (named, ac) = if mode.verify_only {
+            match psibase::verify_run_names(&action) {
+                Ok((hash, arguments)) => {
+                    let handed = handed_by_hash(action.method, arguments);
+                    (
+                        Ok(Named::Hash(hash)),
+                        ActionContext::entered_by_hash(db, action, handed, self.tracing),
+                    )
+                }
+                Err(refusal) => (
+                    Err(Error::caused(Cause::Argument, refusal)),
+                    ActionContext::new(db, action, self.tracing),
+                ),
+            }
         } else {
-            Ok(())
+            let named = Named::Account(action.service);
+            (Ok(named), ActionContext::new(db, action, self.tracing))
         };
-        let (ac, result) = match claimed
-            .and_then(|()| self.count_call(service))
-            .and_then(|()| self.get_execution_context(service))
-        {
+        let claimed = named.and_then(|named| {
+            if let (Named::Hash(hash), true) = (&named, mode.verify_by_hash()) {
+                crate::execution_context::check_claimed_code(db, hash)?;
+            }
+            Ok(named)
+        });
+        let (ac, result) = match claimed.and_then(|named| {
+            self.count_call(named)?;
+            self.get_execution_context(named)
+        }) {
             Ok(ec) => {
                 let (ac, result) = ec.exec_called(self, caller_flags, ac);
                 let result = result.and_then(|()| self.fail_if_told());
                 // The code a claim names accepts by returning the one
                 // byte 01 and in no other way: a transaction's claim
-                // (claims-build.md, 3.2, V5) and a producer's (5.3, P4).
+                // (claims-build.md, H.3, V5) and a producer's (5.3, P4).
                 let result = result.and_then(|()| {
                     check_as(
                         !self.db_mode.get().verify_only || ac.action_trace.raw_retval == [1],
@@ -1129,12 +1224,35 @@ impl TransactionContext {
         action: Action,
     ) -> (ActionTrace, Result<()>) {
         let db = &self.block_context.db;
-        let service = action.service;
-        let ac = ActionContext::new(db, action, self.tracing);
-        let (ac, result) = match self
-            .count_call(service)
-            .and_then(|()| self.get_execution_context(service))
-        {
+        // A CALL BY VERIFY CODE NAMES ITS CALLEE BY HASH (claims-build.md,
+        // H.5, place 2): `service` 0 and the 32 bytes before the
+        // arguments, each refused in its own words, by the library's one
+        // function. The trace has the action as the caller wrote it; the
+        // callee is handed it without the 32 bytes, and told nothing of
+        // its caller (whose own number is 0: the rule of every call held
+        // the sender to it).
+        let (named, ac) = if self.db_mode.get().verify_only {
+            match psibase::code_named(&action) {
+                Ok((hash, arguments)) => {
+                    let handed = handed_by_hash(action.method, arguments);
+                    (
+                        Ok(Named::Hash(hash)),
+                        ActionContext::entered_by_hash(db, action, handed, self.tracing),
+                    )
+                }
+                Err(refusal) => (
+                    Err(Error::caused(Cause::Argument, refusal)),
+                    ActionContext::new(db, action, self.tracing),
+                ),
+            }
+        } else {
+            let named = Named::Account(action.service);
+            (Ok(named), ActionContext::new(db, action, self.tracing))
+        };
+        let (ac, result) = match named.and_then(|named| {
+            self.count_call(named)?;
+            self.get_execution_context(named)
+        }) {
             Ok(ec) => ec.exec_called(self, caller_flags, ac),
             Err(e) => (ac, Err(e)),
         };
@@ -1284,12 +1402,16 @@ impl TransactionContext {
     }
 
     /// A SERVICE HAS A CLAIM CHECKED (doc/consensus/claims-build.md, 3.5):
-    /// `call` with the flag value 3. `action.service` is the id of stored
-    /// code, as a number, and the node runs that code as it runs the code a
-    /// transaction's claim names (3.2): found by V1 to V3 on the state as
-    /// it is at the call, loaded under the limits for proofs as that state
-    /// has them (V4), entered with no sender, in verify mode by id, with
-    /// instances of its own that are let go when the call ends.
+    /// `call` with the flag value 3. The action is an action by hash
+    /// (H.5, place 3): `service` 0 and the 32 bytes of the code's hash
+    /// before the arguments, each refused in its own words. The node runs
+    /// that code as it runs the code a transaction's claim names (3.2):
+    /// found by V1 and V3 on the state as it is at the call, loaded under
+    /// the limits for proofs as that state has them (V4), entered with no
+    /// sender and no name, in the mode of a transaction's claim, with
+    /// instances of its own that are let go when the call ends. The
+    /// asker wrote its own account as the sender, as the rule of every
+    /// call asks; the node hands on none of it and records none of it.
     ///
     /// What the code returned is the caller's to read: the node decides
     /// nothing (there is no V5 here) and records nothing, so a node that
@@ -1302,11 +1424,23 @@ impl TransactionContext {
         let db = &self.block_context.db;
         // Entered as a claim's code is: by nobody
         action.sender = AccountNumber::default();
-        let service = action.service;
-        let ac = ActionContext::new(db, action, self.tracing);
-        // V1 to V3, with 3.2's texts; then the limits for proofs and the
-        // claim gas pair, read from the state at this call
-        let limits = crate::execution_context::check_claimed_code(db, service).and_then(|()| {
+        let (named, ac) = match psibase::code_named(&action) {
+            Ok((hash, arguments)) => {
+                let handed = handed_by_hash(action.method, arguments);
+                (
+                    Ok(hash),
+                    ActionContext::entered_by_hash(db, action, handed, self.tracing),
+                )
+            }
+            Err(refusal) => (
+                Err(Error::caused(Cause::Argument, refusal)),
+                ActionContext::new(db, action, self.tracing),
+            ),
+        };
+        // V1 and V3, with the claim's texts; then the limits for proofs
+        // and the claim gas pair, read from the state at this call
+        let limits = named.and_then(|hash| {
+            crate::execution_context::check_claimed_code(db, &hash)?;
             let limits = crate::native_functions::wasm_config_of(db, nt::PROOF_WASM_CONFIG_TABLE)?;
             // THE BUDGET OF THE CALL (claims-build.md, 4.3, "A service's
             // question"). The code is counted as a transaction's claim
@@ -1324,11 +1458,11 @@ impl TransactionContext {
                     psibase::claim_gas::Refusal::UnderSetup.to_string(),
                 )
             })?;
-            Ok((limits, most, ClaimDraws::of(pair)))
+            Ok((Named::Hash(hash), limits, most, ClaimDraws::of(pair)))
         });
         let (ac, result) = match limits {
             Err(e) => (ac, Err(e)),
-            Ok((limits, most, draws)) => {
+            Ok((service, limits, most, draws)) => {
                 // (the caller's context comes back when this is dropped,
                 // however the call ends)
                 let _open = self.enter_verify_call(limits);
@@ -1374,7 +1508,7 @@ impl TransactionContext {
 
     /// The context becomes what the check of a transaction's claim has
     /// (`exec_verify_proof`) for as long as a service's call in the run
-    /// mode `verify` is open: verify mode by id, the limits for proofs, a
+    /// mode `verify` is open: the mode of a transaction's claim, the limits for proofs, a
     /// count of its own that starts at nothing, no instance, and no abort
     /// that anything was told of. What the caller had is in what this
     /// returns, which gives it back when it is dropped. Such a call is
@@ -1446,7 +1580,7 @@ impl TransactionContext {
     pub fn exec_serve(&self, action: Action) -> Result<()> {
         self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let db = &self.block_context.db;
-        let service = action.service;
+        let service = Named::Account(action.service);
         let ac = ActionContext::new(db, action, self.tracing);
         let (ac, result) = match self
             .count_call(service)
@@ -1484,7 +1618,7 @@ impl TransactionContext {
         }
         self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let db = &self.block_context.db;
-        let service = action.service;
+        let service = Named::Account(action.service);
         let ac = ActionContext::new(db, action, self.tracing);
         let (ac, result) = match self
             .count_call(service)
@@ -1655,7 +1789,7 @@ impl TransactionContext {
     /// The service's execution context in this transaction, made at its
     /// first use. How many services an execution may call is counted at the
     /// call ([`TransactionContext::count_call`]).
-    pub fn get_execution_context(&self, service: AccountNumber) -> Result<Rc<ExecutionContext>> {
+    pub fn get_execution_context(&self, service: Named) -> Result<Rc<ExecutionContext>> {
         if self.timed_out() {
             return Err(Error::Timeout);
         }
@@ -1715,10 +1849,11 @@ impl TransactionContext {
             }
         }
         let options = self.imp.wasm_config.borrow().vmOptions.clone();
-        // In verify mode by id the first code a check enters is the one
-        // that was named; every other is code it called, which draws its
-        // `setup` from the run (`ExecutionContext::new`).
-        let called = self.db_mode.get().verify_by_id() && !execution_contexts.borrow().is_empty();
+        // In a verify run the first code a check enters is the one that
+        // was named; every other is code it called (for a transaction's
+        // claim it draws its `setup` from the run; for a producer's it
+        // is asked of the list in other words: `ExecutionContext::new`).
+        let called = self.db_mode.get().verify_only && !execution_contexts.borrow().is_empty();
         let ec = ExecutionContext::new(&self.rc(), &options, service, called)?;
         execution_contexts.borrow_mut().insert(service, ec.clone());
         Ok(ec)
@@ -1861,8 +1996,8 @@ impl Drop for TransactionContext {
 /// The count of a service's call in the run mode `verify` that is open
 /// (`TransactionContext::count_call`).
 struct VerifyCallCount {
-    /// The ids of the codes this call has run
-    codes: std::collections::BTreeSet<AccountNumber>,
+    /// The codes this call has run, each by its hash
+    codes: std::collections::BTreeSet<Named>,
     /// How many it may run: the limits for proofs, as read at the call
     limit: u32,
     /// The service that asked is in another run mode of a transaction:
@@ -1883,8 +2018,8 @@ struct VerifyCallOpen<'a> {
     verify_made_call: bool,
     wasm_config: WasmConfigRow,
     alt_mode: bool,
-    execution_contexts: BTreeMap<AccountNumber, Rc<ExecutionContext>>,
-    alt_exec_contexts: BTreeMap<AccountNumber, Rc<ExecutionContext>>,
+    execution_contexts: BTreeMap<Named, Rc<ExecutionContext>>,
+    alt_exec_contexts: BTreeMap<Named, Rc<ExecutionContext>>,
     /// How many instances the watchdog knew when the call began
     interrupters: usize,
     aborting: bool,

@@ -30,8 +30,9 @@ impl Api for Credentials {
             .expect("host:crypto::import_key_transient failed");
         let pubkey_der = HostCrypto::to_der(&pubkey_pem).expect("host:crypto::to_der failed");
 
-        // The claim names the code that checks the key by its id, as the
-        // chain lists it now for the key's type (`claim`): no id, no claim.
+        // The claim names the code that checks the key by its whole hash,
+        // as the chain lists it now for the key's type (`claim`): no hash,
+        // no claim.
         let checker = claim::checker_of(&current_checkers(), &pubkey_der)
             .unwrap_or_else(|why| panic!("no claim can be made for the credential's key: {why}"));
         let claim = Claim {

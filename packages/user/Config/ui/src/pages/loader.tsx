@@ -2,6 +2,8 @@ import { LoaderCircle, Terminal } from "lucide-react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { appMenus } from "@/components/nav-main";
+
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
@@ -22,7 +24,8 @@ export const Loader = () => {
 
     useEffect(() => {
         if (currentUser) {
-            navigate(`/block-production`);
+            // The first entry of the menu, whichever it is.
+            navigate(`/${appMenus[0].path}`);
         }
     }, [currentUser, navigate]);
 

@@ -24,15 +24,20 @@
 //! ([`schema_layout`]): the file is in the folder, so its bytes are part
 //! of the folder's id.
 //!
-//! The pages are taken from where their own build left them
-//! ([`crate::Pages::built`]), and the site's settings are written beside
-//! them from the description: `_csp`, and `_spa` in single-page mode.
+//! The pages are a folder of the project taken as it is (`[pages]
+//! source`), and the site's settings are written beside them from the
+//! description: `_csp`, and `_spa` in single-page mode. Pages that are
+//! bundled from a file (`[pages] entry`) are the toolkit's to bundle,
+//! and so is a script the site has besides (`[pages.scripts]`): no
+//! bundler runs here, and a folder is not made of an app that has
+//! either. Nor is one made of an app that has a wasm for the page
+//! (`[module.NAME]`): this command builds none yet and fetches nothing.
 //! The project's `profile.json`, `terms-of-service.md` and `appstore/`
 //! are copied as they are, and `psibase.json` is written from the
 //! description ([`crate::manifest`]).
 
-use crate::plan::schema_file;
 use crate::{manifest, App, Role};
+use app_reader::schema_file;
 use ipfs_core::compress::{compress, BEST};
 use std::fs;
 use std::path::Path;
@@ -64,6 +69,29 @@ pub fn layout(project: &Path, app: &App, built: &Path, out: &Path) -> Result<Vec
 pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
 
+    if let Some(entry) = app.pages.as_ref().and_then(|pages| pages.entry.as_ref()) {
+        return Err(format!(
+            "the pages are bundled from {entry} ([pages] entry), and the toolkit is what bundles \
+             pages: this command runs no bundler, and lays out only pages that are a folder \
+             taken as it is ([pages] source). Nothing was written"
+        ));
+    }
+
+    if let Some(module) = app.modules.first() {
+        return Err(format!(
+            "[module.{}] is a wasm for the page, and this command makes none yet: the toolkit \
+             builds a module, and carries one that is named by its handle. Nothing was written",
+            module.name
+        ));
+    }
+    if let Some(script) = app.pages.as_ref().and_then(|pages| pages.scripts.first()) {
+        return Err(format!(
+            "the site has the script {}, bundled from {} ([pages.scripts]), and the toolkit is \
+             what bundles: this command runs no bundler. Nothing was written",
+            script.name, script.file
+        ));
+    }
+
     for unit in &app.units {
         let table = unit.role.table();
         let name = unit.role.built();
@@ -89,17 +117,10 @@ pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Ve
         }
     }
 
-    if let Some(pages) = &app.pages {
-        let from = project.join(pages.built());
+    if let Some(source) = app.pages.as_ref().and_then(|pages| pages.source.as_ref()) {
+        let from = project.join(source);
         if !from.is_dir() {
-            return Err(match &pages.build {
-                Some(build) => format!(
-                    "the pages are not built: {} is not there. Run `{build}` in {}/ first",
-                    from.display(),
-                    pages.source
-                ),
-                None => format!("the pages' folder {} is not there", from.display()),
-            });
+            return Err(format!("the pages' folder {} is not there", from.display()));
         }
         let first = files.len();
         copy_folder(&from, "site", &mut files)?;
@@ -107,11 +128,13 @@ pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Ve
             if files[first..].iter().any(|(file, _)| file[5..] == *setting) {
                 return Err(format!(
                     "the pages hold a file `{setting}`: the site's settings are written from \
-                     app.toml ([pages] single-page, [pages.policy]). Take the file out of {}/",
-                    pages.built()
+                     app.toml ([pages] single-page, [pages.policy]). Take the file out of \
+                     {source}/"
                 ));
             }
         }
+    }
+    if let Some(pages) = &app.pages {
         files.push(("site/_csp".to_string(), pages.policy.clone().into_bytes()));
         if pages.single_page {
             files.push(("site/_spa".to_string(), Vec::new()));

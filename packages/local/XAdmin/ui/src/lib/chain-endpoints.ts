@@ -42,7 +42,7 @@ import { parseBootState } from "./boot-state";
 import { Performance, u64, understood } from "./node-answers";
 import { pushToBlock } from "./push-to-block";
 import { recursiveFetch } from "./recursive-fetch";
-import { accountKeyPem, blockSigningClaim } from "./vault-key";
+import { accountKeyPem, blockSigningKey } from "./vault-key";
 
 export const Peer = z
     .object({
@@ -311,9 +311,9 @@ class Chain {
         return understood("/native/admin/perf", Performance, await getJson("/native/admin/perf"));
     }
 
-    /** The claim of the block-signing key in the node's vault (src/lib/vault-key.ts). */
+    /** The block-signing key in the node's vault: a key, and no claim (src/lib/vault-key.ts). */
     public vaultBlockSigningKey() {
-        return blockSigningClaim(postJson, verifierForKeyType("secp256r1"));
+        return blockSigningKey(postJson, verifierForKeyType("secp256r1"));
     }
 
     /** The public key (PEM) of the vault's key for a chain account (src/lib/vault-key.ts). */

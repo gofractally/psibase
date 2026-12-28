@@ -8,7 +8,8 @@ import { resolve } from "node:path";
 import { sha256 } from "@noble/hashes/sha256";
 import { describe, expect, it } from "vitest";
 
-import { type SigningHead, readSigningHead, signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
 import { type KeyRow, type RootsDoors, keyRowsAsked, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
@@ -25,11 +26,17 @@ const HEAD = readSigningHead(
     ),
 );
 
-/** Two ids of checker code as an account's record answers them beside a key (8 bytes, in order), and an id as the number a claim's 8 bytes are read as. */
-const [P256, K1] = ["98a79e4eef215b72", "93a44bbb96c75121"].map((id) => Uint8Array.from(id.match(/../g)!, (b) => parseInt(b, 16)));
-const idNumber = (id: Uint8Array) => new DataView(id.buffer, id.byteOffset, 8).getBigUint64(0, true);
+/**
+ * Two hashes of checker code as an account's record answers them beside a key, all 32 bytes, in order: verify-r1's
+ * and verify-k1's of the vector file's list of the three default checkers (doc/consensus/vectors/checkers.json; read,
+ * not copied).
+ */
+const DEFAULTS = (
+    JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/checkers.json"), "utf8")) as { cases: { name: string; entries: { codeHash: string }[] }[] }
+).cases.find((c) => c.name === "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes")!;
+const [K1, P256] = DEFAULTS.entries.map((entry) => Uint8Array.from(entry.codeHash.match(/../g)!, (b) => parseInt(b, 16)));
 
-/** `checker`: what the account's record answers beside the key it signs with (not given: the first id above). */
+/** `checker`: what the account's record answers beside the key it signs with (not given: verify-r1's above). */
 const made = (
     o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown } = {},
 ) => {
@@ -125,7 +132,7 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         const { transaction, proofs } = signedOf(h.pushed[0]);
         const actions = actionsOf(transaction);
         expect(actions.map((a) => [a.sender, a.service, a.method, hex(a.data)])).toEqual([[accountNumber("bob"), accountNumber("key-roots"), methodNumber("removeAppKey"), hex(packRemove("chat")!)]]);
-        expect(claimsOf(transaction).map((c) => [c.service, hex(c.data)])).toEqual([[idNumber(P256), DER]]);
+        expect(claimsOf(transaction).map((c) => [hex(c.verifier), hex(c.data)])).toEqual([[hex(P256), DER]]);
         expect(proofs.map(hex)).toEqual([SIGNATURE]);
         // ITS HEADER IS FOR THE HEAD THAT WAS READ: the head's block, 8 seconds of life from the head's time, the budget for its one signature.
         expect(taposOf(transaction)).toEqual({ expiration: HEAD.headTime + 8n, flags: 0, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1) });
@@ -157,12 +164,13 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
     it("THE CLAIM'S CHECKER IS THE ONE THE ACCOUNT'S RECORD HOLDS BESIDE ITS KEY (gofractally/psibase#3275): another of the chain's key checkers is carried as it is", async () => {
         const h = made({ rows: ROWS, checker: K1 });
         await keyRowsAsked("bob", "chat", true, h.doors);
-        expect(h.pushed.map((signed) => claimsOf(signedOf(signed).transaction).map((c) => [c.service, hex(c.data)]))).toEqual([[[idNumber(K1), DER]]]);
+        expect(h.pushed.map((signed) => claimsOf(signedOf(signed).transaction).map((c) => [hex(c.verifier), hex(c.data)]))).toEqual([[[hex(K1), DER]]]);
     });
 
     it("A RECORD THAT GIVES NO CHECKER BESIDE THE KEY: the key could not be read; the vault is not asked to sign, nothing is sent, nothing stays held", async () => {
-        // (Nothing; what is not 8 bytes; 8 zero bytes, which name no code; and AN ACCOUNT'S NAME or an id as text: no id is read from text.)
-        for (const checker of [undefined, null, "", 7, "verify-sig", "98a79e4eef215b72", Uint8Array.of(1, 2, 3, 4, 5, 6, 7), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), new Uint8Array(8)]) {
+        // (Nothing; what is not 32 bytes: the first eight of a hash, a hash one byte short, one byte more; 32 zero bytes, which
+        // name no code; and AN ACCOUNT'S NAME or a hash as text: no hash is read from text.)
+        for (const checker of [undefined, null, "", 7, "verify-sig", hex(P256), P256.subarray(0, 8), P256.subarray(1), Uint8Array.of(...P256, 0), new Uint8Array(32)]) {
             const h = made({ rows: ROWS, checker });
             const said = await keyRowsAsked("bob", "chat", true, h.doors).then(
                 () => "done",

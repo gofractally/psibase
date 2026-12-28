@@ -737,7 +737,7 @@ fn rust_callers_pack_what_cpp_packs() {
     let producer = Producer {
         name: account!("prod1"),
         auth: Claim {
-            service: account!("verify-k1"),
+            verifier: digest,
             rawData: bytes.clone(),
         },
         finality: None,
@@ -958,9 +958,18 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
 /// reason; anything else fails.
 #[test]
 // Waits for the C++ declaration of setcode to have authEntry and setEntry
-// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275).
+// (gofractally/psibase#3374) and holdCode and releaseCode (gofractally/psibase#3275),
+// and for the C++ declaration of producers to have nameRelease, propose,
+// setCard, takeKey, vote and withdraw (gofractally/psibase#2484: the Rust
+// service has them first).
 // Remove this mark when the test passes: a pass is red.
-#[should_panic(expected = "differences: 4\n\
+#[should_panic(expected = "differences: 10\n\
+    producers::nameRelease: in the view, not in C++\n\
+    producers::propose: in the view, not in C++\n\
+    producers::setCard: in the view, not in C++\n\
+    producers::takeKey: in the view, not in C++\n\
+    producers::vote: in the view, not in C++\n\
+    producers::withdraw: in the view, not in C++\n\
     setcode::authEntry: in the view, not in C++\n\
     setcode::holdCode: in the view, not in C++\n\
     setcode::releaseCode: in the view, not in C++\n\

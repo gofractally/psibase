@@ -66,7 +66,7 @@ pub struct NativeFunctions {
     /// The instance's `psibase_alloc` is running for a host call of its
     /// own: any host call it makes but `abortMessage` fails.
     pub in_alloc: bool,
-    /// The instance is of verify code named by its id, on the engines
+    /// The instance is of verify code named by its hash, on the engines
     /// that count a claim's gas: its calls to the node are paid from the
     /// gas of its run (doc/consensus/claims-build.md, 4.1, "The node's
     /// calls").
@@ -331,7 +331,7 @@ fn verify_status_change(
     old_value: Option<&[u8]>,
 ) -> Result<()> {
     use crate::header_validation::{
-        check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
+        check_claims_are_listed, claims_are_held, producers_differ, services_differ, CHANGES_BOTH,
         CHANGE_OF_ANOTHER_BLOCK, CHANGE_PENDING, CLAIM_WITHOUT_SERVICE, CURRENT_NOT_WRITTEN,
         NO_STATUS_ROW, REST_NOT_WRITTEN, SERVICES_NOT_WRITTEN,
     };
@@ -404,27 +404,56 @@ fn verify_status_change(
     if bc.is_genesis_block.get() {
         return Ok(());
     }
-    check_claims(&next.consensus)?;
-    for service in claimed_services(&next.consensus) {
-        let row = bc
-            .db
-            .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?;
-        check_as(
-            row.is_some_and(|row| row.flags & CodeRow::IS_VERIFY != 0),
-            Cause::Argument,
-            CLAIM_WITHOUT_SERVICE,
-        )?;
-    }
-    Ok(())
+    // The claims rule, of the record that is written: every claim names
+    // code of the record's own list. And the rule of 5.2 of
+    // doc/consensus/claims-build.md: each such hash is held by an entry
+    // of that list, as the state's rows are now (an entry whose account
+    // lost its flag earlier in this block holds nothing).
+    check_claims_are_listed(&next.consensus)
+        // (The rule judges a block's header too, where no sender is to
+        // blame, and gives no cause there. Here a sender asked: it is
+        // told that what it sent is refused, as by the lines beside
+        // this one.)
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.what()))?;
+    check_as(
+        claims_are_held(&bc.db, &next.consensus)?,
+        Cause::Argument,
+        CLAIM_WITHOUT_SERVICE,
+    )
 }
 
-/// A verify service that a producer's claim names, of the consensus or of
-/// the change that is pending, stays one (header-v2.md, L5). The claims
-/// are read from the status row, which the node wrote before any service
-/// ran and no service removes: a state without the row is one the node
-/// never makes, and the write is refused there, not passed.
-fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Result<()> {
-    use crate::header_validation::{claimed_services, NO_STATUS_ROW, SERVICE_OF_A_CLAIM};
+/// THE CODE UNDER A PRODUCER'S CLAIM STAYS (doc/consensus/claims-build.md,
+/// 5.2; header-v2.md, L5, read by hash). ONE RULE, STATED BY ITS RESULT:
+/// after every write a service makes, every hash that a claim names, of
+/// the record in office and of the pending one where a change is pending,
+/// is held by an entry of that record's own list
+/// (`header_validation::claims_are_held`). A write that leaves it false is
+/// refused.
+///
+/// It is asked AFTER the row is written or removed, of the state as the
+/// write leaves it: the put of a code row (its flag taken off, its code
+/// replaced, its `vmType` changed), the removal of one, and the removal of
+/// a row of stored code. No list of the ways a write can break the
+/// sentence is kept: whatever was done to a row of the two tables, the
+/// sentence is asked. What is refused here fails the transaction, whose
+/// writes are undone with it.
+///
+/// The claims are read from the status row, which the node wrote before
+/// any service ran and no service removes: a state without the row is one
+/// the node never makes, and the write is refused there, not passed.
+///
+/// The first block is not held to it: no claim is in office, and the
+/// claims of its change name code of a list the node writes where the
+/// block ends.
+fn check_claimed_code_stays(tc: &TransactionContext, key: &[u8]) -> Result<()> {
+    use crate::header_validation::{claims_are_held, NO_STATUS_ROW, SERVICE_OF_A_CLAIM};
+    if key.len() < 2 {
+        return Ok(());
+    }
+    let table = native_table_of(key);
+    if table != nt::CODE_TABLE && table != nt::CODE_BY_HASH_TABLE {
+        return Ok(());
+    }
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
         return Ok(());
@@ -435,17 +464,12 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
     else {
         return Err(Error::caused(Cause::Argument, NO_STATUS_ROW));
     };
-    let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
-    check_as(
-        !named(&status.consensus.current)
-            && !status
-                .consensus
-                .next
-                .as_ref()
-                .is_some_and(|next| named(&next.consensus)),
-        Cause::Argument,
-        SERVICE_OF_A_CLAIM,
-    )
+    let held = claims_are_held(&bc.db, &status.consensus.current)?
+        && match &status.consensus.next {
+            Some(next) => claims_are_held(&bc.db, &next.consensus)?,
+            None => true,
+        };
+    check_as(held, Cause::Argument, SERVICE_OF_A_CLAIM)
 }
 
 /// What an account's code row is refused with where it is flagged for
@@ -527,9 +551,8 @@ fn verify_code_row(
         }
     }
     let is_auth = code.flags & CodeRow::IS_VERIFY != 0;
-    if old_is_auth && !is_auth {
-        check_no_claim_names(tc, code.codeNum)?;
-    }
+    // (whether the row may change under a producer's claim is asked once
+    // it is written: `check_claimed_code_stays`)
     if old_is_auth || is_auth {
         tc.block_context
             .modified_auth_accounts
@@ -547,7 +570,6 @@ fn verify_code_row(
 fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
     if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeRow>(value) {
         if code.flags & CodeRow::IS_VERIFY != 0 {
-            check_no_claim_names(tc, code.codeNum)?;
             tc.block_context
                 .modified_auth_accounts
                 .borrow_mut()
@@ -668,45 +690,6 @@ fn counted_change(
 pub(crate) fn stored_code_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>> {
     psibase::stored_module(code, inflated_size)
         .map_err(|why| Error::caused(Cause::Code, why.to_string()))
-}
-
-/// THE BINDING OF A CODE'S ID (doc/consensus/claims-build.md, 3.1): code
-/// with the hash `code_hash` is being stored in the chain's state. Its id
-/// (the first 8 bytes of the hash) is bound to the hash in native table 31
-/// where it was not bound, stays as it is where it is bound to this hash,
-/// and the code is refused where the id is zero or is bound to other code.
-/// The rule is the library's (`psibase::bind_code_id`); the row is the
-/// node's own and not counted by storage billing. Where blocks are run it
-/// is written here and nowhere else, and no run changes or removes it; a
-/// node that joins takes the rows from a state delta, each held to its
-/// form ([`verify_native_row_of_delta`]). A refusal has the library's
-/// text and fails what stores the code: the write and its transaction, or
-/// the first block (C++ `bindCode`).
-pub fn bind_code(database: &Database, code_hash: &psibase::Checksum256) -> Result<()> {
-    let key = nt::code_id_key(psibase::code_id(code_hash));
-    let bound = database.kv_get::<nt::CodeIdRow, _>(nt::CodeIdRow::DB, &key)?;
-    psibase::bind_code_id(bound.as_ref().map(|row| &row.codeHash), code_hash)
-        .map_err(|why| Error::caused(Cause::Code, why.to_string()))?;
-    if bound.is_none() {
-        let row = nt::CodeIdRow::of_code(code_hash);
-        database.kv_put(nt::CodeIdRow::DB, &row.key(), &row)?;
-    }
-    Ok(())
-}
-
-/// A code row is being written to the chain's state by a service: its
-/// code's id is bound ([`bind_code`]). After every other check of the row,
-/// so that a row which is refused binds nothing, and before it is counted.
-fn bind_stored_code(database: &Database, key: &[u8], value: &[u8]) -> Result<()> {
-    if !is_stored_code(DbId::Native, key) {
-        return Ok(());
-    }
-    // A view over bytes the write check has validated: a row that does not
-    // unpack does not come this far, and is refused if it ever does (no
-    // code row is written without its binding).
-    let code = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value)
-        .map_err(|_| Error::caused(Cause::Argument, "CodeByHashRow has invalid format"))?;
-    bind_code(database, &code.codeHash)
 }
 
 fn verify_remove_code_by_hash_row(tc: &TransactionContext, value: &[u8]) {
@@ -1004,10 +987,6 @@ pub const DELTA_ATTEST_ROW_KEY: &str = "DeltaAttestRow has incorrect key";
 pub const RECENT_BLOCK_ROW_FORMAT: &str = "RecentBlockRow has invalid format";
 pub const RECENT_BLOCK_ROW_KEY: &str = "RecentBlockRow has incorrect key";
 pub const RECENT_BLOCK_ROW_SLOT: &str = "RecentBlockRow's block does not write its slot";
-/// The same for the binding of code ids (table 31).
-pub const CODE_ID_ROW_FORMAT: &str = "CodeIdRow has invalid format";
-pub const CODE_ID_ROW_KEY: &str = "CodeIdRow has incorrect key";
-pub const CODE_ID_ROW_ID: &str = "CodeIdRow has incorrect codeId";
 
 /// The texts of a put of the claim gas record's row (native table 32,
 /// doc/consensus/claims-build.md, 4.2) for its form and its key, and of
@@ -1112,14 +1091,11 @@ pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Recor
 /// (`value`: the row as it is after the record; `None`: a removal). It is
 /// held to what a write in a block gets ([`verify_write_constrained`]),
 /// without what needs the block (the row before, the sender), and for
-/// the tables the node alone writes (25, 26, 30, 31) to the row's own form
+/// the tables the node alone writes (25, 26, 30) to the row's own form
 /// and key: no block could have left any other row in `native`. A row of
 /// the record of recent blocks (30) is also held to its slot (the block
-/// its id names is one that writes it) and is never removed. A binding of
-/// a code id (31) is also held to its id (the first 8 bytes of its hash,
-/// not zero) and is never removed; that no id is bound twice is not seen
-/// in one row: the nodes that ran the block held to it. A row of stored
-/// code is held to the stored-code rule as a write is (its stated size
+/// its id names is one that writes it) and is never removed. A row of
+/// stored code is held to the stored-code rule as a write is (its stated size
 /// within the limit, its code one Brotli stream that inflates to exactly
 /// that size: doc/consensus/claims.md, section 5), so every code row a
 /// node holds from a block or a delta states the size of its code. Code
@@ -1241,19 +1217,6 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 Cause::Argument,
                 RECENT_BLOCK_ROW_SLOT,
             )
-        } else if table == nt::CODE_ID_TABLE {
-            check_as(
-                strict::<nt::CodeIdRow>(value),
-                Cause::Argument,
-                CODE_ID_ROW_FORMAT,
-            )?;
-            let row: nt::CodeIdRow = psio::from_pssz_trusted(value);
-            check_as(
-                key == psio::to_key(&row.key()).as_slice(),
-                Cause::Argument,
-                CODE_ID_ROW_KEY,
-            )?;
-            check_as(row.id_is_of_its_hash(), Cause::Argument, CODE_ID_ROW_ID)
         } else if table == nt::CLAIM_GAS_TABLE {
             verify_claim_gas_row(key, value).map(|_| ())
         } else if table == nt::CODE_ENTRY_TABLE {
@@ -1551,9 +1514,10 @@ fn verify_write_session(
 /// The tables of `native` a service writes: the ones
 /// [`verify_write_constrained`] has a check for. Every other table is the
 /// node's alone (the rows of the commits to delta sets, 25 and 26, the
-/// record of recent blocks, 30, the binding of code ids, 31, and the
-/// deployment tree, 33) or is not a table of this database: a service
-/// neither puts nor removes there.
+/// record of recent blocks, 30, and the deployment tree, 33) or is not a
+/// table of this database (31 is none: no code is bound to a shorter
+/// name, doc/consensus/claims-build.md, H.4): a service neither puts nor
+/// removes there.
 /// The one row of the claim gas record (32) is put by a service and
 /// removed by nobody ([`verify_remove_constrained`]); so is the status
 /// row, which the node writes too. An account's row of
@@ -1843,7 +1807,7 @@ fn call_impl(
 ) -> Result<bool> {
     // (An index service does not come here: its `call` is refused before
     // it is looked at, whatever it names: `enter`, by `index_gas::RULES`.)
-    if db_mode_of(tc).verify_by_id() {
+    if db_mode_of(tc).verify_by_hash() {
         // Said before the node looks at the call (what ends the run
         // before this line leaves no run to remember). The token of a
         // run that made a call is of another form than that of a run
@@ -2044,14 +2008,10 @@ fn kv_put_impl(
                 let existing = database.kv_get_raw(bucket_db, &full_key)?;
                 // nativeConstrained is both refundable and chargeable: its
                 // rows are held to their rules before they are counted
-                // (a row of stored code is counted by what it states). A
-                // row of stored code that passed them binds its code's id
-                // (native table 31), or is refused where the id is bound
-                // to other code: the node's own row, which is not counted.
+                // (a row of stored code is counted by what it states).
                 if bucket_db == DbId::Native {
                     verify_write_constrained(tc, &full_key, value, existing.as_deref())?;
                     admit_stored_code(tc, &full_key, value, false)?;
-                    bind_stored_code(&database, &full_key, value)?;
                 }
                 let (added, removed) =
                     counted_change(bucket_db, &full_key, existing.as_deref(), Some(value));
@@ -2089,6 +2049,9 @@ fn kv_put_impl(
     };
     if write {
         database.kv_put_raw(bucket_db, &full_key, &value)?;
+        if bucket_db == DbId::Native {
+            check_claimed_code_stays(tc, &full_key)?;
+        }
     }
     Ok(())
 }
@@ -2157,6 +2120,9 @@ fn kv_remove_key(
         crate::usage_meter::note_run_removed(&tc.block_context, full_key);
     }
     database.kv_remove_raw(bucket_db, full_key)?;
+    if bucket_db == DbId::Native {
+        check_claimed_code_stays(tc, full_key)?;
+    }
     Ok(())
 }
 
@@ -2923,6 +2889,27 @@ impl Host for NativeFunctions {
         )?;
         let packed = psio::to_pssz(&host.tc().storage_usage.get());
         Ok(deliver(cx, &packed, packed.len(), dest, dest_size)?)
+    }
+
+    /// The accounts this execution has called so far in its own run mode
+    /// (doc/consensus/service-count.md, "What a privileged service is
+    /// told"): 8 bytes each, the lowest number first, by the destination
+    /// rule. For a privileged service; code named by its hash has no flag
+    /// and so is refused, and an index service is refused before this
+    /// (`index_gas::RULES`).
+    fn get_called_services(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
+        let host = cx.host_mut();
+        check_as(
+            host.is_privileged(),
+            Cause::Refused,
+            "getCalledServices requires privileges",
+        )?;
+        let names = host.tc().called_services();
+        Ok(deliver(cx, &names, names.len(), dest, dest_size)?)
     }
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {

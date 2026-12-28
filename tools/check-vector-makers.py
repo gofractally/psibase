@@ -37,7 +37,9 @@ VECTORS = 'doc/consensus/vectors'
 MAKERS = [
     ('code_entries_vectors.py', ['code-entries.json']),
     ('claim_code_vectors.py', ['claim-code.json']),
-    ('claim_vectors.py', ['signed-transaction.json', 'claim-gas.json', 'code-id.json',
+    ('claim_without_service_vectors.py', ['claim-without-service.json']),
+    ('called_services_vectors.py', ['called-services.json']),
+    ('claim_vectors.py', ['signed-transaction.json', 'claim-gas.json', 'code-hash.json',
                           'stored-code.json', 'code-window.json', 'checkers.json']),
 ]
 

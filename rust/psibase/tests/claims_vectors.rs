@@ -1,15 +1,15 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
-//! to the four vector files a generator wrote that imports neither node's
-//! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`,
+//! to the vector files a generator wrote that imports neither node's code:
+//! `signed-transaction.json`, `claim-gas.json`, `code-hash.json`,
 //! `stored-code.json`. And to one member of the cost file the engine
 //! writes, `claim-gas-costs.json`: the divisor of a page.
 
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
-    account, bind_code_id, code_id, compress_code, inflate_code, inflated_size, method,
-    named_block, recent_block_slots, sha256, signed_hash, signed_hash_preimage, stored_module,
-    Checksum256, NoSigningHead, NotCode, SigningHead, Tapos, TimePointSec, Transaction,
-    FIRST_BLOCK, MAX_INFLATED_CODE, NO_BLOCK_ID, TRANSACTION_TAG,
+    account, compress_code, inflate_code, inflated_size, method, named_block, recent_block_slots,
+    sha256, signed_hash, signed_hash_preimage, stored_module, Checksum256, NoSigningHead, NotCode,
+    SigningHead, Tapos, TimePointSec, Transaction, FIRST_BLOCK, MAX_INFLATED_CODE, NO_BLOCK_ID,
+    TRANSACTION_TAG,
 };
 use serde_json::Value;
 
@@ -402,6 +402,220 @@ fn a_pushed_transaction_packs_to_the_bytes_the_vectors_say() {
     }
     assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
     assert!(empty_proofs >= 2);
+}
+
+/// A claim is 36 as a u32 (the size of its fixed part: the 32 bytes and
+/// one offset), the 32 bytes of the hash of the code that checks it, 36
+/// again (where rawData begins), then rawData
+/// (doc/consensus/claims-build.md, H.2). The cases are the file's
+/// (`claim`); the form is written out here from the rule, so that the
+/// file is held to it as the library is.
+#[test]
+fn a_claim_packs_its_32_bytes() {
+    use psibase::Claim;
+    let file = vectors("signed-transaction.json");
+    let (mut no_code, mut begins_with_zero, mut no_data) = (0, 0, 0);
+    for case in cases(&file, "claim") {
+        let name = case["name"].as_str().unwrap();
+        let verifier = hash(&case["verifier"]);
+        let raw = hex(&case["rawData"]);
+        let packed = hex(&case["packed"]);
+        let size = 36u32.to_le_bytes();
+        assert_eq!(
+            packed,
+            [&size[..], &verifier[..], &size[..], &raw[..]].concat(),
+            "{name}: the file's bytes are not the form of the rule"
+        );
+        let claim = psio::from_pssz::<Claim>(&packed)
+            .unwrap_or_else(|e| panic!("{name}: the claim's bytes are refused: {e}"));
+        assert_eq!(psio::to_pssz(&claim), packed, "{name}: packed back");
+        // Member by member, under the names JSON has: the 32 bytes as 64
+        // hex digits, rawData as hex. The file writes its digits in lower
+        // case; the bytes are compared, whatever case the library writes.
+        let members = serde_json::json!({
+            "verifier": case["verifier"],
+            "rawData": case["rawData"],
+        });
+        let written = serde_json::to_value(&claim).unwrap();
+        let written = written
+            .as_object()
+            .unwrap_or_else(|| panic!("{name}: in JSON it is {written}"));
+        assert_eq!(written.len(), 2, "{name}: in JSON it has {written:?}");
+        for member in ["verifier", "rawData"] {
+            let digits = written[member]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: `{member}` is {}", written[member]));
+            assert_eq!(
+                digits.to_ascii_lowercase(),
+                case[member].as_str().unwrap(),
+                "{name}: `{member}` in JSON"
+            );
+        }
+        let read: Claim =
+            serde_json::from_value(members).unwrap_or_else(|e| panic!("{name}: from JSON: {e}"));
+        assert_eq!(read, claim, "{name}: from JSON");
+        assert_eq!(psio::to_pssz(&read), packed, "{name}: from JSON, packed");
+        no_code += usize::from(verifier == [0u8; 32]);
+        begins_with_zero += usize::from(verifier[..8] == [0u8; 8] && verifier != [0u8; 32]);
+        no_data += usize::from(raw.is_empty());
+    }
+    assert!(
+        no_code == 1 && begins_with_zero >= 1 && no_data >= 2,
+        "the cases lack 32 zero bytes, a hash that begins with 8, or an empty rawData"
+    );
+}
+
+/// BYTES THAT THE READER OF A RECORD DOES NOT TAKE ARE NO CLAIM
+/// (doc/consensus/claims-build.md, H.2 and H.8, test 2). A claim is read by
+/// the format's own reader of a record, the reader a node reads a
+/// transaction with. A claim was 12 as a u32, 8 bytes, 12 again, rawData:
+/// a transaction that holds one is refused at the size of the claim's fixed
+/// part, which ends inside the 32 bytes, and it is never read as a shorter
+/// claim. So is every other fixed part under 36, an offset that is not the
+/// size of the fixed part, a fixed part that is longer by no whole place
+/// of 4 bytes, and a longer one whose places are not offsets in order.
+/// The cases are the file's (`refused`), each with the words the reader
+/// refuses it with (`words`), which are compared.
+#[test]
+fn a_claim_the_reader_of_a_record_does_not_take_is_refused() {
+    use psibase::SignedTransaction;
+    let file = vectors("signed-transaction.json");
+    let refused = cases(&file, "refused");
+    let (mut old_form, mut words_seen) = (0, std::collections::BTreeSet::new());
+    let mut by_name = std::collections::BTreeMap::new();
+    for case in refused {
+        let name = case["name"].as_str().unwrap();
+        let words = case["words"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: no `words`"));
+        let transaction = hex(&case["transaction"]);
+        match psio::from_pssz::<Transaction>(&transaction) {
+            Ok(read) => panic!(
+                "{name}: read as a transaction of {} claim(s)",
+                read.claims.len()
+            ),
+            Err(e) => assert_eq!(e.to_string(), words, "{name}"),
+        }
+        assert!(
+            psio::validate_pssz::<Transaction>(&transaction).is_err(),
+            "{name}: the transaction is held valid"
+        );
+        // The record that is pushed around it holds those bytes, and the
+        // transaction in it is refused the same way wherever it is read
+        let packed = hex(&case["packed"]);
+        assert!(
+            packed
+                .windows(transaction.len())
+                .any(|part| part == &transaction[..]),
+            "{name}: `packed` does not hold `transaction`"
+        );
+        let inner = psio::from_pssz::<SignedTransaction>(&packed)
+            .and_then(|pushed| psio::from_pssz::<Transaction>(pushed.transaction.bytes()));
+        match inner {
+            Ok(read) => panic!(
+                "{name}: the pushed record's transaction is read, with {} claim(s)",
+                read.claims.len()
+            ),
+            Err(e) => assert_eq!(e.to_string(), words, "{name}: the pushed record"),
+        }
+        old_form += usize::from(name.contains("the form before the whole hash"));
+        words_seen.insert(words);
+        by_name.insert(name, words);
+    }
+    // Over 36 a fixed part grows by whole places of 4 bytes: each of the
+    // three sizes between 36 and 40 has its case, and is no such place.
+    for size in [37, 38, 39] {
+        assert_eq!(
+            by_name.get(format!("a fixed part of {size}").as_str()),
+            Some(&"pssz: partial unknown optional slot"),
+            "a fixed part of {size}"
+        );
+    }
+    // Three cases of the form before the whole hash, and each of the
+    // reader's four refusals of a claim's frame at least once.
+    assert!(old_form >= 3, "{old_form} cases of the old form");
+    assert_eq!(
+        words_seen.into_iter().collect::<Vec<_>>(),
+        [
+            "pssz: header cuts a known field",
+            "pssz: invalid record payload offset",
+            "pssz: partial unknown optional slot",
+            "pssz: required record field missing",
+        ]
+    );
+}
+
+/// A CLAIM WITH A LONGER FIXED PART IS TAKEN, AND IS THE CLAIM ITS KNOWN
+/// MEMBERS SAY (doc/consensus/claims-build.md, H.2). The format lets a
+/// record gain members at its end, each one more place of 4 bytes in the
+/// fixed part, and a reader that does not know them reads the record
+/// without them. The cases are the file's (`takenLonger`): each is read
+/// as the 32 bytes and rawData the file gives, alone and where a
+/// transaction holds it; what is read packs to the plain form, which is
+/// other bytes; and the bytes after rawData are in neither.
+#[test]
+fn a_claim_with_a_longer_fixed_part_is_taken_as_its_known_members() {
+    use psibase::Claim;
+    let file = vectors("signed-transaction.json");
+    let first = hex(&file["transactions"][0]["transaction"]);
+    let firsts_claim = hex(&file["claim"][0]["packed"]);
+    assert!(first.ends_with(&firsts_claim));
+    let (mut drops, mut keeps_all) = (0, 0);
+    for case in cases(&file, "takenLonger") {
+        let name = case["name"].as_str().unwrap();
+        let packed = hex(&case["packed"]);
+        let plain = hex(&case["plain"]);
+        let raw = hex(&case["rawData"]);
+        let dropped = hex(&case["dropped"]);
+        assert_eq!(
+            plain,
+            [
+                &36u32.to_le_bytes()[..],
+                &hash(&case["verifier"])[..],
+                &36u32.to_le_bytes()[..],
+                &raw[..]
+            ]
+            .concat(),
+            "{name}: `plain` is not the plain form of what the file says is read"
+        );
+        assert_ne!(packed, plain, "{name}: one byte string");
+        assert!(
+            packed.ends_with(&[&raw[..], &dropped[..]].concat()),
+            "{name}: the bytes after the fixed part are not rawData and `dropped`"
+        );
+        let claim = psio::from_pssz::<Claim>(&packed)
+            .unwrap_or_else(|e| panic!("{name}: the claim's bytes are refused: {e}"));
+        assert_eq!(psio::to_pssz(&claim), plain, "{name}: what is read, packed");
+        // In a transaction: the file's first, with this claim as its one
+        // claim.
+        let transaction = hex(&case["transaction"]);
+        assert!(transaction.ends_with(&packed), "{name}: `transaction`");
+        let read = psio::from_pssz::<Transaction>(&transaction)
+            .unwrap_or_else(|e| panic!("{name}: the transaction is refused: {e}"));
+        assert_eq!(read.claims.len(), 1, "{name}");
+        assert_eq!(
+            psio::to_pssz(&read.claims[0]),
+            plain,
+            "{name}: in a transaction"
+        );
+        // What is read is the first transaction but for the claim: packed
+        // again it has the plain claim, and is other bytes with another
+        // id.
+        let again = psio::to_pssz(&read);
+        assert!(again.ends_with(&plain), "{name}: packed again");
+        assert_eq!(
+            again.len(),
+            first.len() - firsts_claim.len() + plain.len(),
+            "{name}"
+        );
+        assert_ne!(sha256(&again), sha256(&transaction), "{name}: one id");
+        drops += usize::from(!dropped.is_empty());
+        keeps_all += usize::from(dropped.is_empty());
+    }
+    assert!(
+        drops >= 3 && keeps_all >= 1,
+        "the cases lack one that drops bytes or one that drops none"
+    );
 }
 
 #[test]
@@ -1044,153 +1258,122 @@ fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
     );
 }
 
+/// The hash that names code is of the bytes as they are given, whatever
+/// they are (`codes` of `code-hash.json`).
 #[test]
-fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
-    let file = vectors("code-id.json");
-    for case in cases(&file, "ids") {
-        let code_hash = sha256(&hex(&case["code"]));
-        assert_eq!(code_hash, hash(&case["codeHash"]), "{}", case["name"]);
+fn the_hash_of_code_is_as_the_vectors_say() {
+    let file = vectors("code-hash.json");
+    let mut seen = 0;
+    for case in cases(&file, "codes") {
         assert_eq!(
-            code_id(&code_hash).to_vec(),
-            hex(&case["codeId"]),
+            sha256(&hex(&case["code"])),
+            hash(&case["codeHash"]),
             "{}",
             case["name"]
         );
+        seen += 1;
     }
-    let mut outcomes = std::collections::BTreeSet::new();
-    for case in cases(&file, "binding") {
-        let name = case["name"].as_str().unwrap();
-        let put = hash(&case["put"]);
-        let bound = (!case["bound"].is_null()).then(|| {
-            // The case is about ONE id: what is bound has the id of what is put.
-            assert_eq!(
-                hex(&case["bound"]["codeId"]),
-                code_id(&put).to_vec(),
-                "{name}"
-            );
-            hash(&case["bound"]["codeHash"])
-        });
-        let result = bind_code_id(bound.as_ref(), &put);
-        let outcome = if result.is_ok() {
-            "accepted"
-        } else {
-            "refused"
-        };
-        assert_eq!(
-            outcome,
-            case["outcome"].as_str().unwrap(),
-            "{name}: {result:?}"
-        );
-        // What the id is bound to afterwards: the code put where it was
-        // accepted, what it was before where it was refused.
-        let after = if result.is_ok() { Some(put) } else { bound };
-        match after {
-            Some(h) => assert_eq!(hash(&case["after"]["codeHash"]), h, "{name}: after"),
-            None => assert!(case["after"].is_null(), "{name}: after"),
-        }
-        outcomes.insert(format!("{result:?}"));
-    }
-    assert_eq!(outcomes.len(), 3, "accepted, taken and zero: {outcomes:?}");
-
-    // Where a node keeps what is bound: native table 31. The row and its
-    // key are the file's bytes, and each of the file's rows that is taken
-    // is a row this library writes for its hash.
-    let table = &file["table"];
-    assert_eq!(n32(&table["number"]), u32::from(psibase::CODE_ID_TABLE));
-    let row = psibase::CodeIdRow::of_code(&hash(&table["row"]["codeHash"]));
-    assert_eq!(row.codeId.to_vec(), hex(&table["row"]["codeId"]));
-    assert_eq!(psio::to_pssz(&row), hex(&table["row"]["value"]));
-    assert_eq!(psio::to_key(&row.key()), hex(&table["row"]["key"]));
-    assert_eq!(
-        (psio::to_pssz(&row).len(), psio::to_key(&row.key()).len()),
-        (40, 11)
-    );
-    assert!(row.id_is_of_its_hash());
-    let mut taken = 0;
-    for case in cases(table, "rows") {
-        if case["outcome"] != "accepted" {
-            continue;
-        }
-        let value = hex(&case["value"]);
-        let row: psibase::CodeIdRow = psio::from_pssz(&value).unwrap();
-        assert_eq!(
-            row,
-            psibase::CodeIdRow::of_code(&row.codeHash),
-            "{}",
-            case["name"]
-        );
-        assert_eq!(
-            psio::to_key(&row.key()),
-            hex(&case["key"]),
-            "{}",
-            case["name"]
-        );
-        assert!(row.id_is_of_its_hash(), "{}", case["name"]);
-        taken += 1;
-    }
-    assert_eq!(taken, 2);
-    // An id that is not its hash's, and the id of zero bytes
-    let other = psibase::CodeIdRow {
-        codeId: [7u8; 8],
-        ..row
-    };
-    assert!(!other.id_is_of_its_hash());
-    assert!(!psibase::CodeIdRow::of_code(&[0u8; 32]).id_is_of_its_hash());
+    assert_eq!(seen, 3);
 }
 
 /// How a node enters the code a claim names (doc/consensus/claims-build.md,
-/// 3.2, "The entry"): the one action and its arguments are the file's
-/// bytes. The action is the library's (`make_verify`, C++ `makeVerify`),
-/// which is what the Rust node hands the code and puts into the trace.
+/// H.5): ONE action, which the file gives as two values. AS IT IS ENTERED
+/// (`action`, what a trace shows): sender 0, service 0, `verifySys`, and
+/// the 32 bytes of the claim's hash in front of the arguments. WHAT THE
+/// CODE IS HANDED (`handed`): the same action without the 32 bytes. The
+/// action is the library's (`make_verify`), and so is what takes the hash
+/// off it (`verify_run_names`): what the Rust node puts into the trace and
+/// what it hands the code.
+///
+/// THE CODE IS HANDED THE CLAIM IN ITS PLAIN FORM, WHATEVER THE TRANSACTION
+/// CARRIED. One case is made from a transaction whose claim has a longer
+/// fixed part (`transaction`, and `carried`, the claim's bytes in it): the
+/// action the library makes for that transaction's claim (`make_verify_of`,
+/// which the Rust node calls) is the file's, and its arguments hold the
+/// claim packed from what was read, not the bytes that were carried.
 #[test]
 fn the_entry_to_a_claims_code_is_the_files_bytes() {
-    let file = vectors("code-id.json");
+    let file = vectors("code-hash.json");
     let entry = &file["entry"];
     let verify = psibase::MethodNumber::from("verifySys");
     assert_eq!(verify.value.to_le_bytes().to_vec(), hex(&entry["method"]));
-    let mut seen = 0;
+    let nobody = psibase::AccountNumber::default();
+    let (mut seen, mut begins_with_zero, mut from_a_transaction) = (0, 0, 0);
+    let holds = |all: &[u8], part: &[u8]| all.windows(part.len()).any(|at| at == part);
     for case in cases(entry, "cases") {
         let name = case["name"].as_str().unwrap();
-        let id: [u8; 8] = hex(&case["codeId"]).try_into().unwrap();
-        // The id as the number `called` is handed: its bytes, least
-        // significant first.
-        let number = u64::from_le_bytes(id);
-        assert_eq!(
-            number.to_string(),
-            case["number"].as_str().unwrap(),
-            "{name}"
-        );
+        let code = hash(&case["codeHash"]);
         let signed = hash(&case["signedHash"]);
         let proof = hex(&case["proof"]);
-        let claim = psibase::Claim {
-            service: psibase::AccountNumber::new(number),
-            rawData: hex(&case["rawData"]),
-        };
+        let claim = psibase::key_claim(&code, &hex(&case["rawData"]));
+        let args = hex(&case["args"]);
+        // As it is entered
         let action = psibase::make_verify(&signed, &claim, &proof);
-        assert_eq!(action.sender, psibase::AccountNumber::default(), "{name}");
-        assert_eq!(action.service.value, number, "{name}");
+        assert_eq!(action.sender, nobody, "{name}");
+        assert_eq!(action.service, nobody, "{name}");
         assert_eq!(action.method, verify, "{name}");
-        assert_eq!(action.rawData, hex(&case["args"]), "{name}: args");
+        assert_eq!(
+            action.rawData,
+            [&code[..], &args[..]].concat(),
+            "{name}: the hash, then the arguments"
+        );
         assert_eq!(
             psio::to_pssz(&action),
             hex(&case["action"]),
             "{name}: action"
         );
+        // What the code is handed: the library takes the hash off, and
+        // the rest is the arguments alone.
+        let (named, handed) = psibase::verify_run_names(&action)
+            .unwrap_or_else(|why| panic!("{name}: the entry is refused: {why}"));
+        assert_eq!(named, code, "{name}: the code that is named");
+        assert_eq!(handed, &args[..], "{name}: what is handed");
+        let handed = psibase::Action {
+            sender: action.sender,
+            service: action.service,
+            method: action.method,
+            rawData: handed.to_vec(),
+        };
+        assert_eq!(
+            psio::to_pssz(&handed),
+            hex(&case["handed"]),
+            "{name}: handed"
+        );
         // What the code unpacks is what the node packed.
-        let args: psibase::VerifyArgs = psio::from_pssz(&hex(&case["args"])).unwrap();
-        assert_eq!(args.transactionHash, signed, "{name}");
-        assert_eq!(args.claim, claim, "{name}");
-        assert_eq!(args.proof, proof, "{name}");
+        let read: psibase::VerifyArgs = psio::from_pssz(&args).unwrap();
+        assert_eq!(read.transactionHash, signed, "{name}");
+        assert_eq!(read.claim, claim, "{name}");
+        assert_eq!(read.proof, proof, "{name}");
         // And packed again it is the file's bytes: the node's other
         // builder of the arguments packs this record.
-        assert_eq!(
-            psio::to_pssz(&args),
-            hex(&case["args"]),
-            "{name}: args packed back"
-        );
+        assert_eq!(psio::to_pssz(&read), args, "{name}: args packed back");
+        // A case made from a transaction: the action for its claim is
+        // the file's, in whatever form the transaction carries the claim.
+        if let Some(transaction) = case.get("transaction") {
+            let transaction = hex(transaction);
+            let carried = hex(&case["carried"]);
+            let plain = psio::to_pssz(&claim);
+            assert_ne!(carried, plain, "{name}: carried in a longer form");
+            assert!(holds(&transaction, &carried), "{name}: carried");
+            let of = psibase::make_verify_of(&transaction, &[proof.clone()], &signed, 0)
+                .unwrap_or_else(|| panic!("{name}: the transaction is not read"));
+            assert_eq!(
+                psio::to_pssz(&of),
+                hex(&case["action"]),
+                "{name}: the action for the transaction's claim"
+            );
+            assert!(holds(&of.rawData, &plain), "{name}: the plain form");
+            assert!(!holds(&of.rawData, &carried), "{name}: not as carried");
+            from_a_transaction += 1;
+        }
         seen += 1;
+        begins_with_zero += usize::from(code[..8] == [0u8; 8]);
     }
-    assert_eq!(seen, 4);
+    assert_eq!(seen, 5);
+    // (a hash whose first eight bytes are zero names code as any other)
+    assert!(begins_with_zero >= 1);
+    // (and one case is a claim that a transaction carries in a longer form)
+    assert_eq!(from_a_transaction, 1);
 }
 
 /// Code is one Brotli stream and nothing else (doc/consensus/claims.md,

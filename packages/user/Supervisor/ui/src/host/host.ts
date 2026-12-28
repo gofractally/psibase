@@ -42,7 +42,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
-import { type KeyNeeded, MAY_ONLY_READ, type NotEntered, keyNeededOf, notEnteredOf, wasSent } from "./failure";
+import { type KeyNeeded, MAY_ONLY_READ, type NotEntered, failedAsRequest, keyNeededOf, notEnteredOf, wasSent } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
@@ -130,15 +130,6 @@ export type Payload =
     | { kind: "event"; session: number; name: string; json: string; block?: number }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
     | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
-    /**
-     * THE APP OF THIS CHANNEL WAS UPDATED ON THE NETWORK (gofractally/psibase#2705): the node told, in `block`, that
-     * the app's site changed, and the client plugin this host runs for it was fetched before. THE HOST'S WORD, sent
-     * on the channels of that app and no other (no app is named: a page knows its own; no plugin can send it). It
-     * says that the SITE changed, not that the plugin did: nothing is restarted for it, and the page goes on being
-     * answered as before. Said once, until the app's plugin file has been asked for again (a page of the app
-     * connects: `ClientHost.fresh`).
-     */
-    | { kind: "app-updated"; session: number; block: number }
     /**
      * TO THE DOCK ONLY, on the channel of the app whose page asked (gofractally/psibase#2444): the plugin of
      * `app` needs the person's decision on its own request `request`, and the call that asked is held for it.
@@ -1510,22 +1501,15 @@ export class ClientHost {
     /**
      * THE NODE TOLD OF A CHANGED SITE (site-changed.ts). FOR AN APP THIS HOST HAS NOT ASKED FOR, NOTHING: the event
      * is read and one name is looked up (every host that listens is told of every such change on the network, and
-     * anybody can cause one by writing to their own site). For an app it runs, nothing is fetched and nothing is
-     * restarted either: the block is noted, so that the app's file is asked for again when a page of the app next
-     * connects (`fresh`), and the pages of the app that are open are told, ONCE, that the app was updated: not for
-     * a file that is of this block already, and not again while the file is still of before a change they were
-     * told of.
+     * anybody can cause one by writing to their own site or changing their own entry). For an app it runs, nothing
+     * is fetched, nothing is restarted and NOTHING IS SENT ON ANY CHANNEL: the block is noted, so that the app's
+     * file is asked for again when a page of the app next connects (`fresh`). That a SITE changed does not say that
+     * the PLUGIN did: a page that is open is told only once its plugin was replaced (`leftBehind`).
      */
     private siteChanged(block: number, body: Uint8Array) {
         const app = pluginMayHaveChanged(body);
         if (app === undefined || !this.plugins.has(app)) return;
-        const before = this.changed.get(app) ?? 0;
-        if (block <= before) return;
-        this.changed.set(app, block);
-        const file = this.files.get(app);
-        if (!file || file.asOf >= block || file.asOf < before) return;
-        for (const channel of this.channels)
-            if (channel.app === app && !this.apart.has(channel)) channel.send({ kind: "app-updated", session: this.deps.session, block });
+        if (block > (this.changed.get(app) ?? 0)) this.changed.set(app, block);
     }
 
     // ------------------------------------------------- what comes out
@@ -2976,12 +2960,14 @@ export class ClientHost {
                 this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events, time });
         };
         if (!sub.pending && !(answer instanceof Promise)) return send(answer);
-        const failed = () => {
+        // (`error`: what the lookup of the names failed with. Where its request failed as a request, that failure says
+        // nothing of an answer and is the plugin's as it is; anything else is refused in the host's own words.)
+        const failed = (error?: unknown) => {
             if (this.subs.get(number) !== sub) return;
             this.subs.delete(number);
             this.socket?.unsubscribe(number);
             this.subFailed(sub.app);
-            this.fail(sub.call, failure("refused", "the account names for this subscription could not be loaded"));
+            this.fail(sub.call, failedAsRequest(error) ? String((error as Error).message) : failure("refused", "the account names for this subscription could not be loaded"));
         };
         // Bound the backlog if the directory stops answering.
         sub.waiting = (sub.waiting ?? 0) + 1;
@@ -3011,9 +2997,10 @@ export class ClientHost {
 
     /**
      * One of the services that tell of changed sites is heard from `block` on (undefined: not now). THE HOST HEARS
-     * OF CHANGED SITES ONLY WHILE EVERY ONE OF THEM IS HEARD: an app's plugin is served by either store, and what
-     * one of them could not tell is not assumed because the other is heard. (All that are heard on a connection
-     * are heard from the same block: the node's first answer on it, or the block a fork switch names.)
+     * OF CHANGED SITES ONLY WHILE EVERY ONE OF THEM IS HEARD (site-changed.ts `SITE_FILTERS`: the two stores and
+     * `setcode`): an app's plugin is served by either store, from the entry `setcode` keeps, and what one of them
+     * could not tell is not assumed because the others are heard. (All that are heard on a connection are heard
+     * from the same block: the node's first answer on it, or the block a fork switch names.)
      */
     private heard(service: string, block: number | undefined) {
         if (block === undefined) this.heardOf.delete(service);

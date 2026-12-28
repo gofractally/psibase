@@ -78,6 +78,7 @@ pub const HOST_FUNCTIONS: &[HostFunction] = &[
     env("indexSetRoot", &[I32, I32], &[]),
     env("indexGasStated", &[], &[I64]),
     env("getSequence", &[], &[I64]),
+    env("getCalledServices", &[I32, I32], &[I64]),
 ];
 
 /// `PSIBASE_LOCAL_HOST_FUNCTIONS`: what a node-local service may import in

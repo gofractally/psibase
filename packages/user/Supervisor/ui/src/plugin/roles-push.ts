@@ -10,11 +10,12 @@
 // leave (`carried`): not on a count somebody states.
 
 import { transactionBytes } from "@psibase/common-lib";
+import type { SigningHead } from "@psibase/common-lib/tapos";
 
 import { claimsOf, packSignedTransaction, packTransaction, signedOf, type PackedClaim } from "../host/transaction";
 
 /** The chain's head as the node packs it (`GET /common/tapos/head`), read by common-lib `readSigningHead`. */
-export type Head = transactionBytes.SigningHead;
+export type Head = SigningHead;
 /** How far ahead of the chain's head the transaction expires, in seconds: a hash-mode transaction's life. */
 export const AHEAD_SECONDS = transactionBytes.HASH_SIGN_AHEAD_SECONDS;
 

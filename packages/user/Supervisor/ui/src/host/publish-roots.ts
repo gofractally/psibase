@@ -22,9 +22,10 @@
 // and signed by its vault. No page, plugin or message supplies a byte of
 // it. EVERY OTHER WAY to send an action of `key-roots` stays closed: the
 // service is on the denylist of ./consent.ts.
-// (These two modules of the shared library, from their source: they import nothing, and the frame takes nothing else with them.)
+// (These two modules of the shared library, from their source: they import nothing, and the frame takes nothing else with them. Of the library's entry `./tapos`, the head's type alone.)
 import { limitDoesNotCover } from "../../../../CommonApi/common/packages/common-lib/src/refusal";
-import { HASH_SIGN_AHEAD_SECONDS, type SigningHead, signatureBudget, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { HASH_SIGN_AHEAD_SECONDS, signatureBudget, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import type { SigningHead } from "@psibase/common-lib/tapos";
 import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";
@@ -83,7 +84,7 @@ export type RootsDoors = {
     /**
      * The key the account signs with, as the chain has it: the key (hex DER), and WHAT THE ACCOUNT'S RECORD ANSWERED
      * BESIDE IT for the checker the chain holds with that key, as it came (gofractally/psibase#3275; a record that
-     * gave none: none here, and no other takes its place). ../stored-checker.ts makes the claim's 8 bytes of it.
+     * gave none: none here, and no other takes its place). ../stored-checker.ts makes the claim's verifier of it.
      */
     activeKey(account: string): Promise<{ checker: unknown; der: string }>;
     /** The chain's head as a signer needs it (`GET /common/tapos/head`: the node's packed `SigningHead`), asked of the node now. Throws where it gave none. */
@@ -155,7 +156,7 @@ const sendAlone = async (account: string, method: string, data: Uint8Array, door
     const transaction = packTransaction(
         [{ sender: account, service: KEY_ROOTS, method, data }],
         { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
-        [{ service: checker, data: fromHex(key.der) }],
+        [{ verifier: checker, data: fromHex(key.der) }],
     );
     const { signedHash } = await whatAKeySigns(transaction, head);
     const signed = await doors.vault({ op: "ks/sign", digest: toHex(signedHash), publicKey: key.der });

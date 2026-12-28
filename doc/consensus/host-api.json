@@ -498,6 +498,20 @@
   },
   {
    "module": "env",
+   "name": "getCalledServices",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(dest, destSize)"
+  },
+  {
+   "module": "env",
    "name": "fileAppend",
    "params": [
     "i32",

@@ -40,7 +40,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { ask as askA, askChain, close, expect, makeCertificate, pageAskNode, partOne, pause, results, same, signingHeadOf, step, walk } from "./production-walk.mjs";
+import { ask as askA, askChain, close, expect, makeCertificate, pageAskNode, partOne, pause, results, same, signingHead, step, walk } from "./production-walk.mjs";
 
 const T = 30000;
 
@@ -219,8 +219,8 @@ const main = async () => {
             const token = await B.page.evaluate(async () => (await (await fetch("/admin_login", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })).json()).access_token);
             expect(token, "node B gave its admin page no chain token");
             // (Node B takes node A's blocks from the first: until it has the block that installed a service, that service is not there to answer.)
-            // (The head is answered as 67 packed bytes, its time in seconds: production-walk.mjs `signingHeadOf`. `time` here is in milliseconds.)
-            const timed = (reply) => ({ time: signingHeadOf(reply).headTime * 1000 });
+            // (The head is answered as one packed record, its time in whole seconds, a bigint: production-walk.mjs `signingHead`. `time` here is in milliseconds.)
+            const timed = async (reply) => ({ time: Number((await signingHead(reply)).headTime) * 1000 });
             const said = (ms) => new Date(ms).toISOString();
             const headB = async () => {
                 const reply = await askB(`transact.${hostB}`, "/common/tapos/head", { headers: { Accept: "application/octet-stream", Authorization: `Bearer ${token}` } });

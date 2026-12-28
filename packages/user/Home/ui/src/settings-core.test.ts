@@ -129,7 +129,7 @@ describe("the desk in use (deskFor)", () => {
         const entered = frontAfter({ app: "shop", at: "/cart", listed: true }, { has: roleHas, left: undefined, place: (app) => role.routes[app] });
         // (What main.ts `dropGone` does with the desk in use: what `whatGoes` names goes from it. Everything else is known, and no reason.)
         const gone = whatGoes(
-            { storeSaid: true, blocked: [], offer: undefined, refused: undefined, open: role.open, places: Object.keys(role.routes), loaded: [], front: undefined, onTop: [] },
+            { storeSaid: true, blocked: [], allowed: [], offer: undefined, refused: undefined, open: role.open, places: Object.keys(role.routes), loaded: [], front: undefined, onTop: [] },
             { inDock: roleHas, sessionAuth: { answer: undefined }, stack: { inUse: true, confirmed: true, auth: [] }, networksOwn: () => false },
         ).desk;
         for (const app of gone) closed(role, app);

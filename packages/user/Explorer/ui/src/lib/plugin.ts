@@ -163,10 +163,6 @@ class VirtualServer extends GraphqlInterface {
     protected override readonly _intf = "virtual-server" as const;
 }
 
-class Producers extends GraphqlInterface {
-    protected override readonly _intf = "producers" as const;
-}
-
 class Setcode extends GraphqlInterface {
     protected override readonly _intf = "setcode" as const;
 }
@@ -189,7 +185,6 @@ class Plugin {
     readonly network = new Network();
     readonly tokens = new Tokens();
     readonly virtualServer = new VirtualServer();
-    readonly producers = new Producers();
     readonly setcode = new Setcode();
     readonly sites = new Sites();
     readonly registry = new Registry();
@@ -202,7 +197,6 @@ class Plugin {
             this.network,
             this.tokens,
             this.virtualServer,
-            this.producers,
             this.setcode,
             this.sites,
             this.registry,

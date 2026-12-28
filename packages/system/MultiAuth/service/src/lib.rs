@@ -60,10 +60,11 @@
 //!   its own claim. An account member is satisfied by one claim its own
 //!   auth service accepts for it. EACH CLAIM COUNTS FOR ONE MEMBER: a key
 //!   two members share does not count twice. (ON THIS PATH ONE KEY IS ONE
-//!   MEMBER, WHATEVER IDS IT IS CLAIMED UNDER: the claims are taken key by
-//!   key. A member is still met only by its own whole claim, the id and
-//!   the key's bytes. So a claim carried twice, and one key under two ids
-//!   that are each another member's stored claim, are one approval.)
+//!   MEMBER, WHATEVER HASHES IT IS CLAIMED UNDER: the claims are taken
+//!   key by key. A member is still met only by its own whole claim, the
+//!   hash and the key's bytes. So a claim carried twice, and one key under
+//!   two hashes that are each another member's stored claim, are one
+//!   approval.)
 //!   ONE KEY IS ONE KEY IN EITHER OF ITS FORMS, here and wherever this
 //!   service tells keys apart: a key with its point compressed and the
 //!   same key with it uncompressed are compared in the one form
@@ -131,14 +132,14 @@
 //! of a SUB-ACCOUNT, and a service with the PRIVILEGE calls as any sender:
 //! the chain's rules, for the account as for a member, above.)
 //!
-//! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
-//! (doc/consensus/claims-build.md, 3.3), in the action and in the record
-//! alike: its 8 bytes are the first 8 bytes of the hash of the code that
-//! checks the key, never a checker account's number. A transaction's
-//! claim counts for the key where the two are equal.
+//! A MEMBER'S KEY IS A CLAIM BY THE HASH OF ITS CHECKER'S CODE
+//! (doc/consensus/claims-build.md, 3.3 and H.6), in the action and in the
+//! record alike: its 32 bytes are the hash of the code that checks the
+//! key, never a checker account's number. A transaction's claim counts
+//! for the key where the two are equal.
 //!
 //! - A key that comes into a record (`setRecord`; `setDefiner` giving the
-//!   members back) and is in the stored record already, with the same 8
+//!   members back) and is in the stored record already, with the same 32
 //!   bytes and the same key, is KEPT AS IT IS, whatever its checker's
 //!   account holds by then.
 //! - Any other key is NEW: it must be of a type the table of verifiers
@@ -147,13 +148,13 @@
 //!   goes on being checked by it whatever the verifier's account is given
 //!   later (`settle_keys`). The service never lets go of code it holds.
 //! - A key in a DEFINER's answer was never settled here: it counts only
-//!   while its id is that of the code a verifier allowed for its type
+//!   while its hash is that of the code a verifier allowed for its type
 //!   holds (`claims_meet`).
 //! - A LIST OF MEMBERS NEVER HOLDS ONE KEY TWICE: no two members that are
 //!   keys have the same key, whatever code each names and in whichever of
-//!   its forms each has it. (A claim is an id and a key's bytes: one key
-//!   under two ids, or in its two forms, would be two claims, and its one
-//!   holder two approvals.) Such a list is refused as a record
+//!   its forms each has it. (A claim is a hash and a key's bytes: one key
+//!   under two hashes, or in its two forms, would be two claims, and its
+//!   one holder two approvals.) Such a list is refused as a record
 //!   (`validate`). A DEFINER's answer is taken as it is and may be one:
 //!   THE KEY THEN COUNTS ONCE, FOR ONE MEMBER, and the account goes on by
 //!   its other keys (`claims_meet`); given back to the record, each key
@@ -550,10 +551,10 @@ pub fn matching(
 ///
 /// THE ANSWER IS TAKEN AS IT IS; it is not refused for what a record is
 /// refused for. Where it names ONE KEY TWICE (the same claim in two
-/// members; one key under two ids, or in its two forms), THE KEY COUNTS
+/// members; one key under two hashes, or in its two forms), THE KEY COUNTS
 /// ONCE, FOR ONE MEMBER: its holder is one approval, and the account goes
 /// on by its other keys (`claims_meet`). A key of the answer counts only
-/// under the id of a current checker of its type. When the members are
+/// under the hash of a current checker of its type. When the members are
 /// given back to the record (`setDefiner` with none), each key stays once
 /// (`each_key_once`), and the list that stays is held to the rule of
 /// `setRecord`.
@@ -595,8 +596,8 @@ pub mod tables {
     )]
     pub struct Member {
         pub account: Option<AccountNumber>,
-        /// The claim a transaction carries for this key: the id of the
-        /// code that checks it (the 8 bytes of `service`) and the public
+        /// The claim a transaction carries for this key: the hash of the
+        /// code that checks it (the 32 bytes of `verifier`) and the public
         /// key. A key is always Approve.
         pub key: Option<Claim>,
         /// 1 view, 2 propose, 3 approve.
@@ -1274,8 +1275,8 @@ pub mod service {
         if stack.is_empty() {
             unsafe { QUESTIONS = 0 }
         }
-        // ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER AND IN
-        // WHICHEVER OF ITS FORMS. The transaction's claims are taken KEY
+        // ONE KEY IS ONE APPROVER, WHATEVER HASHES IT IS CLAIMED UNDER AND
+        // IN WHICHEVER OF ITS FORMS. The transaction's claims are taken KEY
         // BY KEY: those of the same key (`compressed_key`) are one thing a
         // member is paired with, each of them once. (Nothing refuses a
         // transaction that lists a claim twice; one key can be claimed
@@ -1300,23 +1301,23 @@ pub mod service {
             return false;
         }
         // (A DEFINER'S ANSWER MAY HOLD ONE KEY TWICE: the same claim in
-        // two members, one key under two ids or in its two forms. A stored
+        // two members, one key under two hashes or in its two forms. A stored
         // record never does: `validate`. The key is one thing to pair
         // with, above: it counts once, for one of them, and the other
         // members of the answer are met as they always are.)
         stack.push(account.value);
-        // Whether `claim` is this member's: ITS OWN WHOLE CLAIM, the id and
-        // the key.
+        // Whether `claim` is this member's: ITS OWN WHOLE CLAIM, the hash
+        // and the key.
         let is_of = |member: &Member, claim: &Claim| {
             if let Some(key) = &member.key {
                 // The claim is the member's where the two are equal: the
-                // same 8 bytes and the same key. A stored key was settled
+                // same 32 bytes and the same key. A stored key was settled
                 // when it came into the record (`settle_keys`). A definer's
-                // key never was: it counts only under the id of the code a
-                // verifier allowed for its type holds now (asked for a
+                // key never was: it counts only under the hash of the code
+                // a verifier allowed for its type holds now (asked for a
                 // claim that equals it, not before).
                 return key == claim
-                    && (!defined || is_current_checker(claimed_code_id(claim), &claim.rawData));
+                    && (!defined || is_current_checker(&claim.verifier, &claim.rawData));
             }
             let Some(member) = member.account else {
                 return false;
@@ -1470,7 +1471,7 @@ pub mod service {
 
     /// Whether one key is two of `members`: two members that are keys
     /// have the same key (`compressed_key`: in whichever of its forms each
-    /// has it), whatever code each names. A claim is an id and a key's
+    /// has it), whatever code each names. A claim is a hash and a key's
     /// bytes, so such a key would be two claims, and its one holder two
     /// approvals.
     fn one_key_twice(members: &[Member]) -> bool {
@@ -1485,7 +1486,7 @@ pub mod service {
     /// A DEFINER'S ANSWER AS THE MEMBERS OF A RECORD: EACH KEY ONCE. Where
     /// several members that are keys have one key (`compressed_key`), one
     /// of them stays and the others leave: the first that the key counts
-    /// by while the definer is named (it may approve, and its id is that
+    /// by while the definer is named (it may approve, and its hash is that
     /// of the code a verifier allowed for the key's type holds now:
     /// `claims_meet`), or the first of them where it counts by none (and
     /// the rule of `setRecord` then refuses it as it refuses any such key).
@@ -1499,7 +1500,7 @@ pub mod service {
                 && member
                     .key
                     .as_ref()
-                    .is_some_and(|key| is_current_checker(claimed_code_id(key), &key.rawData))
+                    .is_some_and(|key| is_current_checker(&key.verifier, &key.rawData))
         };
         let mut stays = vec![true; members.len()];
         for at in 0..members.len() {
@@ -1568,7 +1569,7 @@ pub mod service {
             }
         }
         // (the same claim twice was refused above, as a member named
-        // twice; this is one key under two ids, or in its two forms)
+        // twice; this is one key under two hashes, or in its two forms)
         check(!one_key_twice(members), KEY_TWICE);
         check(approvers >= 1, "a record has at least one approver");
         check(
@@ -1585,28 +1586,29 @@ pub mod service {
     /// members it has stored (`stored`), by the rule of
     /// doc/consensus/claims-build.md, 3.3.
     ///
-    /// A key that is stored already, with the same 8 bytes and the same
+    /// A key that is stored already, with the same 32 bytes and the same
     /// key, is kept as it is: it names the code it was settled with, which
     /// this service holds, whatever its verifier's account holds by now.
     ///
     /// Any other key is new. It must name the code that a verifier allowed
     /// for its type holds now (so a key of a type the table of verifiers
-    /// does not know is refused, and so is the number of a verifier's
-    /// account, which names no code). This service then holds that code
-    /// (`setcode::holdCode`): it stays stored when the verifier's account
-    /// is given other code, and the key goes on being checked by it.
+    /// does not know is refused, and so are 32 bytes that begin with the
+    /// number of a verifier's account, which name no code). This service
+    /// then holds that code (`setcode::holdCode`): it stays stored when the
+    /// verifier's account is given other code, and the key goes on being
+    /// checked by it.
     fn settle_keys(stored: &[Member], members: &[Member]) {
         for key in members.iter().filter_map(|member| member.key.as_ref()) {
             if stored.iter().any(|member| member.key.as_ref() == Some(key)) {
                 continue;
             }
-            let id = claimed_code_id(key);
-            check(is_current_checker(id, &key.rawData), NEW_KEY);
+            let hash = &key.verifier;
+            check(is_current_checker(hash, &key.rawData), NEW_KEY);
             // (the code row to hold: that of the verifier which holds it)
             let Some(code) = allowed_verifiers(&key.rawData)
                 .iter()
                 .filter_map(|verifier| checker_code(*verifier))
-                .find(|code| code_id(&code.codeHash) == id)
+                .find(|code| code.codeHash == *hash)
             else {
                 abort_message(NEW_KEY)
             };
@@ -1830,8 +1832,20 @@ pub mod service {
     ///
     /// Sent by anybody, as itself. Aborts if the name is taken or is not
     /// one the sender may make.
+    ///
+    /// (A numbered name of this service's own, `auth-multi+1` to
+    /// `auth-multi+255`, is refused here in the words `accounts` has for a
+    /// numbered name: `accounts` lets a base make its numbered names, and
+    /// the base it would see is this service, whoever asked.)
     #[action]
     fn newAccount(name: AccountNumber, needed: u8, control: u8, invited: Vec<Invited>) {
+        // A numbered name is its base's to make: `accounts` asks that the
+        // sender be the base, and the sender it sees here is this service.
+        // So a numbered name of this service's own would be made for
+        // whoever asks. It is nobody's to make here.
+        if name.is_subaccount() && name.base() == SERVICE {
+            abort_message("Subaccounts can only be created by the primary account");
+        }
         let sender = get_sender();
         check(invited.len() <= MAX_INVITES, "too many people");
         let approvers = invited.iter().filter(|i| i.level == APPROVE).count();

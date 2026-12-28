@@ -157,11 +157,12 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (32 and 9, the two lists of `doc/consensus/host-api.json` in its
-    // order: the chain's end with `sha256`, the three of index requests
-    // and `getSequence`; the node-local ones end with `vault`)
-    assert_eq!(imports.len(), 41);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 32);
+    // (33 and 9, the two lists of `doc/consensus/host-api.json` in its
+    // order: the chain's end with `sha256`, the three of index requests,
+    // `getSequence` and `getCalledServices`; the node-local ones end with
+    // `vault`)
+    assert_eq!(imports.len(), 42);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 33);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[18], "kvGetStorageUsage");
@@ -169,8 +170,10 @@ fn the_host_function_table_is_the_admission_table() {
     assert_eq!(names[27], "sha256");
     assert_eq!(names[30], "indexGasStated");
     assert_eq!(names[31], "getSequence");
-    assert_eq!(names[32], "fileAppend");
-    assert_eq!(names[39], "eventsWait");
+    assert_eq!(names[32], "getCalledServices");
+    assert_eq!(names[33], "fileAppend");
+    assert_eq!(names[40], "eventsWait");
+    assert_eq!(names[41], "vault");
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
@@ -767,6 +770,7 @@ impl Host for Typed {
         index_set_root(root: Span) -> ();
         index_gas_stated() -> u64;
         get_sequence() -> u64;
+        get_called_services(dest: u32, dest_size: i32) -> i64;
         sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
     }
 }

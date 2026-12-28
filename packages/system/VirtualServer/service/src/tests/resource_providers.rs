@@ -1,4 +1,4 @@
-use psibase::{account, services::producers, tester::PRODUCER_ACCOUNT, Claim, Producer, Push};
+use psibase::{account, services::producers, tester::PRODUCER_ACCOUNT, Claim, Push};
 use serde::Deserialize;
 
 use crate::Wrapper;
@@ -52,7 +52,6 @@ fn resource_providers(chain: &psibase::Chain) -> Result<Vec<ResourceProviderNode
 
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn register_and_query_resource_provider(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let producers = producers::SERVICE;
     let auth = Claim::default();
 
     producers::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
@@ -116,17 +115,10 @@ fn register_and_query_resource_provider(chain: psibase::Chain) -> Result<(), psi
         .get()?;
     assert_eq!(resource_providers(&chain)?.len(), 1);
 
-    producers::Wrapper::push_from(&chain, producers)
-        .setProducers(vec![Producer {
-            name: account!("prod2"),
-            auth: Claim::default(),
-            finality: None,
-        }])
-        .get()?;
-    // Consensus updates land on `current` after several blocks (see Producers tests).
-    chain.start_block();
-    chain.start_block();
-    chain.start_block();
+    // The producers decide their set (gofractally/psibase#2484): the one
+    // producer in force decides alone that prod2 is the set, and blocks
+    // are finished until that set is the one in force.
+    chain.set_producers(&[account!("prod2")], false)?;
 
     let active = producers::Wrapper::push(&chain).getProducers().get()?;
     assert!(

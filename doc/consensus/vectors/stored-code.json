@@ -4,7 +4,7 @@
   "code is exactly one complete Brotli stream as RFC 7932 defines it: no byte after its end, not cut short, no dictionary given to the decoder, not the large-window extension",
   "what is a stream is what one decoder says, the same one in both nodes (the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its answer for each corner found, and the one place it is known to take what RFC 7932 has rejected is the bits left in the last byte after a last meta-block that is empty, which it does not look at (a last meta-block that is metadata leaves none: the bits up to the byte boundary are its own fill bits, held to zero)",
   "whoever stores code states the size it inflates to; a node that is given the code to store inflates it, never past the stated size, and refuses it unless it is one stream that inflates to exactly that size",
-  "the hash a code is known by, and its id, are of the compressed bytes",
+  "the hash a code is known by is of the compressed bytes",
   "the stated size is at most `limit` (the most a module may be on any chain), which a node checks before it inflates anything",
   "where storage is billed a code's row is counted as its key (37 bytes) and the larger of the length of its value and 4 times the stated size: counted = cost(37 + max(valueLen, 4 * inflatedSize)), cost as in storage-billing.md",
   "that is counted as added when the row is written where there was none. Nothing is counted as removed when a code's row is removed (`removed`), or when it is written over: code is shared between the accounts that run it, so whoever lets go of it last would be counted the removal of what another account's upload was counted for",

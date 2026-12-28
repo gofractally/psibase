@@ -4,8 +4,8 @@
 //! version 0 or 1 and no other (the first block, a state delta, the verify
 //! services a header names and those of a state's consensus here; a write
 //! in a block by `setcode` in `system_services.rs`); and verify mode makes
-//! no tail call: a listed verify service of version 2 is not run, and code
-//! that is named by its id is judged and run by the rules of version 0,
+//! no tail call: code that is named by its hash, a transaction's claim's
+//! and a producer's alike, is judged and run by the rules of version 0,
 //! whatever version it is stored under.
 //!
 //! The rule itself, to the byte, is held by the vectors
@@ -36,18 +36,6 @@ const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
   (func (export "called") (param i64 i64 i64 i32 i32)))
-"#;
-
-/// A verify service that accepts: `called` answers `true`, the one byte
-/// 01, and the code a claim names accepts in no other way
-/// (doc/consensus/claims-build.md, 5.3, P4).
-const ACCEPTS_WAT: &str = r#"
-(module
-  (import "env" "setRetval" (func $setRetval (param i32 i32)))
-  (memory (export "memory") 1)
-  (data (i32.const 0) "\01")
-  (func (export "called") (param i64 i64 i64 i32 i32)
-    (call $setRetval (i32.const 0) (i32.const 1))))
 "#;
 
 /// `called` counts down from half the method number: by tail calls if the
@@ -209,19 +197,26 @@ impl Chain {
         self.run_after(service, method, mode, |_| {})
     }
 
-    /// The same, with the account's row given the verify flag first: written
-    /// into the database as no block can write it (the node refuses that
-    /// write), and gone with the run.
-    fn run_flagged(&self, service: &str, method: u64, mode: DbMode) -> Result<(), String> {
-        self.run_after(service, method, mode, |bc| {
-            let mut row: CodeRow = bc
-                .db
-                .kv_get(CodeRow::DB, &psibase::code_key(account(service)))
-                .unwrap()
-                .unwrap();
-            row.flags |= CodeRow::IS_VERIFY;
-            bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
-        })
+    /// The check of a producer's claim that names `code` by its hash, on
+    /// this chain's state, where the consensus lists the code in an entry
+    /// that carries `entry_version` (doc/consensus/claims-build.md, 5.3):
+    /// taken, or what it is refused with.
+    fn listed(&self, code: &CodeByHashRow, entry_version: u8) -> Result<(), String> {
+        let bc = self.block();
+        let list: Rc<[BlockHeaderAuthAccount]> = Rc::from(vec![BlockHeaderAuthAccount {
+            codeNum: account("listed"),
+            codeHash: code.codeHash,
+            vmType: 0,
+            vmVersion: entry_version,
+        }]);
+        let tc = TransactionContext::listed(&bc, list);
+        let _session = bc.db.start_write(self.writer.clone()).unwrap();
+        let result = tc.exec_non_trx_action(
+            0,
+            psibase::action_by_hash(&code.codeHash, MethodNumber::default(), &[]),
+        );
+        tc.set_failed();
+        result.map_err(|e| e.what())
     }
 
     fn run_after(
@@ -311,9 +306,7 @@ impl Chain {
     }
 
     /// Stores `module` as code the chain runs, under `vm_version`: its row
-    /// of stored code, put as [`Chain::put`] puts a row. Nothing here
-    /// writes the binding of the code's id (native table 31): the node
-    /// makes it where it takes the row.
+    /// of stored code, put as [`Chain::put`] puts a row.
     fn store(&mut self, module: &[u8], vm_version: u8) -> Result<CodeByHashRow, String> {
         let row = CodeByHashRow::of_module(module, 0, vm_version);
         self.put(&psio::to_key(&row.key()), &psio::to_pssz(&row))?;
@@ -334,8 +327,8 @@ impl Chain {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 
-    /// The check of a transaction's claim that names `code` by its id, as
-    /// a node checks a proof of a transaction of a block (with no token of
+    /// The check of a transaction's claim that names `code` by its hash,
+    /// as a node checks a proof of a transaction of a block (with no token of
     /// a run made before): taken, or what it is refused with.
     fn claim(&self, code: &CodeByHashRow) -> Result<(), String> {
         let bc = self.block();
@@ -364,7 +357,7 @@ impl Chain {
                 ..Default::default()
             }],
             claims: vec![Claim {
-                service: AccountNumber::new(id_number(code)),
+                verifier: code.codeHash,
                 rawData: b"a key".to_vec(),
             }],
         };
@@ -384,30 +377,25 @@ impl Chain {
     }
 
     /// The service `asker` (the module [`asker`]) has a claim checked by
-    /// the code `code`, named by its id, in a transaction: what it was
+    /// the code `code`, named by its hash, in a transaction: what it was
     /// answered, or what its run ended with.
     fn ask(&self, asker: &str, code: &CodeByHashRow) -> Result<Vec<u8>, String> {
         self.act(
             asker,
             MethodNumber::from("verifySys").value,
-            id_number(code).to_le_bytes().to_vec(),
+            code.codeHash.to_vec(),
             DbMode::transaction(),
         )
     }
 
     /// How many modules this chain's node has compiled so far: by the
     /// cache of its services, and by the one of the engines that count a
-    /// claim's gas, on which code named by its id is compiled and run
+    /// claim's gas, on which code named by its hash is compiled and run
     /// (`WasmCache::claims`).
     fn compiled(&self) -> u64 {
         let cache = &self.system_context.wasm_cache;
         cache.stats().compiled + cache.claims().unwrap().stats().compiled
     }
-}
-
-/// The id of a row's code, as the number its 8 bytes are.
-fn id_number(row: &CodeByHashRow) -> u64 {
-    u64::from_le_bytes(psibase::code_id(&row.codeHash))
 }
 
 const BY_TAIL_CALLS: u64 = 0;
@@ -755,8 +743,8 @@ fn a_state_whose_consensus_names_a_verify_service_of_version_2_gives_no_auth_sta
 /// Code that accepts every claim: it returns the one byte 01, from a
 /// function that `called` reaches by a tail call (`tail`) or by a call.
 /// `mark` is a number in the code that changes its bytes and nothing it
-/// does. Each use has its own, so that the hash and the id are that use's
-/// alone and nothing else in this process has compiled the module.
+/// does. Each use has its own, so that the hash is that use's alone and
+/// nothing else in this process has compiled the module.
 fn accepting(tail: bool, mark: u32) -> Vec<u8> {
     let reach = if tail { "return_call" } else { "call" };
     wat::parse_str(format!(
@@ -819,29 +807,33 @@ fn accepting_in_two_steps(mark: u32) -> Vec<u8> {
     .unwrap()
 }
 
-/// Verify code that calls the code of the id `callee`, as verify code
-/// calls verify code (by its id, as itself), and returns what it got.
-fn calling(callee: u64) -> Vec<u8> {
+/// Verify code that calls the code of the hash `callee`, as verify code
+/// calls verify code (by an action that names no service and has the 32
+/// bytes of the callee's hash before its arguments, as the code with no
+/// name it is itself), and returns what it got.
+fn calling(callee: &psibase::Checksum256) -> Vec<u8> {
+    let hash: String = callee.iter().map(|byte| format!("\\{byte:02x}")).collect();
     wat::parse_str(format!(
         r#"(module
   (import "env" "call"
     (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
   (memory (export "memory") 1)
+  (data (i32.const 0) "{hash}")
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "called")
     (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
     (call $setRetval (i32.const 512)
-      (i32.wrap_i64 (call $call (local.get $service) (i64.const {}) (local.get $method)
-        (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))))))"#,
-        callee as i64
+      (i32.wrap_i64 (call $call (local.get $service) (i64.const 0) (local.get $method)
+        (i32.const 0) (i32.const 32) (i64.const 0) (i32.const 512) (i32.const 16))))))"#
     ))
     .unwrap()
 }
 
 /// A service that has a claim checked (doc/consensus/claims-build.md,
-/// 3.5): the 8 bytes of its arguments are the id of the code it asks, by
-/// `call` in the run mode `verify` (the flag value 3). It returns what it
+/// 3.5): its arguments are the 32 bytes of the hash of the code it asks,
+/// by `call` in the run mode `verify` (the flag value 3) of an action that
+/// names no service and has those bytes as its data. It returns what it
 /// was answered.
 fn asker() -> Vec<u8> {
     wat::parse_str(
@@ -855,19 +847,19 @@ fn asker() -> Vec<u8> {
     (param $sender i64) (param $service i64) (param $method i64) (param $args i32) (param i32)
     (local $answer i64)
     (local.set $answer
-      (call $call (local.get $service) (i64.load align=1 (local.get $args)) (local.get $method)
-        (i32.const 0) (i32.const 0) (i64.const 3) (i32.const 64) (i32.const 64)))
+      (call $call (local.get $service) (i64.const 0) (local.get $method)
+        (local.get $args) (i32.const 32) (i64.const 3) (i32.const 64) (i32.const 64)))
     (if (i64.ge_s (local.get $answer) (i64.const 0))
       (then (call $setRetval (i32.const 64) (i32.wrap_i64 (local.get $answer)))))))"#,
     )
     .unwrap()
 }
 
-/// What code that is named by its id is refused with where it has a tail
-/// call in it (tail-calls.md, section 1). It is what the admission of
+/// What code that is named by its hash is refused with where it has a
+/// tail call in it (tail-calls.md, section 1). It is what the admission of
 /// version 0 refuses with `tail calls not enabled`, said in the rule's own
-/// words where the code was named by its id.
-const BY_ID_TAIL_CALL: &str = "code named by its id has a tail call: \
+/// words where the code was named by its hash.
+const BY_HASH_TAIL_CALL: &str = "code named by its hash has a tail call: \
     it is run by the rules of code version 0, which have none";
 
 /// What a claim is refused with whose code holds a vector operator, here
@@ -877,92 +869,77 @@ const BY_ID_TAIL_CALL: &str = "code named by its id has a tail call: \
 const NO_VECTOR: &str = "the vector operator 0xfd 12: a claim's code may hold none";
 
 /// VERIFY MODE MAKES NO TAIL CALL (tail-calls.md, section 1), by either of
-/// the two ways code comes to run in it.
+/// the two modes code comes to run in it. In both the code is named by
+/// its hash. The hash is of the bytes and carries no version, so the rule
+/// is of the bytes: they are judged and run by the rules of version 0,
+/// whatever version their row is stored under.
 ///
-/// BY ACCOUNT: a listed verify service, which checks a producer's claim.
-/// No code of version 2 is run, with or without a tail call in it. No
+/// LISTED: the code of a producer's claim, which the consensus lists
+/// (doc/consensus/claims-build.md, 5.3). Bytes with no tail call are run,
+/// stored under version 1 or under version 2, and whatever version the
+/// list's entry carries; bytes with a tail call are refused before
+/// anything of them runs, in the words of code named by its hash. (No
 /// block leads to an account that is flagged for verify mode and of
-/// version 2 (the node refuses to store its row: the tests above, and
-/// `the_node_stores_no_verify_code_under_version_2` of
-/// `system_services.rs`), so the flag is written into the database here,
-/// as only a test can.
+/// version 2: the node refuses to store its row, by the tests above and
+/// by `the_node_stores_no_verify_code_under_version_2` of
+/// `system_services.rs`. The list is handed to the check here, as only a
+/// test can.)
 ///
-/// BY ID: the code a transaction's claim names, code that such code
-/// calls, and the code a service asks to check a claim
-/// (doc/consensus/claims-build.md, 3.2 and 3.5). An id is the hash of the
-/// bytes and carries no version, so the rule is of the bytes: they are
-/// judged and run by the rules of version 0, whatever version their row
-/// is stored under.
+/// A TRANSACTION'S CLAIM: the code it names, code that such code calls,
+/// and the code a service asks to check a claim
+/// (doc/consensus/claims-build.md, 3.2 and 3.5).
 /// (a) Bytes with a tail call in them are refused by each of the three
 ///     ways in, before anything of them runs, though the chain stores
 ///     them under version 2 and runs them as a service. The words are the
-///     rule's, and they are of code named by its id alone.
+///     rule's, and they are of code named by its hash alone.
 /// (b) Bytes with no tail call that are stored under version 2 alone are
-///     run by their id, and so are such bytes stored under version 1
+///     run by their hash, and so are such bytes stored under version 1
 ///     alone. What else the versions differ in, the float profile, no
-///     code named by its id can show: code that tells the profiles apart
-///     by a relaxed multiply-add returns nothing as the service of
-///     version 2 it is, and is refused by its id, under whichever version
-///     it is stored, because the code a claim names holds no vector and
-///     no float (doc/consensus/claims.md, section 7).
+///     code named by its hash can show: code that tells the profiles
+///     apart by a relaxed multiply-add returns nothing as the service of
+///     version 2 it is, and is refused by its hash, under whichever
+///     version it is stored, because the code a claim names holds no
+///     vector and no float (doc/consensus/claims.md, section 7).
 ///
-/// The rows of stored code are put by a service in a transaction, and the
-/// node binds each code's id where it takes the row.
+/// The rows of stored code are put by a service in a transaction.
 #[test]
-fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
-    let mut chain = Chain::new(
-        "tail-calls-verify",
-        vec![
-            writer(),
-            service("verifyone", CodeRow::IS_VERIFY, 1, ACCEPTS_WAT),
-            service("plainone", 0, 1, ACCEPTS_WAT),
-            service("plaintwo", 0, 2, TRANSACT_WAT),
-            service("tailtwo", 0, 2, COUNTS_WAT),
-        ],
-    )
-    .unwrap_or_else(|e| panic!("genesis: {e}"));
+fn verify_mode_makes_no_tail_call_in_code_named_by_its_hash() {
+    let mut chain =
+        Chain::new("tail-calls-verify", vec![writer()]).unwrap_or_else(|e| panic!("genesis: {e}"));
     let transaction = DbMode::transaction();
+    let refused: Result<(), String> = Err(BY_HASH_TAIL_CALL.to_string());
 
-    // BY ACCOUNT. (The two of version 1 answer `true`: a run in the listed
-    // mode that ends without it is a claim not accepted, whatever the
-    // version. The two of version 2 are refused before anything runs.)
-    let listed = DbMode::verify_listed();
-    assert_eq!(chain.run("verifyone", 0, listed), Ok(()));
-    // An account that is not flagged for verify mode is refused for that,
-    // in the words it always was; flagged as here, one of version 1 runs.
-    assert_eq!(
-        chain.run("plaintwo", 0, listed),
-        Err("service account plaintwo cannot be used in verify mode".to_string())
-    );
-    assert_eq!(chain.run_flagged("plainone", 0, listed), Ok(()));
-    for name in ["plaintwo", "tailtwo"] {
-        assert_eq!(
-            chain.run_flagged(name, 0, listed),
-            Err(format!(
-                "service account {name} cannot be used in verify mode: \
-                 its code version admits tail calls"
-            )),
-        );
-        // Outside verify mode the version is no obstacle.
-        assert_eq!(chain.run_flagged(name, 0, transaction), Ok(()), "{name}");
-        assert_eq!(chain.run(name, 0, transaction), Ok(()), "{name}");
+    // LISTED. Bytes with no tail call, stored under version 1 alone and
+    // under version 2 alone, are run, whatever version their entry
+    // carries; bytes with a tail call, which the chain stores under
+    // version 2, are refused whatever it carries. Code the list lacks is
+    // not run at all.
+    let listed_one = chain.store(&accepting(false, 31), 1).unwrap();
+    let listed_two = chain.store(&accepting(false, 32), 2).unwrap();
+    let listed_tail = chain.store(&accepting(true, 33), 2).unwrap();
+    for entry_version in [0, 1] {
+        assert_eq!(chain.listed(&listed_one, entry_version), Ok(()));
+        assert_eq!(chain.listed(&listed_two, entry_version), Ok(()));
+        assert_eq!(chain.listed(&listed_tail, entry_version), refused);
     }
 
-    // BY ID, (a): a tail call in the bytes. The chain stores them under
-    // version 2 and runs them as a service.
-    let refused: Result<(), String> = Err(BY_ID_TAIL_CALL.to_string());
+    // A TRANSACTION'S CLAIM, (a): a tail call in the bytes. The chain
+    // stores them under version 2 and runs them as a service.
     let tail = chain.store(&accepting(true, 1), 2).unwrap();
     chain.give("tail", &tail);
     assert_eq!(chain.act("tail", 0, Vec::new(), transaction), Ok(vec![1]));
     // Named by a claim:
     assert_eq!(chain.claim(&tail), refused);
     // called by the code a claim names, which has no tail call itself:
-    let through = chain.store(&calling(id_number(&tail)), 0).unwrap();
+    let through = chain.store(&calling(&tail.codeHash), 0).unwrap();
     assert_eq!(chain.claim(&through), refused);
     // asked by a service:
     let asking = chain.store(&asker(), 0).unwrap();
     chain.give("asker", &asking);
-    assert_eq!(chain.ask("asker", &tail), Err(BY_ID_TAIL_CALL.to_string()));
+    assert_eq!(
+        chain.ask("asker", &tail),
+        Err(BY_HASH_TAIL_CALL.to_string())
+    );
     // Nothing of such bytes runs. These have a start function that ends
     // whatever enters them: the service they are ends with its text, and
     // the claim that names them is refused for the tail call.
@@ -971,7 +948,7 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
     let entered = chain.act("starts", 0, Vec::new(), transaction).unwrap_err();
     assert!(entered.contains("started"), "{entered}");
     assert_eq!(chain.claim(&starts), refused);
-    // The words are of code named by its id. A row of version 1 that
+    // The words are of code named by its hash. A row of version 1 that
     // holds such bytes ends the run of a service with the words of
     // admission. No block stores such a row (a put of it is refused, as
     // the first block is), so it is written into the database here, as
@@ -997,17 +974,17 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
     });
     assert_eq!(by_hand, Err(NOT_ENABLED.to_string()));
 
-    // BY ID, (b): no tail call in the bytes, stored under version 2 alone.
+    // (b): no tail call in the bytes, stored under version 2 alone.
     let plain = chain.store(&accepting(false, 3), 2).unwrap();
     assert_eq!(chain.claim(&plain), Ok(()));
-    let through = chain.store(&calling(id_number(&plain)), 2).unwrap();
+    let through = chain.store(&calling(&plain.codeHash), 2).unwrap();
     assert_eq!(chain.claim(&through), Ok(()));
     assert_eq!(chain.ask("asker", &plain), Ok(vec![1]));
     // The same of a row of version 1 alone:
     let one_alone = chain.store(&accepting(false, 5), 1).unwrap();
     assert_eq!(chain.claim(&one_alone), Ok(()));
     // THE OTHER THING THE VERSIONS DIFFER IN, THE FLOAT PROFILE, NO CODE
-    // NAMED BY ITS ID CAN SHOW. This code tells the profiles apart, by a
+    // NAMED BY ITS HASH CAN SHOW. This code tells the profiles apart, by a
     // relaxed multiply-add: as the service of version 2 it is, it returns
     // nothing. Named by a claim it is refused, whatever version it is
     // stored under: the code a claim names holds no vector and no float
@@ -1025,10 +1002,10 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
 }
 
 /// (c) A NODE THAT HOLDS THE BYTES COMPILED UNDER VERSION 2 AND ONE THAT
-/// DOES NOT GIVE THE SAME ANSWER where the bytes are named by their id.
+/// DOES NOT GIVE THE SAME ANSWER where the bytes are named by their hash.
 /// A node holds a compiled module by the hash of its code, the limits and
 /// the code version it was compiled for, so what a service of version 2
-/// left compiled is not what a check by id finds: the check has the bytes
+/// left compiled is not what a check by hash finds: the check has the bytes
 /// judged by the rules of version 0 and, where they pass, compiled for
 /// version 0.
 ///
@@ -1038,18 +1015,18 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
 /// are named by a claim first and then run as a service. The answers are
 /// the same, and the count of what the node compiled shows why: a refusal
 /// compiles nothing, and bytes with no tail call are compiled once as the
-/// service and once more for the check by id. Bytes with a vector
-/// operator in them are refused by their id in the same way, before and
+/// service and once more for the check by hash. Bytes with a vector
+/// operator in them are refused by their hash in the same way, before and
 /// after the node compiled them as a service.
 #[test]
-fn code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled() {
-    let mut chain = Chain::new("tail-calls-by-id-compiled", vec![writer()])
+fn code_named_by_its_hash_is_answered_the_same_whatever_the_node_has_compiled() {
+    let mut chain = Chain::new("tail-calls-by-hash-compiled", vec![writer()])
         .unwrap_or_else(|e| panic!("genesis: {e}"));
     let transaction = DbMode::transaction();
-    let refused: Result<(), String> = Err(BY_ID_TAIL_CALL.to_string());
+    let refused: Result<(), String> = Err(BY_HASH_TAIL_CALL.to_string());
     let runs = |chain: &Chain, name: &str| chain.act(name, 0, Vec::new(), transaction);
 
-    // FIRST A SERVICE OF VERSION 2, THEN NAMED BY ID.
+    // FIRST A SERVICE OF VERSION 2, THEN NAMED BY ITS HASH.
     let tail = chain.store(&accepting(true, 11), 2).unwrap();
     let plain = chain.store(&accepting(false, 12), 2).unwrap();
     chain.give("tailfirst", &tail);
@@ -1064,7 +1041,7 @@ fn code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled() {
     assert_eq!(chain.claim(&plain), Ok(()));
     assert_eq!(chain.compiled(), before + 3);
 
-    // FIRST NAMED BY ID, THEN A SERVICE OF VERSION 2: on a node that has
+    // FIRST NAMED BY ITS HASH, THEN A SERVICE OF VERSION 2: on a node that has
     // compiled none of it.
     let tail = chain.store(&accepting(true, 21), 2).unwrap();
     let plain = chain.store(&accepting(false, 22), 2).unwrap();
@@ -1076,16 +1053,16 @@ fn code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled() {
     assert_eq!(chain.claim(&plain), Ok(()));
     assert_eq!(chain.compiled(), before + 1);
     // The service runs as it does on a node that checked no claim: what a
-    // check by id left behind is not what a service finds either.
+    // check by hash left behind is not what a service finds either.
     assert_eq!(runs(&chain, "tailsecond"), Ok(vec![1]));
     assert_eq!(runs(&chain, "plainsecond"), Ok(vec![1]));
     assert_eq!(chain.compiled(), before + 3);
-    // And by id again, now that the node holds everything compiled:
+    // And by hash again, now that the node holds everything compiled:
     assert_eq!(chain.claim(&tail), refused);
     assert_eq!(chain.claim(&plain), Ok(()));
     assert_eq!(chain.compiled(), before + 3);
 
-    // CODE THAT HOLDS A VECTOR OPERATOR is refused by its id as code with a
+    // CODE THAT HOLDS A VECTOR OPERATOR is refused by its hash as code with a
     // tail call is, and compiles nothing either, whether or not the node
     // holds it compiled as a service.
     let no_vector: Result<(), String> = Err(NO_VECTOR.to_string());

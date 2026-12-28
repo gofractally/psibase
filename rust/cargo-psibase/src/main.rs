@@ -560,6 +560,21 @@ fn built_tests_file(out_dir: &Path, package: &str) -> PathBuf {
     out_dir.join(format!("{package}-tests.json"))
 }
 
+/// Writes the package index of `package`'s tests, `<package>-index.json`
+/// in `out_dir` ([`packages_dir`]): the packages its tests may boot, as
+/// `index` (JSON). Returns the file.
+///
+/// The directory is made here. Otherwise only the packing of a package
+/// makes it, and a crate that is no package and depends on none has had
+/// nothing packed when its index is written.
+fn write_package_index(out_dir: &Path, package: &str, index: &str) -> Result<PathBuf, Error> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("Failed to create {}", out_dir.display()))?;
+    let file = out_dir.join(format!("{package}-index.json"));
+    fs::write(&file, index).with_context(|| format!("Failed to write {}", file.display()))?;
+    Ok(file)
+}
+
 fn write_built_tests(out_dir: &Path, package: &str, built: &BuiltTests) -> Result<(), Error> {
     let file = built_tests_file(out_dir, package);
     fs::write(&file, serde_json::to_vec_pretty(built)?)
@@ -1391,19 +1406,27 @@ fn write_service_crate(root: &Path) -> Result<PathBuf, Error> {
     Ok(manifest)
 }
 
-async fn build_service_impl(
+/// The cargo that compiles the crate around a service (`manifest`, in a
+/// temporary directory made for that one service): its library, which is
+/// the module (`--lib`), or the program that writes the schema (`--bins`).
+fn generated_crate_cargo(
     manifest: &Path,
     target: &str,
     rustc_args: &[OsString],
-) -> Result<Vec<PathBuf>, Error> {
+) -> tokio::process::Command {
+    let own = manifest.parent().expect("wrapper manifest directory");
     let mut command = tokio::process::Command::new(get_cargo());
     service_rustflags(&mut command);
     // The crate around the service is in a temporary directory: the
     // wrapper is told which, or cargo's hash of that path stays in.
-    command.env(
-        rustc_wrapper::GENERATED_CRATE,
-        manifest.parent().expect("wrapper manifest directory"),
-    );
+    command.env(rustc_wrapper::GENERATED_CRATE, own);
+    // All that cargo compiles of this crate stays in its own directory. A
+    // build directory that the environment or a settings file of cargo
+    // names (CARGO_BUILD_BUILD_DIR, `build.build-dir`) is shared by many
+    // builds: this crate's path is another one every time, so each build
+    // would leave an entry there that no later one takes, and would wait
+    // for that directory's lock.
+    command.env("CARGO_BUILD_BUILD_DIR", own.join("target"));
     command
         .arg("rustc")
         .arg("--release")
@@ -1414,17 +1437,21 @@ async fn build_service_impl(
         // inherit a shared CARGO_TARGET_DIR: parallel services could overwrite
         // another wrapper after normalization and before schema execution.
         .arg("--target-dir")
-        .arg(
-            manifest
-                .parent()
-                .expect("wrapper manifest directory")
-                .join("target"),
-        )
+        .arg(own.join("target"))
         .arg("--message-format=json-diagnostic-rendered-ansi")
         .arg("--color=always")
         .arg(target)
         .arg("--")
         .args(rustc_args);
+    command
+}
+
+async fn build_service_impl(
+    manifest: &Path,
+    target: &str,
+    rustc_args: &[OsString],
+) -> Result<Vec<PathBuf>, Error> {
+    let mut command = generated_crate_cargo(manifest, target, rustc_args);
 
     // What cargo says of this build is the same for every service (the
     // generated crate's progress, the flag's warning) and is not shown;
@@ -1977,8 +2004,7 @@ async fn test(
         }
 
         // Write a package index specific to the crate
-        let index_file = out_dir.join(package.name.clone() + "-index.json");
-        std::fs::write(&index_file, psio::to_ijson(&index))?;
+        let index_file = write_package_index(&out_dir, &package.name, &psio::to_ijson(&index))?;
         test_info.push((package, index_file));
     }
 
@@ -2252,7 +2278,7 @@ mod tests {
     #[test]
     fn the_signing_options_are_given_on_to_psibase() {
         // `psibase` reads the record of each account a key is a key of
-        // for the id of the code that checks the key
+        // for the hash of the code that checks the key
         // (doc/consensus/claims-build.md, 3.4): an account named here
         // must reach it, or the key is signed for as a key no account
         // holds.
@@ -2569,6 +2595,37 @@ checksum = "abcdef01"
         assert!(the_one_module(&two, "its schema generator").is_err());
     }
 
+    /// THE CRATE AROUND A SERVICE IS COMPILED IN ITS OWN DIRECTORY, all of
+    /// it. cargo keeps what it compiles in its build directory, which is
+    /// the target directory unless one is named (`build.build-dir`, in the
+    /// environment CARGO_BUILD_BUILD_DIR). A build directory that many
+    /// builds share must not be this crate's: its directory is made for one
+    /// service and removed after it, so every build would leave an entry
+    /// there that no later build takes, and would wait for whoever holds
+    /// that directory's lock, to compile a crate that nothing else uses.
+    #[test]
+    fn the_crate_around_a_service_is_compiled_in_its_own_directory() {
+        let manifest = Path::new("/made/for/one/service/Cargo.toml");
+        let own = Path::new("/made/for/one/service/target");
+        for target in ["--lib", "--bins"] {
+            let command = generated_crate_cargo(manifest, target, &[]);
+            let command = command.as_std();
+            let args: Vec<&OsStr> = command.get_args().collect();
+            let at = args.iter().position(|arg| *arg == "--target-dir");
+            assert_eq!(at.map(|at| args[at + 1]), Some(own.as_os_str()), "{target}");
+            let build_directory: Vec<_> = command
+                .get_envs()
+                .filter(|(name, _)| *name == "CARGO_BUILD_BUILD_DIR")
+                .collect();
+            assert_eq!(
+                build_directory,
+                [(OsStr::new("CARGO_BUILD_BUILD_DIR"), Some(own.as_os_str()))],
+                "{target}: the build directory of the crate around a service is not its own \
+                 target directory"
+            );
+        }
+    }
+
     #[test]
     fn run_only_reads_what_no_run_wrote_and_refuses_what_is_not_there() {
         let top = tempfile::tempdir().unwrap();
@@ -2599,6 +2656,34 @@ checksum = "abcdef01"
         fs::write(&module, "").unwrap();
         fs::remove_file(&index).unwrap();
         assert!(read_built_tests(&out, "tokens").is_err());
+    }
+
+    // A crate that is no package and depends on none (a system service that
+    // is a workspace of its own: `producers-service`) has had nothing built
+    // into the target directory when its package index is written, and a
+    // target directory nothing was built into yet does not exist. The
+    // index is written all the same, where `test --run-only` and the tests
+    // are told it is. (The fault: the write failed with "No such file or
+    // directory" and nothing said which file, before any test was built.)
+    #[test]
+    fn the_package_index_is_written_into_a_target_directory_not_yet_made() {
+        let top = tempfile::tempdir().unwrap();
+        let target = top.path().join("fresh-target");
+        let out = packages_dir(&target);
+        assert!(!target.exists());
+        let file = write_package_index(&out, "producers-service", "[]").unwrap();
+        assert_eq!(file, out.join("producers-service-index.json"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[]");
+        // A second crate's index goes beside it, and the first is kept.
+        let other = write_package_index(&out, "r-producers", "[ ]").unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "[ ]");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[]");
+        // Where the directory cannot be made, the error names it.
+        let blocked = top.path().join("a-file");
+        fs::write(&blocked, "").unwrap();
+        let refused = write_package_index(&packages_dir(&blocked), "tokens", "[]").unwrap_err();
+        let refused = format!("{refused:#}");
+        assert!(refused.contains("a-file"), "{refused}");
     }
 
     // `compress-site` (the step every CMake `SITE` package passes) refuses a

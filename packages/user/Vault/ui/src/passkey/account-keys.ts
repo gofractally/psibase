@@ -239,7 +239,7 @@ export { accountNumber };
  * of the type when the derivation was fixed.
  *
  * THESE NUMBERS NEVER CHANGE (gofractally/psibase#3275): every key of every account is made of them. They are
- * labels and nothing else. They are NOT what a claim names its checker by: that is the id of the code a checker
+ * labels and nothing else. They are NOT what a claim names its checker by: that is the hash of the code a checker
  * account holds NOW, which the host answers and which is another whenever the code is replaced (signing.ts
  * `claimChecker`). Nothing that forms a claim reads this, and nothing the host answers comes here.
  *

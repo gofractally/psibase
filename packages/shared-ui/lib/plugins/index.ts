@@ -14,7 +14,6 @@ const tokens = new Tokens("tokens");
 const profiles = new Profiles("profiles");
 
 const invite = new AuthorizedGraphqlPlugin("invite");
-const producers = new AuthorizedGraphqlPlugin("producers");
 const evaluation = new AuthorizedGraphqlPlugin("evaluation");
 const stagedTx = new AuthorizedGraphqlPlugin("staged-tx");
 const sites = new AuthorizedGraphqlPlugin("sites");
@@ -30,7 +29,6 @@ export {
     profiles,
     vserver,
     invite,
-    producers,
     evaluation,
     stagedTx,
     sites,

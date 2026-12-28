@@ -699,12 +699,11 @@ TEST_CASE("changes of consensus")
    t.startBlock();
    auto before = headNum(t);
 
-   // A change of mode and of producers
-   REQUIRE(t.from(Producers::service)
-               .to<Producers>()
-               .setConsensus(ConsensusData{BftConsensus{
-                   .producers = {Producer{dana}, Producer{elena}, Producer{frank}, Producer{gary}}}})
-               .succeeded());
+   // A change of mode and of producers. The producers decide their own
+   // set (gofractally/psibase#2484): the four register as candidates and
+   // the one producer in force, which is enough alone, proposes the set.
+   // (The helper finishes blocks until the set is in force.)
+   t.setProducers({dana, elena, frank, gary}, true);
    t.startBlock();
    t.startBlock();
    t.startBlock();

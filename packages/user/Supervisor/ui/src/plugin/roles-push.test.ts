@@ -2,16 +2,20 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { transactionBytes } from "@psibase/common-lib";
+import { readSigningHead } from "@psibase/common-lib/tapos";
 
 import { fromHex } from "../host/host";
 import { accountNumber, actionsOf, signedOf, taposOf } from "../host/transaction";
 import { carried, packUnsigned, whyNotAccepted } from "./roles-push";
 
 // The chain's head as a node packs it: the vector file's first (doc/consensus/vectors/signed-transaction.json; read, not copied).
-const HEAD = transactionBytes.readSigningHead(
-    fromHex((JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] }).signingHead[0].packed),
-);
+const VECTORS = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as {
+    signingHead: { packed: string }[];
+    claim: { name: string; verifier: string }[];
+};
+const HEAD = readSigningHead(fromHex(VECTORS.signingHead[0].packed));
+/** The hash of the code that checks a key's claim: the same file's, by the name of its case. */
+const KEY_CHECKER = fromHex(VECTORS.claim.find((c) => c.name === "a key's claim")!.verifier);
 const ACTION = { sender: "larimerllc", service: "auth-multi", method: "sendApproved", data: Uint8Array.of(1, 2, 3) };
 
 describe("push-pre-approved: the bytes that leave", () => {
@@ -30,7 +34,7 @@ describe("push-pre-approved: the bytes that leave", () => {
         expect(carried(packUnsigned(ACTION, HEAD))).toBe(0);
     });
     it("bound 3 sees a claim, and sees a proof, in the bytes", () => {
-        expect(carried(packUnsigned(ACTION, HEAD, [{ service: accountNumber("verify-sig")!, data: Uint8Array.of(9) }]))).toBe(1);
+        expect(carried(packUnsigned(ACTION, HEAD, [{ verifier: KEY_CHECKER, data: Uint8Array.of(9) }]))).toBe(1);
         expect(carried(packUnsigned(ACTION, HEAD, [], [Uint8Array.of(9)]))).toBe(1);
     });
     it("a sender that is no account's name packs nothing", () => {

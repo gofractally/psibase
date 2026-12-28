@@ -1719,6 +1719,7 @@ For any other execution nothing is checked or charged.
 | Every call | Besides the above, the engine counts the call as one operator (1 gas), and the operators that put its arguments on the stack |
 | Order | The fixed charge is taken before the call is looked at, the bytes inside it. A call the event cannot pay takes all the gas left and fails the event |
 | `kvOpen`, `exportHandles` | Refused: no database by number, no other service |
+| `getCalledServices` | Refused: an index service calls no service, and has no privilege to ask with |
 | `clockTimeGet`, `getRandom`, `setMaxCpuTime` | Refused: nothing of this node's clock or chance |
 | `kvGetStorageUsage`, `checkoutSubjective`, `commitSubjective`, `abortSubjective`, `readFile`, `fileAppend`, `fileCommit`, `fileRemove`, `fileSize`, `fileRead` | Refused: this node's own stores |
 | `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | Refused |

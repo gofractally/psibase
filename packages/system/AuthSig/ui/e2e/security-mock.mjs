@@ -157,8 +157,8 @@ export const getSupervisor = () => ({
 // ---------------------------------------------------------------- the sample, written here
 
 const ME = "mia4ap";
-/** A key as the plugin hands one (`key-info`): text between the two lines of a PEM, the checker's 8 bytes, who holds that code now, the sequence. */
-const keyOf = (ending, seq) => ({ key: `-----BEGIN PUBLIC KEY-----\nSAMPLEsampleSAMPLEsampleSAMPLE${ending}\n-----END PUBLIC KEY-----\n`, checker: [1, 2, 3, 4, 5, 6, 7, 8], checkerAccount: "verify-k1", seq });
+/** A key as the plugin hands one (`key-info`): text between the two lines of a PEM, the 32 bytes of the hash of what checks it (made up here: 1 to 32), who holds that code now, the sequence. */
+const keyOf = (ending, seq) => ({ key: `-----BEGIN PUBLIC KEY-----\nSAMPLEsampleSAMPLEsampleSAMPLE${ending}\n-----END PUBLIC KEY-----\n`, checker: Array.from({ length: 32 }, (_, at) => at + 1), checkerAccount: "verify-k1", seq });
 /** An account's record as the plugin hands one (`account-status`). `recoveryRequests` is left out where `requests` is undefined: NOT ASKED. */
 const statusOf = (account, { state = "normal", until = null, partner = null, pending = null, requests } = {}) => ({
     account,

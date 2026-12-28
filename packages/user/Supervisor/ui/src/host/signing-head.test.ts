@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
+import { readSigningHead } from "@psibase/common-lib/tapos";
 
 import { fromHex, toHex } from "./host";
 import { NOT_FOR_HEAD, Signing, TOO_LATE, askNode, headOf, whyNoHead, whyNotForHead, whyTooLate } from "./signing-head";
@@ -15,12 +16,15 @@ import { packSignedTransaction } from "./transaction";
 
 type HeadCase = { name: string; headTime: string; refBlockIndex: number; refBlockNum: number; refBlockId: string; packed: string };
 type TransactionCase = { name: string; transaction: string; id: string; blockId: string; signedHash: string };
+/** A transaction whose one claim has a longer fixed part, which a node takes: the claim's bytes there (`packed`, the last of `transaction`) and in the plain form. */
+type LongerCase = { name: string; packed: string; plain: string; transaction: string };
 const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as {
     signingHead: HeadCase[];
     transactions: TransactionCase[];
+    takenLonger: LongerCase[];
 };
 const PACKED = fromHex(file.signingHead[0].packed);
-const HEAD = transactionBytes.readSigningHead(PACKED);
+const HEAD = readSigningHead(PACKED);
 const TX = Object.fromEntries(file.transactions.map((c) => [c.name, c]));
 const ONE = TX["one action, one claim, a recent block"];
 const PROOF = new Uint8Array(64).fill(0x5a);
@@ -243,6 +247,13 @@ describe("what the door holds a signed transaction to for the head it was signed
         expect(whyTooLate(signedOf(ONE), HEAD, 7_999)).toBeUndefined();
         expect(whyTooLate(signedOf(ONE), HEAD, 8_000)).toBe(TOO_LATE);
         expect(TOO_LATE).toBe("the signature came later than this transaction can live; nothing was sent. Try again.");
+    });
+    it("A PAGE'S CALL WHOSE CLAIM HAS A LONGER FIXED PART, WHICH A NODE TAKES, IS NOT CALLED TOO LATE HERE, however late it is: the door reads with the signer's exact reader, which does not read that form, and leaves it to the node (the file's `takenLonger` case of a fixed part of 40; with its claim in the plain form the same transaction is too late at its 8 seconds)", () => {
+        const c = file.takenLonger.find((one) => one.name === "a fixed part of 40, places 40 and 41")!;
+        // (The case's transaction is in hash mode and expires 8 seconds after the file's head's time; its one claim's own bytes are its last.)
+        const plain = c.transaction.slice(0, -c.packed.length) + c.plain;
+        expect(whyTooLate(packSignedTransaction(fromHex(plain), [PROOF]), HEAD, 8_000)).toBe(TOO_LATE);
+        for (const sinceMs of [8_000, 1_000_000_000]) expect(whyTooLate(packSignedTransaction(fromHex(c.transaction), [PROOF]), HEAD, sinceMs), String(sinceMs)).toBeUndefined();
     });
     it("SEQUENCED: its header holds a sequence and no time, so it is never too late", () => {
         const sequenced = TX["sequenced, an old block"];

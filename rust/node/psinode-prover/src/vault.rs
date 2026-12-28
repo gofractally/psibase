@@ -1,13 +1,13 @@
 //! The prover of a key in the node's vault (`psinode/VAULT.md`): the
 //! node's block-signing key, `node.block-signing`.
 //!
-//! While the vault is locked (or the node has none) it holds no claim and
+//! While the vault is locked (or the node has none) it lists no key and
 //! proves nothing: the node syncs and validates and does not produce.
 //! Nothing of it is in the config file.
 
-use crate::prover::{answers_for, Prover};
+use crate::prover::{answers_for, HeldKey, Prover};
 use crate::Error;
-use psibase::{AccountNumber, Claim, ClaimKey};
+use psibase::{Claim, ClaimKey};
 use psinode_vault::{NodeVault, State};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
@@ -39,14 +39,14 @@ impl VaultProver {
         vault.spki(&self.label, None).ok()
     }
 
-    /// The claim the node's key answers, under the first verifier allowed
-    /// for it.
-    pub fn claim(&self) -> Option<Claim> {
+    /// The node's key, while the vault is unlocked: its type, by the first
+    /// of the names the type has, and its public half. A key and no claim.
+    pub fn key(&self) -> Option<HeldKey> {
         let spki = self.public()?;
         let service = *psibase::allowed_verifiers(&spki).first()?;
-        Some(Claim {
+        Some(HeldKey {
             service,
-            rawData: spki.into(),
+            rawData: spki,
         })
     }
 }
@@ -54,9 +54,8 @@ impl VaultProver {
 impl Prover for VaultProver {
     fn prove(&self, data: &[u8], claim: &Claim) -> Result<Vec<u8>, Error> {
         match self.public() {
-            // (a key answers for every verifier allowed for it)
-            Some(spki)
-                if claim.rawData[..] == spki[..] && answers_for(AccountNumber::new(0), claim) => {}
+            // (a key answers for its claim under any code)
+            Some(spki) if answers_for(&spki, claim) => {}
             _ => return Ok(Vec::new()),
         }
         let digest = Sha256::digest(data);
@@ -70,8 +69,8 @@ impl Prover for VaultProver {
         false
     }
 
-    fn get_claims(&self, out: &mut Vec<Claim>) {
-        out.extend(self.claim());
+    fn get_keys(&self, out: &mut Vec<HeldKey>) {
+        out.extend(self.key());
     }
 
     /// Never in the config file.
@@ -89,21 +88,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(Mutex::new(NodeVault::open(dir.path()).unwrap()));
         let prover = VaultProver::new(vault.clone(), BLOCK_SIGNING);
-        let claims = |prover: &VaultProver| {
+        let keys = |prover: &VaultProver| {
             let mut out = Vec::new();
-            prover.get_claims(&mut out);
+            prover.get_keys(&mut out);
             out
         };
-        // No vault: no claim
-        assert!(claims(&prover).is_empty());
+        // No vault: no key
+        assert!(keys(&prover).is_empty());
 
         vault
             .lock()
             .unwrap()
             .unlock_with_secret(b"c", "admin", &[1; 32])
             .unwrap();
-        let claim = claims(&prover).pop().expect("a claim");
-        assert!(psibase::is_allowed_verifier(claim.service, &claim.rawData));
+        let held = keys(&prover).pop().expect("a key");
+        assert!(psibase::is_allowed_verifier(held.service, &held.rawData));
+        // A claim for the key, as a chain would have it: under some code
+        let claim = Claim {
+            verifier: psibase::sha256(b"some checker's code"),
+            rawData: held.rawData.clone(),
+        };
         let proof = prover.prove(b"a block's signed part", &claim).unwrap();
         // What the chain's verifier checks: ECDSA over SHA-256 of the data
         let key = p256::ecdsa::VerifyingKey::from_public_key_der(&claim.rawData).unwrap();
@@ -112,25 +116,25 @@ mod tests {
         assert!(signature.normalize_s().is_none(), "low s");
         // Another key's claim: not this prover's
         let other = Claim {
-            service: claim.service,
-            rawData: vec![1, 2, 3].into(),
+            verifier: claim.verifier,
+            rawData: vec![1, 2, 3],
         };
         assert!(prover.prove(b"data", &other).unwrap().is_empty());
         // No private key leaves it, and it is not removed
-        let mut keys = Vec::new();
-        prover.get_claim_keys(&mut keys);
-        assert!(keys.is_empty());
+        let mut at_rest = Vec::new();
+        prover.get_claim_keys(&mut at_rest);
+        assert!(at_rest.is_empty());
         assert!(!prover.remove(&claim));
 
-        // Locked: no claim, no proof. Unlocked again: the same claim.
+        // Locked: no key, no proof. Unlocked again: the same key.
         vault.lock().unwrap().lock();
-        assert!(claims(&prover).is_empty());
+        assert!(keys(&prover).is_empty());
         assert!(prover.prove(b"data", &claim).unwrap().is_empty());
         vault
             .lock()
             .unwrap()
             .unlock_with_secret(b"c", "admin", &[1; 32])
             .unwrap();
-        assert_eq!(claims(&prover), [claim]);
+        assert_eq!(keys(&prover), [held]);
     }
 }

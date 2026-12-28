@@ -1,8 +1,8 @@
+import type { UUID } from "crypto";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 
 import {
-    QualifiedFunctionCallArgs,
     buildMessageSupervisorInitialized,
     buildMessageSupervisorStartupFailed,
     SUPERVISOR_PING,
@@ -14,7 +14,6 @@ import {
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { AppInterface } from "./app-interface";
-import { camelToKebab } from "./case";
 import { loadClientKey } from "./client-key";
 import { createDeviceStorage } from "./device-storage";
 import { MainPage } from "./main-page";
@@ -30,6 +29,9 @@ import { vaultRequest } from "./vault-client";
 import {
     CallHandler,
     addCallHandler,
+    heardCall,
+    heardGetJson,
+    heardPreload,
     registerCallHandlers,
 } from "./window-messaging";
 
@@ -67,31 +69,19 @@ const shouldHandleMessage = (message: MessageEvent) => {
     return shouldRespond;
 };
 
-// Canonical internal form of intf/method is WIT kebab-case. Apps still pass
-//   camelCase strings from hand-written code today; once apps consume generated
-//   bindings that already emit kebab, this normalization can go.
-const normalizeCallArgs = (
-    args: QualifiedFunctionCallArgs,
-): QualifiedFunctionCallArgs => ({
-    ...args,
-    intf: args.intf ? camelToKebab(args.intf) : args.intf,
-    method: camelToKebab(args.method),
-});
-
 // When the supervisor is first loaded, all it does is register some handlers for
 //   calls from the parent window, and also tells the parent window that it's ready.
+// (A call, a request to load plugins and a request for a plugin's interface pass the door's check of the message's
+// shape first: window-messaging.ts. The interface names a call's id a UUID; the door holds it to text, and nothing
+// reads more of it than that.)
 addCallHandler(callHandlers, isFunctionCallRequest, (msg) =>
-    supervisor.entry(msg.origin, msg.data.id, normalizeCallArgs(msg.data.args), msg.data.atLeast),
+    heardCall(msg, (origin, id, args, atLeast) => supervisor.entry(origin, id as UUID, args, atLeast)),
 );
 addCallHandler(callHandlers, isPreLoadPluginsRequest, (msg) =>
-    supervisor.preloadPlugins(
-        msg.origin,
-        msg.data.id,
-        msg.data.payload.plugins,
-    ),
+    heardPreload(msg, (origin, id, plugins) => supervisor.preloadPlugins(origin, id, plugins)),
 );
 addCallHandler(callHandlers, isGetJsonRequest, (msg) =>
-    supervisor.getJson(msg.origin, msg.data.id, msg.data.payload.plugin),
+    heardGetJson(msg, (origin, id, plugin) => supervisor.getJson(origin, id, plugin)),
 );
 // STOPGAP (#2311 phase 4): a page's own service's events. See own-events.ts.
 registerOwnEvents(

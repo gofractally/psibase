@@ -75,9 +75,9 @@ fn main() -> Result<()> {
             }
             for signature in &footer.signatures {
                 println!(
-                    "signed by {} ({} {} bytes, signature {} bytes)",
+                    "signed by {} (code {}, key {} bytes, signature {} bytes)",
                     signature.account,
-                    signature.claim.service,
+                    psio::to_hex(signature.claim.verifier),
                     signature.claim.rawData.len(),
                     signature.rawData.len()
                 );

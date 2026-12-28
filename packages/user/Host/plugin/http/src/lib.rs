@@ -21,7 +21,6 @@ use exports::host::http::api::Guest as Api;
 use helpers::make_error;
 use host::client::api as CallContext;
 use host::types::types::{BodyTypes, Error, PostRequest};
-use psibase::AccountNumber;
 use supervisor::bridge::types::{self as BridgeTypes, HttpRequest};
 
 struct HostHttp;
@@ -177,46 +176,9 @@ fn pql_answer(sent: Result<BridgeTypes::HttpResponse, Error>) -> Result<Vec<u8>,
     Get::bytes(posted(sent)?).map_err(make_error)
 }
 
-/// WHAT `get-ws-ticket` ANSWERS, from what its one request came back with:
-/// the `ticket` of an answer of status 2xx, which is JSON. `token`: the
-/// visitor's session token, which a ticket must not hold.
-fn ticket_answer(
-    sent: Result<BridgeTypes::HttpResponse, Error>,
-    token: &str,
-) -> Result<String, Error> {
-    let Some(BridgeTypes::BodyTypes::Json(body)) = posted(sent)? else {
-        return Err(make_error(
-            "Invalid ws-ticket response: 'body' must be JSON",
-        ));
-    };
-    let json: serde_json::Value =
-        serde_json::from_str(&body).map_err(|e| make_error(&e.to_string()))?;
-    let ticket = json["ticket"]
-        .as_str()
-        .ok_or_else(|| make_error("Invalid ws-ticket response: missing 'ticket'"))?;
-    if ticket.contains(token) {
-        return Err(make_error(
-            "Invalid ws-ticket response: ticket contains session token",
-        ));
-    }
-    Ok(ticket.to_string())
-}
-
-fn assert_active_app_caller(context: &str) -> String {
-    let sender = CallContext::get_sender();
-    let active_app = CallContext::get_active_app();
-    assert!(
-        sender == active_app,
-        "[{}] Unauthorized caller: {}",
-        context,
-        sender
-    );
-    active_app
-}
-
 impl Api for HostHttp {
     // (Every answer handed back here is of status 2xx: the one look at the
-    // status is `get::answered`, and all six go through it.)
+    // status is `get::answered`, and every one of them goes through it.)
     fn post_graphql_get_json(graphql: String) -> Result<String, Error> {
         graphql_answer(do_post(
             CallContext::get_sender(),
@@ -247,30 +209,6 @@ impl Api for HostHttp {
 
     fn get_bytes(endpoint: String) -> Result<Vec<u8>, Error> {
         bytes_answer(do_get(CallContext::get_sender(), endpoint, Get::Bytes))
-    }
-
-    fn get_ws_ticket(service: String, path: String) -> Result<String, Error> {
-        let app = assert_active_app_caller("get-ws-ticket@host:http/api");
-
-        AccountNumber::from_exact(&service)
-            .map_err(|_| make_error(&format!("Invalid service: {}", service)))?;
-        if path.is_empty() || !path.starts_with('/') {
-            return Err(make_error("path must be a non-empty absolute path"));
-        }
-
-        let Some(token) = get_auth_token() else {
-            return Err(make_error("No authenticated user"));
-        };
-
-        let body = serde_json::json!({ "app": app, "service": service, "path": path }).to_string();
-        ticket_answer(
-            do_post(
-                "wsauth".to_string(),
-                "ws-ticket".to_string(),
-                BodyTypes::Json(body),
-            ),
-            &token,
-        )
     }
 }
 
@@ -570,60 +508,11 @@ mod tests {
         );
     }
 
-    /// THE FAULT: a ticket taken from an answer that is not 2xx (the node's
-    /// refusal, if it parses and has a `ticket`), or a ticket that holds
-    /// the visitor's session token handed on.
-    #[test]
-    fn a_ticket_is_taken_only_from_an_answer_of_status_2xx() {
-        let ticket = r#"{"ticket":"t-17"}"#;
-        assert_eq!(
-            words(ticket_answer(
-                came(200, Some(Body::Json(ticket.to_string()))),
-                "session"
-            )),
-            Ok("t-17".to_string())
-        );
-        for status in [401, 403, 404, 503] {
-            assert_eq!(
-                words(ticket_answer(
-                    came(status, Some(Body::Json(ticket.to_string()))),
-                    "session"
-                )),
-                Err(format!("the node answered {status}: {ticket}")),
-                "{status}"
-            );
-        }
-        assert_eq!(
-            words(ticket_answer(
-                came(
-                    200,
-                    Some(Body::Json(r#"{"ticket":"a-session-b"}"#.to_string()))
-                ),
-                "session"
-            )),
-            Err("Invalid ws-ticket response: ticket contains session token".to_string())
-        );
-        assert_eq!(
-            words(ticket_answer(
-                came(200, Some(Body::Json("{}".to_string()))),
-                "session"
-            )),
-            Err("Invalid ws-ticket response: missing 'ticket'".to_string())
-        );
-        assert_eq!(
-            words(ticket_answer(
-                came(200, Some(Body::Bytes(vec![1]))),
-                "session"
-            )),
-            Err("Invalid ws-ticket response: 'body' must be JSON".to_string())
-        );
-    }
-
     /// THE FAULT: the failure of a POST's request said as this relay's own
     /// (its code lost, its producer replaced). The `transact` plugin tells
     /// a push the node refused by the CODE of the host's error (500, with
     /// the node's answer as its message): that error is handed on as it
-    /// came, by every one of the four.
+    /// came, by every POST of this relay.
     #[test]
     fn a_post_that_failed_is_that_failure_with_its_code() {
         let failed = || {
@@ -658,10 +547,6 @@ mod tests {
             graphql_answer(failed()).map_err(whole),
             Err(as_it_came.clone())
         );
-        assert_eq!(pql_answer(failed()).map_err(whole), Err(as_it_came.clone()));
-        assert_eq!(
-            ticket_answer(failed(), "session").map_err(whole),
-            Err(as_it_came)
-        );
+        assert_eq!(pql_answer(failed()).map_err(whole), Err(as_it_came));
     }
 }

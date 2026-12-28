@@ -6,22 +6,24 @@
 //! or checks a claim asks here instead of naming a service. The table
 //! mirrors `psibase/verifier.hpp`; the two must agree.
 //!
-//! A claim does not name a verifier's account. It names CODE, by its id
-//! (`psibase::CodeId`: the first 8 bytes of the hash of the stored code;
-//! doc/consensus/claims-build.md, 3.2 and 3.3), and the node has that code
-//! check the proof whichever account holds it. The table here says which
-//! ACCOUNTS hold the standard verifiers; the functions at the end of this
-//! file read which code they hold now.
+//! A claim does not name a verifier's account. It names CODE, by the
+//! whole hash of the code as it is stored (32 bytes;
+//! doc/consensus/claims-build.md, H.2, 3.2 and 3.3), and the node has that
+//! code check the proof whichever account holds it. The table here says
+//! which ACCOUNTS hold the standard verifiers; the functions at the end of
+//! this file read which code they hold now.
 //!
-//! - A claim for a key that no service stored with an id (a credential's
-//!   key, a key under `auth-recover`) is acceptable if it names the code
-//!   that a verifier allowed for its key holds now: `is_current_checker`.
-//! - A claim for an account must name the id the account's auth service
-//!   stored with its key (auth-sig): the id of the code the key's verifier
-//!   held when the key was stored. The default verifier is `verifier_for`.
+//! - A claim for a key that no service stored with its checker's hash (a
+//!   credential's key, a key under `auth-recover`) is acceptable if it
+//!   names the code that a verifier allowed for its key holds now:
+//!   `is_current_checker`.
+//! - A claim for an account must name the hash the account's auth service
+//!   stored with its key (auth-sig): the hash of the code the key's
+//!   verifier held when the key was stored. The default verifier is
+//!   `verifier_for`.
 
 use crate::claim_gas::{self, Pair, Run};
-use crate::{account_raw, AccountNumber, CodeId};
+use crate::{account_raw, AccountNumber, Checksum256};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyType {
@@ -230,33 +232,75 @@ pub fn checker_code(account: AccountNumber) -> Option<crate::CodeRow> {
         .then_some(code)
 }
 
-/// The id of the code `account` holds, if the account is a verifier of
+/// The hash of the code `account` holds, if the account is a verifier of
 /// this chain (`checker_code`). This is what a claim names to be checked
 /// by that code. For a service.
-pub fn checker_id(account: AccountNumber) -> Option<CodeId> {
-    checker_code(account).map(|code| crate::code_id(&code.codeHash))
+pub fn checker_hash(account: AccountNumber) -> Option<Checksum256> {
+    checker_code(account).map(|code| code.codeHash)
 }
 
-/// Whether `id` is the id of the code that one of the verifiers allowed
-/// for the key holds now: whether a claim of this id and this key, for a
-/// key that no service stored with an id of its own, is one to take. For
-/// a service.
-pub fn is_current_checker(id: CodeId, spki: &[u8]) -> bool {
+/// Whether `hash` is the hash of the code that one of the verifiers
+/// allowed for the key holds now: whether a claim of this hash and this
+/// key, for a key that no service stored with a hash of its own, is one to
+/// take. All 32 bytes are compared. For a service.
+pub fn is_current_checker(hash: &Checksum256, spki: &[u8]) -> bool {
     allowed_verifiers(spki)
         .iter()
-        .any(|verifier| checker_id(*verifier) == Some(id))
+        .any(|verifier| checker_hash(*verifier).as_ref() == Some(hash))
 }
 
 /// `call`'s flag value for the run mode `verify`
-/// (doc/consensus/claims-build.md, 3.5): the node runs the code an id
+/// (doc/consensus/claims-build.md, 3.5): the node runs the code a hash
 /// names as it runs the code a transaction's claim names. [checker_accepts]
-/// is the library's one use of it; [crate::call] and [crate::call_into]
-/// refuse it.
+/// and [checker_accepts_possession] are the library's two uses of it;
+/// [crate::call] and [crate::call_into] refuse it.
 pub(crate) const RUN_MODE_VERIFY: u64 = 3;
+
+/// The node is asked to run the code `hash` names on one proof, through
+/// `call`: the claim the code is shown and the action by hash are formed
+/// from that one hash, so the claim names the code that is asked. The
+/// action is the library's one (`make_verify`); `sender` is what the rule
+/// of every call asks of this caller. `true` only where the code returned
+/// exactly the one byte 01.
+fn asks_code(
+    sender: AccountNumber,
+    flags: u64,
+    hash: &Checksum256,
+    signed_hash: &Checksum256,
+    key: &[u8],
+    proof: &[u8],
+) -> bool {
+    let action = crate::make_verify(signed_hash, &crate::key_claim(hash, key), proof);
+    asks(sender, flags, &action)
+}
+
+/// THE ONE PLACE THAT TAKES A CHECKER'S ANSWER: the node is asked to run
+/// `action`, an action by hash, through `call`, and `true` is answered
+/// only where the code returned exactly the one byte 01. Every question
+/// of this file ends here, so no question reads an answer its own way.
+fn asks(sender: AccountNumber, flags: u64, action: &crate::Action) -> bool {
+    // A buffer of this question's own, zeroed. The node states the full
+    // size of what the code returned, whatever fits here, and a negative
+    // number for an abort, whose bytes it writes here in place of a value.
+    let mut answer = [0u8; 1];
+    let size = unsafe {
+        crate::native_raw::call(
+            sender.value,
+            action.service.value,
+            action.method.value,
+            action.rawData.as_ptr(),
+            action.rawData.len() as u32,
+            flags,
+            answer.as_mut_ptr(),
+            answer.len() as i32,
+        )
+    };
+    size == 1 && answer[0] == 1
+}
 
 /// HAS A KEY'S CHECKER ASKED ABOUT A PROOF, for a service that checks a
 /// signature for itself (a sign-in; not a transaction's claim, which the
-/// node checks). The node runs the code `id` names, whichever account
+/// node checks). The node runs the code `hash` names, whichever account
 /// holds it or none, as it runs the code a transaction's claim names, and
 /// this answers whether that code ACCEPTED: `true` only where it returned
 /// exactly the one byte 01. `false` where the code aborted (this service
@@ -265,69 +309,102 @@ pub(crate) const RUN_MODE_VERIFY: u64 = 3;
 /// the code, a limit, a trap), this service's run ends, as after a call
 /// to an account with no code.
 ///
-/// WHAT A `true` PROVES. The node runs whatever stored code `id` names,
+/// The code is named by an action by hash (doc/consensus/claims-build.md,
+/// H.5): `service` 0 and the 32 bytes before the arguments, with this
+/// service's own account as the sender, which the rule of every call asks.
+/// The node hands on none of it: the code is entered by nobody and is told
+/// no name.
+///
+/// WHAT A `true` PROVES. The node runs whatever stored code `hash` names,
 /// and code that accepts everything is one upload away: `true` says that
 /// THAT code accepted, and by itself nothing about anybody.
 ///
 /// A caller that takes `true` as proof of an ACCOUNT's key must first
-/// have had this id and this key matched against the chain's record of
+/// have had this hash and this key matched against the chain's record of
 /// the account, read at the time of asking: the answer of the account's
 /// auth service for the claim (`auth-sig` takes a claim only where it
-/// stored the key beside this same id). A caller that takes it as proof
-/// of a key no service stored must have the id from the chain's state
-/// itself: the id of a checker this chain has for the key's type now
-/// ([checker_id] of an allowed verifier; an id [is_current_checker]
+/// stored the key beside this same hash). A caller that takes it as proof
+/// of a key no service stored must have the hash from the chain's state
+/// itself: the hash of a checker this chain has for the key's type now
+/// ([checker_hash] of an allowed verifier; a hash [is_current_checker]
 /// accepts).
 ///
 /// A `true` from code that only the request names proves nothing about
 /// anybody: a claim the account's auth service did not need, any claim of
-/// an account whose auth service takes every claim, an id handed in by
+/// an account whose auth service takes every claim, a hash handed in by
 /// whoever asks to be let in. A caller may ask such code (a sign-in asks
 /// the code of every claim it carries, and is refused where one says no)
-/// and must let nobody in on its yes. A node-local service reads an id
+/// and must let nobody in on its yes. A node-local service reads a hash
 /// from the chain's state each time; it does not keep one in its own
 /// data.
 ///
 /// `signed_hash`: the 32 bytes that were signed. `key`: the key as a
 /// claim holds it. An answer here is this run's: it does not say what the
-/// node will answer for a transaction's claim of the same id (the state,
+/// node will answer for a transaction's claim of the same hash (the state,
 /// the stack and the count differ: 3.5). For a service.
 pub fn checker_accepts(
-    id: CodeId,
-    signed_hash: &crate::Checksum256,
+    hash: &Checksum256,
+    signed_hash: &Checksum256,
     key: &[u8],
     proof: &[u8],
 ) -> bool {
-    let code = AccountNumber::new(u64::from_le_bytes(id));
-    let args = psio::to_pssz(&crate::VerifyArgs {
-        transactionHash: *signed_hash,
-        claim: crate::Claim {
-            service: code,
-            rawData: key.to_vec(),
-        },
-        proof: proof.to_vec(),
-    });
-    // A buffer of this question's own, zeroed. The node states the full
-    // size of what the code returned, whatever fits here, and a negative
-    // number for an abort, whose bytes it writes here in place of a value.
-    let mut answer = [0u8; 1];
-    let size = unsafe {
-        crate::native_raw::call(
-            crate::get_service().value,
-            code.value,
-            crate::MethodNumber::from("verifySys").value,
-            args.as_ptr(),
-            args.len() as u32,
-            RUN_MODE_VERIFY,
-            answer.as_mut_ptr(),
-            answer.len() as i32,
-        )
-    };
-    size == 1 && answer[0] == 1
+    asks_code(
+        crate::get_service(),
+        RUN_MODE_VERIFY,
+        hash,
+        signed_hash,
+        key,
+        proof,
+    )
+}
+
+/// HAS THE CODE `hash` NAMES ACCEPTED A PROOF OF POSSESSION
+/// (doc/consensus/claims-build.md, 5.5): the proof that whoever registers
+/// `key` for `account` holds it, checked by the action `verifyPop` of the
+/// code, as `verify-bls` has it (the account, the key, the proof). Asked
+/// as [checker_accepts] asks, by hash in the run mode `verify`, with this
+/// service's own account as the sender, and answered as it answers:
+/// `true` only where the code returned exactly the one byte 01, `false`
+/// where it aborted, returned nothing or returned anything else. Where
+/// the node itself refuses the question, this service's run ends.
+///
+/// WHAT A `true` PROVES is what it proves there: that THAT code accepted.
+/// A caller that takes it for a producer's key must have had the hash
+/// from the chain's record first ([`crate::Consensus::listed`]). For a
+/// service.
+pub fn checker_accepts_possession(
+    hash: &Checksum256,
+    account: AccountNumber,
+    key: &[u8],
+    proof: &[u8],
+) -> bool {
+    let action = crate::action_by_hash(
+        hash,
+        crate::MethodNumber::from("verifyPop"),
+        &psio::to_pssz(&(account, key.to_vec(), proof.to_vec())),
+    );
+    asks(crate::get_service(), RUN_MODE_VERIFY, &action)
+}
+
+/// A CALL BY VERIFY CODE (doc/consensus/claims-build.md, H.5, place 2; 3.2,
+/// "What it may call"): code that checks a claim has the code `hash` names
+/// check a proof, and takes its `true` and nothing else: `true` only where
+/// the callee returned exactly the one byte 01. The callee is named by an
+/// action by hash with `sender` 0, since verify code has no account of its
+/// own to name. A callee that aborts ends this run too, and so does a hash
+/// the chain does not hold (in the listed mode: one the list lacks). For
+/// verify code.
+pub fn verify_code_asks(
+    hash: &Checksum256,
+    signed_hash: &Checksum256,
+    key: &[u8],
+    proof: &[u8],
+) -> bool {
+    asks_code(AccountNumber::default(), 0, hash, signed_hash, key, proof)
 }
 
 /// KEEPS THE CODE A STORED KEY IS CHECKED BY. A service that stores a key
-/// with the id of its checker's code calls this when it settles the id:
+/// with the hash of its checker's code calls this when it settles the hash:
 /// `setcode` then counts the service as one more holder of that code, and
 /// the code stays stored whoever else lets go of it (the checker's account
 /// is given a newer version; a package is installed again and compresses
@@ -445,23 +522,23 @@ pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
 /// its instance (1 for each of the four). None of the four calls other
 /// code.
 pub const VERIFY_K1_RUN: Run = Run {
-    counted: 13_214_847,
+    counted: 13_221_945,
     called: 0,
     pages: 1,
 };
 pub const VERIFY_R1_RUN: Run = Run {
-    counted: 27_734_226,
+    counted: 27_741_324,
     called: 0,
     pages: 1,
 };
 /// (`verifySys`, one key)
 pub const VERIFY_BLS_RUN: Run = Run {
-    counted: 866_949_969,
+    counted: 866_957_006,
     called: 0,
     pages: 1,
 };
 pub const VERIFY_384_RUN: Run = Run {
-    counted: 127_942_902,
+    counted: 127_950_060,
     called: 0,
     pages: 1,
 };
@@ -478,7 +555,7 @@ const fn drawn_under_the_default_pair(run: Run) -> u64 {
 /// UNDER THE DEFAULT PAIR: what its costliest run is charged there, the
 /// figure its need is made from ([`need_by_the_rule`]). The Rust node's
 /// test `what_the_stored_checkers_use` holds each to its measurement, to
-/// the unit. They are 13,464,847; 27,984,226; 867,199,969; 128,192,902:
+/// the unit. They are 13,471,945; 27,991,324; 867,207,006; 128,200,060:
 /// each count with its call, and 250,000 for the one page of the
 /// instance.
 pub const VERIFY_K1_MEASURED: u64 = drawn_under_the_default_pair(VERIFY_K1_RUN);
@@ -684,16 +761,16 @@ pub fn check_needs_under(pair: Pair, verifiers: &[AccountNumber]) -> Result<Vec<
 /// ([`KeyType::check_need_parts`]). Under a pair it is
 /// [`CheckNeed::under`].
 ///
-/// BY THE KEY'S TYPE, NOT BY THE ID ITS CLAIM NAMES. A transaction's claim
-/// names code by its id, and the runs above are of the code that was
-/// measured, kept under its verifier's account: nothing here has a need
-/// for an id. The id a signer is handed is that of the code the type's
-/// default verifier holds now, or the one stored with the key: the code a
-/// verifier allowed for the type held when the key was stored. So this is
-/// the need of the code the claim names where that is the measured code,
-/// and a statement the node holds the transaction to where it is not
+/// BY THE KEY'S TYPE, NOT BY THE CODE ITS CLAIM NAMES. A transaction's
+/// claim names code by its hash, and the runs above are of the code that
+/// was measured, kept under its verifier's account: nothing here has a
+/// need for a hash. The hash a signer is handed is that of the code the
+/// type's default verifier holds now, or the one stored with the key: the
+/// code a verifier allowed for the type held when the key was stored. So
+/// this is the need of the code the claim names where that is the measured
+/// code, and a statement the node holds the transaction to where it is not
 /// (code the default verifier held before or was given since; on a chain
-/// that has verify-br1, its code stored with a P-256 key, which the id
+/// that has verify-br1, its code stored with a P-256 key, which the hash
 /// alone does not tell from verify-r1's). A caller that knows better
 /// states the need itself.
 pub fn key_check_need_parts(spki: &[u8]) -> Result<CheckNeed, NoCheckNeed> {
@@ -1270,10 +1347,10 @@ mod tests {
             pages,
         };
         let four = [
-            (VERIFY_K1, run(13_214_847, 1), parts(17_750_000, 1)),
-            (VERIFY_R1, run(27_734_226, 1), parts(36_250_000, 1)),
-            (VERIFY_BLS, run(866_949_969, 1), parts(1_127_250_000, 1)),
-            (VERIFY_384, run(127_942_902, 1), parts(166_750_000, 1)),
+            (VERIFY_K1, run(13_221_945, 1), parts(17_750_000, 1)),
+            (VERIFY_R1, run(27_741_324, 1), parts(36_250_000, 1)),
+            (VERIFY_BLS, run(866_957_006, 1), parts(1_127_250_000, 1)),
+            (VERIFY_384, run(127_950_060, 1), parts(166_750_000, 1)),
         ];
         assert_eq!(
             [VERIFY_K1_RUN, VERIFY_R1_RUN, VERIFY_BLS_RUN, VERIFY_384_RUN],
@@ -1499,7 +1576,7 @@ mod tests {
             spki(KeyType::Secp256k1, &[2; 33]),
             VERIFY_K1,
             Run {
-                counted: 13_214_847,
+                counted: 13_221_945,
                 called: 0,
                 pages: 1,
             },
@@ -1508,7 +1585,7 @@ mod tests {
             spki(KeyType::Secp256r1, &[2; 33]),
             VERIFY_R1,
             Run {
-                counted: 27_734_226,
+                counted: 27_741_324,
                 called: 0,
                 pages: 1,
             },
@@ -1517,7 +1594,7 @@ mod tests {
             spki(KeyType::Secp384r1, &[2; 49]),
             VERIFY_384,
             Run {
-                counted: 127_942_902,
+                counted: 127_950_060,
                 called: 0,
                 pages: 1,
             },
@@ -1540,18 +1617,18 @@ mod tests {
         for ((key, verifier, run), first, more) in [
             (
                 &k1,
-                19_140_682,
-                [19_143_960, 19_153_790, 32_000_000, 400_000_000],
+                19_115_342,
+                [19_128_450, 19_138_280, 32_000_000, 400_000_000],
             ),
             (
                 &r1,
-                35_068_364,
-                [35_074_918, 35_094_580, 64_000_000, 400_000_000],
+                35_036_470,
+                [35_062_686, 35_072_516, 64_000_000, 400_000_000],
             ),
             (
                 &p384,
-                156_240_304,
-                [156_266_520, 156_345_168, 200_000_000, 400_000_000],
+                156_208_362,
+                [156_313_226, 156_323_056, 200_000_000, 400_000_000],
             ),
         ] {
             // By the default page: within at the `setup` before, over
@@ -1648,7 +1725,7 @@ mod tests {
         // a K1 signature is the same each time it is made.
         let wif = crate::wif_encode(&[0x11; 32], true, crate::WifNetwork::Mainnet).unwrap();
         let key = crate::AnyPrivateKey::from_str(&wif).unwrap();
-        let keys = [key.checked_by([0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21])];
+        let keys = [key.checked_by([0x93; 32])];
         let public = key.public_key();
         assert_eq!(verifier_for(&public), Some(VERIFY_K1));
         let head_under = |pair: Pair| {
@@ -1726,24 +1803,24 @@ mod tests {
         let id = crate::sha256(&sent);
         assert_eq!(
             hex(&id),
-            "e345a81197e685b486b96586a5aafc7322551b2cfc47d8326650af3491fda437"
+            "0c91a6fd995914476503a6763e09e83e589d538352ab5dcd19ffba8e5950a2a1"
         );
         assert_eq!(
             hex(&proof),
-            "52e82a6db8f0bbdbc4c4ede4a748e2a04397e91894bddb381881febfbcb541f5\
-             26da6a483721a7becd1bce2561f26da898c8dc0927b149527653f85f932b93c1"
+            "b7a6e2052e7936762ad1aee47bd86d527c7ee79c15ee907e8e77af5a90e32da1\
+             08c9f95fad0df33fe9d61cf28d8439de356026e4375cb6c75fc3d66451550cbe"
         );
         // The sign-in: the same transaction but for the block it names,
         // signed with no block in the block's place.
         let login_id = crate::sha256(&login);
         assert_eq!(
             hex(&login_id),
-            "f58062578e311f5b2ccf3d2dde2fdd7af947f42c482e816a2d0c2f283cefdc5a"
+            "50cd63cf10e5a5769a95fb08e6642d1073a276d66d89228f8cc23327dc12821b"
         );
         assert_eq!(
             hex(&login_proof),
-            "38e35179d821b86b9a719a3472177009708ed23286c85a0bf691f48e16f45a79\
-             00e7936dd8d2fb45f5db1db93d8cda9fd87ba2178a22a53b731a0fc5fb1cba78"
+            "5a8065408aa3d292333e4a2a1b0ad677798e5313e1b95dab066f86f124d13678\
+             5514f433ee1a41b673fc9359a2209e6010786fb74bd40e0558a28833ab930781"
         );
 
         // UNDER A `setup` PAST THE ONES AT WHICH THE NEED BY THE DEFAULT
@@ -1899,10 +1976,10 @@ mod tests {
         for (verifier, measured, need) in [
             // (the count with its call, and the one page each checker's
             // instance holds, at the default setup: 250,000)
-            (VERIFY_K1, 13_214_847 + 250_000, 18_000_000),
-            (VERIFY_R1, 27_734_226 + 250_000, 36_500_000),
-            (VERIFY_BLS, 866_949_969 + 250_000, 1_127_500_000),
-            (VERIFY_384, 127_942_902 + 250_000, 167_000_000),
+            (VERIFY_K1, 13_221_945 + 250_000, 18_000_000),
+            (VERIFY_R1, 27_741_324 + 250_000, 36_500_000),
+            (VERIFY_BLS, 866_957_006 + 250_000, 1_127_500_000),
+            (VERIFY_384, 127_950_060 + 250_000, 167_000_000),
         ] {
             assert_eq!(check_measured(verifier), Ok(measured), "{verifier}");
             assert_eq!(need_by_the_rule(measured), need, "{verifier}");

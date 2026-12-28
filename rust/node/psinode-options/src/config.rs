@@ -583,24 +583,25 @@ pub fn rewrite_health_recorder(existing: &[u8], enabled: bool) -> Result<Vec<u8>
 }
 
 /// Adds keys (values of `--key`) to the keys the node holds and returns the
-/// rewritten config file and the claims of the keys that were added: what
+/// rewritten config file and the keys that were added, as a prover lists
+/// them (the type's name and the public half; a key and no claim): what
 /// the node does for `POST /native/admin/keys` with a software key
 /// (`main.cpp:2157-2248`). A key the node already holds is not added again.
 pub fn add_keys(
     existing: &[u8],
     held: &psinode_prover::CompoundProver,
     keys: &[String],
-) -> Result<(Vec<u8>, Vec<psibase::Claim>), String> {
+) -> Result<(Vec<u8>, Vec<psinode_prover::HeldKey>), String> {
     use psinode_prover::Prover;
     let mut added = Vec::new();
     for key in keys {
         let prover = psinode_prover::prover_from_key_option(key).map_err(|e| e.to_string())?;
         let mut have = Vec::new();
-        held.get_claims(&mut have);
-        if have.contains(&prover.claim()) {
+        held.get_keys(&mut have);
+        if have.contains(&prover.key()) {
             continue;
         }
-        added.push(prover.claim());
+        added.push(prover.key());
         held.add(std::sync::Arc::new(prover));
     }
     Ok((rewrite_keys(existing, held)?, added))

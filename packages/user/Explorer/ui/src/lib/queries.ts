@@ -3,11 +3,9 @@ import type {
     BlockRecord,
     Connection,
     ConsensusChanges,
-    ConsensusData,
     EventRootBlocks,
     BlockMerkleEvents,
     MerkleEventsUnavailable,
-    Producer,
     TimeGaps,
 } from "./types";
 
@@ -131,80 +129,6 @@ export const fetchBlockMerkleEvents = async (
     } catch {
         return "not-connected";
     }
-};
-
-// ---------------------------------------------------------------------------
-// Producers
-// ---------------------------------------------------------------------------
-
-export interface CandidateInfo {
-    account: string;
-    endpoint: string;
-    claim: { service: string; rawData: string };
-}
-
-export interface ProducersInfo {
-    producers: Producer[];
-    nextProducers: Producer[];
-    consensus: ConsensusData;
-    nextConsensus: ConsensusData | null;
-    jointStart: number | null;
-    mode: "CFT" | "BFT" | "unknown";
-    nextMode: "CFT" | "BFT" | null;
-}
-
-const consensusMode = (c: ConsensusData | null | undefined) =>
-    c?.cft ? "CFT" : c?.bft ? "BFT" : null;
-
-export const fetchProducersInfo = async (): Promise<ProducersInfo> => {
-    const data = await graphqlAuth<{
-        producers: Producer[];
-        nextProducers: Producer[];
-        consensus: ConsensusData;
-        nextConsensus: ConsensusData | null;
-        jointStart: number | null;
-    }>(
-        explorer.producers.graphql,
-        `{
-            producers { name auth { service rawData } }
-            nextProducers { name auth { service rawData } }
-            consensus {
-                ... on CftConsensus { cft: producers { name } }
-                ... on BftConsensus { bft: producers { name } }
-            }
-            nextConsensus {
-                ... on CftConsensus { cft: producers { name } }
-                ... on BftConsensus { bft: producers { name } }
-            }
-            jointStart
-        }`,
-    );
-    return {
-        ...data,
-        mode: consensusMode(data.consensus) ?? "unknown",
-        nextMode: consensusMode(data.nextConsensus),
-    };
-};
-
-export const fetchCandidates = async (
-    names: string[],
-): Promise<CandidateInfo[]> => {
-    if (names.length === 0) return [];
-    const data = await graphqlAuth<{ candidatesInfo: CandidateInfo[] }>(
-        explorer.producers.graphql,
-        `{ candidatesInfo(names: [${names.map(gqlString).join(",")}]) {
-            account endpoint claim { service rawData }
-        } }`,
-    );
-    return data.candidatesInfo;
-};
-
-export const fetchAllCandidates = async (): Promise<CandidateInfo[]> => {
-    const data = await graphqlAuth<{ allCandidates: Connection<CandidateInfo> }>(
-        explorer.producers.graphql,
-        `{ allCandidates(first: 200) { edges { node { account endpoint claim { service rawData } } } } }`,
-    );
-    return data.allCandidates.edges.map((e) => e.node);
 };
 
 // ---------------------------------------------------------------------------

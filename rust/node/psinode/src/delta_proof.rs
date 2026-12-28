@@ -427,7 +427,7 @@ pub fn verify(
         .auth_state
         .borrow()
         .as_ref()
-        .map(|auth| auth.revision.clone())
+        .map(|auth| auth.listed())
         .ok_or_else(|| "Auth services not loaded".to_string())?;
     match (state.producers.algorithm, record.proofKind) {
         (ConsensusAlgorithm::Bft, DeltaRevealRecord::BLOCK_CONFIRM) => {

@@ -2,7 +2,7 @@
 // packing are refused (doc/consensus/header-v2.md, section 4: L2 and L3).
 //
 // The vectors: `refused` of doc/consensus/vectors/block-header-v2.json
-// (ten byte strings that are not a header). The twins of the tests of
+// (23 byte strings that are not a header). The twins of the tests of
 // rust/node/psinode-net/tests/block_header_v2.rs:
 // bytes_that_are_not_exactly_a_packed_header_are_refused,
 // an_id_is_of_the_bytes_received_and_bytes_that_are_not_exact_are_refused
@@ -223,8 +223,9 @@ namespace
                                    .service = AccountNumber{"tokens"},
                                    .method  = MethodNumber{"credit"},
                                    .rawData = std::vector<char>(12, static_cast<char>(fill))});
-      trx.claims.push_back(
-          Claim{.service = AccountNumber{"verify-sig"}, .rawData = {'k', 'e', 'y'}});
+      // (the claim names its code by the 32 bytes of a hash)
+      trx.claims.push_back(Claim{.verifier = hashOf(std::string_view{"code"}),
+                                 .rawData  = {'k', 'e', 'y'}});
       return trx;
    }
 
@@ -263,7 +264,7 @@ TEST_CASE("exact bytes: bytes that are not exactly a packed header are refused",
    auto        doc     = load(PSIBASE_BLOCK_HEADER_V2_VECTORS);
    const auto& refused = doc["refused"];
    REQUIRE(refused.IsArray());
-   REQUIRE(refused.Size() == 22);
+   REQUIRE(refused.Size() == 23);
    int skipped = 0;
    for (const auto& form : refused.GetArray())
    {
@@ -314,8 +315,10 @@ TEST_CASE("exact bytes: bytes that are not exactly a packed header are refused",
    // The forms with a sixth place, which nobody knows, are the ones a
    // plain reader takes. A fifth place is that of deploymentRoot: such a
    // reader knows it and takes neither an empty one at the end nor one
-   // that is not 32 bytes.
-   CHECK(skipped == 10);
+   // that is not 32 bytes. The eleventh is the claim with a longer fixed
+   // part inside a record (`producersClaimWithALongerFixedPart`): a plain
+   // reader takes it as it takes such a claim in a transaction.
+   CHECK(skipped == 11);
 }
 
 // L2 on its own: with the guard off (a test's switch), bytes that are not
@@ -415,7 +418,7 @@ TEST_CASE("exact bytes: an id is of the bytes received", "[block][header-v2][exa
       CHECK_THROWS(packedHeaderBlockId(bytes));
 #endif
    }
-   CHECK(shown == 10);
+   CHECK(shown == 11);
 
    // The headers of the file, with authCode too: the id of the bytes as
    // they lie in a signed block and in a stored row is the file's

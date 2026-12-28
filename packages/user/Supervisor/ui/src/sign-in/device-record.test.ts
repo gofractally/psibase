@@ -18,7 +18,7 @@ const the = (account: string) => file.cases.find((c) => c.account === account)!;
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-/** A key as the pages hold one of the record: the file's key (hex of its DER bytes), its sequence, and the id's 8 bytes. */
+/** A key as the pages hold one of the record: the file's key (hex of its DER bytes), its sequence, and the hash beside it as its bytes. */
 const held = (one: PlainKey) => ({ key: one.key, seq: BigInt(one.seq), checker: bytesOf(one.checker) });
 /**
  * The file's answer to the requests' question in the case whose stored ids are `ids` (null: no record). An answer
@@ -72,7 +72,7 @@ describe("the two questions the pages ask for an account's record", () => {
 });
 
 describe("the record the pages hold, from the service's bytes", () => {
-    it("an account in its usual state: its two keys, each with its sequence and the 8 bytes of its checker's id; its partner by name; its delays; nothing that waits", async () => {
+    it("an account in its usual state: its two keys, each with its sequence and what the record answered for its checker; its partner by name; its delays; nothing that waits", async () => {
         const { record } = the("alice");
         node(bytesOf(the("alice").answer));
         expect(await fetchRecord(ORIGIN, "alice")).toEqual({
@@ -89,20 +89,23 @@ describe("the record the pages hold, from the service's bytes", () => {
         });
     });
 
-    it("THE ID BESIDE EACH KEY IS THAT KEY'S: an owner key stored with another id than the signing key's keeps its own", async () => {
+    it("THE HASH BESIDE EACH KEY IS THAT KEY'S: an owner key stored with another hash than the signing key's keeps its own, whole", async () => {
         const { record } = the("erin");
+        // (What the case is in the file for: the hashes beside its two keys differ.)
+        expect(record!.owner.checker, "the hashes beside erin's two keys in the file").not.toBe(record!.active.checker);
         node(bytesOf(the("erin").answer));
         const read = (await fetchRecord(ORIGIN, "erin"))!;
-        expect([hex(read.owner.checker as Uint8Array), hex(read.active.checker as Uint8Array)]).toEqual(["1234567890123456", "98a79e4eef215b72"]);
+        // (Each as the file's record has it beside that key, whole: no value of this test's own.)
+        expect([hex(read.owner.checker as Uint8Array), hex(read.active.checker as Uint8Array)]).toEqual([record!.owner.checker, record!.active.checker]);
         expect([read.owner, read.active]).toEqual([held(record!.owner), held(record!.active)]);
     });
 
-    it("a paused account with a change of its owner keys that waits: the state, the moment it ends (the answer's seconds as a date), and the new owner key with ITS id", async () => {
+    it("a paused account with a change of its owner keys that waits: the state, the moment it ends (the answer's seconds as a date), and the new owner key with ITS hash", async () => {
         const { record } = the("dave");
         node(bytesOf(the("dave").answer));
         const read = (await fetchRecord(ORIGIN, "dave"))!;
         expect([read.state, read.stateUntil?.toISOString()]).toEqual(["paused", "2100-01-01T00:00:00.000Z"]);
-        // (Its id is 191c49b64864b6ba in the file, another than the two keys the record holds now.)
+        // (In the file its hash is another than those beside the two keys the record holds now.)
         expect(read.pending).toEqual({ kind: "ownerKeys", owner: held(record!.pending!.owner), partner: undefined, pauseSeconds: undefined, freezeSeconds: undefined });
     });
 

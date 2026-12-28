@@ -5,10 +5,10 @@
 // what a key signs, the vault's signature, the push. Nothing a person waits
 // on comes after the head is read.
 //
-// THE CLAIM NAMES ITS CHECKER BY THE ID OF ITS CODE (gofractally/psibase#3412):
-// the builder is handed the id that the list read FOR THIS SENDING holds for
-// the checker account of the key's type. Nothing of a list is kept from one
-// sending to the next, and where the id cannot be had nothing is built,
+// THE CLAIM NAMES ITS CHECKER BY THE HASH OF ITS CODE (gofractally/psibase#3412):
+// the builder is handed the hash that the list read FOR THIS SENDING holds
+// for the checker account of the key's type. Nothing of a list is kept from
+// one sending to the next, and where the hash cannot be had nothing is built,
 // signed or pushed.
 //
 // The page's wasm, the vault and the node are stood in for here: each writes
@@ -30,8 +30,10 @@ import { sendAsProducer, signingHead } from "../src/lib/producer-send.ts";
 const fromHex = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 const toHex = (bytes) => Buffer.from(bytes).toString("hex");
 
-/** The heads of doc/consensus/vectors/signed-transaction.json, read from the file: their members, and the bytes a node answers. */
-const FILE_HEADS = JSON.parse(readFileSync(new URL("../../../../../doc/consensus/vectors/signed-transaction.json", import.meta.url), "utf8")).signingHead;
+/** doc/consensus/vectors/signed-transaction.json. */
+const FILE = JSON.parse(readFileSync(new URL("../../../../../doc/consensus/vectors/signed-transaction.json", import.meta.url), "utf8"));
+/** The heads of the file: their members, and the bytes a node answers. */
+const FILE_HEADS = FILE.signingHead;
 assert.ok(FILE_HEADS.length > 0, "the vector file has no case of a signing head");
 const headOf = (c) => ({
     headNum: c.headNum,
@@ -56,19 +58,19 @@ const signedHashOf = (transaction, blockId) => {
  * (src/lib/vault-key.ts): a P-256 key (a fixed one: the generator point), whose checker account is `verify-r1`.
  */
 const KEY = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaxfR8uEsQkf4vOblY6RA8ncDfYEt\n6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9Q==\n-----END PUBLIC KEY-----\n";
-/** An id of code: 8 bytes. */
-const idOf = (byte) => new Uint8Array(8).fill(byte);
-/** The id of the code the key's checker account holds, where a test says nothing else. */
-const CHECKER = idOf(0x5a);
+/** A hash of code: 32 bytes. */
+const hashOf = (byte) => new Uint8Array(32).fill(byte);
+/** The hash of the code the key's checker account holds, where a test says nothing else. */
+const CHECKER = hashOf(0x5a);
 /** A node's list of key checkers (common-lib checkers.ts `Checker`): `verify-r1` holds `r1`, among others and not first. */
 const listOf = (r1) => [
-    { account: accountNumber("verify-k1"), codeId: idOf(0x11) },
-    { account: accountNumber("verify-r1"), codeId: r1 },
-    { account: accountNumber("another-checker"), codeId: idOf(0x33) },
+    { account: accountNumber("verify-k1"), codeHash: hashOf(0x11) },
+    { account: accountNumber("verify-r1"), codeHash: r1 },
+    { account: accountNumber("another-checker"), codeHash: hashOf(0x33) },
 ];
 
 /**
- * A sequenced transaction as the page's wasm builds one for the head and the checker's id it is given
+ * A sequenced transaction as the page's wasm builds one for the head and the checker's hash it is given
  * (wasm/wit/world.wit, `head` and `key-checker`).
  */
 const built = (at, checker = CHECKER) =>
@@ -111,7 +113,7 @@ const world = ({ development = false, head = HEAD, checkers = listOf(CHECKER), o
         build: (at, checker) => {
             log.push("build");
             seen.builtFor.push(at);
-            seen.builtWith.push(checker === undefined ? "no id" : toHex(checker));
+            seen.builtWith.push(checker === undefined ? "no hash" : toHex(checker));
             return built(at, checker);
         },
         sign: async (signedHash, touch) => {
@@ -212,6 +214,43 @@ test("a transaction built for another block than the head's is not signed", asyn
     assert.deepEqual(log, ["touch", "head", "checkers", "build"]);
 });
 
+test("a transaction built with a claim of a longer fixed part is not signed; the same transaction in its plain form is", async () => {
+    // The file's first transaction names the block of the file's first head, which is the head here.
+    const first = FILE.transactions[0];
+    assert.equal(first.tapos.refBlockIndex, HEAD.refBlockIndex);
+    assert.equal(first.blockId, toHex(HEAD.refBlockId));
+    // IN ITS PLAIN FORM it is signed by what the file says a key signs, and what is pushed is those bytes.
+    const plain = world();
+    plain.sending.build = () => {
+        plain.log.push("build");
+        return fromHex(first.transaction);
+    };
+    await sendAsProducer(plain.sending);
+    assert.deepEqual(plain.log, ["touch", "head", "checkers", "build", "sign", "push"]);
+    assert.deepEqual(plain.seen.signed, [{ signedHash: first.signedHash, touch: TOUCH }]);
+    assert.deepEqual(plain.seen.pushed, [{ transaction: first.transaction, proofs: [toHex(PROOF)] }]);
+    // WITH ITS CLAIM IN A LONGER FORM (`takenLonger`: the same claim is read, and a node takes the transaction) the
+    // bytes are other bytes and so another transaction, which this sender did not form: nothing is signed or pushed.
+    assert.equal(FILE.takenLonger.length, 4, "the cases of a claim with a longer fixed part");
+    for (const longer of FILE.takenLonger) {
+        assert.notEqual(longer.transaction, first.transaction, longer.name);
+        const { sending, log, seen } = world();
+        sending.build = () => {
+            log.push("build");
+            return fromHex(longer.transaction);
+        };
+        await assert.rejects(
+            sendAsProducer(sending),
+            { message: "not a packed transaction in its plain form: a signer signs only bytes it can show" },
+            longer.name,
+        );
+        // (The fault: the sender hashes the bytes by itself, and signs what the reader of the plain form refuses.)
+        assert.deepEqual(log, ["touch", "head", "checkers", "build"], longer.name);
+        assert.deepEqual(seen.signed, [], longer.name);
+        assert.deepEqual(seen.pushed, [], longer.name);
+    }
+});
+
 test("the chain's refusal is told with what was being done, and nothing signs again by itself", async () => {
     // (What a chain says of a transaction that names a block it does not hold: the node and Transact say it in the same words.)
     const refusal = "the transaction names a block this chain does not hold";
@@ -237,25 +276,25 @@ test("the page is told what is being done: the touch asked for by the producer's
 
 // ------------------------------------------- which code checks the key
 
-test("the builder is handed the id that the node's list holds, at this sending, for the checker account of the key's type", async () => {
-    const { sending, seen } = world({ checkers: listOf(idOf(0xa1)) });
+test("the builder is handed the hash that the node's list holds, at this sending, for the checker account of the key's type", async () => {
+    const { sending, seen } = world({ checkers: listOf(hashOf(0xa1)) });
     await sendAsProducer(sending);
-    // (The faults: no id handed over, so that the builder names an account, as it did; the first entry's id; an
+    // (The faults: no hash handed over, so that the builder names an account, as it did; the first entry's hash; an
     // entry of another account.)
-    assert.deepEqual(seen.builtWith, [toHex(idOf(0xa1))]);
+    assert.deepEqual(seen.builtWith, [toHex(hashOf(0xa1))]);
 });
 
-test("what is signed and pushed is the transaction whose claim names that id", async () => {
-    const { sending, seen } = world({ checkers: listOf(idOf(0xa1)) });
+test("what is signed and pushed is the transaction whose claim names that hash", async () => {
+    const { sending, seen } = world({ checkers: listOf(hashOf(0xa1)) });
     await sendAsProducer(sending);
-    const transaction = built({ refBlockIndex: HEAD.refBlockIndex, timeSeconds: Number(HEAD.headTime), claimGasLimit: HEAD.claimGasLimit, claimGasSetup: HEAD.claimGasSetup }, idOf(0xa1));
+    const transaction = built({ refBlockIndex: HEAD.refBlockIndex, timeSeconds: Number(HEAD.headTime), claimGasLimit: HEAD.claimGasLimit, claimGasSetup: HEAD.claimGasSetup }, hashOf(0xa1));
     assert.deepEqual(seen.signed.map((s) => s.signedHash), [toHex(signedHashOf(transaction, HEAD.refBlockId))]);
     assert.deepEqual(seen.pushed.map((p) => p.transaction), [toHex(transaction)]);
 });
 
 test("nothing of a list is kept: the next sending asks the node again, and builds with what it answers then", async () => {
-    // (The account's code was replaced between the two: the node lists another id.)
-    const answers = [listOf(idOf(0xa1)), listOf(idOf(0xb2))];
+    // (The account's code was replaced between the two: the node lists another hash.)
+    const answers = [listOf(hashOf(0xa1)), listOf(hashOf(0xb2))];
     const { sending, log, seen } = world();
     sending.checkers = async () => {
         log.push("checkers");
@@ -263,8 +302,8 @@ test("nothing of a list is kept: the next sending asks the node again, and build
     };
     await sendAsProducer(sending);
     await sendAsProducer(sending);
-    // (The fault: the first sending's id built into the second transaction, which the chain refuses.)
-    assert.deepEqual(seen.builtWith, [toHex(idOf(0xa1)), toHex(idOf(0xb2))]);
+    // (The fault: the first sending's hash built into the second transaction, which the chain refuses.)
+    assert.deepEqual(seen.builtWith, [toHex(hashOf(0xa1)), toHex(hashOf(0xb2))]);
     assert.deepEqual(log, ["touch", "head", "checkers", "build", "sign", "push", "touch", "head", "checkers", "build", "sign", "push"]);
 });
 
@@ -276,7 +315,7 @@ test("a list with no entry for the key's checker account: said with the shared l
     await assert.rejects(sendAsProducer(sending), {
         message: `Paying 5 to x-signup: this chain cannot check the key this node signs with (${NO_CHECKER}). ${NOT_SIGNED_FOR_GOOD}`,
     });
-    // (The faults: another entry's id taken; the account's number put in the id's place; a claim of 8 zero bytes.)
+    // (The faults: another entry's hash taken; the account's number put in the hash's place; a claim of 32 zero bytes.)
     assert.deepEqual(log, ["touch", "head", "checkers"]);
 });
 
@@ -296,7 +335,7 @@ for (const [what, thrown, words] of [
             throw thrown;
         };
         await assert.rejects(sendAsProducer(sending), { message: `Paying 5 to x-signup: ${words}` });
-        // (The fault: a transaction built all the same, with an id from before or with an account's number.)
+        // (The fault: a transaction built all the same, with a hash from before or with an account's number.)
         assert.deepEqual(log, ["touch", "head", "checkers"]);
     });
 
@@ -323,32 +362,61 @@ const node = (bytes, status = 200) => {
     };
 };
 
+/**
+ * A stand-in for the one reader of a head (common-lib signing-head.ts `readSigningHead`: the format library's
+ * reader, which plain `node` does not load; its own tests are in the Supervisor page's suite). `seen`: the bytes it
+ * was handed, each time, as hex. It answers `head`, or refuses in the words `refuses`.
+ */
+const reader = ({ head, refuses } = {}) => {
+    const seen = [];
+    return {
+        seen,
+        read: (bytes) => {
+            seen.push(toHex(bytes));
+            if (refuses !== undefined) throw new Error(refuses);
+            return head;
+        },
+    };
+};
+
 for (const c of FILE_HEADS)
     test(`the signing head is read from the bytes the node answers: ${c.name}`, async () => {
-        assert.deepEqual(await signingHead(node(fromHex(c.packed)).ask, HEAD_AT), headOf(c));
+        // (The reader is handed the node's bytes as they came, once, and what it answers is the head.)
+        const head = headOf(c);
+        const r = reader({ head });
+        assert.equal(await signingHead(node(fromHex(c.packed)).ask, HEAD_AT, r.read), head);
+        assert.deepEqual(r.seen, [c.packed]);
     });
 
 test("the head is asked once, as bytes, and never of a cache", async () => {
     const n = node(fromHex(FILE_HEADS[0].packed));
-    await signingHead(n.ask, HEAD_AT);
+    await signingHead(n.ask, HEAD_AT, reader({ head: HEAD }).read);
     assert.deepEqual(n.asked, [[HEAD_AT, { method: "GET", cache: "no-store", headers: { Accept: "application/octet-stream" } }]]);
 });
 
 test("a chain with no head yet (404: a node not booted) is said in words a person understands, not as bytes that could not be read", async () => {
-    await assert.rejects(signingHead(node("Not Found", 404).ask, HEAD_AT), {
+    const r = reader({ refuses: "not a packed signing head" });
+    await assert.rejects(signingHead(node("Not Found", 404).ask, HEAD_AT, r.read), {
         message: "This node's chain has no block yet: it has not been booted, or has not joined a network. There is nothing to sign for, and nothing was signed.",
     });
+    assert.deepEqual(r.seen, []);
 });
 
 test("any other answer that is not ok is said with its status", async () => {
-    await assert.rejects(signingHead(node("", 503).ask, HEAD_AT), { message: "The chain did not say where its head is (503)." });
+    const r = reader({ refuses: "not a packed signing head" });
+    await assert.rejects(signingHead(node("", 503).ask, HEAD_AT, r.read), { message: "The chain did not say where its head is (503)." });
+    assert.deepEqual(r.seen, []);
 });
 
+// (Which bytes the reader refuses, and in which words, is held by the reader's own tests. Here: what it refuses is
+// said as the chain's answer not being one, in the reader's words, for the bytes the node answered.)
 for (const [what, bytes, why] of [
     ["a byte short", fromHex(FILE_HEADS[0].packed).subarray(0, 66), "not a packed signing head"],
     ["with a byte after it", Uint8Array.of(...fromHex(FILE_HEADS[0].packed), 0), "not a packed signing head"],
     ["whose index does not name its block", Uint8Array.from(fromHex(FILE_HEADS[0].packed), (b, i) => (i === 13 ? b ^ 1 : b)), "a signing head whose index does not name its block"],
 ])
     test(`an answer that is no head (${what}) is said as the chain's answer not being one, with why, and nothing is signed`, async () => {
-        await assert.rejects(signingHead(node(bytes).ask, HEAD_AT), { message: `The chain's answer about its head is not one (${why}). Nothing was signed.` });
+        const r = reader({ refuses: why });
+        await assert.rejects(signingHead(node(bytes).ask, HEAD_AT, r.read), { message: `The chain's answer about its head is not one (${why}). Nothing was signed.` });
+        assert.deepEqual(r.seen, [toHex(bytes)]);
     });

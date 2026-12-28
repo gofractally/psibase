@@ -15,6 +15,7 @@ use psibase::{
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{SharedDatabase, Writer, WriterPtr};
 use psinode_native::db_mode::DbMode;
+use psinode_native::execution_context::Named;
 use psinode_native::run_queue::{runs_on_a_worker, ActionResult, Polled, RunQueue, Taken};
 use psinode_native::socket::{socket_flags, CloseLock, Socket, SocketBase, Sockets};
 use psinode_native::system_context::SystemContext;
@@ -341,7 +342,7 @@ fn a_timed_out_context_runs_nothing_more() {
     assert!(tc.timed_out());
     // C++ `getExecutionContext`: `if (impl->timedOut) throw TimeoutException{}`
     assert!(matches!(
-        tc.get_execution_context(account("x-nothing")),
+        tc.get_execution_context(Named::Account(account("x-nothing"))),
         Err(Error::Timeout)
     ));
     tc.set_failed();
@@ -556,11 +557,23 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     node.install("x-cont", true, NOTHING);
     node.install("x-send", true, SEND);
     let shared = &node.system.shared_database;
+    // (A row in the mode `verify` names code by its hash: here a hash that
+    // no stored code has, one for each name. Its action has `service` 0,
+    // so the node's report of the run names the code by its whole hash,
+    // written as the node's other lines write a code's hash.)
     let row = |id: u64, mode: RunMode, service: &str, micros: i64| RunRow {
         id,
         mode,
         maxTime: psibase::MicroSeconds::from_ticks(micros),
-        action: action(service),
+        action: if mode == RunMode::VERIFY {
+            psibase::action_by_hash(
+                &psibase::sha256(service.as_bytes()),
+                MethodNumber::from(service.replace('-', "").as_str()),
+                &[],
+            )
+        } else {
+            action(service)
+        },
         continuation: ServiceMethod::new(account("x-cont"), MethodNumber::from("done")),
     };
     for row in [
@@ -630,7 +643,7 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     assert_eq!(queue.running(), 2);
 
     // What the node thread itself gets for the two rows. (A proof runs
-    // the code its claim names by id, and this store has no chain: both
+    // the code its claim names by its hash, and this store has no chain: both
     // fail, the same way wherever they run.)
     let reference: Vec<ActionResult> = rows
         .iter()
@@ -793,7 +806,9 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
         *reports.borrow(),
         vec![
             (
-                "async x-loop:: failed".to_string(),
+                // (the SHA-256 of the name `x-loop`)
+                "async A03AB078A28705145EF7254AD3383E2F36067CFFDBDE50F46900F9B6622F4741::xloop failed"
+                    .to_string(),
                 Some("the claim names code this chain does not hold".to_string())
             ),
             (
@@ -801,7 +816,9 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
                 None
             ),
             (
-                "async x-cont:: failed".to_string(),
+                // (the SHA-256 of the name `x-cont`)
+                "async 4B3984967C49F496D9E7917B86381439DA1B9AE1D564B33E54E4BD6EB673A171::xcont failed"
+                    .to_string(),
                 Some("the claim names code this chain does not hold".to_string())
             ),
             (

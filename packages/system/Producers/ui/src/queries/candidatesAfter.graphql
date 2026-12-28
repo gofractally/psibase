@@ -1,0 +1,7 @@
+# The page of offers after `after`: asked when the person asks for more.
+query($after: AccountNumber!) {
+  candidates(after: $after) {
+    candidates { account endpoint keyService keyId key proven finality producer card { peer operator country site contact software } }
+    next
+  }
+}

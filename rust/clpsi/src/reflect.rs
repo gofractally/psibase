@@ -24,7 +24,7 @@ pub struct Plugin {
 impl Plugin {
     /// Starts the app's client plugin under the driver's broker.
     pub fn start(driver: &mut Driver, service: &str) -> Result<Plugin> {
-        let mut running = driver.apps.plugin(service)?.start()?;
+        let mut running = driver.plugin(service)?.start()?;
         let schema = running.schema()?;
         let reflect = Reflect::of(service, schema.clone())?;
         driver.broker.add_plugin(service, Box::new(running));
@@ -48,7 +48,7 @@ impl Plugin {
         }
         driver.stand_in(service);
         // (Only its schema is read from this instance; it is not added.)
-        let schema = driver.apps.plugin(service)?.start()?.schema()?;
+        let schema = driver.plugin(service)?.start()?.schema()?;
         let reflect = Reflect::of(service, schema.clone())?;
         Ok(Plugin {
             service: service.to_string(),

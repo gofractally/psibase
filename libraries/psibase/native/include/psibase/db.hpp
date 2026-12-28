@@ -11,7 +11,9 @@
 #include <psio/pssz_view.hpp>
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
+#include <set>
 
 namespace psibase::net
 {
@@ -361,6 +363,13 @@ namespace psibase
       using WriteLog = std::vector<std::pair<DbId, std::vector<char>>>;
       void     logWrites(bool on);
       WriteLog takeWritten();
+      // The accounts whose code row or row of code entries the open write
+      // session put or removed, each once, and none of a nested session
+      // that was abandoned: what the end of a block makes leaves of the
+      // deployment tree for (deployment::finish, deploymentTree.hpp).
+      // They are taken: asked again, the answer is what was written
+      // since. Not inside a nested session.
+      std::set<std::uint64_t> takeDeploymentCandidates();
       // The records another writer made of its own writes for this block
       // (an index thread's session, which logs and takes them the same
       // way) join this session's log, at its end (header-v2.md, M5, 3:

@@ -1,11 +1,12 @@
 // The browser's side of the dock's door to an account's published keys (publish-roots-doors.ts): what it hands on of
 // the account's record. THE CHECKER BESIDE THE KEY IS HANDED ON AS THE RECORD ANSWERED IT (gofractally/psibase#3275):
-// its 8 bytes. This side puts no checker of its own where the record gave none, so that nothing is signed for such
+// its bytes. This side puts no checker of its own where the record gave none, so that nothing is signed for such
 // a key (publish-roots.test.ts). The record's answers are the service's own bytes
 // (packages/system/AuthSig/test/vectors/record-pql.json: read, not copied).
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { sha256 } from "@noble/hashes/sha256";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../auth-record";
@@ -16,6 +17,10 @@ const CASES = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../..
 const the = (account: string) => CASES.find((c) => c.account === account)!;
 const bytesOf = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+/** A hash that is no checker's: made up here, of a text that is no code (SHA-256, as the hash of code is). */
+const MADE_UP = hexOf(sha256(new TextEncoder().encode("a text that is no checker's code")));
+/** What a record holds beside a key where it holds no hash: zeros, as many as a hash has bytes. */
+const NONE = "0".repeat(MADE_UP.length);
 
 /** The doors, with a node whose auth service answers `answer` (hex). `asked`: each request as it went out. */
 const withAnswer = (answer: string, status = 200) => {
@@ -53,11 +58,11 @@ describe("the key an account signs with, as its record has it (`activeKey`)", ()
         expect(await handed(withAnswer(the("erin").answer), "erin")).toEqual({ checker: active.checker, der: active.key });
     });
 
-    it("WHICHEVER ID THE RECORD HOLDS THERE is handed on as its 8 bytes: this side has no checker of its own", async () => {
+    it("WHICHEVER HASH THE RECORD HOLDS THERE is handed on as its bytes: this side has no checker of its own", async () => {
         const { active } = the("erin").record!;
-        // (The file's answer with the 8 bytes beside the signing key written over: once with another id, once with none.)
-        for (const other of ["93a44bbb96c75121", "0000000000000000"]) {
-            expect(the("erin").answer.split(active.checker).length, "the id is in the answer once").toBe(2);
+        // (The file's answer with the hash beside the signing key written over: once with another, made up here, once with none.)
+        for (const other of [MADE_UP, NONE]) {
+            expect(the("erin").answer.split(active.checker).length, "the hash is in the answer once").toBe(2);
             expect(await handed(withAnswer(the("erin").answer.replace(active.checker, other)), "erin"), other).toEqual({ checker: other, der: active.key });
         }
     });

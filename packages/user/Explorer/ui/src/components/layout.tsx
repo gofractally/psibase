@@ -29,7 +29,6 @@ const SECTION_LABELS: Record<string, string> = {
     consensus: "Consensus",
     forks: "Forks",
     "time-gaps": "Time gaps",
-    providers: "Providers",
     services: "Services",
     network: "Network",
     accounts: "Accounts",

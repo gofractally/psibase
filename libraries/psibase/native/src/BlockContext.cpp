@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <limits>
 #include <psibase/EventIndexer.hpp>
+#include <psibase/ExecutionContext.hpp>
 #include <psibase/Failure.hpp>
 #include <psibase/HealthCounters.hpp>
 #include <psibase/IndexThreads.hpp>
@@ -9,6 +10,7 @@
 #include <psibase/UsageMeter.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/deltaAttest.hpp>
+#include <psibase/deploymentTree.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
 #include <psibase/saturating.hpp>
@@ -321,6 +323,22 @@ namespace psibase
       {
          status->consensus.next.emplace(Consensus{}, current.header.blockNum);
       }
+      // The deployment tree this block's end starts from
+      // (doc/consensus/deployment-directory.md, 6.3): the one the head's
+      // header names, and for a chain's first block the tree with no
+      // leaf. Every chain has the tree from its first block; nothing of
+      // this node's settings is asked. A head without a root is in no
+      // state this node made or took, so it is this node's state that is
+      // wrong, and no block's.
+      if (status->head)
+      {
+         if (!status->head->header.deploymentRoot)
+            throw StoreFailure(
+                "deployment tree: the head of this node's state has no deploymentRoot");
+         deploymentPrevious = *status->head->header.deploymentRoot;
+      }
+      else
+         deploymentPrevious = deployment::noLeafRoot();
       // The status row holds the header, so the member is in the state
       // from the block that carries it (state-deltas.md, section 1, 6)
       current.header.previousDelta = previousDelta;
@@ -412,6 +430,12 @@ namespace psibase
 
    void BlockContext::start(Block&& src)
    {
+      // A block whose header has no root of the deployment tree is
+      // refused before anything of it is applied, whoever hands it in
+      // (doc/consensus/deployment-directory.md, section 2). Which root it
+      // must have is not asked here: the end of the block makes it, and
+      // the block's id is of the header with it.
+      (void)deployment::rootOf(src.header);
       if (makeDelta)
       {
          // Section 1, rule 5: before the block starts. The body is not
@@ -1354,6 +1378,16 @@ namespace psibase
       // root is the status row's, as before.
       if (joinedRoot)
          status->current.eventMerkleRoot = current.header.eventMerkleRoot = *joinedRoot;
+
+      // The deployment tree is brought up to date once in a block, here:
+      // the block's transactions have run and its id is not made yet
+      // (doc/consensus/deployment-directory.md, section 6). Its rows are
+      // rows of this block, in its state and its delta. The root a
+      // received block came with is never copied: this node makes the
+      // root from its own state, and the id from the header with it.
+      current.header.deploymentRoot =
+          deployment::finish(db, deploymentPrevious, db.takeDeploymentCandidates());
+      status->current.deploymentRoot = current.header.deploymentRoot;
 
       status->head = current;  // Also calculates blockId
       // authCode can be loaded from the database. We don't need an

@@ -5,17 +5,16 @@
 //! WHAT THE NODE DOES. A pre-check that accepted is remembered, whether
 //! the claim's code called other code or called nothing. The token of an
 //! accepted run that made a call commits to the codes the run called, each
-//! as its id and the hash it was loaded with, and to the chain's limit of
-//! calls open one inside another, beside the claim's code and the chain's
-//! limits for proofs; the process remembers those codes with the run
-//! (`psinode_native::claim_memory`); and the check for a block looks each
-//! id up on the block's own state, makes the token again from what it
-//! finds there, and takes the remembered run only where that is the token
-//! it was handed. Anything else (a called code the chain no longer holds,
-//! other code under the id, another limit, a node started again, a run the
-//! memory dropped) and the claim is RUN. Nothing is ever accepted or
-//! refused from memory against the state. The token of a run that made no
-//! call is the bytes it always was.
+//! by its hash, and to the chain's limit of calls open one inside another,
+//! beside the claim's code and the chain's limits for proofs; the process
+//! remembers those hashes with the run (`psinode_native::claim_memory`);
+//! and the check for a block asks, of each, whether the block's own state
+//! holds that code, makes the token again from that state, and takes the
+//! remembered run only where that is the token it was handed. Anything
+//! else (a called code the chain no longer holds, another limit, a node
+//! started again, a run the memory dropped) and the claim is RUN. Nothing
+//! is ever accepted or refused from memory against the state. The token of
+//! a run that made no call is made as it always was.
 //!
 //! It is the node's own matter, so the one thing every test here asks is
 //! that TWO NODES ON THE SAME BLOCKS, one that made the pre-check and is
@@ -28,6 +27,10 @@
 //! failed until it was built, the node with the token running the claim
 //! again: (e), (f), and the test of what a pre-check remembers of a run.
 //! The others hold what must not change, and passed before as after.
+//! There is no (b) and no (j): they were of a called code named by 8
+//! bytes, which could name other code on another fork, or none. A hash
+//! names the same code on every fork, and whether a state holds it is
+//! (d)'s question.
 //!
 //! The three counts and the bound in bytes of what is remembered are read
 //! through the doors of the memory: their tests are
@@ -38,7 +41,7 @@ mod nested_reuse;
 
 use nested_reuse::*;
 use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
-use psibase::{AccountNumber, Action, CodeByHashRow};
+use psibase::{Action, Checksum256, CodeByHashRow, MethodNumber};
 use psinode_native::block_context::{claim_work, forget_claim_runs, remember_claim_run};
 use psinode_native::claim_memory::{self, Called, Remembered};
 
@@ -47,7 +50,7 @@ use psinode_native::claim_memory::{self, Called, Remembered};
 /// by the pre-check under the limit a chain starts with (14); a block then
 /// sets the limit to 8; in the next block both nodes refuse the claim, in
 /// the node's words for the ninth call. In two shapes: ten codes of which
-/// each calls the next, and ONE code that calls its own id nine deep. The
+/// each calls the next, and ONE code that calls its own hash nine deep. The
 /// second calls no OTHER code: its run draws the setup of none
 /// (`Run::called` is 0), and all the same it hangs on the limit.
 ///
@@ -59,28 +62,32 @@ use psinode_native::claim_memory::{self, Called, Remembered};
 /// other refuses.
 fn the_depth_limit_changed(path: Path) {
     let _one = one_at_a_time();
-    for own_id in [false, true] {
+    for own_hash in [false, true] {
         let name = format!(
             "nested-depth-{}-{path:?}",
-            if own_id { "own" } else { "ten" }
+            if own_hash { "own" } else { "ten" }
         );
         let mut pair = Pair::new(&name, path);
-        let top = if own_id {
+        let (top, proof) = if own_hash {
+            // (code cannot know its own hash: the proof hands it to it)
             let row = row_of(&calls_itself(1, 9));
             pair.block(vec![stores(&row)]);
-            id_of(&row)
+            (hash_of(&row), proof_of_own_hash(&row))
         } else {
             // The last accepts; each of the nine before it answers what
             // the next answered.
             let mut rows = vec![row_of(&checker(1, ACCEPT))];
             for mark in 2..=10 {
-                let callee = id_of(rows.last().expect("the code before"));
+                let callee = hash_of(rows.last().expect("the code before"));
                 rows.push(row_of(&relays(mark, callee)));
             }
             pair.block(rows.iter().map(stores).collect());
-            id_of(rows.last().expect("ten codes"))
+            (
+                hash_of(rows.last().expect("ten codes")),
+                b"a proof".to_vec(),
+            )
         };
-        let trx = claims_trx(pair.slot(), ample(), &[(top, b"a proof".to_vec())], None);
+        let trx = claims_trx(pair.slot(), ample(), &[(top, proof)], None);
         let (token, ended) = pair.pre_check(&trx);
         assert_eq!(ended, None, "{name}: nine calls open are within 14");
         pair.block(vec![sets_depth(8)]);
@@ -110,65 +117,6 @@ fn a_changed_depth_limit_refuses_on_both_nodes_in_a_block_they_are_given() {
     the_depth_limit_changed(Path::Received);
 }
 
-/// (b) THE SAME ID NAMES OTHER CODE ON ANOTHER FORK. The claim's code
-/// answers what the code it calls answers. On the fork the pre-check ran
-/// on, the id it calls names code that accepts. On another fork the same
-/// id names code that answers no. (A binding of an id is for good on one
-/// chain, so no transaction makes the second state: it is written by the
-/// node's own hand, `Node::hand`. Two codes with one id are cheap to
-/// make, and two forks may each have stored one of them first.) Handed the
-/// token, the check on the second fork runs the claim and refuses it, as
-/// the node that holds nothing does; on the first fork both accept.
-///
-/// WOULD FAIL IF the token committed to the IDS of the called codes
-/// without the hash each was loaded with, or took the hash from what the
-/// process remembers in place of the state the check is made on: the node
-/// with the token would accept on the second fork.
-#[test]
-fn the_same_id_naming_other_code_on_another_fork_is_run_and_judged_afresh() {
-    let _one = one_at_a_time();
-    let mut pair = Pair::new("nested-fork", Path::Produced);
-    let accepts = row_of(&checker(1, ACCEPT));
-    let says_no = row_of(&checker(2, REFUSE));
-    let top = row_of(&relays(3, id_of(&accepts)));
-    pair.block(vec![stores(&accepts), stores(&says_no), stores(&top)]);
-    let trx = claims_trx(
-        pair.slot(),
-        ample(),
-        &[(id_of(&top), b"a proof".to_vec())],
-        None,
-    );
-    let (token, ended) = pair.pre_check(&trx);
-    assert_eq!(ended, None);
-    // The other fork: the id of the code that accepts is bound to the
-    // code that answers no (which this chain holds, under its own id too).
-    let other = psibase::CodeIdRow {
-        codeId: psibase::code_id(&accepts.codeHash),
-        codeHash: says_no.codeHash,
-    };
-    let write = vec![(psio::to_key(&other.key()), Some(psio::to_pssz(&other)))];
-    let on = |node: &Node, tokens: &[[u8; 32]]| {
-        let first = node.head();
-        let second = node.hand(&first, &write);
-        [
-            node.check_at(&first, &trx, tokens),
-            node.check_at(&second, &trx, tokens),
-        ]
-    };
-    let [with_first, with_second] = on(&pair.with, &[token]);
-    let [without_first, without_second] = on(&pair.without, &[]);
-    // The fork of the pre-check: accepted by both, and charged the same
-    assert!(without_first.result.is_ok(), "{:?}", without_first.result);
-    assert_eq!(with_first.result, without_first.result);
-    // The other fork: run by both, refused by both
-    let refused = Checked {
-        result: Err(NOT_ACCEPTED.to_string()),
-        runs: 1,
-    };
-    assert_eq!(without_second, refused);
-    assert_eq!(with_second, refused);
-}
-
 /// (c) THE CODE THE CHECKER CALLS IS NOT HELD AT THE PRE-CHECK AND IS HELD
 /// AT THE BLOCK. The pre-check fails, in the node's words for a call of
 /// code the chain does not hold, and what it leaves is the token of a
@@ -187,12 +135,12 @@ fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() 
     let _one = one_at_a_time();
     let mut pair = Pair::new("nested-callee-later", Path::Produced);
     let leaf = row_of(&checker(1, ACCEPT));
-    let top = row_of(&calls(2, id_of(&leaf)));
+    let top = row_of(&calls(2, hash_of(&leaf)));
     pair.block(vec![stores(&top)]);
     let trx = claims_trx(
         pair.slot(),
         ample(),
-        &[(id_of(&top), b"a proof".to_vec())],
+        &[(hash_of(&top), b"a proof".to_vec())],
         None,
     );
     let held = claim_memory::holds();
@@ -208,12 +156,12 @@ fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() 
 
     // The code it calls is held, and answers no
     let says_no = row_of(&checker(3, REFUSE));
-    let relays_no = row_of(&relays(4, id_of(&says_no)));
+    let relays_no = row_of(&relays(4, hash_of(&says_no)));
     pair.block(vec![stores(&says_no), stores(&relays_no)]);
     let trx = claims_trx(
         pair.slot(),
         ample(),
-        &[(id_of(&relays_no), b"a proof".to_vec())],
+        &[(hash_of(&relays_no), b"a proof".to_vec())],
         None,
     );
     let held = claim_memory::holds();
@@ -232,22 +180,22 @@ fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() 
 
 /// (d) THE LAST COPY OF A CALLED CODE IS REMOVED BETWEEN THE PRE-CHECK AND
 /// THE BLOCK. The called code is stored twice, under two versions (one
-/// code, one hash, one id). Two claims are pre-checked and accepted while
-/// both copies are held. One copy is removed: the first claim is still
-/// accepted by both nodes. The other copy is removed: both nodes run the
-/// second claim and refuse it, in the node's words for a call of code the
-/// chain does not hold. THE BINDING OF THE ID IS STILL THERE, with the
-/// same hash (table 31 is for good): what is gone is the code.
+/// code, one hash). Two claims are pre-checked and accepted while both
+/// copies are held. One copy is removed: the first claim is still accepted
+/// by both nodes. The other copy is removed: both nodes run the second
+/// claim and refuse it, in the node's words for a call of code the chain
+/// does not hold. THE HASH THE PROCESS REMEMBERS IS STILL THE CODE'S: what
+/// is gone is the code.
 ///
-/// WOULD FAIL IF the check at the block found the hash of a called code by
-/// the binding of its id alone, and did not ask whether the chain still
-/// HOLDS a copy of that code: the binding is unchanged, so the node with
-/// the token would take the remembered run and accept what the other
-/// refuses. (And it would fail if a called code that is not held made the
-/// check refuse by itself, in words of its own, in place of running the
-/// claim.) And, where one copy is left: if a called code were asked for
-/// under the one version its first row was stored with, the node with the
-/// token would run again a claim nothing has changed for.
+/// WOULD FAIL IF the check at the block made the token again from the
+/// hash the process remembers of a called code, and did not ask whether
+/// the chain still HOLDS a copy of that code: the hash is what it was, so
+/// the node with the token would take the remembered run and accept what
+/// the other refuses. (And it would fail if a called code that is not held
+/// made the check refuse by itself, in words of its own, in place of
+/// running the claim.) And, where one copy is left: if a called code were
+/// asked for under the one version its first row was stored with, the node
+/// with the token would run again a claim nothing has changed for.
 fn the_last_copy_of_a_called_code_removed(path: Path) {
     let _one = one_at_a_time();
     let mut pair = Pair::new(&format!("nested-removed-{path:?}"), path);
@@ -255,10 +203,15 @@ fn the_last_copy_of_a_called_code_removed(path: Path) {
     let copy_0 = CodeByHashRow::of_module(&module, 0, 0);
     let copy_1 = CodeByHashRow::of_module(&module, 0, 1);
     assert_eq!(copy_0.codeHash, copy_1.codeHash);
-    let top = row_of(&calls(2, id_of(&copy_0)));
+    let top = row_of(&calls(2, hash_of(&copy_0)));
     pair.block(vec![stores(&copy_0), stores(&copy_1), stores(&top)]);
     let claim = |pair: &Pair, proof: &[u8]| {
-        claims_trx(pair.slot(), ample(), &[(id_of(&top), proof.to_vec())], None)
+        claims_trx(
+            pair.slot(),
+            ample(),
+            &[(hash_of(&top), proof.to_vec())],
+            None,
+        )
     };
     let (first, second) = (claim(&pair, b"the first"), claim(&pair, b"the second"));
     let (first_token, ended) = pair.pre_check(&first);
@@ -315,12 +268,12 @@ fn a_called_code_removed_and_stored_again(path: Path) {
     let _one = one_at_a_time();
     let mut pair = Pair::new(&format!("nested-stored-again-{path:?}"), path);
     let leaf = row_of(&checker(1, ACCEPT));
-    let top = row_of(&calls(2, id_of(&leaf)));
+    let top = row_of(&calls(2, hash_of(&leaf)));
     pair.block(vec![stores(&leaf), stores(&top)]);
     let trx = claims_trx(
         pair.slot(),
         ample(),
-        &[(id_of(&top), b"a proof".to_vec())],
+        &[(hash_of(&top), b"a proof".to_vec())],
         None,
     );
     let (token, ended) = pair.pre_check(&trx);
@@ -380,15 +333,15 @@ fn a_calling_run_among_several_claims(path: Path) {
     let _one = one_at_a_time();
     let mut pair = Pair::new(&format!("nested-several-{path:?}"), path);
     let leaf = row_of(&burner());
-    let one = row_of(&calls(1, id_of(&leaf)));
-    let two = row_of(&calls(2, id_of(&one)));
+    let one = row_of(&calls(1, hash_of(&leaf)));
+    let two = row_of(&calls(2, hash_of(&one)));
     pair.block(vec![stores(&leaf), stores(&one), stores(&two)]);
-    let codes = [id_of(&one), id_of(&leaf), id_of(&two)];
+    let codes = [hash_of(&one), hash_of(&leaf), hash_of(&two)];
     let budget = claim_gas::budget(DEFAULT_PAIR, &[20_000_000, 0, 0]).unwrap();
     // R: what the budget leaves the three runs together after their setups
     let limit = claim_gas::gas(DEFAULT_PAIR.limit, budget) - 3 * DEFAULT_PAIR.setup;
     let claim = |pair: &Pair, more: [u64; 3]| {
-        let claims: Vec<(u64, Vec<u8>)> = codes
+        let claims: Vec<(Checksum256, Vec<u8>)> = codes
             .iter()
             .zip(more)
             .map(|(code, more)| (*code, more.to_le_bytes().to_vec()))
@@ -532,7 +485,7 @@ fn the_pair_changed(path: Path, names: Names) {
     let _one = one_at_a_time();
     let mut pair = Pair::new(&format!("nested-pair-{names:?}-{path:?}"), path);
     let leaf = row_of(&burner());
-    let top = row_of(&grows(1, 2, Some(id_of(&leaf)), 1));
+    let top = row_of(&grows(1, 2, Some(hash_of(&leaf)), 1));
     let signer = row_of(&checker(2, ACCEPT));
     pair.block(vec![stores(&leaf), stores(&top), stores(&signer)]);
     let changed = claim_gas::Pair {
@@ -546,7 +499,7 @@ fn the_pair_changed(path: Path, names: Names) {
         claims_trx(
             pair.slot(),
             budget(held),
-            &[(id_of(&top), more.to_le_bytes().to_vec())],
+            &[(hash_of(&top), more.to_le_bytes().to_vec())],
             None,
         )
     };
@@ -580,7 +533,7 @@ fn the_pair_changed(path: Path, names: Names) {
     // THE CHANGE, by a transaction with a claim
     let block = pair.with.db.get_head_state().block_num() + 1;
     let record = claim_gas::changed(&claim_gas::DEFAULT_RECORD, block, changed);
-    let change = sets_pair(pair.slot(), ample(), id_of(&signer), &record);
+    let change = sets_pair(pair.slot(), ample(), hash_of(&signer), &record);
     let [with, without] = pair.claim(&change, [0u8; 32]);
     assert_eq!((&with.refused, &without.refused), (&None, &None));
     let key = psio::to_key(&psibase::claim_gas_key());
@@ -685,14 +638,14 @@ fn unrelated_code_added_and_removed(path: Path) {
     let _one = one_at_a_time();
     let mut pair = Pair::new(&format!("nested-unrelated-{path:?}"), path);
     let leaf = row_of(&checker(1, ACCEPT));
-    let top = row_of(&calls(2, id_of(&leaf)));
+    let top = row_of(&calls(2, hash_of(&leaf)));
     let unrelated = row_of(&checker(3, ACCEPT));
     let added = row_of(&checker(4, ACCEPT));
     pair.block(vec![stores(&leaf), stores(&top), stores(&unrelated)]);
     let trx = claims_trx(
         pair.slot(),
         ample(),
-        &[(id_of(&top), b"a proof".to_vec())],
+        &[(hash_of(&top), b"a proof".to_vec())],
         None,
     );
     let (token, ended) = pair.pre_check(&trx);
@@ -739,18 +692,18 @@ impl Priced {
     /// The codes over the burner `leaf`, the claim's code last; and what a
     /// run through them is priced with: the codes it called, and the pages
     /// its instances held (one each, and those it grew by).
-    fn over(self, leaf: u64) -> (Vec<CodeByHashRow>, u64, u64) {
+    fn over(self, leaf: Checksum256) -> (Vec<CodeByHashRow>, u64, u64) {
         let grower = || row_of(&grows(1, 2, Some(leaf), 1));
         match self {
             Priced::ThroughOne => (vec![row_of(&calls(1, leaf))], 1, 2),
             Priced::ThroughTwo => {
                 let one = row_of(&calls(1, leaf));
-                let two = row_of(&calls(2, id_of(&one)));
+                let two = row_of(&calls(2, hash_of(&one)));
                 (vec![one, two], 2, 3)
             }
             Priced::Grows => (vec![grower()], 1, 5),
             Priced::CalledGrows => {
-                let top = row_of(&calls(2, id_of(&grower())));
+                let top = row_of(&calls(2, hash_of(&grower())));
                 (vec![grower(), top], 2, 6)
             }
         }
@@ -802,8 +755,8 @@ fn priced_as_a_fresh_run(path: Path, shape: Priced) {
     let _one = one_at_a_time();
     let mut pair = Pair::new(&format!("nested-priced-{shape:?}-{path:?}"), path);
     let leaf = row_of(&burner());
-    let (over, called, pages) = shape.over(id_of(&leaf));
-    let top = id_of(over.last().expect("the claim's code"));
+    let (over, called, pages) = shape.over(hash_of(&leaf));
+    let top = hash_of(over.last().expect("the claim's code"));
     let rows: Vec<&CodeByHashRow> = std::iter::once(&leaf).chain(&over).collect();
     pair.block(rows.into_iter().map(stores).collect());
     let budget = claim_gas::budget(DEFAULT_PAIR, &[20_000_000]).unwrap();
@@ -925,13 +878,13 @@ impl Grower {
     /// checks of two numbers of pages are other codes all through); and
     /// how many codes the run has entered beyond the claim's when it comes
     /// to the grow, which is how many it calls.
-    fn codes(self, mark: u32, pages: u32, leaf: u64) -> (Vec<CodeByHashRow>, u64) {
+    fn codes(self, mark: u32, pages: u32, leaf: Checksum256) -> (Vec<CodeByHashRow>, u64) {
         match self {
             Grower::Alone => (vec![row_of(&grows(mark, pages, None, 0))], 0),
             Grower::AfterItsCall => (vec![row_of(&grows(mark, 0, Some(leaf), pages))], 1),
             Grower::Called => {
                 let grower = row_of(&grows(mark, pages, None, 0));
-                let top = row_of(&calls(mark + 1, id_of(&grower)));
+                let top = row_of(&calls(mark + 1, hash_of(&grower)));
                 (vec![grower, top], 1)
             }
         }
@@ -966,17 +919,17 @@ fn a_grow_the_budget_cannot_pay(path: Path) {
         let name = format!("nested-grow-{shape:?}-{path:?}");
         let mut pair = Pair::new(&name, path);
         let leaf = row_of(&checker(1, ACCEPT));
-        let (twin, entered) = shape.codes(10, 1, id_of(&leaf));
-        let (grower, _) = shape.codes(20, 6, id_of(&leaf));
+        let (twin, entered) = shape.codes(10, 1, hash_of(&leaf));
+        let (grower, _) = shape.codes(20, 6, hash_of(&leaf));
         let rows: Vec<&CodeByHashRow> =
             std::iter::once(&leaf).chain(&twin).chain(&grower).collect();
         pair.block(rows.iter().copied().map(stores).collect());
-        let top = |codes: &[CodeByHashRow]| id_of(codes.last().expect("the claim's code"));
-        let claim = |pair: &Pair, top: u64, budget: u16| {
+        let top = |codes: &[CodeByHashRow]| hash_of(codes.last().expect("the claim's code"));
+        let claim = |pair: &Pair, top: Checksum256, budget: u16| {
             claims_trx(pair.slot(), budget, &[(top, b"a proof".to_vec())], None)
         };
         // What a run of each leaves where the budget is no matter
-        let fresh = |pair: &Pair, top: u64| {
+        let fresh = |pair: &Pair, top: Checksum256| {
             pair.without
                 .check_at(&pair.without.head(), &claim(pair, top, ample()), &[])
                 .result
@@ -1021,12 +974,8 @@ fn a_grow_the_budget_cannot_pay(path: Path) {
             "{name}: a pre-check has no budget, and draws nothing for a page"
         );
         // (what the pre-check kept is the run with its six pages)
-        let held = |id: psibase::CodeId| {
-            let held = rows
-                .iter()
-                .map(|row| (psibase::code_id(&row.codeHash), row.codeHash))
-                .find(|(held, _)| *held == id);
-            Ok::<_, psinode_native::Error>(held.map(|(_, hash)| hash))
+        let held = |hash: &Checksum256| {
+            Ok::<_, psinode_native::Error>(rows.iter().any(|row| row.codeHash == *hash))
         };
         assert_eq!(
             claim_memory::recall(&token, held)
@@ -1064,7 +1013,7 @@ fn a_grow_the_budget_cannot_pay_is_refused_by_both_nodes_in_a_block_they_are_giv
 /// WHAT A PRE-CHECK REMEMBERS OF A RUN IS WHAT A RUN OF THE SAME CLAIM AT A
 /// BLOCK LEAVES: the same count, the same number of called codes and the
 /// same pages, to the unit; and with them whether the run made a call, and
-/// each code it called with the hash its id names. A pre-check draws
+/// each code it called, by its hash. A pre-check draws
 /// nothing for a called code or for a page (it has no transaction, so no
 /// pair to price them by) and a run at a block draws both. What each
 /// leaves apart from the pair has to be the same all the same, because a
@@ -1074,7 +1023,7 @@ fn a_grow_the_budget_cannot_pay_is_refused_by_both_nodes_in_a_block_they_are_giv
 /// Eight shapes: through one called code; through two, one inside the
 /// other; ONE code called three times (the shape of the packaged checker
 /// that calls: one call to a key checker for each signature); a code that
-/// calls only its own id, which made a call and called no code; a code
+/// calls only its own hash, which made a call and called no code; a code
 /// that makes no call; and three that GROW THEIR MEMORY: the claim's code
 /// grows by two pages before its call and by one after it, a CALLED code
 /// does that, and a code grows by three pages and makes no call.
@@ -1096,7 +1045,7 @@ fn a_grow_the_budget_cannot_pay_is_refused_by_both_nodes_in_a_block_they_are_giv
 /// run at a block leaves (the setups and pages it does not draw taken out
 /// of the count all the same, or a called code entered a second time
 /// counted again); if it left out a called code, or took the claim's own
-/// code for one; if a run that called only its own id were kept as one
+/// code for one; if a run that called only its own hash were kept as one
 /// that made no call; and, by the shapes that grow, if a pre-check kept
 /// of an instance the pages it had when the node first looked and not
 /// those it grew by afterwards, or if what a run counts were more or less
@@ -1106,13 +1055,13 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
     let _one = one_at_a_time();
     let mut pair = Pair::new("nested-pre-check-run", Path::Produced);
     let leaf = row_of(&burner());
-    let one = row_of(&calls(1, id_of(&leaf)));
-    let two = row_of(&calls(2, id_of(&one)));
-    let thrice = row_of(&calls_often(3, id_of(&leaf), 3));
+    let one = row_of(&calls(1, hash_of(&leaf)));
+    let two = row_of(&calls(2, hash_of(&one)));
+    let thrice = row_of(&calls_often(3, hash_of(&leaf), 3));
     let own = row_of(&calls_itself(4, 9));
     let direct = row_of(&checker(5, ACCEPT));
-    let grower = row_of(&grows(6, 2, Some(id_of(&leaf)), 1));
-    let over_grower = row_of(&calls(7, id_of(&grower)));
+    let grower = row_of(&grows(6, 2, Some(hash_of(&leaf)), 1));
+    let over_grower = row_of(&calls(7, hash_of(&grower)));
     let grows_alone = row_of(&grows(8, 3, None, 0));
     let rows = [
         &leaf,
@@ -1126,17 +1075,15 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
         &grows_alone,
     ];
     pair.block(rows.map(stores).to_vec());
-    // A code as a run is to remember it: its id, and the hash the id names
-    let code = |row: &CodeByHashRow| -> Called { (psibase::code_id(&row.codeHash), row.codeHash) };
+    // The codes a run is to remember, each by its hash, in their order
     let set = |rows: &[&CodeByHashRow]| {
-        let mut set: Vec<Called> = rows.iter().map(|row| code(row)).collect();
+        let mut set: Vec<Called> = rows.iter().map(|row| row.codeHash).collect();
         set.sort_unstable();
         set
     };
     // What the chain holds, for the codes a remembered run names
-    let held = |id: psibase::CodeId| {
-        let held = rows.map(code).into_iter().find(|(held, _)| *held == id);
-        Ok::<_, psinode_native::Error>(held.map(|(_, hash)| hash))
+    let held = |hash: &Checksum256| {
+        Ok::<_, psinode_native::Error>(rows.iter().any(|row| row.codeHash == *hash))
     };
     // (the claim's code; what its run called; the pages its instances held)
     let shapes = [
@@ -1148,7 +1095,7 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
             Some(set(&[&leaf])),
             2,
         ),
-        ("its own id only", &own, Some(Vec::new()), 1),
+        ("its own hash only", &own, Some(Vec::new()), 1),
         ("no call", &direct, None, 1),
         // (its own page and the three it grew by, and the leaf's)
         (
@@ -1166,9 +1113,14 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
         ("grows and makes no call", &grows_alone, None, 4),
     ];
     for (shape, row, called, pages) in shapes {
-        // (the code at the end of each chain uses what the proof says)
-        let proof = 70_000u64.to_le_bytes().to_vec();
-        let trx = claims_trx(pair.slot(), ample(), &[(id_of(row), proof)], None);
+        // (the code at the end of each chain uses what the proof says; the
+        // code that calls itself is handed its own hash by it)
+        let proof = if row.codeHash == own.codeHash {
+            proof_of_own_hash(row)
+        } else {
+            70_000u64.to_le_bytes().to_vec()
+        };
+        let trx = claims_trx(pair.slot(), ample(), &[(hash_of(row), proof)], None);
         let (token, ended) = pair.pre_check(&trx);
         assert_eq!(ended, None, "{shape}");
         let at_a_block = pair
@@ -1253,7 +1205,7 @@ fn the_relays_shape(path: Path) {
     let key_checker = row_of(VERIFY_K1_WASM);
     let sizes = [3usize, 15];
     let checkers =
-        sizes.map(|times| row_of(&calls_often(times as u32, id_of(&key_checker), times)));
+        sizes.map(|times| row_of(&calls_often(times as u32, hash_of(&key_checker), times)));
     pair.block(vec![stores(&key_checker)]);
     pair.block(checkers.iter().map(stores).collect());
     let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
@@ -1263,15 +1215,12 @@ fn the_relays_shape(path: Path) {
         let signature = signature.normalize_s().unwrap_or(signature);
         signature.to_bytes().to_vec()
     };
-    let called: Called = (
-        psibase::code_id(&key_checker.codeHash),
-        key_checker.codeHash,
-    );
+    let called: Called = key_checker.codeHash;
     // ONE SIGNATURE CHECKED BY THE KEY CHECKER ITSELF, as the code of a
     // claim of its own: what one whole check counts
     let alone = {
         let claim = |proof: Vec<u8>| {
-            keyed_claim_trx(pair.slot(), ample(), id_of(&key_checker), &public, proof)
+            keyed_claim_trx(pair.slot(), ample(), hash_of(&key_checker), &public, proof)
         };
         let hash = pair.with.signed_hash(&pair.with.head(), &claim(Vec::new()));
         let checked = pair
@@ -1294,7 +1243,7 @@ fn the_relays_shape(path: Path) {
         let needs = signatures as u64 * (alone.counted + alone.counted / 20) + 2_000_000;
         let budget = claim_gas::budget(DEFAULT_PAIR, &[needs]).unwrap();
         let claim =
-            |proof: Vec<u8>| keyed_claim_trx(pair.slot(), budget, id_of(row), &public, proof);
+            |proof: Vec<u8>| keyed_claim_trx(pair.slot(), budget, hash_of(row), &public, proof);
         let hash = pair.with.signed_hash(&pair.with.head(), &claim(Vec::new()));
 
         // A SIGNATURE THAT IS NOT THE KEY'S OF THIS HASH: the key's, of
@@ -1354,8 +1303,7 @@ fn the_relays_shape(path: Path) {
         assert!(without_units >= run.counted, "{without_units} of {run:?}");
         // What the pre-check left to be taken
         assert_eq!(
-            claim_memory::recall(&token, |_| Ok::<_, psinode_native::Error>(Some(called.1)))
-                .unwrap(),
+            claim_memory::recall(&token, |_| Ok::<_, psinode_native::Error>(true)).unwrap(),
             Some(Remembered {
                 run,
                 called: Some(vec![called]),
@@ -1422,14 +1370,14 @@ fn a_node_started_again_runs_every_claim_whatever_token_it_is_handed() {
     let mut pair = Pair::new("nested-restart", Path::Produced);
     let direct = row_of(&checker(1, ACCEPT));
     let leaf = row_of(&checker(2, ACCEPT));
-    let top = row_of(&calls(3, id_of(&leaf)));
+    let top = row_of(&calls(3, hash_of(&leaf)));
     pair.block(vec![stores(&direct), stores(&leaf), stores(&top)]);
-    let claim = |pair: &Pair, id: u64, proof: &[u8]| {
-        claims_trx(pair.slot(), ample(), &[(id, proof.to_vec())], None)
+    let claim = |pair: &Pair, code: Checksum256, proof: &[u8]| {
+        claims_trx(pair.slot(), ample(), &[(code, proof.to_vec())], None)
     };
-    let calls_nothing = claim(&pair, id_of(&direct), b"a proof");
-    let calling = claim(&pair, id_of(&top), b"a proof");
-    let stale = claim(&pair, id_of(&top), b"another proof");
+    let calls_nothing = claim(&pair, hash_of(&direct), b"a proof");
+    let calling = claim(&pair, hash_of(&top), b"a proof");
+    let stale = claim(&pair, hash_of(&top), b"another proof");
     let tokens = [&calls_nothing, &calling, &stale].map(|trx| {
         let (token, ended) = pair.pre_check(trx);
         assert_eq!(ended, None);
@@ -1467,7 +1415,7 @@ fn a_node_started_again_runs_every_claim_whatever_token_it_is_handed() {
 /// `nested_check_reuse_doors.rs`.)
 ///
 /// WOULD FAIL IF starting over left something behind that a check still
-/// answers from (the list of called ids kept apart from the runs and not
+/// answers from (the list of called codes kept apart from the runs and not
 /// cleared with them, say, or the token taken for the verdict where its
 /// run is gone).
 #[test]
@@ -1477,12 +1425,13 @@ fn a_run_the_memory_dropped_is_run_again_where_it_is_checked() {
     let mut pair = Pair::new("nested-dropped", Path::Produced);
     let direct = row_of(&checker(1, ACCEPT));
     let leaf = row_of(&checker(2, ACCEPT));
-    let top = row_of(&calls(3, id_of(&leaf)));
+    let top = row_of(&calls(3, hash_of(&leaf)));
     pair.block(vec![stores(&direct), stores(&leaf), stores(&top)]);
-    let claim =
-        |pair: &Pair, id: u64| claims_trx(pair.slot(), ample(), &[(id, b"a proof".to_vec())], None);
-    let calls_nothing = claim(&pair, id_of(&direct));
-    let calling = claim(&pair, id_of(&top));
+    let claim = |pair: &Pair, code: Checksum256| {
+        claims_trx(pair.slot(), ample(), &[(code, b"a proof".to_vec())], None)
+    };
+    let calls_nothing = claim(&pair, hash_of(&direct));
+    let calling = claim(&pair, hash_of(&top));
     let (direct_token, ended) = pair.pre_check(&calls_nothing);
     assert_eq!(ended, None);
     let (calling_token, ended) = pair.pre_check(&calling);
@@ -1502,63 +1451,6 @@ fn a_run_the_memory_dropped_is_run_again_where_it_is_checked() {
         assert_eq!(with, without, "run once by each, with the same left");
         assert_eq!(with.runs, 1);
     }
-}
-
-/// (j) THE CALLED ID IS BOUND TO NOTHING ON THE BLOCK'S FORK. The third
-/// state the lookup of a called id can find, beside other code under the
-/// id (b) and the binding with no copy held (d): no binding at all. The
-/// claim's code is stored where both forks still are one chain. On one
-/// fork the next block stores the code it calls, and the pre-check runs
-/// there and accepts. The other fork is another block on the same parent,
-/// in which that code was never stored: table 31 has no row for its id
-/// there. Handed the token, the check on that fork runs the claim and
-/// refuses it in the node's words for a call of code the chain does not
-/// hold, as the node that holds nothing does.
-///
-/// WOULD FAIL IF an id the state does not bind were passed over where the
-/// token is made again from the state (left out of the list, or given the
-/// hash the process remembers for it) in place of ending the lookup with
-/// "no remembered run": the node with the token would accept.
-#[test]
-fn a_called_id_bound_to_nothing_on_the_blocks_fork_is_run_and_refused_by_both_nodes() {
-    let _one = one_at_a_time();
-    let mut pair = Pair::new("nested-unbound", Path::Produced);
-    let leaf = row_of(&checker(1, ACCEPT));
-    let top = row_of(&calls(2, id_of(&leaf)));
-    pair.block(vec![stores(&top)]);
-    // (the transaction names the last block the two forks share)
-    let trx = claims_trx(
-        pair.slot(),
-        ample(),
-        &[(id_of(&top), b"a proof".to_vec())],
-        None,
-    );
-    let shared = [pair.with.head(), pair.without.head()];
-    let binding = psio::to_key(&psibase::code_id_key(psibase::code_id(&leaf.codeHash)));
-
-    // The fork of the pre-check: its next block stores the called code
-    pair.block(vec![stores(&leaf)]);
-    assert!(pair.with.native_row(&pair.with.head(), &binding).is_some());
-    let (token, ended) = pair.pre_check(&trx);
-    assert_eq!(ended, None);
-    let [with, without] = pair.checks(&trx, token);
-    assert!(without.result.is_ok(), "{:?}", without.result);
-    assert_eq!(with.result, without.result);
-
-    // The other fork: another block on the same parent, by the node's own
-    // hand, with nothing in it
-    let other = [
-        pair.with.hand(&shared[0], &[]),
-        pair.without.hand(&shared[1], &[]),
-    ];
-    assert_eq!(pair.with.native_row(&other[0], &binding), None);
-    assert_eq!(pair.without.native_row(&other[1], &binding), None);
-    let refused = Checked {
-        result: Err(CALLS_NOT_HELD.to_string()),
-        runs: 1,
-    };
-    assert_eq!(pair.without.check_at(&other[1], &trx, &[]), refused);
-    assert_eq!(pair.with.check_at(&other[0], &trx, &[token]), refused);
 }
 
 /// (k) THE CHAIN'S LIMITS FOR PROOFS CHANGED BETWEEN THE PRE-CHECK AND THE
@@ -1592,10 +1484,10 @@ fn changed_limits_for_proofs_have_a_calling_checkers_claim_run_again() {
     let mut pair = Pair::new("nested-limits", Path::Produced);
     let direct = row_of(&checker(1, ACCEPT));
     let leaf = row_of(&checker(2, ACCEPT));
-    let top = row_of(&calls(3, id_of(&leaf)));
+    let top = row_of(&calls(3, hash_of(&leaf)));
     pair.block(vec![stores(&direct), stores(&leaf), stores(&top)]);
-    let claim = |pair: &Pair, id: u64, proof: &[u8]| {
-        claims_trx(pair.slot(), ample(), &[(id, proof.to_vec())], None)
+    let claim = |pair: &Pair, code: Checksum256, proof: &[u8]| {
+        claims_trx(pair.slot(), ample(), &[(code, proof.to_vec())], None)
     };
     let room_for = |codes: u32| {
         sets_proof_limits(&psibase::WasmConfigRow {
@@ -1603,8 +1495,8 @@ fn changed_limits_for_proofs_have_a_calling_checkers_claim_run_again() {
             ..Default::default()
         })
     };
-    let calls_nothing = claim(&pair, id_of(&direct), b"a proof");
-    let calling = claim(&pair, id_of(&top), b"a proof");
+    let calls_nothing = claim(&pair, hash_of(&direct), b"a proof");
+    let calling = claim(&pair, hash_of(&top), b"a proof");
     let (direct_token, ended) = pair.pre_check(&calls_nothing);
     assert_eq!(ended, None);
     let (calling_token, ended) = pair.pre_check(&calling);
@@ -1628,7 +1520,7 @@ fn changed_limits_for_proofs_have_a_calling_checkers_claim_run_again() {
     assert_eq!((with.runs, without.runs), (1, 1));
 
     // A ROW UNDER WHICH THE CHECK CANNOT PASS
-    let second = claim(&pair, id_of(&top), b"another proof");
+    let second = claim(&pair, hash_of(&top), b"another proof");
     let (token, ended) = pair.pre_check(&second);
     assert_eq!(ended, None, "with room for 31 codes");
     pair.block(vec![room_for(1)]);
@@ -1657,7 +1549,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// (h) A CHECKER THAT CALLS NOTHING: ITS TOKEN IS THE BYTES IT WAS BEFORE
+/// (h) A CHECKER THAT CALLS NOTHING: ITS TOKEN IS MADE AS IT WAS BEFORE
 /// RUNS THAT MADE A CALL WERE REMEMBERED, AND IT IS TAKEN AS IT WAS. Two
 /// pins of the bytes. One is the rule, made here again from its parts:
 /// the hash of the run's outcome, its mode, the action, and a context
@@ -1665,7 +1557,9 @@ fn hex(bytes: &[u8]) -> String {
 /// for proofs as they are stored (none on this chain) and `false`. The
 /// other is one token as 32 bytes written here: of a made-up action on
 /// code stored in the form that is not compressed, so that nothing of it
-/// hangs on a block's id or on a compressor.
+/// hangs on a block's id or on a compressor. (The action is an action by
+/// hash, as every action is that names code: the 32 bytes written here
+/// are of that form.)
 ///
 /// And what such a token does: its claim is taken with no run by the node
 /// that holds it, also AFTER the limit of open calls was changed (a run
@@ -1679,7 +1573,7 @@ fn hex(bytes: &[u8]) -> String {
 /// and its remembered run no longer taken after the limit changes.
 #[test]
 fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
-    const PINNED: &str = "a5a96057cb6f8b0d57736184b17a02c1f4ead7f4bda0595c0832fe5e0f2a254f";
+    const PINNED: &str = "3a21209152714661d8be95c23e4a057d7f587b835e29992fd5d549285bf3cd90";
     let _one = one_at_a_time();
     for path in [Path::Produced, Path::Received] {
         let mut pair = Pair::new(&format!("nested-direct-{path:?}"), path);
@@ -1697,7 +1591,7 @@ fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
         let trx = claims_trx(
             pair.slot(),
             ample(),
-            &[(id_of(&direct), b"a proof".to_vec())],
+            &[(hash_of(&direct), b"a proof".to_vec())],
             None,
         );
         let (token, ended) = pair.pre_check(&trx);
@@ -1717,11 +1611,11 @@ fn a_checker_that_calls_nothing_leaves_the_token_it_leaves_today() {
         assert_eq!(hex(&token), hex(&token_of(action, direct.codeHash)));
 
         // ONE TOKEN'S BYTES
-        let made_up = Action {
-            service: AccountNumber::new(id_of(&plain)),
-            rawData: b"what a checker is handed".to_vec(),
-            ..Default::default()
-        };
+        let made_up = psibase::action_by_hash(
+            &plain.codeHash,
+            MethodNumber::default(),
+            b"what a checker is handed",
+        );
         let (pinned, ended) = pair.with.run_verify(&pair.with.head(), made_up.clone());
         assert_eq!(ended, None);
         assert_eq!(hex(&pinned), hex(&token_of(made_up, plain.codeHash)));

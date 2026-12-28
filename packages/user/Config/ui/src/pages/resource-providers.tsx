@@ -1,14 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
-import { useCandidates } from "@/hooks/use-candidates";
 import { useRegResProvider } from "@/hooks/use-reg-res-provider";
 import { useResourceProviders } from "@/hooks/use-resource-providers";
 import { useUnregResProvider } from "@/hooks/use-unreg-res-provider";
 
 import { PageContainer } from "@shared/components/page-container";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
-import { getProducers } from "@shared/lib/get-producers";
 import { zLocalAccount } from "@shared/lib/schemas/account";
 import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
@@ -24,29 +21,13 @@ const parseAccepted = (raw: string): string[] =>
 
 export const ResourceProviders = () => {
     const { data: currentUser } = useCurrentUser();
-    const { data: candidates, isLoading: candidatesLoading } = useCandidates();
-    const { data: providers, isLoading: providersLoading } =
-        useResourceProviders();
-    const { data: producerAccounts, isLoading: producersLoading } = useQuery({
-        queryKey: ["producers", "names"],
-        queryFn: async () => {
-            const producers = await getProducers();
-            return producers.map((producer) => producer.name);
-        },
-    });
+    const { data: providers, isLoading } = useResourceProviders();
 
     const { mutateAsync: regResProvider, isPending: isRegistering } =
         useRegResProvider();
     const { mutateAsync: unregResProvider, isPending: isUnregistering } =
         useUnregResProvider();
 
-    const candidate = useMemo(
-        () => candidates?.find((row) => row.account === currentUser),
-        [candidates, currentUser],
-    );
-    const isActiveProducer = Boolean(
-        currentUser && producerAccounts?.includes(currentUser),
-    );
     const existing = useMemo(
         () => providers?.find((row) => row.provider === currentUser),
         [providers, currentUser],
@@ -64,16 +45,12 @@ export const ResourceProviders = () => {
         }
     }, [existing]);
 
-    const isLoading = candidatesLoading || providersLoading || producersLoading;
-
-    // Same gates as the disabled inputs — keep reason and canSubmit in lockstep.
+    // The one gate the page keeps is being signed in: the inputs and
+    // canSubmit follow it. Who may register is the service's to say, and a
+    // registration it refuses is shown in its own words.
     const submitBlockReason = !currentUser
         ? "Log in as a producer to register."
-        : !isActiveProducer
-          ? "Only active producers can register. Unregister remains available if you previously registered."
-          : !candidate?.endpoint
-            ? "Register as a block-production candidate with a non-empty endpoint first (Block production)."
-            : null;
+        : null;
 
     const trimmedApp = app.trim();
     const acceptedList = useMemo(() => parseAccepted(accepted), [accepted]);

@@ -1271,7 +1271,8 @@ pub mod service {
 
     /// The sender, a host the count admits, accepts the nomination. From
     /// here it is for the producers to add it to the set
-    /// (`producers.addProducer`): THIS SERVICE NEVER CHANGES THE SET.
+    /// (`producers.propose` of `Admit(host)`): THIS SERVICE NEVER CHANGES
+    /// THE SET.
     #[action]
     fn acceptNom() {
         let host = get_sender();

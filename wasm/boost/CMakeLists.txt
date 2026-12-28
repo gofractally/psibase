@@ -2,7 +2,7 @@ set(BOOST_URL https://github.com/gofractally/psibase/releases/download/deps/boos
 set(BOOST_SHA256 71feeed900fbccca04a3b4f2f84a7c217186f28a940ed8b7ed4725986baf99fa)
 set(BOOST_BOOST ${CMAKE_CURRENT_BINARY_DIR}/boost)
 
-# With a shared directory (PSIBASE_WASM_DEPS_DIR, ../CMakeLists.txt) the
+# With a shared directory (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake) the
 # archive is fetched and unpacked there once, under the directory's lock, in
 # a directory named by the archive's hash. A mark says that it is whole;
 # without the mark it was cut short and is made again.
@@ -21,29 +21,24 @@ endif()
 set(BOOST_ARCHIVE ${BOOST_DIR}/boost_1_81_0.tar.bz2)
 set(BOOST_EXTRACTED ${BOOST_DIR}/boost_1_81_0)
 
-if(NOT EXISTS ${BOOST_ARCHIVE})
-    message("Downloading ${BOOST_URL}")
-    file(DOWNLOAD ${BOOST_URL} ${BOOST_ARCHIVE}
-        STATUS BOOST_DOWNLOAD_STATUS
-        TIMEOUT 600
-        SHOW_PROGRESS
-        EXPECTED_HASH SHA256=${BOOST_SHA256}
-        TLS_VERIFY ON)
-    list(POP_BACK BOOST_DOWNLOAD_STATUS BOOST_DOWNLOAD_STATUS_MSG)
-    if(NOT BOOST_DOWNLOAD_STATUS EQUAL 0)
-        file(REMOVE ${BOOST_ARCHIVE})
-        message(FATAL_ERROR "Download ${BOOST_URL} failed. ${BOOST_DOWNLOAD_STATUS_MSG}")
-    endif()
-endif()
-
+# The archive is fetched by download (cmake/WasmDeps.cmake): under another
+# name until it is whole and has the hash, and one that is there without the
+# hash is fetched again. An archive that does not unpack stops CMake, and
+# what it left is removed: sources of which a part is missing are not taken.
 if(NOT EXISTS ${BOOST_EXTRACTED})
+    download(${BOOST_URL} ${BOOST_ARCHIVE} ${BOOST_SHA256})
     message("Extracting ${BOOST_ARCHIVE}")
     execute_process(
         WORKING_DIRECTORY ${BOOST_DIR}
         COMMAND tar xf ${BOOST_ARCHIVE}
         RESULT_VARIABLE boost_unpacked
     )
-    if(PSIBASE_WASM_DEPS_DIR AND boost_unpacked EQUAL 0)
+    if(NOT boost_unpacked EQUAL 0)
+        file(REMOVE_RECURSE ${BOOST_EXTRACTED})
+        message(FATAL_ERROR
+            "Boost was not unpacked: tar ended with ${boost_unpacked} on ${BOOST_ARCHIVE}")
+    endif()
+    if(PSIBASE_WASM_DEPS_DIR)
         file(WRITE ${BOOST_DIR}/complete "")
     endif()
 endif()

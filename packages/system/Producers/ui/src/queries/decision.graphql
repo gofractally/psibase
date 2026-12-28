@@ -1,0 +1,17 @@
+# One open decision by its number: what an account that offers a node
+# opens to see its own admission (a producer reads decisions.graphql).
+query($id: Int!) {
+  decision(id: $id) {
+    id kind
+    change {
+      ... on Admit { account } ... on Remove { account }
+      ... on Set { bft producers } ... on MaxProducers { most }
+      ... on SnapshotInterval { seconds } ... on Upgrade { release }
+      ... on GoBack { result } ... on MaxBlockSize { bytes }
+      ... on MaxCallDepth { depth } ... on MaxServices { services }
+      ... on MaxUiEvents { events } ... on Freeze { account }
+      ... on Unfreeze { account }
+    }
+    proposer proposed expires yes no needed
+  }
+}

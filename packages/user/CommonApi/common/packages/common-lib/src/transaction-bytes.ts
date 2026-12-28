@@ -1,23 +1,34 @@
 // THE TRANSACTION'S BYTES, as doc/consensus/claims.md fixes them
 // (gofractally/psibase#3275, #3274): the 13-byte header, a claim that names
-// its checker by 8 bytes of its code's hash, the transaction's id, what a
-// key signs, the block one byte names, the 16-bit budget for a
-// transaction's proofs, the head a signer reads, and the outer record that
-// is pushed.
+// its checker by the 32 bytes of its code's hash, the transaction's id, what
+// a key signs, the block one byte names, the 16-bit budget for a
+// transaction's proofs, and the outer record that is pushed.
+//
+// THIS IS A SIGNER'S READER, EXACT ON PURPOSE: `readTransaction` takes a
+// transaction in the plain form only, the one form `packTransaction` writes,
+// because the id and the signatures are over the bytes as they are sent, and
+// a signer that dropped bytes it does not show would sign what the person
+// never saw. Whoever reads what a chain ACCEPTED (a block, a proof, a signed
+// log) uses the format's own reader of a record (psio's), which takes what a
+// node takes (a record whose fixed part is longer, read as its known
+// members), and not this module.
 //
 // A SIGNER'S ORDER (claims.md, section 8): the person says yes; then the
-// head is read, once (`readSigningHead` of what `GET /common/tapos/head`
-// answers); the transaction is built from it (`refBlockIndex`, an
-// expiration counted from `headTime`, `signatureBudget` of its pair);
-// `whatAKeySigns` of the packed transaction and that same head; one proof
-// for each claim; `packSignedTransaction`; push. After a refusal that names
-// another block nothing is signed again without the person. A sign-in
-// (`packLoginData` in its one action, flag 1, index 0) is signed for no head.
+// head is read, once (signing-head.ts `readSigningHead`, of what
+// `GET /common/tapos/head` answers); the transaction is built from it
+// (`refBlockIndex`, an expiration counted from `headTime`,
+// `signatureBudget` of its pair); `whatAKeySigns` of the packed transaction
+// and that same head; one proof for each claim; `packSignedTransaction`;
+// push. After a refusal that names another block nothing is signed again
+// without the person. A sign-in (`packLoginData` in its one action, flag 1,
+// index 0) is signed for no head.
 //
 // Pure functions: nothing here asks a node, and this module imports
 // nothing (a page or a script that wants only this takes this file). It is
 // held to the three vector files under doc/consensus/vectors
-// (test/transaction-bytes.test.mjs).
+// (test/transaction-bytes.test.mjs). The head a signer reads is NOT read
+// here: its one reader is the format library's (signing-head.ts), which
+// this module does not import.
 //
 // THIS IS THE ONE FORM. The helpers that ask a node build on it: tapos.ts
 // (the head, and a header for it) and rpc.ts (a signer of a transaction
@@ -40,7 +51,7 @@ export type Tapos = {
 };
 /** An action: the sender, the service and the method by their 64-bit numbers. */
 export type Action = { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array };
-/** A claim: the 8 bytes of the id of the code that checks it (`codeId`), and what is claimed (for a signature, the public key). */
+/** A claim: the 32 bytes of the hash of the code that checks it (`codeHash` of that code as it is stored), and what is claimed (for a signature, the public key). */
 export type Claim = { verifier: Uint8Array; rawData: Uint8Array };
 export type Transaction = { tapos: Tapos; actions: Action[]; claims: Claim[] };
 
@@ -57,9 +68,11 @@ const KNOWN_FLAGS = DO_NOT_BROADCAST_FLAG | SEQUENCED_FLAG;
  * after the block that takes it.
  */
 export const HASH_SIGN_AHEAD_SECONDS = 8;
-/** The fixed part of each record: an action's three numbers and one offset, a claim's 8 bytes and one offset, a transaction's header and two offsets. */
+/** The fixed part of each record: an action's three numbers and one offset, a claim's hash and one offset, a transaction's header and two offsets. */
 const ACTION_FIXED = 28;
-const CLAIM_FIXED = 12;
+/** A code's hash, in bytes. */
+const HASH_BYTES = 32;
+const CLAIM_FIXED = HASH_BYTES + 4;
 const TRANSACTION_FIXED = TAPOS_BYTES + 8;
 
 const whole = (value: number, max: number, what: string): number => {
@@ -127,8 +140,9 @@ const packList = (items: Uint8Array[]): Uint8Array => {
 };
 const packAction = (action: Action): Uint8Array =>
     join([u32(ACTION_FIXED), u64(action.sender, "sender"), u64(action.service, "service"), u64(action.method, "method"), u32(ACTION_FIXED), action.rawData]);
+/** A claim in its plain form: the size of its fixed part (36), the hash, the offset of `rawData` (36 again), `rawData`. */
 const packClaim = (claim: Claim): Uint8Array => {
-    if (claim.verifier.length !== 8) throw new RangeError("a claim's verifier is 8 bytes");
+    if (claim.verifier.length !== HASH_BYTES) throw new RangeError("a claim's verifier is the 32 bytes of its code's hash");
     return join([u32(CLAIM_FIXED), claim.verifier, u32(CLAIM_FIXED), claim.rawData]);
 };
 
@@ -139,9 +153,12 @@ export const packTransaction = (transaction: Transaction): Uint8Array => {
     return join([u32(TRANSACTION_FIXED), packTapos(transaction.tapos), u32(TRANSACTION_FIXED), u32(TRANSACTION_FIXED + actions.length), actions, claims]);
 };
 
-// Reading follows the offsets wherever they point inside the bytes given (a read outside them throws, and a list
-// is never longer than its bytes), and what was read is then packed again: only bytes that are exactly that
-// packing are a transaction. So nothing rides beside what is read, and there is one way to write each.
+// Reading takes each member where the plain form has it and follows the offsets wherever they point inside the
+// bytes given (a read outside them throws, and a list is never longer than its bytes), and what was read is then
+// packed again: only bytes that are exactly that packing are taken. THE PACKING AGAIN IS THE RULE HERE, and the
+// one refusal of everything that is not the plain form: a claim of another width (the one it had before), a
+// fixed part that is shorter or longer than this reader's, an offset that leaves a byte nobody reads. So nothing
+// rides beside what is read, and what is signed is what was read.
 const readList = <T>(bytes: Uint8Array, one: (item: Uint8Array) => T): T[] => {
     if (bytes.length === 0) return [];
     const view = viewOf(bytes);
@@ -153,9 +170,15 @@ const readAction = (bytes: Uint8Array): Action => {
     const view = viewOf(bytes);
     return { sender: view.getBigUint64(4, true), service: view.getBigUint64(12, true), method: view.getBigUint64(20, true), rawData: bytes.slice(4 + view.getUint32(28, true)) };
 };
-const readClaim = (bytes: Uint8Array): Claim => ({ verifier: bytes.slice(4, 12), rawData: bytes.slice(4 + viewOf(bytes).getUint32(12, true)) });
+const readClaim = (bytes: Uint8Array): Claim => ({ verifier: bytes.slice(4, 4 + HASH_BYTES), rawData: bytes.slice(4 + viewOf(bytes).getUint32(4 + HASH_BYTES, true)) });
 
-/** A packed `Transaction`, read strictly. Throws on bytes that are not exactly one in its one form (those of the form that left, with its 15-byte header, are not). */
+/**
+ * A packed `Transaction`, read as a signer reads one: in its plain form only. Throws on bytes that cannot be read
+ * as one at all, and on bytes that are read but are not what `packTransaction` writes of what was read: a claim
+ * of the form that left (8 bytes where the hash is), the header that left (15 bytes), and a record whose fixed
+ * part is longer than this reader's, WHICH A NODE TAKES (it reads the members it knows and drops the bytes they
+ * do not name). A signer refuses that one because it would sign bytes it cannot show.
+ */
 export const readTransaction = (packed: Uint8Array): Transaction => {
     const NOT_ONE = "not a packed transaction";
     let transaction: Transaction;
@@ -174,7 +197,7 @@ export const readTransaction = (packed: Uint8Array): Transaction => {
     } catch {
         throw new Error(NOT_ONE);
     }
-    if (!same(again, packed)) throw new Error(`${NOT_ONE} in its one form`);
+    if (!same(again, packed)) throw new Error(`${NOT_ONE} in its plain form: a signer signs only bytes it can show`);
     return transaction;
 };
 
@@ -295,13 +318,14 @@ export const NOT_THE_HEADS_BLOCK = "the transaction's header does not name the b
  * `signedHash`.
  *
  * THE ONE WAY A SIGNER GOES. `head` is the head the transaction was built
- * from (`readSigningHead`): its `refBlockId` is the block's whole id, and a
+ * from (signing-head.ts): its `refBlockId` is the block's whole id, and a
  * transaction whose header does not carry that head's `refBlockIndex` is
  * not signed, so a header built from one head is never signed with
  * another's id. `head` is null for a SIGN-IN, which is signed only if it
  * carries flag 1 (do not broadcast) and names no block: a node refuses any
- * other. Bytes that are not one transaction in its one form are never
- * signed.
+ * other. Bytes that are not one transaction in its plain form are never
+ * signed (`readTransaction`): not those of a claim with a longer fixed
+ * part either, though a node takes them.
  */
 export const whatAKeySigns = async (
     packed: Uint8Array,
@@ -454,97 +478,11 @@ export const budgetOutcome = (limit: bigint, setup: bigint, pattern: number, use
     return { gas, refused: null, billed: gas };
 };
 
-// ---- the head a signer reads (section 8) ----
+// ---- the hash of verify code (section 5) ----
 
 /**
- * What a node answers a signer (`GET /common/tapos/head`, packed, as
- * `application/octet-stream`): the block to name, the head's time, and the
- * pair the budget is counted in, all of ONE state. Read after the person
- * said yes, once for one signing. Not consensus; it may gain members.
+ * The hash of code: SHA-256 of its bytes as they are stored, which is the module COMPRESSED (the hash does not look
+ * inside). A claim's `verifier` is the hash of the code that checks it, all 32 bytes; nothing names code by a
+ * part of them. Never build one into a program: it changes whenever the code is rebuilt.
  */
-export type SigningHead = {
-    headNum: number;
-    /** The head's time in whole seconds since 1970: an expiration or a sequence is counted from this. */
-    headTime: bigint;
-    /** The block to name: the newest final block while the chain's record still holds it, otherwise the head. */
-    refBlockIndex: number;
-    refBlockNum: number;
-    /** Its WHOLE id: what goes into `signedHash` (`whatAKeySigns`). */
-    refBlockId: Uint8Array;
-    /** Whether the named block is final. A signature for a block that is not final is no signature on a fork without it. */
-    isFinal: boolean;
-    /** The pair in force for a transaction that names that block; a sign-in reads the head for these alone. */
-    claimGasLimit: bigint;
-    claimGasSetup: bigint;
-};
-
-/** The size of the members this reader knows: 4 + 8 + 1 + 4 + 32 + 1 + 8 + 8. */
-const SIGNING_HEAD_KNOWN = 66;
-
-/**
- * The head from its packed bytes: one byte, the size of the members that
- * follow (66 today; more once the record gains members, which are passed
- * over), then the members, and nothing after them: later members are
- * covered by the size growing, so bytes beyond the size it states are not
- * a head. Throws on bytes that are not one, and on a head
- * that contradicts itself: an index that does not name its block under its
- * own head (`namedBlock`), or an id that does not begin with its block's
- * number (most significant byte first, as every block's id does).
- */
-export const readSigningHead = (packed: Uint8Array): SigningHead => {
-    const NOT_ONE = "not a packed signing head";
-    if (packed.length < 1 || packed[0] < SIGNING_HEAD_KNOWN || packed.length !== 1 + packed[0]) throw new Error(NOT_ONE);
-    const view = viewOf(packed.subarray(1));
-    const final = view.getUint8(49);
-    if (final > 1) throw new Error(NOT_ONE);
-    const head = {
-        headNum: view.getUint32(0, true),
-        headTime: view.getBigInt64(4, true),
-        refBlockIndex: view.getUint8(12),
-        refBlockNum: view.getUint32(13, true),
-        refBlockId: packed.slice(18, 50),
-        isFinal: final === 1,
-        claimGasLimit: view.getBigUint64(50, true),
-        claimGasSetup: view.getBigUint64(58, true),
-    };
-    if (namedBlock(head.headNum, head.refBlockIndex) !== head.refBlockNum) throw new Error("a signing head whose index does not name its block");
-    if (view.getUint32(17, false) !== head.refBlockNum) throw new Error("a signing head whose block's id does not begin with its number");
-    return head;
-};
-
-// ---- the id of verify code (section 5) ----
-
-/** The hash of code: SHA-256 of its bytes as they are stored, which is the module COMPRESSED (the id does not look inside). */
 export const codeHash = (code: Uint8Array): Promise<Uint8Array> => sha256(code);
-
-/** The id of code: the first 8 bytes of its hash, in order. A claim's `verifier` is one. Never build one into a program: it changes whenever the code is rebuilt. */
-export const codeId = (hash: Uint8Array): Uint8Array => {
-    if (hash.length !== 32) throw new RangeError("a code hash is 32 bytes");
-    return hash.slice(0, 8);
-};
-
-/** An id as it is written (in JSON, a claim's `verifier`): 16 hex digits, the first 16 of the code's hash. */
-export const codeIdHex = (id: Uint8Array): string => {
-    if (id.length !== 8) throw new RangeError("a code id is 8 bytes");
-    return Array.from(id, (byte) => byte.toString(16).padStart(2, "0")).join("");
-};
-
-/** The 8 bytes of an id from its 16 hex digits (either case). */
-export const codeIdOfHex = (text: string): Uint8Array => {
-    if (!/^[0-9a-fA-F]{16}$/.test(text)) throw new RangeError("a code id is 16 hex digits");
-    return Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-};
-
-/**
- * The node's rule when code is stored, for a page that wants to know
- * beforehand: `bound` is the whole hash the node first saw this code's id
- * with (null: the id is free), `put` the hash of the code being stored. An
- * id is bound for good: the same code again is accepted, other code is
- * refused for ever, and the id of 8 zero bytes (a claim that names no code)
- * is refused. What the id is bound to afterwards is in `bound`.
- */
-export const bindCode = (bound: Uint8Array | null, put: Uint8Array): { accepted: boolean; bound: Uint8Array | null } => {
-    if (codeId(put).every((byte) => byte === 0)) return { accepted: false, bound };
-    if (bound === null) return { accepted: true, bound: put };
-    return { accepted: same(bound, put), bound };
-};

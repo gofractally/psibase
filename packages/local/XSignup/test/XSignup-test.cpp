@@ -541,7 +541,8 @@ TEST_CASE("x-signup: encrypted account lists")
 // (doc/consensus/claims-build.md, 3.5, "Who moves to it"). Its checker is
 // the account the table of verifiers names for the key's type; what checks
 // the signature is the code that account holds when the write is answered,
-// asked by its id (`psibase::checkerId`, then `psibase::checkerAccepts`).
+// asked by its hash (`psibase::checkerHash`, then
+// `psibase::checkerAccepts`).
 //
 // WRITTEN, NOT BUILT OR RUN: the first whole build runs it. It passes only
 // on the Rust tester: the node program written in C++ refuses the value 3
@@ -592,10 +593,10 @@ TEST_CASE("x-signup: a list is written only where the code the key's checker hol
       CHECK(stored().version == 1);
    }
 
-   // THE ID IS READ WHEN THE WRITE IS ANSWERED: the checker's account is
+   // THE HASH IS READ WHEN THE WRITE IS ANSWERED: the checker's account is
    // given other code, which answers every signature `false` and does not
    // abort (CheckerStub, packages/psibase_tests). The signature is the
-   // key's, and it is that code which is asked now. (The faults: an id
+   // key's, and it is that code which is asked now. (The faults: a hash
    // kept in the node's own data; a write stored because the code "did
    // not abort".)
    const auto          checker = requireVerifierFor(guest.keyBytes());
@@ -613,7 +614,7 @@ TEST_CASE("x-signup: a list is written only where the code the key's checker hol
 
    // A CHECKER ACCOUNT THAT HOLDS NO CODE: the account lets go of its
    // code. The write is refused in words, and nothing is asked. (The
-   // fault: a write that asks the id of an account without code.)
+   // fault: a write that asks the hash of an account without code.)
    {
       expect(f.t.pushTransaction(
           f.t.makeTransaction({setCode.setCode(checker, 0, 0, 0, std::vector<char>{})})));

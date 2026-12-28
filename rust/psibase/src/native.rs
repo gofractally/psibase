@@ -895,3 +895,26 @@ pub fn export_handles(handles: &[&KvHandle]) {
     let packed = psio::to_pssz(&numbers);
     unsafe { native_raw::exportHandles(packed.as_ptr(), packed.len() as u32) }
 }
+
+/// The accounts the current execution has called so far in its own run
+/// mode, the lowest number first: the service that asks, the service a
+/// transaction's actions were handed to, and every service that any of
+/// them called with no flag. Not a service that was only called in
+/// another run mode (RPC, callback), and not code that was asked by its
+/// hash. At most 64 names.
+///
+/// Privileged services only: any other caller fails with
+/// `getCalledServices requires privileges`. The answer is the node's own
+/// count (doc/consensus/service-count.md), so it is the same on every
+/// node that runs the transaction.
+pub fn get_called_services() -> Vec<crate::AccountNumber> {
+    // (64 names is the most an execution holds: the ceiling of the
+    // chain's limit and of the node's bound)
+    let mut names = [0u8; 512];
+    let size =
+        unsafe { native_raw::getCalledServices(names.as_mut_ptr(), names.len() as i32) } as usize;
+    names[..size.min(names.len())]
+        .chunks_exact(8)
+        .map(|name| crate::AccountNumber::new(u64::from_le_bytes(name.try_into().unwrap())))
+        .collect()
+}

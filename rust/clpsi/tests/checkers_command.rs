@@ -2,10 +2,10 @@
 //! says where it prints nothing, and how it ends (gofractally/psibase#3275).
 //!
 //! The command reads the node's list of key checkers (`GET
-//! /common/checkers`) and shows it to a person, or gives a script the id
-//! one checker account holds now. Each run here is the program itself,
-//! started with a home that does not exist, against a node of this test's
-//! that answers every request with the same bytes.
+//! /common/checkers`) and shows it to a person, or gives a script the hash
+//! of the code one checker account holds now. Each run here is the program
+//! itself, started with a home that does not exist, against a node of this
+//! test's that answers every request with the same bytes.
 //!
 //! What it does NOT show: the request itself (its path, its host, that no
 //! token goes with it). The command asks with the one request a signing
@@ -18,24 +18,25 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use psibase::{AccountNumber, VERIFY_384, VERIFY_K1, VERIFY_R1};
+use psibase::{AccountNumber, VERIFY_K1, VERIFY_R1};
 
 const CLPSI: &str = env!("CARGO_BIN_EXE_clpsi");
 
 /// An entry of the node's list as the packer writes it: the checker
-/// account's number, then the 8 bytes of the id of the code it holds.
-#[derive(Debug, Clone, Copy, psio::PsszPack, psio::PsszUnpack)]
+/// account's number, then the 32 bytes of the hash of the code it holds:
+/// 40 bytes, and nothing between two entries.
+#[derive(Debug, Clone, Copy, psio::PsszPack)]
 #[psio(definition_will_not_change)]
 #[allow(non_snake_case)]
 struct Entry {
     account: AccountNumber,
-    codeId: [u8; 8],
+    codeHash: [u8; 32],
 }
 
-fn holds(account: AccountNumber, id: [u8; 8]) -> Entry {
+fn holds(account: AccountNumber, hash: [u8; 32]) -> Entry {
     Entry {
         account,
-        codeId: id,
+        codeHash: hash,
     }
 }
 
@@ -150,13 +151,36 @@ fn clpsi(home: &Path, args: &[&str]) -> Ran {
     )
 }
 
-const R1_HOLDS: [u8; 8] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
-const K1_HOLDS: [u8; 8] = [0x5a, 0x0f, 0x3c, 0x2b, 0x9e, 0x7d, 0x18, 0x46];
-const ANOTHER_HOLDS: [u8; 8] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xff];
+/// Three made-up hashes, each with its 64 hex digits as a person reads
+/// them: the 32 bytes in their order.
+const R1_HOLDS: [u8; 32] = [
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+];
+const R1_HOLDS_HEX: &str = "0123456789abcdef1032547698badcfe00112233445566778899aabbccddeeff";
+const K1_HOLDS: [u8; 32] = [
+    0x5a, 0x0f, 0x3c, 0x2b, 0x9e, 0x7d, 0x18, 0x46, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18,
+    0x29, 0x3a, 0x4b, 0x5c, 0x6d, 0x7e, 0x8f, 0x90, 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0x60, 0x71,
+];
+const K1_HOLDS_HEX: &str = "5a0f3c2b9e7d1846a1b2c3d4e5f60718293a4b5c6d7e8f900a1b2c3d4e5f6071";
+const ANOTHER_HOLDS: [u8; 32] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xff, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
+    0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0,
+];
+const ANOTHER_HOLDS_HEX: &str = "00112233445566fffedcba98765432100f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+/// A hash whose first eight bytes are zero and whose other bytes are not:
+/// the made-up one of doc/consensus/vectors/checkers.json's case of that
+/// name.
+const ZERO_FIRST: [u8; 32] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04, 0x39,
+    0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a, 0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11,
+];
+const ZERO_FIRST_HEX: &str = "00000000000000009d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
 
 /// A number that is no name's code: its text is `#kbcdefghijkia` (the top
-/// four bits, then twelve times five, in base32). As an account: one this
-/// terminal has no name for. As an id: these 8 bytes, the low one first.
+/// four bits, then twelve times five, in base32): an account this terminal
+/// has no name for.
 const NO_NAMES_NUMBER: u64 = 0xA088_6429_8E84_A900;
 
 fn three_checkers() -> Vec<u8> {
@@ -169,30 +193,32 @@ fn three_checkers() -> Vec<u8> {
 
 /// THE LIST IS PRINTED AS THE NODE GAVE IT: one line for each entry, in the
 /// list's order: the account's text (a name, or the text of the number of
-/// an account that has none here), a space, and the id as 16 lowercase hex
-/// digits, ITS 8 BYTES IN THEIR ORDER. THE FAULT: the id printed as the
-/// number its bytes make (the digits of the bytes in reverse).
+/// an account that has none here), a space, and the hash as 64 lowercase
+/// hex digits, ITS 32 BYTES IN THEIR ORDER. THE FAULT: the hash's bytes
+/// printed in reverse.
 #[test]
-fn the_list_is_printed_a_line_for_each_entry_with_the_ids_bytes_in_their_order() {
+fn the_list_is_printed_a_line_for_each_entry_with_the_hashs_bytes_in_their_order() {
     let home = NoHome::of("list");
     let node = node_answering(three_checkers());
     assert_eq!(
         clpsi(&home.0, &["-a", &node.address, "checkers"]),
         ran(
             0,
-            "verify-r1 0123456789abcdef\nverify-k1 5a0f3c2b9e7d1846\n#kbcdefghijkia 00112233445566ff\n",
+            &format!(
+                "verify-r1 {R1_HOLDS_HEX}\nverify-k1 {K1_HOLDS_HEX}\n#kbcdefghijkia {ANOTHER_HOLDS_HEX}\n"
+            ),
             ""
         )
     );
 }
 
-/// ONE ACCOUNT'S ID, ALONE ON ITS LINE: the 16 hex digits of the entry of
-/// the account that was typed, by its name or by the text of its number.
-/// THE FAULT: the id's bytes in reverse; a text that is no NAME taken for
-/// no account at all.
+/// ONE ACCOUNT'S HASH, ALONE ON ITS LINE: the 64 hex digits of the entry
+/// of the account that was typed, by its name or by the text of its
+/// number. THE FAULT: the hash's bytes in reverse; a text that is no NAME
+/// taken for no account at all.
 #[test]
-fn one_accounts_id_is_printed_alone_whether_the_account_is_typed_as_a_name_or_as_its_numbers_text()
-{
+fn one_accounts_hash_is_printed_alone_whether_the_account_is_typed_as_a_name_or_as_its_numbers_text(
+) {
     let home = NoHome::of("one");
     let node = node_answering(three_checkers());
     assert_eq!(
@@ -204,75 +230,42 @@ fn one_accounts_id_is_printed_alone_whether_the_account_is_typed_as_a_name_or_as
             ),
         ],
         [
-            ran(0, "5a0f3c2b9e7d1846\n", ""),
-            ran(0, "00112233445566ff\n", ""),
+            ran(0, &format!("{K1_HOLDS_HEX}\n"), ""),
+            ran(0, &format!("{ANOTHER_HOLDS_HEX}\n"), ""),
         ]
     );
 }
 
-/// AN ID AS THE TEXT OF AN ACCOUNT (`--as-account-text`): the id's 8 bytes
-/// read as a LITTLE-ENDIAN number and written as the names library writes
-/// an account's number: a name where the number is a name's code; `#` and
-/// 13 characters where it is none; `+n` after it where the id's first byte
-/// is not zero. And each text READS BACK, through the names library, to
-/// the same 8 bytes. THE FAULT: the bytes read as a big-endian number.
+/// A HASH THAT BEGINS WITH EIGHT ZERO BYTES IS A HASH LIKE ANY OTHER: no
+/// part of a hash is read by itself. Its account holds code: the hash is
+/// printed whole, in the list and alone. THE FAULT: the first eight bytes
+/// looked at by themselves, and such an account said to hold no code.
 #[test]
-fn an_id_as_an_accounts_text_is_its_bytes_as_a_little_endian_number_and_reads_back() {
-    let home = NoHome::of("text");
-    let a_names = AccountNumber::from_exact("alice")
-        .unwrap()
-        .value
-        .to_le_bytes();
-    let no_names = NO_NAMES_NUMBER.to_le_bytes();
-    let with_a_first_byte = (NO_NAMES_NUMBER + 70).to_le_bytes();
+fn a_hash_that_begins_with_eight_zero_bytes_is_printed_whole_as_any_other() {
+    let home = NoHome::of("zerofirst");
     let node = node_answering(the_list(&[
-        holds(VERIFY_K1, a_names),
-        holds(VERIFY_R1, no_names),
-        holds(VERIFY_384, with_a_first_byte),
+        holds(VERIFY_R1, ZERO_FIRST),
+        holds(VERIFY_K1, K1_HOLDS),
     ]));
-    let text_of = |account: &str| {
-        let (code, printed, said) = clpsi(
-            &home.0,
-            &[
-                "-a",
-                &node.address,
-                "checkers",
-                account,
-                "--as-account-text",
-            ],
-        );
-        let back = AccountNumber::from_exact(printed.trim_end_matches('\n'))
-            .ok()
-            .map(|number| number.value.to_le_bytes());
-        (code, printed, said, back)
-    };
     assert_eq!(
         [
-            text_of("verify-k1"),
-            text_of("verify-r1"),
-            text_of("verify-384")
+            clpsi(&home.0, &["-a", &node.address, "checkers"]),
+            clpsi(&home.0, &["-a", &node.address, "checkers", "verify-r1"]),
         ],
         [
-            (Some(0), "alice\n".to_string(), String::new(), Some(a_names)),
-            (
-                Some(0),
-                "#kbcdefghijkia\n".to_string(),
-                String::new(),
-                Some(no_names)
+            ran(
+                0,
+                &format!("verify-r1 {ZERO_FIRST_HEX}\nverify-k1 {K1_HOLDS_HEX}\n"),
+                ""
             ),
-            (
-                Some(0),
-                "#kbcdefghijkia+70\n".to_string(),
-                String::new(),
-                Some(with_a_first_byte)
-            ),
+            ran(0, &format!("{ZERO_FIRST_HEX}\n"), ""),
         ]
     );
 }
 
 /// AN ACCOUNT THE LIST HAS NO ENTRY FOR: nothing is printed, the run fails
 /// and says so. THE FAULT: nothing printed and the run a success (a script
-/// would take the empty text for an id).
+/// would take the empty text for a hash).
 #[test]
 fn an_account_with_no_entry_is_refused_in_words_and_the_run_fails() {
     let home = NoHome::of("none");
@@ -312,73 +305,50 @@ fn the_empty_list_is_an_answer_nothing_is_printed_and_the_run_succeeds() {
     );
 }
 
-/// AN ID OF 8 ZERO BYTES names no code: the account holds none, and that
-/// is said; no id is printed, in either form, and the run fails. THE
-/// FAULT: 16 zeros printed (or, as an account's text, an empty line).
+/// A LIST A SIGNING WOULD REFUSE IS REFUSED WHOLE, in the words of the one
+/// reader of the list, for the list and for one account alike: bytes that
+/// are no whole number of entries; an entry whose hash is 32 zero bytes,
+/// which name no code; an account listed twice. Nothing of such a list is
+/// printed, not the entries before the fault and not the hash of another
+/// account, and the run fails. THE FAULT: a list that cannot be gone by
+/// taken for the empty one (nothing printed and a success; "no entry" said
+/// of an account the node lists).
 #[test]
-fn an_account_whose_id_is_8_zero_bytes_holds_no_code_and_the_run_fails() {
-    let home = NoHome::of("zero");
-    let node = node_answering(the_list(&[
-        holds(VERIFY_R1, R1_HOLDS),
-        holds(VERIFY_K1, [0; 8]),
-    ]));
+fn a_list_a_signing_would_refuse_is_refused_whole_in_the_readers_words() {
+    let home = NoHome::of("refused");
+    let bytes = Some("application/octet-stream");
+    let short = psio::to_pssz(&vec![holds(VERIFY_K1, K1_HOLDS)])[..39].to_vec();
+    let nodes = [
+        node_answering(reply("200 OK", bytes, &short)),
+        node_answering(the_list(&[
+            holds(VERIFY_R1, R1_HOLDS),
+            holds(VERIFY_K1, [0; 32]),
+        ])),
+        node_answering(the_list(&[
+            holds(VERIFY_R1, R1_HOLDS),
+            holds(VERIFY_R1, K1_HOLDS),
+        ])),
+    ];
+    let runs: Vec<[Ran; 2]> = nodes
+        .iter()
+        .map(|node| {
+            [
+                clpsi(&home.0, &["-a", &node.address, "checkers"]),
+                clpsi(&home.0, &["-a", &node.address, "checkers", "verify-r1"]),
+            ]
+        })
+        .collect();
+    let refused = |why: &str| {
+        let said = format!("clpsi: the node's list of key checkers is refused: {why}\n");
+        [ran(1, "", &said), ran(1, "", &said)]
+    };
     assert_eq!(
-        [
-            clpsi(&home.0, &["-a", &node.address, "checkers", "verify-k1"]),
-            clpsi(
-                &home.0,
-                &[
-                    "-a",
-                    &node.address,
-                    "checkers",
-                    "verify-k1",
-                    "--as-account-text"
-                ]
-            ),
-        ],
-        [
-            ran(1, "", "clpsi: verify-k1 holds no code\n"),
-            ran(1, "", "clpsi: verify-k1 holds no code\n"),
+        runs,
+        vec![
+            refused("its 39 bytes are no whole number of 40-byte entries"),
+            refused("the hash it gives `verify-k1` is 32 zero bytes, which name no code"),
+            refused("it lists `verify-r1` twice"),
         ]
-    );
-}
-
-/// AN ACCOUNT LISTED TWICE has no one id: it is refused, and the first of
-/// the two is not taken. THE FAULT: the first entry's id printed.
-#[test]
-fn an_account_listed_twice_is_refused_and_the_first_is_not_taken() {
-    let home = NoHome::of("twice");
-    let node = node_answering(the_list(&[
-        holds(VERIFY_R1, R1_HOLDS),
-        holds(VERIFY_R1, K1_HOLDS),
-    ]));
-    assert_eq!(
-        clpsi(&home.0, &["-a", &node.address, "checkers", "verify-r1"]),
-        ran(
-            1,
-            "",
-            "clpsi: the node's list of key checkers holds verify-r1 twice\n"
-        )
-    );
-}
-
-/// BYTES THAT ARE NO LIST (no whole number of entries) are refused, for
-/// the list and for one account alike. THE FAULT: bytes that cannot be
-/// read taken for the empty list (nothing printed and a success; or "no
-/// entry" said of an account the node may well list).
-#[test]
-fn bytes_that_are_no_list_are_refused_as_that() {
-    let home = NoHome::of("nolist");
-    let fifteen = psio::to_pssz(&vec![holds(VERIFY_K1, K1_HOLDS)])[..15].to_vec();
-    let node = node_answering(reply("200 OK", Some("application/octet-stream"), &fifteen));
-    let no_list =
-        "clpsi: the node's list of key checkers is not a list: its 15 bytes are not 16 for each checker\n";
-    assert_eq!(
-        [
-            clpsi(&home.0, &["-a", &node.address, "checkers"]),
-            clpsi(&home.0, &["-a", &node.address, "checkers", "verify-k1"]),
-        ],
-        [ran(1, "", no_list), ran(1, "", no_list)]
     );
 }
 
@@ -475,22 +445,6 @@ fn with_no_node_named_the_run_fails_and_says_how_one_is_named() {
     );
 }
 
-/// THE OPTION FOR AN ACCOUNT'S TEXT IS FOR ONE ACCOUNT'S ID: without an
-/// account the run is refused as a command that cannot be run (the
-/// arguments' own refusal, exit 2), and no list is printed with it. THE
-/// FAULT: the option taken with no account, and the list printed as if it
-/// had not been given.
-#[test]
-fn the_option_for_an_accounts_text_is_refused_where_no_account_is_typed() {
-    let home = NoHome::of("option");
-    let node = node_answering(three_checkers());
-    let (code, printed, _) = clpsi(
-        &home.0,
-        &["-a", &node.address, "checkers", "--as-account-text"],
-    );
-    assert_eq!((code, printed), (Some(2), String::new()));
-}
-
 /// THE COMMAND NEEDS NO HOME AND MAKES NONE: run with a home that does not
 /// exist, it prints the list, and the home does not exist afterwards (no
 /// session written down, no vault, no broker, nothing kept). THE FAULT:
@@ -502,7 +456,7 @@ fn the_command_runs_with_no_home_and_leaves_none() {
     let node = node_answering(the_list(&[holds(VERIFY_K1, K1_HOLDS)]));
     let (code, printed, _) = clpsi(&home.0, &["-a", &node.address, "checkers"]);
     assert_eq!(
-        (code, printed.as_str(), home.0.exists()),
-        (Some(0), "verify-k1 5a0f3c2b9e7d1846\n", false)
+        (code, printed, home.0.exists()),
+        (Some(0), format!("verify-k1 {K1_HOLDS_HEX}\n"), false)
     );
 }

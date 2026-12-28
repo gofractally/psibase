@@ -28,12 +28,11 @@
 
 use crate::common::Scratch;
 use psibase::{
-    AccountNumber, Action, Claim, CodeByHashRow, CodeRow, DbId, GenesisActionData, GenesisService,
-    MethodNumber, SignedTransaction, Transaction,
+    AccountNumber, Action, Checksum256, Claim, CodeByHashRow, CodeRow, DbId, GenesisActionData,
+    GenesisService, MethodNumber, SignedTransaction, Transaction,
 };
 use psinode_native::block_context::{claim_work, BlockContext, ProofsChecked};
 use psinode_native::db::{ConstRevisionPtr, SharedDatabase};
-use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -140,13 +139,13 @@ fn native_remove(key: &[u8]) -> Vec<u8> {
     data
 }
 
-/// The transaction of these claims (the id of each claim's code, and its
-/// proof), which names the block of `slot` and states `budget`. Its one
+/// The transaction of these claims (the hash of each claim's code, and
+/// its proof), which names the block of `slot` and states `budget`. Its one
 /// action holds `script` for the chain's `transact` to run.
 pub fn claims_trx(
     slot: u8,
     budget: u16,
-    claims: &[(u64, Vec<u8>)],
+    claims: &[(Checksum256, Vec<u8>)],
     script: Option<Vec<u8>>,
 ) -> SignedTransaction {
     let mut data = Vec::new();
@@ -169,8 +168,8 @@ pub fn claims_trx(
         }],
         claims: claims
             .iter()
-            .map(|(id, _)| Claim {
-                service: AccountNumber::new(*id),
+            .map(|(code, _)| Claim {
+                verifier: *code,
                 rawData: b"a key".to_vec(),
             })
             .collect(),
@@ -191,7 +190,7 @@ pub fn claims_trx(
 pub fn keyed_claim_trx(
     slot: u8,
     budget: u16,
-    id: u64,
+    code: Checksum256,
     key: &[u8],
     proof: Vec<u8>,
 ) -> SignedTransaction {
@@ -207,7 +206,7 @@ pub fn keyed_claim_trx(
             ..Default::default()
         }],
         claims: vec![Claim {
-            service: AccountNumber::new(id),
+            verifier: code,
             rawData: key.to_vec(),
         }],
     };
@@ -223,10 +222,10 @@ pub fn row_of(module: &[u8]) -> CodeByHashRow {
     CodeByHashRow::of_module(module, 0, 0)
 }
 
-/// The id of a row's code, as the number its 8 bytes are: what a claim
-/// names its code by, and what code calls other code by.
-pub fn id_of(row: &CodeByHashRow) -> u64 {
-    u64::from_le_bytes(psibase::code_id(&row.codeHash))
+/// The hash of a row's code: what a claim names its code by, and what
+/// code calls other code by.
+pub fn hash_of(row: &CodeByHashRow) -> Checksum256 {
+    row.codeHash
 }
 
 /// A transaction with no claim that stores this row of code.
@@ -235,8 +234,7 @@ pub fn stores(row: &CodeByHashRow) -> SignedTransaction {
     claims_trx(0, 0, &[], Some(put))
 }
 
-/// A transaction with no claim that removes this row of code. (The binding
-/// of the code's id stays, as it does on every chain.)
+/// A transaction with no claim that removes this row of code.
 pub fn removes(row: &CodeByHashRow) -> SignedTransaction {
     claims_trx(0, 0, &[], Some(native_remove(&psio::to_key(&row.key()))))
 }
@@ -268,7 +266,7 @@ pub fn sets_proof_limits(limits: &psibase::WasmConfigRow) -> SignedTransaction {
 pub fn sets_pair(
     slot: u8,
     budget: u16,
-    signer: u64,
+    signer: Checksum256,
     record: &psibase::claim_gas::Record,
 ) -> SignedTransaction {
     let row = psibase::ClaimGasRow::of_record(record);
@@ -289,9 +287,21 @@ pub fn ample() -> u16 {
 
 /// A CHECKER: a module whose `called` is `body`. `mark` is in its bytes
 /// and nowhere in what it does: two checkers with one body and two marks
-/// are two codes, with two ids. At address 0 its memory holds the byte 01,
-/// then 00. Its arguments are placed at 1024.
+/// are two codes, with two hashes. At address 0 its memory holds the byte
+/// 01, then 00. Its arguments are placed at 1024.
 pub fn checker(mark: u32, body: &str) -> Vec<u8> {
+    checker_that_calls(mark, None, body)
+}
+
+/// [`checker`], with the hash of the code it calls in its memory: the 32
+/// bytes at 992, which end where its arguments begin. So the bytes from
+/// 992 on are an action's data that names `callee` and hands it what this
+/// code was handed ([`call_of`]).
+fn checker_that_calls(mark: u32, callee: Option<&Checksum256>, body: &str) -> Vec<u8> {
+    let callee = callee.map_or(String::new(), |hash| {
+        let bytes: String = hash.iter().map(|byte| format!("\\{byte:02x}")).collect();
+        format!("(data (i32.const 992) \"{bytes}\")")
+    });
     wat::parse_str(format!(
         r#"(module
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
@@ -300,6 +310,7 @@ pub fn checker(mark: u32, body: &str) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 0) "\01\00")
   (data (i32.const 64) "mark {mark}")
+  {callee}
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "called")
     (param $sender i64) (param $service i64) (param $method i64)
@@ -314,48 +325,48 @@ pub const ACCEPT: &str = "(call $setRetval (i32.const 0) (i32.const 1))";
 /// How a checker answers no: it returns the one byte 00.
 pub const REFUSE: &str = "(call $setRetval (i32.const 1) (i32.const 1))";
 
-/// `call` of the code `callee` names, as the caller itself, with the
-/// caller's own method and arguments: the size of the answer, of which up
-/// to 16 bytes are at 512.
-fn call_of(callee: u64) -> String {
-    format!(
-        "(call $call (local.get $service) (i64.const {}) (local.get $method) \
-         (local.get $args) (local.get $len) (i64.const 0) (i32.const 512) (i32.const 16))",
-        callee as i64
-    )
-}
+/// `call` of the code whose hash a checker has at 992
+/// ([`checker_that_calls`]), as verify code calls code: an action with no
+/// sender and no service, the caller's own method, and as its data the
+/// callee's hash and then the caller's own arguments. The size of the
+/// answer, of which up to 16 bytes are at 512.
+const CALL: &str = "(call $call (i64.const 0) (i64.const 0) (local.get $method) \
+     (i32.const 992) (i32.add (local.get $len) (i32.const 32)) \
+     (i64.const 0) (i32.const 512) (i32.const 16))";
 
 /// A checker that calls `callee` with what it was handed and then accepts,
 /// whatever the callee answered.
-pub fn calls(mark: u32, callee: u64) -> Vec<u8> {
-    checker(mark, &format!("(drop {}) {ACCEPT}", call_of(callee)))
+pub fn calls(mark: u32, callee: Checksum256) -> Vec<u8> {
+    checker_that_calls(mark, Some(&callee), &format!("(drop {CALL}) {ACCEPT}"))
 }
 
 /// A checker that calls `callee` `times` times with what it was handed,
 /// one call after the other, and then accepts: the shape of a checker that
 /// has one key checker look at each of several signatures. It calls ONE
 /// other code, however often.
-pub fn calls_often(mark: u32, callee: u64, times: usize) -> Vec<u8> {
-    let calls = format!("(drop {})", call_of(callee)).repeat(times);
-    checker(mark, &format!("{calls} {ACCEPT}"))
+pub fn calls_often(mark: u32, callee: Checksum256, times: usize) -> Vec<u8> {
+    let calls = format!("(drop {CALL})").repeat(times);
+    checker_that_calls(mark, Some(&callee), &format!("{calls} {ACCEPT}"))
 }
 
 /// A checker that calls `callee` with what it was handed and answers what
 /// the callee answered: it accepts exactly where the callee returns 01.
-pub fn relays(mark: u32, callee: u64) -> Vec<u8> {
-    checker(
+pub fn relays(mark: u32, callee: Checksum256) -> Vec<u8> {
+    checker_that_calls(
         mark,
-        &format!(
-            "(call $setRetval (i32.const 512) (i32.wrap_i64 {}))",
-            call_of(callee)
-        ),
+        Some(&callee),
+        &format!("(call $setRetval (i32.const 512) (i32.wrap_i64 {CALL}))"),
     )
 }
 
-/// A checker that calls ITS OWN ID until `depth` calls are open one inside
-/// another, and accepts. It is one code and one instance: the count of the
-/// calls it has made is in its memory, at 600. Its run calls no OTHER
-/// code, and draws the setup of none.
+/// A checker that calls ITS OWN HASH until `depth` calls are open one
+/// inside another, and accepts. CODE CANNOT KNOW ITS OWN HASH: this one is
+/// handed it, as the last 32 bytes of its arguments (of a packed
+/// `VerifyArgs`, the last 32 bytes of the proof: [`proof_of_own_hash`]),
+/// and hands it on, as the callee's hash and once more as the callee's
+/// arguments. It is one code and one instance: the count of the calls it
+/// has made is in its memory, at 600. Its run calls no OTHER code, and
+/// draws the setup of none.
 pub fn calls_itself(mark: u32, depth: u32) -> Vec<u8> {
     checker(
         mark,
@@ -364,12 +375,22 @@ pub fn calls_itself(mark: u32, depth: u32) -> Vec<u8> {
                (then
                  (i32.store (i32.const 600)
                    (i32.add (i32.load (i32.const 600)) (i32.const 1)))
-                 (drop (call $call (local.get $service) (local.get $service)
-                   (local.get $method) (i32.const 0) (i32.const 0)
+                 (memory.copy (i32.const 700)
+                   (i32.sub (i32.add (local.get $args) (local.get $len)) (i32.const 32))
+                   (i32.const 32))
+                 (memory.copy (i32.const 732) (i32.const 700) (i32.const 32))
+                 (drop (call $call (i64.const 0) (i64.const 0)
+                   (local.get $method) (i32.const 700) (i32.const 64)
                    (i64.const 0) (i32.const 512) (i32.const 16)))))
              {ACCEPT}"
         ),
     )
+}
+
+/// The proof of a claim that names the code of `row`, where that code is
+/// to call itself ([`calls_itself`]): the code's own hash.
+pub fn proof_of_own_hash(row: &CodeByHashRow) -> Vec<u8> {
+    row.codeHash.to_vec()
 }
 
 /// A CHECKER THAT GROWS ITS MEMORY: by `before` pages, then (where
@@ -378,16 +399,15 @@ pub fn calls_itself(mark: u32, depth: u32) -> Vec<u8> {
 /// with one page. NOTHING IN IT LOOKS AT WHAT A GROW ANSWERED, nor at what
 /// the call answered: on a node that answered a grow with -1 where another
 /// node ended the run, this checker would go on and accept.
-pub fn grows(mark: u32, before: u32, callee: Option<u64>, after: u32) -> Vec<u8> {
+pub fn grows(mark: u32, before: u32, callee: Option<Checksum256>, after: u32) -> Vec<u8> {
     let grow = |pages: u32| match pages {
         0 => String::new(),
         pages => format!("(drop (memory.grow (i32.const {pages})))"),
     };
-    let call = callee.map_or(String::new(), |callee| {
-        format!("(drop {})", call_of(callee))
-    });
-    checker(
+    let call = callee.map_or(String::new(), |_| format!("(drop {CALL})"));
+    checker_that_calls(
         mark,
+        callee.as_ref(),
         &format!("{} {call} {} {ACCEPT}", grow(before), grow(after)),
     )
 }
@@ -773,37 +793,6 @@ impl Node {
                 .unwrap();
         }
     }
-
-    /// ANOTHER FORK, WRITTEN BY THE NODE'S OWN HAND: a state on top of
-    /// `base` with these rows of the native database put (`Some`) or
-    /// removed, by no transaction. It is how a state is had that no
-    /// transaction of one chain makes (a binding of an id of code is for
-    /// good on one chain; on another fork the same id can name other
-    /// code).
-    pub fn hand(
-        &self,
-        base: &ConstRevisionPtr,
-        writes: &[(Vec<u8>, Option<Vec<u8>>)],
-    ) -> ConstRevisionPtr {
-        let bc = BlockContext::new(
-            &self.system_context,
-            base.clone(),
-            self.db.writer().clone(),
-            true,
-        )
-        .unwrap();
-        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
-        for (key, value) in writes {
-            match value {
-                Some(value) => bc.db.kv_put_raw(DbId::Native, key, value).unwrap(),
-                None => bc.db.kv_remove_raw(DbId::Native, key).unwrap(),
-            }
-        }
-        let (revision, _) = bc
-            .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
-            .unwrap();
-        revision
-    }
 }
 
 /// Which of a node's two paths the blocks of a [`Pair`] take.
@@ -886,7 +875,7 @@ impl Pair {
         let trx = claims_trx(
             pair.slot(),
             ample(),
-            &[(id_of(&direct), b"the pair's own".to_vec())],
+            &[(hash_of(&direct), b"the pair's own".to_vec())],
             None,
         );
         let (token, ended) = pair.pre_check(&trx);

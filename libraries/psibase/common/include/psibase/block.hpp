@@ -95,13 +95,25 @@ namespace psibase
 
    struct Claim
    {
-      AccountNumber     service;
+      // THE CODE THAT CHECKS THE CLAIM, BY THE HASH OF ITS CODE AS IT IS
+      // STORED: all 32 bytes (doc/consensus/claims-build.md, H.2). For a
+      // transaction's claim, code the chain holds; for a producer's, code
+      // the consensus record lists. 32 zero bytes name no code. No part of
+      // the 32 bytes is read by itself, and they are never an account's
+      // number. Rust: psibase::Claim::verifier.
+      Checksum256       verifier = {};
       std::vector<char> rawData;
-      friend bool       operator==(const Claim&, const Claim&) = default;
-      PSIO_REFLECT(Claim, service, rawData)
+
+      // Whether the claim names no code: its 32 bytes are zero. A producer
+      // without a key has such a claim, with the empty proof; a
+      // transaction's is refused. Rust: psibase::Claim::names_no_code.
+      bool namesNoCode() const { return verifier == Checksum256{}; }
+
+      friend bool operator==(const Claim&, const Claim&) = default;
+      PSIO_REFLECT(Claim, verifier, rawData)
    };
 
-   // A claim that names no service (service 0: what a producer without a
+   // A claim that names no code (32 zero bytes: what a producer without a
    // key has in the producers' set) has exactly the empty proof
    // (doc/consensus/header-v2.md, section 4, L4): no service is asked,
    // and a proof of one byte or more is refused with this, wherever a
@@ -395,9 +407,11 @@ namespace psibase
       //
       // Set: by one signature, the sum of the signatures that the producers
       // named by a bitmap each made of the same bytes
-      // (AggregateCommitInfo), checked by this verify service with one call
-      // (`verifyAgg`: one signature against several keys). Every producer's
-      // finalityClaim() then names this service.
+      // (AggregateCommitInfo), checked by the listed code of this hash with
+      // one call (`verifyAgg`: one signature against several keys): the
+      // bare 32 bytes, as a claim names its code
+      // (doc/consensus/claims-build.md, H.2). Every producer's
+      // finalityClaim() then names this code.
       //
       // It belongs to the consensus, with the producers and the algorithm:
       // a change of it is a change of consensus like any other, through
@@ -406,8 +420,8 @@ namespace psibase
       //
       // A trailing optional: a consensus without it has the bytes and the
       // hash that it had before the member existed.
-      std::optional<AccountNumber> aggregateFinality;
-      friend bool                  operator==(const Consensus&, const Consensus&) = default;
+      std::optional<Checksum256> aggregateFinality;
+      friend bool                operator==(const Consensus&, const Consensus&) = default;
       PSIO_REFLECT(Consensus, data, services, wasmConfig, aggregateFinality)
    };
 

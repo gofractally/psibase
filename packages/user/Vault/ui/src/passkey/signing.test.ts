@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "./account-keys";
-import { FILE_HEADS, HOST_CHECKERS, fromHex, headOfCase, idOfCode, packCheckers, toHex } from "./new-form.testkit";
+import { FILE_HEAD, FILE_HEADS, HOST_CHECKERS, fromHex, hashOfCode, headOfCase, packCheckers, toHex } from "./new-form.testkit";
 import { askCheckers, askHead, cannotSignHere, claimChecker, noNewPasskey } from "./signing";
 
 // THE SIGNING HEAD AS THE PAGE ASKS FOR IT (doc/consensus/claims.md, section 8): `GET /common/tapos/head` answers
@@ -59,7 +59,7 @@ describe("which code checks a key now, asked by the page", () => {
     it("reads the host's list, entry by entry in its order, from the bytes it answers; asked of this page's own host, once, as bytes, and never a cache", async () => {
         const asked: unknown[][] = [];
         host(packCheckers(HOST_CHECKERS), 200, asked);
-        expect((await askCheckers()).map((c) => [c.account, toHex(c.codeId)])).toEqual(HOST_CHECKERS.map((c) => [c.account, toHex(c.codeId)]));
+        expect((await askCheckers()).map((c) => [c.account, toHex(c.codeHash)])).toEqual(HOST_CHECKERS.map((c) => [c.account, toHex(c.codeHash)]));
         expect(asked).toEqual([["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }]]);
     });
 
@@ -76,22 +76,22 @@ describe("which code checks a key now, asked by the page", () => {
     });
 });
 
-describe("the 8 bytes by which a claim names the checker of a key no auth service has stored", () => {
-    it("are the id, in the host's list, of the DEFAULT CHECKER ACCOUNT of the key's type: verify-k1 for secp256k1, verify-r1 for P-256", () => {
-        expect(toHex(claimChecker(HOST_CHECKERS, "secp256k1"))).toBe(toHex(idOfCode("the code verify-k1 holds")));
-        expect(toHex(claimChecker(HOST_CHECKERS, "secp256r1"))).toBe(toHex(idOfCode("the code verify-r1 holds")));
+describe("the 32 bytes by which a claim names the checker of a key no auth service has stored", () => {
+    it("are the hash, whole, that the host's list has for the DEFAULT CHECKER ACCOUNT of the key's type: verify-k1 for secp256k1, verify-r1 for P-256", () => {
+        expect(toHex(claimChecker(HOST_CHECKERS, "secp256k1"))).toBe(toHex(hashOfCode("the code verify-k1 holds")));
+        expect(toHex(claimChecker(HOST_CHECKERS, "secp256r1"))).toBe(toHex(hashOfCode("the code verify-r1 holds")));
     });
 
-    it("where the list has no entry for that account nothing stands in for it: neither another entry's id nor the account's number", () => {
+    it("where the list has no entry for that account nothing stands in for it: neither another entry's hash nor the account's number", () => {
         // (A chain whose list names verify-k1 and verify-r1 and no checker of P-384 keys; and a chain with no key checker.)
         expect(() => claimChecker(HOST_CHECKERS, "secp384r1")).toThrow(/^this chain cannot check that type of key$/);
         expect(() => claimChecker([], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
-        expect(() => claimChecker([{ account: accountNumber("verify-k1") + 1n, codeId: idOfCode("another's") }], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
+        expect(() => claimChecker([{ account: accountNumber("verify-k1") + 1n, codeHash: hashOfCode("another's") }], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
     });
 });
 
 // THE EARLY CHECK (gofractally/psibase#3275): before a passkey is made for a new account, the page asks whether this
-// network can check the account's key AT ALL. A check only: its answer is a code or nothing, never an id, and each
+// network can check the account's key AT ALL. A check only: its answer is a code or nothing, never a hash, and each
 // signing reads the list again by itself (signup.test.ts).
 describe("before a passkey is made: can this network check an account's key at all (`cannotSignHere`)", () => {
     /** A host that answers `bytes` with `status`, as bytes; `asked`: how often it was asked. */
@@ -128,6 +128,32 @@ describe("before a passkey is made: can this network check an account's key at a
         });
         said.push(await cannotSignHere(askCheckers));
         expect(said).toEqual(["no-answer", "no-answer", "no-answer"]);
+    });
+
+    // A ROAD THAT SIGNS ON THIS PAGE hands the check the reader of a head too (`headReader`, a file of its own): it is
+    // asked for at the check, and the check waits for it.
+    /** A reader of a head that comes, or does not; `times`: how often it was asked for. */
+    const reader = (comes: boolean) => {
+        const asked = { times: 0 };
+        const ask = async () => {
+            asked.times++;
+            if (!comes) throw new TypeError("Failed to fetch dynamically imported module");
+            return () => FILE_HEAD;
+        };
+        return { asked, ask };
+    };
+    it("WITH THE READER OF A HEAD HANDED IN: a list that can check the key and a reader that came, nothing stands in the way; the reader was asked for, once", async () => {
+        host(packCheckers(HOST_CHECKERS));
+        const { ask, asked } = reader(true);
+        expect([await cannotSignHere(askCheckers, ask), asked.times]).toEqual([undefined, 1]);
+    });
+    it("a reader that DID NOT COME is `no-answer`, though the list can check the key", async () => {
+        host(packCheckers(HOST_CHECKERS));
+        expect(await cannotSignHere(askCheckers, reader(false).ask)).toBe("no-answer");
+    });
+    it("a list that cannot check the key at all keeps ITS code where the reader did not come either: pressing again does not mend it", async () => {
+        host(packCheckers(without("verify-k1")));
+        expect(await cannotSignHere(askCheckers, reader(false).ask)).toBe("network-cannot");
     });
 });
 

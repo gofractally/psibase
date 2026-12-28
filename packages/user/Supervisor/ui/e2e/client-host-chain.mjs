@@ -36,6 +36,9 @@
 // THE BUILD FOLDER holds rust/rust-node-target/release/psinode-rs, rust/release/psibase and share/psibase/packages
 // (DevDefault with the Genesis package, so the network bills; XSignup, XIndex and XEvents for the node itself).
 //
+// THE SHARED LIBRARY'S BUILT ENTRY, common-lib's dist/tapos.js in this tree (the library's build makes it), is what
+// the node's head is read with: without it nothing is made or started.
+//
 // THE WALK, OR THE PROGRAM, IS GIVEN: PSIBASE_HOST, PSIBASE (the build's psibase), CHAIN_DIR (the chain's folder: its
 // socket, `psi-token`, and node.log, in which the node tells every request it answered: its loggers are set to debug
 // before its first start), PSIBASE_CA (the run CA's folder), NODE_EXTRA_CA_CERTS (that CA's certificate) and TMPDIR (a
@@ -59,7 +62,7 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Where a run folder is made, and the only beginning of a path this program removes. */
 const RUN_PREFIX = "/tmp/client-host-chain-";
@@ -93,9 +96,10 @@ const walkFile = path.join(here, "client-host.mjs");
 /** What is run on the chain, in words: the walk, or the program in its place. */
 const whatRuns = program ? "the program" : "the walk";
 const tools = { node: path.join(build, "rust/rust-node-target/release/psinode-rs"), psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages") };
-// The node's head is one packed record: it is read by the shared library's own reader, from its source, which imports
-// nothing (replay-modes.mjs beside this file takes it the same way).
-const { readSigningHead } = await import(new URL("../../../CommonApi/common/packages/common-lib/src/transaction-bytes.ts", import.meta.url).href);
+// The node's head is one packed record: it is read by the shared library's own reader, which is the format library's.
+// A plain node loads no source that takes the format library, so the reader comes from the library's BUILT entry
+// `./tapos` (replay-modes.mjs beside this file takes it the same way).
+const taposEntry = path.join(here, "../../../CommonApi/common/packages/common-lib/dist/tapos.js");
 
 // (Whatever is missing is said before anything is made or started.)
 const refuse = (why) => {
@@ -104,6 +108,11 @@ const refuse = (why) => {
 };
 const given = (name) => (process.env[name] ? [[name, process.env[name]]] : []);
 if (!/^[a-z][a-z0-9-]*\.localhost$/.test(host)) refuse(`PSIBASE_HOST is not one name under .localhost: ${host}`);
+// (The reader, before a chain is made for it: an entry that is not built, or that holds no reader, is said here and
+// not at the first head.)
+if (!fs.existsSync(taposEntry)) refuse(`the shared library's built entry is not there (the library's build makes it): ${taposEntry}`);
+const { readSigningHead } = await import(pathToFileURL(taposEntry).href);
+if (typeof readSigningHead !== "function") refuse(`the shared library's built entry holds no reader of a head: ${taposEntry}`);
 // (The walk's own inputs are looked at where the walk is run, and only there.)
 const walkNeeds = program ? [] : [...given("SHOP_PLUGIN"), ...given("VERIFY_WASM"), ...given("VERIFY_SCHEMA")];
 if (!program && !process.env.VERIFY_WASM !== !process.env.VERIFY_SCHEMA) refuse("VERIFY_WASM and VERIFY_SCHEMA are given together or not at all");

@@ -181,7 +181,7 @@ mod tests {
             )
         );
         let key = AnyPublicKey {
-            key: crate::Claim {
+            key: crate::ClaimKey {
                 service: crate::KeyType::Secp256r1.verifier(),
                 rawData: vec![1, 2, 3].into(),
             },

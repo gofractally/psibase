@@ -16,26 +16,31 @@
 // Nothing a person waits on comes after the head is read: a head read
 // before the passkey's sheet would be as old as the person was slow.
 //
-// THE CLAIM NAMES ITS CHECKER BY THE ID OF ITS CODE, never by an account
+// THE CLAIM NAMES ITS CHECKER BY THE HASH OF ITS CODE, never by an account
 // (doc/consensus/claims-build.md, 3.4; gofractally/psibase#3412): the chain
-// counts a claim for a key only where its 8 bytes are that id. The id is
-// the one the node's list holds, AT THIS SENDING, for the default checker
+// counts a claim for a key only where its 32 bytes are that hash. The hash
+// is the one the node's list holds, AT THIS SENDING, for the default checker
 // account of the key's type (the shared library's table and reader:
 // common-lib verifier.ts and checkers.ts). NOTHING OF A LIST IS KEPT: the
 // code an account holds may be replaced at any block, so every sending
-// asks again, and nothing here or in the page remembers an id. Where the
-// id cannot be had, nothing is built, signed or pushed, and it is said.
+// asks again, and nothing here or in the page remembers a hash. Where the
+// hash cannot be had, nothing is built, signed or pushed, and it is said.
 //
 // After a refusal, whatever it says (one that names another block than was
 // signed among them), nothing is signed again by itself: it is told, and
 // the person presses again.
 //
-// Nothing here reads `window`, and the page's wasm and its `fetch` are
-// handed in (src/lib/open-signup.ts), so that the order is held by a test
-// (test/producer-send.test.mjs).
+// Nothing here reads `window`, and the page's wasm, its `fetch` and the
+// reader of a head are handed in (src/lib/open-signup.ts), so that the
+// order is held by a test (test/producer-send.test.mjs). Of the shared
+// library's entry `./tapos` this module takes the types alone: the head's
+// reader is the format library's, which the test's plain `node` does not
+// load.
+import type { SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
+
 import { accountNumber } from "../../../../../user/CommonApi/common/packages/common-lib/src/account-number.ts";
 import { type Checker, cannotCheckHere, checkerOf } from "../../../../../user/CommonApi/common/packages/common-lib/src/checkers.ts";
-import { type SigningHead, readSigningHead, whatAKeySigns } from "../../../../../user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
+import { whatAKeySigns } from "../../../../../user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts";
 import { verifierFor } from "../../../../../user/CommonApi/common/packages/common-lib/src/verifier.ts";
 
 type Fetch = (address: string, init: { method: "GET"; cache: "no-store"; headers: { Accept: string } }) => Promise<Response>;
@@ -45,23 +50,24 @@ export const NO_HEAD = "This node's chain has no block yet: it has not been boot
 
 /**
  * The chain's signing head, asked now at `address` (`/common/tapos/head`,
- * packed bytes) and never of a cache. Each way it can fail is said in
- * words of its own.
+ * packed bytes) and never of a cache, and read by `read`: the one reader
+ * of a head (`readSigningHead` of the shared library's entry `./tapos`),
+ * which the page hands in. Each way it can fail is said in words of its own.
  */
-export const signingHead = async (ask: Fetch, address: string): Promise<SigningHead> => {
+export const signingHead = async (ask: Fetch, address: string, read: typeof readSigningHead): Promise<SigningHead> => {
     const reply = await ask(address, { method: "GET", cache: "no-store", headers: { Accept: "application/octet-stream" } });
     if (reply.status === 404) throw new Error(NO_HEAD);
     if (!reply.ok) throw new Error(`The chain did not say where its head is (${reply.status}).`);
     const bytes = new Uint8Array(await reply.arrayBuffer());
     try {
-        return readSigningHead(bytes);
+        return read(bytes);
     } catch (e) {
         throw new Error(`The chain's answer about its head is not one (${(e as Error).message}). Nothing was signed.`);
     }
 };
 
 /**
- * The number of the account whose entry in the node's list gives the id a claim for this key carries: the default
+ * The number of the account whose entry in the node's list gives the hash a claim for this key carries: the default
  * checker account of the key's type (common-lib verifier.ts). `key`: a public key in PEM, as the page has the
  * vault's (src/lib/vault-key.ts). Nothing where it is no PEM public key, or of no kind a chain checks.
  */
@@ -79,7 +85,7 @@ const checkerAccountOf = (key: string): bigint | undefined => {
 };
 
 /**
- * What is said where the id of the code that checks the key could not be had (`e`: what the reading threw), one
+ * What is said where the hash of the code that checks the key could not be had (`e`: what the reading threw), one
  * of two kinds (common-lib checkers.ts `cannotCheckHere`), each with the words of whoever failed, as they are:
  * THIS CHAIN CANNOT (the host has no such list, or the list has no entry for the key's checker account), which
  * pressing again does not mend; or THE NODE DID NOT SAY (no answer, another status, an answer that is not the
@@ -113,7 +119,7 @@ export interface Sending {
     head: () => Promise<SigningHead>;
     /** Which code checks a key, asked of the node now and never of a cache (common-lib checkers.ts `fetchCheckers`). */
     checkers: () => Promise<readonly Checker[]>;
-    /** The packed transaction for that head, its claim naming the code of the id `checker` (the page's wasm). */
+    /** The packed transaction for that head, its claim naming the code of the hash `checker` (the page's wasm). */
     build: (at: BuilderHead, checker: Uint8Array) => Uint8Array;
     /** The vault's signatures of `signedHash` by the key of the producer's account, given the touch. */
     sign: (signedHash: Uint8Array, touch: Touch | undefined) => Promise<Uint8Array[]>;
@@ -133,10 +139,10 @@ export const sendAsProducer = async (sending: Sending): Promise<void> => {
     const touch = sending.touch ? await sending.touch() : undefined;
     // Then the head, once: everything after it is this page's and the node's work.
     const at = await sending.head();
-    // And which code checks the key, once, of this same moment: the id is used for this transaction and dropped.
+    // And which code checks the key, once, of this same moment: the hash is used for this transaction and dropped.
     let checker: Uint8Array;
     try {
-        checker = checkerOf(await sending.checkers(), checkerAccount).codeId;
+        checker = checkerOf(await sending.checkers(), checkerAccount).codeHash;
     } catch (e) {
         throw notChecked(what, e);
     }

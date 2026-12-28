@@ -206,7 +206,7 @@
   "service": "auth-sig",
   "what": "the event's record and its bit (C++): bit 0; it names the account and carries nothing of the record",
   "path": "packages/system/AuthSig/include/services/system/AuthSig.hpp",
-  "line": 295,
+  "line": 300,
   "symbol": "struct Changed",
   "before": 19
  },
@@ -214,7 +214,7 @@
   "service": "auth-sig",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 608,
+  "line": 610,
   "symbol": "fn changed(",
   "before": 38,
   "calls": "\\bchanged\\("
@@ -223,7 +223,57 @@
   "service": "auth-sig",
   "what": "the event's declaration and its bit in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 131,
+  "line": 132,
   "symbol": "pub enum AuthSigUi {"
+ },
+ {
+  "service": "producers",
+  "what": "the events: one variant each, with its bit, its members and who is sent it (the last, `ReleaseHeld`, says to anybody that a decision for a named release is open)",
+  "path": "packages/system/Producers/core/src/lib.rs",
+  "line": 211,
+  "symbol": "pub enum ProducersUi {",
+  "max": 100
+ },
+ {
+  "service": "producers",
+  "what": "who is sent an open decision and its votes (`Proposed`, `Voted`): the producers in force and, for an admission, its candidate; every other event is said to everybody",
+  "path": "packages/system/Producers/service-rs/src/lib.rs",
+  "line": 1516,
+  "symbol": "fn readers(change: &Change, now: &InForce)",
+  "before": 4,
+  "calls": "\\.emit(_public)?\\("
+ },
+ {
+  "service": "accounts",
+  "what": "the emit site (C++): the one UI event of the service leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
+  "path": "packages/system/Accounts/src/Accounts.cpp",
+  "line": 200,
+  "symbol": "void authSeqMoved(AccountNumber account)",
+  "before": 2,
+  "calls": "\\bauthSeqMoved\\("
+ },
+ {
+  "service": "accounts",
+  "what": "the event's record and its bit (C++): bit 3; it names the account and carries nothing else",
+  "path": "packages/system/Accounts/include/services/system/Accounts.hpp",
+  "line": 78,
+  "symbol": "struct AuthSeqMoved",
+  "before": 14
+ },
+ {
+  "service": "accounts",
+  "what": "the same emit site in the Rust implementation",
+  "path": "packages/system/Accounts/service-rs/src/lib.rs",
+  "line": 370,
+  "symbol": "fn auth_seq_moved(account: AccountNumber)",
+  "before": 2,
+  "calls": "\\bauth_seq_moved\\("
+ },
+ {
+  "service": "accounts",
+  "what": "the event's declaration and its bit in the Rust implementation",
+  "path": "packages/system/Accounts/service-rs/src/lib.rs",
+  "line": 83,
+  "symbol": "pub enum AccountsUi {"
  }
 ]

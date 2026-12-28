@@ -1,0 +1,17 @@
+# How the last decisions ended (32 at most), the newest first: counts, no
+# names.
+query {
+  results {
+    id kind
+    change {
+      ... on Admit { account } ... on Remove { account }
+      ... on Set { bft producers } ... on MaxProducers { most }
+      ... on SnapshotInterval { seconds } ... on Upgrade { release }
+      ... on GoBack { result } ... on MaxBlockSize { bytes }
+      ... on MaxCallDepth { depth } ... on MaxServices { services }
+      ... on MaxUiEvents { events } ... on Freeze { account }
+      ... on Unfreeze { account }
+    }
+    outcome yes no block at
+  }
+}

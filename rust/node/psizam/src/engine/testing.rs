@@ -337,6 +337,7 @@ impl Host for Double {
         index_set_root = "indexSetRoot" (root: Span) -> ();
         index_gas_stated = "indexGasStated" () -> u64;
         get_sequence = "getSequence" () -> u64;
+        get_called_services = "getCalledServices" (dest: u32, dest_size: i32) -> i64;
         sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
     }
 }

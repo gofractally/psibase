@@ -12,6 +12,19 @@ export class PluginDownloadFailed extends PluginError {
     }
 }
 
+export class PluginNameRefused extends PluginError {
+    /**
+     * `pluginId`: the id as it was given, which is no plugin's (plugin-name.ts). The message says both names as
+     * JSON, for either may be something that is no text, and the rule they are held to.
+     */
+    constructor(pluginId: QualifiedPluginId) {
+        super(
+            pluginId,
+            `Plugin name refused: ${JSON.stringify(pluginId.service)}:${JSON.stringify(pluginId.plugin)} is no plugin's name. The service is an account's name; the plugin's own name is 1 to 32 of a-z, 0-9 and the hyphen, and does not begin with a hyphen.`,
+        );
+    }
+}
+
 export class PluginInvalid extends PluginError {
     constructor(pluginId: QualifiedPluginId) {
         super(pluginId, "Plugin either invalid or called before ready.");

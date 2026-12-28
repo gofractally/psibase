@@ -9,6 +9,10 @@
 //! site's ETag makes that a request with no body when nothing changed
 //! (`If-None-Match`, 304); what is compared in the end is the SHA-256 of
 //! the bytes.
+//!
+//! A file its site refuses FOR THE SIGN-IN goes the road of a refused read
+//! where a driver asks for it (`driver/renewal.rs`): the sign-in is
+//! renewed, once, and the file asked for once more.
 
 use crate::config::{write_private, Home};
 use crate::node::Node;
@@ -65,14 +69,57 @@ pub struct Apps {
     pub dev: HashMap<String, PathBuf>,
     pub node: NodeArgs,
     pub home: Home,
+    /// NOBODY IS SIGNED IN where these apps' files are asked for: a file
+    /// that came with the node's sign is then the asker's
+    /// ([`Node::asked_by_nobody`]). Not so until the driver the apps are
+    /// for says it ([`Apps::asked_by_nobody`]): said ONCE, and the same
+    /// for every copy, so for every road a file is asked for by.
+    nobody: bool,
     /// What was started, by (service, file): shared by every copy.
     pub running: Arc<Mutex<HashMap<(String, String), Running>>>,
 }
 
 impl Apps {
+    /// The apps of the node `node` reaches, with the `--dev` directories
+    /// and the home given; nothing is started. WHO ASKS FOR THEIR FILES IS
+    /// NOT SAID HERE: a driver says it of its user when it is made
+    /// ([`Apps::asked_by_nobody`]).
+    pub fn at(engine: Engine, dev: HashMap<String, PathBuf>, node: NodeArgs, home: Home) -> Apps {
+        Apps {
+            engine,
+            dev,
+            node,
+            home,
+            nobody: false,
+            running: Default::default(),
+        }
+    }
+
+    /// THESE APPS, ASKED BY NOBODY: nobody is signed in where their files
+    /// are asked for, and a file that came with the node's sign is the
+    /// asker's ([`Node::asked_by_nobody`]). Said by a driver that has no
+    /// user, when it is made; every copy made after keeps it: the one a
+    /// fetch is made with ([`Apps::with`]), the broker's loader's, and the
+    /// one that looks at what runs ([`Apps::changed`]).
+    pub fn asked_by_nobody(mut self) -> Apps {
+        self.nobody = true;
+        self
+    }
+
+    /// These apps WITH `token` IN A HOLDER OF ITS OWN: for one fetch that
+    /// has to be known afterwards by the token it went with (a file its
+    /// site refuses for the sign-in: `driver/renewal.rs`). Who asks is as
+    /// the driver said ([`Apps::asked_by_nobody`]). What was started is
+    /// still every copy's.
+    pub fn with(&self, token: Option<String>) -> Apps {
+        let mut apps = self.clone();
+        apps.node.token = crate::node::Held::of(token);
+        apps
+    }
+
     /// The bytes of `file` of `service`, without waiting on this thread's
     /// runtime: the fetch runs on a thread of its own.
-    fn bytes(&self, service: &str, file: &str) -> Result<Vec<u8>> {
+    pub fn bytes(&self, service: &str, file: &str) -> Result<Vec<u8>> {
         Ok(self
             .fetch(service, file, None)?
             .expect("no tag was given: the file is answered")
@@ -96,12 +143,14 @@ impl Apps {
             return Ok(Some((bytes, None)));
         }
         let (args, service, path) = (self.node.clone(), service.to_string(), format!("/{file}"));
+        let nobody = self.nobody;
         let fetched = std::thread::spawn(move || -> Result<Option<(Vec<u8>, Option<String>)>> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
             runtime.block_on(async {
                 args.node()?
+                    .asked_by_nobody(nobody)
                     .fetch_if_changed(&service, &path, etag.as_deref())
                     .await
             })
@@ -170,20 +219,10 @@ impl Apps {
         changed
     }
 
-    /// Whether the app has a terminal view (its site serves one, or
-    /// `--dev` has one).
-    pub fn has_view(&self, service: &str) -> bool {
-        self.bytes(service, VIEW_FILE).is_ok()
-    }
-
-    pub fn has_plugin(&self, service: &str) -> bool {
-        self.bytes(service, PLUGIN_FILE).is_ok()
-    }
-
     /// The apps to look at for the home screen: those named with `--dev`,
     /// and the ones clpsi knows to have a client side. (The chain keeps no
     /// list of apps with a terminal view yet: each candidate's site is
-    /// asked for the file.)
+    /// asked for the file, [`crate::driver::Driver::has`].)
     pub fn candidates(&self) -> Vec<String> {
         candidates_with(self.dev.keys())
     }

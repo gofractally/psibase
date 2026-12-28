@@ -62,13 +62,13 @@ fn text<'a>(of: &'a Value, name: &str) -> &'a str {
 }
 
 /// A key in the file's plain members: `key` is its DER bytes, `checker`
-/// the 8 bytes stored with it.
+/// the 32 bytes stored with it, the hash of its checker's code.
 fn stored(key: &Value) -> StoredKey {
     StoredKey {
         key: unhex(text(key, "key")),
         checker: unhex(text(key, "checker"))
             .try_into()
-            .unwrap_or_else(|id: Vec<u8>| panic!("a checker of {} bytes in {key}", id.len())),
+            .unwrap_or_else(|given: Vec<u8>| panic!("a checker of {} bytes in {key}", given.len())),
     }
 }
 
@@ -96,8 +96,8 @@ fn stored_keys(account: AccountNumber, case: &Value) -> Option<StoredKeys> {
 /// selection, another order of its members, the account in another form
 /// than its number), or when the reader does not give, for the answer the
 /// service wrote, exactly what the case says is stored: the owner key, the
-/// active key and each replaced owner key, each with the 8 bytes of its
-/// checker's id, and nothing for the account that has no record.
+/// active key and each replaced owner key, each with the 32 bytes of its
+/// checker's hash, and nothing for the account that has no record.
 #[test]
 fn stored_keys_are_asked_and_read_as_auth_sigs_own_vector_has_them() {
     let path = auth_sig("schema.bin");

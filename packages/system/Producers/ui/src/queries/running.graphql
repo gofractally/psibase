@@ -1,0 +1,7 @@
+# What one account runs by a decision of the producers. None: no decision
+# has made anything for it.
+query($account: AccountNumber!) {
+  running(account: $account) {
+    account folder code { sub name hash } before
+  }
+}

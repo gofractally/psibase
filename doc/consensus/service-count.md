@@ -57,17 +57,17 @@ call; storage is now counted by the node itself: `storage-billing.md`.)
    failure is the node's: it is raised in the caller, the name is not
    counted, and no caller can catch it; the execution fails.
 5. **The codes a service asks count with the names.** A call with the flag
-   value 3 (`claims-build.md`, 3.5) names stored code by its id, and the
-   node runs that code and every code it calls by id. Each such id is
+   value 3 (`claims-build.md`, 3.5) names stored code by its hash, and the
+   node runs that code and every code it calls by hash. Each such hash is
    counted where the service that asks is counted: in the execution's own
    count, or in the count of the other run modes where the service runs in
-   one of them. An id is counted once in an execution, however often it is
+   one of them. A hash is counted once in an execution, however often it is
    asked or called and in however many such calls, and it stays counted
-   when the call ends. Names and ids together are held to the one limit
+   when the call ends. Names and hashes together are held to the one limit
    of rule 4: a call that names a service not yet counted, and a code not
-   yet counted, each fail if the names and the ids counted already equal
-   the limit, with rule 4's message for that count. An id and a name are
-   counted apart, even where the numbers are equal. (In the Rust node; the
+   yet counted, each fail if the names and the hashes counted already equal
+   the limit, with rule 4's message for that count. A hash and a name are
+   counted apart: code named by its hash has no account. (In the Rust node; the
    node program written in C++ follows.)
 
 ## The order of the checks at a call
@@ -102,18 +102,18 @@ for it and the result recorded in the block is returned
 (`missing subjective data` if the block has none).
 
 A call with the flag value 3 (`claims-build.md`, 3.5; in the Rust node,
-the node program written in C++ follows) names code by its id and not a
+the node program written in C++ follows) names code by its hash and not a
 service. Checks 1 to 6 are made as for any call and 6a is not made.
 Then, in place of 7 to 9, in this order:
 
-- V1 to V3 of the code the id names, with their texts;
+- V1 to V3 of the code the hash names, with their texts;
 - the limits for proofs are read, from the state as it is at this call
   ("Which state the limits are read from", below);
 - the count of this one call: it starts at zero with each such call and is
   held to `numExecutionMemories` of the *proof* wasm configuration just
   read, as the verification of one proof is (below). No room:
   `exceeded maximum number of running services`;
-- the count of rule 5: the id, if this execution has not counted it, is
+- the count of rule 5: the hash, if this execution has not counted it, is
   counted with the names of the service that asks, against that count's
   limit. No room: rule 4's message for that count;
 - the time; V4.
@@ -218,7 +218,7 @@ module is admitted, compiled and run under), and that row is read AT THE
 CALL, from the state as it is then, what the execution has written so far
 included. An execution that writes the row is held to what it wrote in
 its later calls of this kind, and two such calls of one execution can run
-under different limits. Nothing else is read again: the limit the ids are
+under different limits. Nothing else is read again: the limit the hashes are
 counted against by rule 5 is the execution's own, read at its start.
 
 A node accepts a row only within these ranges, whoever writes it, and the
@@ -351,6 +351,68 @@ not known to the transaction service; the transaction that adds a callback
 already runs it and fails if the limit has no room for all it calls, and
 after that the producers answer for what their callback calls.
 
+## What a privileged service is told
+
+The host function `getCalledServices(dest, destSize) -> i64`
+(`host-api.md`, section 10; gofractally/psibase#3275) gives a privileged
+service the names its execution has counted so far. It is there so that
+the service that bills a transaction can be handed, once a transaction,
+the services whose code the transaction started. The answer is read off
+the count above when a service asks: the node keeps nothing more for it,
+and a call between services does nothing it did not do before.
+
+- **The answer.** The names in the execution's own count (rules 1 to 3) as
+  it stands at the call: 8 bytes for each, the account's number with the
+  low byte first, the lowest number first (by the number, not by its
+  bytes: 255 is told before 256). Each name once. The name of the root
+  call and the asking service's own are among them like any other. The
+  bytes are written by the destination rule (`host-api.md`, section 1) and
+  the call returns their size.
+- **Not in it.** A name that is counted with the other run modes ("Calls
+  in another run mode"): the service a call with a run-mode flag names,
+  and everything called inside such a call. A node that applies a block
+  does not make those calls as the producer did, so they are no part of
+  an answer every node has to give alike. A name called both ways is in
+  the execution's own count and is told. No hash is told: the codes a
+  service asked (rule 5) are counted beside the names and stay out.
+- **Asked from inside a call in another run mode**, a service is told the
+  same names: those of the execution's own count, not those of the run
+  mode it is in. Its own name is then among them only if it was also
+  called with no flag.
+- **How many.** No more than the limit of the count, and no limit is above
+  64 ("The ceilings"): at most 64 names, 512 bytes.
+- **Every name told has run.** A name is counted before its code is looked
+  for (rule 3), but a call that then finds no code fails the execution,
+  and a service that was told of an abort is answered nothing more by the
+  node. So where the call is answered, each name told is an account whose
+  code the execution entered.
+- **Who may ask.** A service whose code row has the privilege
+  (`isPrivileged`, bit 0). Any other is refused, with the node's cause
+  `refused`: `getCalledServices requires privileges`. Code named by its
+  hash has no row and no flag, so it is refused in those words whoever
+  runs it: the code of a claim, a listed verify service, and the code a
+  privileged service asks with the flag value 3. An index service is
+  refused every call but its own:
+  `an index service cannot call getCalledServices`.
+- **Every execution.** The rule is of an execution, whatever its kind
+  ("Every execution has its own count"): in a query or a callback of the
+  node a privileged service is told the names of that execution. A count
+  starts at zero with its execution, so nothing of an earlier one is
+  told.
+- **A hard fork.** A node admits a module only if it has every function
+  the module imports (`host-api.md`, section 9). Code that imports
+  `getCalledServices` is therefore set only on a chain all of whose nodes
+  have the function. The Rust node has it; the node program written in
+  C++ follows (`cpp-follows.md`).
+
+`vectors/called-services.json` has the answer for sequences of calls, and
+the two refusals. The Rust node's tests
+(`rust/node/psinode-native/tests/native_functions.rs`):
+`a_privileged_service_is_told_the_names_its_execution_has_called` (the
+order, the three forms of the destination rule, a second execution of one
+context, and who is refused) and `called_services_are_as_the_vectors_say`
+(every case of the file).
+
 ## Vectors and tests
 
 `vectors/service-count.json`:
@@ -381,7 +443,7 @@ above the producers' limit on both.
 Rule 5 (the Rust node alone, until the node program written in C++ has the
 flag value; `rust/node/psinode-native/tests/native_functions.rs`):
 `the_codes_a_service_asks_are_counted_with_the_services_it_enters` (names
-and ids at a limit of 16 in a transaction, and at the node's bound in a
+and hashes at a limit of 16 in a transaction, and at the node's bound in a
 query) and
 `two_groups_and_the_codes_they_ask_have_no_more_than_128_instances` (the
 largest limits: 64 and 64 and a call of 64 codes). `claims-build.md`, 3.5,

@@ -253,6 +253,9 @@ struct NetworkBase
       newBlock.block.header.producer  = producer;
       newBlock.block.header.term      = view;
       newBlock.block.header.commitNum = info.header.commitNum;
+      // (every header has the root of the deployment tree, or the block
+      // gets no state where it arrives)
+      newBlock.block.header.deploymentRoot = info.header.deploymentRoot;
       recv(BlockMessage{newBlock});
    }
 

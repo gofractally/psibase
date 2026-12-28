@@ -158,6 +158,9 @@ try {
     const openNew = async (p) => {
         const menu = await accountMenu(p);
         const row = menu.locator("#me-make-shared");
+        // (THE ROW IS THERE ONCE THE CHAIN HAS SAID WHERE ITS SERVICE'S ACCOUNT STANDS, which Home asks when it starts
+        // as the person: it is waited for until it is drawn, and looked at only then. No pause.)
+        await row.waitFor({ state: "visible", timeout: T });
         await inView(p.page, row, 'the menu\'s row "New shared account"');
         check(words(await row.innerText()) === "＋ New shared account", `the row says "${words(await row.innerText())}"`);
         const before = counted(p);
@@ -448,7 +451,7 @@ try {
         const DAY = 86400;
         /**
          * The people of an account as `propose_set_record` takes them: as the record has them. A key goes back with
-         * the 8 bytes of its `checker` as they were read (hex text); the name the record answers beside them
+         * the bytes of its `checker` as they were read (hex text); the name the record answers beside them
          * (`checker_account`, for showing only) is not handed back.
          */
         const membersOf = (record) => record.members.map((m) => ({ account: m.account, checker: m.checker ?? "", key: m.key ?? "", level: m.level, label: m.label ?? "" }));

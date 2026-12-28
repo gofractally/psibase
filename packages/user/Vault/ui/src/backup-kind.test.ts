@@ -16,6 +16,7 @@ import { accountNumber } from "./derive";
 import { fakeDatabase } from "./fake-database";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { wayAsked } from "./passkey/way-asked";
+import { openVault } from "./vault.testkit";
 
 vi.mock("@noble/hashes/scrypt", async () => {
     const { sha256 } = await import("@noble/hashes/sha256");
@@ -52,10 +53,14 @@ afterEach(() => {
 });
 
 const id = (account: string) => `${bytesToHex(CHAIN)}:${account}`;
-/** The vault is made or opened, just now (so that its page may save its file), by the account's key (`byKey`) or by a passkey. */
+/**
+ * The vault is made or opened, just now (so that its page may save its file), by the account's key (`byKey`) or by a
+ * passkey, which was found to be the account's: where no vault is kept one is made, from what is held from a backup
+ * file where something is held.
+ */
 const open = (fill: number, account: string, byKey: boolean) => {
     const o = opener(fill, account);
-    return session.openWith(account, o.key, o.credentialId, true, false, false, o.p, byKey);
+    return openVault(session, store, account, o.key, o.credentialId, { fresh: true, derived: o.p, byKey, foundOwn: true });
 };
 /** The backup file of a vault of `account` that was opened as `byKey` says, as the file's fields. */
 const fileOf = async (account: string, byKey: boolean): Promise<Record<string, unknown>> => {

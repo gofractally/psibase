@@ -83,9 +83,55 @@ git submodule update --init --recursive
 mkdir build && cd build
 cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=psidk ..
 make -j $(nproc)
+make -j $(nproc) wasm-tests
 ../tests/run-suite.sh . -j $(nproc)
 make install
 ```
+
+`make` alone builds nothing that only the tests need. The C++ test programs (`*-test.wasm`,
+`psibase-tests.wasm`), the test services and the test packages (`test-packages/`) are built by the
+target `wasm-tests`. `ctest` builds that target before the first test that needs one of them (its
+entry `build-wasm-tests`, with as many jobs as `CMAKE_BUILD_PARALLEL_LEVEL` says), so the second
+line above can be left out; it is there because `make -j` builds them faster. If a test program
+that you run by hand is not in the build directory, `wasm-tests` is the target that builds it. The
+Rust node's own crate tests (`ctest -R rust-node-crates`) run no test program and do not wait for
+all of that: their entry `build-wasm-node-tests` builds the target `wasm-node-tests`, which is the
+one test package and the one test service that they read by name.
+
+Those crate tests also run every module that is in the build directory, whichever those are (the
+engine tests of `psizam`). Run alone, `ctest -R rust-node-crates` gives them the modules of the
+default build and the two of `wasm-node-tests`; in a run of every entry it comes after
+`build-wasm-tests`, and they run the test services and the test programs too. ctest's log says
+which it was: the entry `rust-node-capture-modules`, which runs before it in the same call, prints
+`<count> modules` for the same directory. Four more entries name only a few test packages each
+and still have all of `wasm-tests` built: `rust-node-ui-events`, `rust-node-block-stamp`,
+`rust-node-vault-ask` and `rust-node-send-files`. They are candidates for a small target of their
+own.
+
+Thirteen system services are written in C++ and in Rust. A build packs one form of each and
+compiles no other. `cmake/ServiceForms.cmake` lists them with the form each has by default, and
+`-DPSIBASE_FORM_<Name>=rust` or `=cpp` chooses the other one (`-DPSIBASE_FORM_VerifyK1=cpp`)
+where the list does not refuse it. A refused form, and a value that is neither, stop the configure
+with one line that says why. While a build folder holds a form that is not the default, every
+configure of it says so in one line: the gas figures, sizes, hashes and stored modules in the tree
+are those of the defaults, and the tests that hold to them are expected to fail with another form.
+The C++ module of a service that is packed in its Rust form (`VerifyK1.wasm`, `VerifyBls.wasm`)
+is built by `wasm-tests`, for the tests that give a chain that module by name. So
+`ctest -R rust-node-cpp-verify-k1`, which runs the C++ form of verify-k1 in the Rust node, has
+`wasm-tests` built first. The C++ form of two of the thirteen, `AuthSig` and `Producers`, is not
+in the build at all: its source is kept in the tree and no target compiles it, not with the tests
+either, so there is no `AuthSig.wasm` and no `Producers.wasm`. The list says so of each
+(`CPP_NOT_BUILT`, with the reason); `=cpp` for one of them stops the configure with that reason,
+and so does a target that is declared for it while the list says so.
+`tools/build-time/check-service-forms.py <build-dir>` holds a configured build to the list (the
+entry `one-form-per-service`).
+
+On a machine that is handed its test packages instead of building them (no `cargo component`, no
+`yarn`), `wasm-tests` cannot be built whole: `build-wasm-tests` fails, and ctest reports every
+entry that requires it as not run. With the delivered test packages in place,
+`ctest -FS wasm-tests -E '^build-wasm-tests$'` runs those entries without it: `-FS` keeps ctest
+from adding the entry by itself, and `-E` takes it out of a run of everything. (The two options
+were seen to do so on a made-up test list; this has not been tried on such a machine.)
 
 `tests/run-suite.sh <build-dir> [ctest arguments]` runs `ctest` with one new folder as every test's temporary folder and removes it when the run ends, so a test that was killed leaves nothing behind (the folder is made in `/tmp`, or in `PSIBASE_TEST_ROOT`).
 
@@ -105,6 +151,21 @@ The following are some of the common/useful build flags you can use to configure
 | CMAKE_BUILD_TYPE              | `Debug`,`Release` | Determines level of optimization for the native programs                                             |
 | CMAKE_EXPORT_COMPILE_COMMANDS | `yes`,`no`        | Tell CMake to generate compile_commands.json, used by various tools (e.g. clang format intellisense) |
 | CMAKE_INSTALL_PREFIX          | `psidk`           | Binary install location.                                                                             |
+
+The third-party libraries of the wasm side (zlib, gmp and OpenSSL built, Boost unpacked) are made
+once for every build directory of a machine, in `psibase/wasm-deps` under `$XDG_CACHE_HOME`, else
+under `$HOME/.cache`: `-DPSIBASE_WASM_DEPS_DIR=<directory>` names another directory for them, and
+`-DPSIBASE_WASM_DEPS_DIR=OFF` makes them in each build directory. Each of them is built with as
+many jobs as `CMAKE_BUILD_PARALLEL_LEVEL` said when the build directory was first configured,
+else one for each processor; `-DPSIBASE_WASM_DEPS_JOBS=<number>` says another number. CMake stops
+when one of them does not build, and names the log (`wasm/deps/<library>-build.log` in the build
+directory).
+
+The Rust builds of the system services compile about 240 crates, the same ones in every build
+directory, and each build directory keeps its own. `-DPSIBASE_CARGO_BUILD_DIR=<directory>` names
+one directory for them for every build directory of a machine (`cmake/CargoBuildDir.cmake` says
+what it holds and what it costs): a second build directory of a checkout then compiles none of
+them again. Nothing takes an entry out of the directory; remove it when no build is running.
 
 The node program written in C++ (`programs/psinode`), its tester and its snapshot tools are built only with `-DPSIBASE_BUILD_CPP_NODE=ON` (the default is `OFF`); on this branch they are not maintained and may not compile.
 

@@ -129,10 +129,15 @@ const PROVES = [
  *             changed where neither `previous` nor `trxHash` is, is the header of another block over the same tree;
  *   header    the bytes are exactly a record, and its header is not the header that is hashed: it has authCode; or
  *             it is a byte longer or shorter (the record's last member runs to the end of the bytes, so a byte
- *             after the record is one more byte of the header);
+ *             after the record is one more byte of the header); or it is not exactly the packing of the header it
+ *             holds, though every hash of the proof holds and the block's id is of those very bytes (the last: one
+ *             claim of its consensus record has a fixed part of 40);
  *   record    the bytes are not exactly the packing of a record: the older form, bytes between the parts, the
  *             parts out of order or past the end, a list packed another way, a part of a record, nothing.
  */
+/** The last of the file's `refused`, by its name there: a proof of another case whose header has, in its consensus record, one claim in the longer form that a transaction's reader takes. */
+const LONGER_CLAIM_PROOF =
+    "of the case `header with new producers, one with a finality key`: in the header's record one claim has a fixed part of 40 where a claim's is 36, and the id is of the header's bytes as they are given";
 const REFUSED_AT: { [name: string]: InclusionStep } = {
     "one bit of the path changed": "trxHash",
     "another place": "trxHash",
@@ -153,6 +158,7 @@ const REFUSED_AT: { [name: string]: InclusionStep } = {
     "cut one byte short": "header",
     "the fixed part alone": "record",
     "no bytes": "record",
+    [LONGER_CLAIM_PROOF]: "header",
 };
 
 /** What a check answered, in the file's form: bytes as hex, the members under the file's names. A refusal as it is. */
@@ -443,6 +449,14 @@ describe("a proof that a block holds a transaction: what is refused, and where",
     });
 });
 
+/**
+ * THE ONE OF block-header-v2.json's `refused` WHOSE PLACE MORE IS INSIDE THE HEADER: a producer's claim of
+ * `newConsensus` with a fixed part of 40 where a claim's is 36. The header's own places are as many as those of the
+ * header it was made from. A TRANSACTION's claim of that shape is taken by a node (signed-transaction.json,
+ * `takenLonger`); a header is held to exactness with everything in it.
+ */
+const LONGER_CLAIM = "producersClaimWithALongerFixedPart";
+
 describe("a block's header as it is hashed to the block's id (block-header-v2.json)", () => {
     // THE FILE'S THREE LISTS, each bound here by the names it has:
     //   cases            seven shapes with NO root (`use` "codec"): each is exactly a packed header with an id of its
@@ -450,7 +464,7 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
     //                    it has not;
     //   deploymentCases  four WITH a root (`use` "rule"), as the header of every block has: the reader takes each as
     //                    it is hashed;
-    //   refused          twenty-two byte strings that are NOT a header.
+    //   refused          twenty-three byte strings that are NOT a header.
     const CASES = ["neither", "authCode", "previousDelta", "both", "newConsensus", "newConsensusAndPreviousDelta", "all"];
     const ROOTED = ["deploymentRoot-neither", "deploymentRoot-authCode", "deploymentRoot-previousDelta", "deploymentRoot-all"];
     /** TWELVE NO READER READS: a place the record knows that holds nothing at the end, or `deploymentRoot`'s place with bytes of another length than a hash's. */
@@ -469,9 +483,10 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
         "onePlaceEmpty",
     ];
     /**
-     * THE TEN A READER THAT SKIPS WOULD READ (the file's `aReaderThatSkipsReadsIt`): each has a sixth place, which no
-     * reader knows, and a reader that skips it reads the header the form was made from. One header would have two
-     * byte strings, and two hashes: what refuses them is that the record's own packing of what was read is other bytes.
+     * THE ELEVEN A READER THAT SKIPS WOULD READ (the file's `aReaderThatSkipsReadsIt`): ten have a sixth place, which
+     * no reader knows, and the eleventh a place more in a producer's claim; a reader that skips it reads the header the
+     * form was made from. One header would have two byte strings, and two hashes: what refuses them is that the
+     * record's own packing of what was read is other bytes.
      */
     const A_READER_THAT_SKIPS_READS = [
         "sixPlacesLastThreeEmpty",
@@ -484,8 +499,9 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
         "sixthEmptyAfterDeltaSet",
         "unknownSixthAfterDeploymentRoot",
         "sixthEmptyAfterDeploymentRoot",
+        LONGER_CLAIM,
     ];
-    /** Of the ten, the two made from a header WITH a root (`deploymentRoot-previousDelta`): the header a reader that skips reads from them is one the reader takes. */
+    /** Of the eleven, the two made from a header WITH a root (`deploymentRoot-previousDelta`): the header a reader that skips reads from them is one the reader takes. */
     const MADE_FROM_A_ROOTED = ["unknownSixthAfterDeploymentRoot", "sixthEmptyAfterDeploymentRoot"];
 
     /** The bytes a header's optional place holds, BY HAND: from where the place says to where the next says (the last: to the end). */
@@ -555,7 +571,7 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
     };
     const taken = (one: HeaderCase) => ({ blockNum: one.blockNum, blockId: one.id, previous: one.members.previous, trxHash: one.members.trxHash });
 
-    it("the file has the three lists this was written for: seven with no root, four with one, twelve bytes no reader reads and ten a reader that skips would", () => {
+    it("the file has the three lists this was written for: seven with no root, four with one, twelve bytes no reader reads and eleven a reader that skips would", () => {
         expect({
             cases: headers.cases.map((one) => `${one.name}: ${one.use}`),
             deploymentCases: headers.deploymentCases.map((one) => `${one.name}: ${one.use}`),
@@ -617,7 +633,7 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
         }
     });
 
-    it("`refused`: none of the twenty-two is a header. Twelve no reader reads; the ten a reader that skips would read are refused for not being the packing of the header they hold", () => {
+    it("`refused`: none of the twenty-three is a header. Twelve no reader reads; the eleven a reader that skips would read are refused for not being the packing of the header they hold", () => {
         // (Every one is refused for its bytes, before the rule is asked.)
         expect(Object.fromEntries(headers.refused.map((one) => [one.name, readHashedHeader(unhex(one.bytes))]))).toEqual({
             ...Object.fromEntries(NO_READER.map((name) => [name, { proven: false, step: "header", why: NOT_A_HEADER }])),
@@ -625,7 +641,7 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
         });
     });
 
-    it("the ten are the ones a reader that skips would take: psio's plain decode reads each, and reads the header it was made from; of the twelve it reads none", () => {
+    it("the eleven are the ones a reader that skips would take: psio's plain decode reads each, and reads the header it was made from; of the twelve it reads none", () => {
         const read = (bytes: Uint8Array) => (BlockHeaderRecord.validate(bytes).ok ? hex(BlockHeaderRecord.encodeChecked(BlockHeaderRecord.decode(bytes))) : "not read");
         expect(Object.fromEntries(headers.refused.map((one) => [one.name, read(unhex(one.bytes))]))).toEqual(
             Object.fromEntries(headers.refused.map((one) => [one.name, A_READER_THAT_SKIPS_READS.includes(one.name) ? one.of : "not read"])),
@@ -633,14 +649,53 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
     });
 
     it("the header each refused form was made from is a header's exact packing: the reader takes the one with a root, and refuses the others for the root they have not", () => {
-        // (So of the ten, the two made from `deploymentRoot-previousDelta` are bytes a reader that skips would read AS
-        // A HEADER THE READER TAKES: for those two the comparison with the record's own packing is the only refusal.
-        // Behind it, for the other eight, the rule stands: the header read from them has no root.)
+        // (So of the eleven, the two made from `deploymentRoot-previousDelta` are bytes a reader that skips would read
+        // AS A HEADER THE READER TAKES: for those two the comparison with the record's own packing is the only
+        // refusal. Behind it, for the other nine, the rule stands: the header read from them has no root.)
         const rootedOf = named(headers.deploymentCases, "deploymentRoot-previousDelta");
         expect(Object.fromEntries(headers.refused.map((one) => [one.name, { exact: hex(BlockHeaderRecord.encodeChecked(BlockHeaderRecord.decode(unhex(one.of)))) === one.of, reader: answered(unhex(one.of)) }]))).toEqual(
             Object.fromEntries(headers.refused.map((one) => [one.name, { exact: true, reader: MADE_FROM_A_ROOTED.includes(one.name) ? taken(rootedOf) : { proven: false, step: "header", why: NO_ROOT } }])),
         );
         expect(MADE_FROM_A_ROOTED.map((name) => named(headers.refused, name).of)).toEqual([rootedOf.hashed, rootedOf.hashed]);
+    });
+
+    it("A PRODUCER'S CLAIM WITH A LONGER FIXED PART MAKES NO HEADER, the file's case by its name: it has the places of the header it was made from and four bytes more in `newConsensus`; and WITH A ROOT, where no rule stands behind the comparison, the reader still refuses it, though a reader that skips reads the header it was made from, which the reader takes", () => {
+        const one = named(headers.refused, LONGER_CLAIM);
+        const made = named(headers.cases, "newConsensus");
+        const [of, bytes] = [unhex(one.of), unhex(one.bytes)];
+        const placesOf = (header: Uint8Array) => (new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(0, true) - 152) / 4;
+        // (The header has one place, `newConsensus`'s, and what it holds runs to the end.)
+        const [plain, longer] = [heldBy(of, 0), heldBy(bytes, 0)];
+        // WITH A ROOT, as the header of every block has, so that the rule of the root cannot be what refuses: the
+        // header the form was made from, given a root by the record's own packing; and in it, BY HAND, the file's
+        // longer `newConsensus` in place of its own, each of the four places after `newConsensus`'s saying four more.
+        const rooted = BlockHeaderRecord.encodeChecked({ ...BlockHeaderRecord.decode(of), deploymentRoot: ROOT });
+        const begins = 4 + new DataView(rooted.buffer, rooted.byteOffset, rooted.byteLength).getUint32(4 + 152, true);
+        const form = Uint8Array.from([...rooted.subarray(0, begins), ...longer, ...rooted.subarray(begins + plain.length)]);
+        const view = new DataView(form.buffer);
+        for (let at = 4 + 152 + 4; at < 4 + 152 + 4 * 5; at += 4) view.setUint32(at, view.getUint32(at, true) + 4, true);
+        const first = "the first of nine (the longest path)";
+        expect({
+            madeFrom: one.of,
+            places: [placesOf(of), placesOf(bytes), placesOf(rooted), placesOf(form)],
+            more: [bytes.length - of.length, longer.length - plain.length, form.length - rooted.length],
+            theRootedHoldsTheSameConsensus: hex(rooted.subarray(begins, begins + plain.length)) === hex(plain),
+            asTheFileHasIt: readHashedHeader(bytes),
+            withARoot: answered(form),
+            aReaderThatSkipsReads: BlockHeaderRecord.validate(form).ok ? hex(BlockHeaderRecord.encodeChecked(BlockHeaderRecord.decode(form))) : "not read",
+            theHeaderItWasMadeFrom: answered(rooted),
+            aProofOverIt: checkInclusionProof(changed(first, { header: form }), idOf(first)),
+        }).toEqual({
+            madeFrom: made.hashed,
+            places: [1, 1, 5, 5],
+            more: [4, 4, 4],
+            theRootedHoldsTheSameConsensus: true,
+            asTheFileHasIt: { proven: false, step: "header", why: NOT_EXACT },
+            withARoot: { proven: false, step: "header", why: NOT_EXACT },
+            aReaderThatSkipsReads: hex(rooted),
+            theHeaderItWasMadeFrom: { blockNum: made.blockNum, blockId: blockIdByHand(rooted, made.blockNum), previous: made.members.previous, trxHash: made.members.trxHash },
+            aProofOverIt: { proven: false, step: "header", why: NOT_EXACT },
+        });
     });
 });
 
@@ -716,8 +771,11 @@ describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`
     it("the form made by hand is the node side's own: each of the file's headers with places more is made so from the header it names", () => {
         // (The file's refused bytes have one, two or three places more than the header each was made from, all but
         // the last of them holding nothing; what the last place holds is what follows the old bytes.)
+        // (All of them but the one whose place more is in a producer's claim, which has the header's own places as
+        // they were: that one is held by its name, above.)
+        const withPlacesMore = headers.refused.filter((one) => one.name !== LONGER_CLAIM);
         let made = 0;
-        for (const one of headers.refused) {
+        for (const one of withPlacesMore) {
             const [of, bytes] = [unhex(one.of), unhex(one.bytes)];
             const more = places(bytes) - places(of);
             if (more < 1 || more > 3) continue;
@@ -727,9 +785,9 @@ describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`
             expect(hex(onePlaceMore(form, held)), one.name).toBe(one.bytes);
             ++made;
         }
-        expect(made).toBe(headers.refused.length);
+        expect([made, withPlacesMore.length]).toEqual([headers.refused.length - 1, headers.refused.length - 1]);
         // (And all three numbers of places are among them.)
-        expect([...new Set(headers.refused.map((one) => places(unhex(one.bytes)) - places(unhex(one.of))))].sort()).toEqual([1, 2, 3]);
+        expect([...new Set(withPlacesMore.map((one) => places(unhex(one.bytes)) - places(unhex(one.of))))].sort()).toEqual([1, 2, 3]);
     });
 
     it("a place is taken off by hand as it is put on: the node side's forms of one place more give the header each names, and its header with a root gives its header without", () => {

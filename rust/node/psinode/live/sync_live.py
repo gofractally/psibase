@@ -834,22 +834,13 @@ class Live(cc.Capture):
                   lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
         # The operations of the capture's `single` scenario.
         self.workload(a)
-        key2 = self.new_key(a)
-
-        def rotate():
-            last = None
-            for _ in range(10):
-                try:
-                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
-                except psinode.TransactionError as e:
-                    last = e
-                    time.sleep(2)
-            raise last
+        # (ONE KEY FOR THE ONE PRODUCER. A producer takes a key of its own
+        # at most once a day (`takeKey`), and nothing else gives a seated
+        # producer another key: the change from one key to a second that
+        # this run made here is no longer in it.)
         if not self.args.no_conformance:
             self.failures(a, key1)
             self.conformance(a)
-        self.step('producer a changes its key', rotate)
-        self.step('blocks after the key change', lambda: self.wait_blocks(a, 4))
         self.workload(a, suffix='b')
         self.say('single: %d s of transfers before the Rust node starts' % self.args.before_seconds)
         self.follow(a, self.args.before_seconds)
@@ -1318,8 +1309,8 @@ class Live(cc.Capture):
 
     def scripted_activity(self, a, tag):
         """The capture's `single` scenario from the boot on, on node `a`.
-        Returns (key1, key2). Everything pushed through the harness is in
-        self.traces with its step."""
+        Returns the producer's key. Everything pushed through the harness
+        is in self.traces with its step."""
         self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
         self.step('root uses auth-any',
                   lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
@@ -1329,17 +1320,10 @@ class Live(cc.Capture):
         self.step('setSnapTime 1',
                   lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
         self.workload(a)
-        key2 = self.new_key(a)
-
-        def rotate():
-            last = None
-            for _ in range(10):
-                try:
-                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
-                except psinode.TransactionError as e:
-                    last = e
-                    time.sleep(2)
-            raise last
+        # (ONE KEY FOR THE ONE PRODUCER. A producer takes a key of its own
+        # at most once a day (`takeKey`), and nothing else gives a seated
+        # producer another key: the change from one key to a second that
+        # this run made here is no longer in it.)
         if not self.args.no_conformance:
             self.failures(a, key1)
             self.conformance(a)
@@ -1348,10 +1332,8 @@ class Live(cc.Capture):
             self.loop_service(a)
             self.raw_action(a, 'loopercap', 'loopercap', 'run', name='fails: an endless loop', fails=True)
             self.step('blocks after the endless loop', lambda: self.wait_blocks(a, 3, timeout=30))
-        self.step('producer a changes its key', rotate)
-        self.step('blocks after the key change', lambda: self.wait_blocks(a, 4))
         self.workload(a, suffix='b')
-        return key1, key2
+        return key1
 
     def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out, sides=('the Rust producer', 'the C++ producer'), seq_count_is_pace=False):
         """Acceptance 2: the same steps pushed to the Rust producer and to
@@ -1384,7 +1366,10 @@ class Live(cc.Capture):
             2. what `transact::currentblock` returns: the block header;
             3. `verifysys`: its data has the transaction's id;
             4. `cpu-limit::getcputime` and the `usecpu...` call that
-               follows: the CPU time the node measured (subjective data);
+               follows: the CPU time the node measured (subjective data).
+               In `useCpuSys(user, amount_ns, proof_gas)` it is the
+               second argument; the account and the stated proof gas
+               are compared;
             5. `transact::kvNotify` for the status row (native database,
                a key of 3 bytes): the size of the row. From the block N
                that changes the producers until N is irreversible (N, N+1,
@@ -1474,8 +1459,15 @@ class Live(cc.Capture):
                 seqs.append(node['rawRetval'])
                 node['rawRetval'] = seq_masked(node['rawRetval'])
                 masked['tokens seq time'] = masked.get('tokens seq time', 0) + 1
-            if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
-                action['rawData'] = action['rawData'][:-16] + '<cpu time>'
+            # useCpuSys(user, amount_ns, proof_gas), packed: the size of
+            # the fixed part (1 byte), the account (8), the CPU time (8),
+            # the stated proof gas (8). Only the time is the node's. Data
+            # of another length is not masked, so a change of the action
+            # shows here as a difference.
+            if method.startswith('usecpu') and isinstance(action.get('rawData'), str) and len(action['rawData']) == 50:
+                raw = action['rawData']
+                action['rawData'] = raw[:18] + '<cpu time>' + raw[34:]
+                masked['usecpu time'] = masked.get('usecpu time', 0) + 1
             if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 48:
                 raw = action['rawData']
                 try:
@@ -1672,7 +1664,7 @@ class Live(cc.Capture):
         x = self.cpp_node(cluster, start=False)     # '2': syncs the whole chain later
         a = self.rs_producer(cluster, 'a', peers=[b.socketpath, x.socketpath])
         self.say('produce: the Rust producer boots the chain')
-        key1, key2 = self.scripted_activity(a, 'rs')
+        key1 = self.scripted_activity(a, 'rs')
         rs_traces, self.traces = self.traces, []
         rs_steps_done, self.steps = self.steps, []
         failed_steps = [st for st in rs_steps_done if not st['ok']]
@@ -1931,7 +1923,7 @@ class Live(cc.Capture):
         self.steps = []
         ref = self.cluster(scenario + '-ref')
         ca = self.cpp_node(ref, 'a')
-        ckey1, ckey2 = self.scripted_activity(ca, 'cpp')
+        ckey1 = self.scripted_activity(ca, 'cpp')
         cpp_traces, self.traces = self.traces, []
         cpp_failed = [st for st in self.steps if not st['ok']]
         self.note('the activity on the C++ producer: %d steps, %d failed' % (len(self.steps), len(cpp_failed)))
@@ -1943,7 +1935,7 @@ class Live(cc.Capture):
         # checkpoint: let the last transfers get behind one.)
         self.wait_blocks(ca, 5)
         ca.shutdown()
-        self.compare_pushes(rs_traces, cpp_traces, [key1, key2], [ckey1, ckey2], out)
+        self.compare_pushes(rs_traces, cpp_traces, [key1], [ckey1], out)
         try:
             snap = os.path.join(out, 'ref.blocks.snapshot')
             self.create_snapshot(ca, ca.dir, snap, blocks=True)
@@ -3396,9 +3388,21 @@ class Live(cc.Capture):
                 time.sleep(1)
             results.append(('packages installed', count, ''))
             self.note('%s producer: %d packages installed %.0f s after the boot command started' % (kind, count, time.time() - t))
-            prods = a.graphql('producers', 'query { producers { name auth { service rawData } } }')
-            self.check(prods['producers'][0]['auth']['service'] == 'verify-k1',
-                       '%s producer: the chain has the block signing key (%s)' % (kind, prods['producers'][0]['auth']['service']))
+            # The producers' queries answer an account that is signed in:
+            # the producer's own, which a boot with a block key alone
+            # leaves open (auth-any).
+            # A seat's key names its code by the 32 bytes of the code's
+            # hash; under which account the chain's record lists that
+            # code is asked of the record (`codeAccount`; a query's text
+            # gives bytes as hex digits).
+            from services import Transact
+            token = Transact(a).login('a')
+            seat = a.graphql('producers', '{ network { producers { account keyVerifier } } }',
+                             token=token)['network']['producers'][0]
+            checker = a.graphql('producers', '{ codeAccount(hash: "%s") }' % bytes(seat['keyVerifier']).hex().upper(),
+                                token=token)['codeAccount']
+            self.check(checker == 'verify-k1',
+                       '%s producer: the chain has the block signing key (%s)' % (kind, checker))
 
             def cli(what, argv):
                 r = a.run_psibase(argv, check=False, capture_output=True, text=True)
@@ -6006,18 +6010,10 @@ class Live(cc.Capture):
         half = self.args.snapshot_blocks // 2
         self.say('snapshot: activity up to block %d' % self.args.snapshot_blocks)
         activity(until_block=half)
-        key2 = self.new_key(a)
-
-        def rotate():
-            last = None
-            for _ in range(10):
-                try:
-                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
-                except psinode.TransactionError as e:
-                    last = e
-                    time.sleep(2)
-            raise last
-        self.step('producer a changes its key', rotate, required=True)
+        # (ONE KEY FOR THE ONE PRODUCER. A producer takes a key of its own
+        # at most once a day (`takeKey`), and nothing else gives a seated
+        # producer another key: the change from one key to a second that
+        # this run made here is no longer in it.)
         activity(until_block=self.args.snapshot_blocks)
         failed_steps = [s for s in self.steps if not s['ok']]
         self.check(not failed_steps, 'the workload on the C++ chain ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
@@ -6860,18 +6856,10 @@ class Live(cc.Capture):
         blocks = max(60, self.args.snapshot_blocks // 2)
         self.say('snapshot-make: activity up to block %d' % blocks)
         activity(until_block=blocks // 2)
-        key2 = self.new_key(a)
-
-        def rotate():
-            last = None
-            for _ in range(10):
-                try:
-                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
-                except psinode.TransactionError as e:
-                    last = e
-                    time.sleep(2)
-            raise last
-        self.step('producer a changes its key', rotate, required=True)
+        # (ONE KEY FOR THE ONE PRODUCER. A producer takes a key of its own
+        # at most once a day (`takeKey`), and nothing else gives a seated
+        # producer another key: the change from one key to a second that
+        # this run made here is no longer in it.)
         activity(until_block=blocks)
         target = self.head(a)['blockNum']
         self.step('rsg follows', lambda: rsg.wait_head(target, timeout=180), required=True)

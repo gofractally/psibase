@@ -269,7 +269,8 @@ fn transaction(n: usize) -> Vec<u8> {
             rawData: (n as u32).to_le_bytes().repeat(1 + n % 5),
         }],
         claims: vec![Claim {
-            service: account("verify-sig"),
+            // (A made-up hash: these bytes name no code that is run.)
+            verifier: [0x5c; 32],
             rawData: vec![3; 33],
         }],
     })

@@ -8,15 +8,15 @@ use crate::types::{
 };
 
 /// The account's sign-in key as its record holds it: the key and, WITH it,
-/// the id of the code that checks its signatures. This is what a claim for
+/// the hash of the code that checks its signatures. This is what a claim for
 /// the account is made of (doc/consensus/claims-build.md, 3.4, the first
-/// row): the id is the record's, read with the key, and is never worked out
+/// row): the hash is the record's, read with the key, and is never worked out
 /// from the key's type, from a checker account's name or from the code
 /// that account holds now.
 ///
 /// It goes through the one read of the record (`read_records`). Where that
 /// read fails, or the account has no record, this fails and no claim is
-/// made: nothing signs under a guessed id.
+/// made: nothing signs under a guessed hash.
 pub fn sign_in_key(account_name: &str) -> Result<StatusKey, CommonTypes::Error> {
     sign_in_key_of(account_name, read_records(Asked::Account(account_name))?)
 }
@@ -139,7 +139,7 @@ fn for_page_through(
 }
 
 /// THE ONE READ OF ACCOUNTS' RECORDS, as plain members: each key with its
-/// checker as the 8 bytes of its code's id.
+/// checker as the 32 bytes of its code's hash.
 ///
 /// Every one of the three is asked of the key service's query side
 /// (`auth-sig+1`) as a compiled query, through the host (`post_pql`: this
@@ -172,7 +172,7 @@ fn for_page_through(
 /// it means.
 ///
 /// What is no record fails the read, in words (`not_read`): a key whose
-/// stored id is 8 zero bytes (they name no code), a request the service
+/// stored hash is 32 zero bytes (they name no code), a request the service
 /// refused, a field it could not answer, an answer that is not one, the
 /// record of another account, a page a list cannot be read on from. "No
 /// record" and "no account" are said only where the service says so. A
@@ -416,7 +416,7 @@ mod tests {
             key: psibase::services::auth_sig::SubjectPublicKeyInfo(der).to_string(),
             checker: unhex(text(key, "checker"))
                 .try_into()
-                .expect("a checker is 8 bytes"),
+                .expect("a checker is 32 bytes"),
             seq: member(key, "seq").as_u64().expect("`seq`"),
         }
     }
@@ -504,7 +504,7 @@ mod tests {
     /// THE FAULTS THIS CATCHES: the plugin asking the service anything but
     /// the request of the file, or handing on something else than the
     /// file's plain members say of the answer (the owner key as the
-    /// sign-in key, a checker that is not the 8 bytes stored with its key,
+    /// sign-in key, a checker that is not the 32 bytes stored with its key,
     /// a record where there is none).
     #[test]
     fn an_accounts_record_is_asked_and_handed_on_as_the_vector_has_it() {
@@ -528,19 +528,20 @@ mod tests {
     }
 
     /// THE FAULT THIS CATCHES: a claim made of another key of the record
-    /// than the one the account signs in with, or under another id than the
-    /// one stored with that key. erin's two keys are stored with different
-    /// ids: the sign-in key is the ACTIVE one, with ITS id. An account with
-    /// no record has no sign-in key, and that is said.
+    /// than the one the account signs in with, or under another hash than
+    /// the one stored with that key. erin's two keys are stored with
+    /// different hashes: the sign-in key is the ACTIVE one, with ITS hash,
+    /// all 32 bytes of it. An account with no record has no sign-in key,
+    /// and that is said.
     #[test]
-    fn the_sign_in_key_is_the_active_key_with_the_id_stored_with_it() {
+    fn the_sign_in_key_is_the_active_key_with_the_hash_stored_with_it() {
         let erin = case("erin");
         let answer = unhex(text(&erin, "answer"));
         let (records, _) = read(Asked::Account("erin"), Service::Answers(&answer));
         let key = sign_in_key_of("erin", records.unwrap()).unwrap();
         assert_eq!(key, key_of(member(member(&erin, "record"), "active")));
-        assert_eq!(key.checker.to_vec(), unhex("98a79e4eef215b72"));
-        assert_ne!(key.checker.to_vec(), unhex("1234567890123456"));
+        assert_eq!(key.checker.to_vec(), unhex(R1));
+        assert_ne!(key.checker.to_vec(), unhex(MADE_UP));
         assert_eq!(key.seq, 2);
         assert!(key.key.starts_with("-----BEGIN PUBLIC KEY-----\n"));
 
@@ -550,16 +551,23 @@ mod tests {
         assert_eq!(why.message, "Key not found: nobody");
     }
 
-    /// `answer` with the first place where the 8 bytes `id` stand made 8
-    /// zero bytes.
-    fn without_id(answer: &[u8], id: &str) -> Vec<u8> {
-        let id = unhex(id);
+    /// The hashes erin's two keys are stored with in the file: the active
+    /// key's, which is of the code `verify-r1` holds there, and the owner
+    /// key's, which is made up.
+    const R1: &str = "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
+    const MADE_UP: &str = "1234567890123456123456789012345612345678901234561234567890123456";
+
+    /// `answer` with the first place where the 32 bytes `hash` stand made
+    /// 32 zero bytes.
+    fn without_hash(answer: &[u8], hash: &str) -> Vec<u8> {
+        let hash = unhex(hash);
+        assert_eq!(hash.len(), 32);
         let at = answer
-            .windows(8)
-            .position(|window| window == id.as_slice())
-            .expect("the id is in the answer");
+            .windows(32)
+            .position(|window| window == hash.as_slice())
+            .expect("the hash is in the answer");
         let mut out = answer.to_vec();
-        out[at..at + 8].fill(0);
+        out[at..at + 32].fill(0);
         out
     }
 
@@ -568,7 +576,7 @@ mod tests {
     /// "key not found") or as a record; "you may not be told" not told
     /// apart from the other refusals, or told in the service's sentence,
     /// which is no sentence for a person (the words are this plugin's own:
-    /// `not_signed_in_as`); a key whose stored id is 8 zero bytes handed on
+    /// `not_signed_in_as`); a key whose stored hash is 32 zero bytes handed on
     /// as a key (a claim would name no code); and a failure of the host
     /// said in other words than its own. The service is asked once,
     /// whatever it answers.
@@ -583,11 +591,11 @@ mod tests {
         };
         const NOT_READ: &str = "The account's record cannot be read: ";
 
-        // The sign-in key's id is 8 zero bytes.
+        // The sign-in key's hash is 32 zero bytes.
         assert_eq!(
-            refused(Service::Answers(&without_id(&answer, "98a79e4eef215b72"))),
+            refused(Service::Answers(&without_hash(&answer, R1))),
             format!(
-                "{NOT_READ}the id stored with the key `active` is 8 zero bytes, which name no code"
+                "{NOT_READ}the hash stored with the key `active` is 32 zero bytes, which name no code"
             )
         );
         // The service refused the request: who asks may not be told. The
