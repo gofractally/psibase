@@ -29,8 +29,8 @@
 //! The module and the schema are then copied to the folder of what is
 //! built, under the name of the part's kind ([`Role::built`]).
 
-use crate::plan::schema_file;
 use crate::{App, Language, Role};
+use app_reader::schema_file;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -31,8 +31,8 @@
 //! are copied as they are, and `psibase.json` is written from the
 //! description ([`crate::manifest`]).
 
-use crate::plan::schema_file;
 use crate::{manifest, App, Role};
+use app_reader::schema_file;
 use ipfs_core::compress::{compress, BEST};
 use std::fs;
 use std::path::Path;

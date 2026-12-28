@@ -313,7 +313,7 @@ compiled, not compressed, until compressed code is built
 there; nothing reads what is in it, and a deploy registers it nowhere
 ("A schema beside each code file", below). The rule of the name is
 written three times, in `app_folder::schema_file` (the tool), in
-`plan::schema_file` of `rust/app-build`, and in the tutorial's script;
+`plan::schema_file` of `rust/app-reader`, and in the tutorial's script;
 the three give the same name for every code file a build writes.
 
 **`server/nodelocal.wasm`** has that one name in every app. It is refused
@@ -549,8 +549,12 @@ stays.
 
 Two programs of this tree make an app folder, by rules of their own:
 
-- **The app build** (`rust/app-build`) reads the project's `app.toml`.
-  It writes `psibase.json` itself, in one fixed layout (the bytes are
+- **The app build** (`rust/app-build`) reads the project's `app.toml`,
+  by the one reader of that file (`rust/app-reader`, whose own text
+  describes the file's form). The reader looks into no folder: it is
+  given the file's bytes and the names of the project's files, so the
+  toolkit, which builds in a browser, runs the same reader.
+  The build writes `psibase.json` itself, in one fixed layout (the bytes are
   part of the folder's id), and each schema in a fixed layout; it
   compresses the plugin and the terminal view with the file store's own
   function; it carries `profile.json`, `terms-of-service.md` and

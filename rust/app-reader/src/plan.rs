@@ -4,6 +4,9 @@
 //! `psibase.json` the build writes.
 
 use crate::{manifest, App, Language, Origin, Role};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 /// The plan of `app`, as text for a person.
 pub fn plan(app: &App) -> String {
@@ -140,6 +143,6 @@ pub fn plan(app: &App) -> String {
 }
 
 /// The schema of a code file is the file beside it.
-pub(crate) fn schema_file(wasm: &str) -> String {
+pub fn schema_file(wasm: &str) -> String {
     format!("{}.schema.json", wasm.trim_end_matches(".wasm"))
 }
