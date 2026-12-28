@@ -503,8 +503,6 @@ LISTED = together(
         programs/psinode/tests/test_consensus_record.py
         programs/psinode/tests/test_crash.py
         programs/psinode/tests/test_psibase.py
-        programs/psinode/tests/test_psibase_types.py
-        programs/psinode/tests/test_signer_claims.py
         programs/psinode/tests/test_snapshot.py
         programs/psinode/tests/test_vault.py
         rust/node/psinode-config/capture/log_capture.py
