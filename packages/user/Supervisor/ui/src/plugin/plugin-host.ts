@@ -118,7 +118,7 @@ const queryCacheKey = (req: HttpRequest, uri: string): string | undefined => {
  * call made again), and its answer enters neither. ONE LIST: each path with what answers it in their place.
  *   - THE CHAIN'S HEAD: the signing's own reading where a signing is in hand (Supervisor.headForSigning), once for
  *     the signing. With no signing in hand it is the ordinary query it was (a plugin may read the head to show a time).
- *   - WHICH CODE CHECKS A KEY: the node, now, every time. An id is read when the transaction is formed and never
+ *   - WHICH CODE CHECKS A KEY: the node, now, every time. Its hash is read when the transaction is formed and never
  *     kept, by whoever forms it: a plugin's reading is held to that here, as the pages' is (common-lib checkers.ts).
  */
 type OutsideMemory = HttpResponse | "the node" | undefined;

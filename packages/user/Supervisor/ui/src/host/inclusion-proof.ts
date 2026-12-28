@@ -106,7 +106,14 @@ export const InclusionProofRecord = record(
 // A block's header, as libraries/psibase/common/include/psibase/block.hpp declares it (`BlockHeader` and what it
 // holds). All of it is declared, though the check reads three members: bytes are a header only if EVERY member
 // is what its type says and the whole is what packing it gives.
-const Claim = record("Claim", { service: account, rawData: bytes });
+/**
+ * A producer's claim: the code that checks it, by the 32 bytes of that code's hash (code the consensus record lists
+ * in `services`), and what is claimed. THE CLAIM IS EXACT WITH THE HEADER IT LIES IN (`exactly`): its fixed part is
+ * the hash and one place, and a claim with a place more makes other bytes than the record's packing, so no header.
+ * (A TRANSACTION's claim with a place more is another matter, which a node takes:
+ * doc/consensus/vectors/signed-transaction.json, `takenLonger`. This file reads no transaction.)
+ */
+const Claim = record("Claim", { verifier: hash, rawData: bytes });
 const Producer = record("Producer", { name: account, auth: Claim, finality: optional(Claim) });
 const CftConsensus = record("CftConsensus", { producers: list(Producer) });
 const BftConsensus = record("BftConsensus", { producers: list(Producer) });
@@ -152,7 +159,8 @@ const Consensus = record("Consensus", {
     data: variant({ CftConsensus, BftConsensus }),
     services: list(BlockHeaderAuthAccount),
     wasmConfig: BlockHeaderWasmConfig,
-    aggregateFinality: optional(account),
+    // (The listed code that checks one signature for a block's finality, named as a claim names its code: the hash.)
+    aggregateFinality: optional(hash),
 });
 const BlockHeaderCode = record("BlockHeaderCode", { vmType: u8, vmVersion: u8, code: bytes });
 const StateDeltaRef = record("StateDeltaRef", { id: hash, size: u64 }, { fixed: true });

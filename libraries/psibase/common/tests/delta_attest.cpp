@@ -3,6 +3,10 @@
 // doc/consensus/vectors/delta-attest.json, which the Rust node makes and
 // reads (rust/node/psinode-net/tests/delta_attest_vectors.rs). Its
 // `messages` are held in libraries/net/test/test_delta_attest.cpp.
+//
+// Built for wasm too (psibase-common-tests under the build's tester). There
+// a refusal ends the program instead of throwing, so the lines that expect
+// one are the native build's alone (#ifndef COMPILING_WASM).
 
 #include "tree_by_hand.hpp"
 
@@ -299,11 +303,15 @@ TEST_CASE("delta attest: headers with deltaSet", "[delta-attest][block][header-v
    {
       const auto three = unhex(headers[2]["header"]);  // previousDelta is its last place
       const auto four  = withEmptyLastPlace(three);
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(headerWithoutAuthCode(four),
                         ContainsSubstring("not a packed block header"));
       CHECK_THROWS_WITH(packedHeaderBlockId(four), ContainsSubstring("not a packed block header"));
+#endif
       const auto five = withEmptyLastPlace(four);
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(headerWithoutAuthCode(five), ContainsSubstring("not a packed block header"));
+#endif
       // With one more place, which this program does not know, a reader
       // that skips reads the header of `three` from other bytes. They
       // are not what packing that header gives, so they are not a
@@ -316,6 +324,7 @@ TEST_CASE("delta attest: headers with deltaSet", "[delta-attest][block][header-v
       CHECK(!read6.deploymentRoot);
       CHECK(read6.previousDelta == read[2].previousDelta);
       CHECK(psio::to_pssz(read6) == three);
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(
           headerWithoutAuthCode(six),
           ContainsSubstring("its bytes are not exactly the packing of the header they hold"));
@@ -324,6 +333,7 @@ TEST_CASE("delta attest: headers with deltaSet", "[delta-attest][block][header-v
       auto cut = unhex(headers[1]["header"]);
       cut.pop_back();
       CHECK_THROWS_WITH(headerWithoutAuthCode(cut), ContainsSubstring("not a packed block header"));
+#endif
    }
 }
 
@@ -546,10 +556,12 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
          for (const auto& p : parts)
             said += p.size;
          CHECK(psio::to_pssz(fromStoredWithin(row, said)) == packed);
+#ifndef COMPILING_WASM
          CHECK_THROWS_WITH(
              fromStoredWithin(row, said - 1),
              Equals("block log row is not a stored block: its parts say they are longer than a "
                     "block may be"));
+#endif
       }
       else
       {
@@ -603,6 +615,7 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
    const char* emptyList =
        "block log row is not a stored block: its part of commits to delta "
        "sets is an empty list";
+#ifndef COMPILING_WASM
    for (rapidjson::SizeType i = 0; i < refused.Size(); ++i)
    {
       INFO("not stored: " << i);
@@ -612,6 +625,7 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
       CHECK_THROWS_WITH(fromStored(bad), Equals(why));
       CHECK_THROWS_WITH(fromStoredWithin(bad, 16 * 1024 * 1024), Equals(why));
    }
+#endif
    // the four reasons, as this reader words them
    CHECK(std::string("block log row is not a stored block: ") + whys[0].GetString() == afterLast);
    CHECK(std::string("block log row is not a stored block: ") + whys[1].GetString() == notAList);
@@ -619,9 +633,11 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
    CHECK(std::string("block log row is not a stored block: ") + whys[3].GetString() == emptyList);
    // (the kinds and lengths of the second and fourth rows are a row's:
    // only the reader of the block looks into the part)
+#ifndef COMPILING_WASM
    CHECK_THROWS_WITH(storedParts(unhex(refused[0])), Equals(afterLast));
-   CHECK(storedParts(unhex(refused[1]))[4] == StoredPart{storedPartPlain, 4});
    CHECK_THROWS_WITH(storedParts(unhex(refused[2])), Equals(afterLast));
+#endif
+   CHECK(storedParts(unhex(refused[1]))[4] == StoredPart{storedPartPlain, 4});
    CHECK(storedParts(unhex(refused[3]))[4] == StoredPart{storedPartPlain, 0});
 
    // A fifth part that is not a list of commits, and one that is not 01
@@ -631,6 +647,7 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
       auto       part = commitsPart(list);
       auto       cut  = row;
       cut.resize(row.size() - part.size());
+#ifndef COMPILING_WASM
       {
          // the same length, and no list of commits has these bytes
          auto              other = cut;
@@ -646,6 +663,7 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
          CHECK_THROWS_WITH(fromStored(bad), Equals(afterLast));
          CHECK_THROWS_WITH(storedParts(bad), Equals(afterLast));
       }
+#endif
       // The empty list: a fifth part of no bytes. A block that has one
       // is written as it is, and its row is not read back (the file's
       // fourth refused row is such a row, of a block without a record).
@@ -658,7 +676,9 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
             expected.push_back(byte);
          CHECK(emptyRow == expected);
       }
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(fromStored(emptyRow), Equals(emptyList));
+#endif
       CHECK(storedParts(emptyRow)[4] == StoredPart{storedPartPlain, 0});
 
       // A commits part too short for a table of offsets, or with a table
@@ -673,6 +693,7 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
       const auto plain = toStored(block, std::nullopt);
       CHECK(storedParts(plain)[3] == StoredPart{});
       CHECK(storedParts(plain)[4] == StoredPart{});
+#ifndef COMPILING_WASM
       CHECK_NOTHROW(fromStored(plain));
       const std::vector<std::vector<unsigned char>> tails{
           {0, 1, 1, 0, 0, 0, 0},
@@ -688,6 +709,9 @@ TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][s
          CHECK_THROWS_WITH(fromStored(bad), Equals(notAList));
          CHECK_THROWS_WITH(fromStoredWithin(bad, 16 * 1024 * 1024), Equals(notAList));
       }
+#else
+      (void)fromStored(plain);
+#endif
    }
 }
 
@@ -708,8 +732,10 @@ TEST_CASE("delta attest: bytes that are not exactly a commit are refused",
    const auto& forms  = doc["notExact"];
    REQUIRE(forms.IsArray());
    REQUIRE(forms.Size() == 2);
+#ifndef COMPILING_WASM
    const std::string why = std::string("block log row is not a stored block: ") +
                            doc["notExactWhy"]["stored"].GetString();
+#endif
    CHECK(std::string_view{doc["notExactWhy"]["stored"].GetString()} ==
          doc["notStoredWhy"][1].GetString());
    for (const auto& form : forms.GetArray())
@@ -722,7 +748,9 @@ TEST_CASE("delta attest: bytes that are not exactly a commit are refused",
       CHECK(psio::from_pssz<DeltaCommit>(std::span<const char>{raw}) == commit);
       CHECK(raw != exact);
       CHECK(!isExactPssz<DeltaCommit>(raw));
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(exactPssz<DeltaCommit>(raw), Equals(std::string(notExactPssz)));
+#endif
       // ... and the list of it
       REQUIRE(psio::validate_pssz<std::vector<DeltaCommit>>(std::span<const char>{part}).ok());
       CHECK(psio::from_pssz<std::vector<DeltaCommit>>(std::span<const char>{part}) ==
@@ -730,11 +758,15 @@ TEST_CASE("delta attest: bytes that are not exactly a commit are refused",
       CHECK(!isExactPssz<std::vector<DeltaCommit>>(part));
       // the stored row is refused, for the reason the file gives
       const auto row = unhex(form["stored"]);
+#ifndef COMPILING_WASM
       CHECK_THROWS_WITH(fromStored(row), Equals(why));
       CHECK_THROWS_WITH(fromStoredWithin(row, 16 * 1024 * 1024), Equals(why));
+#endif
       // (its header is one, and its id is the header's: the row is
       // refused where the part is read)
+#ifndef COMPILING_WASM
       CHECK_NOTHROW(storedHeader(row));
+#endif
       CHECK(storedBlockId(row) == BlockInfo{storedHeader(row)}.blockId);
       // The same row with the commit as it is packed is a stored block
       {

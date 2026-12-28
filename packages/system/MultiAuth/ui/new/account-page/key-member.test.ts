@@ -1,15 +1,19 @@
 // A KEY AMONG A SHARED ACCOUNT'S PEOPLE, drawn in happy-dom: the account page's own module
 // (packages/system/AuthSig/ui/site/main.js) as it is, over ../src/account-hooks.js as it is.
 //
-// A KEY'S CHECKER IS 8 BYTES, NEVER A NAME (gofractally/psibase#3275): the id of the code that checks the key's
-// signatures, as the record holds it. The client plugin answers it as hex text (`checker`) and, beside it and for
-// showing only, the name of the account that holds that code now (`checker_account`). Held here:
-// - A KEY THAT STAYS IS HANDED BACK WITH THE 8 BYTES IT WAS READ WITH: the record as it would be (`setRecord`) reaches
-//   the service's plugin with the key's `checker` and `key` as bytes, and with no name anywhere in it;
+// A KEY'S CHECKER IS A HASH, NEVER A NAME (gofractally/psibase#3275): the hash of the code that checks the key's
+// signatures, all 32 bytes, as the record holds it. The client plugin answers it as hex text (`checker`) and, beside
+// it and for showing only, the name of the account that holds that code now (`checker_account`). Held here:
+// - A KEY THAT STAYS IS HANDED BACK WITH THE BYTES IT WAS READ WITH, ALL OF THEM: the record as it would be
+//   (`setRecord`) reaches the service's plugin with the key's `checker` and `key` as bytes, and with no name
+//   anywhere in it;
 // - A NEW KEY GOES IN WITHOUT A CHECKER: the plugin takes a key handed in with none for a new one and gives it the
-//   id of the code the chain holds now. No page works an id out, and none is put in its place here;
+//   hash of the code the chain holds now. No page works a hash out, and none is put in its place here;
 // - the name is not carried into the page at all, and the People tab says nothing of what checks a key.
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import fs from "node:fs";
+import path from "node:path";
+
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { world } from "./world";
@@ -18,8 +22,14 @@ const { hooks } = (await import("../src/account-hooks.js" as string)) as { hooks
 
 const ME = "erin";
 const ACCOUNT = "acme-treasury";
-/** The key's checker and the key, as the client plugin writes bytes to a page: hex text. */
-const CHECKER = "98a79e4eef215b72";
+const DEFAULTS = "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes";
+const LISTS = (JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../../../../doc/consensus/vectors/checkers.json"), "utf8")) as { cases: { name: string; entries: { codeHash: string }[] }[] }).cases;
+/**
+ * The key's checker and the key, as the client plugin writes bytes to a page: hex text. The checker is the hash of the
+ * code verify-k1 holds (doc/consensus/vectors/checkers.json, the first of its list of the default checkers: read, not
+ * copied), all 64 digits.
+ */
+const CHECKER = LISTS.find((c) => c.name === DEFAULTS)!.entries[0]!.codeHash;
 const KEY = "3059301306072a8648ce3d0201";
 /** A key that is not in the record yet. */
 const NEW_KEY = "3059301306072a8648ce3d0202";
@@ -92,7 +102,8 @@ beforeEach(async () => {
 });
 
 describe("a key among the people of a shared account", () => {
-    it("is read with its checker as the 8 bytes of an id, and the name beside it is not carried into the page", async () => {
+    it("is read with its checker as the 32 bytes of a hash, and the name beside it is not carried into the page", async () => {
+        expect(bytes(CHECKER).length).toBe(32);
         expect((await hooks.record(ACCOUNT)).members).toStrictEqual([
             { account: "alice", checker: undefined, key: undefined, level: "approve", label: "" },
             { account: ME, checker: undefined, key: undefined, level: "approve", label: "" },
@@ -103,10 +114,11 @@ describe("a key among the people of a shared account", () => {
 
     it("is shown as a key, and the People tab says nothing of what checks it", () => {
         expect([...page().querySelectorAll<HTMLElement>('.prow[data-member="laptop key"] .nm small')].map((small) => small.textContent)).toEqual(["A key, not a person · always Approve"]);
-        expect(page().textContent).not.toMatch(/verify-k1|98a7|Checked by/);
+        // (Neither the name, nor the hash's first four digits as a page would begin it, nor the words that go before either.)
+        expect(page().textContent).not.toMatch(new RegExp(`verify-k1|${CHECKER.slice(0, 4)}|Checked by`, "i"));
     });
 
-    it("stays when the record is changed: the plugin is handed the 8 bytes and the key that were read, as bytes, and no name", async () => {
+    it("stays when the record is changed: the plugin is handed the hash and the key that were read, each whole, as bytes, and no name", async () => {
         await press('[role="switch"][aria-label="Public"]');
         await press('[data-do="save"]');
         await press('[data-do="save"]');
@@ -122,7 +134,7 @@ describe("a key among the people of a shared account", () => {
     });
 
     // (No page hands in a new key yet: the People tab adds accounts only. What the hook does with one is held at the hook.)
-    it("A NEW KEY GOES IN WITHOUT A CHECKER: the plugin is handed the key alone, beside the key that stays with its 8 bytes", async () => {
+    it("A NEW KEY GOES IN WITHOUT A CHECKER: the plugin is handed the key alone, beside the key that stays with its hash", async () => {
         const stays = { key: { checker: bytes(CHECKER), rawData: bytes(KEY) }, level: "approve", label: "laptop key" };
         const added = { key: { rawData: bytes(NEW_KEY) }, level: "approve", label: "phone key" };
         void hooks.proposeSetRecord(ACCOUNT, { members: [{ account: ME, level: "approve", label: "" }, stays, added], needed: 2, control: 2, public: false, lifetime: 604800 }, "");

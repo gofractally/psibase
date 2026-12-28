@@ -1,5 +1,5 @@
-// HOW THE TESTS OF WHAT THIS PAGE SIGNS BY ITSELF READ IT BACK (signup.test.ts: the sign-in; invite.test.ts: the
-// new account's first transaction). The page packs with the shared library's module (common-lib
+// HOW THE TESTS OF WHAT THIS PAGE SIGNS BY ITSELF READ IT BACK (signup.test.ts: the sign-in; checker-label.test.ts:
+// the same, with the derivation's keys). The page packs with the shared library's module (common-lib
 // transaction-bytes.ts); here the same records are declared with psio, as the browser host declares them
 // (packages/user/Supervisor/ui/src/host/transaction.ts), so what the page packed is read back by ANOTHER packer.
 // For tests only: no page imports this file.
@@ -19,7 +19,7 @@ const { record, list, optional, nested, bytes, fixedBytes, u8, u16, u64, i64 } =
 
 const Tapos = record("Tapos", { expiration: i64, flags: u16, refBlockIndex: u8, claimBudget: u16 }, { fixed: true });
 const Action = record("Action", { sender: u64, service: u64, method: u64, rawData: bytes });
-const Claim = record("Claim", { verifier: fixedBytes(8), rawData: bytes });
+const Claim = record("Claim", { verifier: fixedBytes(32), rawData: bytes });
 const Transaction = record("Transaction", { tapos: Tapos, actions: list(Action), claims: list(Claim) });
 const SignedTransaction = record("SignedTransaction", {
     transaction: nested(Transaction, { deferred: true }),
@@ -115,24 +115,24 @@ export const askOf =
 // ---- which code checks a key now (`GET /common/checkers`; gofractally/psibase#3275) ----
 
 /**
- * An id as the chain makes one (the first 8 bytes of the hash of code), for code this test only NAMES: so no id
- * here is an account's number, and none is copied from anywhere.
+ * A hash as the chain names code by one (SHA-256, all 32 bytes), for code this test only NAMES: so no hash here is
+ * an account's number, and none is copied from anywhere.
  */
-export const idOfCode = (named: string): Uint8Array => sha256(utf8ToBytes(named)).slice(0, 8);
+export const hashOfCode = (named: string): Uint8Array => sha256(utf8ToBytes(named));
 
-const Checkers = list(record("Checker", { account: u64, codeId: fixedBytes(8) }, { fixed: true }));
+const Checkers = list(record("Checker", { account: u64, codeHash: fixedBytes(32) }, { fixed: true }));
 
 /** A host's answer to `GET /common/checkers` for `checkers`, packed with psio's records: ANOTHER packer than the reader the page reads it with. */
-export const packCheckers = (checkers: Checker[]): Uint8Array => Checkers.encodeChecked(checkers.map(({ account, codeId }) => ({ account, codeId })));
+export const packCheckers = (checkers: Checker[]): Uint8Array => Checkers.encodeChecked(checkers.map(({ account, codeHash }) => ({ account, codeHash })));
 
 /**
  * What a host answers where each of these checker accounts holds code, with an account no page knows among them:
  * the list of these tests unless one says otherwise. `verify-k1` is neither its first entry nor its last.
  */
 export const HOST_CHECKERS: Checker[] = [
-    { account: accountNumber("verify-r1"), codeId: idOfCode("the code verify-r1 holds") },
-    { account: accountNumber("verify-k1"), codeId: idOfCode("the code verify-k1 holds") },
-    { account: accountNumber("another-checker"), codeId: idOfCode("the code of an account no page knows") },
+    { account: accountNumber("verify-r1"), codeHash: hashOfCode("the code verify-r1 holds") },
+    { account: accountNumber("verify-k1"), codeHash: hashOfCode("the code verify-k1 holds") },
+    { account: accountNumber("another-checker"), codeHash: hashOfCode("the code of an account no page knows") },
 ];
 
 /** A host's list as the page's signing is given it: a function that writes each asking into `log`. */

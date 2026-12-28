@@ -3,8 +3,7 @@
 // An account is not made here: it is signed up for through a sign-in
 // provider (signup.ts: provider, username, passkey), from the first screen
 // or from the accounts' own button for it. In particular no account is
-// made here from one the visitor already has: a new account has to be
-// funded, and that is for an app that has the wallet. This step is for
+// made here from one the visitor already has. This step is for
 // someone who has a passkey's session:
 //
 //   - choosing which of their accounts an app is entered as;
@@ -17,7 +16,7 @@ import { type RowDoors, chooserOther, chooserRow, pressRow } from "./chooser-row
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
 import { takeSent } from "./switch-sent";
-import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
+import { handoverKeys, lastHandle, personChose, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, standingOf } from "./handed-keys";
@@ -164,9 +163,7 @@ export const runAccountStep = async (ctx: PageContext) => {
     // Which account to use on this app: one the browser lists, one that
     // exists and is not listed (logged in to by its name), or a new one
     // through the sign-in provider. Nothing here makes an account from one
-    // the visitor already has: a new account has to be funded (its fuel,
-    // and what it starts with), which is for an app that has the wallet
-    // to do, and not for the page that signs in.
+    // the visitor already has.
     /** The person pressed the chooser's "Other options": its log-in rows ask for the secret key (chooser-row.ts). This page load's; not kept. */
     let otherWay = false;
     /**
@@ -296,7 +293,9 @@ export const runAccountStep = async (ctx: PageContext) => {
             // account, a return from the passkey's page or a provider's, a
             // retry) says nothing, and the vault's page then stops and
             // asks.
-            if (pressed) await tellVaultChosen(ctx.app, name);
+            // (BY THE PAGE'S ONE DOOR FOR A CHOICE, which first drops the note that the dock was left where the
+            // choice is for the dock: passkey.ts `personChose`; gofractally/psibase#3452.)
+            if (pressed) await personChose(ctx.app, name, ctx.quiet);
             await ctx.enterApp(name);
         } catch (e) {
             console.error(e);

@@ -510,9 +510,14 @@ What a producer does so that it never makes such a block:
 
 | What is asked of a block | What the block does |
 |---|---|
-| A service writes the status row with a pending consensus whose services side is not the current one | the write fails with the text of 1 (the services side is the node's to announce, from the state) |
+| A service writes the status row with a pending consensus whose services side is not the current one, in any block | the write fails: "a service does not write the verify services of a change: the node announces them from the state". One text in every block, whatever the put has on the producers' side: a put never writes the services side of a change |
 | ... whose claims name code that its own list does not have, or that no entry of the list HOLDS in the state as it is now: an entry holds a hash where it has that hash, the code row of its account has the verify flag, that hash and `vmType` 0, and a row of stored code of that hash is there | the write fails with the text of 2 |
+| In the chain's first block, a service writes the status row with a pending consensus | it is asked what the put of any block is, in the same order and the same words (its current consensus has no verify services and no limits, and the node writes the services side of the first change where the block ends, from the state), with one difference: the claims of that put are not asked about: they name code the current consensus does not list yet (3) |
 | A service writes or removes a code row or a row of stored code (a flag taken off, the code replaced, the `vmType` changed, the row removed), and after the write a hash that a claim of the current consensus or of the pending one names is held by no entry of that record's list | the write fails: "a producer's claim names this verify service". The rule is stated by its result and asked after every such write; an account may lose its flag or its code while another listed account holds the same code |
+| A service writes the status row, and the put differs from the row before in anything but the pending consensus and the root of events of the header being built (the block's number, time, producer or any other member of that header; the head; the chain's id; the debug status), in any block | the write fails: "a service writes only the pending change and the root of events of the status row: the rest is the node's". The block's end forms the block's own header from the row. A service built before the row gained a member packs the row without it, and so is refused at every put until it is built again (`claims-build.md`, 4.3) |
+| A service writes the status row with a pending consensus that is not the row's as it was and whose block number is not the block's, in any block | the write fails: "a change of consensus is numbered for the block it is asked in". The block's number is the node's own, here and where it is asked whether a change is pending (L6): not the row's and not the put's. A change of another number was announced by no header, and a later block's start made it current |
+| A service removes the status row, in any block | the removal fails: "a service does not remove the status row". Each write of this table is held to the row as it was before the write, which the node wrote before any service of the block ran |
+| A service writes the status row, or outside the chain's first block writes or removes a code row or a row of stored code, and the state has no status row (a state the node never makes, and with the row above no service does) | the write fails: "the state has no status row: the node writes one before any service runs" |
 | The verify services of the state change (code set, flag set or cleared, the proof wasm configuration) in a block where a change is pending, or that is asked for a change of the producers | the block announces nothing of it. The first block after the pending change has ended compares the verify services of the whole state with the consensus and announces the difference, as a change of the services alone |
 | A change of the producers is asked of that first block, when it has a difference to announce | the write fails with the text of 1; asked again in a later block it is taken when the change of the services has ended |
 
@@ -555,11 +560,15 @@ a service's write of the status row that changes the pending consensus
 while a change announced by an earlier block is pending fails with the
 same text, whether it sets another, the same again from this block, or
 none. (A change asked for in the block being built is not announced
-yet; the same block may ask again.)
+yet; the same block may ask again, or for none, and the block then ends
+as one that was asked for no change.)
 
 Tests: `tests/replaced_change.rs`
 (`a_block_asked_for_producers_and_a_verify_service_announces_the_producers`:
-the writes that fail and the header that is refused),
+the writes that fail and the header that is refused;
+`a_change_taken_back_in_the_block_that_asked_for_it_was_never_asked_for`:
+a change taken back, or asked for again, in the block that asked for
+it, and what that block announces),
 `tests/light_records.rs`
 (`a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending`,
 `a_node_that_joins_refuses_a_second_announcement_while_a_change_is_pending`,

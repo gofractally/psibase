@@ -1,0 +1,107 @@
+# Ties from the base's smallest set (Minimal, and what its packages name in turn) to the
+# billing service (VirtualServer: `vserver`), the wallet (Tokens: `tokens`, `terms`), Nft
+# (`nft`) and the store (AppStore: `appstore`). A list, not a design. Lines are of the tree
+# this file entered with; a commit that cuts a tie changes its line here.
+#   cut      a package or plugin tie, or a service's tie by name, cut in this branch
+#   service  needs a change in a service's own code (Transact's and CpuLimit's are made)
+#   browser  the browser side's files
+#   stays    psinet's content living in this tree until it has a home; not of the smallest set
+#   c++      a C++ source: a service's goes with its change (gofractally/psibase#3467); else listed
+#   no tie   looked at, and nothing holds the smallest set to the four
+
+PACKAGE LINES (CMakeLists.txt unless a file is named)
+cut      Minimal named VirtualServer
+cut      Transact named VirtualServer (for its plugin's import, below)
+cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig is in
+         Minimal's closure through Host and Producers: the closure reached billing by it too
+cut      Supervisor named Nft. The package is site files only: no service and no
+         install script, so nothing of it asks Nft at an install
+stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
+stays    TestDefault names Tokens and Nft, and VirtualServer itself since the cut (it had
+         it through Minimal): tests of Tokens and of Relay on this set use `vserver`
+stays    :2266-2267 DevDefault, :2290-2291 ProdDefault, :2307-2308 PrivDefault name all four
+stays    Explorer :1896, Config :1955-1958, TestUsers :1988, and by their manifests AppStore,
+         Bridge, Credentials, Hosts, MultiAuth: each names one or more; none is in the closure
+With the four cuts Minimal's closure is 37 packages (40 less VirtualServer, Tokens, Nft). No
+package of the closure names AppStore. (`check-tree.py --sets Minimal` prints the 37.)
+
+PLUGIN IMPORTS (the plugins built as components; an import is linked through the package line)
+cut      packages/system/Transact/plugin/admin (wit/impl.wit, Cargo.toml, src/lib.rs)
+         imported `virtual-server:plugin/transact` for `auto-fill-gas-tank`, called in
+         `finish-tx`. The helper adds nothing (it answers Ok and no more, at
+         packages/system/VirtualServer/plugin/src/lib.rs:311). A person loses nothing
+cut      packages/system/AuthSig/plugin (wit/impl.wit, Cargo.toml, src/lib.rs) imported
+         `virtual-server:plugin/imports` for `billing.fuel-new-account`, the last step of
+         `create-account-with`. What a person loses ON A CHAIN THAT BILLS: an account made
+         that way is not given fuel by its maker in the same transaction. Without: nothing
+stays    the plugins of Config and Explorer import `virtual-server:plugin`, `tokens:plugin`
+no tie   no crate of the closure depends on a crate of the four folders (the two imports
+         are interface files: no lock file changes with the cuts)
+
+BY NAME, IN CODE OF THE CLOSURE
+cut      packages/system/Transact/service-rs/src (lib.rs, state.rs) called `vserver` by its
+         name, each call behind the row ResMonitoringConfig. The row is BillingService now:
+         it holds the account to call (`setBillingService`; no row: no call), and no billing
+         service's name is in Transact's code (gofractally/psibase#3467). What it sends is
+         the interface at the head of rust/psibase/src/services/virtual_server.rs
+cut      c++: packages/system/Transact/src/Transact.cpp, RTransact.cpp:261-263: the same, by
+         the same row. Both include VirtualServer.hpp for that interface, a file of the
+         billing package's folder (packages/CMakeLists.txt:211 installs it)
+cut      packages/system/CpuLimit/service-rs/src/lib.rs:37-58 (c++: src/CpuLimit.cpp:31-62)
+         took `setCpuLimit` from `vserver` alone. It takes it from the account that row of
+         Transact names and from nobody else; no row: from nobody (gofractally/psibase#3471)
+service  packages/user/Ipfs/query-service/src/lib.rs:594-634, `billed` and `quote`: whether
+         `vserver` has code, and its price when it has. Without it: no price, no fault
+no tie   StagedTx (nft), the transact plugin (tokens), Events (vserver): text of tests only
+no tie   no install or boot script of a package of the closure calls one of the four
+
+THE SDK (rust/psibase)
+stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
+stays    src/services/virtual_server.rs: `vserver`'s wrapper, and at its head the billing
+         interface Transact sends to the account of its row. transact.rs and cpu_limit.rs
+         name no billing service
+stays    src/trace.rs:401 reads `vserver`'s `finishTx` in a trace; src/main.rs:2228 and
+         :2503-2543, the tool's command that lists an app in the store
+
+WHAT A BOOT OR A TEST INSTALLS BY NAME
+stays    rust/psibase/src/main.rs:1551: `psibase boot` with no package named takes DevDefault
+stays    rust/psibase/src/tester.rs:183, :235 and the test_case macro: TestDefault
+c++      libraries/psibase/tester/src/DefaultTestChain.cpp:381-385 names Nft, Tokens,
+         Credentials, Explorer; tester/include/psibase/tester.hpp:17 includes VirtualServer.hpp
+no tie   the node's Rust tests boot from the stored modules (tools/check-stored-modules.py
+         --list, 18 rows): none is of the four
+stays    rust/node/psinode-difftest/fixtures/single/meta.json:23-26: a recording, as it was
+stays    the node's own services (packages/local): x-admin's Create page boots one of the
+         three larger sets and pays its opening in `tokens`; x-signup asks `vserver` if there
+
+NAMES. `vserver` (7 characters), `tokens` (6), `terms` (5), `nft` (3) are under the 8 that
+the accounts service gives to whoever asks: on every chain only `accounts` itself makes them.
+Code of the base still asks `vserver` by name (the Files query service)
+and pages ask `tokens`: both are lines of rust/reserved-names/generic-names.txt since the
+cut, so the sets with the reserved names hold them and their look-alikes once no package
+makes them. Only tests name `nft` or `terms`. `appstore` (8): anybody may take it on a chain
+without the store; nothing of the smallest set asks it (the dock does, where the store is).
+
+THE BROWSER SIDE'S. A count is the number of files these two commands list, at the top of the
+tree (the name as a quoted string of code; written out for the first folder):
+  git grep -l -F '"vserver"' -- packages/user/Supervisor/ui/src ':(exclude)*.test.ts' \
+      ':(exclude)*.test.tsx' ':(exclude)*.json' ':(exclude)*.md' ':(exclude)*/e2e/*'
+  git grep -l -F '"tokens"' -- packages/user/Supervisor/ui/src ':(exclude)*.test.ts' \
+      ':(exclude)*.test.tsx' ':(exclude)*.json' ':(exclude)*.md' ':(exclude)*/e2e/*'
+Left out by those patterns: the pages' tests (*.test.ts, *.test.tsx), *.json, the documents
+(*.md) and every e2e folder (the walks). NOT left out: comments, and a test inside a source
+file (a search cannot tell them). The other folders: packages/user/Home, packages/user/Host,
+packages/user/Vault. A line carries what the search finds on the commit that changes it.
+browser  Supervisor ui/src: 0 / 1. supervisor.ts named the billing plugin to switch the legacy
+         refill off: cut, since nothing calls it once the transact plugin's import is cut.
+         The host named `vserver` as the app that kept a person's level up, loaded its plugin
+         and the wallet's for that, and signed their two actions in front of a page's
+         transaction by a rule of their own (host/consent.ts): cut. No action leads a
+         transaction by another rule than its branch's. host/host.ts asked `vserver`
+         whether the network bills before it published a person's keys, and waited where
+         that was not answered: cut. Only the key directory is asked. sign-in/device.ts
+         entered `tokens` as whoever the browser is signed in as, with no question: cut.
+         Only the dock is entered so; every other app asks which account it is to see
+browser  Home: 3 / 6, and 2 by the same command for "appstore". Host: 0 / 1
+browser  Vault: 0 / 0. Its passkey page signed a new account's first transaction, two actions
+         of `tokens`, for the invitation's page that opened it: cut. It signs no transaction now

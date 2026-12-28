@@ -93,6 +93,14 @@ void TestModes::openDirect(AccountNumber other)
    kvClose(kvOpen(DbId::service, prefix, KvMode::write));
 }
 
+std::optional<std::uint32_t> TestModes::readOther(AccountNumber other, std::uint32_t id)
+{
+   auto row = ServiceTables<NoteTable>{other, KvMode::read}.open<NoteTable>().getIndex<0>().get(id);
+   if (!row)
+      return std::nullopt;
+   return static_cast<std::uint32_t>(row->text.size());
+}
+
 std::optional<HttpReply> TestModes::serveSys(const HttpRequest& request)
 {
    if (request.method == "POST" && request.target == "/note")

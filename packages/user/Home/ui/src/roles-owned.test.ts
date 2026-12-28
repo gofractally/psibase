@@ -78,7 +78,7 @@ describe("1. the dock's own approval before a key is used", () => {
         expect(main.match(/roles\.vaultHolds\(/g)).toHaveLength(1);
         expect(main).toMatch(/\(\) => roles\.vaultHolds\(answer\.keys, account, person\),\s*\);\s*delete mine\.approval;\s*if \(!still\(\) \|\| !went\.approved\) return;/);
         expect(main).toMatch(/case "role-approve":\s*(?:\/\/[^\n]*\n\s*)*return void \(event\.isTrusted === true && asking\?\.approval\?\.answer\(true\)\);/);
-        expect(main).toContain("mine.approval = { sheet: approvalOf(relay, roles.nameOf), answer };");
+        expect(main).toContain('mine.approval = { sheet: approvalOf(relay, roles.nameOf, (added) => namedApp(added, appOf(added)?.name ?? "")), answer };');
     });
 });
 

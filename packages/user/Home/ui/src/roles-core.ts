@@ -118,8 +118,7 @@ export const rowsListed = <R extends { account: string; owned: boolean; more?: b
 });
 
 /**
- * Who pays, said in the menu while in a role. WORDS ONLY: each account pays for its own step, and nobody but a role's
- * account itself can read that account's fuel, so no bar is drawn for it.
+ * Who pays, said in the menu while in a role. WORDS ONLY: each account pays for its own step.
  */
 export const billedWords = (person: string, role: string): string => `Your own step is charged to @${person}; what ${role} then does is charged to ${role}.`;
 
@@ -162,17 +161,18 @@ export const relayOn = (relay: Relay, parentActions: readonly Action[]): Relay |
 /** Back to a layer before: what the layers after it answered is forgotten, and it is asked again. */
 export const relayBack = (relay: Relay, to: number): Relay => (to < 0 || to >= relay.at ? relay : { order: relay.order, at: to, handed: relay.handed.slice(0, to + 1) });
 /**
- * A KEY OF A LAYER'S SET, as its auth service's plugin answered it: THE ID OF THE CODE THAT CHECKS ITS SIGNATURES
- * (`checker`: the 8 bytes a claim for the key carries) beside the key as that code reads it (`data`). Both lowercase
- * hex, as every byte that comes from the supervisor's frame (Supervisor host/roles-wire.ts `WireKey`). THE CHECKER IS
- * AN ID, NEVER AN ACCOUNT'S NAME: nothing here turns one into the other, shows it as a name, or joins the two members
- * into one text. The record is carried as it is, from the answer to the vault's question and to the signing.
+ * A KEY OF A LAYER'S SET, as its auth service's plugin answered it: THE HASH OF THE CODE THAT CHECKS ITS SIGNATURES
+ * (`checker`: the 32 bytes a claim for the key names that code by, whole) beside the key as that code reads it
+ * (`data`). Both lowercase hex, as every byte that comes from the supervisor's frame (Supervisor host/roles-wire.ts
+ * `WireKey`). THE CHECKER IS A HASH, NEVER AN ACCOUNT'S NAME: nothing here turns one into the other, shows it as a
+ * name, or joins the two members into one text. The record is carried as it is, from the answer to the vault's
+ * question and to the signing.
  */
 export interface RoleKey {
     checker: string;
     data: string;
 }
-/** THE SAME KEY: the same key bytes under the same checker's code. The chain counts a claim for a key only where both are equal, so the same bytes under another id is another key. */
+/** THE SAME KEY: the same key bytes under the same checker's code. The chain counts a claim for a key only where both are equal, so the same bytes under another hash is another key. Each is compared whole, as its text. */
 const sameKey = (one: RoleKey, other: RoleKey): boolean => one.checker === other.checker && one.data === other.data;
 /**
  * WHERE IT ENDS: the layer in turn answered A SET OF KEYS and how many of them it takes. The keys the vault signs
@@ -184,19 +184,20 @@ export const keysToSign = (set: { keys: readonly RoleKey[]; needed: number }, he
     const have = of.filter((key) => held.some((mine) => sameKey(mine, key)));
     return Number.isInteger(set.needed) && set.needed >= 1 && set.needed <= of.length && have.length >= set.needed ? have.slice(0, set.needed) : undefined;
 };
-const CHECKER_ID = /^[0-9a-f]{16}$/;
+/** The hash of a checker's code as the supervisor's frame tells it: all 64 hex digits, lowercase. Nothing shorter stands for one. */
+const CHECKER_HASH = /^[0-9a-f]{64}$/;
 const KEY_BYTES = /^(?:[0-9a-f]{2})*$/;
 /**
  * THE KEYS OF A LAYER'S ANSWER, read strictly as they came from the supervisor's frame: a list of records, each the
- * id's 16 hex digits and the key's, lowercase (two keys are compared as text). UNDEFINED: NOT A SET OF KEYS, whole: a
- * key told with a verify service's name (the record as it was), a name where the id belongs, an id of another
- * length. Nothing is signed with half a set.
+ * hash's 64 hex digits and the key's, lowercase (two keys are compared as text). UNDEFINED: NOT A SET OF KEYS, whole:
+ * a key told with a verify service's name (the record as it was), a name where the hash belongs, a hash of another
+ * length (the first 16 digits of one, the form that left, among them). Nothing is signed with half a set.
  */
 export const roleKeysOf = (said: unknown): RoleKey[] | undefined => {
     if (!Array.isArray(said)) return undefined;
     const keys: RoleKey[] = [];
     for (const one of said as (Partial<RoleKey> | null)[]) {
-        if (!one || typeof one.checker !== "string" || !CHECKER_ID.test(one.checker) || typeof one.data !== "string" || !KEY_BYTES.test(one.data)) return undefined;
+        if (!one || typeof one.checker !== "string" || !CHECKER_HASH.test(one.checker) || typeof one.data !== "string" || !KEY_BYTES.test(one.data)) return undefined;
         keys.push({ checker: one.checker, data: one.data });
     }
     return keys;
@@ -237,8 +238,14 @@ export const relayAnswerAsked = async (relay: Relay, workingOn: (account: string
  * page was shown, that page was the asking, and there is no second one. Not in a role: never.
  *   `shown`: the layers whose page was shown and went on; `pageUp`: the layer in turn answered from its page;
  *   `approved`: the person already approved this send on the dock's sheet.
+ *
+ * WHERE ANOTHER APP'S PLUGIN ADDED AN ACTION to what the app asked for (`Action.added`), THE DOCK'S SHEET IS ALWAYS
+ * DUE, whatever page a layer showed: a layer's page is its service's own and need not show whose action each is, and
+ * that the person allowed the added action is the adding plugin's word alone. The press on the dock's sheet, which
+ * lists every action and says who added which, is the person's OK.
  */
-export const mustApprove = (relay: Relay, seen: { shown: readonly number[]; pageUp: boolean; approved: boolean }): boolean => relay.order.length > 1 && !seen.approved && !seen.pageUp && seen.shown.length === 0;
+export const mustApprove = (relay: Relay, seen: { shown: readonly number[]; pageUp: boolean; approved: boolean }): boolean =>
+    relay.order.length > 1 && !seen.approved && ((relay.handed[0] ?? []).some((action) => action.added !== undefined) || (!seen.pageUp && seen.shown.length === 0));
 
 /** How much of an argument the sheet's "Details" shows: its size always, and this many bytes of it. */
 export const MAX_SHOWN_BYTES = 256;
@@ -249,8 +256,8 @@ export interface ApprovalSheet {
     says: string;
     /** The dock's own line over the list: whose naming the lines under it are. */
     named: string;
-    /** EVERY action the app asked for, in order. */
-    actions: { line: string; details: string }[];
+    /** EVERY action the app asked for, in order. `added`: the dock's own line under one that another app's plugin added, "Added by <that app>"; an action of the app's own has none. */
+    actions: { line: string; details: string; added?: string }[];
     approve: string;
     cancel: string;
 }
@@ -260,8 +267,13 @@ export interface ApprovalSheet {
  * ASKED FOR, never what a layer made of it), in order, each as "<service> · <method>", its argument behind
  * "Details": the size, and the bytes up to a bound. A line is the app's own naming (the method is any text it
  * chose): it is drawn set apart as the app's, under the dock's line that says so (approvals.ts `approvalBody`).
+ *
+ * UNDER AN ACTION ANOTHER APP'S PLUGIN ADDED (`Action.added`): "Added by <that app>", the dock's own words and
+ * NOTHING MORE. The dock says what it knows; that the person allowed the action is the adding plugin's word, which
+ * no host can check, and the sheet never vouches for it. `appNamed`: an app as the dock's sentences name one
+ * (arrive.ts `namedApp`).
  */
-export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
+export const approvalOf = (relay: Relay, nameOf: (account: string) => string, appNamed: (app: string) => string = (app) => `@${app}`): ApprovalSheet => ({
     title: `As ${nameOf(relay.order[0])}`,
     says: `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
     named: "What the app asked to send, as it named it:",
@@ -271,6 +283,7 @@ export const approvalOf = (relay: Relay, nameOf: (account: string) => string): A
         return {
             line: `${action.service} · ${action.method.slice(0, 64)}`,
             details: hex === undefined ? "Its contents cannot be shown" : bytes === 0 ? "Nothing more is sent with it" : `${bytes} ${bytes === 1 ? "byte" : "bytes"}: ${hex.slice(0, 2 * MAX_SHOWN_BYTES)}${bytes > MAX_SHOWN_BYTES ? "…" : ""}`,
+            ...(action.added === undefined ? {} : { added: `Added by ${appNamed(action.added)}` }),
         };
     }),
     approve: "Approve",

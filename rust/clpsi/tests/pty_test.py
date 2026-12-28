@@ -10,6 +10,10 @@
 # `genesis.release` (no package of this tree makes `genesis`). Its subject,
 # `clpsi open` on a real pseudo-terminal, is all still on this line. It is
 # turned with wallet_test.py, not before.
+# WHAT WAITS for that day: clpsi's bar and its way-back corner name an app
+# as the home screen's list does, by the name a person reads. This script
+# waits for the wallet's account's name in both (` clpsi  tokens │`,
+# `F1 back to tokens`).
 """The interactive terminal, in a real pseudo-terminal, against a real node.
 
 wallet_test.py drives `clpsi open --headless`: keys as words, the screen as

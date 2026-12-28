@@ -78,8 +78,7 @@ packages/user/Teams/
 #~ tools/check-no-home-paths.py packages/user/Chat/
 # Walks against a running chain that open these apps stay as they are; each runs where the
 # app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat),
-# packages/user/Config/ui/e2e/install-package.mjs (its PRESENT_APPS setting),
-# packages/local/XAdmin/ui/e2e/production-walk.mjs (its STORE_WITHOUT setting).
+# packages/user/Config/ui/e2e/install-package.mjs (its PRESENT_APPS setting).
 
 ## own repository: the demonstration auth service
 # UnionVote: an auth service whose members vote by weight, with its plugin, client plugin,
@@ -92,8 +91,7 @@ packages/user/UnionVote/
 # app is installed from its own repository: packages/user/Home/ui/e2e/roles.mjs,
 # tools/landing/roles-demo-walk.mjs (tools/landing/roles-demo-setup.sh leaves the union
 # out where the service is not installed), packages/user/Config/ui/e2e/install-package.mjs
-# (its INSTALL_APPS setting), packages/local/XAdmin/ui/e2e/production-walk.mjs (its
-# STORE_WITHOUT setting).
+# (its INSTALL_APPS setting).
 
 ## own repository: the web terminal
 # Cli: the terminal in a page, served at cli.<network>: its page, and the module that runs
@@ -102,11 +100,11 @@ packages/user/Cli/
 # A check names the folder in its list of folders it does not look at. Not looking at a
 # folder that is not there breaks nothing, and the check is left as it is.
 #~ tools/check-no-home-paths.py packages/user/Cli/
-# The supervisor still admits the page's origin by name (packages/user/Supervisor/ui/src/
-# host/shell.ts): code, and it stays. Walks against a running chain that open the terminal
-# stay as they are; each runs where the app is installed from its own repository:
-# packages/user/Home/ui/e2e/home.mjs, packages/user/Tokens/ui/e2e/dock.mjs,
-# packages/local/XAdmin/ui/e2e/production-walk.mjs (its STORE_WITHOUT setting).
+# Nothing of the base waits on it. No page is a terminal: the supervisor gives a page at the
+# name `cli` no standing and serves no page an app's terminal view
+# (packages/user/Supervisor/ui/src/host/shell.ts), and the page library types no request of
+# one. The name is no account of the base: it is a reserved name, a line of
+# rust/reserved-names/generic-names.txt. No walk of this tree opens a page at the name.
 
 ## psinet: what a launched network adds to the smallest boot
 # The smallest boot is 40 packages: what the set Minimal needs, without billing, the token
@@ -114,6 +112,10 @@ packages/user/Cli/
 # hold none of the 40, and no crate that stays depends on them. Those not yet sorted
 # (BrotliCodec, Identity, SimpleService, WebCrypto) go to psinet with the rest.
 # (41 packages since BaseNames joined Minimal: a package of the build list, with no folder.)
+# (The set Minimal itself names none of billing, the token service and NFTs any more: with
+# what its packages name in turn it is 37 packages, the 41 less the four signature checkers
+# it does not name. tools/basesdk/ties-to-billing-and-wallet.txt lists what was cut and
+# what still asks one of them by name.)
 # The last tree of next that holds them: ca1951cb05.
 packages/system/AuthRecover/
 packages/system/WsAuth/
@@ -127,8 +129,9 @@ packages/user/WebCrypto/
 packages/user/Www/
 # The page of the documents made from the invite service's C++ headers.
 doc/src/default-apps/invite.md
-# The accounts page's status list cites one of these folders' files as text.
-#~ packages/system/Accounts/ui/src/spec-status.ts packages/user/Invite/
+# The production walk (packages/local/XAdmin/ui/e2e/production-walk.mjs) still asks for a
+# node's invites, which go through the invite service, and for the miner's pot of the mining
+# app (packages/user/Mining/, below). Its head lists the steps; they stay as written.
 
 ## own repository: the apps outside the smallest boot
 # Eleven apps, each with its service, plugins and pages. None is among the 40 packages of

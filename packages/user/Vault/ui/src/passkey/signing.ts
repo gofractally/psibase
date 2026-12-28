@@ -1,17 +1,17 @@
 // WHAT THIS PAGE'S OWN SIGNING IS GIVEN OF THE CHAIN (doc/consensus/claims.md, section 8; gofractally/psibase#3275).
 //
-// The page signs two things by itself: the sign-in of a new account (signup.ts) and that account's first
-// transaction (invite.ts). Each packs its transaction with the shared library's module (common-lib
-// transaction-bytes.ts), which asks no node; what is asked of the node is THE SIGNING HEAD and WHICH CODE CHECKS A
-// KEY NOW, and both are asked by the signing function itself, once, when everything else is in hand: the passkey
-// was used long before, and nothing a person waits on comes after they are read. So each is HANDED IN AS A FUNCTION
-// (`AskHead`, `AskCheckers`), never as a value read earlier, and nothing of either is kept for the next signing.
+// The page signs one thing by itself: the sign-in of a new account (signup.ts). It packs its transaction with the
+// shared library's module (common-lib transaction-bytes.ts), which asks no node; what is asked of the node is THE
+// SIGNING HEAD and WHICH CODE CHECKS A KEY NOW, and both are asked by the signing function itself, once, when
+// everything else is in hand: the passkey was used long before, and nothing a person waits on comes after they are
+// read. So each is HANDED IN AS A FUNCTION (`AskHead`, `AskCheckers`), never as a value read earlier, and nothing of
+// either is kept for the next signing.
 //
 // THE KEY THIS PAGE SIGNS WITH IS ONE NO AUTH SERVICE HAS STORED YET (a new account's key, proven for the first
-// time): its claim names the id of the code that the default checker ACCOUNT of the key's type holds now
-// (`claimChecker`), as this page's own host answers it. That id has nothing to do with how the key was made: the
-// label of a key's type in the derivation (account-keys.ts `TYPE_LABEL`) is a number, for good, and is another
-// type than the 8 bytes here, so neither can be handed where the other is wanted.
+// time): its claim names the code that the default checker ACCOUNT of the key's type holds now, by the hash of that
+// code, all 32 bytes (`claimChecker`), as this page's own host answers it. That hash has nothing to do with how the
+// key was made: the label of a key's type in the derivation (account-keys.ts `TYPE_LABEL`) is a number, for good,
+// and is another type than the 32 bytes here, so neither can be handed where the other is wanted.
 // (These modules of the shared library, from their sources: none imports anything of a page.)
 import { type Checker, cannotCheckHere, checkerOf, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { type SigningHead, readSigningHead, signatureBudget } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
@@ -58,12 +58,12 @@ export const accountOf = (name: string): bigint => {
 };
 
 /**
- * The 8 bytes by which a claim names the checker of a key of `type` THAT NO AUTH SERVICE HAS STORED: the id of the
- * code the type's default checker account holds, in `checkers`, the host's list read for this signing. Throws
- * (the library's `NO_CHECKER`) where the list has no entry for that account: this chain cannot check that type of
- * key, nothing is signed, and nothing stands in for the id (not the account's number, not another entry's).
+ * The 32 bytes by which a claim names the checker of a key of `type` THAT NO AUTH SERVICE HAS STORED: the hash of
+ * the code the type's default checker account holds, whole, in `checkers`, the host's list read for this signing.
+ * Throws (the library's `NO_CHECKER`) where the list has no entry for that account: this chain cannot check that type
+ * of key, nothing is signed, and nothing stands in for the hash (not the account's number, not another entry's).
  */
-export const claimChecker = (checkers: readonly Checker[], type: VerifiedKeyType): Uint8Array => checkerOf(checkers, accountOf(verifierForKeyType(type))).codeId;
+export const claimChecker = (checkers: readonly Checker[], type: VerifiedKeyType): Uint8Array => checkerOf(checkers, accountOf(verifierForKeyType(type))).codeHash;
 
 /** The type of an account's keys as this page makes them (account-keys.ts): what each of its signings names the checker of. */
 export const ACCOUNT_KEY: VerifiedKeyType = "secp256k1";
@@ -75,7 +75,7 @@ export const ACCOUNT_KEY: VerifiedKeyType = "secp256k1";
  * else why not, as the code the person's sentence goes by: `network-cannot` (the host has no such list, or the list
  * has no entry: pressing again does not mend it) or `no-answer` (the list was not answered as it should be).
  *
- * A CHECK ONLY. It answers no id and keeps none: each signing reads the list again by itself (`claimChecker`).
+ * A CHECK ONLY. It answers no hash and keeps none: each signing reads the list again by itself (`claimChecker`).
  */
 export const cannotSignHere = async (checkers: AskCheckers): Promise<"network-cannot" | "no-answer" | undefined> => {
     try {

@@ -62,6 +62,12 @@ export interface Action {
     method: string;
     /** The service's own packed argument. Never read by the dock; compared only for "the same". */
     data: unknown;
+    /**
+     * Only on what an app asked to send in a role, as the dock read it (submit-read.ts): THE APP WHOSE PLUGIN ADDED
+     * THIS ACTION, where that is another app than the one that sent. None: the sending app's own. The dock's own
+     * note, for its sheet (roles-core.ts `mustApprove`, `approvalOf`): no plugin and no page is handed it.
+     */
+    added?: string;
 }
 /**
  * AN AUTH SERVICE'S OWN ASK PAGE for a send as one of its accounts: the service, and the page of it. The dock puts
@@ -83,7 +89,7 @@ export interface AskPage {
  * ITS PARENT on the stack must send (the unwinding goes on); A SET OF KEYS and how many of them it takes (it ends
  * here, if the vault holds enough of them: the transaction is signed and goes out); or NO, with its reason. A
  * person's passkey account is 1 of 1; nothing about the bottom of the stack is special. A KEY is the record the
- * plugin answered (roles-core.ts `RoleKey`): the id of the code that checks it beside the key, never a name.
+ * plugin answered (roles-core.ts `RoleKey`): the hash of the code that checks it beside the key, never a name.
  */
 export type Answer = { parentActions: Action[] } | { keys: RoleKey[]; needed: number } | { refused: string };
 /** What `wrap` says: its answer at once (nothing to ask: the step passes without stopping), or the service's own page to ask on. */
@@ -166,6 +172,16 @@ export interface RolesHooks {
      */
     standingOf(account: string): Promise<Standing>;
     /**
+     * THE STARTING GRID: of `names`, the ones the chain says ARE ACCOUNTS THE PRODUCERS SPEAK FOR (the `there` and
+     * `producers` of `standingOf`, by the same rule), in the order given, each once. It is what is on the home screen
+     * of an account that never added or removed an app: the same for every account of the network (grid.ts).
+     * NAMES IN, NAMES OUT, AND THE ONE PLACE THAT READS IT: when the chain says by a field of its own which apps a
+     * network starts an account with (gofractally/psibase#3466), that reading replaces the inside of this one
+     * function and nothing else changes. REJECTS where any part of it could not be asked: nothing is concluded from
+     * that, and no name is put in.
+     */
+    startingGrid(names: readonly string[]): Promise<string[]>;
+    /**
      * THE VAULT SIGNS ONE TRANSACTION of the actions the relay ended at, with the keys that satisfy the set the
      * layer answered, and it goes out. `id`: the number the account in use's service gave what now waits there.
      */
@@ -231,6 +247,41 @@ export const standingAsked = async (account: string, authOf: (account: string) =
         at = above.owner;
         auth = above.auth;
     }
+};
+/**
+ * THE STARTING GRID (`RolesHooks.startingGrid`), from two questions that each take MANY ACCOUNTS AT ONCE (made apart
+ * from who answers them, so that it is tested without a node). `authsOf(accounts)`: each account's auth service; an
+ * account that is not in the answer is no account. `ownersOf(accounts)`: for each account its owner speaks for, that
+ * owner and the owner's auth service; one that is not in the answer names none.
+ * THE RULE IS `standingAsked`'s, account by account (the two are held to the same cases): a name is in where the
+ * producers speak for it. WHAT IT ASKS: once for all the names, and once more for each owner above them, at most
+ * `MAX_OWNERS` times: a number fixed by the list of names, whatever the number of accounts on the chain.
+ */
+export const startingAsked = async (
+    names: readonly string[],
+    authsOf: (accounts: readonly string[]) => Promise<ReadonlyMap<string, string>>,
+    ownersOf: (accounts: readonly string[]) => Promise<ReadonlyMap<string, { owner: string; auth: string }>>,
+): Promise<string[]> => {
+    const asked = [...new Set(names)];
+    if (!asked.length) return [];
+    const auths = await authsOf(asked);
+    /** Each name that is still on its way up: the account reached, and that account's auth service. */
+    let climbing = asked.flatMap((name) => {
+        const auth = auths.get(name);
+        return auth === undefined ? [] : [{ name, at: name, auth }];
+    });
+    const own = new Set<string>();
+    for (let owners = 0; ; ++owners) {
+        for (const one of climbing) if (one.auth === PRODUCERS_AUTH) own.add(one.name);
+        climbing = climbing.filter((one) => one.auth === OWNED_AUTH);
+        if (!climbing.length || owners >= MAX_OWNERS) break;
+        const above = await ownersOf([...new Set(climbing.map((one) => one.at))]);
+        climbing = climbing.flatMap((one) => {
+            const up = above.get(one.at);
+            return up ? [{ name: one.name, at: up.owner, auth: up.auth }] : [];
+        });
+    }
+    return asked.filter((name) => own.has(name));
 };
 
 // ---------------------------------------------------------------------
@@ -368,6 +419,36 @@ export const roles: RolesHooks = {
             const auth = said.ownerAuth;
             return typeof owner === "string" && isOwnedName(owner) && typeof auth === "string" && SERVICE.test(auth) ? { owner, auth } : undefined;
         }),
+    // THE SAME TWO QUESTIONS AS `standingOf`, EACH PUT ONCE FOR EVERY ACCOUNT IT IS ABOUT (one request of the accounts
+    // service for all the names; one of the owners' service for each owner above them), every part under a name of
+    // its own in the one request. A NAME, AND AN OWNER THE CHAIN ANSWERS, IS HELD TO THE SAME FORM as there: nothing
+    // else is put into a question. (An auth service's name is put into none: it is only compared with the two the
+    // rule knows.)
+    startingGrid: (names) =>
+        startingAsked(
+            names.filter((name) => ACCOUNT.test(name)),
+            async (accounts) => {
+                const said = await asked("accounts", `{ ${accounts.map((account, i) => `a${i}: getAccount(accountName: "${account}") { authService }`).join(" ")} }`);
+                const auths = new Map<string, string>();
+                accounts.forEach((account, i) => {
+                    const named = (said[`a${i}`] as { authService?: unknown } | null | undefined)?.authService;
+                    if (typeof named === "string") auths.set(account, named);
+                });
+                return auths;
+            },
+            // (Every account asked about here is a name that was held to an account's form above, or an owner that
+            // was held to an owner's below.)
+            async (accounts) => {
+                const owners = new Map<string, { owner: string; auth: string }>();
+                const said = await asked(OWNED_AUTH, `{ ${accounts.map((account, i) => `o${i}: owner(account: "${account}") { owner } a${i}: ownerAuth(account: "${account}")`).join(" ")} }`);
+                accounts.forEach((account, i) => {
+                    const owner = (said[`o${i}`] as { owner?: unknown } | null | undefined)?.owner;
+                    const auth = said[`a${i}`];
+                    if (typeof owner === "string" && isOwnedName(owner) && typeof auth === "string") owners.set(account, { owner, auth });
+                });
+                return owners;
+            },
+        ),
     // NOT BUILT: the account service's event 6 is not subscribed to yet. The dock asks the registry again each time
     // a role is entered and each time the panel is opened; a removal between those is not heard.
     onMembersChanged: () => () => undefined,
@@ -380,7 +461,7 @@ export const roles: RolesHooks = {
         // (WHY IT ASKS goes with its page, where its plugin said so: text, and not empty. Anything else is no reason.)
         if (answer.kind === "ask" && typeof answer.path === "string") return { page: { service: got.service, path: answer.path, ...(typeof answer.reason === "string" && answer.reason ? { reason: answer.reason } : {}) } };
         if (answer.kind === "parent-actions" && Array.isArray(answer.actions)) return { answer: { parentActions: (answer.actions as Action[]).map((a) => ({ sender: "", service: a.service, method: a.method, data: a.data })) } };
-        // (A set of keys is carried as the records it came as, the id of each key's checker beside the key. One that
+        // (A set of keys is carried as the records it came as, the hash of each key's checker beside the key. One that
         // cannot be read as that is no set of keys, and is refused as any answer that cannot be read: below.)
         const keys = answer.kind === "keys" && typeof answer.needed === "number" ? roleKeysOf(answer.keys) : undefined;
         if (keys) return { answer: { keys, needed: answer.needed as number } };

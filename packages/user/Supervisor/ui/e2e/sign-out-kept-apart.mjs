@@ -50,18 +50,23 @@
 //   6.4  B presses Home's "Sign out" again: Home is nobody's.
 //   6.5  HOME'S "SIGN IN", PRESSED THEN BY WHOEVER HOLDS THE DEVICE: the tab rests at the sign-in page, which offers B
 //        only with its passkey ("Log in as"); Home was not entered, and the vault's own page asked nothing.
-//   6.6  B goes in again: THE PASSKEY IS ASKED FOR before Home is B's. The line ends when Home ACTS as B, and says,
-//        told and not held, how long after the node named B that was and whether the note that the dock was left
-//        (`__Host-ASKERLEFT`, written by 6.4's "Sign out") still stood then.
+//   6.6  B goes in again: THE PASSKEY IS ASKED FOR before Home is B's. The line ends when Home ACTS as B, AND THE NOTE
+//        THAT THE DOCK WAS LEFT (`__Host-ASKERLEFT`, written by 6.4's "Sign out") IS GONE THEN: the log-in is one B
+//        pressed for (gofractally/psibase#3452). How long after the node named B Home acted is told, not held.
+//        (THE NOTE WAS TOLD HERE, NOT HELD, until #3452. HELD SINCE BY READING, NOT RUN ON A CHAIN: see 7.15.)
 //   A WAY INTO HOME ENDS WHEN HOME ACTS AS THE ACCOUNT, NOT AT THE NODE'S WORD: 6.6, and the sign-ups from Home (3.1,
 //   8.1). Home names the account as soon as the node has answered. The supervisor's frame under its page enters the
-//   dock as that account a moment later, and only that entry drops the note that the dock was left (Supervisor ui
-//   src/left-list.ts, host/frame.ts `enter`; gofractally/psibase#3405). A tab taken off Home in between leaves the
-//   note standing; after Safari's end the page Home asks (is this browser signed in?) then says no, and Home shows
-//   its note where it would have come back by itself. A walk that moves on at the node's word makes that state by
-//   being quicker than the frame, and the lines after it are not of that state. 9.1 ALONE KEEPS THE NODE'S WORD, on
-//   purpose (see there). (6.3 and 7.5 end at the node's word too and are left so: the line after each opens Home
-//   again before anything else.)
+//   dock as that account a moment later, and that entry drops the note that the dock was left (Supervisor ui
+//   src/left-list.ts, host/frame.ts `enter`; gofractally/psibase#3405). UNTIL gofractally/psibase#3452 NOTHING ELSE
+//   DROPPED IT: a tab taken off Home in between left the note standing; after Safari's end the page Home asks (is
+//   this browser signed in?) then said no, and Home showed its note, with its one press for the account, where it
+//   would have come back by itself. SINCE #3452 THE NOTE THAT THE DOCK WAS LEFT IS DROPPED AT THE PERSON'S OWN DOING
+//   TOO, before any frame enters (a log-in pressed for, a row pressed, an account made or brought in, the end of a
+//   sign-up: host/entered-as.ts `askerEnteredByPerson`), and 7.15 makes that state on purpose. A way into Home with
+//   no press on a sign-in page has the frame's drop alone, as before. A walk that moves on at the node's word makes
+//   the state by being quicker than the frame, and the lines after it are not of that state. 9.1 ALONE KEEPS THE
+//   NODE'S WORD, on purpose (see there), and 7.15, which holds the frame back. (6.3 and 7.5 end at the node's word
+//   too and are left so: the line after each opens Home again before anything else.)
 //   SAFARI ENDED AND WAS STARTED AGAIN (gofractally/psibase#3208). Such a browser drops what the frames under a page
 //   had stored when it ends; the cookies stay, and so does what the supervisor's and the vault's own pages stored.
 //   The node still names the account to Home, and this device has nothing left to act as it there. HOW IT IS PLAYED
@@ -79,7 +84,8 @@
 //   (7.3 WAS STRUCK; the lines after it keep their numbers. It opened the wallet's own address after 7.1's "Log
 //        out" and Safari's restart, and held that its page never says B. NO FAULT TURNED IT: with the sign-in page
 //        taking an app that was left for one never chosen (sign-in/device.ts `accountFor`, below) and the walk let
-//        go on, 7.1 failed and 7.3 held all the same, the wallet's page saying that nobody is signed in.)
+//        go on, 7.1 failed and 7.3 held all the same, the wallet's page saying that nobody is signed in. What 7.1
+//        does under that fault now is NOT RUN: see the fault below.)
 //   7.4  Safari ends again, and THIS TIME THE ROUND INTO HOME IS ONE A PERSON PRESSED FOR (the sign-in page's
 //        address as a page's own "Sign in" writes it, `asked=1`). The sign-in page goes on as B with no press of
 //        its own, as before, and THE VAULT'S OWN PAGE ASKS before Home's pages are given B's keys: it gives again
@@ -162,6 +168,35 @@
 //   session is ended and none is made, as before; a login made while the kept one stands is host:login's to offer.
 //   Not walked here. The person's own press of "Try again" on that screen, which now does what the page did by
 //   itself, is walked where frames share storage (home-signed-in.mjs).
+//   LOGGED IN AGAIN BY A PRESS, AND THE TAB LEFT HOME BEFORE ITS FRAME HAD ENTERED (gofractally/psibase#3452).
+//   7.15 NOT RUN: THIS LINE IS WRITTEN BY READING AND NO BROWSER HAS WALKED IT. Nothing of it is held until the
+//        first take on a chain whose pages carry #3452's mend.
+//        B is brought into Home and presses its "Sign out" (the note that the dock was left stands: the line's own
+//        preparation, held as that); B presses Home's "Sign in", and the sign-in page offers "Log in as B".
+//        THE WALK THEN HOLDS BACK DOCUMENTS, TO MAKE A STATE (as 9.1 refuses one request): until the tab has left
+//        Home, every document of the supervisor's host that a FRAME asks for under Home's own page is answered
+//        neither way (the frame's /host.html; the older frame of the supervisor's root, which the page library
+//        falls back to; the page Home asks whether this browser is signed in), each counted with its path. Under
+//        Home's entering page (/common/enter) and under /common/ nothing is held; what a frame asked for there is
+//        passed on and counted. So the frame under Home's page cannot enter, however long the tab stays.
+//        B presses "Log in as B" and uses the passkey; the log-in ends AT THE NODE'S WORD (Home names B: Home cannot
+//        act as B while its frame is held back). HELD: at least one document was held back (else the state was not
+//        made: NOT REACHED, said as the walk's own preparation, and nothing is held); Home names B and this device's
+//        supervisor has said nothing; AND THE NOTE THAT THE DOCK WAS LEFT IS GONE. Only the sign-in page can have
+//        dropped it, for the log-in B pressed for. Then the tab leaves Home, the held documents are dropped, the
+//        route is taken off, Safari ends, and HOME, OPENED BY ITS ADDRESS, ACTS AS B BY ITSELF: nothing pressed,
+//        nothing asked of the passkey, no question of the vault's own page.
+//        BEFORE #3452's MEND THE LINE FAILS AT THE NOTE, which stands, by reading (no take has shown it), and goes
+//        no further. What would follow, by reading too: the page Home asks says no, and Home rests at its note with
+//        its one press for B and no passkey.
+//        THE LOG-IN IS NOT A QUIET ROUND'S (Supervisor ui src/sign-in/quiet.ts), by reading: a quiet round drops
+//        nothing at this press. Home's "Sign in" writes `asked=1` (the page library's `signInPage`), and the load it
+//        leads to takes this tab's note of a quiet round out. The sign-in page then shows its accounts, where it
+//        stands or by a load of that step's own address, which says neither `asked` nor `quiet`; the vault's
+//        passkey page is sent that address to come back to and adds only its own marks; so the load that comes
+//        back, in which the note is dropped, finds neither word and no note of a quiet round.
+//        NOT SHOWN BY IT, even once it has run: the same for a row's "Continue as", for an account made or brought
+//        in on the sign-in page, and for a sign-up that ends in the dock (the arriving frame's drop).
 //   WHAT A SIGN-UP LEAVES IN THIS BROWSER (gofractally/psibase#3413). Where the frames are kept apart, the frame that
 //   takes the new account in at the app (Supervisor arrive.ts) sends the tab ROUND BY A SIGN-IN PAGE AT ONCE, in the
 //   sign-up's own round: that page takes the arrival up (its note, `__Host-ARRIVED`, is gone from then on), and the
@@ -319,6 +354,8 @@
 //     page shows no way to a new account; the lines of 8 and 9 that stand on its account fail after it.)
 //     NO FAULT WAS FOUND THAT TURNS 7.5 AND NOT 6.5. What 7.5 holds is held three deep: the sign-in pages' record,
 //     the key the vault's own pages forget, and the epoch.
+//     OF THE WALLET THAT IS NOT WHAT A RUN RECORDS NOW: under this fault only Home, the dock, is entered as whoever
+//     the browser is signed in as, and for the wallet the visitor is asked which account. What 7.1 does then: NOT RUN.
 //   Vault keystore.ts `keptStands`: a key kept before its account signed out stands, the epochs not compared. 6.2
 //     fails, and nothing else: 6.3, 6.5, 6.6 and 7.5 hold (the sign-in page's "Log in as" asks for the passkey
 //     whatever the vault's own pages keep).
@@ -384,9 +421,23 @@
 //   9.1 holds nothing of the product: its checks are of the state the walk makes there.
 // AND SINCE: 3.1, 6.6 and 8.1 end when Home ACTS as the account (at 6.6, above), and `safariEnded` knows where Safari
 // is still as the walk ended it (at 8.3). No hold line of the product changed with either; what 7.2, 7.8 and 8.2
-// say beside what they hold, and what 6.6 says of the note, is told and held nowhere.
+// say beside what they hold is told and held nowhere.
+// AND gofractally/psibase#3452 (7.15, and the note at 6.6), WRITTEN BY READING, NOT RUN ON A CHAIN: no fault has been
+// planted against these, and none is claimed. By reading, with the Supervisor's sign-in page as it was before that
+// mend (sign-in/main.ts `signIn` telling the vault of the choice and dropping nothing) 7.15 fails at the note, which
+// stands, every time, since the frame that would drop it is held back; and 6.6 holds all the same, for there the
+// frame's own drop has come by the time Home acts.
+// THE WRONG-EXPECTATION LINES (PLANTS=1), in the form of partition.mjs beside this file: TWO IN ALL (`WRONG_LINES`),
+// 7.15's two lines made by `hold`, and no other line of this walk. Each is held as it is, and with PLANTS=1 a wrong
+// expectation is held too, in the same comparison at the same line, which must then turn red; the walk says so of
+// each and goes on. The two: whether the note that the dock was left stood once the pressed log-in had ended in Home
+// (wrong: it stood), and what Home took to act as B again after Safari's end (wrong: one press and no passkey, which
+// is what a person met before the mend). Such a walk ends well only if both were reached and both turned red
+// (`wrongEnd`, which counts them against `WRONG_LINES`). WHAT THAT SHOWS, AND WHAT NOT: a line that held what is
+// right is red for another expectation by construction, so such a run shows that the two lines were REACHED and
+// what was read at each. It does not show that a fault of the pages would be seen at them.
 //
-//   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1]
+//   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1] [PLANTS=1]
 //       node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs
 import { ROOT, handOff, originOf } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
 import { atRest } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
@@ -395,7 +446,7 @@ import { kindOf, numberText } from "../../../Tokens/ui/e2e/names.mjs";
 
 const SWITCHES = ["VAULT_PARTITIONED", "FRAMES_PARTITIONED", "VAULT_APPROVE"];
 if (ENGINE !== "chromium" || SWITCHES.some((name) => process.env[name] !== "1")) {
-    console.error(`usage: ${SWITCHES.map((name) => `${name}=1`).join(" ")} [HASHED_USER=1] node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs\n(Chromium only: the loader is packages/user/Vault/e2e/partitioned.mjs, and the chain is the keeper's)`);
+    console.error(`usage: ${SWITCHES.map((name) => `${name}=1`).join(" ")} [HASHED_USER=1] [PLANTS=1] node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs\n(Chromium only: the loader is packages/user/Vault/e2e/partitioned.mjs, and the chain is the keeper's)`);
     process.exit(2);
 }
 
@@ -416,6 +467,31 @@ if (ENGINE !== "chromium" || SWITCHES.some((name) => process.env[name] !== "1"))
 //        takes the arrival up, and such an account comes back by itself (8.2). The state still arises wherever that
 //        login is not taken, and for an account made before #3413 that has met no sign-in page since.
 const OPEN_ON_HEAD = { "2.2": "2831", "2.3": "2831", "9.3": "3208" }; // prettier-ignore
+
+// THE WRONG-EXPECTATION LINES (PLANTS=1): the head of this file says what they are and what they do not show.
+const PLANTS = process.env.PLANTS === "1";
+/** Each wrong expectation that was held: its line, in words, and whether it turned red. */
+const wrong = [];
+const same = (found, expected) => JSON.stringify(found) === JSON.stringify(expected);
+/** HELD: `found`, what was read, is what is `wanted`, or the line fails here, saying both. `fault`: the wrong expectation of this line. */
+const hold = (what, found, wanted, fault) => {
+    if (!same(found, wanted)) throw new Error(`${what}: found ${JSON.stringify(found)}, where ${JSON.stringify(wanted)} is held`);
+    if (!PLANTS) return;
+    const turned = !same(found, fault);
+    wrong.push({ what, red: turned });
+    console.log(`     WRONG EXPECTATION, ${what}: ${JSON.stringify(fault)} held in place of ${JSON.stringify(wanted)}: ${turned ? "RED at this line, as it must be" : "NOT RED: THIS LINE HOLDS NOTHING"}`);
+};
+/** The wrong expectations the walk has (7.15's two): a run with PLANTS=1 ends well only if every one of them was reached. */
+const WRONG_LINES = 2;
+/** For the walk's end with PLANTS=1: every wrong expectation that was held, RED or NOT RED, and whether the run ends well for them (each was reached, and each turned its line red). */
+const wrongEnd = () => {
+    if (!PLANTS) return { lines: "", well: true };
+    const well = wrong.length === WRONG_LINES && wrong.every((one) => one.red);
+    return {
+        lines: `THE WRONG-EXPECTATION LINES (PLANTS=1): ${wrong.length} of ${WRONG_LINES} were held, each in place of what is right, at its own line:${wrong.map((one) => `\n   ${one.red ? "RED    " : "NOT RED"} ${one.what}`).join("")}\n${well ? "EVERY WRONG EXPECTATION TURNED ITS LINE RED." : "NOT EVERY WRONG EXPECTATION WAS REACHED AND RED: see above."}`,
+        well,
+    };
+};
 
 const WALLET = "tokens";
 const AT = { wallet: `${WALLET}.${ROOT}`, home: `home.${ROOT}`, signIn: `supervisor.${ROOT}`, vault: `vault.${ROOT}` };
@@ -1067,9 +1143,9 @@ try {
      * HOME ACTS AS `who` in `tab`: the node names `who` to Home, this device's supervisor says `who` to it, and the
      * dock holds nothing back (its note is not shown). What `backInHome` waits for.
      * A WAY INTO HOME ENDS HERE, NOT AT THE NODE'S WORD (the head of this file, at 6.6). Home names the account as soon
-     * as the node has answered, before the supervisor's frame under its page has entered the dock as that account;
-     * and only that entry drops the note that the dock was left (`dockLeftNoted`). A tab taken off Home in between
-     * leaves the note standing.
+     * as the node has answered, before the supervisor's frame under its page has entered the dock as that account.
+     * That entry drops the note that the dock was left (`dockLeftNoted`), and for a way into Home with no press on a
+     * sign-in page it alone does: a tab taken off Home in between leaves the note standing.
      */
     const actsAs = async (tab, who) => {
         if (hostOf(tab) !== AT.home) return false;
@@ -1089,8 +1165,9 @@ try {
     /**
      * Whether the supervisor's host holds THE NOTE THAT THE DOCK WAS LEFT (`__Host-ASKERLEFT`; Supervisor ui
      * src/left-list.ts, gofractally/psibase#3405): written by Home's "Sign out", it stands until the supervisor's frame
-     * under Home's own page finds the dock entered as an account again (host/frame.ts `enter`), and while it stands
-     * the page Home asks whether this browser is signed in says no. Its name only, never what it holds.
+     * under Home's own page finds the dock entered as an account again (host/frame.ts `enter`), or until the person
+     * comes back to the dock by their own doing on a sign-in page or by a sign-up (gofractally/psibase#3452), and
+     * while it stands the page Home asks whether this browser is signed in says no. Its name only, never what it holds.
      */
     const dockLeftNoted = async () => (await p.context.cookies(`${originOf("supervisor")}/`)).some((cookie) => cookie.name === "__Host-ASKERLEFT" && cookie.value !== "");
     /**
@@ -1293,9 +1370,15 @@ try {
                 throw e;
             });
             const after = Date.now() - named;
-            // (TOLD, NOT HELD: whether the note that the dock was left, written by the "Sign out" of 6.4, still stood then.)
-            const noted = await dockLeftNoted();
-            return `on the way: ${met}; Home as ${B.name}; asked of the passkey since the second "Sign out": ${asked.join(", ")}; Home ACTED as ${B.name} ${after} ms after the node named ${B.name}; TOLD, NOT HELD: the note that the dock was left (__Host-ASKERLEFT) was ${noted ? "STILL HELD" : "not held"} then`;
+            // HELD SINCE gofractally/psibase#3452 (by reading, NOT RUN: the head of this file): the note that the dock
+            // was left, written by the "Sign out" of 6.4, is gone once Home acts as B. The log-in is one B pressed for
+            // ("Log in as", 6.5's row): the sign-in page drops the note at that press, and the frame's own drop has
+            // come by now besides. (How long after the node's word Home acted stays told, not held.)
+            check(
+                !(await dockLeftNoted()),
+                `THE NOTE THAT THE DOCK WAS LEFT (__Host-ASKERLEFT) IS STILL HELD though Home acts as ${B.name} again, by a log-in ${B.name} pressed for: neither the sign-in page at the press nor the frame under Home's page dropped it, and the page Home asks whether this browser is signed in says no while it stands (Home ACTED as ${B.name} ${after} ms after the node named ${B.name}; on the way: ${met})`,
+            );
+            return `on the way: ${met}; Home as ${B.name}; asked of the passkey since the second "Sign out": ${asked.join(", ")}; the note that the dock was left (__Host-ASKERLEFT) was not held once Home acted as ${B.name}; TOLD, NOT HELD: Home ACTED as ${B.name} ${after} ms after the node named ${B.name}`;
         },
         { fatal: false },
     );
@@ -1540,8 +1623,10 @@ try {
      * asked whether this browser is signed in; whether the note that the dock was left stood as Home was opened; and
      * what Safari's end deleted and kept (the cookies' names). A line that is red for a Home that did not come back
      * by itself then says, in its own words, the two things that decide whether Home sets out by itself at all.
+     * `took`: handed what Home took (the presses, what was asked of the passkey, the vault's own page's questions) once
+     * `unasked` has held it, for a line that holds it once more in its own form (7.15's wrong expectation).
      */
-    const homeAgainUnasked = async (tab, who, what) => {
+    const homeAgainUnasked = async (tab, who, what, took = () => {}) => {
         const ended = await safariEnded();
         const noted = await dockLeftNoted();
         const told = await probeHeardIn(tab);
@@ -1554,7 +1639,9 @@ try {
             if (e instanceof Error) e.message = `${e.message}; ${knew()}; ${ended}`;
             throw e;
         });
-        return `${ended}; ${knew()}; ${unasked(who, back, `${knew()}; ${ended}`)}`;
+        const held = `${ended}; ${knew()}; ${unasked(who, back, `${knew()}; ${ended}`)}`;
+        took({ presses: back.presses, asked: back.asked, questions: back.questions });
+        return held;
     };
     /** Whoever is signed in to Home in `tab` presses its "Sign out"; where nobody is, nothing is pressed. */
     const nobodyAtHome = async (tab, who) => {
@@ -2049,6 +2136,114 @@ try {
         { fatal: false },
     );
 
+    // ---- LOGGED IN AGAIN BY A PRESS, AND THE TAB LEFT HOME BEFORE ITS FRAME HAD ENTERED (gofractally/psibase#3452): 7.15.
+    /**
+     * THE WALK HOLDS DOCUMENTS BACK, TO MAKE A STATE (7.15), as `guestLoginRefused` refuses one request for 9.1. Home's
+     * page names the account from the node's word, and the supervisor's frame under it enters the dock a moment
+     * later; a person's tab may leave Home, or the browser end, in that moment. Here the moment is made as long as
+     * the line needs: EVERY DOCUMENT OF THE SUPERVISOR'S HOST THAT A FRAME ASKS FOR UNDER HOME'S OWN PAGE IS ANSWERED
+     * NEITHER WAY. That is the frame's own document (/host.html), the older frame of the supervisor's root that the
+     * page library falls back to, and the page Home asks whether this browser is signed in. NOT HELD, and passed on
+     * as it is: what is under /common/ (files that run no script); what a frame asks for under Home's ENTERING page
+     * (/common/enter: the round's own frames, counted in `passed`); a document at the top of a tab; and every request
+     * that is not for a document. Nothing of what a request carries is read: its path alone is kept.
+     * From now on until `stop()`, which takes the walk's route off and drops what it held (a request whose frame is
+     * gone with its page has nothing left to drop). `held`: the path of each document held back, and when.
+     */
+    const homesFramesHeld = async () => {
+        const held = [];
+        const passed = [];
+        const waiting = [];
+        const theSupervisors = (to) => to.host === AT.signIn && !to.pathname.startsWith("/common/");
+        const holdingBack = (route) => {
+            const request = route.request();
+            // (The page at the top of the tab the asking frame is in; none: the document is the top's own, or no frame is known for it.)
+            let under;
+            try {
+                const frame = request.frame();
+                if (request.isNavigationRequest() && frame.parentFrame() !== null) {
+                    let top = frame;
+                    while (top.parentFrame() !== null) top = top.parentFrame();
+                    under = new URL(top.url());
+                }
+            } catch {
+                // A request with no frame is no frame's document.
+            }
+            if (!under || under.host !== AT.home) return route.fallback();
+            const path = new URL(request.url()).pathname;
+            if (under.pathname.startsWith("/common/")) {
+                passed.push(`${path} under Home's ${under.pathname}`);
+                return route.fallback();
+            }
+            // HELD BACK: answered neither way, until `stop()`.
+            held.push({ path, at: Date.now() });
+            waiting.push(route);
+            return undefined;
+        };
+        await p.context.route(theSupervisors, holdingBack);
+        return {
+            held,
+            passed,
+            stop: async () => {
+                await p.context.unroute(theSupervisors, holdingBack);
+                for (const route of waiting.splice(0)) await route.abort("aborted").catch(() => {});
+            },
+        };
+    };
+    await walked(
+        "7.15",
+        `NOT RUN (written by reading; gofractally/psibase#3452). ${B.name} presses Home's "Sign out", then Home's "Sign in" and "Log in as ${B.name}" with the passkey, WHILE THE WALK HOLDS BACK EVERY DOCUMENT OF THE SUPERVISOR'S THAT A FRAME ASKS FOR UNDER HOME'S PAGE, TO MAKE A STATE: the log-in ends at the node's word and the frame under Home's page cannot enter. The note that the dock was left is gone all the same, dropped at ${B.name}'s press; the tab leaves Home, Safari ends and is started again, and Home, opened by its address, acts as ${B.name} by itself: nothing is pressed and nothing is asked of the passkey`,
+        async () => {
+            // (WHATEVER THE LINE BEFORE LEFT: B is brought into Home as a person would come.)
+            await backInHome(tabOfB, B, `Home as ${B.name}, before its "Sign out"`);
+            await signedOutAtHome(tabOfB, B);
+            const prepared = (holds, what, made = "") =>
+                check(holds, `IN THE WALK'S OWN PREPARATION, NOT THE PRODUCT (the walk holds back the documents a frame asks the supervisor's host for under Home's page, to make the state of a tab that left Home before its frame had entered): ${what}.${made ? ` ${made}.` : ""} This line then shows nothing of the note that the dock was left`);
+            prepared(await dockLeftNoted(), `NOT REACHED: no note that the dock was left (__Host-ASKERLEFT) is held after ${B.name}'s "Sign out", so there is none for a log-in to drop`);
+            const from = { asked: p.asked.length };
+            const led = await signInPressed(tabOfB, B);
+            check(led.row, `HOME'S "SIGN IN" LED STRAIGHT INTO HOME AS ${led.home}, after ${B.name} had signed out: the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}`);
+            check(led.row.text.startsWith("Log in as "), `the sign-in page offers "${led.row.text}": ${B.name} with no passkey, and no log-in to press for`);
+            // (FROM HERE, and not before: Home, nobody's, has asked the supervisor's page whether this browser is signed
+            // in and was answered, and the tab rests at the sign-in page. The route is taken off again whatever comes.)
+            const back = await homesFramesHeld();
+            let state;
+            try {
+                // (THIS LOG-IN ENDS AT THE NODE'S WORD, ON PURPOSE, as 9.1's sign-up does: Home cannot act as B while its frame is held back.)
+                const met = await intoHome(tabOfB, B, led.row).catch((e) => {
+                    if (e instanceof Error) e.message = `${e.message}; WHILE THE WALK HELD BACK ${back.held.length} DOCUMENT(S) OF THE SUPERVISOR'S UNDER HOME'S PAGE (${[...new Set(back.held.map((one) => one.path))].join(", ") || "none"}): where Home does not name ${B.name} with its frame held back, it is the walk's own preparation that does not work (NOT REACHED), and this line does not show a fault of the product`;
+                    throw e;
+                });
+                const asked = askedSince(from.asked);
+                check(asked.some((one) => one === "get@vault"), `HOME IS ${B.name}'S AGAIN after its "Sign out", and the passkey was asked ${asked.join(", ") || "nothing"} (on the way: ${met})`);
+                // (Home's page asks for its frame's document as it starts: waited for, no longer than 20 s, and said where it never came.)
+                await until("a document of the supervisor's, asked for by a frame under Home's page and held back", () => back.held.length > 0, 20000).catch(() => undefined);
+                const home = await homeSays(tabOfB);
+                const made = `the walk held back ${back.held.length} document(s) of the supervisor's under Home's page (${[...new Set(back.held.map((one) => one.path))].join(", ") || "none"}) and passed ${back.passed.length} on under Home's entering page (${[...new Set(back.passed)].join(", ") || "none"}); Home says the node names ${home?.account ?? "nobody"} and this device's supervisor ${home?.device === null ? "has not said who" : `says ${home?.device || "nobody"}`}`;
+                prepared(back.held.length > 0, `NOT REACHED: no document was held back, so the frame under Home's page was free to enter and to drop the note itself`, made);
+                prepared(hostOf(tabOfB) === AT.home && !!home && names(home.account, B), `the tab is not at a Home that names ${B.name} (it is at ${hostOf(tabOfB)})`, made);
+                prepared(home.device === null, `this device's supervisor HAS said who is there, though its frame's documents were held back: some frame under Home's page entered`, made);
+                // HELD, and with PLANTS=1 the wrong expectation too (the note expected to stand). RED BEFORE #3452's MEND, by
+                // reading: the frame that would drop the note is held back, so only the sign-in page can have dropped it.
+                hold(`7.15, the note that the dock was left (__Host-ASKERLEFT) still held once the log-in ${B.name} pressed for had ended in Home, whose frame had not entered`, await dockLeftNoted(), false, true);
+                state = `on the way: ${met}; asked of the passkey: ${asked.join(", ")}; THE STATE MADE: ${made}; THE NOTE THAT THE DOCK WAS LEFT (__Host-ASKERLEFT) WAS NOT HELD THEN`;
+            } finally {
+                // THE TAB LEAVES HOME, its frame never having entered; then what was held back is dropped and the route taken off.
+                await tabOfB.goto("about:blank").catch(() => {});
+                await back.stop();
+            }
+            // SAFARI ENDS, AND HOME COMES BACK AS B BY ITSELF (`homeAgainUnasked` holds it, and says what it knew where it
+            // does not). WHAT HOME TOOK IS HELD ONCE MORE HERE, as it was read, and with PLANTS=1 the wrong expectation
+            // too: one press and no passkey, which is what a person met before #3452's mend (by reading: the note
+            // stood, the page Home asks said no, and Home rested at its note with its one press for the account).
+            let took;
+            const again = await homeAgainUnasked(tabOfB, B, `Home as ${B.name} after Safari was started again, the tab having left Home before its frame had entered`, (cost) => (took = cost));
+            hold(`7.15, what Home, opened by its address after Safari's end, took to act as ${B.name} again`, took, { presses: 0, asked: [], questions: [] }, { presses: 1, asked: [], questions: [] });
+            return `${state}; the tab left Home, the held documents were dropped and the route taken off; ${again}`;
+        },
+        { fatal: false },
+    );
+
     // ====================================================================== 8
     let windowOfC;
     await walked("8.1", `${C.name} signs up in the same browser, from Home (whoever is signed in there presses "Sign out" first): Home as ${C.name}`, async () => {
@@ -2308,6 +2503,9 @@ try {
     if (!failed && unseen.length) console.log(`FAIL [chromium] the list OPEN_ON_HEAD names ${unseen.join(", ")}, which the walk did not see fail`);
     // (The open lines, under their issues: "issue 2831: 2.2, 2.3; issue 3208: 9.3".)
     const open = [...new Set(openFailed.map((id) => OPEN_ON_HEAD[id]))].map((issue) => `issue ${issue}: ${openFailed.filter((id) => OPEN_ON_HEAD[id] === issue).join(", ")}`).join("; ");
+    // (With PLANTS=1: the wrong-expectation lines, before the walk's last line; a run in which one of them was not reached or not red fails.)
+    const wrongLines = wrongEnd();
+    if (wrongLines.lines) console.log(wrongLines.lines);
     console.log(`sign-out-kept-apart walk chromium: ${counts.ok + (reds.length ? 0 : 1)} held, ${failed + (!failed && unseen.length ? 1 : 0)} failed, ${openFailed.length} open${open ? ` (${open})` : ""}, ${((Date.now() - started) / 1000).toFixed(0)} s`);
-    process.exitCode = failed || unseen.length ? 1 : 0;
+    process.exitCode = failed || unseen.length || !wrongLines.well ? 1 : 0;
 }

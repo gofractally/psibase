@@ -341,6 +341,11 @@ struct TransactionContextImpl {
     watchdog: Option<Watchdog>,
     /// The budget of the thread (`budget.rs`), where it has one.
     budget: Option<Arc<crate::budget::ThreadBudget>>,
+    /// On a thread with a budget: the limit the budget counts for this
+    /// context's run, where the context was given it before the budget
+    /// began ([`TransactionContext::set_watchdog`]). `None`: it was given
+    /// none then, and whatever the budget counts is not its to move.
+    budget_limit: Cell<Option<Duration>>,
 }
 
 pub struct TransactionContext {
@@ -585,6 +590,7 @@ impl TransactionContext {
                 timeout,
                 watchdog,
                 budget,
+                budget_limit: Cell::new(None),
             },
             this: this.clone(),
         })
@@ -1653,10 +1659,51 @@ impl TransactionContext {
     }
 
     /// Set watchdog timer; it will expire at startTime + serviceLoadTime +
-    /// watchdogLimit. Nothing where there is no watchdog manager.
+    /// watchdogLimit. Nothing where there is no watchdog manager and the
+    /// thread has no budget.
+    ///
+    /// ON A THREAD WITH A BUDGET (`budget.rs`) the budget is the run's
+    /// limit and the context has no watchdog. The one that makes a run
+    /// there gives the context the run's limit and then begins the budget
+    /// with it (`run_queue::run_action`: a row on a worker of the run
+    /// queue, the trial of a transaction among them). A limit the context
+    /// is given after that, by a service (`setMaxCpuTime`), moves the
+    /// budget's deadline: the run is cut off that long after the budget
+    /// began, loading left out as before, sooner or later than it was
+    /// going to be (gofractally/psibase#3445). A run that was cut off
+    /// already stays cut off.
+    ///
+    /// A context that was given no limit before its thread's budget
+    /// counted one moves nothing: the limits of a query on a thread of
+    /// its own are the thread's (`LocalExec::run` in `psinode-http`,
+    /// which moves them itself), and the context does not know what the
+    /// budget began with.
     pub fn set_watchdog(&self, limit: Duration) {
         if let Some(watchdog) = &self.imp.watchdog {
             watchdog.set_limit(limit);
+            return;
+        }
+        let Some(budget) = &self.imp.budget else {
+            return;
+        };
+        match self.imp.budget_limit.get() {
+            Some(first) => {
+                // (`false`: cut off already, and nothing was moved)
+                if budget.extend(first, Some(limit)) {
+                    self.imp.budget_limit.set(Some(limit));
+                }
+            }
+            None => {
+                // Whether the budget counts a limit already is asked the
+                // way `unbilled` takes a run off the clock and puts it
+                // back. With nothing on the clock the budget has not
+                // begun: it begins with this limit.
+                let counted = budget.pause();
+                if counted.is_none() {
+                    self.imp.budget_limit.set(Some(limit));
+                }
+                budget.resume(counted);
+            }
         }
     }
 

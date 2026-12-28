@@ -37,7 +37,14 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    #[table(name = "ResMonitoringConfigTable", index = 1)]
+    // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names
+    // the account of the service this one tells of every block and every
+    // transaction, and which alone may mark a span of writes as the
+    // system's. NO ROW IS NO BILLING: no call is made, nothing is stored
+    // for it. The name of no billing service is written in this service's
+    // code: only `setBillingService` writes the row, and only this account
+    // sends it.
+    #[table(name = "BillingServiceTable", index = 1)]
     #[derive(
         Debug,
         Clone,
@@ -48,10 +55,10 @@ pub mod tables {
         psio::JsonText,
         psio::Serde,
     )]
-    pub struct ResMonitoringConfig {
-        pub enabled: bool,
+    pub struct BillingService {
+        pub service: AccountNumber,
     }
-    impl ResMonitoringConfig {
+    impl BillingService {
         #[primary_key]
         fn pk(&self) {}
     }
@@ -165,6 +172,31 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    // THE DEFAULT RUN LIMIT (gofractally/psibase#3471). The one row holds
+    // the time, in nanoseconds, that this service gives the run of a
+    // transaction whose authority it checks (`arm_run_limit`), until the
+    // billing service sets another for it. NO ROW IS THE STARTING VALUE of
+    // the code (`DEFAULT_RUN_LIMIT_NS`). Only `setRunLimit` writes the row,
+    // and only this account sends it.
+    #[table(name = "RunLimitTable", index = 7)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct RunLimit {
+        pub nanoseconds: u64,
+    }
+    impl RunLimit {
+        #[primary_key]
+        fn pk(&self) {}
+    }
 }
 
 /// An account whose authority is asked for, with the action it is asked
@@ -183,7 +215,7 @@ pub mod service {
     use crate::state::*;
     use crate::tables::*;
     use crate::AuthTarget;
-    use psibase::services::{events, virtual_server};
+    use psibase::services::events;
     use psibase::*;
 
     const WRONG_SENDER: &str = "Wrong sender";
@@ -304,8 +336,8 @@ pub mod service {
             }
         }
 
-        if res_monitoring_enabled() {
-            virtual_server::Wrapper::call().notifyBlock(stat.current.blockNum);
+        if let Some(billing) = billing() {
+            billing.notifyBlock(stat.current.blockNum);
         }
     }
 
@@ -662,27 +694,72 @@ pub mod service {
         process_transaction(transaction.bytes(), speculative);
     }
 
+    // Names the service that bills, or none (see `BillingServiceTable`).
+    // THE NULL ACCOUNT SAYS NONE, and is the one form of it: it takes the
+    // row away, and no row is kept that names nobody. (A chain starts with
+    // none; it needs no billing service.) Sent by this account alone:
+    // whoever may act as `transact` decides who bills, and no service
+    // turns itself on.
+    //
+    // THE FIRST CALL: a service that is named is called here, once, after
+    // the row is written (`start_billing`). None calls nobody, and the
+    // service that billed is not told. What is set already is left as it
+    // is: nothing is written and nobody is called.
     #[action]
-    fn resMonitoring(enable: bool) {
+    fn setBillingService(service: AccountNumber) {
         let _entered = enter();
-        check(get_sender() == account!("vserver"), WRONG_SENDER);
+        check(get_sender() == get_service(), WRONG_SENDER);
         crate::state::recurse();
-        ResMonitoringConfigTable::read_write()
-            .put(&ResMonitoringConfig { enabled: enable })
+        let service = (service.value != 0).then_some(service);
+        if service == billing_service() {
+            return;
+        }
+        let table = BillingServiceTable::read_write();
+        match service {
+            Some(service) => {
+                table.put(&BillingService { service }).unwrap();
+                start_billing(service);
+            }
+            None => {
+                table.erase(&());
+                no_billing_service();
+            }
+        }
+    }
+
+    // The service that bills, or the null account where none is named.
+    #[action]
+    fn getBillingService() -> AccountNumber {
+        let _entered = enter();
+        billing_service().unwrap_or_default()
+    }
+
+    // Sets the default run limit, in nanoseconds (see `RunLimitTable`).
+    // Sent by this account alone, as `setBillingService` is. A limit under
+    // the least is refused: every transaction is given the default, the
+    // one that sets it again too, and a chain whose default cuts every
+    // transaction could not be given another.
+    #[action]
+    fn setRunLimit(nanoseconds: u64) {
+        let _entered = enter();
+        check(get_sender() == get_service(), WRONG_SENDER);
+        check(nanoseconds >= LEAST_RUN_LIMIT_NS, RUN_LIMIT_UNDER_THE_LEAST);
+        RunLimitTable::read_write()
+            .put(&RunLimit { nanoseconds })
             .unwrap();
-        res_monitoring_set(enable);
     }
 
     #[action]
-    fn isResMonitoring() -> bool {
+    fn getRunLimit() -> u64 {
         let _entered = enter();
-        res_monitoring_enabled()
+        run_limit()
     }
 
     #[action]
     fn systemWrite(enable: bool) {
         let _entered = enter();
-        check(get_sender() == account!("vserver"), WRONG_SENDER);
+        // Only the service that bills, and nobody where none is set
+        check(billing_service() == Some(get_sender()), WRONG_SENDER);
         if enable {
             begin_system_storage();
         } else {

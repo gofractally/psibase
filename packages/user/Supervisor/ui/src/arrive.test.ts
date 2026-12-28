@@ -5,6 +5,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const NETWORK = "net.example:8443";
 const APP_ORIGIN = `https://shop.${NETWORK}`;
+/** The dock's own page (host/origin.ts `DOCK_APP`). */
+const DOCK_ORIGIN = `https://home.${NETWORK}`;
 const NOW = Date.parse("2026-12-02T12:00:00Z");
 const SECONDS = NOW / 1000;
 const part = (text: string) => Buffer.from(text).toString("base64url");
@@ -40,24 +42,26 @@ vi.mock("./legacy-start", () => ({
     }),
 }));
 
-/** The node: the session it answers the sign-in with, whether it takes a guest's login (`guest`), and every request it was sent. */
-const node = { token: "", guest: false, seen: [] as { url: string; init: RequestInit }[] };
+/** The node: the session it answers the sign-in with, whether it takes a guest's login (`guest`), whether it refuses to set a host's cookie (`refuses`), and every request it was sent. */
+const node = { token: "", guest: false, refuses: false, seen: [] as { url: string; init: RequestInit }[] };
 /** What the node was asked to set as the app host's cookie, in order. */
 const cookies = () => node.seen.filter((s) => s.url === `${APP_ORIGIN}/common/set-host-cookie`).map((s) => JSON.parse(s.init.body as string) as unknown);
 
-/** THE APP'S PAGE: this frame's parent and the top window. What the frame told it, and who waits for which answer. */
+/** THE APP'S PAGE: this frame's parent and the top window. What the frame told it, who waits for which answer, and at which origin the page that asked is. */
 const heard = new Map<string, (message: { type: string }) => void>();
+const askedFrom = new Map<string, string>();
 const page = {
     postMessage: (message: { id: string; type: string }, to: string) => {
-        expect(to).toBe(APP_ORIGIN);
+        expect(to).toBe(askedFrom.get(message.id));
         heard.get(message.id)?.(message);
     },
 } as unknown as Window;
-/** The page says `arrive/finish`; answers what the frame tells it for that message. */
-const finish = (id: string) =>
+/** The page says `arrive/finish` (`from`: its origin, an app's unless said); answers what the frame tells it for that message. */
+const finish = (id: string, from = APP_ORIGIN) =>
     new Promise<{ type: string }>((resolve) => {
         heard.set(id, resolve);
-        window.dispatchEvent(new MessageEvent("message", { data: { v: 1, id, type: "arrive/finish" }, origin: APP_ORIGIN, source: page }));
+        askedFrom.set(id, from);
+        window.dispatchEvent(new MessageEvent("message", { data: { v: 1, id, type: "arrive/finish" }, origin: from, source: page }));
     });
 
 beforeAll(async () => {
@@ -70,7 +74,7 @@ beforeAll(async () => {
         node.seen.push({ url, init });
         if (url === `https://transact.${NETWORK}/login`) return { ok: true, json: async () => ({ access_token: node.token }) };
         if (url === `https://transact.${NETWORK}/guest-login`) return node.guest ? { ok: true, json: async () => ({ access_token: "the guest's session", guest: "g", exp: SECONDS + 3600 }) } : { ok: false };
-        return { ok: url === `${APP_ORIGIN}/common/set-host-cookie` };
+        return { ok: !node.refuses && [APP_ORIGIN, DOCK_ORIGIN].some((origin) => url === `${origin}/common/set-host-cookie`) };
     });
     await import("./arrive");
 });
@@ -81,6 +85,7 @@ beforeEach(() => {
     window.localStorage.clear();
     node.seen.length = 0;
     node.guest = false;
+    node.refuses = false;
     vault.asked.length = 0;
     vault.apart = false;
     vault.guest = false;
@@ -230,5 +235,39 @@ describe("A PAGE AT ONE OF THE NODE'S OWN SERVICES HOLDS THIS FRAME AND ASKS IT 
         // FAULT (the arriving frame serves no page at all): red here.
         expect(vault.asked).toEqual([{ op: "ks/arrived", app: "shop" }]);
         await served;
+    });
+});
+
+// gofractally/psibase#3452. Somebody signed out of the dock in this browser, and the note of this host that the dock
+// was left stands (left-list.ts `noteAskerLeft`). A sign-up then ends in the dock: the person is in it by their own
+// doing. The dock's page names the account from the node's word, before the frame under it has entered and dropped the
+// note; so THIS frame drops it, ONCE THE DOCK'S HOST HAS ITS SESSION and not before (host/entered-as.ts
+// `askerEnteredByPerson`). The note is the real one, in this document's own cookies.
+describe("A NEW ACCOUNT ARRIVES AT THE DOCK IN A BROWSER THAT HAD LEFT IT: the standing note that the dock was left (gofractally/psibase#3452)", () => {
+    const note = () => import("./left-list");
+    /** The dock was left in this browser; then an arrival at the page of `from`. Answers what the page heard, and whether the note stands after it. */
+    const arriveLeft = async (id: string, from: string) => {
+        const { noteAskerLeft, askerLeft } = await note();
+        noteAskerLeft("home");
+        node.token = jwt({ sub: "alice", exp: SECONDS + 3600 });
+        const told = (await finish(id, from)).type;
+        return { told, stands: askerLeft("home") };
+    };
+    afterEach(async () => (await note()).forgetAskerLeft("home"));
+
+    it("the arrival is at THE DOCK and its host has its session: the note is dropped", async () => {
+        // FAULT (the arriving frame drops nothing: the note stands until the frame under the dock's page enters): red here.
+        expect(await arriveLeft("dock, session set", DOCK_ORIGIN)).toEqual({ told: "arrive/done", stands: false });
+    });
+
+    it("the arrival is at the dock and THE NODE DID NOT SET THE HOST'S SESSION: the note stands. Nobody is in the dock", async () => {
+        node.refuses = true;
+        // FAULT (the note dropped before the session is known to be set): red here.
+        expect(await arriveLeft("dock, session refused", DOCK_ORIGIN)).toEqual({ told: "arrive/nothing", stands: true });
+    });
+
+    it("the arrival is at ANOTHER APP, whose host has its session: the dock's note stands", async () => {
+        // FAULT (the app is not asked: an arrival anywhere drops the dock's note): red here.
+        expect(await arriveLeft("an app, session set", APP_ORIGIN)).toEqual({ told: "arrive/done", stands: true });
     });
 });

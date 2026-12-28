@@ -60,14 +60,26 @@ const orList = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} 
 
 const go = (label, cls, attrs = {}) => h("button", { class: `go ${cls ?? ""}`, type: "button", text: label, ...attrs });
 
-/** A card's Details: closed until asked for. `open` (a set of names) keeps what the person opened across a re-read. */
+/**
+ * A card's Details: closed until asked for. `opened` (a set of names) keeps what the person opened across a re-read.
+ * A row's value is text; or what checks a key (security-data.js `checkedBy`: `said`, and where no account holds the
+ * code, the hash's beginning `short` and all of it `whole`). THE HASH'S BEGINNING IS PRESSED TO READ ALL OF IT, in the
+ * same place, and pressed again to read its beginning: the same kind of control as Details itself, kept the same way.
+ */
 const opened = new Set();
 const details = (name, rows) => {
     const box = h("div", { class: "disc", data: { details: name } });
+    const value = (k, v) => {
+        if (typeof v === "string") return h("code", { text: v });
+        if (!v.whole) return h("code", { text: v.said });
+        const all = `${name}/${k}`;
+        const on = opened.has(all);
+        return [h("code", { text: `${v.said} · ` }), h("button", { class: "plain", type: "button", "aria-expanded": String(on), data: { hash: on ? "whole" : "short" }, onclick: () => (on ? opened.delete(all) : opened.add(all), draw()) }, h("span", { text: on ? "▾ " : "▸ " }), h("code", { text: on ? v.whole : v.short }))];
+    };
     const draw = () => {
         const on = opened.has(name);
         box.replaceChildren(h("button", { class: "sum", type: "button", "aria-expanded": String(on), onclick: () => (on ? opened.delete(name) : opened.add(name), draw()) }, h("span", { text: on ? "▾" : "▸" }), "Details"));
-        if (on) box.append(h("div", { class: "inner" }, h("table", {}, rows.map(([k, v]) => h("tr", {}, h("td", { text: k }), h("td", {}, h("code", { text: v })))))));
+        if (on) box.append(h("div", { class: "inner" }, h("table", {}, rows.map(([k, v]) => h("tr", {}, h("td", { text: k }), h("td", {}, value(k, v)))))));
     };
     draw();
     return box;

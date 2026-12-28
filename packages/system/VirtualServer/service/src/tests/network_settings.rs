@@ -503,12 +503,15 @@ fn a_replay_factor_of_0_is_refused(chain: Chain) -> Result<(), psibase::Error> {
 // takes longer than the least capacity. The least is to be many times
 // what the setter's own transaction takes; the times the service was told
 // are printed, to be read against it.
+// (A tester's chain ends no run at a limit unless its test asks, so this
+// one asks: `cut_runs`. No other test of the service is on the clock.)
 // FAULT THIS CATCHES: a least capacity under what a transaction takes; a
 // setter that refuses the least capacity itself.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn at_the_least_cpu_capacity_billed_transactions_run_and_it_can_be_set_again(
     chain: Chain,
 ) -> Result<(), psibase::Error> {
+    chain.cut_runs(true);
     super::disk::setup(&chain);
     let vars = get_network_vars(&chain);
     let factor = vars.block_replay_factor as u64;

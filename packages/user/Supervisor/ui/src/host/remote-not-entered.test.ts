@@ -80,7 +80,7 @@ describe("a submit the check refused because an app is not entered as the accoun
         });
         s.frame.attach(s.channel("shop", { page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, fuel: 0, channel: at };
+        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error) => [e.message, notEnteredOf(e), keyNeededOf(e), wasSent(e)]);
         // What the host's side hears of each, in turn: the text, this mark, the vault's mark, whether it was sent.
         expect([await failedWith(), await failedWith(), await failedWith(), await failedWith()]).toEqual([
@@ -98,7 +98,7 @@ describe("a submit the check refused because an app is not entered as the accoun
         const s = setup(() => new Promise(() => undefined));
         s.frame.attach(s.channel("shop", { page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, fuel: 0, channel: at };
+        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
         const said = async (notEntered: unknown) => {
             const before = s.toFrameSeen.length;
             const failed = s.services().submit(request).then(() => undefined, (e: Error) => [e.message, "notEntered" in e ? (e as { notEntered?: unknown }).notEntered : "none"]);
@@ -122,11 +122,10 @@ describe("THE WHOLE WAY, as near to a browser as this folder's tests get", () =>
     it("the frame's check refuses for a joined service -> the post -> the failure made again at the host -> the page's call ends in an error -> THE PAGE'S REPLY is the host's: the code, the one sentence and the fields, and nothing of the plugin's words", async () => {
         const frameStores: ConsentStores = {
             enteredAs: async (app) => (app === "tokens" ? undefined : "alice"),
-            autoFill: async () => ({ ok: false, why: "no fuel is asked about here" }),
         };
         /** As frame.ts `sign` makes the check again, where the key is reached: the page's app from the page's channel, this side's own stores. */
         const sign = async (request: SubmitRequest): Promise<Submitted> => {
-            const transaction: HostTransaction = { actions: request.actions, confirm: request.confirm, under: request.under, ...(request.joined?.length ? { joined: request.joined } : {}), fuel: request.fuel, opener: request.app };
+            const transaction: HostTransaction = { actions: request.actions, confirm: request.confirm, under: request.under, ...(request.joined?.length ? { joined: request.joined } : {}), opener: request.app };
             await checkSubmit(transaction, request.channel.app, "alice", frameStores, request.channel.shell);
             return { id: "", block: 12, floor: 12 };
         };

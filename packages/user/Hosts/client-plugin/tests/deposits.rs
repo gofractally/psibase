@@ -179,13 +179,13 @@ fn call(
 
 const CAP_ANSWER: &str = r#"{"data":{"deposit":{"account":"alice","host":"hostb","cap":"700","capLower":"0","capLowerFrom":0,"month":202612,"drawnThisMonth":"250"}}}"#;
 
-/// THE PERSON'S CAP AND WHAT A HOST DREW ARE TOLD TO THE HOSTS PAGE AND THE DOCK, and to no other app (S2 of
+/// THE PERSON'S CAP AND WHAT A HOST DREW ARE TOLD TO THE HOSTS APP'S OWN PAGE, and to no other caller (S2 of
 /// the landing review: any app's plugin could ask, signed in). A gate that lets any signed-in caller through,
-/// or one that asks the chain before it looks who asks, fails here. THE DOCK IS THE PLUGIN OF `home`: the app of
-/// the name the landing page had before (`www`, which no package makes) is any other app, and so is a page of
-/// the dock's (a view is not its plugin).
+/// or one that asks the chain before it looks who asks, fails here. NO CALLER PASSES BY ITS NAME: the plugin of
+/// `home` (the dock) is any other app here, as is a page of the dock's and the app of the name the landing page
+/// had before (`www`). A gate that lets the plugin of the account named `home` through fails here.
 #[test]
-fn the_cap_is_told_to_the_own_page_and_the_dock_only() {
+fn the_cap_is_told_to_the_own_page_only() {
     broker::reset();
     broker::login(
         plugin,
@@ -202,6 +202,8 @@ fn the_cap_is_told_to_the_own_page_and_the_dock_only() {
         ("chat", "home"),
         ("www", "www"),
         ("home/view", "home"),
+        ("home", "home"),
+        ("home", "hosts"),
         ("hosts", "hosts"),
     ] {
         let said = call(from, origin, 5, "my_cap", host.clone(), &mut asked);
@@ -211,29 +213,15 @@ fn the_cap_is_told_to_the_own_page_and_the_dock_only() {
         );
     }
     assert!(asked.is_empty(), "and the chain was not asked for them");
-    for (n, (from, origin)) in [("hosts/view", "hosts"), ("home", "home")]
-        .into_iter()
-        .enumerate()
-    {
-        let cap: hosts_client_api::Cap = psio::from_pssz(
-            &call(
-                from,
-                origin,
-                6 + n as u64,
-                "my_cap",
-                host.clone(),
-                &mut asked,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            (cap.cap.as_str(), cap.drawn.as_str(), cap.month),
-            ("700", "250", 202612),
-            "{from}"
-        );
-    }
-    assert_eq!(asked.len(), 2);
+    let cap: hosts_client_api::Cap = psio::from_pssz(
+        &call("hosts/view", "hosts", 6, "my_cap", host.clone(), &mut asked).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (cap.cap.as_str(), cap.drawn.as_str(), cap.month),
+        ("700", "250", 202612)
+    );
+    assert_eq!(asked.len(), 1);
 }
 
 #[test]

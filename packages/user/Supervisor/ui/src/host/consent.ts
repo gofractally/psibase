@@ -11,13 +11,12 @@
 //
 // THE RULE. A transaction for a page of app `p` as user `u` is signed iff
 //   - every action's SENDER is `u` (read from the bytes), there is at least
-//     one action that is not fuel, and the key store has `p` entered as `u`;
-//   - the FUEL prefix, if any, is exactly what FUEL below allows; and
+//     one action, and the key store has `p` entered as `u`; and
 //   - EXACTLY ONE of:
-//     OWN        `confirm` false, no `under`: every non-fuel action's
+//     OWN        `confirm` false, no `under`: every action's
 //                service is `p`, or a service whose FRONT is `p` (below).
 //     STANDING   `confirm` false, `under` = s (an app's name, not `p`):
-//                every non-fuel action's service is s; s is not on the
+//                every action's service is s; s is not on the
 //                DENYLIST; s is not the file store (its `under` is AN
 //                APP'S FOLDER, below, and nothing else); and the key store
 //                has s entered as `u` too (a kept grant needs its app's
@@ -29,7 +28,7 @@
 //     JOINED     `confirm` false, no `under`, `joined` = a list of
 //                (service s, how) that is not empty (gofractally/
 //                psibase#2463): a transaction SEVERAL APPS' PLUGINS BUILT.
-//                Every non-fuel action's service is `p` or one of the
+//                Every action's service is `p` or one of the
 //                listed s (or a service whose FRONT is one of them); every
 //                listed s has an action, is an app, is not `p`, is named
 //                once, names no front (it is its front that joins), and is
@@ -56,7 +55,7 @@
 //                plugin sent it of its own accord by `submit_under`, with
 //                words). Signed only if the person switched "Background
 //                transactions" ON for `p` (`stores.background`, read
-//                now, for `u`); NO FUEL PREFIX (`fuel` 0); every action's
+//                now, for `u`); every action's
 //                service is `p` (or a service whose FRONT is `p`); `p` is
 //                not on the DENYLIST; the words are plain and short; nothing
 //                is published with it; and ONLY FROM A PAGE THE DOCK
@@ -88,20 +87,9 @@
 //     carries (`shell` is the dock's, by the word of whoever read the
 //     page's ORIGIN). From the app's page at its own address it is refused
 //     (`notTold`): telling is a condition of sending.
-// What it never carries: another service's action, a FUEL prefix (below),
+// What it never carries: another service's action,
 // an account-control service's action, evidence, a joined service, a
 // publication, a question.
-//
-// NO FUEL IN THE BACKGROUND (the owner's rules: "no app drains beyond the
-// user limit", gofractally/psibase#2531, and "unasked signing needs
-// pre-approval"). The switch allows the app's OWN actions. A refill is a
-// transfer of the person's tokens, and nothing buys one while nobody is
-// there: a background transaction runs on the fuel the account has. One the
-// broker put a fuel prefix on (`fuel` > 0: a refill would be needed) is
-// REFUSED whole, in the pinned shape or not, in words the plugin can show
-// (`NEEDS_FUEL`: "it needs fuel: ..."), before the auto-fill setting or the
-// switch is read. This changes when an app has a fuel budget of its own
-// (#2531): the prefix is then held to that budget.
 //
 // WHOSE THE DECISION IS (the owner's ruling). A standing permission is the
 // CLIENT PLUGIN's that keeps it: the plugin of s wrote it down when the
@@ -118,7 +106,7 @@
 // for its own service's actions, and those of a service it is the front
 // of, and for no other); that s is entered as `u`; which services may be
 // spoken for this way at all (the DENYLIST, FRONT, `JOINABLE_GUARDED`);
-// and the pinned shapes (fuel, an app's folder, the publication suffix).
+// and the pinned shapes (an app's folder, the publication suffix).
 //
 // A PAGE THAT NAMES THE APP IT SPEAKS FOR (`shell`; ./shell.ts says why the
 // dock alone may). The frame that read the page's ORIGIN says, as `shell`,
@@ -180,34 +168,10 @@
 // host, since its first piece would stand at claim 0, where the signer's
 // claim is read.
 //
-// FUEL is the one case where another service's action is signed unasked.
-// `fuel` leading actions (the broker's count of what it obtained from the
-// fuel app's plugin) are accepted only if they conform to the PINNED
-// SHAPE, checked from the bytes alone:
-//   exactly two actions, in this order, each sent by `u`:
-//     1. tokens `transfer(token_id, from, to, amount, memo, data,
-//        flags, terms)` with from = { u, u, kind 0, tag 0 } (the user's
-//        own balance), to = { vserver, u, kind 31, tag 0 } (the user's
-//        OWN fuel escrow), 0 < amount <= the capacity of the user's own
-//        auto-fill setting on the chain, which must be ON (threshold
-//        percent not 0), token_id = the network's billing token,
-//        data empty, flags 0, terms 0 (nothing stated), the memo EXACTLY `FUEL_MEMO` (the
-//        text the resource app's plugin writes: no text a page chose);
-//     2. vserver `refresh_res()` with no arguments (the one byte 00
-//        that packing no arguments gives);
-//   and no other action of vserver later in the transaction.
-// THE SHAPE IS THE PROTECTION, and the only one. Nothing here compares the
-// prefix with a copy "the host obtained": the host that checks (a worker,
-// a frame, the key store's side) is handed the prefix inside the same
-// request it checks, so such a comparison would compare the prefix with
-// itself. That the broker obtained these actions from the fuel app's
-// plugin, and not from a plugin on the page's chain, is the BROKER's word
-// (`fuel`); the check does not rest on it: whatever is marked as fuel must
-// be these two actions with these arguments, whoever made them.
-// Why that is safe: both actions move the user's own tokens to the user's
-// own fuel and raise the user's own limits, by an amount the user's own
-// setting on the chain bounds; nobody else gains, and a user who has not
-// turned auto-fill on is never refilled.
+// NO ACTION LEADS A TRANSACTION BY ANOTHER RULE THAN ITS BRANCH'S. The host
+// names no service whose actions may stand in front of what the plugins
+// built: whatever the first actions are, each is judged as every other
+// action of the transaction is, by the one branch above.
 //
 // AN APP'S FOLDER IN THE USER'S FILES (`under` = the file store): the one
 // case where another service's actions are signed unasked with nothing kept
@@ -217,8 +181,8 @@
 // ends like any other; packages/user/Ipfs/service/src/apps.rs), and THE
 // CHAIN CHECKS IT in the very transaction: `setAppPath` is refused with no
 // grant and over the quota, and the transaction with it. So what is signed
-// is held to a PINNED SHAPE, from the bytes alone, as fuel is:
-//   every non-fuel action is the file store's;
+// is held to a PINNED SHAPE, from the bytes alone:
+//   every action is the file store's;
 //   the LAST is `setAppPath(app, path, id)` with app = `p`, THE PAGE'S OWN
 //     APP (an app's page reaches its own folder and no other app's), or
 //     `setAppPathIf(app, path, id, was)` with the same app: the same write,
@@ -275,11 +239,12 @@
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { checkerAccounts } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
+import { hashText } from "../stored-checker";
 import type { OwnKeys } from "./app-keys";
-import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
+import { WORDS_MAX, notTold, switchOff, wordsFault } from "./background";
 import { type NotEntered, failure, markNotEntered } from "./failure";
 import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -336,20 +301,23 @@ export const signerOutOfBounds = (evidence: Checked["evidence"]): string | undef
     return undefined;
 };
 
-/** The 8 zero bytes as a claim's 8 bytes are read: they name NO code (the chain stores none under them). What a check that read no ids writes where an id would stand. */
-export const NO_CODE = 0n;
+/**
+ * 32 ZERO BYTES, as a claim's verifier: they name NO code (the chain stores none under them), and nothing else names
+ * none. What a check that read no hashes writes where a hash would stand. A copy for each asker: nobody's to change.
+ */
+export const noCode = (): Uint8Array => new Uint8Array(32);
 
 /**
  * WHAT THE SIGNER IS HANDED FOR ONE PIECE OF CHECKED EVIDENCE: the Transact plugins' `claim` record
- * (gofractally/psibase#3275), `checker` THE 8 BYTES of the id the check read for the piece's account, in the order
- * they stand in the claim, and `rawData` the claim's bytes. THE ONE PLACE OF THIS PACKAGE THAT BUILDS THAT RECORD.
- * No name is handed: the signer packs the 8 bytes unchanged, and turns no name into an id.
+ * (gofractally/psibase#3275), `checker` THE 32 BYTES of the hash the check read for the piece's account, in the
+ * order they stand in the claim, and `rawData` the claim's bytes. THE ONE PLACE OF THIS PACKAGE THAT BUILDS THAT
+ * RECORD. Nothing is made here: the bytes the check read are handed on (a copy). No name is handed: the signer
+ * packs the 32 bytes unchanged, and turns no name into a hash.
  */
-export const signerClaim = (piece: Checked["evidence"][number]): { checker: Uint8Array; rawData: Uint8Array } => {
-    const checker = new Uint8Array(8);
-    new DataView(checker.buffer).setBigUint64(0, piece.claim.service, true);
-    return { checker, rawData: piece.claim.data };
-};
+export const signerClaim = (piece: Checked["evidence"][number]): { checker: Uint8Array; rawData: Uint8Array } => ({
+    checker: Uint8Array.from(piece.claim.verifier),
+    rawData: piece.claim.data,
+});
 
 /**
  * The chain's key verifiers BY NAME: the accounts that check the signatures
@@ -358,9 +326,9 @@ export const signerClaim = (piece: Checked["evidence"][number]): { checker: Uint
  * nowhere in this package; a type the table gains is here with it. No
  * evidence NAMES one, whatever a package lists. `verify-bls` is not among
  * them ON PURPOSE: it checks no account's key, and an app may prove a BLS
- * signature as evidence. NAMES ONLY: a claim's 8 bytes are never compared
- * with these accounts' numbers. Which claim is a key's is known by its id
- * (`Checked.keyIds`, ./key-ids.ts).
+ * signature as evidence. NAMES ONLY: a claim's verifier is never compared
+ * with these accounts' numbers. Which claim is a key's is known by the hash
+ * it carries (`Checked.keyHashes`, ./key-ids.ts).
  */
 export const KEY_VERIFIERS: readonly string[] = checkerAccounts();
 const keyVerifier = (service: string) => KEY_VERIFIERS.includes(service);
@@ -406,8 +374,6 @@ export type Claims = {
     opener: string;
     /** The broker's `under`: the service whose own plugin built the actions and said its standing permission covers them. */
     under: string | undefined;
-    /** The broker's `fuel`: how many leading actions it obtained from the fuel app's plugin. */
-    fuel: number;
     /** The broker's `confirm`: the user is to be asked. */
     confirm: boolean;
     /**
@@ -431,20 +397,9 @@ export type Claims = {
     background?: { words: string };
 };
 
-/**
- * The user's own auto-fill setting: what THIS DEVICE keeps (the resource app's row in the host's own tables), with
- * the billing token as the chain says it. `capacity` is the level the fuel is topped up to: the user's own on this
- * device, or the first fuel the account was given, read from the token service's history.
- */
-export type AutoFill = { /** The billing token. */ token: number; /** In its smallest unit: an integer, never a decimal's text. */ capacity: bigint; thresholdPercent: number };
-/** The setting as read now, or the sentence that says why there is none (the network was not reached; it does not bill; ...). */
-export type AutoFillRead = { ok: true; setting: AutoFill } | { ok: false; why: string };
-
 export type ConsentStores = {
     /** Who the key store has `app` entered as, read now; undefined: nobody, or it cannot be read. */
     enteredAs(app: string): Promise<string | undefined>;
-    /** The user's auto-fill setting, read from this device and the node now (`readAutoFill`), or why there is none. Asked only when there is a fuel prefix. */
-    autoFill(user: string): Promise<AutoFillRead>;
     /**
      * The verify services `app`'s plugin may name in evidence, as the chain
      * says NOW (./verifiers.ts `readVerifiers`: nothing in it is the
@@ -467,21 +422,21 @@ export type ConsentStores = {
      */
     background?(user: string, app: string): Promise<boolean>;
     /**
-     * THE IDS A KEY'S CLAIM OF `user` MAY CARRY, read NOW (./key-ids.ts `readKeyIds`: the ids the network's list of
-     * key checkers holds, and the ids the user's own record holds beside a key). Asked by every check that would
-     * answer yes, last but for the vault; one that throws has not read them, and nothing is signed. A place that
-     * has no such reader answers a check without them, and no transaction that carries a claim leaves by it
-     * (`whyNotSigned`).
+     * THE HASHES A KEY'S CLAIM OF `user` MAY CARRY, read NOW (./key-ids.ts `readKeyHashes`: the hashes the network's
+     * list of key checkers holds, and the hashes the user's own record holds beside a key), each as its text: 64 hex
+     * digits, small letters. Asked by every check that would answer yes, last but for the vault; one that throws
+     * has not read them, and nothing is signed. A place that has no such reader answers a check without them, and
+     * no transaction that carries a claim leaves by it (`whyNotSigned`).
      */
-    keyIds?(user: string): Promise<readonly bigint[]>;
+    keyHashes?(user: string): Promise<readonly string[]>;
     /**
-     * THE ID OF THE CODE `account` HOLDS NOW (./key-ids.ts `readCodeId`), as a claim's 8 bytes are read: what the
-     * host writes into the claim of a piece of evidence whose verify service the plugin NAMED. Throws, in words for
-     * the person, where the account holds no code a claim could name or its code could not be read. Asked only for
-     * evidence that has passed the rule by account, by every check that reads ids (`keyIds`), once for each account
+     * THE HASH OF THE CODE `account` HOLDS NOW (./key-ids.ts `readCodeHash`), its 32 bytes: what the host writes
+     * into the claim of a piece of evidence whose verify service the plugin NAMED. Throws, in words for the person,
+     * where the account holds no code a claim could name or its code could not be read. Asked only for evidence
+     * that has passed the rule by account, by every check that reads hashes (`keyHashes`), once for each account
      * named; such a place without this reader refuses every evidence.
      */
-    codeId?(account: string): Promise<bigint>;
+    codeHash?(account: string): Promise<Uint8Array>;
 };
 export type { OwnKeys };
 
@@ -494,19 +449,20 @@ export type Checked = {
      * it stands among the signed transaction's claims (after the signer's
      * key claim), and its proof as it stands among the pushed proofs (after
      * the signature). Empty: the transaction carries none.
-     * `claim.service`: THE ID OF THE CODE THE VERIFY SERVICE HOLDS, as THIS check read it (`ConsentStores.codeId`;
-     * gofractally/psibase#3275): the claim's 8 bytes, which only the host writes. Never the account's number. In a
-     * place that reads no ids (no `keyIds`: it decides by the accounts alone, and nothing that carries a claim
-     * leaves by it) `NO_CODE` stands there.
+     * The claim's `verifier`: THE HASH OF THE CODE THE VERIFY SERVICE HOLDS, as THIS check read it
+     * (`ConsentStores.codeHash`; gofractally/psibase#3275): its 32 bytes, which only the host writes. Never the
+     * account's number. In a place that reads no hashes (no `keyHashes`: it decides by the accounts alone, and
+     * nothing that carries a claim leaves by it) 32 zero bytes stand there (`noCode`).
      */
     evidence: { /** The verify service by its ACCOUNT'S NAME, as the plugin named it and as it was checked. */ verifyService: string; claim: PackedClaim; proof: Uint8Array }[];
     /**
-     * THE IDS A KEY'S CLAIM MAY CARRY, as THIS check read them (`ConsentStores.keyIds`; gofractally/psibase#3275):
-     * each a claim's 8 bytes as transaction.ts `claimsOf` reads them. What leaves is held to them (`whyNotSigned`):
-     * the key store's own claim carries one, and no evidence does. They are this check's and no other's: the next
-     * round's check reads them again. Absent: this place read none.
+     * THE HASHES A KEY'S CLAIM MAY CARRY, as THIS check read them (`ConsentStores.keyHashes`;
+     * gofractally/psibase#3275), each as its text: the 64 hex digits, in small letters, of a claim's verifier as
+     * transaction.ts `claimsOf` reads it. What leaves is held to them (`whyNotSigned`): the key store's own claim
+     * carries one, and no evidence does. They are this check's and no other's: the next round's check reads them
+     * again. Absent: this place read none.
      */
-    keyIds?: readonly bigint[];
+    keyHashes?: readonly string[];
 };
 /**
  * `why`: the refusal's sentence, for a person. `notEntered`: set by the THREE refusals that say an app is not entered
@@ -515,27 +471,6 @@ export type Checked = {
  * nobody reads them out of it.
  */
 export type CheckResult = { ok: true; checked: Checked } | { ok: false; why: string; notEntered?: NotEntered };
-
-/** The fuel app and the wallet: the only services a fuel prefix has actions of. */
-export const FUEL_APP = "vserver";
-export const WALLET_APP = "tokens";
-/** The pinned list: (service, method), in the order they lead a transaction. */
-export const FUEL_SHAPE = [
-    { service: WALLET_APP, method: "transfer" },
-    { service: FUEL_APP, method: "refresh_res" },
-] as const;
-/** The billing service's own kind for an account's fuel (rust/psibase/src/services/virtual_server.rs, `KIND_FUEL`: tokens's first free kind, 16, + 15). */
-const KIND_FUEL = 31;
-/**
- * The memo of a refill's transfer, exactly: what the resource app's client
- * plugin writes, its ONE constant `REFILL_MEMO`
- * (packages/system/VirtualServer/client-plugin/src/lib.rs, used by its
- * `top_up`; it points back here, and consent.test.ts reads that line and
- * requires the two to be the same text). So the one text in a fuel prefix
- * is nothing a page or another plugin could have chosen, and a rewording
- * of the plugin's memo fails a test before it refuses every refill.
- */
-export const FUEL_MEMO = "Refilling resource buffer";
 
 /** The file store: the one service whose grant for an app is on the chain (AN APP'S FOLDER, above). */
 export const FILES_APP = "ipfs";
@@ -617,7 +552,7 @@ const ownerNumber = (service: bigint) => FRONT_NUMBERS.get(service) ?? service;
 // `key-roots`, each at most once and in this order: `set` (THE ACCOUNT'S TWO OLDER KEY ROOTS, created only: what
 // signatures are still checked against until signing moves to the statement key, section 9A; it then goes away
 // whole), `publishAccount` (the account's first-contact key, where it has none yet), then `publishAppKey` (the
-// user's ONE key for THE PAGE'S APP). `key-roots` stays denied everywhere else, as `vserver` and `tokens` do for fuel.
+// user's ONE key for THE PAGE'S APP). `key-roots` stays denied everywhere else.
 // NOTHING ELSE OF `key-roots` IS A SUFFIX: no other method, no `set` that is not the create-only one of the vault's
 // own two roots (`expectVersion` 0, the one suite), no second one.
 //
@@ -686,28 +621,6 @@ const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | u
     return undefined;
 };
 
-/** The pinned shape of a fuel prefix, from the bytes alone; a sentence if it does not conform. */
-const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): string | undefined => {
-    if (prefix.length !== FUEL_SHAPE.length) return `a fuel prefix is exactly ${FUEL_SHAPE.length} actions`;
-    for (let i = 0; i < FUEL_SHAPE.length; ++i)
-        if (prefix[i].service !== number(FUEL_SHAPE[i].service) || prefix[i].method !== methodNumber(FUEL_SHAPE[i].method))
-            return `fuel action ${i + 1} is not ${FUEL_SHAPE[i].service}.${FUEL_SHAPE[i].method}`;
-    if (!read.ok) return read.why;
-    const bound = read.setting;
-    if (!(bound.thresholdPercent > 0)) return "the user has not turned auto-fill on";
-    const transfer = transferOf(prefix[0].data);
-    if (!transfer) return "the fuel transfer's arguments are not a transfer's";
-    const { from, to } = transfer;
-    if (from.trustee !== user || from.beneficiary !== user || from.kind !== 0 || from.tag !== 0n) return "the fuel transfer is not from the user's own balance";
-    if (to.trustee !== number(FUEL_APP) || to.beneficiary !== user || to.kind !== KIND_FUEL || to.tag !== 0n) return "the fuel transfer is not to the user's own fuel";
-    if (transfer.token !== bound.token) return "the fuel transfer is not of the billing token";
-    if (transfer.amount <= 0n || transfer.amount > bound.capacity) return "the fuel transfer is more than the user's auto-fill setting allows";
-    if (transfer.data.length !== 0 || transfer.flags !== 0 || transfer.terms !== 0) return "the fuel transfer carries what a refill does not";
-    if (transfer.memo !== FUEL_MEMO) return "the fuel transfer's memo is not a refill's";
-    if (!same(prefix[1].data, NO_ARGUMENTS)) return "refresh_res has no arguments";
-    return undefined;
-};
-
 /**
  * Whether `packed` (a packed `Transaction`) may be signed for the page
  * the claims name. See the rule at the top of this file. Anything
@@ -715,7 +628,7 @@ const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): st
  */
 export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, stores: ConsentStores): Promise<CheckResult> => {
     try {
-        const { user, page, under, fuel, confirm } = claims;
+        const { user, page, under, confirm } = claims;
         // EVIDENCE IS COPIED FIRST, before the first await: every test below, and what is answered,
         // is of these copies. (A piece that is not a name and two byte strings is refused here.)
         const handed = claims.evidence ?? [];
@@ -769,13 +682,10 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (actions.length === 0) return no("a transaction with no action");
         if (actions.some((a) => a.sender !== sender)) return no(`an action sent by another account is not signed as ${user}`);
 
-        // FUEL: for what the actions ARE.
-        // THE PUBLICATION SUFFIX, found from the bytes (above). What is between the prefix and it is what the plugins built.
+        // THE PUBLICATION SUFFIX, found from the bytes (above). What is before it is what the plugins built.
         const published = publicationSuffix(actions, page);
-        if (!Number.isInteger(fuel) || fuel < 0 || fuel + published >= actions.length)
-            return no(published > 0 && Number.isInteger(fuel) && fuel >= 0 && fuel < actions.length ? "a publication rides a transaction the user is making: it is not sent alone" : "the fuel prefix is not a prefix of this transaction");
-        const prefix = actions.slice(0, fuel);
-        const rest = actions.slice(fuel, actions.length - published);
+        if (published >= actions.length) return no("a publication rides a transaction the user is making: it is not sent alone");
+        const rest = actions.slice(0, actions.length - published);
         const suffix = actions.slice(actions.length - published);
         // BACKGROUND IS ONE SHAPE of the broker's fields and no other: nobody is to be asked, the page's app's own
         // plugin built it (`under` is the page's app itself), alone, with no evidence. Said first, in its own
@@ -786,14 +696,6 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (joined.length > 0) return no("a transaction several apps' plugins built is not sent in the background");
             if (evidence.length > 0) return no("a transaction with evidence is not sent in the background");
             if (under !== page) return no(`only ${page}'s own plugin sends ${page}'s transactions in the background`);
-            // AND IT BUYS NO FUEL: one the broker put a fuel prefix on is refused whole, in the pinned shape or not,
-            // before anything is read for it (the auto-fill setting below, the switch). NO FUEL IN THE BACKGROUND, above.
-            if (fuel > 0) return no(NEEDS_FUEL);
-        }
-        if (fuel > 0) {
-            const wrong = fuelShape(prefix, sender, await stores.autoFill(user));
-            if (wrong) return no(`fuel: ${wrong}`);
-            if (rest.some((a) => a.service === number(FUEL_APP))) return no(`fuel: an action of ${FUEL_APP} follows the fuel prefix`);
         }
 
         // The branches, exclusive on the broker's fields.
@@ -823,26 +725,27 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (suffix.length > SUFFIX_ORDER.length) return no(`publication: ${publicationShape(suffix, page, {})}`);
         }
         /**
-         * WHAT A YES IS ANSWERED WITH: the checked transaction, and THE IDS A KEY'S CLAIM MAY CARRY as the network
-         * and the sender's own record say them NOW (`stores.keyIds`), which what leaves is held to. Read by every
+         * WHAT A YES IS ANSWERED WITH: the checked transaction, and THE HASHES A KEY'S CLAIM MAY CARRY as the network
+         * and the sender's own record say them NOW (`stores.keyHashes`), which what leaves is held to. Read by every
          * check that answers yes; where they could not be read nothing is signed, in the reader's words.
          */
-        const withKeyIds = async (checked: Checked): Promise<CheckResult> => {
-            if (!stores.keyIds) return { ok: true, checked };
-            const keyIds = await keyIdsNow();
-            return typeof keyIds === "string" ? no(keyIds) : { ok: true, checked: { ...checked, keyIds } };
+        const withKeyHashes = async (checked: Checked): Promise<CheckResult> => {
+            if (!stores.keyHashes) return { ok: true, checked };
+            const keyHashes = await keyHashesNow();
+            return typeof keyHashes === "string" ? no(keyHashes) : { ok: true, checked: { ...checked, keyHashes } };
         };
         /**
-         * THIS CHECK'S ONE READING of the ids a key's claim may carry (`stores.keyIds`, which the place has), or why
-         * there is none. ONE: the set no evidence may carry an id of (EVIDENCE, below) is the set the check answers
-         * with, which the door holds what leaves to. The next check reads again.
+         * THIS CHECK'S ONE READING of the hashes a key's claim may carry (`stores.keyHashes`, which the place has),
+         * or why there is none: the list, or the refusal's sentence. ONE: the set no evidence may carry a hash of
+         * (EVIDENCE, below) is the set the check answers with, which the door holds what leaves to. The next check
+         * reads again.
          */
-        let keyIdsRead: Promise<readonly bigint[] | string> | undefined;
-        const keyIdsNow = () =>
-            (keyIdsRead ??= (async () => [...(await stores.keyIds!(user))])().catch((e: unknown) => `${(e as Error)?.message ?? e}: nothing is signed`));
-        /** The branch's own rules passed: what is left is the ids a key's claim may carry, and the suffix's shape, with the vault's answer. */
+        let keyHashesRead: Promise<readonly string[] | string> | undefined;
+        const keyHashesNow = () =>
+            (keyHashesRead ??= (async (): Promise<readonly string[]> => [...(await stores.keyHashes!(user))])().catch((e: unknown) => `${(e as Error)?.message ?? e}: nothing is signed`));
+        /** The branch's own rules passed: what is left is the hashes a key's claim may carry, and the suffix's shape, with the vault's answer. */
         const signed = async (checked: Checked): Promise<CheckResult> => {
-            const read = await withKeyIds(checked);
+            const read = await withKeyHashes(checked);
             if (!read.ok) return read;
             if (suffix.length > 0) {
                 const wrong = publicationShape(suffix, page, await stores.ownKeys!(user, page));
@@ -879,44 +782,47 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
                 if (!allowed) return `evidence: the network could not be asked which verify services are ${piece.by}'s`;
                 if (!allowed.includes(piece.verifyService)) return `evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`;
             }
-            // THE ID EACH CLAIM CARRIES, last: only for pieces the rule by account has passed.
-            const ids = await evidenceIds();
-            if (typeof ids === "string") return ids;
+            // THE HASH EACH CLAIM CARRIES, last: only for pieces the rule by account has passed.
+            const hashes = await evidenceHashes();
+            if (typeof hashes === "string") return hashes;
             // (The copies made at the top: what was checked, not what the caller can still change.)
             return evidence.map((piece, i) => ({
                 verifyService: piece.verifyService,
-                claim: { service: ids[i]!, data: piece.claim },
+                claim: { verifier: hashes[i]!, data: piece.claim },
                 proof: piece.proof,
             }));
         };
         /**
-         * THE ID OF THE CODE EACH PIECE'S VERIFY SERVICE HOLDS NOW (gofractally/psibase#3275), in the pieces' order;
-         * or the words of the refusal. The plugin named an ACCOUNT and the rule above decided by it; ONLY THE HOST
-         * WRITES THE ID, which it reads here for this check (`stores.codeId`: each account once) and keeps nowhere.
-         * EVIDENCE NEVER NAMES A KEY CHECKER, BY ID: a piece whose account holds code with an id a key's claim could
-         * carry (this check's reading of `stores.keyIds`: what the network's key checkers hold now, and what the
-         * sender's own record holds beside a key) is refused, whatever the account is called.
-         * A PLACE THAT READS NO IDS (no `keyIds`) has decided by the accounts alone: its pieces carry `NO_CODE`, never
-         * an account's number, and nothing that carries a claim leaves by its check (`whyNotSigned`).
+         * THE HASH OF THE CODE EACH PIECE'S VERIFY SERVICE HOLDS NOW (gofractally/psibase#3275), in the pieces'
+         * order, each piece with bytes of its own; or the words of the refusal. The plugin named an ACCOUNT and the
+         * rule above decided by it; ONLY THE HOST WRITES THE HASH, which it reads here for this check
+         * (`stores.codeHash`: each account once) and keeps nowhere.
+         * EVIDENCE NEVER NAMES A KEY CHECKER, BY ITS HASH: a piece whose account holds code with a hash a key's claim
+         * could carry (this check's reading of `stores.keyHashes`: what the network's key checkers hold now, and
+         * what the sender's own record holds beside a key) is refused, whatever the account is called. THE WHOLE
+         * HASH decides: code whose hash only begins as a key checker's does is no key checker.
+         * A PLACE THAT READS NO HASHES (no `keyHashes`) has decided by the accounts alone: its pieces carry 32 zero
+         * bytes (`noCode`), never an account's number, and nothing that carries a claim leaves by its check
+         * (`whyNotSigned`).
          */
-        const evidenceIds = async (): Promise<bigint[] | string> => {
-            if (!stores.keyIds) return evidence.map(() => NO_CODE);
-            if (!stores.codeId) return "evidence: which code a verify service holds cannot be read here";
-            const keyIds = await keyIdsNow();
-            if (typeof keyIds === "string") return keyIds;
-            const held = new Map<string, bigint>();
+        const evidenceHashes = async (): Promise<Uint8Array[] | string> => {
+            if (!stores.keyHashes) return evidence.map(() => noCode());
+            if (!stores.codeHash) return "evidence: which code a verify service holds cannot be read here";
+            const keyHashes = await keyHashesNow();
+            if (typeof keyHashes === "string") return keyHashes;
+            const held = new Map<string, Uint8Array>();
             for (const { verifyService } of evidence) {
                 if (held.has(verifyService)) continue;
-                let id: bigint;
+                let hash: Uint8Array;
                 try {
-                    id = await stores.codeId(verifyService);
+                    hash = Uint8Array.from(await stores.codeHash(verifyService));
                 } catch (e) {
                     return `evidence: ${(e as Error)?.message ?? e}`;
                 }
-                if (keyIds.includes(id)) return `evidence: ${verifyService} holds code that checks a key: a key's checker checks signatures, not evidence`;
-                held.set(verifyService, id);
+                if (keyHashes.includes(hashText(hash))) return `evidence: ${verifyService} holds code that checks a key: a key's checker checks signatures, not evidence`;
+                held.set(verifyService, hash);
             }
-            return evidence.map((piece) => held.get(piece.verifyService)!);
+            return evidence.map((piece) => Uint8Array.from(held.get(piece.verifyService)!));
         };
 
         // BACKGROUND: no page asked; the page's app's own plugin sent it by `submit_under` (SENT IN THE BACKGROUND,
@@ -931,7 +837,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (words) return no(`the words a background transaction is sent under: ${words}`);
             if (!stores.background || (await stores.background(user, page)) !== true)
                 return no(switchOff(page, user));
-            return withKeyIds({ branch: "background", actions, evidence: [] });
+            return withKeyHashes({ branch: "background", actions, evidence: [] });
         }
 
         // JOINED: several apps' plugins built it, and each other app's plugin said the user allowed its actions.
@@ -1041,10 +947,10 @@ const cannotUse = (how: string) =>
  *     outer record as on the inner);
  *   - its actions are the checked actions (`sameActions`);
  *   - claims = the key store's own claim, then exactly the checked
- *     evidence's claims, in order, each with the id of code the check read
- *     for its verify service (never that account's number) and the same
- *     bytes. The key store's own is ONE claim of a key (its 8 bytes are an
- *     id the check read: `Checked.keyIds`) whose bytes
+ *     evidence's claims, in order, each with the hash of code the check
+ *     read for its verify service (never that account's number) and the
+ *     same bytes. The key store's own is ONE claim of a key (its verifier
+ *     is a hash the check read: `Checked.keyHashes`) whose bytes
  *     are THE KEY THE KEY STORE WAS ASKED TO SIGN WITH (`made`: exactly one
  *     signature was made for this transaction); or NONE, for an account
  *     whose auth service asks for no key (auth-any), and then the
@@ -1054,9 +960,9 @@ const cannotUse = (how: string) =>
  * So a transaction that was checked with no evidence leaves with at most
  * one claim and one proof, the key store's, and nothing a plugin said is
  * among them; and evidence never stands at claim 0. No evidence carries
- * an id a key's claim could carry (held here on what leaves).
+ * a hash a key's claim could carry (held here on what leaves).
  * AN ACCOUNT THAT SIGNS ANOTHER WAY (its auth plugin answers a claim whose
- * id is not a key checker's, or more than one claim; or a
+ * hash is not a key checker's, or more than one claim; or a
  * legacy plugin added a claim of its own) is refused here for EVERY client
  * plugin's transaction, and only here: after its signature was made (and
  * dropped: see supervisor.ts `checkOutgoing`). The words say so.
@@ -1085,19 +991,20 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
         const { transaction, proofs } = read;
         if (!sameActions(transaction, checked)) return `${NOT_CHECKED}: its actions are not the checked actions`;
         const n = checked.evidence.length;
-        // A KEY'S CLAIM IS KNOWN BY ITS ID (gofractally/psibase#3275): its 8 bytes are one of the ids the check read
-        // (`Checked.keyIds`: what the network's key checkers hold now, and what the sender's own record holds beside
-        // a key). By nothing else: not by a checker account's number, and not by a list of names. A check that read
-        // none lets nothing leave that carries a claim.
-        const keyIds = checked.keyIds;
-        if (claims.length > 0 && keyIds === undefined) return `${NOT_CHECKED}: which code checks a key was not read where it was checked`;
-        const keyClaim = (c: PackedClaim) => keyIds !== undefined && keyIds.includes(c.service);
+        // A KEY'S CLAIM IS KNOWN BY THE HASH IT CARRIES (gofractally/psibase#3275): its verifier, ALL 32 BYTES, is one
+        // of the hashes the check read (`Checked.keyHashes`: what the network's key checkers hold now, and what the
+        // sender's own record holds beside a key). By nothing else: not by a part of the hash, not by a checker
+        // account's number, and not by a list of names. A check that read none lets nothing leave that carries a
+        // claim.
+        const keyHashes = checked.keyHashes;
+        if (claims.length > 0 && keyHashes === undefined) return `${NOT_CHECKED}: which code checks a key was not read where it was checked`;
+        const keyClaim = (c: PackedClaim) => keyHashes !== undefined && keyHashes.includes(hashText(c.verifier));
         // The key store's own: one claim of a key; or none, and then no evidence.
         const own = claims.length - n;
         if (own < 0) return `${NOT_CHECKED}: checked evidence is missing from it`;
         if (own > 1) return cannotUse(`signs with ${own} claims of its own`);
         if (own === 1 && !keyClaim(claims[0]))
-            return cannotUse("signs with a claim that is not a key's (its 8 bytes are no id of code that checks a key on this network now, and none that this account's record holds beside a key)");
+            return cannotUse("signs with a claim that is not a key's (the code it names checks no key on this network now, and is none that this account's record holds beside a key)");
         if (own === 0 && n > 0)
             return `${NOT_CHECKED}: evidence: this account signs with no key, and evidence follows the signer's key claim: an account whose auth service asks for no key sends no evidence through the host`;
         if (proofs.length !== claims.length) return `${NOT_CHECKED}: it has ${claims.length} claim(s) and ${proofs.length} proof(s)`;
@@ -1107,12 +1014,12 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
             if (!same(claims[0].data, made[0].key)) return `${NOT_CHECKED}: its key claim is not the key the key store signed with`;
             if (!same(proofs[0], made[0].signature)) return `${NOT_CHECKED}: its first proof is not the signature the key store made`;
         }
-        // (No evidence carries an id a key's claim could carry. Held here, on what leaves, whatever was checked.)
+        // (No evidence carries a hash a key's claim could carry. Held here, on what leaves, whatever was checked.)
         if (claims.slice(own).some(keyClaim)) return `${NOT_CHECKED}: a claim that a key's claim could be stands among the evidence`;
-        // BY ID: each claim's 8 bytes are the id the check read for the piece's account (`Checked.evidence`), and
-        // not that account's number.
+        // BY THE WHOLE HASH: each claim's verifier is, byte for byte, the hash the check read for the piece's account
+        // (`Checked.evidence`), and not that account's number.
         const sameEvidence = checked.evidence.every(
-            (piece, i) => claims[own + i].service === piece.claim.service && same(claims[own + i].data, piece.claim.data) && same(proofs[own + i], piece.proof),
+            (piece, i) => same(claims[own + i].verifier, piece.claim.verifier) && same(claims[own + i].data, piece.claim.data) && same(proofs[own + i], piece.proof),
         );
         return sameEvidence ? undefined : `${NOT_CHECKED}: its evidence is not the checked evidence`;
     } catch (e) {
@@ -1122,96 +1029,6 @@ export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonl
 
 /** Whether the packed `SignedTransaction` about to be sent is EXACTLY what was checked: see `whyNotSigned`. */
 export const sameSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[]): boolean => whyNotSigned(signed, checked, made) === undefined;
-
-/** Whether the network bills, and in which token: ONE query of the resource service. */
-export const BILLING_QUERY = "query { getBillingConfig { enabled token } }";
-/**
- * THE FIRST FUEL THE ACCOUNT WAS GIVEN: the oldest movement INTO the one address the resource service holds the
- * user's fuel at, in the token service's history log. The service takes no filter: the account's history of the
- * billing token is asked OLDEST FIRST, one page of 100 entries, and the first of them that is into that address is
- * taken (an account whose first fuel is not among its first 100 entries of the token has none here). The amount is
- * a whole number of the token's smallest unit, in decimal digits. It is what the top-up level is where the user
- * chose none on this device.
- */
-export const FIRST_FUEL_QUERY = (user: string, token: number) =>
-    `query { history(user: "${user}", tokenId: ${token}, first: 100) { edges { node { transfer { tokenId to amount } } } } }`;
-
-const U64_MOST = 2n ** 64n - 1n;
-/** An amount in the smallest unit from a string that is ALL DIGITS; anything else is undefined. */
-export const wholeUnits = (written: unknown): bigint | undefined => {
-    if (typeof written !== "string" || !/^(0|[1-9][0-9]*)$/.test(written) || written.length > 20) return undefined;
-    const units = BigInt(written);
-    return units <= U64_MOST ? units : undefined;
-};
-
-const COULD_NOT_ASK = "the network could not be asked for the user's auto-fill setting";
-/** With nothing kept on the device: on, below 20 percent, up to the account's first fuel (the plugin's `AutoFill::default_setting`). */
-const NOTHING_KEPT: AutoFillKept = { on: true, thresholdPercent: 20, topUp: 0n };
-/**
- * The user's auto-fill setting, read now. THE SETTING IS THE DEVICE'S: `kept` answers the resource app's row in
- * the host's own tables for this user (lowercase hex; null: no row, and the defaults stand), which is where the
- * plugin itself reads it when it adds a refill. It is not asked of the plugin: the host reads the row. THE CHAIN
- * IS ASKED TWO THINGS, each of the service whose own it is, with the user's token (`ask` posts one GraphQL query
- * and answers the body's text; rejecting, or answering undefined, when the node did not answer): the billing token
- * (`vserver`), and, only where the device keeps no level of the user's own, the account's first fuel (`tokens`).
- *
- * WHAT THE BOUND IS WORTH: a refill is a transfer from the user's own balance into the user's own fuel, and of no
- * more than the top-up level. The level is the user's word on this device. It was the user's word on the chain,
- * written by a transaction the host checked; it is now a row the resource app's own plugin writes when its own view
- * asks, so the resource app's plugin is trusted with it. What stays pinned whoever wrote it: whose balance, whose
- * fuel, which token, the memo, and nothing else in the prefix.
- *
- * Every amount is an INTEGER of the token's smallest unit: the row's, or a string that must be all digits. A
- * failure says what failed: a network that could not be asked is not a user who turned auto-fill off.
- */
-export const readAutoFill = async (
-    user: string,
-    ask: (service: string, query: string) => Promise<string | undefined>,
-    kept: () => Promise<string | null>,
-): Promise<AutoFillRead> => {
-    const no = (why: string): AutoFillRead => ({ ok: false, why });
-    if (accountNumber(user) === undefined) return no(COULD_NOT_ASK);
-    let setting: AutoFillKept | undefined;
-    try {
-        const row = await kept();
-        setting = row === null ? NOTHING_KEPT : autoFillRowOf(row);
-    } catch {
-        return no("the auto-fill setting this device keeps could not be read");
-    }
-    if (!setting) return no("the auto-fill setting this device keeps is not one: it is not guessed");
-    if (!setting.on) return no("the user has not turned auto-fill on");
-    const asked = async (service: string, query: string): Promise<Record<string, any> | undefined> => {
-        try {
-            const text = await ask(service, query);
-            const parsed = text === undefined ? undefined : JSON.parse(text);
-            return parsed && typeof parsed === "object" && !parsed.errors && parsed.data && typeof parsed.data === "object" ? parsed.data : undefined;
-        } catch {
-            return undefined;
-        }
-    };
-    const billing = await asked(FUEL_APP, BILLING_QUERY);
-    if (!billing) return no(COULD_NOT_ASK);
-    const config = billing.getBillingConfig;
-    if (!config || config.enabled !== true) return no("the network does not bill: there is no fuel to refill");
-    if (!Number.isInteger(config.token) || config.token <= 0) return no(COULD_NOT_ASK);
-    if (setting.topUp > 0n) return { ok: true, setting: { token: config.token, capacity: setting.topUp, thresholdPercent: setting.thresholdPercent } };
-    // No level of the user's own on this device: the account's first fuel, as the token service's history has it.
-    const history = await asked(WALLET_APP, FIRST_FUEL_QUERY(user, config.token));
-    const edges = history?.history?.edges;
-    if (!Array.isArray(edges)) return no(COULD_NOT_ASK);
-    // (The page is the account's oldest entries of the token: the FIRST of them that is into its fuel.)
-    const intoFuel = (transfer: any): boolean => {
-        const to = transfer?.to;
-        // (Accounts by NUMBER: the service answers one as the text of its number, `#...` for a hashed name; the user is known by its spelling.)
-        const is = (answered: unknown, account: bigint | undefined) => typeof answered === "string" && account !== undefined && accountNumberFromString(answered) === account;
-        return !!transfer && transfer.tokenId === config.token && !!to && is(to.trustee, number(FUEL_APP)) && is(to.beneficiary, number(user)) && to.kind === KIND_FUEL && to.tag === "0";
-    };
-    const first = edges.map((edge: any) => edge?.node?.transfer).find(intoFuel);
-    if (!first) return no("the network keeps no first fuel for this account, and no top-up level is chosen on this device: there is nothing to fill to");
-    const capacity = wholeUnits(first.amount);
-    if (capacity === undefined) return no("the account's first fuel is not a whole number of the billing token's smallest unit: it is not guessed");
-    return { ok: true, setting: { token: config.token, capacity, thresholdPercent: setting.thresholdPercent } };
-};
 
 /**
  * THE CHECK for a transaction the host is about to hand on, as every place
@@ -1227,7 +1044,6 @@ export type HostTransaction = {
     /** The broker's words: see `Claims`. */
     confirm: boolean;
     under: string | undefined;
-    fuel: number;
     /** The broker's `joined`: see `Claims`. Absent: none. */
     joined?: Joined[];
     /** The plugin that submitted. */
@@ -1257,7 +1073,6 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             page,
             opener: request.opener,
             under: request.under,
-            fuel: request.fuel,
             confirm: request.confirm,
             ...(request.joined?.length ? { joined: request.joined } : {}),
             evidence: request.evidence,

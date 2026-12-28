@@ -1,17 +1,17 @@
-// THE APP STORE IS WHAT PUTS AN APP IN A DOCK (gofractally/psibase#2485;
-// README, decision 36). The apps an account has are rows of the store's
-// table on chain (the apps the network pre-adds for everybody, less the ones
-// the account removed, then the ones it added), and the dock's list is that
-// answer. This file is what the dock makes of the store's answers; nothing
-// in it asks anything. Who asks, and how: main.ts, "the store".
+// THE APP STORE SAYS WHAT APPS THERE ARE AND WHAT EACH IS CALLED. IT PUTS
+// NOTHING IN A DOCK: which apps are on a person's home screen is the
+// account's own list, one of its settings (grid.ts), and the store's table
+// of who added what is read by nothing here. This file is what the dock
+// makes of the store's answers; nothing in it asks anything. Who asks, and
+// how: main.ts, "the store".
 //
 // The store's client plugin answers (packages/user/AppStore/client-plugin):
-// `my_apps()`, `featured()`, `categories()`, `apps(category, search, page)`,
-// `add(account)`, `remove(account)`, on a channel the dock opens as that
-// app's view (decision 17: a bundled app, and the dock only reports what
-// the app itself says). EVERY TEXT OF A CARD IS ITS DEVELOPER'S: the dock
-// shows it as text, cut to a length, never as markup.
-import { type Who, isThroughHome, mayAskApps, pathThroughHome, throughHome } from "./asks";
+// `featured()`, `categories()`, `apps(category, search, page)`,
+// `app(account)`, on a channel the dock opens as that app's view (decision
+// 17: a bundled app, and the dock only reports what the app itself says).
+// EVERY TEXT OF A CARD IS ITS DEVELOPER'S: the dock shows it as text, cut
+// to a length, never as markup.
+import { type Who, throughHome } from "./asks";
 import { type Named, isApp } from "./desk";
 
 /** The store's account. */
@@ -20,7 +20,7 @@ export const STORE_APP = "appstore";
 /** An app as the store's plugin answers it, held to what the dock shows. */
 export type StoreCard = {
     account: string;
-    /** "": the app is in the account's dock and has no listing in the store. */
+    /** "": the card names none. */
     name: string;
     line: string;
     category: string;
@@ -51,7 +51,7 @@ export const cardOf = (raw: unknown): StoreCard | undefined => {
     };
 };
 
-/** The cards of an answer that is a list (`my_apps`, `featured`), each account once. */
+/** The cards of an answer that is a list (`featured`, a page of `apps`), each account once. */
 export const cardsOf = (raw: unknown): StoreCard[] => {
     const cards: StoreCard[] = [];
     if (!Array.isArray(raw)) return cards;
@@ -72,30 +72,25 @@ export type DockApp = Named & { icon?: string };
  */
 export const pictureOf = (icon: string, who: Who): string => (icon && ICON.test(icon) ? (throughHome(who, STORE_APP, icon) ?? "") : "");
 
-/**
- * THE DOCK'S LIST, from the store's answer for the account (`my_apps`, in its order). A card with a listing is shown
- * by the listing's own name, line and picture. An app with none (a pre-added app whose site is not kept in Files
- * yet, so it cannot be listed) is shown by the name the network's own list gives it (`candidates`: apps.txt); one
- * that has neither is not shown: the dock has nothing true to call it.
- */
 /** A card's picture as the dock asks for it, for `who`: none for a visitor (the app then keeps its letter). */
 const withPicture = (card: StoreCard, who: Who): { icon?: string } => {
     const icon = card.icon ? pictureOf(card.icon, who) : "";
     return icon ? { icon } : {};
 };
 
-export const dockOf = (cards: readonly StoreCard[], candidates: readonly Named[], who: Who): DockApp[] => {
-    const apps: DockApp[] = [];
-    for (const card of cards) {
-        const known = candidates.find((c) => c.app === card.account);
-        if (card.name) apps.push({ app: card.account, name: card.name, about: card.line, ...withPicture(card, who) });
-        else if (known) apps.push({ ...known });
-    }
-    return apps;
-};
-
 /** A card of the store as an app the dock can name and open (it need not be in the account's dock). */
 export const namedOf = (card: StoreCard, who: Who): DockApp | undefined => (card.name ? { app: card.account, name: card.name, about: card.line, ...withPicture(card, who) } : undefined);
+
+/**
+ * WHAT THE DOCK CALLS AN APP, where it knows a name: the listing's own name, line and picture where the store has
+ * named the app to the dock (`listed`: every card it handed since the dock started as the account), else the name
+ * the network's own list gives it (`candidates`: apps.txt). Undefined: neither knows it, and whoever shows the app
+ * calls it by its account (grid.ts `gridOf`).
+ */
+export const calledBy =
+    (listed: ReadonlyMap<string, DockApp>, candidates: readonly Named[]) =>
+    (app: string): DockApp | undefined =>
+        listed.get(app) ?? candidates.find((one) => one.app === app);
 
 /** A category as a person reads it: the store's word, with a capital. Only the store's own words are shown. */
 const CATEGORIES: ReadonlySet<string> = new Set(["games", "productivity", "money", "social", "tools", "media", "developer", "network"]);
@@ -110,44 +105,3 @@ export const searchOf = (typed: string): string => {
 
 /** The store's page for one app, as a path of the store's site. */
 export const storePage = (account: string): string => `/app/${account}`;
-
-// ---------------------------------------------------------------------
-// The copy on the device: the dock's list as the store last answered it for an account, for the first picture of
-// the next visit. The store's answer replaces it; it is never the truth.
-
-export const DOCK_KEY = "home.dock.v1";
-const MAX_KEPT_ACCOUNTS = 12;
-export const keptDock = (text: string | null, account: string): DockApp[] | undefined => {
-    try {
-        const all = JSON.parse(text ?? "null") as Record<string, unknown> | null;
-        const list = all?.[account];
-        if (!Array.isArray(list)) return undefined;
-        const apps: DockApp[] = [];
-        for (const one of list.slice(0, MAX_CARDS)) {
-            const a = (one ?? {}) as Record<string, unknown>;
-            if (!isApp(a.app) || apps.some((x) => x.app === a.app)) continue;
-            const name = line(a.name, MAX_NAME);
-            if (!name) continue;
-            // (A kept picture is an address of the dock's own asking for THIS account, held to that: asks.ts.)
-            const icon = mayAskApps(account) && isThroughHome(a.icon, STORE_APP, `/listing/${a.app}/`) && ICON.test(pathThroughHome(a.icon, STORE_APP)) ? a.icon : undefined;
-            apps.push({ app: a.app, name, about: line(a.about, MAX_LINE), ...(icon ? { icon } : {}) });
-        }
-        return apps;
-    } catch {
-        return undefined;
-    }
-};
-export const keepDock = (text: string | null, account: string, apps: readonly DockApp[]): string => {
-    let all: Record<string, unknown> = {};
-    try {
-        const had = JSON.parse(text ?? "null") as Record<string, unknown> | null;
-        if (had && typeof had === "object" && !Array.isArray(had)) all = had;
-    } catch {
-        // Nothing kept.
-    }
-    delete all[account];
-    const names = Object.keys(all);
-    for (const old of names.slice(0, Math.max(0, names.length - (MAX_KEPT_ACCOUNTS - 1)))) delete all[old];
-    all[account] = apps;
-    return JSON.stringify(all);
-};

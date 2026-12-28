@@ -55,8 +55,10 @@ def tapos(expiration, flags, ref_block_index, claim_budget):
 
 def signing_head(head_num, head_time, ref_block_index, ref_block_num, ref_block_id, is_final,
                  claim_gas_limit, claim_gas_setup):
-    """What a signer reads (not consensus; it may gain members, so the size of its members
-    goes first; PSSZ writes that size in one byte for a record that can never pass 255 bytes):
+    """What a signer reads (not consensus; it may gain members, so the size of its fixed part
+    goes first (today the eight members, 66 bytes; a gained member adds a one-byte slot there
+    and its value after the fixed part); PSSZ writes that size and each slot in one byte for a
+    record whose inferred bound is at most 255):
     67 bytes = the byte 66, then headNum (u32), headTime (i64 seconds), refBlockIndex (u8),
     refBlockNum (u32), refBlockId (32), isFinal (one byte, 0 or 1), claimGasLimit (u64),
     claimGasSetup (u64)."""

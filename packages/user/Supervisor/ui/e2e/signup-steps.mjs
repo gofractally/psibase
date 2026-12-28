@@ -152,8 +152,8 @@ export const carryOn = async (p, name, { password, host, switching = false, atHo
                 await page.goto(`${S}://${host}/`);
             });
         } else if (did.includes("to-app") && new URL(page.url()).host.startsWith("supervisor.") && (await visible(page, `text=Continue as ${name}`))) {
-            // An app that is not the network's own asks which account it is to see (the sign-in page's account step):
-            // the new account is on this device, and the visitor says so. (The wallet and Home ask nothing.)
+            // An app asks which account it is to see (the sign-in page's account step): the new account is on this
+            // device, and the visitor says so. (Home, the dock, asks nothing; every other app asks.)
             await once("continue", () => page.click(`text=Continue as ${name}`));
         } else if (switching && new URL(page.url()).pathname === "/switch.html" && (await visible(page, "#ask-switch:not([disabled])"))) {
             // The supervisor's switching page asks before an app is switched to another of its accounts (gofractally/psibase#2390).

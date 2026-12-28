@@ -4,8 +4,9 @@
 //! * A node is a `psinode::node::Node` over a real `ForkDb` on a database of
 //!   its own (a temporary directory, kept across a restart of the node),
 //!   executing blocks with the chain's services. The chain's `transact` is
-//!   the C++ test service `MockTransact` (`packages/psibase_tests`), as in
-//!   the C++ suites: it does `setConsensus` and `setVerify` and nothing else.
+//!   the test service `MockTransact`, the Rust form (`mock-transact/`) of
+//!   the one the C++ suites boot with (`packages/psibase_tests`): it does
+//!   `setConsensus` and `setVerify` and nothing else.
 //! * The clock is `psinode::clock::mock`: every timer of every node reads
 //!   it. [`Sim::run_for`] moves it from one due time to the next (a queued
 //!   delivery, a node's deadline) and never sleeps.

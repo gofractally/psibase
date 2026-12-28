@@ -99,16 +99,9 @@ and `packages/user/Chat/ui/src/identity.ts`.
 
 - **Consent step one:** the [signing check](signing.md) in
   host.ts, frame.ts and `Supervisor.hostSubmit`; the broker's
-  `under`, `fuel`; in the browser the broker asks the fuel app's plugin,
-  having the host load `vserver`'s and `tokens`'s plugins when a transaction first needs
-  them. _What is signed for a client plugin through the browser host is
-  what was checked, on a network that bills too._ The refill is in the checked list, the legacy
-  refill is answered "nothing" for a host transaction, and the pushed transaction is compared
-  with the checked list; `e2e/client-host.mjs` holds it to a billed chain (its FUEL steps
-  read the pushed transaction's actions: a page's own transaction with a refill due is
-  exactly the two pinned fuel actions and the page's, the fill being what is missing to the
-  level kept on the device; changing the setting pushes no transaction; a legacy page's
-  transaction carries no refill; with auto-fill off on the device nothing is added). What
+  `under`. _What is signed for a client plugin through the browser host is
+  what was checked._ The pushed transaction is compared
+  with the checked list. What
   remains, by name: a transaction under a STANDING
   permission is refused on WebKit (the session of the app that keeps the permission cannot
   be established there); a plugin that no page has opened is not loaded, so a payment under
@@ -123,8 +116,8 @@ and `packages/user/Chat/ui/src/identity.ts`.
 - **What step two owes for a standing permission to work without a tab of the app that
   keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
   while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
-  open and says so); otherwise the shop is answered "no client plugin tokens". The design,
-  the same as the fuel app's path today (`load_fuel` / `fuel_loaded`): when a request is
+  open and says so); otherwise the shop is answered "no client plugin tokens". The design:
+  when a request is
   addressed to an app whose plugin is not loaded, the broker PARKS that request (a bounded
   number, for a bounded time) and tells the host by the notification host call `load`
   { app }; the host asks `sites` for the version of that app's `/client/client-plugin.wasm`,

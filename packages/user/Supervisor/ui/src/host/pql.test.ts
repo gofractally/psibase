@@ -613,7 +613,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         // (No broker in this test: a plugin that started is listed and says nothing; a page's call is taken and not answered.)
         const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
         let requests = 0;
-        inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: () => ({ ...nothing, error: null, request: ++requests }) });
+        inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, call: () => ({ ...nothing, error: null, request: ++requests }) });
         /** A PLUGIN THAT KEEPS ITS SUBSCRIPTION UP subscribes again the moment one fails: `left` times more (bounded, so that a loop shows as a count). */
         const keepsUp = { left: 0 };
         inner.answer = (id, method, json) => {

@@ -86,7 +86,7 @@ const made = () => {
     // (No broker in this test: a plugin that started is listed, and says nothing.)
     const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
     const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(): void };
-    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined });
+    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing });
     inner.answer = () => undefined;
     refused = () =>
         void setTimeout(() => {

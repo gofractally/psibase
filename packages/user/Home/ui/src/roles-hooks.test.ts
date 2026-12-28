@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { isNetworksOwn, mayFrame } from "./arrive";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, PRODUCERS_AUTH, SHARED_AUTH, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, PRODUCERS_AUTH, SHARED_AUTH, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked, startingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 import { hooksLive } from "./hooks-live";
 
@@ -157,10 +157,114 @@ describe("where an account stands (roles-hooks standingAsked, standingOf): the p
             '/proxy/auth-delg/graphql { owner(account: "root") { owner } ownerAuth(account: "root") }',
         ]);
     });
+    it("ASKED ABOUT ANY ACCOUNT, EVERY REQUEST GOES TO THE DOCK'S OWN HOST, to the accounts service and the owners' service: nothing is asked of the account's own host, and no page of its own is looked at", async () => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string) => {
+            asked.push(at);
+            return at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: "alice" }, ownerAuth: "auth-sig" } });
+        });
+        connectRoles(registry(noPlugin), () => "alice");
+        expect([await roles.standingOf("shop"), asked]).toEqual([{ there: true, producers: false }, ["/proxy/accounts/graphql", "/proxy/auth-delg/graphql"]]);
+    });
     it("an owner's name that is not an account's is put into no question: not the producers", async () => {
         vi.stubGlobal("fetch", async (at: string) => (at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: 'x") { owner } }' }, ownerAuth: "auth-delg" } })));
         connectRoles(registry(noPlugin), () => "alice");
         expect(await roles.standingOf("accounts")).toEqual({ there: true, producers: false });
+    });
+});
+
+describe("the network's starting grid (roles-hooks startingAsked, startingGrid): of the names asked, the accounts the producers speak for", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    // THE RULE IS THE ONE OF WHERE AN ACCOUNT STANDS, so the cases are the same vector's (standing.json, read, not
+    // copied): asked about a case's one account, the grid has it exactly where the case says the producers speak for it.
+    type Case = { name: string; account: string; auth: Record<string, string>; owner: Record<string, string>; standing: Standing };
+    const vector = JSON.parse(readFileSync(new URL("../../test/vectors/standing.json", import.meta.url), "utf8")) as { maxOwnerSteps: number; cases: Case[] };
+    /**
+     * A chain, as the two questions that each take many accounts ask it. Every question is noted, with the accounts it
+     * is about. AN OWNERS' QUESTION BEYOND THE FILE'S LIMIT IS REFUSED, in words that name it.
+     */
+    const chain = (of: Pick<Case, "auth" | "owner">) => {
+        const asked: string[] = [];
+        return {
+            asked,
+            authsOf: async (accounts: readonly string[]) => {
+                asked.push(`auth ${accounts.join(" ")}`);
+                return new Map(accounts.flatMap((account) => (of.auth[account] === undefined ? [] : [[account, of.auth[account]] as const])));
+            },
+            ownersOf: async (accounts: readonly string[]) => {
+                asked.push(`owner ${accounts.join(" ")}`);
+                if (asked.filter((q) => q.startsWith("owner ")).length > vector.maxOwnerSteps) throw new Error(`the owners of ${accounts.join(" ")} were asked for: more than ${vector.maxOwnerSteps} owners' questions`);
+                return new Map(accounts.flatMap((account) => (of.owner[account] === undefined ? [] : [[account, { owner: of.owner[account], auth: of.auth[of.owner[account]] }] as const])));
+            },
+        };
+    };
+    for (const each of vector.cases) {
+        const own = each.standing.there && each.standing.producers;
+        it(`${each.name}: ${own ? "in the grid" : "not in the grid"}`, async () => {
+            const c = chain(each);
+            expect(await startingAsked([each.account], c.authsOf, c.ownersOf)).toEqual(own ? [each.account] : []);
+        });
+    }
+    /** A network: its root owns Chat and Forum and is the producers'; Notes is a person's; Shop has a key of its own; nobody is "ghost". */
+    const NETWORK = { auth: { chat: "auth-delg", forum: "auth-delg", notes: "auth-delg", shop: "auth-sig", root: "auth-delg", prods: "producers", bob: "auth-sig" }, owner: { chat: "root", forum: "root", root: "prods", notes: "bob" } };
+    it("MANY NAMES: the ones the producers speak for, in the order given, each once", async () => {
+        const c = chain(NETWORK);
+        expect(await startingAsked(["shop", "forum", "ghost", "chat", "notes", "forum"], c.authsOf, c.ownersOf)).toEqual(["forum", "chat"]);
+    });
+    it("WHAT IS ASKED: once for all the names, then once for each owner above them, an owner of several asked about once", async () => {
+        const c = chain(NETWORK);
+        await startingAsked(["shop", "forum", "ghost", "chat", "notes", "forum"], c.authsOf, c.ownersOf);
+        expect(c.asked).toEqual(["auth shop forum ghost chat notes", "owner forum chat notes", "owner root"]);
+    });
+    it("no name: nothing is asked", async () => {
+        const c = chain(NETWORK);
+        expect([await startingAsked([], c.authsOf, c.ownersOf), c.asked]).toEqual([[], []]);
+    });
+    it("COULD NOT BE ASKED, of the accounts: the question fails, and no name is put in", async () => {
+        const c = chain(NETWORK);
+        await expect(startingAsked(["chat"], async () => Promise.reject(new Error("no answer")), c.ownersOf)).rejects.toThrow("no answer");
+    });
+    it("COULD NOT BE ASKED, of an owner: the question fails; the names answered before it are not put in either", async () => {
+        const c = chain(NETWORK);
+        await expect(startingAsked(["prods", "chat"], c.authsOf, async () => Promise.reject(new Error("no answer")))).rejects.toThrow("no answer");
+    });
+    /** The node, answering the two services as a chain where the root owns Chat and is owned by the producers; nobody is "ghost"; Shop has a key of its own. */
+    const answering = () => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => {
+            asked.push(`${at} ${init.body}`);
+            if (at === "/proxy/accounts/graphql") return json({ data: { a0: { authService: "auth-delg" }, a1: null, a2: { authService: "auth-sig" } } });
+            return init.body.includes('"chat"') ? json({ data: { o0: { owner: "root" }, a0: "auth-delg" } }) : json({ data: { o0: { owner: "producers+3" }, a0: "producers" } });
+        });
+        connectRoles(registry(noPlugin), () => "alice");
+        return asked;
+    };
+    it("ASKED OF THE CHAIN through the dock's own host: ONE request of the accounts service for all the names, then one of the owners' service for each owner above them", async () => {
+        const asked = answering();
+        expect({ grid: await roles.startingGrid(["chat", "ghost", "shop"]), asked }).toEqual({
+            grid: ["chat"],
+            asked: [
+                '/proxy/accounts/graphql { a0: getAccount(accountName: "chat") { authService } a1: getAccount(accountName: "ghost") { authService } a2: getAccount(accountName: "shop") { authService } }',
+                '/proxy/auth-delg/graphql { o0: owner(account: "chat") { owner } a0: ownerAuth(account: "chat") }',
+                '/proxy/auth-delg/graphql { o0: owner(account: "root") { owner } a0: ownerAuth(account: "root") }',
+            ],
+        });
+    });
+    it("a name that is no account's is put into no question, and is not in the grid", async () => {
+        const asked = answering();
+        await roles.startingGrid(["chat", "Not An App", 'x") { y } z: getAccount(accountName: "ghost', "shop-"]);
+        expect(asked[0]).toBe('/proxy/accounts/graphql { a0: getAccount(accountName: "chat") { authService } }');
+    });
+    it("an owner's name that is not an account's is put into no question: not the producers', and not in the grid", async () => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => (asked.push(init.body), at === "/proxy/accounts/graphql" ? json({ data: { a0: { authService: "auth-delg" } } }) : json({ data: { o0: { owner: 'x") { owner } }' }, a0: "auth-delg" } })));
+        connectRoles(registry(noPlugin), () => "alice");
+        expect({ grid: await roles.startingGrid(["chat"]), requests: asked.length }).toEqual({ grid: [], requests: 2 });
+    });
+    it("THE NODE REFUSED: the question fails; it does not answer 'no app'", async () => {
+        vi.stubGlobal("fetch", async () => json({ error: "busy" }, 503));
+        connectRoles(registry(noPlugin), () => "alice");
+        await expect(roles.startingGrid(["chat"])).rejects.toThrow(COULD_NOT_ASK);
     });
 });
 
@@ -439,15 +543,19 @@ describe("where an account stands: an owner's name, by the tree's shared rules (
 });
 
 // A LAYER'S SET OF KEYS (gofractally/psibase#3275). Each key was made ONE TEXT here, a verify service's name joined to
-// the key. A key's checker is the id of the code that checks it, 8 bytes beside the key: the record is carried as the
-// supervisor's frame told it, and an id is never a name.
+// the key. A key's checker is the hash of the code that checks it, 32 bytes beside the key, whole: the record is
+// carried as the supervisor's frame told it, and a hash is never a name.
 describe("a layer's set of keys (roles-hooks wrap): the records as the supervisor's frame told them", () => {
     afterEach(() => connectRolesSend(noPlugin));
     const pay = { sender: "alice", service: "tokens", method: "credit", data: "01" };
     const told = (keys: unknown) => connectRolesSend(() => Promise.resolve({ service: "auth-sig", answer: { kind: "keys", keys, needed: 1 } }));
-    it("each key is carried as it came: the id of its checker's code in one member, the key in the other", async () => {
-        told([{ checker: "98a79e4eef215b72", data: "0203" }]);
-        expect(await roles.wrap("alice", [pay], undefined)).toEqual({ answer: { keys: [{ checker: "98a79e4eef215b72", data: "0203" }], needed: 1 } });
+    // (A hash of doc/consensus/vectors/checkers.json, read and not copied: the second of its list of the default checkers.)
+    const DEFAULTS = "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes";
+    const lists = (JSON.parse(readFileSync(new URL("../../../../../doc/consensus/vectors/checkers.json", import.meta.url), "utf8")) as { cases: { name: string; entries: { codeHash: string }[] }[] }).cases;
+    const HASH = lists.find((c) => c.name === DEFAULTS)!.entries[1]!.codeHash;
+    it("each key is carried as it came: the hash of its checker's code in one member, all 64 digits of it, the key in the other", async () => {
+        told([{ checker: HASH, data: "0203" }]);
+        expect(await roles.wrap("alice", [pay], undefined)).toEqual({ answer: { keys: [{ checker: HASH, data: "0203" }], needed: 1 } });
     });
     it("a key told with a verify service's name is no set of keys: the layer's answer could not be read, and nothing is signed with it", async () => {
         told([{ service: "verify-sig", data: "0203" }]);

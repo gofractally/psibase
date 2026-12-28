@@ -146,7 +146,9 @@ const tooLate = (tapos: transactionBytes.Tapos, head: SigningHead, sinceMs: numb
 /**
  * A PAGE'S CALL: the one thing its door holds a push to. `TOO_LATE` if the packed signed transaction is a
  * hash-mode one whose signature came later than it can live; undefined otherwise, and for bytes that are no signed
- * transaction of this form (the node answers those, as it always did for a page's call).
+ * transaction of this form (the node answers those, as it always did for a page's call): the reader is the signer's
+ * exact one, so a transaction whose claim has a longer fixed part, which a node takes, is not read here, and one that
+ * is too late is refused by the node in the node's words, not by `TOO_LATE`.
  */
 export const whyTooLate = (packedSigned: Uint8Array, head: SigningHead, sinceMs: number): string | undefined => {
     try {

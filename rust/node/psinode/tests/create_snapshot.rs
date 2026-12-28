@@ -19,6 +19,12 @@
 //! and, for the C++ programs, `PSINODE_CPP_BUILD=<the C++ build directory>`.
 //! Without them the tests print SKIPPED; with `PSINODE_REQUIRE=1` they fail.
 //!
+//! `PSINODE_NO_CPP_PROGRAMS=1` says that the build holds no program written
+//! in C++ (CMake: `PSIBASE_BUILD_CPP_NODE` is OFF): neither `psitest` nor
+//! the two wasm snapshot tools it runs. The parts of these tests that run
+//! them are then not run, and each writes one line that says so; every
+//! other part runs as before.
+//!
 //! The capture's directories are never opened: each test works on a copy.
 
 mod common;
@@ -79,6 +85,11 @@ struct Cpp {
 }
 
 fn cpp() -> Option<Cpp> {
+    if psinode_difftest::corpus::no_cpp_programs(
+        "the same work by the C++ psitest and its snapshot tools, compared",
+    ) {
+        return None;
+    }
     let Some(build) = std::env::var_os("PSINODE_CPP_BUILD").map(PathBuf::from) else {
         missing("PSINODE_CPP_BUILD is not set: it names the C++ build directory (psitest, share/psibase/wasm)");
         return None;

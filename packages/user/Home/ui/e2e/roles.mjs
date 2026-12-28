@@ -175,37 +175,38 @@ cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: team, service: "auth
 // person accepts on the page: line 0.)
 const m = (a) => ({ account: a, key: null, level: 3, label: "" });
 const goneRecord = (members) => ({ sender: gone, service: "auth-multi", method: "setRecord", data: { account: gone, members, needed: 1, control: 1, public: false, lifetime: 604800 } });
-// THE WALK'S KEY AS A MEMBER. auth-multi takes a key as a claim: the key, and WHAT CHECKS IT BY THE ID OF ITS CODE
-// (gofractally/psibase#3275), never by a checker account's name: "verify-k1" there is refused. A NEW key's id is the
-// one the checker account of the key's type holds NOW, read from the node's list of key checkers at that moment. The
-// walk's key is secp256k1 (the command line's `key generate`), whose checker account is verify-k1.
-// TODAY the claim's member is still `service`, typed as an account number: it takes the account text of the id's 8
-// bytes. THE TERMINAL PRINTS THAT TEXT (`checkerText`); nothing here writes it or reads into it.
-// AT THE RENAME the member becomes `verifier` with the id as 16 hex digits, which `clpsi -a <node> checkers <account>`
-// prints alone: then `checkerText` loses its flag and the member's name changes in the one line below.
+// THE WALK'S KEY AS A MEMBER. auth-multi takes a key as a claim: the key, and WHAT CHECKS IT BY THE HASH OF ITS CODE
+// (gofractally/psibase#3275), never by a checker account's name: "verify-k1" there is refused. A NEW key's hash is
+// the one the checker account of the key's type holds NOW, read from the node's list of key checkers at that moment.
+// The walk's key is secp256k1 (the command line's `key generate`), whose checker account is verify-k1.
+// The claim's member is `verifier`: the hash's 32 bytes, as 64 hex digits. THE TERMINAL PRINTS THOSE DIGITS
+// (`checkerHash`); nothing here writes them or reads into them.
+// TURNED BY READING, NOT RUN as a hold: no chain of this form exists yet. Leaned on and NOT READ: that the terminal's
+// `checkers <account>` prints the whole hash (the terminal's own turn, not made here), and that the command line's
+// `push` takes a claim's `verifier` as those digits.
 /**
- * `clpsi -a <node> checkers <account> --as-account-text`: its ONE line, taken whole. The terminal reads the node's list
- * of key checkers at that moment, as nobody (no vault, no sign-in, no token), and prints the text for the id `account`
- * holds now. Where the list does not come, holds no entry for the account, or the account holds no code, it ends with
- * one line of its own on the error stream: THAT LINE IS THIS WALK'S FAILURE, let through as it is, and the walk stops.
+ * `clpsi -a <node> checkers <account>`: its ONE line, taken whole. The terminal reads the node's list of key checkers
+ * at that moment, as nobody (no vault, no sign-in, no token), and prints the hash of the code `account` holds now.
+ * Where the list does not come, holds no entry for the account, or the account holds no code, it ends with one line
+ * of its own on the error stream: THAT LINE IS THIS WALK'S FAILURE, let through as it is, and the walk stops.
  * (CLPSI: the clpsi binary of a tree that has the command. The node is named to it as it is to PSIBASE.)
  */
-const checkerText = (account) => {
+const checkerHash = (account) => {
     let line;
     try {
-        line = execFileSync(need("CLPSI"), [...A, "checkers", account, "--as-account-text"], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\r?\n$/, "");
+        line = execFileSync(need("CLPSI"), [...A, "checkers", account], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\r?\n$/, "");
     } catch (e) {
         // (It ran and said why: nothing is added to its words. A terminal that could not be started said nothing.)
         if (typeof e?.status === "number") process.exit(1);
         throw e;
     }
-    if (!line) throw new Error(`roles: the terminal printed nothing for the id of the code ${account} holds`);
+    if (!line) throw new Error(`roles: the terminal printed nothing for the hash of the code ${account} holds`);
     return line;
 };
 // (BUILT ONCE, just before the push that first stores the key. The later records of this walk, at j0 and j, send THE
 // SAME member again, and that is right: a key that STAYS in a record goes back with exactly the bytes the record has,
 // and the record has them from this push. The list is not read again for it.)
-const keyMember = { account: null, key: { service: checkerText("verify-k1"), rawData: spki }, level: 3, label: "the walk's key" };
+const keyMember = { account: null, key: { verifier: checkerHash("verify-k1"), rawData: spki }, level: 3, label: "the walk's key" };
 push([goneRecord([keyMember]), { sender: gone, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } }]);
 cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: gone, service: "auth-multi", method: "inviteMembers", data: { account: gone, invites: [{ person: name, level: 3, label: "" }] } }]));
 console.log(`signed up: ${kindOf(name)} | team ${team} | union ${union} | hold ${hold} | other ${other} | gone ${gone} | made by ${mate}`);

@@ -197,11 +197,13 @@ describe("the dock's wiring of the ask (main.ts, by its text)", () => {
     // empty under the app's title (after "Switch to it", and after the menu's row with any app up).
     it("loads the page that was in front afresh as the account, though it is still the app noted as in front", () => {
         const changed = main.slice(main.indexOf("const roleChanged = "), main.indexOf("/** One role deeper"));
-        expect(changed.indexOf("const front = active;")).toBeLessThan(changed.indexOf("    unloadAll();\n"));
+        // (The app in front is noted before the frames go, and before other settings are put in use: `switchSettings`.)
+        const [noted, unloaded, switched] = ["const was = frontOf(active, active ? desk.routes[active] : undefined);", "    unloadAll();\n", "let again = switchSettings(was);"].map((line) => changed.indexOf(line));
+        expect([noted > 0, noted < unloaded, unloaded < switched]).toEqual([true, true, true]);
         const after = changed.slice(changed.indexOf("void sayRole().then("));
-        expect(after).toContain("if (front && (!active || (active === front && !frames.has(front)))) show(front, at, false);");
-        // (Nothing else shows it: the one line above is the only `show` of the step.)
-        expect(changed.split("show(").length).toBe(2);
+        expect(after).toContain("if (again && (!active || (active === again.app && !frames.has(again.app)))) showAgain(again);");
+        // (Nothing else shows it: the one line above is the only showing of the step.)
+        expect([changed.split("showAgain(").length, changed.split("show(").length]).toEqual([2, 1]);
     });
     it("goes on by the menu's own step, and by nothing else", () => {
         expect(body).toContain('if (step !== "enter") return ignored(step);');

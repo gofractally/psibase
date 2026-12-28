@@ -1,6 +1,9 @@
 // THE LOG OF WHAT THIS BROWSER SENT (signed-log.ts, signed-rows.ts): that a push is written down before it leaves,
 // that the row says what the BYTES say, that a refusal and a push never answered are rows too, and that nothing of
 // the log can stop a push.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,9 +20,19 @@ const BLOCK = "cd".repeat(32);
 /** A signed transaction of `alice`: `n` actions on `tokens`, one claim, one proof. */
 const signed = (n = 1, data = Uint8Array.of(1, 2, 3), sender = "alice") => {
     const actions = Array.from({ length: n }, (_, i) => ({ sender, service: "tokens", method: i === 0 ? "transfer" : "credit", data }));
-    const tx = packTransaction(actions, { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ service: 0n, data: Uint8Array.of(9) }]);
+    const tx = packTransaction(actions, { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ verifier: new Uint8Array(32).fill(0xc7), data: Uint8Array.of(9) }]);
     return { tx, bytes: packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]) };
 };
+/**
+ * The shapes of a claim, as the file of doc/consensus/claims.md has them (doc/consensus/vectors/signed-transaction.json;
+ * read, not copied): `takenLonger`, a transaction with a claim whose fixed part is longer than the plain form's, which
+ * a node takes; `refused`, a signed transaction with a claim no reader takes.
+ */
+const SHAPES = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as {
+    takenLonger: { name: string; transaction: string }[];
+    refused: { name: string; transaction: string; packed: string }[];
+};
+const bytesOf = (digits: string) => Uint8Array.from(digits.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 const okReply = (level = "block") => JSON.stringify({ level, outcome: "ok", id: ID, block: { number: 379, id: BLOCK }, trace: { big: "x".repeat(5000) }, error: null });
 
 const fold = (store = memorySigned()) => ({ store, run: () => foldNoted({ chain: async () => CHAIN, store }) });
@@ -188,6 +201,24 @@ describe("the row says what the bytes say", () => {
         expect(read.tapos).toEqual({ expiration: 1_800_000_000, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc });
         expect(read.claims).toBe(1);
         expect(read.proofs).toBe(1);
+    });
+    it("A CLAIM WITH A LONGER FIXED PART, WHICH A NODE TAKES, IS A ROW THAT IS READ: every case of `takenLonger`; its id is of the bytes as they were sent", () => {
+        for (const c of SHAPES.takenLonger) {
+            const tx = bytesOf(c.transaction);
+            const sent = packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]);
+            const read = readSent(sent);
+            expect([read.id, read.actions, read.actionCount, read.claims, read.proofs], c.name).toEqual([bytesToHex(sha256(tx)), [{ sender: "alice", service: "tokens", method: "credit", size: 5 }], 1, 1, 1]);
+            const row = rowOf("n", { v: 1, at: 1, to: "", size: sent.length, path: "plugin", app: "wallet" }, sent);
+            expect([row.unread, row.id, row.account, row.bytes], c.name).toEqual([undefined, read.id, "alice", sent]);
+        }
+    });
+    it("A CLAIM NO READER TAKES, the form before the whole hash among them, IS A ROW ALL THE SAME, WITH WHY: every case of `refused`; no id, no action", () => {
+        for (const c of SHAPES.refused) {
+            const sent = bytesOf(c.packed);
+            expect(() => readSent(sent), c.name).toThrow(/^not a packed transaction$/);
+            const row = rowOf("n", { v: 1, at: 1, to: "", size: sent.length, path: "plugin", app: "wallet" }, sent);
+            expect([row.unread, row.id, row.actions, row.claims, row.bytes], c.name).toEqual(["not a packed transaction", "", [], 0, sent]);
+        }
     });
     it("it is filed under the first action's sender, unless the sender of the push names the person", () => {
         const { bytes } = signed(1, Uint8Array.of(1), "team");

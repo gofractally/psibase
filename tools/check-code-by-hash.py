@@ -456,6 +456,9 @@ TWINS = ("the 8 zero bytes are a producer's name, the account 0, before its clai
 MODULE_OF = ('the name is the verify service a signer module is for, the type of a key at rest: the '
              "tools find the module's folder by it and compare it with the type asked for; no claim's "
              'code is made from it or compared with it')
+RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
+            'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
+            'speaks the whole hash')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
@@ -713,41 +716,6 @@ LISTED = together(
         packages/system/Transact/test/VerifyFlagsService.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
-        packages/user/Supervisor/ui/e2e/client-host.mjs
-        packages/user/Supervisor/ui/src/auth-record.test.ts
-        packages/user/Supervisor/ui/src/auth-record.ts
-        packages/user/Supervisor/ui/src/host-submit.test.ts
-        packages/user/Supervisor/ui/src/host/answers.applied.fixture.json
-        packages/user/Supervisor/ui/src/host/answers.refused.fixture.json
-        packages/user/Supervisor/ui/src/host/consent.ts
-        packages/user/Supervisor/ui/src/host/evidence.test.ts
-        packages/user/Supervisor/ui/src/host/inclusion-proof.ts
-        packages/user/Supervisor/ui/src/host/key-ids.test.ts
-        packages/user/Supervisor/ui/src/host/key-ids.ts
-        packages/user/Supervisor/ui/src/host/publish-roots-doors.test.ts
-        packages/user/Supervisor/ui/src/host/publish-roots-doors.ts
-        packages/user/Supervisor/ui/src/host/publish-roots.test.ts
-        packages/user/Supervisor/ui/src/host/publish-roots.ts
-        packages/user/Supervisor/ui/src/host/signed-rows.ts
-        packages/user/Supervisor/ui/src/host/transaction-vectors.test.ts
-        packages/user/Supervisor/ui/src/host/transaction.ts
-        packages/user/Supervisor/ui/src/plugin/checkers-request.test.ts
-        packages/user/Supervisor/ui/src/plugin/empty-bytes.test.ts
-        packages/user/Supervisor/ui/src/plugin/plugin-host.ts
-        packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
-        packages/user/Supervisor/ui/src/sign-in/device.ts
-        packages/user/Supervisor/ui/src/sign-in/owner-tx.test.ts
-        packages/user/Supervisor/ui/src/sign-in/owner-tx.ts
-        packages/user/Supervisor/ui/src/stored-checker.ts
-        packages/user/Supervisor/ui/src/supervisor.ts
-        packages/user/Vault/ui/src/passkey/checker-label.test.ts
-        packages/user/Vault/ui/src/passkey/invite.test.ts
-        packages/user/Vault/ui/src/passkey/invite.ts
-        packages/user/Vault/ui/src/passkey/new-form.testkit.ts
-        packages/user/Vault/ui/src/passkey/signing.test.ts
-        packages/user/Vault/ui/src/passkey/signing.ts
-        packages/user/Vault/ui/src/passkey/signup.test.ts
-        packages/user/Vault/ui/src/passkey/signup.ts
         rust/clpsi/src/checker.rs
         rust/clpsi/src/checkers.rs
         rust/clpsi/src/driver.rs
@@ -756,38 +724,26 @@ LISTED = together(
         rust/clpsi/tests/checkers_on_node.mjs
         rust/clpsi/tests/new_form_walk.py
     '''),
-    # Listed at first for step 5m, as files that only show a claim or say
-    # an id in a text. Each holds the width of a checker IN CODE: it refuses
-    # or throws at a checker that is not 8 bytes, or not 16 hex digits. From
-    # the width on it stops where it seemed only to show, so the landing
-    # waits for these three as for a file that forms a claim.
+    # For a file of the browser side that holds the width of a checker IN
+    # CODE: it refuses or throws at a checker that is not 8 bytes, or not
+    # 16 hex digits. Such a file does more than show a claim or say an id
+    # in a text, so the landing waits for it as for a file that forms a
+    # claim. The entry holds none today.
     listed(BROWSER, 'Hc', FORMS, '''
-        packages/system/AuthSig/ui/site/security-data.js
-        packages/user/Home/ui/src/roles-core.ts
-        packages/user/Supervisor/ui/src/host/roles-wire.ts
     '''),
+    # These two keep their entry on purpose. Each is the test of a reader
+    # of a layer's set of keys, and holds one row that hands the reader a
+    # key in the form before the whole hash, a verify service's name in a
+    # member `service` beside the key's bytes, and holds that the reader
+    # takes it for no set of keys. That row is all that is found in them,
+    # one line each: the refusal is tested with the form it refuses.
     listed(BROWSER, '5m', SHOWS, '''
-        packages/system/Accounts/ui/src/panels-mock.ts
-        packages/system/MultiAuth/ui/new/account-page/key-member.test.ts
-        packages/system/MultiAuth/ui/new/account-page/security.test.ts
-        packages/user/Home/ui/e2e/roles.mjs
         packages/user/Home/ui/src/roles-core.test.ts
         packages/user/Home/ui/src/roles-hooks.test.ts
-        packages/user/Supervisor/ui/src/host/roles-wire.test.ts
     '''),
     listed(BROWSER, '5m', TEXT, '''
-        packages/shared-ui/lib/fingerprint.ts
-        packages/system/AuthSig/ui/e2e/account-page.mjs
-        packages/system/AuthSig/ui/e2e/security-mock.mjs
-        packages/system/AuthSig/ui/site/hooks.js
-        packages/system/MultiAuth/ui/e2e/shared-account.mjs
-        packages/system/MultiAuth/ui/new/src/account-hooks.js
-        packages/user/Home/ui/src/roles-hooks.ts
     '''),
     listed(BROWSER, 'Hc', TEXT, '''
-        packages/user/Host/plugin/types/wit/world.wit
-        packages/user/Supervisor/ui/src/queries/record.graphql
-        packages/user/Vault/ui/src/passkey/account-keys.ts
         rust/clpsi/README.md
     '''),
     listed(BROWSER, 'none', STAYS, '''
@@ -800,6 +756,10 @@ LISTED = together(
     listed(BROWSER, 'none', STAYS, '''
         packages/user/Home/ui/src/intro-wire.ts  16 hex digits=1
     ''', why=WIDE_OF),
+    listed(BROWSER, 'none', STAYS, '''
+        packages/user/Supervisor/ui/src/host/answers.applied.fixture.json  a verify- account packed before bytes=1
+        packages/user/Supervisor/ui/src/host/answers.refused.fixture.json  a verify- account packed before bytes=1
+    ''', why=RECORDED),
 )
 
 

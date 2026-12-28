@@ -44,6 +44,8 @@ psinode - The psibase blockchain server
 
   *private-key* is a secp256k1 private key in WIF (the string that `psibase key generate` prints, see [psibase](psibase.md#key)), or a JSON object `{"service": "verify-k1", "rawData": "..."}` whose `rawData` is the hex of a PKCS #8 DER private key. Give the same WIF key to `psibase boot --block-key` to make it the producer's block signing key.
 
+  A block signing key is for one chain. Do not produce a second chain (a test network beside a main one, for example) with the same key: what a producer signs names a block and not its chain, so a relay or a light client that knows a chain's producers only by their keys cannot tell a block made final on one such chain from a block of the other. Each chain's producers use keys made for that chain.
+
 - `--passphrase-file` *filename*
 
   Provides a passphrase that will be used to encrypt secrets stored by the node. The passphrase can also be passed in the environment variable `PSIBASE_PASSPHRASE`. If no passphrase is provided, secrets will not be stored and will be discarded when the server exits.
