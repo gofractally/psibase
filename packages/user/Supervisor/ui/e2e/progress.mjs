@@ -13,12 +13,14 @@
 //   - it is dark on a dark page and light on a light one;
 //   - on a fast load it never appears;
 //   - an idle page is sent no report and holds no strip;
-//   - a page can listen to the same reports itself, and one that turned the
-//     strip off (the sign-in page) shows none;
+//   - a page can listen to the same reports itself;
 //   - what the supervisor fetches ahead in the background is not reported.
 //
+// OPEN (issue 3518): the wallet's page is host-only, and a host-only page
+// draws no strip; steps 2 to 4 wait for one.
+//
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
-// Screenshots go to SHOTS (default /tmp/progress-shots).
+// Screenshots go to PROGRESS_SHOTS (default /tmp/progress-shots).
 import fs from "node:fs";
 
 import { S, SIGN_IN, accounts, check, done, person, readableName, root, signUp, step, wallet, welcome } from "./signin-lib.mjs";
@@ -117,9 +119,9 @@ await step(p, `${A} signs up at the wallet`, async (page) => {
     await page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
     await welcome(page);
     await signUp(p, A, { host: `${wallet}.${root}` });
-    await walletUp(page);
-    const seen = await saw(page);
-    return `the sign-in page showed no strip; the wallet's first load: strip shown ${seen.shown} time(s)`;
+    await walletUp(p.page);
+    const seen = await saw(p.page);
+    return `the wallet's first load: strip shown ${seen.shown} time(s)`;
 });
 
 let lightTop;
