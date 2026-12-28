@@ -138,6 +138,12 @@ namespace
    {
       return {keyOf(CodeRow{.codeNum = AccountNumber{name}}.key()), std::nullopt};
    }
+   // (the row of stored code, as verifyService writes it)
+   Write removeStored(const Code& code)
+   {
+      return {keyOf(CodeByHashRow{.codeHash = code.hash, .vmType = 0, .vmVersion = 0}.key()),
+              std::nullopt};
+   }
    CodeRow codeRow(std::string_view name, const Code& code, std::uint64_t flags)
    {
       return CodeRow{.codeNum   = AccountNumber{name},
@@ -165,8 +171,23 @@ namespace
       return {.vmType = 0, .vmVersion = 0, .code = {code.bytes.begin(), code.bytes.end()}};
    }
 
-   // CFT producers, each with a claim under `under` (its name as the key)
-   // or with no key
+   // The hash of the code the account `under` holds in these tests, which
+   // is how a claim under it names its code: verify-x holds the K1 module
+   // and verify-y the R1 module. Any other account holds no code, and a
+   // claim under it names a hash no chain of these tests holds.
+   Checksum256 codeUnder(std::string_view under)
+   {
+      static const Checksum256 x = codeOf("VerifyK1.wasm").hash;
+      static const Checksum256 y = codeOf("VerifyR1.wasm").hash;
+      if (under == "verify-x")
+         return x;
+      if (under == "verify-y")
+         return y;
+      return sha256(under.data(), under.size());
+   }
+
+   // CFT producers, each with a claim under the code of `under` (its name
+   // as the key) or with no key
    ConsensusData producers(std::initializer_list<std::string_view> names,
                            std::optional<std::string_view>         under = {})
    {
@@ -174,7 +195,7 @@ namespace
       for (auto name : names)
          result.producers.push_back(
              Producer{AccountNumber{name},
-                      under ? Claim{AccountNumber{*under}, {name.begin(), name.end()}} : Claim{}});
+                      under ? Claim{codeUnder(*under), {name.begin(), name.end()}} : Claim{}});
       return result;
    }
    std::size_t announcedProducers(const BlockHeader& header)
@@ -220,22 +241,22 @@ namespace
       return list;
    }
 
-   // Signs for every claim under `service`. (The bytes are no signature
-   // that a verify service would take: a fork database does not verify
-   // the block it has just made, and no other node is sent it.)
+   // Signs for every claim under the code of `service`. (The bytes are no
+   // signature that a verify service would take: a fork database does not
+   // verify the block it has just made, and no other node is sent it.)
    struct KeysOf : Prover
    {
-      explicit KeysOf(std::string_view service) : service{service} {}
+      explicit KeysOf(std::string_view service) : code{codeUnder(service)} {}
       std::vector<char> prove(std::span<const char>, const Claim& claim) const override
       {
-         if (claim.service == service)
+         if (claim.verifier == code)
             return {'k', 'e', 'y'};
          return {};
       }
-      bool          remove(const Claim&) override { return false; }
-      void          get(std::vector<Claim>&) const override {}
-      void          get(std::vector<ClaimKey>&) const override {}
-      AccountNumber service;
+      bool        remove(const Claim&) override { return false; }
+      void        get(std::vector<HeldKey>&) const override {}
+      void        get(std::vector<ClaimKey>&) const override {}
+      Checksum256 code;
    };
 
    // A producer that makes its blocks when the test says, with the
@@ -250,11 +271,14 @@ namespace
       WriterPtr                      writer;
       std::int64_t                   seconds = 0;
 
-      Producing()
+      // `keys`: the accounts under whose code (codeUnder) the producer
+      // signs
+      Producing(std::initializer_list<std::string_view> keys = {"verify-x"})
       {
          WasmMemoryCache::instance().init(*system);
          auto prover = std::make_shared<CompoundProver>();
-         prover->add(std::make_shared<KeysOf>("verify-x"));
+         for (auto key : keys)
+            prover->add(std::make_shared<KeysOf>(key));
          chain.emplace(system.get(), prover);
          writer = system->sharedDatabase.createWriter();
          // The genesis block: producer `a`
@@ -298,12 +322,16 @@ namespace
 
       // Writes rows of the native database from inside the block being
       // built, through kvPut and kvRemove. What the first write that
-      // fails says (the rows before it are written), or nothing.
+      // fails says, or nothing. The writes are a transaction's: where one
+      // fails none of them is kept, the one that failed neither (a rule
+      // that is asked of the state after a write leaves the row written
+      // until the transaction is undone).
       std::string tryPut(BlockContext* bc, const std::vector<Write>& rows)
       {
          SignedTransaction  signedTransaction;
          TransactionTrace   trace;
-         auto               mode = DbMode::transaction();
+         auto               mode    = DbMode::transaction();
+         auto               session = bc->db.startWrite(bc->writer);
          TransactionContext transaction{*bc, signedTransaction, trace, mode};
          Action             action{.sender = transact, .service = transact};
          ActionTrace        actionTrace;
@@ -313,7 +341,7 @@ namespace
                               mode,
                                  {.codeNum = transact, .flags = CodeRow::isPrivileged},
                               &context}};
-         return refusal(
+         auto               said = refusal(
              [&]
              {
                 auto handle = host.kvOpen(static_cast<std::uint32_t>(DbId::native), {},
@@ -326,6 +354,9 @@ namespace
                       host.kvRemove(handle, write.key);
                 }
              });
+         if (said.empty())
+            session.commit();
+         return said;
       }
       void put(BlockContext* bc, const std::vector<Write>& rows)
       {
@@ -664,12 +695,192 @@ TEST_CASE("consensus change: the writes of a service that would change both", "[
    bc = node.start(6);
    CHECK(node.tryPut(bc, {row(codeRow("verify-x", x, 0))}) == serviceOfAClaim);
    CHECK(node.tryPut(bc, {removeCode("verify-x")}) == serviceOfAClaim);
-   // (its code may change)
-   node.put(bc, verifyService("verify-x", other));
+   // And its code stays: the claim names the code by its hash, so other
+   // code under the account would leave the claim with no code the list
+   // holds (doc/consensus/claims-build.md, 5.2).
+   CHECK(node.tryPut(bc, verifyService("verify-x", other)) == serviceOfAClaim);
    const auto* state7 = node.finish();
    REQUIRE(state7 != nullptr);
-   CHECK(services(state7->info.header) == accounts({"verify-x"}));
-   CHECK(codeHashes(state7->info.header) == hashes({other.hash}));
+   // (nothing of the list changed)
+   CHECK(!state7->info.header.newConsensus);
+   CHECK(!state7->info.header.authCode);
+}
+
+// Test 13 of 5.10 (doc/consensus/claims-build.md, 5.2), the Rust node's
+// `the_code_under_a_producers_claim_stays`
+// (rust/node/psinode-native/tests/replaced_change.rs). THE CODE UNDER A
+// PRODUCER'S CLAIM STAYS. One rule, stated by its result: after every
+// write a service makes, each hash a claim names, of the record in office
+// and of a pending one, is held by an entry of that record's own list: the
+// entry has the hash, its account's code row carries the flag, that hash
+// and vmType 0, and the code is stored. Five writes can take that away,
+// and each is tried by a write of the row itself: the code replaced, the
+// flag taken off, the code row removed, vmType changed, the stored code
+// removed.
+//
+// The chain, block by block:
+// - 5: no claim names the code. Each of the five is taken.
+// - 6: a pending claim, with the set and the write asked in one block.
+//   Each of the five is refused.
+// - 7: the same a block later, the change still pending.
+// - 8: the claim is in office: the same. The first case of 5.2: another
+//   account is flagged with the same code in this block, and then the
+//   five are tried on the first: refused, the other is no entry of the
+//   list yet.
+// - 10: the second case: both are entries. The first account's code is
+//   replaced: taken, the other's row holds the hash. Then the five on the
+//   other: refused, though the list shows the first with the hash until
+//   the block ends.
+// - 12: the producers are asked for again under the new code of the first
+//   account (the three steps of 5.2). Until that is in office the five
+//   are refused on the second account, and from now on the first
+//   account's new code stays too.
+// - 14: taken once the producers have moved: the five on the second
+//   account, whose code no claim names now.
+TEST_CASE("consensus change: the code under a producer's claim stays", "[consensus-change]")
+{
+   using namespace consensusChange;
+   const std::string_view x = "verify-x", y = "verify-y";
+   // (A claim "under verify-x" names the first code and one "under
+   // verify-y" the second: codeUnder. Which account holds which code is
+   // this test's to say, block by block.)
+   const auto old   = codeOf("VerifyK1.wasm");
+   const auto fresh = codeOf("VerifyR1.wasm");
+   const auto other = codeOf("VerifyMirror.wasm");
+   REQUIRE(old.hash == codeUnder(x));
+   REQUIRE(fresh.hash == codeUnder(y));
+
+   // The five writes that take the code `code` from the account `name`,
+   // which holds it with the flag
+   struct Taking
+   {
+      std::string_view   what;
+      std::vector<Write> rows;
+   };
+   auto five = [&](std::string_view name, const Code& code) -> std::vector<Taking>
+   {
+      auto ofOtherType   = codeRow(name, code, CodeRow::isVerify);
+      ofOtherType.vmType = 1;
+      return {{"the code replaced", verifyService(name, other)},
+              {"the flag taken off", {row(codeRow(name, code, 0))}},
+              {"the code row removed", {removeCode(name)}},
+              {"vmType changed", {row(ofOtherType)}},
+              {"the stored code removed", {removeStored(code)}}};
+   };
+   Producing node{"verify-x", "verify-y"};
+   auto      refused =
+       [&](BlockContext* bc, std::string_view name, const Code& code, std::string_view when)
+   {
+      for (const auto& taking : five(name, code))
+      {
+         INFO(taking.what << ", of " << name << ", " << when);
+         CHECK(node.tryPut(bc, taking.rows) == serviceOfAClaim);
+      }
+   };
+   // The producer `a` is asked for, its claim naming the code "under"
+   auto asksFor = [&](BlockContext* bc, std::string_view under)
+   { return node.tryPut(bc, {Producing::askProducers(bc, {"a"}, under)}); };
+   using Entries = std::vector<std::pair<AccountNumber, Checksum256>>;
+   // (of the newest record: the block that ends a change still has the
+   // two)
+   auto entries = [&]() -> Entries
+   {
+      const auto* state  = node.chain->get_head_state();
+      const auto& newest = state->nextProducers ? state->nextProducers : state->producers;
+      REQUIRE(!!newest->authState);
+      Entries result;
+      for (const auto& entry : newest->authState->services)
+         result.emplace_back(entry.codeNum, entry.codeHash);
+      return result;
+   };
+   auto inOrder = [](Entries list)
+   {
+      std::ranges::sort(list);
+      return list;
+   };
+   const AccountNumber xAccount{x}, yAccount{y};
+
+   // Block 3 flags X with the code; block 4 ends that change.
+   auto* bc = node.start();
+   node.put(bc, verifyService(x, old));
+   REQUIRE(node.finish() != nullptr);
+   bc = node.start(3);
+   REQUIRE(node.finish() != nullptr);
+
+   // Block 5: no claim names the code, and each of the five is taken.
+   // (After each the account is given the code and the flag again.)
+   bc = node.start(4);
+   for (const auto& taking : five(x, old))
+   {
+      INFO(taking.what << ", while no claim names the code");
+      CHECK(node.tryPut(bc, taking.rows) == "");
+      node.put(bc, verifyService(x, old));
+   }
+   const auto* state5 = node.finish();
+   REQUIRE(state5 != nullptr);
+   // (the list is as it was)
+   CHECK(!state5->info.header.newConsensus);
+   CHECK((entries() == Entries{{xAccount, old.hash}}));
+
+   // Block 6: the set is asked for, and the five in the same block
+   bc = node.start(5);
+   CHECK(asksFor(bc, x) == "");
+   refused(bc, x, old, "in the block that asks for the set");
+   const auto* state6 = node.finish();
+   REQUIRE(state6 != nullptr);
+   REQUIRE(state6->info.header.newConsensus.has_value());
+   CHECK(state6->info.header.newConsensus->data == producers({"a"}, x));
+   // Block 7: the change is pending still
+   bc = node.start(6);
+   refused(bc, x, old, "while the set is pending");
+   REQUIRE(node.finish() != nullptr);
+
+   // Block 8: the claim is in office. And Y is flagged with the same code
+   // in this block: no entry of the list yet.
+   bc = node.start(7);
+   refused(bc, x, old, "under the claim in office");
+   node.put(bc, {row(codeRow(y, old, CodeRow::isVerify))});
+   refused(bc, x, old, "with another account flagged with the code in the same block");
+   // (block 8, signed under the claim)
+   REQUIRE(node.finish() != nullptr);
+   bc = node.start(8);
+   REQUIRE(node.finish() != nullptr);
+   // X and Y are entries, with one hash
+   CHECK((entries() == inOrder({{xAccount, old.hash}, {yAccount, old.hash}})));
+
+   // Block 10: X's code is replaced, since Y's row holds the hash. Then
+   // the five on Y.
+   bc = node.start(9);
+   node.put(bc, verifyService(x, fresh));
+   refused(bc, y, old, "the one row left that holds the code");
+   REQUIRE(node.finish() != nullptr);
+   bc = node.start(10);
+   REQUIRE(node.finish() != nullptr);
+   CHECK((entries() == inOrder({{xAccount, fresh.hash}, {yAccount, old.hash}})));
+
+   // Block 12: the producer is asked for again, under the new code
+   bc = node.start(11);
+   CHECK(asksFor(bc, y) == "");
+   refused(bc, y, old, "under the claim still in office");
+   refused(bc, x, fresh, "under the pending claim");
+   REQUIRE(node.finish() != nullptr);
+   bc = node.start(12);
+   REQUIRE(node.finish() != nullptr);
+
+   // Block 14: the producers have moved. The old code is under no claim.
+   bc = node.start(13);
+   refused(bc, x, fresh, "under the new claim in office");
+   for (const auto& taking : five(y, old))
+   {
+      INFO(taking.what << ", of " << y << ", once the producers have moved");
+      CHECK(node.tryPut(bc, taking.rows) == "");
+      // (the account is given the code and the flag again, but for the
+      // last: the old code leaves the chain)
+      if (taking.what != "the stored code removed")
+         node.put(bc, verifyService(y, old));
+   }
+   // (block 14, signed under the new claim)
+   REQUIRE(node.finish() != nullptr);
 }
 
 // What a node that is sent a header makes of its newConsensus

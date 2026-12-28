@@ -20,7 +20,7 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_named_block_forks.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp test_candidate_key.cpp test_snapshot_events.cpp test_unasked_headers.cpp test_block_data.cpp test_printed_bytes.cpp test_block_ahead.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_named_block_forks.cpp test_consensus_change.cpp test_code_by_hash.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp test_candidate_key.cpp test_snapshot_events.cpp test_unasked_headers.cpp test_block_data.cpp test_printed_bytes.cpp test_block_ahead.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
 # (how a test prints bytes, <psibase/printedBytes.hpp>: one printer for these
 # tests and for the test modules of services)
@@ -79,6 +79,10 @@ consensus_test(test_consensus-keyed-change keyed-change)
 # (a change of consensus changes one thing, one at a time:
 # doc/consensus/header-v2.md, L5 and L6)
 consensus_test(test_consensus-consensus-change consensus-change)
+
+# (the code of a claim is named by its whole hash, and a verify run
+# enters an action by hash: doc/consensus/claims-build.md, H.3, H.5, 5.3)
+consensus_test(test_consensus-code-by-hash code-by-hash)
 
 # (the snapshot tools on the directory of a node: the test runs them, wasm
 # programs of the wasm part of the build, in processes of the build's tester,

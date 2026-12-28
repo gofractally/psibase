@@ -231,7 +231,8 @@ namespace
             prover->add(key);
             nodes.add(producers[0], prover);
             nodes[0].chain().stateDeltas = true;
-            boot(nodes[0], ConsensusData{CftConsensus{{Producer{producers[0], key->get()}}}}, true);
+            boot(nodes[0],
+                 ConsensusData{CftConsensus{{Producer{producers[0], claimOf(key->key())}}}}, true);
          }
          else
          {

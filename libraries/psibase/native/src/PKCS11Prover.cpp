@@ -387,7 +387,7 @@ psibase::PKCS11Prover::PKCS11Prover(std::shared_ptr<pkcs11::session> session, Ac
 
 std::vector<char> psibase::PKCS11Prover::prove(std::span<const char> data, const Claim& claim) const
 {
-   if (claim.rawData == pubKey && answersFor(service, claim))
+   if (answersFor(pubKey, claim))
    {
       auto data_cnvt = std::span{reinterpret_cast<const unsigned char*>(data.data()), data.size()};
       std::vector<char> result;
@@ -411,12 +411,12 @@ std::vector<char> psibase::PKCS11Prover::prove(std::span<const char> data, const
 
 bool psibase::PKCS11Prover::remove(const Claim& claim)
 {
-   return claim.rawData == pubKey && answersFor(service, claim);
+   return answersFor(pubKey, claim);
 }
 
-void psibase::PKCS11Prover::get(std::vector<Claim>& out) const
+void psibase::PKCS11Prover::get(std::vector<HeldKey>& out) const
 {
-   out.push_back({service, pubKey});
+   out.push_back(key());
 }
 
 void psibase::PKCS11Prover::get(std::vector<ClaimKey>& out) const
@@ -425,7 +425,7 @@ void psibase::PKCS11Prover::get(std::vector<ClaimKey>& out) const
    // to the config file
 }
 
-psibase::Claim psibase::PKCS11Prover::get() const
+psibase::HeldKey psibase::PKCS11Prover::key() const
 {
    return {service, pubKey};
 }

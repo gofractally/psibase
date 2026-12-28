@@ -92,7 +92,9 @@ ProducerGroup findProducer(const psibase::JointConsensus& consensus, const State
 
 std::string keyId(const psibase::Claim& claim)
 {
-   if (psibase::verifiedKeyType(claim.service))
+   // (the key's type is read from the key's own bytes: a claim names the
+   // code that checks it, by its hash, and no type)
+   if (psibase::verifierFor(std::span<const char>{claim.rawData}))
    {
       auto fingerprint = keyFingerprint(SystemService::AuthSig::SubjectPublicKeyInfo{
           .data = {claim.rawData.begin(), claim.rawData.end()}});
@@ -109,8 +111,8 @@ std::size_t weakThreshold(const psibase::Consensus& consensus)
 
 bool compareProducers(const psibase::Producer& lhs, const psibase::Producer& rhs)
 {
-   return std::tie(lhs.name, lhs.auth.service, lhs.auth.rawData) <
-          std::tie(rhs.name, rhs.auth.service, rhs.auth.rawData);
+   return std::tie(lhs.name, lhs.auth.verifier, lhs.auth.rawData) <
+          std::tie(rhs.name, rhs.auth.verifier, rhs.auth.rawData);
 };
 
 // A block of the log: the row is the stored form
@@ -354,21 +356,18 @@ int verifySignatures(std::uint32_t                  authServices,
    for (const auto& sig : footer.signatures)
    {
       // What the signature fails with, if it does. A claim that names no
-      // service has exactly the empty proof (L4 of
+      // code has exactly the empty proof (L4 of
       // doc/consensus/header-v2.md): a producer without a key signs a
-      // state as it signs a block, and there is no service to ask.
+      // state as it signs a block, and there is no code to ask.
       std::optional<std::string> error;
-      if (sig.claim.service == psibase::AccountNumber{})
+      if (sig.claim.namesNoCode())
       {
          if (!sig.rawData.empty())
             error = std::string{psibase::noServiceProof};
       }
       else
       {
-         psibase::VerifyArgs args{hash, sig.claim, sig.rawData};
-         psibase::Action     act{.service = sig.claim.service,
-                                 .method  = psibase::MethodNumber{"verifySys"},
-                                 .rawData = psio::to_pssz(args)};
+         const auto act   = psibase::makeVerify(hash, sig.claim, sig.rawData);
          auto trace = tester::runAction(authServices, psibase::RunMode::verify, false, act);
          if (trace.error && !trace.error->empty())
             error = *trace.error;

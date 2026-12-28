@@ -310,8 +310,8 @@ namespace
             oldKeys.push_back(oldKey);
             newKeys.push_back(newKey);
             nodes.add(AccountNumber{name}, prover);
-            first.push_back(Producer{AccountNumber{name}, oldKey->get()});
-            second.push_back(Producer{AccountNumber{name}, newKey->get()});
+            first.push_back(Producer{AccountNumber{name}, claimOf(oldKey->key())});
+            second.push_back(Producer{AccountNumber{name}, claimOf(newKey->key())});
          }
          nodes.connect_all();
          boot(nodes[0], ConsensusData{CftConsensus{first}}, true);
@@ -330,8 +330,8 @@ namespace
       {
          const auto claim = nodes[i].chain().deltaCommitClaimAtHead(name(i));
          REQUIRE(claim.has_value());
-         const bool isOld = *claim == oldKeys[i]->get();
-         REQUIRE((isOld || *claim == newKeys[i]->get()));
+         const bool isOld = *claim == claimOf(oldKeys[i]->key());
+         REQUIRE((isOld || *claim == claimOf(newKeys[i]->key())));
          return isOld ? 'o' : 'n';
       }
       void leaveOut(bool value)
@@ -1239,7 +1239,7 @@ TEST_CASE("delta attest: a producer signs its commit and a commit that does not 
    prover->add(ecc);
    nodes.add(prod, prover);
    nodes.add(AccountNumber{"client"});
-   boot(nodes[0], ConsensusData{CftConsensus{{Producer{prod, ecc->get()}}}}, true);
+   boot(nodes[0], ConsensusData{CftConsensus{{Producer{prod, claimOf(ecc->key())}}}}, true);
    runFor(ctx, 5s);
    nodes.connect_all();
    runFor(ctx, 2s);
@@ -1292,7 +1292,7 @@ TEST_CASE("delta attest: a producer signs its commit and a commit that does not 
    const DeltaSetRef ref{.through = through, .id = set};
    const auto        claim = nodes[0].chain().deltaCommitClaimAtHead(prod);
    REQUIRE(claim.has_value());
-   CHECK(*claim == ecc->get());
+   CHECK(*claim == claimOf(ecc->key()));
    CHECK(!nodes[0].chain().deltaCommitClaimAtHead(AccountNumber{"client"}).has_value());
    const auto before = nodes[0].chain().get_head_state()->blockNum();
    nodes[0].delta_set_finished(through, set);
@@ -2093,7 +2093,7 @@ TEST_CASE(
    const AccountNumber b{"b"};
    // b's commit to the set `id`, signed by b's node with one of its keys
    const auto make = [&](const std::shared_ptr<OpenSSLProver>& key, std::uint8_t id)
-   { return nodes[1].chain().makeDeltaCommit(b, key->get(), through, Checksum256{id}); };
+   { return nodes[1].chain().makeDeltaCommit(b, claimOf(key->key()), through, Checksum256{id}); };
    const auto heldOfB = [&]
    {
       std::vector<DeltaCommit> result;

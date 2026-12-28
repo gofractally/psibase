@@ -664,7 +664,6 @@ LISTED = together(
     listed(CPP, CPP_FOLLOWS, FORMS, '''
         doc/verify-sig/diff/gen_cases.cpp
         doc/verify-sig/gen/gen.cpp
-        libraries/psibase/native/src/TransactionContext.cpp
         libraries/psibase/tester/include/psibase/tester.hpp
         libraries/psibase/tester/src/tester.cpp
         packages/local/XKeys/test/XKeys-test.cpp
@@ -682,8 +681,6 @@ LISTED = together(
         packages/system/SetCode/test/RSetCode-test.cpp
         packages/system/Transact/test/Transact-test.cpp
         packages/user/CommonApi/test/CommonApi-test.cpp
-        programs/snapshot/LightValidator.hpp
-        programs/snapshot/load-snapshot.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, TEXT, '''
         doc/verify-sig/lean/VerifySig.cpp

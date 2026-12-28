@@ -511,6 +511,14 @@ namespace
             REQUIRE(std::search(slot + 1, code.end(), marker.begin(), marker.end()) == code.end());
             std::memcpy(std::addressof(*slot), &peer.value, sizeof(peer.value));
          }
+         // A service's write of a code row is held to the claims of the
+         // state's consensus, which the status row has
+         // (checkClaimedCodeStays). The node writes that row before any
+         // service runs; this block is never started, so the fixture does.
+         {
+            psibase::StatusRow status;
+            block.db.kvPut(status.db, status.key(), status);
+         }
          for (auto account : {service, peer})
          {
             // The alt-context probes call the peer in callback and subjective
@@ -1433,7 +1441,11 @@ TEST_CASE("Preverified proof tokens skip only the matching verification request"
    NativeService fixture;
    fixture.block.active = true;
    psibase::Transaction unsignedTransaction;
-   unsignedTransaction.claims.push_back({.service = fixture.service});
+   // (the claim names the fixture's code by its hash)
+   const auto held = fixture.block.db.kvGet<psibase::CodeRow>(psibase::CodeRow::db,
+                                                              psibase::codeKey(fixture.service));
+   REQUIRE(held.has_value());
+   unsignedTransaction.claims.push_back({.verifier = held->codeHash});
    psibase::SignedTransaction transaction{
        psio::shared_pssz<psibase::Transaction>{unsignedTransaction},
        {{'p', 'r', 'o', 'o', 'f'}}};
@@ -2141,7 +2153,7 @@ namespace
          return {};
       }
       bool remove(const psibase::Claim&) override { return false; }
-      void get(std::vector<psibase::Claim>&) const override {}
+      void get(std::vector<psibase::HeldKey>&) const override {}
       void get(std::vector<psibase::ClaimKey>&) const override {}
    };
 

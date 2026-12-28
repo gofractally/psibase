@@ -1076,7 +1076,7 @@ TEST_CASE("bft: a committed block is kept across a restart", "[bft][record]")
    CHECK(viewChange.best_prepared_term == 5);
    CHECK(viewChange.prepares.size() == 3);
    CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
-       state->getProdsAuthRevision(), state->blockId(), viewChange.prepares, *state->producers));
+       state->getProdsListed(), state->blockId(), viewChange.prepares, *state->producers));
 
    // And it commits no block that conflicts with it in the same view
    node.enterView(5);
@@ -1212,9 +1212,9 @@ TEST_CASE("bft: a restarted producer keeps its proof of a joint block", "[bft][r
       auto* state = node.a().chain().get_state(joint.id());
       REQUIRE(state != nullptr);
       CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
-          state->getProdsAuthRevision(), state->blockId(), sent.prepares, *state->producers));
+          state->getProdsListed(), state->blockId(), sent.prepares, *state->producers));
       CHECK_NOTHROW(node.a().template verifyMsig<PrepareMessage>(
-          state->nextProducers->authState->revision, state->blockId(), *sent.nextPrepares,
+          state->nextProducers->authState->listed(), state->blockId(), *sent.nextPrepares,
           *state->nextProducers));
    }
    // The record as it is on disk
@@ -1924,7 +1924,7 @@ namespace
    }
    Claim otherKey()
    {
-      return Claim{AccountNumber{"verify-sig"}, {1, 2, 3}};
+      return Claim{sha256("verify-sig", 10), {1, 2, 3}};
    }
    // The producers of the chain with another key for "a", or without "a"
    std::shared_ptr<ProducerSet> producerSet(std::initializer_list<std::string_view> names,
@@ -3653,7 +3653,7 @@ namespace
          return {};
       }
       bool remove(const Claim&) override { return false; }
-      void get(std::vector<Claim>&) const override {}
+      void get(std::vector<HeldKey>&) const override {}
       void get(std::vector<ClaimKey>&) const override {}
       bool gone = false;
    };

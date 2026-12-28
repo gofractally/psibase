@@ -28,6 +28,8 @@ namespace
                                std::make_shared<Sockets>(database)};
       BlockContext      block{system, database.getHead(), database.createWriter(), true};
       AccountNumber     service{"db-timeout"};
+      // (the hash of the service's code as it is stored: how a claim names it)
+      Checksum256       code;
       SignedTransaction signedTransaction;
       TransactionTrace  trace;
 
@@ -39,6 +41,7 @@ namespace
          const auto stated = compressCode(
              {reinterpret_cast<const char*>(timeoutService), sizeof(timeoutService)}, true);
          setCode(block.db, service, 0, 0, stated.inflatedSize, stated.code);
+         code = sha256(stated.code.data(), stated.code.size());
          // The guest traverses real populated storage rather than timing a
          // mocked host import or an empty tree.
          for (std::uint32_t key = 0; key < 1024; ++key)
@@ -48,7 +51,7 @@ namespace
                               {value.data(), value.size()});
          }
          Transaction trx;
-         trx.claims.push_back({.service = service});
+         trx.claims.push_back({.verifier = code});
          signedTransaction = {psio::shared_pssz<Transaction>{trx}, {{'p'}}};
       }
       Action action() const { return {.service = service}; }
@@ -108,7 +111,7 @@ int main()
                       transaction.execVerifyProof(0);
                       break;
                    case 2:
-                      transaction.execVerifyProof({}, {.service = fixture.service}, {'p'});
+                      transaction.execVerifyProof({}, {.verifier = fixture.code}, {'p'});
                       break;
                    case 3:
                       transaction.execNonTrxAction(0, fixture.action(), result);

@@ -161,7 +161,7 @@ neither mark above fits:
 
 ### Each test that fails meanwhile, and its mark at this commit
 
-Sixteen C++ test cases have the tag `[!shouldfail]`: the section "Test cases marked as
+Twenty-one C++ test cases have the tag `[!shouldfail]`: the section "Test cases marked as
 known to fail" names each. One entry has `WILL_FAIL TRUE`, a test of the Rust node's UI
 events that is no part of this page (`rust/CMakeLists.txt:1295`,
 gofractally/psibase#2423).
@@ -283,19 +283,21 @@ five of `psinode-difftest/tests/chain.rs`, the eight of `psinode-difftest/tests/
 `captured_state_reads_back_and_hashes_to_the_signed_checksum`, and the mark of the
 relay's reader of the same file once it has one. The list `HOLD_A_CLAIM` of `golden.rs`
 goes with them: every frame is then read by the one test.
-`libraries/net/test/test_vectors.cpp`, the reader of the node program written in C++,
-carries no mark (that program is not built): until the capture it reads a file whose
-captured cases hold claims of the older form.
+And the five of `libraries/net/test/test_vectors.cpp`, the reader of the node program
+written in C++: until the capture it reads a file whose captured cases hold claims of the
+older form.
 
 ### Test cases marked as known to fail
 
-Sixteen cases of six C++ test programs fail on this branch by plan, and each has its mark
+Twenty-one cases of seven C++ test programs fail on this branch by plan, and each has its mark
 in the source: the tag `[!shouldfail]`, and directly above the case a comment of at most
 four lines that begins `// KNOWN TO FAIL`, names the issue the case waits for, and ends
 "Take this mark out in the commit that lands it: the case then passes and the mark makes
 it fail." The marks were written at `e8a1d55e67`, by reading: the cases and their causes
 are those of the run of `e6860c3895` on an x86_64 Linux machine that gofractally/psibase#2599
-reports. No program with a mark had been compiled or run when this was written.
+reports. No program with a mark had been compiled or run when this was written. The five of
+`test_vectors` came later, from a run of that program: with the pull request that has the
+node program written in C++ take a claim of 32 bytes.
 
 What the tag does, by the code of Catch2 3.16.1, the pin of `external/Catch2`
 (`src/catch2/internal/catch_run_context.cpp`, `src/catch2/catch_session.cpp`):
@@ -321,6 +323,11 @@ What the tag does, by the code of Catch2 3.16.1, the pin of `external/Catch2`
 | `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools count the producers that signed a state` | gofractally/psibase#3275 |
 | `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the loader of a snapshot file holds the headers of a change of consensus to L5 and L6` | gofractally/psibase#3275 |
 | `test_consensus-deltas` | `libraries/net/test/test_delta_join.cpp` | `delta join: the fallback vector` | gofractally/psibase#3275 |
+| `test_vectors` | `libraries/net/test/test_vectors.cpp` | `peer vectors: frames decode, encode back and print as logged` | gofractally/psibase#3275 |
+| `test_vectors` | `libraries/net/test/test_vectors.cpp` | `peer vectors: what is signed is the type byte and the unsigned message` | gofractally/psibase#3275 |
+| `test_vectors` | `libraries/net/test/test_vectors.cpp` | `peer vectors: block signature preimage` | gofractally/psibase#3275 |
+| `test_vectors` | `libraries/net/test/test_vectors.cpp` | `peer vectors: state signature preimage` | gofractally/psibase#3275 |
+| `test_vectors` | `libraries/net/test/test_vectors.cpp` | `peer vectors: irreversibility proof` | gofractally/psibase#3275 |
 | `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `The blocks the Rust node recorded are produced here byte for byte` | gofractally/psibase#3374, #3275 |
 | `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A node that applies the recorded blocks holds what the file says` | gofractally/psibase#3374, #3275 |
 | `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A block that is not the chain's is not indexed` | gofractally/psibase#3374, #3275 |
@@ -341,6 +348,11 @@ What each waits for:
 - The case of `test_consensus-deltas`: `doc/consensus/vectors/join-fallback.json` written
   again by a build of this tree. The file has code rows of the form before code was stored
   compressed.
+- The five of `test_vectors`: the capture taken again (the section above). Each reads
+  captured frames of `doc/consensus/vectors/peer-messages.json`, whose claims name their
+  code by an account: a frame is not decoded ("pssz: header cuts a known field"), and a
+  signer has no member `verifier`. The cases of the program that read nothing captured
+  carry no mark.
 - The five of `IndexBlockVectorsTests`: the deployment root and the 8 pages of the limits
   for proofs in the node program written in C++ (the rows of the first table that name the
   test).
@@ -381,10 +393,10 @@ Where the tag alone did not fit:
   "fail" on the day it passes. The text of the two reports is compared as before.
 
 To list them: `git grep -n '// KNOWN TO FAIL,' -- '*.cpp' '*.inc'` gives the first line of
-each mark's comment, with its issue: sixteen lines. `git grep -n '!shouldfail' -- '*.cpp'
-'*.inc'` gives the nine tags written out, the macro's definition and the comment of
+each mark's comment, with its issue: twenty-one lines. `git grep -n '!shouldfail' -- '*.cpp'
+'*.inc'` gives the fourteen tags written out, the macro's definition and the comment of
 `test_checker_accepts.cpp`; `git grep -n KNOWN_TO_FAIL_ON` gives the macro and its seven.
-`tools/check-known-failures.py` prints the sixteen by name and fails where the table
+`tools/check-known-failures.py` prints the twenty-one by name and fails where the table
 above and the marks differ: a mark without a row, a row without a mark, other issues, a
 mark without its comment. It is run by hand; no test entry runs it yet. By Catch2's code
 a program runs its marked cases alone when it is given the tag:

@@ -217,7 +217,7 @@ namespace
    {
       std::vector<char> prove(std::span<const char>, const Claim&) const override { return {}; }
       bool              remove(const Claim&) override { return false; }
-      void              get(std::vector<Claim>&) const override {}
+      void              get(std::vector<HeldKey>&) const override {}
       void              get(std::vector<ClaimKey>&) const override {}
    };
 
@@ -360,6 +360,34 @@ namespace
          try
          {
             context.execTransaction();
+         }
+         catch (const std::exception& e)
+         {
+            ran.error = e.what();
+         }
+         ran.results = results(trace);
+         return ran;
+      }
+
+      // The fixture as the code of a claim: the run that checks a proof
+      // names the code by its hash and hands it the proof, which holds the
+      // commands here (doc/consensus/claims-build.md, H.5). Code named so
+      // has no account and no flag.
+      Ran checksProof(std::initializer_list<std::vector<char>> commands)
+      {
+         std::vector<char> proof;
+         for (const auto& command : commands)
+            proof.insert(proof.end(), command.begin(), command.end());
+         const auto code = block->db.kvGet<CodeRow>(CodeRow::db, codeKey(transactionServiceNum));
+         REQUIRE(code.has_value());
+         SignedTransaction  none;
+         TransactionTrace   trace;
+         TransactionContext context{*block, none, trace, DbMode::verify()};
+         Ran                ran;
+         try
+         {
+            context.execVerifyProof(Checksum256{}, Claim{.verifier = code->codeHash, .rawData = {}},
+                                    std::move(proof));
          }
          catch (const std::exception& e)
          {
@@ -851,17 +879,22 @@ TEST_CASE("Index requests are a transaction's", "[index-requests]")
       CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
    }
    CHECK(bc.indexEventCount == 0);
-   // Nor does the verification of a proof (only a service with the flag
-   // runs there)
+   // Nor does the checking of a proof (the code of a claim runs there,
+   // named by its hash)
    {
       Chain verifying{CodeRow::isPrivileged | CodeRow::isVerify};
-      auto  ran = verifying.runAs(DbMode::verify(), {event(1000, 2, service)});
+      auto  ran = verifying.checksProof({event(1000, 2, service)});
       INFO(ran.error.value_or("(no error)"));
       CHECK(contains(ran.error, "index requests can only be made by a transaction"));
-      ran = verifying.runAs(DbMode::verify(), {gasStated()});
+      ran = verifying.checksProof({gasStated()});
       INFO(ran.error.value_or("(no error)"));
       CHECK(contains(ran.error, "the gas of index requests is a transaction's"));
       CHECK(verifying.block->indexEventCount == 0);
+      // (A transaction is not run in that mode at all: its actions name
+      // accounts, and code is entered there by its hash alone.)
+      ran = verifying.runAs(DbMode::verify(), {gasStated()});
+      INFO(ran.error.value_or("(no error)"));
+      CHECK(contains(ran.error, "an action that names code by its hash has service 0"));
    }
    // Code on an index thread makes none either: an index service may
    // call neither function (psibase/indexGas.hpp)
@@ -1121,14 +1154,14 @@ TEST_CASE("A service reads an events database as the block before left it, and n
          CHECK(contains(ran.error, "an events database is written by its index thread only"));
       }
    }
-   // The verification of a proof reads none: a service that verifies has
-   // no flag but that one there, and opens no database by its number (the
-   // mode's own refusal of an events database is behind this one)
+   // The checking of a proof reads none: code named by its hash has no
+   // flag there, and opens no database by its number (the mode's own
+   // refusal of an events database is behind this one)
    {
       Chain verifying{CodeRow::isPrivileged | CodeRow::isVerify};
       for (auto db : {DbId::events1, DbId::events2, DbId::events3})
       {
-         auto ran = verifying.runAs(DbMode::verify(), {key({}), open(db, KvMode::read)});
+         auto ran = verifying.checksProof({key({}), open(db, KvMode::read)});
          INFO(ran.error.value_or("(no error)"));
          CHECK(contains(ran.error, "service may not open databases"));
       }
@@ -1461,7 +1494,7 @@ TEST_CASE("Sequence numbers are a transaction's", "[sequence]")
    // Nor does the checking of a proof
    {
       Chain verifying{CodeRow::isVerify};
-      auto  ran = verifying.runAs(DbMode::verify(), {sequence()});
+      auto  ran = verifying.checksProof({sequence()});
       INFO(ran.error.value_or("(no error)"));
       CHECK(contains(ran.error, sequenceRefused));
       // By the mode, not by the flag: a verify service that a transaction

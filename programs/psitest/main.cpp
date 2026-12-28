@@ -325,7 +325,7 @@ struct NullProver : psibase::Prover
 {
    std::vector<char> prove(std::span<const char>, const psibase::Claim&) const { return {}; }
    bool              remove(const psibase::Claim&) { return false; }
-   void              get(std::vector<psibase::Claim>&) const {}
+   void              get(std::vector<psibase::HeldKey>&) const {}
    void              get(std::vector<psibase::ClaimKey>&) const {}
 };
 
@@ -846,8 +846,9 @@ struct test_chain
             if (!key)
                throw std::runtime_error("delta commit of " + commit.producer.str() +
                                         ": not a producer of this block");
-            psibase::BlockContext verifyBc{*sys, prev.getNextAuthRevision()};
-            psibase::VerifyProver prover{verifyBc, commit.proof};
+            auto                  listed = prev.getNextListed();
+            psibase::BlockContext verifyBc{*sys, std::move(listed.revision)};
+            psibase::VerifyProver prover{verifyBc, std::move(listed.services), commit.proof};
             try
             {
                prover.prove(

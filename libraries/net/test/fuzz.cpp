@@ -218,7 +218,7 @@ namespace
          assert(!!init);
          AccountNumber  genesisProducer{"alice"};
          auto           writer = systemContext->sharedDatabase.createWriter();
-         auto           claim  = Claim{genesisProducer};
+         auto           claim  = Claim{};
          CompoundProver prover;
          BlockContext blockContext(*systemContext, systemContext->sharedDatabase.getHead(), writer,
                                    true);

@@ -270,12 +270,17 @@ TEST_CASE("producers take keys in a running chain", "[keyed-change]")
       net.add(name, prover);
    }
    net.mesh();
+   // The code the keys are under: the stream makeBoot stores where the
+   // chain starts with the verify service, the stream setVerify stores
+   // where the service comes in by a change
+   const Checksum256 code =
+       row.service == "known" ? bootCodeHash("VerifyK1.wasm") : setVerifyCodeHash("VerifyK1.wasm");
    const auto set = [&](const std::vector<std::size_t>& who, bool withKeys) -> ConsensusData
    {
       std::vector<Producer> producers;
       for (auto i : who)
          producers.push_back(
-             Producer{AccountNumber{names[i]}, withKeys ? held[i]->get() : Claim{}});
+             Producer{AccountNumber{names[i]}, withKeys ? claimOf(held[i]->key(), code) : Claim{}});
       if (row.bft)
          return BftConsensus{producers};
       return CftConsensus{producers};
@@ -359,12 +364,12 @@ TEST_CASE("producers take keys in a running chain", "[keyed-change]")
    // of a producer of the current set under its claim there. Not a claim
    // that is in neither set for that producer, nor an account that is in
    // neither.
-   const Claim       nextClaim = held[other]->get();
+   const Claim       nextClaim = claimOf(held[other]->key(), code);
    const std::string during    = keys ? takes(net[watch], net[other], producer, nextClaim) : "";
    if (keys)
       CHECK(during == "taken");
    CHECK(takes(net[watch], net[watch], AccountNumber{names[watch]}, Claim{}) == "taken");
-   CHECK_THAT(takes(net[watch], net[watch], producer, held[watch]->get()),
+   CHECK_THAT(takes(net[watch], net[watch], producer, claimOf(held[watch]->key(), code)),
               ContainsSubstring(producer.str() + " is not an active producer at block"));
    CHECK_THAT(takes(net[watch], net[other], AccountNumber{"nobody"}, nextClaim),
               ContainsSubstring("nobody is not an active producer at block"));
@@ -398,7 +403,7 @@ TEST_CASE("producers take keys in a running chain", "[keyed-change]")
    {
       const auto claim = head->producers->getClaim(AccountNumber{names[p]});
       REQUIRE(claim.has_value());
-      CHECK((claim->service != AccountNumber{}) == keys);
+      CHECK(!claim->namesNoCode() == keys);
    }
    if (keys)
       CHECK(after == "taken");
@@ -432,7 +437,8 @@ TEST_CASE("producers are not moved to claims under a verify service in the block
       held.push_back(ecc);
       net.add(name, prover);
       without.push_back(Producer{AccountNumber{name}, Claim{}});
-      keyed.push_back(Producer{AccountNumber{name}, ecc->get()});
+      keyed.push_back(
+          Producer{AccountNumber{name}, claimOf(ecc->key(), setVerifyCodeHash("VerifyK1.wasm"))});
    }
    net.mesh();
    boot(net[0], CftConsensus{without});
@@ -488,7 +494,8 @@ TEST_CASE("producers are not moved to claims under a verify service in the block
                              const auto* head = n->node.chain().get_head_state();
                              return !head->nextProducers &&
                                     head->producers->getClaim(AccountNumber{"a"}) ==
-                                        std::optional{held[0]->get()};
+                                        std::optional{claimOf(held[0]->key(),
+                                                              setVerifyCodeHash("VerifyK1.wasm"))};
                           });
                    }));
    CHECK(goesOn(net));
@@ -519,7 +526,7 @@ TEST_CASE("producers with keys from the first block", "[keyed-change][keyed-boot
       prover->add(ecc);
       held.push_back(ecc);
       net.add(name, prover);
-      producers.push_back(Producer{AccountNumber{name}, ecc->get()});
+      producers.push_back(Producer{AccountNumber{name}, claimOf(ecc->key())});
    }
    net.mesh();
    Logged logged;
@@ -536,9 +543,9 @@ TEST_CASE("producers with keys from the first block", "[keyed-change][keyed-boot
       REQUIRE(!head->nextProducers);
       for (std::size_t p = 0; p < names.size(); ++p)
          REQUIRE(head->producers->getClaim(AccountNumber{names[p]}) ==
-                 std::optional{held[p]->get()});
+                 std::optional{claimOf(held[p]->key())});
    }
-   CHECK(held[0]->get().service != AccountNumber{});
+   CHECK(!claimOf(held[0]->key()).namesNoCode());
 
    // The producer that made the head is cut off
    std::optional<std::size_t> leader;
@@ -606,7 +613,7 @@ TEST_CASE("a CFT change to claims whose keys no node holds does not end",
       prover->add(ecc);
       held.push_back(ecc);
       net.add(name, prover);
-      producers.push_back(Producer{AccountNumber{name}, ecc->get()});
+      producers.push_back(Producer{AccountNumber{name}, claimOf(ecc->key())});
    }
    net.mesh();
    boot(net[0], CftConsensus{producers}, true);
@@ -639,7 +646,7 @@ TEST_CASE("a CFT change to claims whose keys no node holds does not end",
       else
       {
          nobody.push_back(std::make_shared<OpenSSLProver>(verifierFor(KeyType::secp256k1)));
-         next.push_back(Producer{AccountNumber{names[i]}, nobody.back()->get()});
+         next.push_back(Producer{AccountNumber{names[i]}, claimOf(nobody.back()->key())});
       }
    }
    Logged   logged;
@@ -729,7 +736,7 @@ TEST_CASE("CFT producers that hold their new keys change keys", "[keyed-change][
    {
       std::vector<Producer> producers;
       for (std::size_t i = 0; i < names.size(); ++i)
-         producers.push_back(Producer{AccountNumber{names[i]}, held[key][i]->get()});
+         producers.push_back(Producer{AccountNumber{names[i]}, claimOf(held[key][i]->key())});
       return CftConsensus{producers};
    };
    boot(net[0], under(0), true);
@@ -743,7 +750,7 @@ TEST_CASE("CFT producers that hold their new keys change keys", "[keyed-change][
          REQUIRE(block != nullptr);
          setProducers(block, under(key));
       }
-      const auto expected = held[key][0]->get();
+      const auto expected = claimOf(held[key][0]->key());
       REQUIRE(waitFor(net, 120,
                       [&]
                       {

@@ -116,7 +116,7 @@ namespace
       auto                    prover = std::make_shared<CompoundProver>();
       if (key)
          prover->add(key);
-      const Claim claim = key ? key->get() : Claim{};
+      const Claim claim = key ? claimOf(key->key()) : Claim{};
       {
          TestNode<cft_node> a{ctx,
                               AccountNumber{"a"},
@@ -473,7 +473,7 @@ namespace
             nodes.nodes.push_back(std::make_unique<TestNode<bft_node>>(
                 ctx, AccountNumber{four[i]}, prover, i == 0 ? databaseIn(dir) : TempDatabase{},
                 std::filesystem::path{}, [](bft_node& node) { node.chain().stateDeltas = true; }));
-            first.push_back(Producer{AccountNumber{four[i]}, keys[i]->get()});
+            first.push_back(Producer{AccountNumber{four[i]}, claimOf(keys[i]->key())});
          }
          nodes.connect_all();
          boot(nodes[0], ConsensusData{BftConsensus{first}}, true);
@@ -1047,7 +1047,7 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta",
    {
       snapshot::StateSignatureInfo info{checksum};
       return std::vector<snapshot::StateSignature>{
-          {AccountNumber{"a"}, key->get(), key->prove(info, key->get())}};
+          {AccountNumber{"a"}, claimOf(key->key()), key->prove(info, claimOf(key->key()))}};
    };
    // (the control: the same footer written by this test is loaded)
    {
@@ -1287,7 +1287,7 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
    {
       snapshot::StateSignatureInfo info{checksum};
       return std::vector<snapshot::StateSignature>{
-          {AccountNumber{"a"}, key->get(), key->prove(info, key->get())}};
+          {AccountNumber{"a"}, claimOf(key->key()), key->prove(info, claimOf(key->key()))}};
    };
    auto isEvents = [&](const FileRow& row) { return row.db >= first17 && row.db < first17 + 3; };
    auto at       = [&](std::uint32_t db)
@@ -1911,7 +1911,8 @@ TEST_CASE("a load that fails leaves the place of the database as it found it",
       other.serviceRoot[0] ^= 1;
       snapshot::StateSignatureInfo info{other};
       write(refused, withFooter(bytesOf(file), other,
-                                {{AccountNumber{"a"}, key->get(), key->prove(info, key->get())}}));
+                                {{AccountNumber{"a"}, claimOf(key->key()),
+                                  key->prove(info, claimOf(key->key()))}}));
    }
    const std::string loaded = "Snapshot successfully loaded";
    // No directory before: none after
@@ -2271,7 +2272,7 @@ TEST_CASE("the snapshot tools count the producers that signed a state",
       auto pos = std::ranges::find(made.signatures, AccountNumber{four[i]},
                                    &snapshot::StateSignature::account);
       REQUIRE(pos != made.signatures.end());
-      CHECK(pos->claim == keys[i]->get());
+      CHECK(pos->claim == claimOf(keys[i]->key()));
       CHECK(!pos->rawData.empty());
       return *pos;
    };
@@ -2605,7 +2606,7 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
                       [](BlockHeader& header)
                       {
                          std::visit([](auto& c)
-                                    { c.producers[0].auth.service = AccountNumber{"nobody"}; },
+                                    { c.producers[0].auth.verifier = sha256("nobody", 6); },
                                     header.newConsensus->data);
                       }),
            consensusChange::claimWithoutService);
