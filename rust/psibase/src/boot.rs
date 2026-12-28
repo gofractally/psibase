@@ -1213,6 +1213,57 @@ mod tests {
             .any(|a| a.sender == auth_any::SERVICE || a.service == auth_any::SERVICE));
     }
 
+    /// THE HOST'S NAME IS NOBODY ELSE'S IN SUCH A BOOT. The boot makes
+    /// [`HOST_ACCOUNT`] as a new account, so a producer of that name, or
+    /// a package that lists the name among its accounts, would stop the
+    /// boot part-way and leave a chain that cannot be finished. Each is
+    /// refused before anything is sent. A set without auth-any makes no
+    /// host's account, and there the name is like any other.
+    #[test]
+    fn a_boot_refuses_the_hosts_name_to_a_producer_and_to_a_package() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let module: Vec<u8> = (0..4_000usize)
+            .map(|i| ((i * 7) ^ (i >> 5)) as u8)
+            .collect();
+        let boot = |producer: AccountNumber, auth_any: bool, listed: &[&str]| {
+            let mut packages = vec![package("Accounts", "network")];
+            if auth_any {
+                packages.push(package_of_services("AuthAny", &[("auth-any", &module[..])]));
+            }
+            if !listed.is_empty() {
+                packages.push(package_of_accounts("Names", listed));
+            }
+            create_boot_transactions(
+                &None,
+                &None,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .map(|_| ())
+            .map_err(|refused| refused.to_string())
+        };
+        assert_eq!(
+            boot(HOST_ACCOUNT, true, &[]),
+            Err("hosting is the host's own account: the producer needs another name".to_string())
+        );
+        assert_eq!(
+            boot(producer, true, &["hostings", "hosting"]),
+            Err(
+                "the package Names reserves the name hosting, which is the host's own account"
+                    .to_string()
+            )
+        );
+        // (a name that only begins like it is no matter)
+        assert_eq!(boot(producer, true, &["hostings"]), Ok(()));
+        // without auth-any in the set
+        assert_eq!(boot(HOST_ACCOUNT, false, &[]), Ok(()));
+        assert_eq!(boot(producer, false, &["hosting"]), Ok(()));
+    }
+
     /// THE OPENING is the boot's last before it is finished: after every
     /// action the packages bring, immediately before `finishBoot`, under a
     /// label of its own; and the ids `startBoot` is given are those of the
