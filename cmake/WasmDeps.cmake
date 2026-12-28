@@ -5,10 +5,10 @@
 
 # zlib, gmp and OpenSSL as they are built for wasm, and the sources of Boost,
 # are the same in every build directory of a machine, and making them is most
-# of the time it takes to configure a new one. With a directory given here
-# they are made in it once, and each build directory configured with it takes
-# its copy from there. Without one (the default) each build directory makes
-# its own, in itself.
+# of the time it takes to configure a new one. They are made once, in a
+# directory outside the build directories, and each build directory takes its
+# copy from there. The archives of the other wasm libraries are kept in it
+# too (wasm_archive in the top CMakeLists.txt).
 #
 # What is in the directory is never changed once it is whole: a library is
 # filed under a hash of what decides its bytes (build_dep below), so another
@@ -17,10 +17,55 @@
 # that are configured at once are safe: whoever makes an entry holds the lock
 # of the directory, and an entry without its mark (a run that was cut short)
 # is made again.
+#
+# PSIBASE_WASM_DEPS_DIR says which directory, and this is the one place
+# that says what a value means:
+#   not set       psibase/wasm-deps under XDG_CACHE_HOME when that is a full
+#                 path, else under HOME/.cache
+#   OFF           none: each build directory makes its own, in itself
+#   a full path   that directory
+# After this file the variable is OFF or the directory, for whoever included
+# it: the top CMakeLists.txt hands the wasm project what it has then.
 set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
-    "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built \
-and Boost is unpacked once, and the archives of the other wasm libraries are kept, for every \
-build directory configured with it")
+    "The directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, \
+and the archives of the other wasm libraries are kept, for every build directory of the \
+machine. Not set: psibase/wasm-deps in the cache directory of the user. OFF: none")
+if("${PSIBASE_WASM_DEPS_DIR}" STREQUAL "")
+    if(IS_ABSOLUTE "$ENV{XDG_CACHE_HOME}")
+        set(PSIBASE_WASM_DEPS_DIR "$ENV{XDG_CACHE_HOME}/psibase/wasm-deps")
+    elseif(IS_ABSOLUTE "$ENV{HOME}")
+        set(PSIBASE_WASM_DEPS_DIR "$ENV{HOME}/.cache/psibase/wasm-deps")
+    else()
+        message(FATAL_ERROR
+            "There is no directory to keep the wasm libraries in: PSIBASE_WASM_DEPS_DIR is "
+            "not set, and neither XDG_CACHE_HOME nor HOME is a full path. Set HOME, or pass "
+            "-DPSIBASE_WASM_DEPS_DIR=<a directory, by its full path>, or pass "
+            "-DPSIBASE_WASM_DEPS_DIR=OFF to make them in each build directory.")
+    endif()
+endif()
+if(NOT "${PSIBASE_WASM_DEPS_DIR}" STREQUAL "OFF")
+    if(NOT IS_ABSOLUTE "${PSIBASE_WASM_DEPS_DIR}")
+        message(FATAL_ERROR
+            "PSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR} is not a full path. Pass a "
+            "directory by its full path, or OFF to make the wasm libraries in each build "
+            "directory.")
+    endif()
+    get_filename_component(PSIBASE_WASM_DEPS_DIR "${PSIBASE_WASM_DEPS_DIR}" ABSOLUTE)
+    # The directory is locked and written to, and an entry of it that was cut
+    # short is removed: it is a directory for this alone, never the top of
+    # the file system and never the home directory itself.
+    get_filename_component(wasm_deps_real "${PSIBASE_WASM_DEPS_DIR}" REALPATH)
+    set(wasm_deps_home)
+    if(IS_ABSOLUTE "$ENV{HOME}")
+        get_filename_component(wasm_deps_home "$ENV{HOME}" REALPATH)
+    endif()
+    if("${wasm_deps_real}" STREQUAL "/" OR "${wasm_deps_real}" STREQUAL "${wasm_deps_home}")
+        message(FATAL_ERROR
+            "PSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR} is the top of the file system "
+            "or the home directory. Pass a directory that is for the wasm libraries alone.")
+    endif()
+    message(STATUS "The wasm libraries are kept in ${PSIBASE_WASM_DEPS_DIR}")
+endif()
 
 function(download url archive hash)
     # An archive that is there and has the hash is not fetched again; one that

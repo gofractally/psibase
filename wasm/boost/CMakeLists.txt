@@ -2,7 +2,7 @@ set(BOOST_URL https://github.com/gofractally/psibase/releases/download/deps/boos
 set(BOOST_SHA256 71feeed900fbccca04a3b4f2f84a7c217186f28a940ed8b7ed4725986baf99fa)
 set(BOOST_BOOST ${CMAKE_CURRENT_BINARY_DIR}/boost)
 
-# With a shared directory (PSIBASE_WASM_DEPS_DIR, ../CMakeLists.txt) the
+# With a shared directory (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake) the
 # archive is fetched and unpacked there once, under the directory's lock, in
 # a directory named by the archive's hash. A mark says that it is whole;
 # without the mark it was cut short and is made again.

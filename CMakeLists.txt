@@ -337,14 +337,14 @@ if(DEFINED WASI_SDK_PREFIX)
         set(wasm_cc "${wasm_c_launcher} ${wasm_cc}")
     endif()
     # PSIBASE_WASM_DEPS_DIR: the directory the wasm libraries are kept in for
-    # every build directory of a machine.
+    # every build directory of a machine, or OFF. That file says which.
     include(cmake/WasmDeps.cmake)
 
     # wasm_archive(<variable> <url> <file name> <sha256>)
     #
     # The archive one of the projects below is made from, as its URL.
-    # Without a shared directory (PSIBASE_WASM_DEPS_DIR) that is the url:
-    # each build directory downloads the archive when it is built, as before.
+    # Without a shared directory (PSIBASE_WASM_DEPS_DIR is OFF) that is the
+    # url: each build directory downloads the archive when it is built.
     # With one the archive is fetched into it here, when CMake runs, unless
     # it is there with this hash, and <variable> is that file: every build
     # directory unpacks its own sources from the one copy, and a new build
@@ -669,6 +669,8 @@ if(DEFINED WASI_SDK_PREFIX)
             -DPSIBASE_BUILD_CPP_NODE=${PSIBASE_BUILD_CPP_NODE}
             -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
+            # (the directory or OFF, as cmake/WasmDeps.cmake left it: the wasm
+            # project is handed what this one uses, whatever was or was not set)
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
             -DSYSTEM_WORKSPACE_TARGET=${SYSTEM_WORKSPACE_TARGET}
