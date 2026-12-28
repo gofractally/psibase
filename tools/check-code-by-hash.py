@@ -492,7 +492,6 @@ LISTED = together(
         packages/local/XAdmin/ui/src/lib/vault-key.ts
         packages/local/XAdmin/ui/test/create-flow.test.mjs
         packages/local/XAdmin/ui/wasm/src/lib.rs
-        packages/system/AuthSig/cli-view/src/lib.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
