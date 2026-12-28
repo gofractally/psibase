@@ -4091,12 +4091,13 @@ fn loaded_from(
 /// pending.
 ///
 /// TODAY'S BEHAVIOUR, A KNOWN LIMIT (doc/consensus/claims-build.md, 5.3,
-/// "A known limit"). Where a change is pending, a state taken from a peer
-/// keeps no listed code for the producers in office, and every signature
-/// of its head is refused as the node's own lack, in the words `Missing
-/// auth services for state signature`: a's too, which is valid. It is
-/// checked on no state, and so not on the whole one, which with a's code
-/// in it would take a's. THE LAST CASE HOLDS WHAT THE NODE DOES TODAY AND
+/// "A known limit"; gofractally/psibase#3506). Where a change is pending,
+/// a state taken from a peer keeps no listed code for the producers in
+/// office, and every signature of its head is refused as the node's own
+/// lack, in the words `Missing auth services for state signature`: a's
+/// too, which is valid. It is checked on no state, and so not on the
+/// whole one, which with a's code in it would take a's.
+/// THE LAST CASE HOLDS WHAT THE NODE DOES TODAY AND
 /// IS NO RULE: once the transfer of a snapshot writes that part of the
 /// state, as the loader of a snapshot file does, the three signatures are
 /// answered as on the node that made the block, and the case changes

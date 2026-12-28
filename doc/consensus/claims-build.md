@@ -10335,10 +10335,11 @@ listed checker 14 deep is taken under a block's signature and under a state sign
 a state signature for the head of a loaded state.
 
 A KNOWN LIMIT, WHICH THE THIRD CASE HOLDS AS TODAY'S BEHAVIOUR (found by test 11b, 27
-December 2026; RULED the same day: no mend in this step). The block's state keeps two
-parts of auth services: those of its newest consensus, and, while a change is pending,
-those of the outgoing producers, who are the ones in office. The first is made of the
-state's own rows wherever a state is stored as a block's (`write_revision`, `db.rs`).
+December 2026; RULED the same day: no mend in this step; gofractally/psibase#3506 is
+the mend). The block's state keeps two parts of auth services: those of its newest
+consensus, and, while a change is pending, those of the outgoing producers, who are the
+ones in office. The first is made of the state's own rows wherever a state is stored
+as a block's (`write_revision`, `db.rs`).
 The second is no row of the state. It is written where a block ends on this node
 (`BlockContext::write_revision`, `block_context.rs`), where one state delta is applied
 (`state_deltas.rs`; a set of deltas whose head is inside a change is refused for this
