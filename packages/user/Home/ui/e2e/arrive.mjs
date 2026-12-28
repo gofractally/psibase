@@ -3,7 +3,8 @@
 // An outside page can send a browser to `home.<network>/@<app>/<path>?<query>#<fragment>`. For an app the account
 // has NOT installed the dock must load nothing of it: no frame, no request to its host, no entry as the account
 // (the supervisor's device record). It shows that app's page in the App Store and keeps the place; the place is
-// opened only after the person adds the app there.
+// opened only after the person adds the app: in the store's page, or by the dock's own "Add to Home" in its line
+// over that page.
 //
 //   signed out, at the address       the app's frame is sent to the sign-in page by the node, and that page asks
 //                                    the dock for the tab: the dock takes the tab to the network's sign-in page
@@ -42,6 +43,11 @@
 //   an address the dock frames nothing for   a name no account can have or has: a plain line, no press, no link;
 //                                    an account that is not an app: the line and "Open it"; no frame of any
 //   the line at 1280, 700 and 390 px, both schemes: sizes, and the stage starting under it
+//   "Add to Home", the dock's own press in the line (NOT RUN: written by reading)   before "Not now"; an address
+//                                    with words of the press in it, Enter and Space as the tab arrives, and what
+//                                    any frame says to the dock add nothing; not offered in the moment the line
+//                                    comes up at a page's bidding; pressed, one write of the account's own list
+//                                    with the app at its end, and the dock goes on to the place kept
 //
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
 //                                    (default: forum favor contacts; and `tokens` listed, not pre-added, for the row)
@@ -167,6 +173,31 @@ const atStoreFor = (app, place) => until(async () => {
     const d = await dock();
     return d.active === "appstore" && d.carried?.app === app && d.carried.path === place ? d : undefined;
 });
+/** How many transactions this browser has pushed (a request for a host's `push_transaction`): what "nothing was written" and "one write" are read from. */
+const pushes = () => asked.filter((r) => new URL(r.url).pathname.endsWith("/push_transaction")).length;
+/** The account's own list of apps as its settings hold it, as text ("null": it has none of its own yet). */
+const ownList = () => page.evaluate(() => JSON.stringify(window.__home.settings.values?.apps ?? null));
+/** "Add to Home", the dock's own press in its line over the store's page, as the line draws it now; `x`, `y`: its middle. */
+const lineAdd = () =>
+    page.evaluate(() => {
+        const line = document.getElementById("carried");
+        const add = line.querySelector('[data-do="carried-add"]');
+        const no = line.querySelector('[data-do="carried-no"]');
+        const box = add?.getBoundingClientRect();
+        return {
+            there: !!add && add.getClientRects().length > 0,
+            says: add?.textContent ?? "",
+            label: add?.getAttribute("aria-label") ?? "",
+            offered: !!add && !add.disabled,
+            pointer: add ? getComputedStyle(add).pointerEvents : "",
+            beforeNo: !!add && !!no && (add.compareDocumentPosition(no) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+            focused: document.activeElement === add,
+            why: line.querySelector("#carried-add-why")?.textContent ?? "",
+            held: document.body.hasAttribute("data-carried-hold"),
+            x: box ? box.left + box.width / 2 : 0,
+            y: box ? box.top + box.height / 2 : 0,
+        };
+    });
 
 /**
  * THE STORE'S OWN FRAME IS AT ITS PAGE OF `app`: the frame's own address, not the dock's word for it (`atStoreFor`
@@ -389,15 +420,17 @@ try {
         await sleep(400);
         const m = await page.evaluate(() => {
             const line = document.getElementById("carried");
-            const no = line.querySelector("button").getBoundingClientRect();
+            const no = line.querySelector('[data-do="carried-no"]').getBoundingClientRect();
+            const add = line.querySelector('[data-do="carried-add"]')?.getBoundingClientRect();
             const box = line.getBoundingClientRect();
             const stage = document.getElementById("stage").getBoundingClientRect();
             const code = line.querySelector("code").getBoundingClientRect();
-            return { width: document.body.dataset.width, noH: no.height, noW: no.width, right: box.right, codeRight: code.right, vw: innerWidth, gap: Math.abs(box.bottom - stage.top), font: parseFloat(getComputedStyle(line).fontSize), bg: getComputedStyle(line).backgroundColor, sw: document.documentElement.scrollWidth };
+            return { width: document.body.dataset.width, noH: no.height, noW: no.width, addH: add?.height ?? 0, addW: add?.width ?? 0, addRight: add?.right ?? 0, right: box.right, codeRight: code.right, vw: innerWidth, gap: Math.abs(box.bottom - stage.top), font: parseFloat(getComputedStyle(line).fontSize), bg: getComputedStyle(line).backgroundColor, sw: document.documentElement.scrollWidth };
         });
         const narrow = width <= 700;
         hold(m.width === (narrow ? "narrow" : "wide"), `${width} px ${scheme}: the ${narrow ? "narrow" : "wide"} layout`, m);
         hold(narrow ? m.noH >= 44 && m.noW >= 44 && m.font >= 15 : m.noH >= 28, `${width} px ${scheme}: "Not now" is ${narrow ? "at least 44 pt, the text at least 15" : "a button of the bar's size"}`, m);
+        hold((narrow ? m.addH >= 44 && m.addW >= 44 : m.addH >= 28) && m.addRight <= m.vw + 0.5, `NOT RUN (written by reading). ${width} px ${scheme}: "Add to Home" is ${narrow ? "at least 44 pt" : "a button of the bar's size"}, and inside the window`, m);
         hold(m.codeRight <= m.vw + 0.5 && m.sw <= m.vw && m.gap <= 1, `${width} px ${scheme}: the place fits the window, and the stage starts under the line`, m);
         if (shots) await page.screenshot({ path: `${shots}/arrive-${width}-${scheme}.png` });
     }
@@ -411,6 +444,44 @@ try {
     await page.emulateMedia({ colorScheme: null });
     await page.setViewportSize({ width: 1280, height: 900 });
     await sleep(300);
+
+    // ---- "Add to Home" in the line: no address adds an app, and no key that arrives with the tab ----
+    // NOT RUN: written by reading; the first take that walks these steps takes this line and the labels' mark out.
+    {
+        const listBefore = (await dock()).store.apps;
+        const ownBefore = await ownList();
+        const pushedBefore = pushes();
+        // (An address that says all an address can say of the press: its words in the path's query, its id as the fragment.)
+        const SAYS = "/x?add=1&do=carried-add&carried-add=1#carried-add";
+        await fromOutside(`${HOME}/@${APP}${SAYS}`);
+        d = await atStoreFor(APP, SAYS);
+        // (Keys that arrive with the tab: pressed at once, while the line is new.)
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+        const early = await lineAdd();
+        hold(
+            !!d && early.there && early.says === "Add to Home" && early.label.startsWith(`Add @${APP}`) && early.label.endsWith(" to Home") && early.beforeNo,
+            `NOT RUN (written by reading). the address again, with words of the press after the app's path: the line comes up with the dock's own press, "Add to Home", before "Not now"; for somebody who hears the page it names the account`,
+            early,
+        );
+        hold(!early.focused, `NOT RUN (written by reading). the dock does not hand "Add to Home" the focus as the line comes up`, early);
+        // (The press is offered once the moment after the arrival is over: waited for, not timed.)
+        const late = await until(async () => {
+            const now = await lineAdd();
+            return now.offered ? now : undefined;
+        }, 8000);
+        hold(!!late && late.why === "" && !late.focused, `NOT RUN (written by reading). a moment later the press is offered, nothing says it cannot be pressed, and it still does not have the focus`, late ?? (await lineAdd()));
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+        await sleep(2000);
+        d = await dock();
+        hold(
+            JSON.stringify(d.store.apps) === JSON.stringify(listBefore) && (await ownList()) === ownBefore && pushes() === pushedBefore,
+            `NOT RUN (written by reading). nothing was written, by the address or by Enter and Space pressed as the tab arrived and again after: the account's list is as it was and no transaction was pushed`,
+            { apps: d.store.apps, own: await ownList(), pushed: pushes() - pushedBefore },
+        );
+        hold(d.active === "appstore" && d.carried?.app === APP && d.carried.path === SAYS && framesOf(APP).length === 0, `NOT RUN (written by reading). and nothing was gone on to: the store's page, the place kept, no frame of ${APP}`, d);
+    }
 
     // ---- "Not now" ----
     await page.click('#carried [data-do="carried-no"]');
@@ -502,10 +573,49 @@ try {
         hold((await dock()).carried?.asker === APP, "the dock knows who asked, by the frame that said it", (await dock()).carried);
         let said = await page.locator("#carried").textContent().catch(() => "");
         hold(said.startsWith(`@${APP}`) && said.includes("wants to open") && said.includes(`@${other}`) && said.includes("/pay?to=mallory"), "the line names who asked BY ITS ACCOUNT, first, then the app by its account, and the place", said);
+        // ---- no message adds an app: whatever a frame says to the dock while the line is up ----
+        // NOT RUN: written by reading; the first take that walks these steps takes this line and the labels' mark out.
+        {
+            const listBefore = (await dock()).store.apps;
+            const pushedBefore = pushes();
+            const says = [
+                { dock: 1, type: "add-app", app: other },
+                { dock: 1, type: "add-app", app: other, path: "/pay?to=mallory" },
+                { dock: 1, type: "carried-add" },
+                { dock: 1, type: "carried-add", app: other },
+                { dock: 1, type: "press", do: "carried-add" },
+                { type: "carried-add", app: other },
+            ];
+            // (The page that asked, the store's own page, and the supervisor's frame: each says them all to the dock.)
+            const from = [frame, framesOf("appstore")[0], page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`${originOf("supervisor")}/`))].filter(Boolean);
+            for (const one of from) for (const word of says) await one.evaluate((m) => window.parent.postMessage(m, "*"), word);
+            await sleep(2000);
+            d = await dock();
+            hold(
+                from.length === 3 && JSON.stringify(d.store.apps) === JSON.stringify(listBefore) && pushes() === pushedBefore,
+                `NOT RUN (written by reading). ${APP}'s page, the store's page and the supervisor's frame each tell the dock to add ${other}, in every form the walk knows: nothing is written, the account's list is as it was`,
+                { frames: from.length, apps: d.store.apps, pushed: pushes() - pushedBefore },
+            );
+            hold(d.active === "appstore" && d.carried?.app === other && d.carried.path === "/pay?to=mallory" && (await visible(page.locator("#carried"))), `NOT RUN (written by reading). and the line stays, the place kept: only the person's press adds`, d);
+        }
         await sleep(2000);
         hold(framesOf(other).length === 0 && askedOf(other).length === before, `no frame of ${other}, and nothing asked of its host`, askedOf(other).slice(before, before + 3));
         hold(!(other in ((await entered()) ?? {})), `${other} is entered as nobody on this device`);
         await notNow();
+
+        // ---- the same page asks for the same place again: the line is drawn again, whole ----
+        // NOT RUN: written by reading; the first take that walks these steps takes this line and the labels' mark out.
+        hold(await toFront(APP), `NOT RUN (written by reading). ${APP} is in front again, to ask for the same place once more`, await dock());
+        await framesOf(APP)[0].evaluate(({ app }) => window.parent.postMessage({ dock: 1, type: "open-app", app, path: "/pay?to=mallory" }, "*"), { app: other });
+        d = await atStoreFor(other, "/pay?to=mallory");
+        said = await page.locator("#carried").textContent().catch(() => "");
+        hold(
+            !!d && said.startsWith(`@${APP}`) && said.includes("wants to open") && said.includes("Not now") && (await lineAdd()).there,
+            `NOT RUN (written by reading). the very same words as before "Not now": the line is drawn again, with its sentence and both presses`,
+            said,
+        );
+        // (A line that came up empty has no "Not now" to press: the step after this one brings the asking app to the front either way.)
+        if (await visible(page.locator('#carried [data-do="carried-no"]'))) await notNow();
 
         // ---- the same by a link the page hands over (`open-link`) ----
         hold(await toFront(APP), `${APP} is in front again (its row in the network's panel)`, await dock());
@@ -514,11 +624,25 @@ try {
         d = await atStoreFor(other, "/link?to=mallory#f");
         await storeShows(other, `the store for ${other}, at /link?to=mallory#f`);
         const holding = await held();
+        // ("Add to Home" in the line, in that same moment, and a whole press on it where a person sees it. NOT RUN:
+        // written by reading; the first take that walks these steps takes this line and the labels' mark out.)
+        const addHeld = await lineAdd();
+        const pushedHeld = pushes();
+        if (addHeld.there && addHeld.held) await page.mouse.click(addHeld.x, addHeld.y);
+        const pressedHeld = addHeld.there && addHeld.held && (await lineAdd()).held;
         hold(!!d && d.carried.asker === APP, `${APP}'s page hands over a link to ${other}'s own address: the store's page of ${other}, the place kept, who asked known`, await dock());
         hold(holding.attr && holding.pointer === "none", "the store's page takes no press as it comes up at a page's bidding", holding);
+        hold(addHeld.there && addHeld.held && !addHeld.offered && addHeld.pointer === "none" && addHeld.why === "", `NOT RUN (written by reading). nor does "Add to Home" in the line: drawn as not offered, no pointer reaches it, and nothing is said of it`, addHeld);
         await sleep(1800);
         const after = await held();
         hold(!after.attr && after.pointer !== "none", "and takes presses a moment later", after);
+        const addAfter = await lineAdd();
+        hold(addAfter.offered && addAfter.pointer !== "none" && !addAfter.focused, `NOT RUN (written by reading). and "Add to Home" is offered a moment later, without the focus`, addAfter);
+        if (!pressedHeld) console.log(`NOT RUN: the press on "Add to Home" in the moment the line came up (that moment was over before the walk had pressed, or the press was not drawn)`);
+        else {
+            d = await dock();
+            hold(!d.store.apps.includes(other) && pushes() === pushedHeld && d.active === "appstore" && d.carried?.app === other, `NOT RUN (written by reading). a press on "Add to Home" in that moment adds nothing: nothing is written, the line stays and the place is kept`, { d, pushed: pushes() - pushedHeld });
+        }
         hold(framesOf(other).length === 0 && askedOf(other).length === before && context.pages().length === 1, `by a link: no frame of ${other}, nothing asked of its host, no tab opened`, { asked: askedOf(other).slice(before, before + 3), tabs: context.pages().length });
         hold(!(other in ((await entered()) ?? {})), `by a link: ${other} is entered as nobody on this device`);
         await notNow();
@@ -642,6 +766,9 @@ try {
             said = await page.locator("#carried").textContent().catch(() => "");
             hold(said.startsWith(`@${ROW}`) && said.includes("is not one of your apps") && !said.includes("sent"), `the line does not say the person was sent: they pressed the dock's own row`, said);
             hold(!rowHeld.attr, "the person's own press: the store's page takes presses at once", rowHeld);
+            // (NOT RUN: written by reading; the first take that walks this step takes this line and the label's mark out.)
+            const rowAdd = await lineAdd();
+            hold(rowAdd.there && rowAdd.offered && rowAdd.pointer !== "none" && !rowAdd.focused, `NOT RUN (written by reading). and so does "Add to Home" in the line: offered at once, without the focus`, rowAdd);
             await sleep(1500);
             // (The dock itself reads the balance of the wallet's plugin, through the supervisor: only a PAGE of it is looked for.)
             hold(framesOf(ROW).length === 0 && docs() === docsBefore, `no frame of ${ROW} and no page of its host loaded`);
@@ -794,6 +921,35 @@ try {
         await sleep(1500);
         hold(framesOf(APP).length === 0 && !(await dock()).frames.includes(APP), `no frame of ${APP} for the second account: the list is each account's own`);
         await notNow();
+
+        // ---- "Add to Home": the person's press on the dock's own line adds the app, by one write, and the dock goes on ----
+        // NOT RUN: written by reading; the first take that walks these steps takes this line and the labels' mark out.
+        {
+            const PLACE4 = "/add?h=1#k";
+            await fromOutside(`${HOME}/@${APP}${PLACE4}`);
+            d = await atStoreFor(APP, PLACE4);
+            await storeShows(APP, `the store for ${APP}, at ${PLACE4}`);
+            // (The press is offered once the moment after the arrival is over: waited for, not timed.)
+            const offered = await until(async () => {
+                const now = await lineAdd();
+                return now.offered ? now : undefined;
+            }, 8000);
+            const listBefore = (await dock()).store.apps;
+            const pushedBefore = pushes();
+            hold(!!d && !!offered && !listBefore.includes(APP), `NOT RUN (written by reading). a link to ${APP}, which the second account has not added: the line, with "Add to Home" offered`, { d, add: await lineAdd() });
+            await page.click('#carried [data-do="carried-add"]');
+            d = await until(async () => {
+                const now = await dock();
+                return now.active === APP && framesOf(APP)[0] ? now : undefined;
+            }, 90000);
+            hold(!!d, `NOT RUN (written by reading). "Add to Home", pressed: the dock goes on to ${APP}`, await dock());
+            d = await dock();
+            hold((await ownList()) === JSON.stringify([...listBefore, APP]), `NOT RUN (written by reading). what the press made is the account's own list: the apps it had, in their order, and ${APP} at the end`, { own: await ownList(), listBefore });
+            const written = await until(async () => ((await page.evaluate(() => window.__home.settings.synced && !window.__home.settings.unwritten)) ? true : undefined), 90000);
+            hold(!!written && pushes() - pushedBefore === 1, `NOT RUN (written by reading). by one write: the settings are the account's file's again, and one transaction was pushed`, { written: !!written, pushed: pushes() - pushedBefore });
+            hold(d.carried === null && !(await visible(page.locator("#carried"))), `NOT RUN (written by reading). the place is no longer kept and the line is gone`, d.carried);
+            hold((await page.evaluate((app) => document.querySelector(`#stage iframe[data-app="${app}"]`)?.getAttribute("src"), APP)) === `${originOf(APP)}${PLACE4}`, `NOT RUN (written by reading). the app's frame is at the app's origin and exactly the place the dock kept`);
+        }
     }
 
     // ---- an address the dock frames nothing for: a name no account can have; a name no account has; an account that is not an app ----

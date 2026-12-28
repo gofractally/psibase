@@ -448,6 +448,9 @@ body[data-width="narrow"] #unpublished .press { min-height: 44px; }
 #carried details[open] summary { display: block; margin-bottom: 2px; }
 #carried code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
 #carried .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }
+/* ("Add to Home" where the app cannot be added now, or while the line is held: drawn as not offered; the reason is the hint before the presses.) */
+#carried .press[disabled] { opacity: 0.6; cursor: default; }
+#carried p.hint { flex: none; }
 body[data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px)); }
 /* ---- "<A> opened <B>": the dock's own row under the bar while an app that another app's page brought forward is in
    front (main.ts `drawOpened`, opened.ts). A row of its own: the stage starts under it, whatever its height. ---- */
@@ -467,8 +470,9 @@ body[data-width="narrow"][data-win][data-opened] #stage { top: calc(var(--top) +
 body[data-width="narrow"] #opened { font-size: 15px; }
 body[data-width="narrow"] #opened .press { min-height: 44px; min-width: 44px; }
 body[data-width="narrow"] #opened .opened-x { width: 44px; height: 44px; }
-/* (The store's page, brought up at a link's or another app's bidding, takes no press for a moment: main.ts `holdCarried`.) */
+/* (The store's page, brought up at a link's or another app's bidding, takes no press for a moment, and nor does the line's own "Add to Home": main.ts `holdCarried`.) */
 body[data-carried-hold] #stage iframe { pointer-events: none; }
+body[data-carried-hold] #carried [data-do="carried-add"] { pointer-events: none; }
 body[data-width="narrow"] #carried { flex-direction: column; align-items: stretch; font-size: 15px; padding-top: 10px; padding-bottom: 10px; }
 body[data-width="narrow"] #carried code { font-size: 14px; }
 body[data-width="narrow"] #carried .press { min-height: 44px; }

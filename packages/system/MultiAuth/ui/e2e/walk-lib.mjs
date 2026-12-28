@@ -476,7 +476,7 @@ export const addApp = async (p, app, what) => {
     const add = store.locator("button", { hasText: /^Add app$/ });
     await add.first().waitFor({ state: "visible", timeout: T });
     check((await add.count()) === 1, `the App Store's page of ${app} has ${await add.count()} "Add app"`);
-    const line = words(await page.locator('p:has(+ button[data-do="carried-no"]) b').innerText().catch(() => ""));
+    const line = words(await page.locator("#carried p b").innerText().catch(() => ""));
     if (line) note(p.tag, `BEFORE ${what}, THE DOCK SAYS "${line}" over the App Store's page of it: the person adds the app first (one more press, one transaction)`);
     await press(p, page, store, add, `the App Store's page of ${app}: Add app`);
     return until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));

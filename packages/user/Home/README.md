@@ -868,9 +868,13 @@ Each with the alternative that was not taken.
     ADD AND REMOVE ARE ONE WRITE OF THE ACCOUNT'S SETTINGS EACH, AND THE
     STORE IS TOLD NOTHING (`grid.ts` `added`, `removed`; `main.ts`
     `addApp`, `removeApp`). "Add" is on the dock's own row under the home
-    screen, "Add an app", and on a row of the store's list; "Remove" is on
-    the home screen and on the dock's note over an app that cannot open
-    inside the page. Remove also takes away what the account gave that
+    screen, "Add an app", on a row of the store's list, and in the dock's
+    line over the store's page of an app that is not on the list, "Add to
+    Home" (`arrive.ts` `carriedAdd`); "Remove" is on the home screen and
+    on the dock's note over an app that cannot open inside the page. ONLY
+    THE PERSON'S PRESS ADDS: an address, a link or a page's message can
+    bring that line up, and can do no more (`arrive.ts` `carriedPress`).
+    Remove also takes away what the account gave that
     app. The first Add or Remove makes the list the account's own: what is
     written is the starting grid as it is then, with the one change.
     WHAT THE DOCK ASKS THE STORE FOR, each a live query of the store's own
