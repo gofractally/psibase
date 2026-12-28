@@ -1475,8 +1475,10 @@ fn a_card_is_answered_with_its_account(chain: psibase::Chain) -> Result<(), psib
 /// unfreeze it. The answer says the account and no more: the auth
 /// service the freeze took is the accounts service's record, which
 /// this service cannot read ("cannot read from another service's
-/// prefix") and which that service's own query side answers
-/// (`frozenAccounts`).
+/// prefix"). That service's own query side answers it as a paged list
+/// of all the frozen accounts
+/// (`frozenAccounts(first: N) { edges { node { account authService } } }`)
+/// and has no read by one account yet.
 ///
 /// Faults it catches: the record of the account that asks answered for
 /// the account asked about; an account answered as frozen from what
