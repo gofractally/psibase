@@ -10,6 +10,13 @@
 // hold to the byte (code-hash.json, `entry`;
 // libraries/psibase/common/tests/claims_vectors.cpp).
 //
+// A door writes its row in the subjective section of whoever calls it,
+// and opens none of its own. So the refusals are asked of the doors as
+// they stand, which refuse before anything is written; and the row of
+// `verify` is the one the transaction service has it write for the claim
+// of a pushed transaction, read in the queue before anything of the queue
+// is run.
+//
 // What each case fails for: `post` or `postFor` that takes the mode
 // writes a row and gives no error; `verify` that forms the action by
 // hand, with a service that is not 0 or without the hash before the
@@ -17,13 +24,16 @@
 
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/nativeTables.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/testerApi.hpp>
 
 #include <services/local/XRun.hpp>
 #include <services/system/RTransact.hpp>
+#include <services/system/Transact.hpp>
 #include <services/test/Nest.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -32,6 +42,7 @@
 using namespace psibase;
 using LocalService::XRun;
 using SystemService::RTransact;
+using SystemService::Transact;
 using TestService::Nest;
 
 TEST_CASE("x-run: a verify run is posted by verify, and post and postFor refuse the mode")
@@ -81,25 +92,62 @@ TEST_CASE("x-run: a verify run is posted by verify, and post and postFor refuse 
    }
 
    // THROUGH verify: one row in the mode `verify`, whose action is the
-   // entry the library forms.
-   const auto verified =
-       run(xRun(RTransact::service).verify(signedHash, claim, proof, maxTime, callback));
-   INFO(verified.error.value_or(""));
-   REQUIRE(!verified.error);
-   const auto posted = row();
-   REQUIRE(posted);
-   CHECK(posted->mode == RunMode::verify);
-   CHECK(posted->maxTime == maxTime);
-   CHECK(posted->continuation.service == RTransact::service);
-   CHECK(posted->continuation.method == callback);
-   CHECK(posted->action == entry);
+   // entry the library forms. The door is entered as the chain enters it:
+   // the transaction service is pushed a transaction that carries the
+   // claim and the proof, and has the door write a row for the claim.
+   // Nothing of the queue is run. (Asked of the door as it stands, as the
+   // refusals above are, `verify` gets as far as its write and has no
+   // section to write in.)
+   //
+   // What the transaction service hands the door: the hash the
+   // transaction's keys sign (`TestChain::hashToSign`), the claim and its
+   // proof, 200 ms for the run and `onVerify` to continue with.
+   auto verifyRows = [&]
+   {
+      std::vector<RunRow>               result;
+      TableIndex<RunRow, std::uint64_t> queue{RunRow::db, psio::encode(psio::key{}, runPrefix()),
+                                              false};
+      for (auto queued : queue)
+         if (queued.mode == RunMode::verify)
+            result.push_back(std::move(queued));
+      return result;
+   };
+   // (an account that asks no key of a transaction, and an action)
+   const auto sender = t.addAccount("bob");
+   Action     nop{.sender = sender, .service = AccountNumber{"nop"}};
+   auto       trx = t.makeTransaction({nop}, 5);
+   trx.claims.push_back(claim);
+   auto pushed = t.signTransaction(std::move(trx));
+   pushed.proofs.push_back(proof);
+   const Checksum256 handed = t.hashToSign(pushed);
+   const Action      formed = makeVerify(handed, claim, proof);
+   REQUIRE(verifyRows().empty());
+
+   t.setAutoRun(false);
+   auto reply =
+       t.asyncPost(Transact::service, "/push_transaction?wait_for=block", PsszBody{pushed});
+   // (a push that is taken is answered when its block ends; one that is
+   // refused, at once)
+   {
+      const auto refused = reply.poll();
+      INFO((refused ? std::string(refused->body.begin(), refused->body.end()) : std::string{}));
+      REQUIRE(!refused);
+   }
+   const auto rows = verifyRows();
+   REQUIRE(rows.size() == 1);
+   const RunRow& posted = rows[0];
+   const MicroSeconds checkTime = std::chrono::milliseconds{200};
+   CHECK(posted.maxTime == checkTime);
+   CHECK(posted.continuation.service == RTransact::service);
+   CHECK(posted.continuation.method == MethodNumber{"onVerify"});
+   CHECK(posted.action == formed);
    // (and the root's rule reads it as a verify run of that code: sender 0,
    // the 32 bytes of the hash, and after them the packed arguments)
-   CHECK(posted->action.sender == AccountNumber{});
-   const auto named = verifyRunNames(posted->action);
+   CHECK(posted.action.sender == AccountNumber{});
+   const auto named = verifyRunNames(posted.action);
    REQUIRE(named);
    CHECK(named.codeHash == code);
-   const auto args = psio::to_pssz(VerifyArgs{signedHash, claim, proof});
+   const auto args = psio::to_pssz(VerifyArgs{handed, claim, proof});
    CHECK(std::vector<char>(named.arguments.begin(), named.arguments.end()) == args);
 
    // Still only for those who may post
