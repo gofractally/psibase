@@ -53,32 +53,42 @@
                 <input id="backup-pass" type="password" autocomplete="new-password" minlength="12" required />
                 <label for="backup-pass2">The password again</label>
                 <input id="backup-pass2" type="password" autocomplete="new-password" minlength="12" required />
-                <!-- (Says "secret key" where that is what opens this vault: src/opened-with-words.ts `backupNote`.) -->
-                <p class="small" id="backup-note">At least 12 characters. The file opens with this password alone, without your passkey: choose one nobody could guess, and keep the file where others cannot get it.</p>
+                <!-- (The note says "secret key" where that is what opens this vault. Its words are set by the page's
+                     script before the form is shown, and stand in one place: src/opened-with-words.ts `backupNote`.) -->
+                <p class="small" id="backup-note"></p>
                 <button class="primary" type="submit">Save the backup file</button>
                 <button type="button" id="backup-cancel">Cancel</button>
             </form>
 
-            <!-- Bringing a vault back from a backup file -->
+            <!-- Bringing a vault back from a backup file; and, where a vault is kept here and locked, opening it with its file -->
             <form id="restore" hidden>
                 <label for="restore-file">Backup file</label>
                 <input id="restore-file" type="file" accept=".json,application/json" required />
                 <label for="restore-pass">Its password</label>
                 <input id="restore-pass" type="password" autocomplete="current-password" required />
-                <!-- (Says "secret key" where the record of this account's vault says that is what opens it: src/opened-with-words.ts `restoreNote`.) -->
-                <p class="small" id="restore-note">You will then be asked for your account's passkey, which unlocks the restored vault from now on.</p>
-                <button class="primary" type="submit">Restore the vault</button>
+                <!-- (The note and the button say what the file does here, and "secret key" where the record of this
+                     account's vault says that is what opens it. Their words are set by the page's script before the
+                     form is shown, and stand in one place: src/opened-with-words.ts `fileForm`.) -->
+                <p class="small" id="restore-note"></p>
+                <button class="primary" type="submit" id="restore-act"></button>
                 <button type="button" id="restore-cancel">Cancel</button>
             </form>
 
             <button id="show-backup" hidden>Save a backup file…</button>
+            <!-- (At "Locked", and only where a file can be checked against this vault. Its words are set by the page's
+                 script, which shows it: src/opened-with-words.ts `openWithFile`.) -->
+            <button id="show-open" hidden></button>
             <button id="show-restore" hidden>Restore from a backup file…</button>
             <button id="lock" hidden>Lock the vault</button>
             <a class="btn" id="back" hidden>Back</a>
+            <!-- (The list is on the screen before the page's script has run. So what the script sets in it stands here
+                 too, as it is said of a passkey, and a test holds each equal to its one place: the word `opened-with`
+                 and the sentence `lost`, src/opened-with-words.ts `openedWith`, `lost`. The script says "secret key"
+                 in both where that is what opens this vault.) -->
             <ul>
                 <li>Your keys are made and kept here, on <span id="host"></span>, and unlocked by the <span id="opened-with">passkey</span> you sign in with.</li>
                 <li>Apps never receive a key. They ask for a signature, and get only that.</li>
-                <li>A vault lives in the browser it was made in. Save a backup file, or write down an app's recovery phrase, before trusting it with anything you cannot afford to lose.</li>
+                <li id="lost">A vault lives in the browser it was made in. If the passkey is lost and there is no backup file, the vault cannot be opened, even after the account is recovered. Save a backup file, or write down an app's recovery phrase, before trusting it with anything you cannot afford to lose.</li>
             </ul>
         </main>
     </body>

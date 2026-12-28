@@ -45,8 +45,8 @@ const settingsOf = async (account: string, app: string) => {
     const key = await session.settingsKeyOf(account, app, v);
     return key && bytesToHex(key);
 };
-const open = (k: ReturnType<typeof passkey>, account: string, more: { forNewAccount?: boolean; startAgain?: boolean; legacy?: boolean } = {}) =>
-    openVault(session, store, account, k.key, k.credentialId, { forNewAccount: more.forNewAccount, startAgain: more.startAgain, derived: more.legacy ? undefined : k.p });
+const open = (k: ReturnType<typeof passkey>, account: string, more: { forNewAccount?: boolean; startAgain?: boolean; legacy?: boolean; foundOwn?: boolean } = {}) =>
+    openVault(session, store, account, k.key, k.credentialId, { forNewAccount: more.forNewAccount, startAgain: more.startAgain, derived: more.legacy ? undefined : k.p, foundOwn: more.foundOwn });
 
 describe("the vault secret from the passkey", () => {
     it("has this value (passkey secret = 2a x64, chain = 07 x32, account alice): 32 bytes, worked out apart from this code", () => {
@@ -156,12 +156,12 @@ describe("a vault from before (its V made at random in a browser)", () => {
 });
 
 describe("more than one passkey", () => {
-    it("a second passkey, where the vault is unlocked: it opens the same vault, and the first passkey's P stands", async () => {
+    it("a second passkey, found to be the account's, where the vault is unlocked: it opens the same vault, and the first passkey's P stands", async () => {
         browser().use();
         const [first, second] = [passkey(0x2a, "alice"), passkey(0x2b, "alice")];
         await open(first, "alice");
         const was = { v: await vOf("alice"), settings: await settingsOf("alice", "home") };
-        expect(await open(second, "alice")).toBe("unlocked");
+        expect(await open(second, "alice", { foundOwn: true })).toBe("unlocked");
         expect((await store.load(idOf("alice")))?.wrappers.length).toBe(2);
         await store.lock(idOf("alice"));
         expect(await open(second, "alice")).toBe("unlocked");

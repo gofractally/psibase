@@ -67,7 +67,7 @@ import { noteChosen } from "../enter/chosen";
 import { epochs } from "../enter/epoch";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
-import { wayOn } from "./way-on";
+import { toVaultPage, wayOn } from "./way-on";
 import { mayMakeVault } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { ownPageStarts } from "../own-page";
@@ -95,7 +95,7 @@ import {
     unlockWith,
 } from "./passkey";
 import { WORDS as KEY_WORDS, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
-import { notMadeWords, unlockWords } from "../opened-with-words";
+import { notMadeWords, notOpenedTitle, ownUnlockSays, signUpWords, unlockWords } from "../opened-with-words";
 import { type Asked, wayAsked } from "./way-asked";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -559,7 +559,8 @@ const waiting = (name: string, host: string, said: string) => {
     $("said-by").textContent = `${host} says:`;
     $("said").textContent = said;
     $("said-box").hidden = !said;
-    // (What is said there is said of a passkey.)
+    // (What is said there is said of a passkey. Its last line is set here: opened-with-words.ts `signUpWords`.)
+    $("wait-after").textContent = signUpWords.onceIn;
     $("wait-passkey").hidden = keyUsed;
     $("wait").hidden = false;
 };
@@ -640,11 +641,14 @@ const signUp = async (via: Channel) => {
     const guestKey = unlocked.guest.publicKey;
     const guestSecret = unlocked.guest.secret.slice();
     let keys: ReturnType<typeof publicKeys>;
+    // (The count of the vault made below, as its making tells it: what this page's own later mark on that vault is
+    // held to. store.ts `Begun.made`.)
+    const vault: { madeAt?: number } = {};
     try {
         keys = publicKeys(unlocked, account, 0n, 0n);
         // The account's vault, made with its passkey before the account
         // itself, and its signing key beside it (as `create` does).
-        const made = await openVaultWith(unlocked, account, false, begun, true, await mayStartAgain());
+        const made = await openVaultWith(unlocked, account, false, { ...begun, made: (locks) => void (vault.madeAt = locks) }, true, await mayStartAgain());
         if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
         // (Held to what was read before the device was asked, as the vault is.)
         await keepActiveKey(unlocked, account, 0n, 0n, begun);
@@ -713,9 +717,21 @@ const signUp = async (via: Channel) => {
         outcome = await make();
     }
 
-    // The account exists, with this passkey's keys: the vault is its own.
+    // The account exists, with this passkey's keys: the vault is its own. WHO SAYS SO HERE IS THE INVITATION'S PAGE,
+    // and no other window can: an answer is taken only from the window that opened this one, sent from the invitation
+    // service's origin on this network, and only for a question this page put (invite.ts `openChannel`). The question
+    // carried this visit's name and its two public keys; where its answer did not arrive, the one that follows asks
+    // where the sign-up of that name stands (signup.ts `createAccount`). THE CHAIN IS NOT ASKED HERE: that the account
+    // was made with those keys is the invitation page's word.
+    // THE VAULT THIS VISIT MADE, which is what its count says: where the count moved since the making (the vault was
+    // locked, or a later sign-up of the name made it anew while this page waited for the account), nothing is marked
+    // here. A vault that is still this passkey's then becomes the account's own where the passkey is used for it and
+    // the chain names its key (ops.ts `openOwnWith`).
     screen("One moment", `Taking you to ${app}.${rootName} as ${account}.`, true);
-    await store.confirm(await idOf(account));
+    if (vault.madeAt !== undefined)
+        await store.confirm(await idOf(account), vault.madeAt).catch((e: unknown) => {
+            if (!(e instanceof store.LockedMeanwhile)) throw e;
+        });
     // What waits for the app's pages: the sealed keys with their sealed
     // one-time key, and the sign-in, if it is still good when it gets
     // there. Without either, the app's entering page takes the visitor
@@ -833,12 +849,20 @@ const openVault = async () => {
     const fresh = query.get("fresh") === "1";
     const done = back?.href ?? `/?${new URLSearchParams({ account })}`;
     $("who").textContent = `${account} on ${rootName}`;
-    const stop = async (title: string, detail: string, again: boolean) => {
+    const stop = async (title: string, detail: string, again: boolean, file = false) => {
         screen(title, detail);
         if (again) {
             // (The button names what the next try asks for first: opened-with-words.ts.)
             await button(unlockWords(asked === "key").again, back ? () => location.replace(back.href) : undefined);
             return attempt();
+        }
+        if (file) {
+            // THE VAULT'S BACKUP FILE OPENS IT HERE (`file`: opened-with-words.ts `ownUnlockSays`). The one way on is
+            // the vault's own page, where the file and its password are given; the way back stays beside it.
+            const on = toVaultPage(unlockWords(false).openWithFile, account, back, location.origin);
+            await button(on.label, back ? () => location.replace(back.href) : undefined);
+            location.replace(on.href);
+            return;
         }
         if (back) {
             await button("Back");
@@ -875,8 +899,9 @@ const openVault = async () => {
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
                 // from its file): it is made for the account's passkey.
-                // An existing vault needs no such test: only its own
-                // passkey opens it.
+                // (A vault that is kept here: the passkey that opens one of its wrappers needs no test unless the
+                // vault carries the mark of a new account's making, and what one that opens none is given, and after
+                // which test, is the opening's own to decide: ops.ts `openOwnWith`.)
                 // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
                 // record can be read, or it says the account. Refused only where neither holds.
                 let read = true;
@@ -891,13 +916,21 @@ const openVault = async () => {
                     return await stop(why.title, why.detail, true);
                 }
             }
-            try {
-                await begun.open(unlocked, fresh);
-            } catch (e) {
-                // (A typed key that opens nothing may be typed again; a passkey that opens nothing is not mended by another try.)
-                if (e instanceof Error && e.message === "wrong-passkey") return await stop("The vault was not opened", unlockWords(keyUsed).notOpened(account), keyUsed);
-                throw e;
-            }
+            // THE VAULT'S OWN UNLOCK (ops.ts `openOwnWith`). Where what was used opens no wrapper of a vault that has
+            // something to give it (the vault is open; or its secret is held from its backup file), the opening reads
+            // the account's record from the chain to tell whose it is, and gives nothing to one that is not the
+            // account's. At a vault that carries the mark of a new account's making it reads that record before it
+            // opens anything. What is said where the vault was not opened, and whether the vault's backup file is
+            // offered (only where the record has what a file is checked against and the vault is locked at the look
+            // below): opened-with-words.ts `ownUnlockSays`.
+            const opened = await begun.openOwn(unlocked, fresh, () => readRecord(account));
+            // THE LOOK AFTER THE ANSWER, where the vault took nothing: whether it is open here now. The answer alone
+            // does not say (another tab may open the vault after it), and a vault that is open is offered no file and
+            // told nothing of an earlier passkey. (What is read to tell is wiped.)
+            const still = opened.outcome === "wrong-passkey" ? await store.recall(await idOf(account)) : undefined;
+            still?.fill(0);
+            const said = ownUnlockSays(opened, keyUsed, account, store.hasCheck(record), still !== undefined);
+            if (said) return await stop(said.title, said.detail, said.again, said.file);
             if (query.get("again") === "1" && back) {
                 // Sent here because something on that page needed the
                 // account's signature while its vault was locked. That was
@@ -910,7 +943,7 @@ const openVault = async () => {
         } catch (e) {
             if (e instanceof Cancelled) return stop("Open your vault", unlockWords(asked === "key").opens(account), true);
             console.error(e);
-            return stop("The vault was not opened", e instanceof Error ? e.message : String(e), true);
+            return stop(notOpenedTitle, e instanceof Error ? e.message : String(e), true);
         } finally {
             unlocked?.wipe();
         }
