@@ -1773,6 +1773,37 @@ fn a_chunks_two_rows_are_at_the_keys_the_format_gives_its_small_row_reads_as_siz
     Ok(())
 }
 
+/// THERE IS ONE RULE FOR HOW LONG A CHUNK MAY BE, the format's
+/// (`core::stored_chunk`): `putChunks` asks it of what it is given, a node
+/// asks it of the bytes it writes to an image or takes from one, and `put`
+/// asks it of its one chunk, in the same words. The most a chunk may be is
+/// taken; a byte more is refused, in either tier, and nothing is stored.
+#[psibase::test_case(packages("Ipfs"))]
+fn put_refuses_more_than_a_chunk_in_the_words_of_the_formats_one_length_rule(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    a.mkdir("/big".into()).get()?;
+    let over = core::pattern(CHUNK + 1);
+    for tier in [core::OBJECTIVE, core::REPLICATED] {
+        let said = a
+            .put("/big/over.bin".into(), over.clone(), tier)
+            .trace
+            .error_text()
+            .expect("more than a chunk was taken");
+        assert_eq!(said, core::stored_chunk::TOO_LONG, "tier {tier}");
+    }
+    chain.finish_block();
+    assert!(chunk(&chain, &over).is_none() && entry_at(&chain, alice, "/big/over.bin").is_none());
+    let most = core::pattern(CHUNK);
+    a.put("/big/most.bin".into(), most.clone(), core::REPLICATED)
+        .get()?;
+    chain.finish_block();
+    assert_eq!(chunk(&chain, &most).map(|row| row.size), Some(CHUNK as u32));
+    Ok(())
+}
+
 /// The whole key of a row of content under `(ipfs, table)`.
 fn content_key(table: u16, hash: &[u8; 32]) -> Vec<u8> {
     let mut key = psio::to_key(&(IPFS, table));
@@ -3085,6 +3116,7 @@ fn a_files_size_is_answered_by_its_handle_inside_a_transaction(
 mod apps;
 mod compressed;
 mod deploy;
+mod format_row;
 mod install;
 mod published;
 mod put_stat;
