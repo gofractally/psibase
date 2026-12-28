@@ -15,11 +15,16 @@
 //      the open is aborted), no cookie SET, no request to the node. The client
 //      key is read under the legacy writer's Web Lock (`CLIENT_KEY_LOCK`)
 //      in SHARED mode: `loadClientKey` takes it exclusively while it may be
-//      generating and storing the key, and a reader must not see the store
-//      between "no key" and "key stored". On WEBKIT the key is in a cookie
-//      of this origin (../device-storage.ts): it is read from the document's
-//      cookie text under the same lock, and IndexedDB is not opened. The
-//      cookie is renewed by the legacy path whenever that runs, never here.
+//      generating and storing the key, so that a reader of the same
+//      IndexedDB does not see the store between "no key" and "key stored".
+//      On WEBKIT the key is in a cookie of this origin
+//      (../device-storage.ts): it is read from the document's cookie text
+//      under the same lock, and IndexedDB is not opened. There the lock is
+//      no promise about the cookie text, which is the browser's to show: a
+//      cookie that was just set may not show in it yet. A reader that sees
+//      no cookie has no answer (rule 2), and what it sees at its next call
+//      is what it goes by. The cookie is renewed by the legacy path
+//      whenever that runs, never here.
 //   2. FAILS CLOSED. Anything unexpected is "no answer": no lock manager, a
 //      WebKit browser with no document or without the key's cookie (a cookie
 //      that is gone says nothing about what was sealed: never "nobody"),
