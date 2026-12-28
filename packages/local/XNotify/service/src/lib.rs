@@ -851,8 +851,13 @@ pub struct SessionInfo {
     pub bearer: bool,
 }
 
-#[cfg(test)]
+// The chain tests run on a simulated node and are built as the service
+// is; the host tests need no node and are built for the machine.
+#[cfg(all(test, target_family = "wasm"))]
 mod tests;
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod host_tests;
 
 thread_local! {
     /// How often arranging a look was gone through in the call that

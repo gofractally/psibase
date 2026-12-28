@@ -684,6 +684,9 @@ add_user_workspace_tests(QueryServices-host-tests r-appstore r-nft r-tokens)
 # x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
 # rs-test-XFiles; a chain test cannot make a node's file store refuse).
 add_user_workspace_tests(XFiles-host-tests x-files)
+# x-notify's copy of the answer the transaction service gives about a request's session, held to
+# the bytes that service packs (its chain tests are rs-test-XNotify).
+add_user_workspace_tests(XNotify-host-tests x-notify)
 # The plugins of the older kind and the miner: their tests that need no host.
 add_user_workspace_tests(OlderPlugins-host-tests tokens-plugin)
 

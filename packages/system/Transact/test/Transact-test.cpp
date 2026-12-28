@@ -1155,10 +1155,11 @@ namespace
       return psio::from_pssz<SystemService::Account>(*row).authSequence;
    }
 
-   // What the lookup answers for a request with these headers: the action
-   // every server of the node asks (`getSession`), run as a query is, on
-   // the state of the head block.
-   SessionInfo lookup(TestChain& t, std::vector<HttpHeader> headers)
+   // What the lookup answers for a request with these headers, as the
+   // bytes every reader of the answer is handed: the action every server
+   // of the node asks (`getSession`), run as a query is, on the state of
+   // the head block.
+   std::vector<char> lookupBytes(TestChain& t, std::vector<HttpHeader> headers)
    {
       // (what was pushed before this is in a finished block now)
       t.startBlock();
@@ -1171,7 +1172,12 @@ namespace
       INFO(trace.error.value_or(""));
       REQUIRE(!trace.error);
       REQUIRE(!trace.actionTraces.empty());
-      return psio::from_pssz<SessionInfo>(trace.actionTraces.front().rawRetval);
+      return trace.actionTraces.front().rawRetval;
+   }
+   // The same, read as the transaction service declares its answer
+   SessionInfo lookup(TestChain& t, std::vector<HttpHeader> headers)
+   {
+      return psio::from_pssz<SessionInfo>(lookupBytes(t, std::move(headers)));
    }
    // The account a lookup's answer names, or `nobody`
    std::string whom(const SessionInfo& session)
@@ -2634,6 +2640,261 @@ TEST_CASE("A guest's token that is not taken is said to have been passed over, l
       CHECK(signOf(reply) == passedOver);
       CHECK(valuesOf(reply, "Cache-Control") == only("no-store"));
    }
+}
+
+// A SIGN-IN TOKEN SAYS THE APP IT WAS MADE FOR (gofractally/psibase#3521).
+// The token's last member is `app`, and the lookup's answer has the same
+// as its last member. NOTHING IS JUDGED BY IT in these cases: a token is
+// taken where it was taken before, whatever app it names and with none.
+namespace
+{
+   // What a token says, member for member as r-transact writes it, WITH
+   // the app it was made for
+   struct TokenWithApp
+   {
+      AccountNumber                sub;
+      std::string                  aud;
+      std::int64_t                 exp;
+      std::string                  gst;
+      std::string                  jti;
+      std::string                  anon;
+      std::optional<std::uint64_t> authSeq;
+      std::optional<AccountNumber> app;
+   };
+   PSIO_REFLECT(TokenWithApp,
+                sub,
+                aud,
+                exp,
+                attr(gst, utf8),
+                attr(jti, utf8),
+                attr(anon, utf8),
+                authSeq,
+                app)
+
+   // What the lookup answers, member for member as RTransact.hpp declares
+   // `SessionInfo`, WITH the app of the session's token
+   struct SessionWithApp
+   {
+      std::optional<AccountNumber> user;
+      std::string                  guest;
+      std::string                  visitor;
+      std::string                  anon;
+      bool                         bearer = false;
+      std::optional<AccountNumber> app;
+   };
+   PSIO_REFLECT(SessionWithApp,
+                user,
+                attr(guest, utf8),
+                attr(visitor, utf8),
+                attr(anon, utf8),
+                bearer,
+                app)
+
+   // What a token says: its payload, read under the node's key
+   TokenWithApp saidBy(TestChain& t, const std::string& token)
+   {
+      auto read = decodeJWT<TokenWithApp>(tokenKey(t), token);
+      REQUIRE(read.has_value());
+      return *read;
+   }
+   // The same payload as the text the node signed
+   std::string textOf(TestChain& t, const std::string& token)
+   {
+      auto text = decodeJWT(tokenKey(t), token);
+      REQUIRE(text.has_value());
+      return *text;
+   }
+   // What the lookup answers for a request with these headers
+   SessionWithApp answered(TestChain& t, std::vector<HttpHeader> headers)
+   {
+      const auto bytes = lookupBytes(t, std::move(headers));
+      REQUIRE(psio::validate_pssz<SessionWithApp>(bytes).ok());
+      return psio::from_pssz<SessionWithApp>(bytes);
+   }
+   // What r-transact answers an action with, run as a query is
+   std::vector<char> answerTo(TestChain& t, const Action& act)
+   {
+      t.startBlock();
+      auto trace = psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, act);
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      REQUIRE(!trace.actionTraces.empty());
+      return trace.actionTraces.front().rawRetval;
+   }
+   std::string hexOf(const std::vector<char>& bytes)
+   {
+      return hexOfBytes(std::string_view{bytes.data(), bytes.size()});
+   }
+}  // namespace
+
+// A SIGN-IN THAT NAMES AN APP. The signed sign-in names the app as the
+// service of its one action; the token says that account as `app`,
+// written as the subject is (the account's name as text), and the lookup
+// answers whom the token is and for which app.
+//
+// Before the member: the token said no app and the lookup none.
+// FAULT: `/login` writes `transact` whatever the sign-in named.
+TEST_CASE("A sign-in that names an app gives a token that says the app, and the lookup says it")
+{
+   SignIns    f;
+   auto&      t     = f.t;
+   const auto token = t.login(f.alice, f.getUser);
+
+   const auto says = saidBy(t, token);
+   CHECK(says.sub == f.alice);
+   CHECK(says.app == std::optional{f.getUser});
+   CHECK(textOf(t, token).find("\"app\":\"get-user\"") != std::string::npos);
+
+   const auto session = answered(t, {bearer(token)});
+   CHECK(session.user == std::optional{f.alice});
+   CHECK(session.bearer);
+   CHECK(session.app == std::optional{f.getUser});
+   // ... and the same for the token as the host's cookie
+   const auto byCookie = answered(t, {sessionCookie(token)});
+   CHECK(byCookie.user == std::optional{f.alice});
+   CHECK(!byCookie.bearer);
+   CHECK(byCookie.app == std::optional{f.getUser});
+
+   // Another account, another app: each token says its own
+   const auto bobs = t.login(f.bob, Accounts::service);
+   CHECK(saidBy(t, bobs).sub == f.bob);
+   CHECK(saidBy(t, bobs).app == std::optional{Accounts::service});
+   CHECK(answered(t, {bearer(bobs)}).app == std::optional{Accounts::service});
+   CHECK(answered(t, {bearer(token)}).app == std::optional{f.getUser});
+}
+
+// A SIGN-IN THAT NAMES THE TRANSACTION SERVICE is the account's own: what
+// the tools and the dock's own code sign. Its token says `transact` in
+// full: an own token is told by what it says, never by a member that is
+// missing.
+//
+// Before the member: no app.
+// FAULT: `/login` writes no app into the token.
+TEST_CASE("A sign-in that names the transaction service gives a token whose app is transact")
+{
+   SignIns    f;
+   auto&      t     = f.t;
+   const auto token = t.login(f.alice, Transact::service);
+
+   const auto says = saidBy(t, token);
+   CHECK(says.sub == f.alice);
+   CHECK(says.app == std::optional{Transact::service});
+   CHECK(textOf(t, token).find("\"app\":\"transact\"") != std::string::npos);
+
+   const auto session = answered(t, {bearer(token)});
+   CHECK(session.user == std::optional{f.alice});
+   CHECK(session.app == std::optional{Transact::service});
+}
+
+// A TOKEN A SERVICE HAS MADE FOR ITSELF (`login`, and `loginFor`, which
+// names how long it lasts) is the sender's own: its app is `transact`.
+// For a service of the node, which has no account (x-admin has both
+// actions make the token its admin is signed in with), and for a service
+// that has one.
+//
+// Before the member: no app.
+// FAULT: `login` writes no app into the token (and the same in `loginFor`).
+TEST_CASE("A token a service has made for itself says the app transact")
+{
+   SignIns             f;
+   auto&               t = f.t;
+   const AccountNumber admin{"x-admin"};
+
+   const auto token = tokenMadeFor(t, admin);
+   CHECK(saidBy(t, token).sub == admin);
+   CHECK(saidBy(t, token).app == std::optional{Transact::service});
+   const auto session = answered(t, {bearer(token)});
+   CHECK(session.user == std::optional{admin});
+   CHECK(session.app == std::optional{Transact::service});
+
+   // The one that lasts a time the caller names
+   transactor<RTransact> asked{admin, RTransact::service};
+   const Action          forATime = asked.loginFor("psibase.io", 600);
+   const auto            packed   = answerTo(t, forATime);
+   const auto            issued   = psio::from_pssz<IssuedLogin>(packed);
+   CHECK(saidBy(t, issued.token).sub == admin);
+   CHECK(saidBy(t, issued.token).app == std::optional{Transact::service});
+   CHECK(answered(t, {bearer(issued.token)}).app == std::optional{Transact::service});
+
+   // A service that has an account
+   const auto services = tokenMadeFor(t, f.getUser);
+   CHECK(saidBy(t, services).sub == f.getUser);
+   CHECK(saidBy(t, services).app == std::optional{Transact::service});
+}
+
+// A TOKEN THAT NAMES NO ACCOUNT NAMES NO APP: a guest's, and the token of
+// a browser nobody is signed in on. The lookup says none for a guest.
+//
+// This case passes before the member and after it.
+// FAULT: the guest's door writes `transact` into the token.
+TEST_CASE("A guest's token and a browser's say no app")
+{
+   SignIns f;
+   auto&   t = f.t;
+
+   // A guest signs in, under a key no account has
+   const auto              guestKeys = newKeys();
+   const auto&             spki      = guestKeys.first.data;
+   const std::vector<char> key(spki.begin(), spki.end());
+   const auto              until   = tenMinutesOn() - 540;
+   const auto              message = "psibase guest login\npsibase.io\n" + std::to_string(until);
+   const auto              proof   = sign(guestKeys.second, sha256(message.data(), message.size()));
+   const auto              signedIn =
+       t.post(Transact::service, "/guest-login",
+              JsonBody{GuestSignIn{key, until, std::vector<char>(proof.begin(), proof.end())}});
+   INFO(replyText(signedIn));
+   REQUIRE(static_cast<int>(signedIn.status) == 200);
+   const auto guest = psio::from_json<GuestSignedIn>(replyText(signedIn));
+   REQUIRE(!guest.guest.empty());
+
+   const auto says = saidBy(t, guest.access_token);
+   CHECK(says.gst == guest.guest);
+   CHECK(!says.app.has_value());
+   CHECK(textOf(t, guest.access_token).find("\"app\":\"") == std::string::npos);
+   const auto session = answered(t, {bearer(guest.access_token)});
+   CHECK(session.guest == guest.guest);
+   CHECK(!session.user.has_value());
+   CHECK(!session.app.has_value());
+
+   // The token of a browser nobody is signed in on
+   transactor<RTransact> asked{HttpServer::service, RTransact::service};
+   const Action          forABrowser = asked.newAnonToken("psibase.io");
+   const auto            packed      = answerTo(t, forABrowser);
+   const auto            browsers    = psio::from_pssz<std::string>(packed);
+   CHECK(saidBy(t, browsers).anon.size() == 32);
+   CHECK(!saidBy(t, browsers).app.has_value());
+   CHECK(textOf(t, browsers).find("\"app\":\"") == std::string::npos);
+}
+
+// THE LOOKUP'S ANSWER IS THESE BYTES. Every reader of the answer is
+// handed its packed bytes; the C++ readers take them by the declaration
+// in RTransact.hpp, and x-notify, which is written in Rust, by a copy of
+// that declaration (packages/local/XNotify/service/src/lib.rs). THE SAME
+// THREE STRINGS are in that service's host tests (src/host_tests.rs),
+// which hold the copy to them: a member added here and not there, or put
+// elsewhere than last, is told by one of the two.
+//
+// Before the member: the first and the third ended where `bearer` ends.
+// FAULT: the lookup leaves the app of the session's token out of its
+// answer.
+TEST_CASE("The lookup's answer is packed as the bytes the Rust copy of it is held to")
+{
+   SignIns    f;
+   auto&      t       = f.t;
+   const auto atAnApp = t.login(f.alice, f.getUser);
+   const auto own     = t.login(f.alice, Transact::service);
+
+   // alice by a token made for the app `get-user`, with the visitor's
+   // cookie of the same token
+   CHECK(hexOf(lookupBytes(t, {bearer(atAnApp), visitorCookie(atAnApp)})) ==
+         "15000000150000001d0000001d0000002200000001220000"
+         "0000000000008f1709616c6963650000009149d7fe54");
+   // Nobody
+   CHECK(hexOf(lookupBytes(t, {})) == "110000001100000011000000110000001100000000");
+   // alice by her own token: its app is `transact`
+   CHECK(hexOf(lookupBytes(t, {bearer(own)})) ==
+         "15000000150000001d0000001d0000001d000000011d0000"
+         "0000000000008f1709000000b8f5f1d21f");
 }
 
 // What a signer reads before it signs (doc/consensus/claims.md, section
