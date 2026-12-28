@@ -489,12 +489,21 @@ impl StoreOutcome {
 /// in. The validator is the code file that `psibase.json` gives `"+255"`
 /// ([VALIDATOR_SUB]); `code` is the folder's code files, as [deploy] is
 /// given them. None: the folder has no validator, and nothing is said.
+///
+/// A claim names the code that checks it by the hash of that code, and
+/// any stored code may be named: no flag, and nothing more for a deploy
+/// to do (doc/consensus/claims.md, section 5 and "Uploading verify
+/// code"). So the note says the hash, which is what a claim's `verifier`
+/// holds: the one the chain keeps the file's code under
+/// ([deployed_code_hash]), as a code's hash is written everywhere, its
+/// 32 bytes as 64 hex digits in lower case.
 pub fn validator_note(account: AccountNumber, code: &[CodeState]) -> Option<String> {
     let validator = code.iter().find(|file| file.sub == VALIDATOR_SUB)?;
     Some(format!(
-        "{} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
+        "{} is now the code of {}. A claim names it by the hash of its code (the claim's verifier): {}",
         validator.name,
-        code_account(account, VALIDATOR_SUB)
+        code_account(account, VALIDATOR_SUB),
+        files_format::hex(&validator.hash)
     ))
 }
 
