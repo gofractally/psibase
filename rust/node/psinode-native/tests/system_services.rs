@@ -13575,18 +13575,14 @@ fn auth_delg_passes_the_gateway_facts_on_to_the_owners_service() {
 // calls the two actions with a gateway yet, so they are sent here as a
 // node sends them.
 
-/// The record, member for member as Transact declares it (`Gateway`): it
-/// packs the same.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
-#[allow(non_snake_case)]
-struct ToldByGateway {
-    signedIn: Option<AccountNumber>,
-}
+/// The record of what a gateway tells, as the library every caller links
+/// declares it
+use psibase::services::transact::Gateway;
 
 /// A gateway that tells whose sign-in a request carries: nobody's, or that
 /// of `signed_in`. (No gateway is `None` in its place.)
-fn gateway_told(signed_in: Option<&str>) -> Option<ToldByGateway> {
-    Some(ToldByGateway {
+fn gateway_told(signed_in: Option<&str>) -> Option<Gateway> {
+    Some(Gateway {
         signedIn: signed_in.map(account),
     })
 }
@@ -13617,7 +13613,7 @@ fn no_authority_for(sender: &str) -> String {
 fn first_auth_checked(
     chain: &mut Chain,
     actions: Vec<Action>,
-    gateway: Option<ToldByGateway>,
+    gateway: Option<Gateway>,
 ) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
     let transaction = Transaction {
         tapos: tapos_of(chain, 5),
@@ -13636,7 +13632,7 @@ fn first_auth_checked(
 fn tried(
     chain: &mut Chain,
     actions: Vec<Action>,
-    gateway: Option<ToldByGateway>,
+    gateway: Option<Gateway>,
 ) -> (psibase::TransactionTrace, Result<(), String>) {
     let trx = signed(tapos_of(chain, 5), actions);
     let bc = chain.block();
@@ -13683,7 +13679,7 @@ fn transact_tells_the_first_senders_auth_service_what_a_gateway_told_it() {
     // (a caller that names no gateway sends the two arguments it sent)
     let two = (psibase::Checksum256::default(), Transaction::default());
     assert_eq!(
-        psio::to_pssz(&(two.0, two.1.clone(), None::<ToldByGateway>)),
+        psio::to_pssz(&(two.0, two.1.clone(), None::<Gateway>)),
         psio::to_pssz(&two)
     );
 
