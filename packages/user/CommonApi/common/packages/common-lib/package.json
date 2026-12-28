@@ -43,7 +43,6 @@
         },
         "./tapos": {
             "import": "./dist/tapos.js",
-            "types": "./dist/tapos.d.ts",
             "default": "./dist/tapos.js"
         },
         "./prompts": {
