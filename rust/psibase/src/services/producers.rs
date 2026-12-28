@@ -116,14 +116,14 @@ pub enum Change {
     ///
     /// WHAT KEEPS IT FROZEN: the accounts service refuses to set the
     /// auth service of an account it has as frozen ("account ... is
-    /// frozen: its auth service cannot be set"), whoever sends as the
-    /// account: its own code, which still runs, or the primary account
-    /// of a numbered sub-account, which acts as it unasked. So the
-    /// account keeps `auth-none` until an `Unfreeze` is decided, and
-    /// that decision is the only way back. A second `Freeze` of it is
-    /// never needed, and is refused as what it is ("... is frozen
-    /// already"). The check after the freeze, above, stays as a guard:
-    /// with that rule in the accounts service nothing reaches it.
+    /// frozen: its auth service cannot be set"), whoever sends as it:
+    /// its own code, its primary account or the account `auth-none`.
+    /// The way back is that service's `unfreeze`, taken from the sender
+    /// `accounts` alone: a decided `Unfreeze` is the producers' road to
+    /// it, and whoever else sends as `accounts` has one too. A second
+    /// `Freeze` is never needed, and is refused as what it is ("... is
+    /// frozen already"). The check after the freeze, above, stays as a
+    /// guard: with that rule in accounts nothing reaches it.
     Freeze(AccountNumber),
     /// 12: a frozen account is unfrozen.
     Unfreeze(AccountNumber),

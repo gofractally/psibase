@@ -4375,7 +4375,10 @@ fn the_account_to_freeze_is_not_told_before_the_vote_carries(
 /// S40. A FROZEN ACCOUNT GETS NO AUTH SERVICE BACK BUT BY AN UNFREEZE
 /// (the second reading, B1). The accounts service refuses `setAuthServ`
 /// sent as an account it has as frozen, so what a `Freeze` made stays
-/// made until the producers decide an `Unfreeze`.
+/// made until that service's `unfreeze`, which it takes from the sender
+/// `accounts` and from nobody else. A decided `Unfreeze` is the
+/// producers' road to it, and the one this test takes; whoever else
+/// sends as `accounts` has one too.
 ///
 /// The road that was open, whole: X has a numbered sub-account, which a
 /// decision freezes; X, which runs any action as its sub-account
@@ -4421,8 +4424,8 @@ fn a_frozen_account_gets_no_auth_service_back(chain: psibase::Chain) -> Result<(
     // A second freeze is not needed, and is refused as that.
     propose(&chain, A, Change::Freeze(sub)).match_error("xavier+1 is frozen already")?;
 
-    // The way back is the producers' decision; after it the call that
-    // was refused is taken.
+    // The producers' way back, a decided `Unfreeze`; after it the call
+    // that was refused is taken.
     decide(&chain, Change::Unfreeze(sub))?;
     assert_eq!(auth_service_of(&chain, sub), was);
     assert_eq!(frozen(&chain, sub), None);
