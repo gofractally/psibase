@@ -677,7 +677,6 @@ LISTED = together(
         packages/local/XKeys/include/services/local/VaultSign.hpp
         packages/local/XKeys/src/XKeys.cpp
         packages/local/XSignup/src/XSignup.cpp
-        packages/system/Transact/src/RTransact.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
         doc/verify-sig/diff/gen_cases.cpp

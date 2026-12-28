@@ -3828,12 +3828,12 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       // The key is one no service has stored. What checks its signature is
       // the code that this account of the table of verifiers holds NOW,
       // where the account is a verifier of this chain (psibase/checker.hpp,
-      // checkerId): the id is read from the chain's state while this
-      // request is answered, and no id is taken from the request. The node
+      // checkerHash): the hash is read from the chain's state while this
+      // request is answered, and none is taken from the request. The node
       // runs that code as it runs the code of a transaction's claim, and
       // only its `true` is a yes: an abort, no value and every other value
       // are a no (doc/consensus/claims-build.md, 3.5).
-      const auto checker = checkerId(verifier);
+      const auto checker = checkerHash(verifier);
       if (!checker)
          return make400("That service holds no code this chain runs to check a key");
       check(checkerAccepts(*checker, sha256(message.data(), message.size()), data.key, data.sig),
@@ -3974,13 +3974,14 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          {
             return make400("Login failed");
          }
-         // THEN EACH CLAIM'S PROOF, by the code the claim's 8 bytes name: an
-         // id (doc/consensus/claims-build.md, 3.2), never an account. The
-         // node runs that code as it runs the code of a transaction's claim,
-         // and only its `true` is a yes: an abort, no value and every other
-         // value are a no. An id of 8 zero bytes and an id no code of this
-         // chain has are the node's to refuse, in its words for a
-         // transaction's claim, and end the request.
+         // THEN EACH CLAIM'S PROOF, by the code the claim's 32 bytes name:
+         // the hash of the code as it is stored (doc/consensus/
+         // claims-build.md, H.2), never an account. The node runs that code
+         // as it runs the code of a transaction's claim, and only its `true`
+         // is a yes: an abort, no value and every other value are a no. A
+         // hash of 32 zero bytes and a hash no code of this chain has are
+         // the node's to refuse, in its words for a transaction's claim, and
+         // end the request.
          //
          // A sign-in names no block and is never put in one: its keys
          // signed the hash with 32 zero bytes in the block's place.
@@ -3988,7 +3989,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          for (std::size_t i = 0; i < trx.proofs.size(); ++i)
          {
             const Claim claim = claims[i].unpack();
-            check(checkerAccepts(claimedCodeId(claim), signedFor, claim.rawData, trx.proofs[i]),
+            check(checkerAccepts(claim.verifier, signedFor, claim.rawData, trx.proofs[i]),
                   "the claim's code did not accept the proof");
          }
          // Once: after everything else has been checked, so that a login
