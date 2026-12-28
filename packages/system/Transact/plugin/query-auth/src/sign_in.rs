@@ -15,10 +15,10 @@ use crate::packed_claim;
 use psibase::{AccountNumber, Claim, SigningHead, Tapos, TimePointSec, Transaction, NO_BLOCK_ID};
 
 /// The sign-in's claims: the one the user's auth plugin handed in, packed
-/// with the id of the code that checks it as it came (`packed_claim::of`);
-/// none where the plugin gave none. A claim whose checker is not an id
-/// gives no claims at all, and the reason: the sign-in is not made without
-/// it.
+/// with the hash of the code that checks it as it came
+/// (`packed_claim::of`); none where the plugin gave none. A claim whose
+/// checker is no whole hash gives no claims at all, and the reason: the
+/// sign-in is not made without it.
 pub fn claims(handed: Option<HandedClaim>) -> Result<Vec<Claim>, String> {
     Ok(handed
         .map(packed_claim::of)

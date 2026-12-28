@@ -24,11 +24,11 @@ fn sign_with_claim(claim: &psibase::Claim, tx_hash: &[u8]) -> Result<Vec<u8>, Ho
 /// one; those added with `add-signature`; those of the evidence.
 ///
 /// The user's comes from the auth plugin as the plugins' record, with the
-/// id of the code that checks it, and is packed here with that id as it
-/// came (`packed_claim::of`). Where its checker is not an id there are no
-/// claims at all, and the reason: no transaction is made without it. The
-/// others were packed when they were added and leave as they were kept:
-/// nothing here makes a claim's id, or reads one as an account.
+/// hash of the code that checks it, and is packed here with that hash as
+/// it came (`packed_claim::of`). Where its checker is no whole hash there
+/// are no claims at all, and the reason: no transaction is made without
+/// it. The others were packed when they were added and leave as they were
+/// kept: nothing here makes a claim's checker, or reads one as an account.
 pub fn transaction_claims(
     user: Option<Claim>,
     extra: &[psibase::Claim],

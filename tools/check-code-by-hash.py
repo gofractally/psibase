@@ -512,10 +512,6 @@ LISTED = together(
         packages/system/MultiAuth/plugin/src/lib.rs
         packages/system/MultiAuth/plugin/src/logic.rs
         packages/system/MultiAuth/plugin/tests/logic.rs
-        packages/system/Transact/plugin/admin/src/helpers.rs
-        packages/system/Transact/plugin/query-auth/src/sign_in.rs
-        packages/system/Transact/plugin/shared/packed_claim.rs
-        packages/system/Transact/plugin/transact/src/lib.rs
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
@@ -579,9 +575,6 @@ LISTED = together(
         packages/system/MultiAuth/client-plugin/api/src/lib.rs
         packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
         packages/system/MultiAuth/plugin/wit/world.wit
-        packages/system/Transact/plugin/query-auth/src/lib.rs
-        packages/system/Transact/plugin/query-auth/wit/impl.wit
-        packages/system/Transact/plugin/transact/wit/world.wit
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psizam/tests/claim_code.rs

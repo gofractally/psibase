@@ -1,49 +1,42 @@
 //! A CLAIM, as a plugin of Transact takes it and packs it
 //! (gofractally/psibase#3275, `doc/consensus/claims-build.md`, section 3.4).
 //!
-//! A claim says what checks its proof by the id of that CODE: 8 bytes, the
-//! first 8 of the code's hash. Not by an account. The plugins' record
-//! (`host:types/types.claim`) carries those bytes as `checker`, and whoever
-//! made the record has read them: an auth service's plugin from the
-//! account's record or from the chain's list of checkers, the host for a
-//! proof an app attaches. Here they are taken as they come and packed as
+//! A claim says what checks its proof by the WHOLE HASH of that code: 32
+//! bytes. Not by an account, and not by a part of the hash. The plugins'
+//! record (`host:types/types.claim`) carries those bytes as `checker`, and
+//! whoever made the record has read them: an auth service's plugin from
+//! the account's record or from the chain's list of checkers, the host for
+//! a proof an app attaches. Here they are taken as they come and packed as
 //! they are.
 //!
-//! NOTHING HERE MAKES AN ID. No name is turned into one, and no id is read
-//! or shown as an account's name: 8 bytes that happen to spell a name are
-//! still 8 bytes.
+//! NOTHING HERE MAKES A HASH. No name is turned into one, and no hash is
+//! read or shown as an account's name: bytes that happen to spell a name
+//! are still bytes of a hash.
 //!
 //! Nothing here calls the host.
 
 use crate::bindings::host::types::types::Claim;
 
-/// What is said of a claim whose `checker` is not an id. Each plugin puts
-/// it into its own sentence.
-pub fn not_an_id(length: usize) -> String {
-    format!("the claim's checker is not the 8 bytes of its code's id (its length is {length})")
+/// What is said of a claim whose `checker` is no whole hash. Each plugin
+/// puts it into its own sentence.
+pub fn not_a_hash(length: usize) -> String {
+    format!("the claim's checker is not the 32 bytes of its code's hash (its length is {length})")
 }
 
 /// The packed claim of `claim`, or why there is none.
 ///
-/// A `checker` that is not exactly 8 bytes is refused: it is not cut, not
+/// A `checker` that is not exactly 32 bytes is refused: it is not cut, not
 /// filled up and not read as text. The key's bytes (`raw-data`) are not
 /// looked at.
 pub fn of(claim: Claim) -> Result<psibase::Claim, String> {
-    let id: psibase::CodeId = claim
+    let hash: psibase::Checksum256 = claim
         .checker
         .as_slice()
         .try_into()
-        .map_err(|_| not_an_id(claim.checker.len()))?;
-    Ok(psibase::Claim {
-        // THE 8 BYTES ENTER THE PACKED CLAIM HERE, as they are. The
-        // library's record still calls its first member `service` and
-        // types it as an account's number: 64 bits, packed least
-        // significant byte first. Read as such a number the id's bytes are
-        // packed in the order they came in. It is NOT an account: nothing
-        // may parse it from a name or print it as one.
-        service: psibase::AccountNumber::new(u64::from_le_bytes(id)),
-        rawData: claim.raw_data,
-    })
+        .map_err(|_| not_a_hash(claim.checker.len()))?;
+    // THE 32 BYTES ENTER THE PACKED CLAIM HERE, as they are, through the
+    // library's one maker of a key's claim.
+    Ok(psibase::key_claim(&hash, &claim.raw_data))
 }
 
 #[cfg(test)]

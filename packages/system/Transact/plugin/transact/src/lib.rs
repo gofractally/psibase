@@ -91,9 +91,9 @@ fn action_account(name: &str) -> Result<psibase::AccountNumber, HostTypes::Error
 }
 
 // WHAT IS KEPT OF A CLAIM a caller handed in (`add-signature`,
-// `add-evidence`): the claim packed with the id of the code that checks it
-// (`checker`, 8 bytes) as it came, and its data as it came
-// (`packed_claim::of`). A checker that is not 8 bytes is the caller's
+// `add-evidence`): the claim packed with the hash of the code that checks
+// it (`checker`, all 32 bytes) as it came, and its data as it came
+// (`packed_claim::of`). A checker of any other length is the caller's
 // error, said in words, and no claim. Nothing here knows a checker by an
 // account's name.
 fn taken(claim: Claim) -> Result<psibase::Claim, HostTypes::Error> {
