@@ -719,32 +719,81 @@ impl Driver {
     ///   sign-in was given: the plugin is told, no second sign-in is made
     ///   for it, and THE RENEWAL DID NOT HELP ([`Driver::did_not_help`]):
     ///   the one that gave the token this send carried.
+    ///
+    /// The rule itself is [`Driver::answered`]; here the answer ends the
+    /// call.
     pub(super) fn read_answered(
         &mut self,
         call: HostCall,
         carried: Option<String>,
         result: Result<Vec<u8>>,
     ) {
+        if let Some((call, answer)) = self.answered(call, carried, result) {
+            self.done(call.id, Ok(answer))
+        }
+    }
+
+    /// THE REQUEST FOR A SERVICE'S DOOR, made for a plugin's call that
+    /// waited to learn how its service takes a query, HAS ITS ANSWER
+    /// ([`Msg::Door`]). It is a request of the host's as a read is, and
+    /// goes by a read's rule ([`Driver::answered`]). `carried`: the token
+    /// it went with.
+    ///
+    /// Answered: THE CALL GOES ON WITH THE DOOR IT WAS GIVEN, ONCE, where
+    /// its asker still waits for it. Refused because of the sign-in (at
+    /// the door: a refusal with the node's sign, `Node::door`): the
+    /// sign-in is renewed and the call made again, which asks the door
+    /// again with the token held then; refused so once more, the plugin
+    /// is told in a read's words and the door is not asked a third time.
+    /// A request that failed: told as a read's is.
+    pub(super) fn door_answered(
+        &mut self,
+        call: HostCall,
+        carried: Option<String>,
+        result: Result<crate::pql::Door>,
+    ) {
+        if let Some((call, door)) = self.answered(call, carried, result) {
+            // Still wanted (its asker may have ended meanwhile)?
+            if self.broker.is_open(call.id) {
+                self.plugin_asks(call, Some(door));
+            }
+        }
+    }
+
+    /// THE RULE OF [`Driver::read_answered`], for whatever a request the
+    /// host made for a plugin's call came to: a read's answer, which ends
+    /// the call; or how the call's service takes a query, with which the
+    /// call goes on ([`Driver::door_answered`]). ANSWERED: the call and
+    /// the answer, for the caller to go on with; what the answer says of
+    /// a token is noted here. Otherwise none: the plugin was told, or the
+    /// call is with the renewal.
+    fn answered<T>(
+        &mut self,
+        call: HostCall,
+        carried: Option<String>,
+        result: Result<T>,
+    ) -> Option<(HostCall, T)> {
         let again = self.renewal.again.remove(&call.id);
-        let of_the_sign_in = result
-            .as_ref()
-            .err()
-            .and_then(|error| error.downcast_ref::<QueryRefused>())
-            .is_some_and(QueryRefused::of_the_sign_in);
-        if !of_the_sign_in {
-            if result.is_ok() {
+        let error = match result {
+            Ok(answer) => {
                 self.taken(again, &carried);
+                return Some((call, answer));
             }
-            return self.done(call.id, result.map_err(told_the_plugin));
-        }
-        match again {
-            None => self.not_taken(Sent::Read(call), carried, false),
-            Some(Again::TheFiles) => self.not_taken(Sent::Read(call), carried, true),
-            Some(Again::OurOwn) => {
+            Err(error) => error,
+        };
+        let of_the_sign_in = error
+            .downcast_ref::<QueryRefused>()
+            .is_some_and(QueryRefused::of_the_sign_in);
+        match (of_the_sign_in, again) {
+            (false, _) => self.done(call.id, Err(told_the_plugin(error))),
+            (true, None) => self.not_taken(Sent::Read(call), carried, false),
+            (true, Some(Again::TheFiles)) => self.not_taken(Sent::Read(call), carried, true),
+            (true, Some(Again::OurOwn)) => {
                 self.did_not_help(carried);
-                self.done(call.id, result.map_err(told_the_plugin))
+                self.done(call.id, Err(told_the_plugin(error)))
             }
         }
+        None
     }
 
     /// A PUSHED TRANSACTION HAS THE NODE'S ANSWER ([`Msg::Pushed`]).
@@ -4771,6 +4820,9 @@ mod tests {
         /// What the node got, in the order it came, each with its
         /// connection (0: the first a client opened).
         got: std::sync::Arc<std::sync::Mutex<Vec<(usize, Got)>>>,
+        /// Where at its service each query went (the door there), in the
+        /// order the node got them.
+        went_to: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         /// What the test said of the node's next queries.
         next: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<(u16, &'static str)>>>,
         /// What the test has the node say on the connection that lives.
@@ -4798,6 +4850,12 @@ mod tests {
                 Some((connection, sub, token))
             });
             queries.collect()
+        }
+
+        /// Where at its service each query went, in the order the node got
+        /// them.
+        fn went_to(&self) -> Vec<String> {
+            self.went_to.lock().unwrap().clone()
         }
 
         /// THE NEXT QUERIES THE NODE GETS, in the order it gets them, are
@@ -4856,6 +4914,7 @@ mod tests {
         let (say, mut said) = tokio::sync::mpsc::unbounded_channel::<Message>();
         let node = Sockets {
             got: Default::default(),
+            went_to: Default::default(),
             next: Default::default(),
             say,
             hold: Default::default(),
@@ -4863,6 +4922,7 @@ mod tests {
         };
         let (got, next, takes) = (node.got.clone(), node.next.clone(), takes.clone());
         let (hold, judge) = (node.hold.clone(), node.judge.clone());
+        let went_to = node.went_to.clone();
         tokio::spawn(async move {
             let mut connection = 0;
             while let Some(mut socket) = sockets.recv().await {
@@ -4902,6 +4962,9 @@ mod tests {
                         None => Got::Other,
                     };
                     got.lock().unwrap().push((connection, what));
+                    if let Some(door) = events::tests::where_its_query_goes(&message) {
+                        went_to.lock().unwrap().push(door);
+                    }
                     // (A first message the test has the node hold: the node
                     // has it, and judges it when the test says.)
                     let held = hello && *hold.lock().unwrap() == Some(connection);
@@ -9482,6 +9545,231 @@ mod tests {
         assert_eq!(
             (held, what_it_was_told(&plugin, 1), node.queries(), banks),
             (true, vec![], vec![asked(1, OLD)], vec![the_first_answer()])
+        );
+    }
+
+    /// A DOOR THE NODE REFUSES WITH ITS SIGN that the token was passed
+    /// over ([`THE_SIGN`]): 401, as it answers a read whose token it does
+    /// not take.
+    const DOOR_401_WITH_THE_SIGN: Then = Then::Says("401 Unauthorized", true, b"sign-in required");
+
+    /// A door answered with shop's schema for pql (the schema of the pql
+    /// tests' service), with the node's sign (`sign`) or without.
+    fn a_schema(sign: bool) -> Then {
+        static SCHEMA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        Then::Says(
+            "200 OK",
+            sign,
+            SCHEMA.get_or_init(crate::pql::tests::schema_of_root),
+        )
+    }
+
+    /// Shop's plugin subscribes to a query that schema has, in GraphQL
+    /// text, as its request `number`.
+    fn subscribes_to_a_thing(driver: &mut Driver, plugin: &Fake, number: u64) {
+        let query = host::Query {
+            content_type: host::GRAPHQL.to_string(),
+            body: b"{ thing(id: 7) { id } }".to_vec(),
+        };
+        asks_host(driver, plugin, "shop", None, number, "subscribe", &(query,));
+    }
+
+    /// The tokens the requests for a service's door carried, in the order
+    /// the node got them.
+    fn the_doors_were_asked_with(played: &Played) -> Vec<Option<String>> {
+        let requests = played.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| the_line_of(request) == DOOR_LINE)
+            .map(|request| the_token_sent(request))
+            .collect()
+    }
+
+    /// THE DRIVER RUNS UNTIL THE NODE GOT A QUERY ON AN EVENT SOCKET, or
+    /// the plugin's subscription `number` was told something, OR UNTIL THE
+    /// NODE GOT MORE sign-ins or more requests for a door than `most`
+    /// allows (sign-ins, doors): then it ends at once.
+    async fn until_asked_or_told(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        played: &Played,
+        node: &Sockets,
+        most: (usize, usize),
+    ) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while node.queries().is_empty()
+            && plugin.replies(number).is_empty()
+            && sign_ins(played) <= most.0
+            && count(&played.lines, DOOR_LINE) <= most.1
+            && Instant::now() < end
+        {
+            driver.step(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// What a test has of a subscription once the node got its query on an
+    /// event socket: how many sign-ins the node got, the tokens its doors
+    /// were asked with, the queries on its event sockets, and where at
+    /// its service each went.
+    type Asked = (
+        usize,
+        Vec<Option<String>>,
+        Vec<(usize, u32, Option<String>)>,
+        Vec<String>,
+    );
+
+    /// SHOP'S PLUGIN SUBSCRIBES to a query shop's schema has, as its
+    /// request 1, and the driver runs until the node got a query on an
+    /// event socket ([`until_asked_or_told`]: at most one sign-in and two
+    /// requests for a door).
+    async fn asked_at_the_door(
+        driver: &mut Driver,
+        plugin: &Fake,
+        played: &Played,
+        node: &Sockets,
+    ) -> Asked {
+        subscribes_to_a_thing(driver, plugin, 1);
+        until_asked_or_told(driver, plugin, 1, played, node, (1, 2)).await;
+        (
+            sign_ins(played),
+            the_doors_were_asked_with(played),
+            node.queries(),
+            node.went_to(),
+        )
+    }
+
+    /// A DOOR REFUSED WITH THE NODE'S SIGN IS THE SIGN-IN'S: RENEWED ONCE,
+    /// AND THE DOOR ASKED AGAIN. Shop's door is not known; the node no
+    /// longer takes the session's token and refuses the door WITH ITS
+    /// SIGN, 401 or on another status. The host signs in again, ONCE, asks
+    /// the door again with the token the node gave, and is given shop's
+    /// schema: the query goes to the event socket IN THE DOOR'S FORM
+    /// (compiled, to `/pql`), naming that token. THE FAULT: the sign not
+    /// read at the door: "text this time", and the text sent to `/graphql`
+    /// of a service whose door was never learned; or the sign read on a
+    /// 401 alone.
+    #[tokio::test]
+    async fn a_door_refused_with_the_sign_is_asked_again_after_one_renewal_and_the_query_goes_in_its_form(
+    ) {
+        let mut found = Vec::new();
+        for (name, status) in [
+            ("door-sign-401", "401 Unauthorized"),
+            ("door-sign-403", "403 Forbidden"),
+        ] {
+            let takes = Takes::of(&[OLD, GIVEN]);
+            let refused = Then::Says(status, true, b"sign-in required");
+            takes.the_next_doors_go(&[refused, a_schema(false)]);
+            let (mut driver, plugin, _home, played, node) =
+                a_session_with_its_socket(name, false, SignIn::Gives, &takes).await;
+            takes.now(&[GIVEN]);
+            found.push(asked_at_the_door(&mut driver, &plugin, &played, &node).await);
+        }
+        let renewed: Asked = (
+            1,
+            went_with(&[OLD, FIRST_GIVEN]),
+            vec![asked(1, FIRST_GIVEN)],
+            vec!["/pql".to_string()],
+        );
+        assert_eq!(found, [renewed.clone(), renewed]);
+    }
+
+    /// A DOOR ANSWERED WITH ITS SCHEMA AND THE SIGN IS THE DOOR. The node
+    /// gives shop's schema to a request whose token it passed over (200,
+    /// with the sign). The schema is taken (it is the same for everybody)
+    /// and NOTHING IS SIGNED for it: the query goes to the event socket in
+    /// the door's form, naming the token the session holds; what the node
+    /// makes of that token there is that query's own answer. THE FAULT:
+    /// the sign read on a success at the door: a sign-in made before any
+    /// request of the session's own was refused.
+    #[tokio::test]
+    async fn a_door_answered_with_the_sign_and_its_schema_is_the_door_and_nothing_is_signed() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[a_schema(true)]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-200-sign", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        let came = asked_at_the_door(&mut driver, &plugin, &played, &node).await;
+        let taken: Asked = (
+            0,
+            went_with(&[OLD]),
+            vec![asked(1, OLD)],
+            vec!["/pql".to_string()],
+        );
+        assert_eq!(came, taken);
+    }
+
+    /// A DOOR REFUSED WITH THE SIGN ONCE MORE AFTER THE RENEWAL ENDS AS A
+    /// READ DOES. The node answers the door 401 with its sign, and so
+    /// again when the door is asked with the token the sign-in gave. The
+    /// plugin is told that the network no longer takes the sign-in, in a
+    /// read's words; one sign-in was made; the door was asked twice and
+    /// NOT A THIRD TIME; nothing was asked on the event socket. THE FAULT:
+    /// the sign not read at the door, and the query asked as text; or a
+    /// second sign-in made for the same call.
+    #[tokio::test]
+    async fn a_door_refused_with_the_sign_again_after_the_renewal_is_told_as_a_read_and_not_asked_a_third_time(
+    ) {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[DOOR_401_WITH_THE_SIGN; 3]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-sign-twice", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        until_asked_or_told(&mut driver, &plugin, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (
+                what_it_was_told(&plugin, 1),
+                sign_ins(&played),
+                the_doors_were_asked_with(&played),
+                node.queries()
+            ),
+            (
+                vec![Err(NOT_TAKEN.to_string())],
+                1,
+                went_with(&[OLD, FIRST_GIVEN]),
+                vec![]
+            )
+        );
+    }
+
+    /// A DOOR'S REFUSAL IS OF THE TOKEN ITS REQUEST WENT WITH. Shop's door
+    /// is asked with the session's token, which the node no longer takes,
+    /// and the node holds its answer back. Meanwhile a read of the
+    /// plugin's is refused, the host signs in again, once, and the read is
+    /// answered. Then the door's answer comes: 401 with the sign, for the
+    /// token that request carried. That token is the session's no more:
+    /// NOTHING IS SIGNED FOR IT. The call is made again with the token
+    /// held, and the plugin has its first answer: one sign-in in all. THE
+    /// FAULT: the refusal taken as one of the token the session holds when
+    /// the answer comes: the token the sign-in just gave judged, or a
+    /// second sign-in made.
+    #[tokio::test]
+    async fn a_doors_refusal_that_comes_after_anothers_renewal_is_of_the_token_it_went_with() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_with_its_socket("door-sign-late", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let door = the_read_held_back(&mut driver, &mut played).await;
+        let held = door.is_some();
+        reads(&mut driver, &plugin, 2, "query");
+        let read = answered_within(&mut driver, &plugin, 2, &played.lines, (1, 2)).await;
+        if let Some((door, _)) = door {
+            door.answered(says("401 Unauthorized", true, b"sign-in required"))
+                .await
+        }
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (held, read, shops, sign_ins(&played), node.queries()),
+            (
+                true,
+                Ok(psio::to_pssz(&ANSWER.to_vec())),
+                vec![the_first_answer()],
+                1,
+                vec![asked(1, FIRST_GIVEN)]
+            )
         );
     }
 }

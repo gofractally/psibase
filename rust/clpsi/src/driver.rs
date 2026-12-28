@@ -257,12 +257,16 @@ pub enum Msg {
     /// A subscription that was held back is due.
     Subscribe(events::Command),
     /// A plugin's call that waited to learn how its service takes a
-    /// query ([`crate::pql`]): the service was asked, and this is what
-    /// the request for its door came to. THE CALL GOES ON WITH IT, ONCE:
-    /// a node that refused the question has said nothing of the door, so
-    /// nothing of it is kept, and it is the plugin's next call that asks
-    /// again.
-    DoorKnown(HostCall, crate::pql::Door),
+    /// query ([`crate::pql`]): the request for the service's door has its
+    /// answer, with the token it went with ([`Driver::door_answered`]).
+    /// ANSWERED, THE CALL GOES ON WITH IT, ONCE: a node that refused the
+    /// question with no sign has said nothing of the door, so nothing of
+    /// it is kept, and it is the plugin's next call that asks again.
+    Door {
+        call: HostCall,
+        carried: Option<String>,
+        result: Result<crate::pql::Door>,
+    },
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
     /// A pushed transaction has the node's answer: the transaction as it
@@ -3070,12 +3074,11 @@ impl Driver {
                     self.module_changed(&app, &file);
                 }
             }
-            Msg::DoorKnown(call, door) => {
-                // Still wanted (its asker may have ended meanwhile)?
-                if self.broker.is_open(call.id) {
-                    self.plugin_asks(call, Some(door));
-                }
-            }
+            Msg::Door {
+                call,
+                carried,
+                result,
+            } => self.door_answered(call, carried, result),
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
@@ -3312,7 +3315,7 @@ impl Driver {
 
     /// A plugin's call is made, and where it cannot be the plugin is told
     /// why. `door`: how the call's service takes a query, where the host
-    /// asked the service that for this call ([`Msg::DoorKnown`]).
+    /// asked the service that for this call ([`Msg::Door`]).
     fn plugin_asks(&mut self, call: HostCall, door: Option<crate::pql::Door>) {
         let id = call.id;
         if let Err(error) = self.plugin_call(call, door) {
@@ -3456,7 +3459,7 @@ impl Driver {
     }
 
     /// `door`: what a call that waited for its service's door was given
-    /// ([`Msg::DoorKnown`]); used for that call, and kept nowhere.
+    /// ([`Msg::Door`]); used for that call, and kept nowhere.
     fn plugin_call(&mut self, call: HostCall, door: Option<crate::pql::Door>) -> Result<()> {
         let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
         let id = call.id;
@@ -3560,18 +3563,22 @@ impl Driver {
                     // is asked (once a session), and the call made then
                     // WITH WHAT THAT REQUEST CAME TO, whatever it is: the
                     // door is asked once for a call.
-                    // THAT REQUEST IS THE HOST'S OWN: where it fails as a
-                    // request the plugin is told as a read's failed
-                    // request is, by the same rule ([`told_the_plugin`]).
-                    let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
+                    // THAT REQUEST IS THE HOST'S OWN, MADE AS A READ IS
+                    // (with the read's client: the token it went with is
+                    // known when its answer comes) AND ANSWERED BY A
+                    // READ'S RULE ([`Driver::door_answered`]): where it
+                    // fails as a request the plugin is told as a read's
+                    // failed request is ([`told_the_plugin`]), and where
+                    // the node refuses it with its sign the sign-in is
+                    // renewed, once.
+                    let (node, tx, call) = (self.a_reads_client(), self.tx.clone(), call.clone());
                     tokio::spawn(async move {
-                        let _ = match node.door(&call.app).await {
-                            Ok((door, _)) => tx.send(Msg::DoorKnown(call, door)),
-                            Err(error) => tx.send(Msg::Done {
-                                id,
-                                result: Err(told_the_plugin(error)),
-                            }),
-                        };
+                        let result = node.door(&call.app).await.map(|(door, _)| door);
+                        let _ = tx.send(Msg::Door {
+                            call,
+                            carried: node.token.get(),
+                            result,
+                        });
                     });
                     return Ok(());
                 }

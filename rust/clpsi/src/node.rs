@@ -940,7 +940,9 @@ impl Node {
     /// How `service` takes a query, asked of it once: its `/pql-schema` is
     /// a schema, or it has none (not found, or a file that is no schema)
     /// and takes text. Whether it was asked just now. A request that did
-    /// not reach the service decides nothing.
+    /// not reach the service decides nothing. Nor does a refusal: with
+    /// the node's sign it is the sign-in's, and the error a read's is
+    /// ([`QueryRefused`]); a 401 or 403 with none is text this time.
     pub async fn door(&self, service: &str) -> Result<(crate::pql::Door, bool)> {
         if let Some(door) = self.doors.known(service) {
             return Ok((door, false));
@@ -953,13 +955,32 @@ impl Node {
             .authorized(self.client.get(self.url(service, "/pql-schema")?))
             .send()
             .await?;
+        let status = reply.status();
+        // A REFUSAL THAT CARRIES THE NODE'S SIGN is the node's word about
+        // the token the request went with, not about the door: the
+        // sign-in's, as a read's is ([`QueryRefused::of_the_sign_in`]).
+        // AT THE DOOR THE SIGN ALONE DECIDES ([`Node::passed_over`]): an
+        // answer with no sign is "text this time" below, and the request
+        // that follows it is classified as every read's is
+        // ([`Node::not_taken`]). A success that came with the sign is
+        // read as every other: a schema is the same for everybody.
+        if !status.is_success() && self.passed_over(&reply) {
+            let body = reply.bytes().await?;
+            return Err(QueryRefused {
+                service: service.to_string(),
+                status,
+                words: query_refused_words(status.as_u16(), &body),
+                not_taken: true,
+            }
+            .into());
+        }
         // A node that refuses this caller the path (a guest, who may ask
         // some services' `/graphql` and nothing else of them) has not
         // said: text this time, and asked again the next.
-        if matches!(reply.status().as_u16(), 401 | 403) {
+        if matches!(status.as_u16(), 401 | 403) {
             return Ok(crate::pql::Door::Text);
         }
-        let found = reply.status().is_success();
+        let found = status.is_success();
         let bytes = reply.bytes().await?;
         let door = match crate::pql::published(&bytes).filter(|_| found) {
             Some(schema) => crate::pql::Door::Pql(schema),
