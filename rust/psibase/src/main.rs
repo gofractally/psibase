@@ -237,6 +237,10 @@ struct BootArgs {
 
     services: Vec<OsString>,
 
+    /// Seconds to prepare and submit boot transactions after package resolution
+    #[clap(long, value_name = "SECONDS", default_value = "120", value_parser = clap::value_parser!(u32).range(1..=600))]
+    boot_timeout: u32,
+
     /// Configure compression level for boot package file uploads
     /// (1=fastest, 11=most compression)
     #[clap(short = 'z', long, value_name = "LEVEL", default_value = "4", value_parser = clap::value_parser!(u32).range(1..=11))]
@@ -1544,8 +1548,6 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         );
     }
     let client = build_client(&args.node_args).await?;
-    let now_plus_120secs = Utc::now() + Duration::seconds(120);
-    let expiration = TimePointSec::from_chrono_floor(now_plus_120secs).unwrap();
     let mut package_registry = JointRegistry::new();
     let package_names = if args.services.is_empty() {
         vec!["DevDefault".to_string()]
@@ -1570,6 +1572,8 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         Some(key) => psibase::ProducerAccount::HeldByNode(key),
         None => psibase::ProducerAccount::of_key(&args.account_key),
     };
+    let deadline = Utc::now() + Duration::seconds(i64::from(args.boot_timeout));
+    let expiration = TimePointSec::from_chrono_floor(deadline).unwrap();
     let (boot_transactions, groups) = psibase::create_boot_transactions_as(
         &args.block_key,
         producer_account,
@@ -4183,6 +4187,27 @@ mod signing_tests {
         .unwrap_err()
         .to_string();
         assert!(refused.contains("give the key alone"), "{refused}");
+    }
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::{BasicArgs, Command, Parser};
+
+    #[test]
+    fn boot_timeout_is_opt_in_and_bounded() {
+        let parse = |extra: &[&str]| {
+            let args = ["psibase", "boot", "-p", "lab"];
+            let parsed = BasicArgs::try_parse_from(args.iter().chain(extra)).ok()?;
+            let Command::Boot(boot) = parsed.command? else {
+                return None;
+            };
+            Some(boot.boot_timeout)
+        };
+        assert_eq!(parse(&[]), Some(120));
+        assert_eq!(parse(&["--boot-timeout", "420"]), Some(420));
+        assert_eq!(parse(&["--boot-timeout", "0"]), None);
+        assert_eq!(parse(&["--boot-timeout", "601"]), None);
     }
 }
 
