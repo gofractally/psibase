@@ -512,8 +512,6 @@ LISTED = together(
         packages/system/AuthSig/test/vectors/record-pql.json
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
-        tools/roles-demo/roles-demo-check.sh
-        tools/roles-demo/roles-demo.sh
     '''),
     listed(SET, 'Hc', TEXT, '''
         NEXT.md
