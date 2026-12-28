@@ -245,7 +245,8 @@ def taker(name, ask):
 
 
 def findings(build, lines, ask, there, step_of):
-    """Every finding of rules 1 to 3, as text, and a line of what was seen.
+    """Every finding of rules 1 to 3, as text, a line of what was seen, and the sub-builds
+    that would be asked.
 
     build: the build directory, absolute. lines: what `ninja -n -d explain` printed.
     ask(names): what `ninja -t query` says of each, as {name: (the rule that makes it or
@@ -301,7 +302,7 @@ def findings(build, lines, ask, there, step_of):
         summary = (f"ninja lists {count(len(steps), 'step', 'steps')}, none for a reason of its "
                    f"own but {each} ({' '.join(sorted(excused)) or 'none'}); the other steps "
                    'follow from them in a dry run')
-    return found, summary
+    return found, summary, sorted(excused)
 
 
 def configure_findings(written, taken, time_of):
@@ -421,8 +422,8 @@ def check(build, ninja):
         except OSError:
             return None
 
-    found, summary = findings(build, lines, ask,
-                              lambda path: os.path.lexists(os.path.join(build, path)), step_of)
+    found, summary, each = findings(build, lines, ask, lambda path: os.path.lexists(
+        os.path.join(build, path)), step_of)
     written = [line[:-len(': ' + CONFIGURES)] for line in listed
                if line.endswith(': ' + CONFIGURES)]
     more, configured = configure_findings(written, ask(['build.ninja'])['build.ninja'][1],
@@ -439,6 +440,9 @@ def check(build, ninja):
               'each).')
         return 1
     print(f'check-second-build: {summary}. {configured}.')
+    for name, what, why in ASKED_EACH_TIME + TARGETS_ASKED_EACH_TIME:
+        if name in each:
+            print(f'  asked each time: {name}, {what}: {why}')
     return 0
 
 
@@ -620,6 +624,9 @@ def self_test():
     cases.append(('what was seen names the sub-builds that were asked',
                   [] if 'but 2 sub-builds that are asked each time (ComponentParser '
                   'psibase-tester);' in said else [said], 0, ''))
+    each = findings(build, quiet + [unwritten, '[6/6] ' + library], ask, there, step_of)[2]
+    cases.append(('the sub-builds that were asked are told apart from a step with a finding',
+                  [] if each == ['ComponentParser', 'psibase-tester'] else [str(each)], 0, ''))
     # (where every reason comes first, ninja is asked for the step of the first SHOWN only)
     calls = []
     findings(build, [ex(f"output web-apps/P{n}.stamp doesn't exist") for n in range(SHOWN + 5)]
