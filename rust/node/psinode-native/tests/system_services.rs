@@ -7861,12 +7861,12 @@ fn enough_producers_take_a_faulty_billing_service_away_by_one_transaction() {
     // One transaction in a block of its own, with a claim and a good
     // signature of each of these keys: applied, or the refusal. (Its
     // trace is kept until the next one: `last_trace`.)
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     let mut nonce = 0u32;
     let last_trace = std::cell::RefCell::new(None);
     let mut run = |chain: &mut Chain, acts: Vec<Action>, signers: &[&Key]| {
         let mut now = seconds(status(chain).head.unwrap().header.time);
-        let claimed: Vec<(psibase::CodeId, Signs)> =
+        let claimed: Vec<(psibase::Checksum256, Signs)> =
             signers.iter().map(|key| (k1, Signs::K1(key))).collect();
         let (proofs, answers, trace) =
             run_all_claims_traced(chain, &mut now, &mut nonce, acts, &claimed);
@@ -16217,7 +16217,7 @@ fn run_all_claims_traced(
     now: &mut i64,
     nonce: &mut u32,
     acts: Vec<Action>,
-    claimed: &[(psibase::CodeId, Signs)],
+    claimed: &[(psibase::Checksum256, Signs)],
 ) -> (
     Result<(), String>,
     Result<Vec<Vec<u8>>, String>,
