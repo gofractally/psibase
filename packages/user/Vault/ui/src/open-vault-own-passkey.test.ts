@@ -38,6 +38,8 @@ const ID = `${bytesToHex(CHAIN)}:alice`;
 let rows: Map<string, unknown>;
 /** Told the id of each of the vault's rows as it is about to be read. */
 let reads: ((id: string) => void) | undefined;
+/** How many times the vault's own unlock asked for the chain's record of alice (`ownUnlock`). */
+let chainAsked: number;
 let session: typeof import("./session");
 let store: typeof import("./store");
 let ops: typeof import("./passkey/ops");
@@ -54,6 +56,7 @@ beforeEach(async () => {
     vi.resetModules();
     rows = new Map();
     reads = undefined;
+    chainAsked = 0;
     vi.stubGlobal(
         "indexedDB",
         fakeIndexedDBOver(rows, (id) => reads?.(id)),
@@ -126,6 +129,7 @@ const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> |
     const kept = await used(secret, says);
     try {
         return await begun.openOwn(kept, true, async () => {
+            ++chainAsked;
             if (chain === UNREAD) throw new Error("the node did not answer");
             return chain === NO_ACCOUNT ? undefined : chain;
         });
@@ -205,9 +209,9 @@ describe("THE VAULT'S OWN UNLOCK AT AN OPEN VAULT, the passkey used for the vaul
         expect([later, await ownUnlock(OWN, UNREAD), record()!.wrappers.length]).toEqual([{ outcome: "unlocked" }, { outcome: "unlocked" }, 2]);
     });
 
-    it("THE PASSKEY THAT OPENS A WRAPPER IS THE VAULT'S OWN: it needs no word of the chain, and its use is the proof", async () => {
+    it("THE PASSKEY THAT OPENS A WRAPPER IS THE VAULT'S OWN: it needs no word of the chain, the chain is not asked, and its use is the proof", async () => {
         await opened(OWN);
-        expect([await ownUnlock(OWN, UNREAD), record()!.wrappers.length, await proved()]).toEqual([{ outcome: "unlocked" }, 1, true]);
+        expect([await ownUnlock(OWN, UNREAD), record()!.wrappers.length, await proved(), chainAsked]).toEqual([{ outcome: "unlocked" }, 1, true, 0]);
     });
 });
 
