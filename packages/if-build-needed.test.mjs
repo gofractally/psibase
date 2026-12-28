@@ -614,3 +614,23 @@ test('a file that comes to a folder of shared sources while a page is built is n
     assert.match(said, /Rebuilding \(source files changed\):\n +\.\.\/\.\.\/\.\.\/shared-ui\/came-meanwhile\.ts/);
     assert.equal(runPlain(), 2, 'the page was built a second time for one file');
 });
+
+test('the admin page\'s build line builds its crate from the lock file in the tree, and does not write it (--locked)', () => {
+    const page = path.join(here, 'local/XAdmin/ui');
+    const line = JSON.parse(fs.readFileSync(path.join(page, 'package.json'), 'utf-8')).scripts.build;
+    const [, , command] = /^node \S*\/if-build-needed\.mjs (.*?) '(.*)'$/.exec(line) ?? [];
+    // Each step of the line that starts cargo, with the folder it is started in (the line moves by `cd`).
+    let folder = page;
+    const cargo = [];
+    for (const step of (command ?? '').split('&&').map((part) => part.trim())) {
+        if (step.startsWith('cd ')) folder = path.resolve(folder, step.slice(3).trim());
+        else if (/^cargo\b/.test(step)) cargo.push({ step, folder });
+    }
+    assert.ok(cargo.length, `the admin page's build line is not as this test reads it:\n${line}`);
+    for (const { step, folder: startedIn } of cargo) {
+        // The crate's Cargo.lock is a tracked file and a source of the page: a build that may write it changes
+        // the tree it is built from, and builds other versions than the tree names.
+        assert.ok(fs.existsSync(path.join(startedIn, 'Cargo.lock')), `\`${step}\` is started where no Cargo.lock is`);
+        assert.ok(step.split(' ').includes('--locked'), `\`${step}\` may write the crate's Cargo.lock: it does not name --locked`);
+    }
+});
