@@ -338,6 +338,7 @@ TEST_CASE("auth-any: an account is made with its host data in one action")
    DefaultTestChain t;
    auto             alice  = t.from(t.addAccount("alice"_a));
    auto             bob    = t.from(t.addAccount("bob"_a));
+   const auto       taken  = t.addAccount("takenname"_a);
    const auto       none   = std::optional<AccountNumber>{};
    const auto       hosted = "hostedone"_a;
    auto             hostOf = [&](AccountNumber account)
@@ -356,11 +357,13 @@ TEST_CASE("auth-any: an account is made with its host data in one action")
              .failed("no host data: an account made here is left to its host"));
    const std::vector<char> more(AuthAny::maxHostData + 1, 'x');
    CHECK(alice.to<AuthAny>().newAccount(hosted, more).failed("host data is at most 2048 bytes"));
-   CHECK(alice.to<AuthAny>().newAccount(bob.id, bytes("kept")).failed("account already exists"));
+   // (accounts holds a new name to its length before it asks whether the
+   // name is an account, so the name refused here is a long one)
+   CHECK(alice.to<AuthAny>().newAccount(taken, bytes("kept")).failed("account already exists"));
    CHECK(!bob.to<Accounts>().exists(hosted).returnVal());
    CHECK(!hostOf(hosted));
-   CHECK(!hostOf(bob.id));
-   CHECK(asked(gateway, bob.id, none));
+   CHECK(!hostOf(taken));
+   CHECK(asked(gateway, taken, none));
 
    // Made: on auth-any, with the bytes as given
    const std::vector<char> kept{'\0', '\x01', '\x7f', '\x80', '\xff'};
