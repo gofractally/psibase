@@ -549,6 +549,21 @@ const renderWelcome = () => {
     show("welcome");
 };
 
+/** What the page says where the node no longer honours the guest session it holds. */
+const SESSION_ENDED = "Your earlier sign-in is no longer valid here. Use your passkey to continue.";
+
+/**
+ * THE PAGE'S WAY FOR A GUEST SESSION THAT HAS ENDED: the session is dropped, and the first screen says why (`said`),
+ * with the passkey as the way on. One way, for a tab that came straight back from an app where the node, asked,
+ * no longer honours this page's session (`begin`), and for the post that tells the node of the visitor where the
+ * route's answer says the same of it or the token has no time left to post (visitor-first.ts).
+ */
+const sessionEnded = (said: string) => {
+    clearGuestSession();
+    renderWelcome();
+    setNotice(said);
+};
+
 // ------------------------------------------------------------------ node
 
 interface GuestLoginReply {
@@ -752,8 +767,10 @@ const submitSession = async (
         // stands, and the node answers that read for a browser it knows. The rule there owns the order: its one
         // post to this page's own host, and only when that is answered 200 what is kept for the way back, what the
         // vault is told, and the tab's leaving. This hands it the page's doings and decides nothing. Where the post
-        // is not taken the rule says so on the page's one-sentence screen and waits for its "Try again"; this
-        // function's caller is handed no failure for it.
+        // is not taken the rule says so on the page's one-sentence screen and waits for its "Try again"; where the
+        // route's answer says that this page's guest session has ended, or the token has no time left to post, the
+        // page goes its own way for that (`sessionEnded`); where the route refuses the form, the page says so with
+        // the accounts as the way on. This function's caller is handed no failure for any of it.
         await visitorFirst({
             session,
             now: () => Date.now(),
@@ -836,6 +853,9 @@ const submitSession = async (
             waiting: () => working("Welcome back", `Opening ${destination.app}.${rootName}`),
             // (The screen of a sign-out that is not done yet: one sentence, "Try again", the accounts.)
             says: (said, again) => showNotSignedOut(said, again),
+            // (As where the node no longer honours the session of a tab that came straight back: `begin`.)
+            ended: () => sessionEnded(SESSION_ENDED),
+            refused: (said) => showRefusedRequest(said),
         });
         return new Promise<void>(() => undefined);
     }
@@ -1239,7 +1259,8 @@ const showNoKey = (account: string, press: () => void) => {
  * same thing asked once more) and the accounts as the other way. For this page's own "Sign out of this browser" and
  * for the dock's sign-out whose key the vault did not say it forgot (key-stands.ts): the same kind of failure, the
  * same screen. And for the post that tells the node of the visitor on the way to the vault's own page, where it is
- * not taken (visitor-first.ts): what was asked is not done, and may be asked once more.
+ * not answered, or by none of the route's own answers (visitor-first.ts): what was asked is not done, and may be
+ * asked once more.
  */
 const showNotSignedOut = (said: string, again: () => void) => {
     $("refused-title").textContent = said;
@@ -1248,6 +1269,22 @@ const showNotSignedOut = (said: string, again: () => void) => {
     $("btn-refused-retry").textContent = "Try again";
     $("btn-refused-retry").onclick = again;
     $("btn-refused-accounts").onclick = () => go("manage");
+    show("refused");
+};
+
+/**
+ * A REQUEST THE NETWORK REFUSES, AND WOULD REFUSE THE SAME AGAIN, on the page's one-sentence screen: `said`, and ONE
+ * PRESS, to the person's accounts (the press of `showNotAnApp`, with the app still named). No "Try again". For the
+ * post that tells the node of the visitor on the way to the vault's own page, where the route refuses its form
+ * (visitor-first.ts).
+ */
+const showRefusedRequest = (said: string) => {
+    $("refused-title").textContent = said;
+    $("refused-detail").textContent = "";
+    $("refused-detail").hidden = true;
+    $("btn-refused-retry").textContent = NOT_AN_APP_PRESS;
+    $("btn-refused-retry").onclick = () => go("manage");
+    $("btn-refused-accounts").hidden = true;
     show("refused");
 };
 
@@ -2717,12 +2754,10 @@ const begin = async () => {
             // Whether this browser's own session is at fault is asked of the node, not assumed. While the node
             // honours it, a passkey would prove nothing new and is not asked for (gofractally/psibase#2326).
             if (!pressed && (window.location.protocol === "http:" || !(await sessionAccepted(session)))) {
-                clearGuestSession();
-                renderWelcome();
-                setNotice(
+                sessionEnded(
                     window.location.protocol === "http:"
                         ? "This browser did not keep the sign-in for this app. Safari only keeps it over a secure (https) connection; over http, use Chrome."
-                        : "Your earlier sign-in is no longer valid here. Use your passkey to continue.",
+                        : SESSION_ENDED,
                 );
                 return;
             }
