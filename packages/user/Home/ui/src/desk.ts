@@ -479,7 +479,9 @@ export interface HomeSettings {
      * "MAY ASK FOR APPROVALS", app by app, where the account said so: `false` for an app whose requests for another
      * app's approval page the person BLOCKED from the dock's bar (arrive.ts `askRuling`). The app is the one whose
      * page asks, not the one whose page would answer. An app that is not named may ask. Only blocked apps are kept
-     * here: "Allow again" takes the app's entry out, and so does the app leaving the account's list where the dock may not frame it otherwise (`goneApps`).
+     * here: "Allow again" takes the app's entry out; so does the person removing the app from the home screen, in the
+     * same write (grid.ts `removed`); and it is dropped on this device where the dock knows it may not frame the app
+     * otherwise (`goneApps`).
      */
     asks?: Record<string, boolean>;
     /**
@@ -507,7 +509,7 @@ export const asksAllowing = (asks: Record<string, boolean> | undefined, app: str
  * the block: gofractally/psibase#3428). Three of the settings are kept app by app, and each goes on ITS OWN "WHEN"
  * (what-goes.ts `whatGoes` says for which apps it holds now):
  *
- *   `reach`, `media`  "allowed": THE APP IS NOT IN THE ACCOUNT'S LIST, once the store has said the list. The dock's
+ *   `reach`, `media`  "allowed": THE APP IS NOT IN THE ACCOUNT'S LIST, once the list is read. The dock's
  *                     settings show those two switches only for an app of the list: off it nobody could take them back;
  *   `asks`            "blocks": THE DOCK KNOWS IT MAY NOT FRAME THE APP. An app it still frames can still ask, so a
  *                     block on it still means something.
@@ -516,9 +518,10 @@ export const asksAllowing = (asks: Record<string, boolean> | undefined, app: str
  * memory, and a note in the device's store for each "when" (`GONE_NOTE`), read again when the account's settings are
  * opened. From then the settings hold without those entries (`now`), one that says no as well: an app the person adds
  * again is one they never decided anything for. THE ACCOUNT'S SETTINGS FILE IS NOT WRITTEN FOR IT: a write is a
- * transaction from the account's fuel that the vault seals, and the person did nothing here to cause one (removing an
- * app is the store's own call). The drop RIDES THE NEXT WRITE THE PERSON CAUSES (`riding`: each of the three that names
- * a dropped app, without it; a setting that names none is not written), and the notes are cleared with it.
+ * transaction of the account's, of bytes the vault seals, and the person did nothing here to cause one (their own
+ * "Remove" is a write, and takes the app's entries in it: grid.ts `removed`). The drop RIDES THE NEXT WRITE THE PERSON
+ * CAUSES (`riding`: each of the three that names a dropped app, without it; a setting that names none is not written),
+ * and the notes are cleared with it.
  *
  * WHAT IT DOES NOT HOLD: a device that never read the list without the app (removed and added again between two
  * readings here) drops nothing, and what its copy or the file keeps for the app holds there.

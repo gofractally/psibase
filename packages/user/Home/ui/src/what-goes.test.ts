@@ -24,7 +24,7 @@ const kept = (goes: { blocks: string[]; desk: string[] }) => ({ blocks: goes.blo
 
 describe("the chain has not said where an account stands (N): the store has said the list, and `accounts` is in nobody's list", () => {
     // THE FAULT THIS HOLDS (gofractally/psibase#3428, the certain case): the chain's answer is kept for the life of
-    // the page, so at the store's first answer of every load it is not there, and a block the person had set on a
+    // the page, so when the list is first read in a load it is not there, and a block the person had set on a
     // page of the network's own was dropped there, every time.
     it("its block stays", () => {
         expect(whatGoes(holds(keeps("accounts")), knows({ own: { accounts: "not-known" } })).blocks).toEqual([]);
@@ -124,7 +124,7 @@ describe("A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE",
         expect(whatGoes(holds(loaded("evil")), knows({ sessionAuth: "not-kept" })).desk).toEqual([]);
     });
     it("a loaded page of a service of the stack as last confirmed is kept while the stack is confirmed again, with what is on top for it", () => {
-        // THE FAULT THIS HOLDS: the store said the list during a reconfirm, and the page of an auth service that ONLY THE
+        // THE FAULT THIS HOLDS: the list was read during a reconfirm, and the page of an auth service that ONLY THE
         // STACK frames (a rung's below the one in use, or the person's own) was taken away, with the approval window it had up ended undecided.
         expect(whatGoes(holds(loaded("auth-multi")), knows({ stack: again }))).toMatchObject({ frames: [], front: false, onTop: [] });
     });
@@ -154,7 +154,7 @@ describe("only this device's copy of the list is there: the store has not answer
         expect(whatGoes(holds(all), knows()).desk).toEqual(["evil"]);
     });
     it("NOTHING SHE ALLOWED AN APP IS DROPPED WHILE THE LIST IS NOT KNOWN: the copy may be of before she added it", () => {
-        // THE FAULT THIS HOLDS: dropped though the list was not known. A load where the store did not answer would
+        // THE FAULT THIS HOLDS: dropped though the list was not known. A load where the list could not be read would
         // take "may reach you when closed" and the camera from an app that is in her list.
         expect(whatGoes(holds(all), knows()).allowed).toEqual([]);
     });

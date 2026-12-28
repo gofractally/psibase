@@ -253,8 +253,8 @@ export type AskState = {
  *
  * THE SAME TWO QUESTIONS, IN THE SAME ORDER AS FOR A PAGE, and that order is the rule:
  *   "store"  the store has not said whether it lists the owning app. NOT YET SAID IS NOT "NOT LISTED": the dock
- *            knows of the store's list only what the store has named to it since it started (the account's own
- *            apps, a page of the list that was read, the featured ones, an app asked about by name). The chain
+ *            knows of the store's list only what the store has named to it since it started (a page of the list
+ *            that was read, the featured ones, an app asked about by name). The chain
  *            asked alone would frame an app the store lists, which the person has not added, wherever the
  *            producers speak for its account: the door around the gate (`mayPutOnTop`). Also while an asking about
  *            it is on its way (`storeAsking`): that is not "it does not list it" either.
@@ -357,8 +357,8 @@ export const atListing = (route: string, app: string): boolean => {
 };
 
 /**
- * WHETHER TO GO ON to what was kept: the account's list, read again from the store, now has exactly the app the
- * dock was keeping the place for, the store is still what is in front, and the account is the one it was kept for.
+ * WHETHER TO GO ON to what was kept: the account's own list, as it is known now, has the app the dock was keeping
+ * the place for, the store is still what is in front, and the account is the one it was kept for.
  */
 export const mayGoOn = (carried: (Carried & { who: string }) | undefined, now: { who: string | null; active: string | undefined; inDock: (app: string) => boolean }): carried is Carried & { who: string } =>
     !!carried && carried.who === now.who && now.active === STORE_APP && now.inDock(carried.app);

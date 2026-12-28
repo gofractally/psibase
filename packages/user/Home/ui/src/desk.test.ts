@@ -500,7 +500,7 @@ describe("WHAT SHE ALLOWED OR REFUSED AN APP GOES WITH THE APP (gofractally/psib
     };
     /** No role is in use, and her account's auth service is `auth-sig`: the dock may frame its page though it is in nobody's list. */
     const known = (list: string[]): Known => ({ inDock: (app) => list.includes(app), sessionAuth: { answer: "auth-sig" }, stack: { inUse: false, confirmed: true, auth: [] }, networksOwn: () => false });
-    /** HER LIST IS READ, as the page does it: the store said it (`said` false: only this device's copy of it is there), and what goes by it is dropped. */
+    /** HER LIST IS READ, as the page does it (`said` false: only this device's copy of it is there), and what goes by it is dropped. */
     const listRead = (at: ReturnType<typeof load>, list: string[], said = true) =>
         at.gone.drop(whatGoes({ storeSaid: said, ...at.gone.named(at.settings.get()), offer: undefined, refused: undefined, open: [], places: [], loaded: [], front: undefined, onTop: [] }, known(list)));
 

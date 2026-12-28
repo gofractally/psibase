@@ -1563,14 +1563,14 @@ const drawCarried = () => pressCarried.draw();
 // when no app is in front, and where the welcome ends: THE ACCOUNT'S APPS
 // AS A HOME SCREEN (`drawLauncher`; launcher.tsx). Icons on screens that
 // are swiped, folders, and a mode in which the icons are moved; each icon
-// is an app of `apps` (the dock's list: what the store says the account
-// has) with its picture, its name, and the one line the list says of it
-// as its tip. Nothing is said of an app that the list does not say.
+// is an app of `apps` (the dock's list: the account's own, grid.ts) with
+// its picture, its name, and the one line the list says of it as its
+// tip. Nothing is said of an app that the list does not say.
 
 // ---------------------------------------------------------------------
 // THE STORE (README, decision 36). On a network that has the app store the
-// landing page is two things: THE ACCOUNT'S OWN APPS (its dock, as the
-// store has it on chain), the home screen; and, BEHIND THE STORE'S ICON
+// landing page is two things: THE ACCOUNT'S OWN APPS (its own list, one of
+// its settings: grid.ts), the home screen; and, BEHIND THE STORE'S ICON
 // there, a screen of its own with the way back: THE STORE'S LIST to find
 // more in. The featured apps, the store's categories, and the apps whose
 // name starts with what is typed, each with its picture, its name, its one
@@ -1581,8 +1581,9 @@ const drawCarried = () => pressCarried.draw();
 // EVERYTHING IS ASKED OF THE STORE'S OWN CLIENT PLUGIN, on a channel the
 // dock opens as that app's view (the dock's hooks, decision 17): the dock holds
 // no token, asks no app's host as the account, and shows only what the
-// store itself answers. Add is the store's own action, sent by its plugin
-// as the account; the dock draws no question of its own about it.
+// store itself answers. ADD IS NOT THE STORE'S: it puts the app at the end
+// of the account's own list, one write of its settings (`addApp`), and the
+// store is told nothing of it.
 
 /** THE STORE'S LIST IS UP: the screen behind the store's icon on the landing page. This visit's: nothing keeps it. */
 let storeUp = false;
@@ -4978,7 +4979,7 @@ const waysAsked = makeWaysAsker<Standing>({
 /**
  * A BLOCK ON AN APP OUTSIDE THE ACCOUNT'S LIST (what-goes.ts `blockAsker`, where it is tested without a page;
  * gofractally/psibase#3428). Whether the block stays rests on where the app's account stands, and nobody asks the
- * chain that unless a page of the account is opened. So once the store has said the list (`dockSaid`) the dock asks:
+ * chain that unless a page of the account is opened. So once the account's list is read (`listSaid`) the dock asks:
  * the store first, then the chain, THE SAME TWO ASKINGS AS FOR A PAGE, kept the same way, with their time limit;
  * once for an app and a load of the dock, and never for an account with no block outside its list.
  */
@@ -5223,7 +5224,7 @@ const askedAt = new Map<string, number>();
 /**
  * WHAT THE ACCOUNT ALLOWED OR REFUSED AN APP DOES NOT OUTLIVE THE APP'S REMOVAL, AND DROPPING IT SIGNS NOTHING (desk.ts
  * `goneApps`, where the way is tested without a page; gofractally/psibase#3494, #3428). That the app may reach the
- * account while closed and may use the camera and microphone go once the store has said the list and the app is not
+ * account while closed and may use the camera and microphone go once the list is read and the app is not
  * in it; a block of its requests, once the dock knows it may not frame the app. Dropped HERE (this page's memory and a
  * note on this device), holding at once (`settingsNow`); the account's settings file is not written for it: writing
  * is a transaction of the account's, and the person pressed nothing. The drop rides the next settings write the
@@ -5597,7 +5598,7 @@ const start = (account_: string | null) => {
     // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorRound`.)
     if (who) forgetSent(tabKeeper());
     // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
-    // below, once the store has answered: `welcomeDecided`.)
+    // below, once the account's list is drawn: `welcomeDecided`.)
     welcomeKnown = who ? welcomeOnStart(location.pathname, location.search, desk.welcome) : "decided";
     takeSettings();
     draw();
