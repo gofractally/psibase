@@ -686,7 +686,6 @@ LISTED = together(
         packages/system/Producers/src/Producers.cpp
         packages/system/SetCode/test/RSetCode-test.cpp
         packages/system/Transact/test/Transact-test.cpp
-        packages/user/CommonApi/test/CommonApi-test.cpp
         programs/snapshot/LightValidator.hpp
         programs/snapshot/create-snapshot.cpp
         programs/snapshot/load-snapshot.cpp
