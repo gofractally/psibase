@@ -840,10 +840,19 @@ fn a_halving_time_whose_fall_would_take_too_long_is_refused(
 // key that is not the row's fails here.
 //
 // WHAT THIS DOES NOT SHOW: that the time is under `transact`'s run limit
-// on a node. THE TESTER MAY NOT HOLD A RUN TO THE LIMIT: whether it does
-// was not established where this was written, so that a pass here is not
+// on a node (200 ms unless the chain set another; `transact` arms it
+// before it calls `prestartTx`, so it is the limit the three falls run
+// under). THE TESTER HOLDS NO RUN TO THE LIMIT UNLESS ITS TEST ASKS
+// (`Chain::cut_runs`), and this test does not ask: a pass here is not
 // yet a pass under the limit. The time is printed for whoever runs it to
-// judge, and a run on a node settles it.
+// judge.
+//
+// WHAT WOULD SHOW IT: `chain.cut_runs(true)` before the two transactions.
+// The tester's chain then ends a run at the limit as a node that makes
+// blocks does (`transaction timed out`), and the test is on the clock:
+// red on a machine slow or busy enough, whatever the service does. Not
+// asked for here. One test of the service is on the clock by its own
+// choice (tests/network_settings.rs), and none besides.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn the_first_billed_transaction_after_the_three_longest_falls_is_applied(
     mut chain: Chain,
