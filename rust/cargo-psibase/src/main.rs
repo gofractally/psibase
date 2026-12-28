@@ -1406,19 +1406,20 @@ fn write_service_crate(root: &Path) -> Result<PathBuf, Error> {
     Ok(manifest)
 }
 
-async fn build_service_impl(
+/// The cargo that compiles the crate around a service (`manifest`, in a
+/// temporary directory made for that one service): its library, which is
+/// the module (`--lib`), or the program that writes the schema (`--bins`).
+fn generated_crate_cargo(
     manifest: &Path,
     target: &str,
     rustc_args: &[OsString],
-) -> Result<Vec<PathBuf>, Error> {
+) -> tokio::process::Command {
+    let own = manifest.parent().expect("wrapper manifest directory");
     let mut command = tokio::process::Command::new(get_cargo());
     service_rustflags(&mut command);
     // The crate around the service is in a temporary directory: the
     // wrapper is told which, or cargo's hash of that path stays in.
-    command.env(
-        rustc_wrapper::GENERATED_CRATE,
-        manifest.parent().expect("wrapper manifest directory"),
-    );
+    command.env(rustc_wrapper::GENERATED_CRATE, own);
     command
         .arg("rustc")
         .arg("--release")
@@ -1429,17 +1430,21 @@ async fn build_service_impl(
         // inherit a shared CARGO_TARGET_DIR: parallel services could overwrite
         // another wrapper after normalization and before schema execution.
         .arg("--target-dir")
-        .arg(
-            manifest
-                .parent()
-                .expect("wrapper manifest directory")
-                .join("target"),
-        )
+        .arg(own.join("target"))
         .arg("--message-format=json-diagnostic-rendered-ansi")
         .arg("--color=always")
         .arg(target)
         .arg("--")
         .args(rustc_args);
+    command
+}
+
+async fn build_service_impl(
+    manifest: &Path,
+    target: &str,
+    rustc_args: &[OsString],
+) -> Result<Vec<PathBuf>, Error> {
+    let mut command = generated_crate_cargo(manifest, target, rustc_args);
 
     // What cargo says of this build is the same for every service (the
     // generated crate's progress, the flag's warning) and is not shown;
@@ -2581,6 +2586,37 @@ checksum = "abcdef01"
         assert!(none.contains("0 modules for the service"), "{none}");
         let two = [PathBuf::from("/t/a.wasm"), PathBuf::from("/t/b.wasm")];
         assert!(the_one_module(&two, "its schema generator").is_err());
+    }
+
+    /// THE CRATE AROUND A SERVICE IS COMPILED IN ITS OWN DIRECTORY, all of
+    /// it. cargo keeps what it compiles in its build directory, which is
+    /// the target directory unless one is named (`build.build-dir`, in the
+    /// environment CARGO_BUILD_BUILD_DIR). A build directory that many
+    /// builds share must not be this crate's: its directory is made for one
+    /// service and removed after it, so every build would leave an entry
+    /// there that no later build takes, and would wait for whoever holds
+    /// that directory's lock, to compile a crate that nothing else uses.
+    #[test]
+    fn the_crate_around_a_service_is_compiled_in_its_own_directory() {
+        let manifest = Path::new("/made/for/one/service/Cargo.toml");
+        let own = Path::new("/made/for/one/service/target");
+        for target in ["--lib", "--bins"] {
+            let command = generated_crate_cargo(manifest, target, &[]);
+            let command = command.as_std();
+            let args: Vec<&OsStr> = command.get_args().collect();
+            let at = args.iter().position(|arg| *arg == "--target-dir");
+            assert_eq!(at.map(|at| args[at + 1]), Some(own.as_os_str()), "{target}");
+            let build_directory: Vec<_> = command
+                .get_envs()
+                .filter(|(name, _)| *name == "CARGO_BUILD_BUILD_DIR")
+                .collect();
+            assert_eq!(
+                build_directory,
+                [(OsStr::new("CARGO_BUILD_BUILD_DIR"), Some(own.as_os_str()))],
+                "{target}: the build directory of the crate around a service is not its own \
+                 target directory"
+            );
+        }
     }
 
     #[test]
