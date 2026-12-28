@@ -394,15 +394,18 @@ TEST_CASE("common-api answers the bytes of doc/consensus/vectors/checkers.json")
 // The answer is `application/json` and is never kept by a cache. A request
 // without the member, or with `"keep": false`, is answered as before.
 //
-// THE ANSWER NAMES A COOKIE'S VALUE, so `keep` is taken only where the
-// page that asks could read that value in its own cookie text: asked by a
-// page of the very host the request is sent to, for a cookie that scripts
-// are shown. Refused with it, 400 and the reason in words: a request sent
-// to another host than the asking page's; the session's cookie and the
-// slots of values in transit, which are kept from scripts; a cookie that
-// is to be HttpOnly; a max age of 0, which removes; a request that carries
-// the cookie more than once with different values; and a carried value
-// that is no cookie value as this route takes one. A refusal sets nothing.
+// THE ANSWER NAMES A COOKIE'S VALUE, and the value that stands is set
+// again as a cookie that scripts are shown. A request does not say whether
+// a cookie it carries was set HttpOnly. So `keep` is taken only for a name
+// on the route's short list of the cookies that pages are MEANT to read
+// (one today: `HOSTDB-KEY`), and only from a page of the very host the
+// request is sent to. Refused with it, 400 and the reason in words: a
+// request sent to another host than the asking page's; every name that is
+// not on the list (the session's cookie, a slot of a value in transit, an
+// admin's, one that nobody has named yet); a cookie that is to be
+// HttpOnly; a max age of 0, which removes; a request that carries the
+// cookie more than once with different values; and a carried value that
+// is no cookie value as this route takes one. A refusal sets nothing.
 //
 // The 403 for every origin but the supervisor's comes before all of it.
 //
@@ -416,9 +419,8 @@ namespace
    const std::string keyName = "HOSTDB-KEY";
 
    // The refusals of a request with `keep`, in the route's words
-   const std::string_view ownHostWords = "Only a page of this host itself keeps what stands";
-   const std::string_view hiddenWords =
-       "keep is not for the session's cookie or a value in transit";
+   const std::string_view ownHostWords  = "Only a page of this host itself keeps what stands";
+   const std::string_view notForWords   = "keep is only for a cookie that pages are meant to read";
    const std::string_view httpOnlyWords = "keep is not for an HttpOnly cookie";
    const std::string_view removalWords  = "keep removes nothing: a max age of 0 is refused with it";
    const std::string_view twiceWords =
@@ -567,24 +569,58 @@ TEST_CASE("set-host-cookie with keep leaves another value that stands and answer
              onlySets(R"("q")", 3600));
 }
 
-// Fails where `keep` is taken for the session's cookie: the request is then
-// answered as a request to set a session is (404 here, where no account
-// holds the host's name).
+// The session's cookie is not on the list. Fails where `keep` is taken for
+// it: the request is then answered as a request to set a session is (404
+// here, where no account holds the host's name). Fails too where it is
+// refused in words of its own that name the cookies scripts are not shown.
 TEST_CASE("set-host-cookie with keep refuses the session's cookie")
 {
    DefaultTestChain t;
-   checkRefused(setHostCookie(t, bodyOf("SESSION", "fresh", 3600, false, "true")), hiddenWords);
+   checkRefused(setHostCookie(t, bodyOf("SESSION", "fresh", 3600, false, "true")), notForWords);
 }
 
-// Fails where `keep` is taken for a slot of a value in transit: such a
-// cookie is HttpOnly, and the answer would show its value to a script.
+// Nor is a slot of a value in transit. Fails where `keep` is taken for
+// one: such a cookie is HttpOnly, and the answer would show its value to a
+// script. Fails too where it is refused in words of its own, as above.
 TEST_CASE("set-host-cookie with keep refuses a transit slot's cookie")
 {
    DefaultTestChain t;
    const auto       reply = setHostCookie(t, bodyOf("TRANSIT-key", "fresh", 3600, false, "true"),
                                           "__Host-TRANSIT-key=sealed");
-   checkRefused(reply, hiddenWords);
+   checkRefused(reply, notForWords);
    CHECK(textOf(reply).find("sealed") == std::string::npos);
+}
+
+// THE LIST IS OF WHAT IS TAKEN, NOT OF WHAT IS REFUSED. A name that nobody
+// has listed is refused as the session's is. With a list of the names that
+// are refused, a cookie that scripts are not shown and that the list does
+// not know (an admin's here, or one that is added later) is told to a
+// script in the answer, and set again without HttpOnly. Fails where `keep`
+// is taken for a name that is not on the list: the answer then names
+// `theirs`, and a Set-Cookie shows it to scripts.
+//
+// A name is on the list as it is written there, whole. Fails too where a
+// longer or a shorter name, or one in other letters, is taken for it.
+TEST_CASE("set-host-cookie with keep refuses every name that is not on the list")
+{
+   DefaultTestChain t;
+   for (const std::string name : {"NOBODYS", "ADMIN", "HOSTDB-KEY-2", "HOSTDB", "hostdb-key"})
+   {
+      INFO("name: " << name);
+      const auto reply = setHostCookie(t, bodyOf(name, "fresh", 3600, false, "true"),
+                                       "__Host-" + name + "=theirs");
+      checkRefused(reply, notForWords);
+      CHECK(textOf(reply).find("theirs") == std::string::npos);
+   }
+
+   // WITHOUT `keep` such a name is set as before. Fails where the list is
+   // put on every request.
+   const auto before =
+       setHostCookie(t, bodyOf("NOBODYS", "fresh", 3600, false, ""), "__Host-NOBODYS=theirs");
+   INFO("the reply: " << static_cast<int>(before.status) << " " << textOf(before));
+   CHECK(static_cast<int>(before.status) == 200);
+   CHECK(textOf(before) == "");
+   CHECK(cookiesSet(before) == onlySets("fresh", 3600, "NOBODYS"));
 }
 
 // Fails where `keep` is taken with `httpOnly`: the cookie is then set
@@ -644,8 +680,9 @@ TEST_CASE("set-host-cookie with keep takes an empty carried value for none")
 
 // The answer names a cookie's value, so it is given only to a page of the
 // host the request is sent to. Fails where a page of the supervisor's is
-// answered, with `keep`, the value of a cookie of ANOTHER host: every
-// cookie of that host that scripts are not shown could be asked for so.
+// answered, with `keep`, the value of a cookie of ANOTHER host: a cookie
+// on the list is for the pages of its own host to read, and at another
+// host the supervisor's page is none of them.
 TEST_CASE("set-host-cookie with keep is answered only at the asking page's own host")
 {
    DefaultTestChain  t;
