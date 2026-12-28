@@ -45,7 +45,8 @@ namespace TestService
          // calls the code the claim's `verifier` names, with the method
          // `mark`. Where the 32 bytes are its own hash, the one instance
          // this run has of it is entered again and sets a mark; where they
-         // name other code, that code runs and the mark stays unset. So
+         // name other code, that code has no such method and aborts, and
+         // this code, told of the abort, aborts in its turn. So
          // it answers by the claim, as no real checker does: for the test
          // of what whoever asks puts into the claim's `verifier`.
          // (`verifyPop` has no claim and answers `false`.)

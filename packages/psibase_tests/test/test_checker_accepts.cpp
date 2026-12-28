@@ -230,8 +230,11 @@ TEST_CASE("checkerAccepts: the claim the SDK forms names the code that is asked"
       CHECK(itself.returnVal() == true);
    }
    // Other code of the chain: it is entered with the method `mark`, which
-   // is no method of a real checker, and its abort ends the stand-in's run
-   // as it ends any caller's: the question is answered `false`.
+   // is no method of a real checker, and aborts. The stand-in is told of
+   // the abort and aborts in its turn, as code that is told must (one that
+   // went on would end the whole transaction, and did, before the stand-in
+   // looked at what its call returned). The service that asked is told of
+   // an abort and may go on: the question is answered `false`.
    {
       auto another = naming(other);
       REQUIRE(another.succeeded());

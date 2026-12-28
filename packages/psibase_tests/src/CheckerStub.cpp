@@ -74,9 +74,18 @@ extern "C" void called(AccountNumber sender,
          entered                      = false;
          const auto action = actionByHash(asked.claim.verifier, CheckerStub::mark, {});
          char       unused[8] = {};
-         raw::call(action.sender.value, action.service.value, action.method.value,
-                   action.rawData.data(), static_cast<std::uint32_t>(action.rawData.size()),
-                   CallFlags::none, unused, sizeof(unused));
+         const auto told =
+             raw::call(action.sender.value, action.service.value, action.method.value,
+                       action.rawData.data(), static_cast<std::uint32_t>(action.rawData.size()),
+                       CallFlags::none, unused, sizeof(unused));
+         // A NEGATIVE NUMBER: the code that was called aborted (other code
+         // has no method `mark`), and this code is told of it. Code that
+         // is told of an abort aborts in its turn: one that went on would
+         // have the node end the whole run, the asking service's with it
+         // (doc/consensus/claims-build.md, "a service went on after it was
+         // told of an abort"). So whoever asked is told of an abort too,
+         // and reads no yes.
+         check(told >= 0, "CheckerStub: the code the claim names aborted");
          if (entered)
             raw::setRetval(yes, 1);
          return;
