@@ -71,6 +71,10 @@ const ONE_MILLION: u32 = 1_000_000;
 /// THE LONGEST HALVING TIME A SETTER TAKES is therefore 3,818 seconds
 /// for a price and 4,545 for the surge. `tests/roll.rs` holds the
 /// counts, and `tests/adjuster_inside.rs` the times on a chain.
+///
+/// (A fall worked out in one power, with no loop and so no such limit,
+/// is weighed and NOT BUILT: the package's INTERFACE.md, "NOT BUILT: a
+/// fall in one power".)
 pub const MAX_FALL_ROUNDS: u32 = 200_000;
 
 /// The words a rate of falling is refused with where the worst fall at

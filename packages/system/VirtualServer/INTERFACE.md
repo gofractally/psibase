@@ -346,6 +346,12 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 
 `set_disk_params`, by the service's own authority. All provisional.
 
+SOME ARE COUNTED IN BLOCKS AND SOME IN SECONDS, and the service assumes no pace: it works by
+each block's own time. Where the reason below for a parameter counted in blocks is a time (a
+minute, an hour, a day, six months), and where `surge_doubling_sec` is told in blocks' worth of
+the target, THE REASON IS AT A BLOCK A SECOND. At another pace the parameters are what they
+are, and those reasons move with it.
+
 | Parameter | Default | Why |
 |---|---|---|
 | `give_back_fee_ppm` | 100,000 (10%) | The specification's tenth |
@@ -377,7 +383,8 @@ price falls from its highest to its lowest in at most 200000 steps` for a price.
 floor is 1,000,000 and a price's is 1, so the surge is at its floor sooner and its limit is the
 longer.) At the defaults the longest fall is 96,283 rounds for a price, halving in 1,800
 seconds, and 158,241 for the surge, halving in 3,600. THIS LIMIT ON WHAT A NETWORK MAY CHOOSE
-IS MADE BY THE LOOP and by nothing else.
+IS MADE BY THE LOOP and by nothing else. (What would lift it, and at what cost, is written and
+not built: "NOT BUILT: a fall in one power", below.)
 
 ## State
 
@@ -509,3 +516,52 @@ that ends it:
 * The bars take one sample, that of the block brought up to. A bar whose
   whole time passed inside the stretch does not exist, and a bar that was
   open when it began closes with what it had.
+
+## NOT BUILT: a fall in one power
+
+A choice written down with its cost, for whoever takes the adjusters up. NOTHING OF IT IS IN THE
+SERVICE (gofractally/psibase#3478).
+
+TODAY a fall over `n` windows is a loop of `n` rounds. Each round multiplies the value by
+`F = 1 - rate / 1,000,000`, in 64-bit floats, and cuts it to a whole number; the loop ends at the
+floor. Its cost grows with `n`. That is why a halving time has the limit it has ("Parameters",
+above) and why a block passed is handed one window at most ("THE TIME A STEP IS HANDED").
+
+WHAT IT WOULD BE. One operation for every `n`, 1 included: `max(floor, cut(value x F^n))`, with
+`F^n` raised by squaring, in integers: at most 32 squarings and 32 multiplies of 64 by 64 bits
+in 128, for any 32-bit `n`.
+
+THE CONDITION IT IS SOUND ON. `F^n` is kept as a mantissa of 64 bits with a binary exponent, and
+is rounded DOWN at every multiply. (Plain fixed point of 64 bits loses its digits as the power
+shrinks, and "more windows, never a higher value" could then fail by a unit.) Kept so, the value
+never rises (every factor is at most 1 and every rounding is down), nothing overflows, the floor
+is reached by the `max`, and it is integers alone: the same on every node.
+
+WHAT WOULD DIFFER from today's figures, which are cut to a whole number at EVERY window where
+this cuts once an operation:
+
+1. AN OPERATION OF ONE WINDOW is the same figure, but for a unit where the exact product and
+   today's float product round apart (a value over 2^53 loses its low bits in a float). The
+   lists of prices pinned block by block (`service/src/tests/adjuster_inside.rs`) would hold, or
+   move by a unit.
+2. AN OPERATION OF MANY WINDOWS differs in the last digits of a large value, and BY MUCH NEAR
+   THE FLOOR. Today a value under `1,000,000 / rate` loses exactly 1 a window; in one power it
+   goes on falling in proportion. At the default 385 parts per million, from 2,597 down to the
+   floor of 1: 2,596 seconds today, about 18,600 then, some seven times as long.
+3. "A FALL OVER `n` WINDOWS AT ONCE IS THE `n` FALLS TAKEN ONE BY ONE" is true today and would
+   not be. Three things rest on it: the adjuster's own tests of windows taken together
+   (`service/src/tests/adjuster.rs`); the blocks taken at once when the figures are brought up,
+   with the two tests that hold them against the steps (`service/src/tests/roll.rs`); and a
+   read of a price between two writes, which must be what the next write stores.
+
+WHAT KEEPING (3) TRUE WOULD COST: an anchor in each record, the value as it stood when it last
+rose or was set and what has passed since, the value being always `cut(anchor x F^windows)`
+from there: 8 to 16 bytes more in each of the three rows (the two of bandwidth and CPU, and the
+disk pricing row). It then holds by construction.
+
+WHAT IT WOULD LIFT. The limit on a halving time would be 1,386,294 seconds again for all three
+(3,818 and 4,545 today), and a block passed could be handed its whole time again: the bound of
+200,000 rounds and the held time would both go.
+
+THE RISE HAS THAT SHAPE ALREADY: one power by squaring, one multiply and one cut, saturating at
+the largest value, in 64-bit floats. It could move to the same integer power; no bound needs it.
