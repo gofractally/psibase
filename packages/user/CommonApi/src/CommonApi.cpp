@@ -643,6 +643,15 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          return cookies;
       }
 
+      // Whether that form's max age is one to live by: not 0, which a form
+      // without the field has too. (A max age that is not digits has
+      // something other than a 0 in it; `sessionCookies` refuses that form.)
+      bool livingMaxAge(std::string_view body)
+      {
+         auto maxAge = formField(body, "maxAge").value_or("0");
+         return std::ranges::any_of(maxAge, [](char c) { return c != '0'; });
+      }
+
       // Whether that form asks for this host's session to be set: the
       // session and not the billing identity alone, and one that is to
       // live (a max age of 0 takes a session away). For a form that
@@ -651,8 +660,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       {
          if (formField(body, "visitorOnly").value_or("") == "1")
             return false;
-         auto maxAge = formField(body, "maxAge").value_or("0");
-         return std::ranges::any_of(maxAge, [](char c) { return c != '0'; });
+         return livingMaxAge(body);
       }
 
       // WHETHER THIS BROWSER HAS A VISITOR'S COOKIE THAT STANDS
@@ -679,6 +687,29 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          if (told && *told == "0")
             return false;
          return std::nullopt;
+      }
+
+      // WHETHER `token` WOULD STAND AS A VISITOR'S COOKIE AT THIS HOST
+      // (gofractally/psibase#3532): the transaction service's answer for a
+      // request to this host that carries that cookie and nothing else.
+      // It is the question the chain's HTTP service asks of every request
+      // for its gate (HttpServer.cpp, sessionOf), put to the same action,
+      // so nothing of what makes a token stand is judged in this service.
+      //
+      // Of the answer only whether it names a visitor is taken. Nobody is
+      // served as anyone by it, and the cookie in the request is one this
+      // code wrote from a form: no browser's.
+      //
+      // For a token of a token's form (isTokenForm): nothing in it ends a
+      // cookie's value.
+      bool standsAsVisitor(const HttpRequest& request, std::string_view token)
+      {
+         auto session = to<SystemService::RTransact>().getSession(
+             HttpRequest{.host    = request.host,
+                         .method  = "GET",
+                         .target  = "/",
+                         .headers = {{"Cookie", "__Secure-VISITOR=" + std::string{token}}}});
+         return !session.visitor.empty();
       }
 
       // NO SESSION AT A HOST OF THE NODE'S OWN SERVICES
@@ -1348,26 +1379,51 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             // Where one stands the answer is the same page with the same
             // headers, and no cookie.
             //
+            // A 200 TO SUCH A FORM MEANS THAT THE BROWSER HAS A VISITOR'S
+            // COOKIE THAT STANDS once the answer is taken: one stood, or the
+            // one set here stands. The sign-in page goes on only on a 200.
+            // So a max age of 0 is refused, whether or not one stands (such
+            // a form asks for nothing); and where none stands, the form's
+            // token is set only if it would stand (below).
+            //
             // The field is `1` or it is not there, and it comes with
             // `visitorOnly=1` only: a form that sets a session is not one
             // that may leave a cookie out. Whether a cookie stands is not
             // read here (visitorStands); a copy of this code that was not
             // told refuses the form, and never sets the cookie all the same.
             bool leaveVisitor = false;
+            // Whether the cookie that is set has to be one that stands
+            bool mustStand = false;
             if (auto ifNoVisitor = formField(body, "ifNoVisitor"))
             {
-               if (*ifNoVisitor != "1" || formField(body, "visitorOnly").value_or("") != "1")
+               if (*ifNoVisitor != "1" || formField(body, "visitorOnly").value_or("") != "1" ||
+                   !livingMaxAge(body))
                   return plain(HttpStatus::badRequest, "Bad sign-in request");
                auto stands = visitorStands(request);
                if (!stands.has_value())
                   return plain(HttpStatus::badRequest, "Bad sign-in request");
                leaveVisitor = *stands;
+               mustStand    = !*stands;
             }
             auto path    = formField(body, "path").value_or("/");
             auto cookies = sessionCookies(request, body, !leaveVisitor);
             // The destination stays on this host.
             if (!cookies || !isLocalPath(path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
+            // A token that would name nobody is not set, and the page is
+            // told so: 401, where a form that did not come from the sign-in
+            // page is 403 (above). Where a cookie stands the form's token
+            // is not asked about. (The form has a token: `sessionCookies`
+            // took it.)
+            //
+            // THE SIGN FOR A TOKEN THAT WAS PASSED OVER (`WWW-Authenticate`,
+            // `Bearer error="invalid_token"`) IS NOT SET HERE. No service
+            // can set it (HttpServer.cpp, allowedHeaders). The node's own
+            // HTTP service puts it on this answer, as on any other, where
+            // the token the REQUEST carried as its session was passed over
+            // (XHttp.cpp, signPassedOver).
+            if (mustStand && !standsAsVisitor(request, formField(body, "token").value_or("")))
+               return plain(HttpStatus::unauthorized, "Not a session of this network");
             if (setsSession(body))
             {
                if (auto refusal = sessionRefusal(request))
