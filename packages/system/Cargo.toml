@@ -45,7 +45,6 @@ exclude = [
     "AuthDelegate/plugin/",
     "AuthSig/plugin/",
     "HttpServer/plugin/",
-    "Producers/plugin/",
     "SetCode/plugin/",
     "Transact/plugin/transact/",
     "Transact/plugin/admin/",

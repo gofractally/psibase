@@ -9604,7 +9604,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `packages/user/Relay/live/two-chains.sh`. The texts of the plugins' WIT files that say
   what a claim's checker is: `packages/system/AuthSig/plugin/wit/world.wit`,
   `MultiAuth/plugin/wit/world.wit` and `wit/deps/supervisor-roles.wit`,
-  `Producers/plugin/wit/world.wit`, `Transact/plugin/transact/wit/world.wit`,
+  `Transact/plugin/transact/wit/world.wit`,
   `packages/user/UnionVote/plugin/wit/deps/supervisor-roles/world.wit`; and
   `packages/user/PowerPlay/client-plugin/api/schema.graphql`,
   `tools/schema-docs/page/tokens.client.schema.graphql`.

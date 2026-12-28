@@ -511,7 +511,6 @@ LISTED = together(
         packages/system/MultiAuth/client-plugin/api/src/lib.rs
         packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
         packages/system/MultiAuth/plugin/wit/world.wit
-        packages/system/Producers/plugin/wit/world.wit
         packages/system/Transact/plugin/query-auth/src/lib.rs
         packages/system/Transact/plugin/query-auth/wit/impl.wit
         packages/system/Transact/plugin/transact/wit/world.wit

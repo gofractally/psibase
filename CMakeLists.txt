@@ -916,7 +916,6 @@ add_rs_component_workspace(packages/:Plugins
     transact-admin
     transact-query-auth
     config
-    producers
 )
 
 include(GNUInstallDirs)
@@ -1913,10 +1912,8 @@ psibase_package(
         WASM ${PRODUCERS_RUST_WASM}
         SCHEMA ${PRODUCERS_RUST_SCHEMA}
         UI_EVENTS ${PRODUCERS_RUST_UI_EVENTS}
-        SITE ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
         # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what its
-        # pages and its terminal view read the producers and send their actions by. The legacy plugin on the
-        # line above stays while the Config and Explorer apps' plugins and pages still ask it.
+        # pages and its terminal view read the producers and send their actions by.
         SITE ${ClientPlugin_FILE_producers} /client/client-plugin.wasm
         FLAGS isPrivileged
         SERVER producers+1
@@ -2480,7 +2477,6 @@ psibase_package(
     ACCOUNTS
         # The network's settings app. A caller of this name is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/Producers/plugin/src/lib.rs:222
         #   packages/system/StagedTx/plugin/src/lib.rs:118
         #   packages/system/Transact/plugin/transact/src/lib.rs:276
         #   packages/system/VirtualServer/plugin/src/lib.rs:61
