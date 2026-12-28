@@ -438,7 +438,12 @@ TIME, always, and so are the blocks taken at once. A window is a second, for
 all three adjusters. So where the blocks passed came no more than a second
 apart nothing is held back: at an even pace the figures are then exactly
 what a step at every block's start left, at every block's own time. And so
-they are when one block has passed, however long it took to come.
+they are when one block has passed, however long it took to come. The time
+handed is by the adjuster's record and the blocks passed alone, so the write,
+which brings the figures up in two parts at a tenth block, and a read, which
+brings them up in one, come to the same figures: the test
+`a_roll_taken_in_two_parts_at_any_block_is_the_roll_taken_whole` of
+`service/src/tests/roll.rs` parts a roll at every block.
 
 AFTER A STAND-STILL, or over blocks that came more slowly than that, the time
 beyond one window a block is taken in AT THE END OF THE ROLL: by the blocks

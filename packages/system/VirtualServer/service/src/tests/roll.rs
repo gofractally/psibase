@@ -5,8 +5,9 @@
 //! figures a step at every one of those blocks leaves, to the last bit;
 //! the roll takes no more single steps than its bound, over any number
 //! of blocks; the falls of one roll make no more rounds than one fall as
-//! the setters let it be and a round for each single step; and the time
-//! a single step is not handed falls at the end of the roll.
+//! the setters let it be and a round for each single step; the time a
+//! single step is not handed falls at the end of the roll; and a roll
+//! taken in two parts, at any block, is the roll taken whole.
 //!
 //! THE ORACLE IS THE STEP AT EVERY BLOCK. For the use of bandwidth and
 //! CPU and for the surge it is `Rate::step` and `Surge::step`, which
@@ -621,18 +622,34 @@ const LARGEST: Use = Use {
     counted: u64::MAX,
 };
 
-/// One roll, whole, of a figure whose value is AT THE LARGEST THERE IS:
-/// a price (the floor is 1) or the surge. Its adjuster has counted
-/// nothing and its window begins at the first second there is, where
-/// the spans of these rolls begin; its band is a price's as `init`
-/// makes it, 45% to 55%. Returns what the roll said and the adjuster as
-/// the roll left it.
-fn roll_from_the_top(
-    floor: u64,
-    (increase_ppm, decrease_ppm): (u32, u32),
-    used: Use,
-    span: &Span,
-) -> (Rolled, Adjuster) {
+/// A price's use, or the surge: a figure to roll.
+#[derive(Debug, Clone, PartialEq)]
+enum Figure {
+    Price(Rate),
+    Surge(Surge),
+}
+
+impl Figure {
+    fn roll(&mut self, span: &Span, after: u32, upto: u32) -> Rolled {
+        match self {
+            Figure::Price(rate) => rate.roll(span, after, upto),
+            Figure::Surge(surge) => surge.roll(span, after, upto),
+        }
+    }
+
+    fn adjuster(&self) -> &Adjuster {
+        match self {
+            Figure::Price(rate) => &rate.adjuster,
+            Figure::Surge(surge) => &surge.adjuster,
+        }
+    }
+}
+
+/// A figure whose value is AT THE LARGEST THERE IS: a price (the floor
+/// is 1) or the surge. Its adjuster has counted nothing and its window
+/// begins at the first second there is, where the spans it is rolled
+/// over begin; its band is a price's as `init` makes it, 45% to 55%.
+fn at_the_top(floor: u64, (increase_ppm, decrease_ppm): (u32, u32), used: Use) -> Figure {
     let adjuster = black_box(Adjuster {
         window_seconds: 1,
         activity_count: 0,
@@ -645,27 +662,31 @@ fn roll_from_the_top(
         decrease_ppm,
     });
     if floor == SURGE_FLOOR {
-        let mut surge = Surge {
+        Figure::Surge(Surge {
             blocks_avg: used.blocks,
             target_rate: used.capacity,
             taken: used.counted.min(i64::MAX as u64) as i64,
             avg_taken: used.averaged,
             multiplier: u64::MAX,
             adjuster,
-        };
-        let told = surge.roll(span, 0, span.blocks());
-        (told, surge.adjuster)
+        })
     } else {
-        let mut rate = Rate {
+        Figure::Price(Rate {
             blocks: used.blocks as u8,
             capacity: used.capacity,
             avg_usage: used.averaged,
             current_usage: used.counted,
             adjuster,
-        };
-        let told = rate.roll(span, 0, span.blocks());
-        (told, rate.adjuster)
+        })
     }
+}
+
+/// One roll, whole, of a figure at the top (`at_the_top`). Returns what
+/// the roll said and the adjuster as the roll left it.
+fn roll_from_the_top(floor: u64, rates: (u32, u32), used: Use, span: &Span) -> (Rolled, Adjuster) {
+    let mut figure = at_the_top(floor, rates, used);
+    let told = figure.roll(span, 0, span.blocks());
+    (told, figure.adjuster().clone())
 }
 
 /// THE MOST ROUNDS THE FALLS OF ONE ROLL OF ONE FIGURE MAKE: a round
@@ -935,5 +956,69 @@ fn the_time_a_single_step_is_not_handed_falls_at_the_end_of_the_roll() {
             (fall_of(1), STOOD_STILL),
             "{figure}"
         );
+    }
+}
+
+/// A ROLL TAKEN IN TWO PARTS, AT ANY BLOCK, IS THE ROLL TAKEN WHOLE
+/// (gofractally/psibase#3478). The writer of the figures takes a roll
+/// in two parts, at the newest block passed whose number is a multiple
+/// of ten (`figures::brought_up`, for the history), and a reader takes
+/// it whole (`figures::rate_now`, `figures::disk_now`): the two must
+/// come to one answer. The time a single step is handed is by the
+/// record and the span alone, and by nothing of the part it is taken
+/// in. Held here AFTER A STAND-STILL, where steps are handed less than
+/// their blocks' times, with the roll parted at EVERY block passed: so
+/// at the tenth, wherever it lies.
+///
+/// The figure is one for which it matters where the time is taken in:
+/// its use is within the band at the first blocks and under it at the
+/// last, so that the time left falls or does not by the step that
+/// takes it. Averaged over the most blocks every block is a single
+/// step; averaged over 2, a closed step follows the single ones.
+///
+/// FAULT this fails from: the first step of a part handed its block's
+/// whole time, as the first block of a roll might be thought to be
+/// owed (a roll then depends on where it is parted).
+#[test]
+fn a_roll_taken_in_two_parts_at_any_block_is_the_roll_taken_whole() {
+    const STOOD_STILL: i64 = 100_000;
+    const BLOCKS: u32 = 40;
+    let span = Span::new(0, 0, BLOCKS, STOOD_STILL * SECOND).unwrap();
+
+    for (figure, floor) in [("a price", 1), ("the surge", SURGE_FLOOR)] {
+        let rates = (1_155, slowest_fall_taken(floor));
+        for (blocks_avg, all_single) in [(MOST_BLOCKS_AVERAGED, true), (2, false)] {
+            // 50% of capacity, within the band of 45% to 55%; with no
+            // more use counted the average is under it some blocks on.
+            let used = Use {
+                blocks: blocks_avg,
+                capacity: 1_000_000,
+                averaged: 500_000,
+                counted: 500_000,
+            };
+            let start = at_the_top(floor, rates, used);
+            let mut whole = start.clone();
+            let told = whole.roll(&span, 0, BLOCKS);
+            let what = || format!("{figure}, averaged over {blocks_avg}");
+            assert_eq!(told.single_steps == BLOCKS, all_single, "{}", what());
+            // (The value fell, and not to its floor: where the time was
+            // taken in shows in it.)
+            let value = whole.adjuster().active_difficulty;
+            assert!(floor < value && value < u64::MAX, "{}: {value}", what());
+            assert_eq!(whole.adjuster().last_update.ticks(), STOOD_STILL);
+
+            for part in 1..BLOCKS {
+                let mut parted = start.clone();
+                parted.roll(&span, 0, part);
+                let told_parted = parted.roll(&span, part, BLOCKS);
+                assert_eq!(parted, whole, "parted at {part}: {}", what());
+                assert_eq!(
+                    (told_parted.ppm, told_parted.value),
+                    (told.ppm, told.value),
+                    "parted at {part}: {}",
+                    what()
+                );
+            }
+        }
     }
 }

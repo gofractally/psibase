@@ -54,6 +54,12 @@
 //! step, or, where every block passed is a single step, by the last of
 //! them.
 //!
+//! THE TIME HANDED IS BY THE RECORD AND THE SPAN ALONE, not by where a
+//! roll begins. The writer takes a roll in two parts (at a tenth block,
+//! for the history) and a reader takes it whole, and both come to the
+//! same figures: `tests/roll.rs` parts a roll at every block
+//! (`a_roll_taken_in_two_parts_at_any_block_is_the_roll_taken_whole`).
+//!
 //! WHERE THE BLOCKS PASSED CAME NO MORE THAN A WINDOW APART, NOTHING IS
 //! HELD BACK (a window is a second, for all three adjusters): at an
 //! even pace the roll is then to the figure what a call at every
