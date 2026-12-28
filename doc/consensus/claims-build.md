@@ -8906,7 +8906,7 @@ place read), and the step that folds each into the one place:
 | `programs/snapshot`: `LightValidator.hpp` (two) and `load-snapshot.cpp` (one) | Hc (H.9) |
 | `packages/psibase_tests/test/test_verifier_differential.cpp` | Hc |
 | `doc/verify-sig/gen/gen.cpp` and `doc/verify-sig/diff/gen_cases.cpp` | Hc. No CMake file compiles them (second reading: their own shell scripts build them), so no compiler finds them: the pattern of H.10's check does |
-| the node program written in C++: `libraries/psibase/native/src/TransactionContext.cpp`, its listed mode's entry | Hc, with the lines its compiler forces (H.9). Its check of a transaction's claim calls `makeVerify` already (`BlockContext.cpp`) |
+| the node program written in C++: `libraries/psibase/native/src/TransactionContext.cpp`, its listed mode's entry | with that program's own half, by its own builder (H.9). Its check of a transaction's claim asks the library for the action (`BlockContext.cpp` :1501); the function it calls is `makeVerifyByHash` now, and the line does not compile until it is moved (H.9) |
 
 A CALL that names code is formed by hand in more places, and each goes through the
 library's two functions (`checker_accepts`, and the one for a call by verify code):
@@ -9370,7 +9370,7 @@ of code where no name does. It is about 14,200, and can be off by a third either
 | the Rust services, their plugins and the relay | 1,700 | 1,800 | the texts of H.7 and the tests that pin them |
 | the service library written in C++, the services and the tests built from it | 700 | 1,100 | the tests the member's type reaches (by a search, 85 lines in 25 files outside the node program read or form a claim's first member; `Producers-test.cpp` has 20 of them); `x-run` |
 | `programs/snapshot` | not counted | 120 | below |
-| the node program written in C++: the rules it shares, by hash; the lines its compiler forces; its tests | not counted | 450 | below. It was 250 while its two rules were left out |
+| the node program written in C++: the rules it shares, by hash; the lines its compiler forces; its tests. NOT THIS SET'S: that program's own builder's, and the figure is information for it | not counted | 450 | below. It was 250 while its two rules were left out. The sum under this table still holds it |
 | the C++ builds of `Producers` and `AuthSig`, out of the build | not counted | 40 | below |
 | the scripts | 300 | 560 | the files of H.10 that no compiler reads: 12 Python files of the node's tests, 8 capture and live scripts, two `two-chains.sh`; the provers' fixtures taken again by their maker on the Rust node program, with the tests that read them (H.10: about 110) |
 | `x-admin`'s page: `vault-key.ts`, its tests and walks | not counted | 150 | what the node's call answers is a key and no claim, and the page forms the claim by hash (below) |
@@ -9384,13 +9384,41 @@ of code where no name does. It is about 14,200, and can be off by a third either
 Beside the lines: 18 stored modules are made again (`tools/check-stored-modules.py
 --list`), and every vector file of H.10.
 
-WHO BUILDS WHICH PART OF THE C++ SIDE, SINCE 27 DECEMBER 2026. This set builds what the
-default build compiles: the struct, the services and the tester's library built from it,
-the library's own tests, and the two C++ builds that leave. The node program written in
-C++ has a builder of its own, who builds that program's part against this set: its two
-rules, the lines its compiler forces, `programs/snapshot` and its tests, as written
-below (`cpp-follows.md` has the row, with the files). With `PSIBASE_BUILD_CPP_NODE` on,
-the tree does not compile from Hc until that part lands.
+WHO BUILDS WHICH PART OF THE C++ SIDE, SINCE 27 DECEMBER 2026. THE SPLIT IS BY FILE.
+
+THIS SET'S: the library written in C++ (`libraries/psibase/common`, but for the one
+header named below; `libraries/psibase/service`), the services and the tester's library
+built from it, the test services and the tests of the packages, the library's own tests,
+and the two C++ builds that leave the build. With them, though they stand in that
+program's folder: THE PYTHON SCRIPTS OF THE NODE'S TESTS (`programs/psinode/tests`) and
+the scripts of the `live` folders. They are signers, and no compiler reads them:
+`psibase.py` reads the list of checkers at 16 bytes an entry and forms a claim from the
+first 8 bytes of a code's hash; `test_psibase_types.py` reads `checkers.json` so, by a
+member `codeId` the file no longer has, and opens a vector file that has left. They turn
+with the signers of this set's order, after the services.
+
+THE OTHER BUILDER'S: EVERY FILE OF THE NODE PROGRAM WRITTEN IN C++. That is
+`libraries/psibase/native`, `libraries/net`, `libraries/psibase_http`, the C++ sources of
+`programs/psinode`, `programs/psitest`, the snapshot programs (`programs/snapshot`), and
+one header of the shared library, with the tests of each. The header is
+`libraries/psibase/common/include/psibase/headerValidation.hpp`.
+That program has a builder of its own, who
+builds its half FOLLOWING THE RUST NODE, piece by piece: 5.2 whole, the lookup of H.3, the
+entry of H.5, a block's claim run from the list. This set edits none of those files.
+
+THIS SET LANDS ON THE RUST NODE ALONE. `cpp-follows.md` carries what the node program
+written in C++ lacks meanwhile. That program is built only with `PSIBASE_BUILD_CPP_NODE`,
+which is off unless asked for; with it on, the tree does not compile from the commit that
+gives the library's `Claim` its 32 bytes until that builder's pieces land.
+
+NOBODY BUILDS THE STOPGAP THIS TEXT HAD. It said that Hc itself would change that
+program a little: its two rules asking by hash "and nothing they do not ask today", which
+it called "not 5.2's rule whole", and the program refusing "in words" where a whole
+feature was the other half's. That was written while no one built the other half. Neither
+is built: a rule that is knowingly less than 5.2 and a refusal put in to be taken out
+again are work for nothing, now that the half itself is being built. What this text
+counted in that program stays below AS INFORMATION FOR ITS BUILDER, and is no part of
+this set.
 
 THE C++ SIDE AT Hc: ONE STRUCT IS SHARED. `Claim` of the library written in C++
 (`libraries/psibase/common/include/psibase/block.hpp`, with `ClaimKey` and the record's
@@ -9405,34 +9433,30 @@ changed or does not compile. So Hc holds, of each:
   `x-run`; `libraries/psibase/tester`; the test services and the tests of
   `packages/psibase_tests` and of the packages): their modules run on this node, and they
   move whole. (Which of them a chain booted by the node's tests carries was not read.)
-- THE NODE PROGRAM WRITTEN IN C++: THE RULES IT SHARES ASK BY HASH, AND THE LINES ITS
-  COMPILER FORCES CHANGE. This text had "the lines its compiler forces, and no rule".
-  That was wrong. Two files hold RULES that read a claim's first member as an account,
-  and the first is shared code:
+- THE NODE PROGRAM WRITTEN IN C++: ITS OWN BUILDER'S, ALL OF IT. WHAT IS COUNTED HERE IS
+  INFORMATION FOR THAT BUILDER. Two of its files hold RULES that read a claim's first
+  member as an account, and the first is in the shared library's folder:
     - `libraries/psibase/common/include/psibase/headerValidation.hpp`. `claimedServices`
       gathers the ACCOUNTS a record's claims name, `checkClaims` holds each to an
       entry's `codeNum` in L5's words, and `checkConsensusChange` asks it. That is the
       claims rule of the library written in C++. It is run by that node program
       (`ForkDb.hpp`, `BlockContext.cpp`, `NativeFunctions.cpp`), by `programs/snapshot`
       (`LightValidator.hpp`) and by the library's test against `consensus-change.json`
-      (`libraries/net/test/test_consensus_change.cpp`). IN Hc IT ASKS BY HASH: the first
-      gathers the hashes, 32 zero bytes left out, and the second holds each to an entry
-      of `vmType` 0 with that `codeHash`. It is the twin of `claims_are_listed` of 5.2,
-      with `listed` inside it, so what 5.12's row 5a owes that library is paid here;
+      (`libraries/net/test/test_consensus_change.cpp`). Its twin is `claims_are_listed`
+      of 5.2, with `listed` inside it: the hashes a record's claims name, 32 zero bytes
+      left out, each held to an entry of `vmType` 0 with that `codeHash`. Only files of
+      that program, of `programs/snapshot` and of `libraries/net/test` include the
+      header (by a search);
     - `libraries/psibase/native/src/NativeFunctions.cpp`, the rule at a write. Where
       the status row is written with a new set, each account a claim names must have a
       code row with the flag; and `checkNoClaimNames` refuses, where a code row loses
-      the flag or goes, the account a claim names. IN Hc BOTH ASK BY HASH, AND NOTHING
-      THEY DO NOT ASK TODAY: at the status row, each hash a claim names is that of an
-      entry whose account's code row carries the flag and that hash; where a code row
-      loses the flag or goes, the hash it held is one no claim names. THAT IS NOT 5.2'S
-      RULE WHOLE. It is asked at the two writes it is asked at today, and where two
-      accounts hold one code it refuses a write 5.2 takes. The rest of 5.2 (the code
-      replaced, `vmType` changed, stored code removed, the second entry) stays owed
-      with that program's half.
+      the flag or goes, the account a claim names. THAT IS LESS THAN 5.2 ASKS, whatever
+      it compares: it is asked at two writes, and 5.2 is asked also where the code is
+      replaced, where `vmType` changes, where stored code is removed and at the second
+      entry; and where two accounts hold one code, a rule by account refuses a write
+      5.2 takes. That builder builds 5.2 whole, as the Rust node has it.
 
-  Both go on CHECKING. They are code its other users still run, and such a rule is not
-  answered with a refusal. THE LINES ITS COMPILER FORCES were counted again, each one
+  THE LINES THE COMPILER FORCES THERE were counted, each one
   read (the "20 lines in 9 files" this text had was a search's, and wrong of four
   files): about 36 lines in 9 files, beside the shared header's 25, and one line of a
   test. They are
@@ -9444,6 +9468,7 @@ changed or does not compile. So Hc holds, of each:
   a claim's member is compared with a key's. `ForkDb.hpp` and `bft.hpp` have none of
   their own: they call the shared rule. Ten more lines
   of `main.cpp` read the `service` of a KEY, which names the key's type and stays (H.2).
+  The member is 32 bytes, compared and copied as bytes.
   THE LINE OF `BlockContext.cpp` WAS ONE NO COMPILER FORCED, and this text said the file
   had none (second reading of the build). It asks the library for the action that checks
   proof `i` of a transaction and runs it (`execNonTrxAction`). The library's function
@@ -9455,13 +9480,11 @@ changed or does not compile. So Hc holds, of each:
   same call is in a test of that program,
   `libraries/psibase/native/tests/PsizamTests.cpp` (:1462, the action a token is made
   over), which stops compiling with it. Both are left so on purpose.
-  The member is 32 bytes, compared and copied as bytes. THE PROGRAM REFUSES IN WORDS
-  ONLY WHERE A WHOLE FEATURE IS THE OTHER HALF'S: the entry by hash, the lookup of H.3,
-  a block's claim run from the list. There it says `the node program written in C++
-  does not run code named by its hash yet` (the words are ours), and its half takes the
-  words out.
+  A LINE THE COMPILER FORCES IS NOT THE WHOLE OF WHAT A FILE OWES: the entry by hash,
+  the lookup of H.3 and a block's claim run from the list are whole features of that
+  half, and no count of lines here measures them.
 
-  ITS TESTS THAT MOVE WITH IT. `test_consensus_change.cpp` goes on passing, against the
+  ITS TESTS, likewise for that builder. `test_consensus_change.cpp` runs against the
   vector made again: its helper forms each claim from the hash of the code the named
   account holds (by a search, 59 of its lines name a verify account; the helper's body
   was not read), and its cases of the two writes stay. The tests that hold L5's two texts beside it
@@ -9470,15 +9493,15 @@ changed or does not compile. So Hc holds, of each:
   `test_candidate_key.cpp`, `test_exact_bytes.cpp`, `test_producer_message_claim.cpp`,
   `test_unasked_headers.cpp`, `test_vectors.cpp`, `fuzz.cpp`) change where they form
   it, about 20 lines by a search, and three lines of
-  `libraries/psibase/native/tests/TestVaultTests.cpp`. A test that runs a keyed chain on
-  that program turns red where the program refuses, and stays red until its half: which
-  of them do was NOT READ, and the first build says. With its tests it is about 450
-  lines, where this text had 250.
+  `libraries/psibase/native/tests/TestVaultTests.cpp`. Which of that program's tests run
+  a keyed chain was NOT READ. With its tests the lines counted here are about 450, where
+  this text had 250.
 
-  THE OTHER WAY, that program out of the build until its half lands, takes every entry
-  `psinode_test_...` out of the full run and leaves nothing to turn green; not taken.
-  (RULED: the shared rules ask by hash there. The rest is ours to settle. No line was
-  written.)
+  WHAT WAS WEIGHED BEFORE THE SPLIT, AND IS SETTLED BY IT. This text chose between that
+  program changed a little in Hc and that program out of the build until its half
+  landed, and took the first. The tree has since put the program behind
+  `PSIBASE_BUILD_CPP_NODE`, off unless asked for, and given it a builder: so it is out
+  of the default build, and its half is built whole.
 - THE C++ BUILDS OF `Producers` AND `AuthSig` LEAVE THE BUILD AT Hc. Both are compiled
   today (`add_system_service` in `packages/system/Producers/CMakeLists.txt` and in
   `packages/system/AuthSig/CMakeLists.txt`; read) and read a claim's first member as an
@@ -9513,10 +9536,13 @@ changed or does not compile. So Hc holds, of each:
   mode `verify`, as a transaction's pre-check. The rule of P0 is written by hand three
   times, and the entry is formed by hand three times (`LightValidator.hpp`, twice;
   `load-snapshot.cpp`). A key is named by the type its claim's ACCOUNT stands for, and
-  producers are ordered by that account (`load-snapshot.cpp`). AT Hc they change as far
-  as the library forces: the three entries through `makeVerify`; the member read as 32
+  producers are ordered by that account (`load-snapshot.cpp`). THEY ARE THE OTHER
+  BUILDER'S, with the node program written in C++ (above), and this set edits neither.
+  What the library forces there, for that builder: the three entries through
+  `makeVerify`; the member read as 32
   bytes; a key's type taken from the key's own bytes; the order by the member's bytes.
-  They go on checking through the tester's call, which after Hc runs the action by hash
+  So changed and no further, they would go on checking through the tester's call, which
+  runs the action by hash
   as a transaction's pre-check on the programs' own state. THAT IS NOT P0 TO P4 of 5.3.
   P1 is not asked: a claim whose code that state lacks is refused in V3's words. The run
   is counted as a pre-check, with its draws, and is under no ceiling. And P0 is the
@@ -9537,7 +9563,7 @@ step:
 | `x-admin`'s page, which posts that call with `{service}` and returns the answer as "the claim of the vault's block-signing key" (`ui/src/lib/vault-key.ts`; its callers not read), and its `checker_of`, which takes 8 bytes (`ui/wasm/src/lib.rs`) | read | Hc: the page takes the answer as a KEY and forms the claim with the hash it reads on the chain; `checker_of` takes 32 bytes |
 | the library's wrapper of `Producers`; the plugin of `Producers`; the plugin of `Config` | the compiler (the plugin of `Producers` does not compile after the width: second reading) | Hc |
 | the relay's test library; the node's tests (`system_services`, `replaced_change`, `consensus_sim`, the tests of `VirtualServer`) | the compiler | Hc |
-| the scripts that start test networks (`programs/psinode/tests`, the `live` folders), which name the checker's ACCOUNT (`psinode.py`, `verifier_for_key_type`) | the check of H.10 | Hc |
+| the scripts that start test networks (`programs/psinode/tests`, the `live` folders), which name the checker's ACCOUNT (`psinode.py`, `verifier_for_key_type`); and the Python signer of the same folder (`psibase.py`, `test_psibase_types.py`: above, "Who builds which part"). THIS SET'S, though the folder is the other node program's | the check of H.10 | Hc, with the signers |
 | `Config`'s page of block production, and any other page that FORMS a claim | the check of H.10; NOT READ | Hc where the page is this set's, and else its keeper's commit IN THE SAME LANDING |
 
 5m keeps what SHOWS a claim or a channel's checkers, and the walks.
@@ -9571,8 +9597,9 @@ formed in its one place (`makeVerify`; its `TransactionContext.cpp` forms the li
 mode's by hand today, H.5); the key of a run's instances; the root's rule and the three
 new texts; the two values of a trace and of the code; the 32 units of a call by verify
 code; the texts of H.7; the vectors of H.8, 1; and the rest of 5.2's rule at a write (above).
-The claim of 32 bytes and the record around it are in its library with Hc, and so are
-its claims rule and its two checks at a write, by hash. It never had table 31 or check
+The claim of 32 bytes and the record around it are in its library with Hc. Its claims
+rule (`headerValidation.hpp`) and its checks at a write are NOT moved by Hc: they are
+that program's builder's, who builds 5.2 whole (above). It never had table 31 or check
 7a, so those debts fall away. Until it has all of this the two node programs make no
 network together.
 
@@ -9670,7 +9697,9 @@ looked at).
   were taken to the whole hash by the browser side. The search finds nothing under that
   folder
 - `programs/psinode/` (4): `tests/psibase.py`, `tests/psinode.py`,
-  `tests/test_psibase_types.py`, `tests/test_signer_claims.py`
+  `tests/test_psibase_types.py`, `tests/test_signer_claims.py`. These are Python scripts
+  of the node's tests, and THIS SET'S (H.9, "Who builds which part"); the C++ sources of
+  that folder are the builder's of the node program written in C++
 - `rust/clpsi/` (4): `src/checker.rs`, `src/checkers.rs`, `src/driver.rs`,
   `tests/checkers_command.rs`
 - `rust/node/psinode-native/` (12): `src/block_context.rs`, `src/claim_memory.rs`\*,
@@ -10016,18 +10045,18 @@ first is the one to read before the rest is taken:
     `verify_by_hash`, `ClaimHashes`, `ZERO_HASH`, `not_a_hash`, `codeHash` in
     `checkers.json`. Ours too: the three wider phrases are asked beside a word for code
     and not alone (H.10 has the counts that say why).
-13. The node program written in C++ at Hc. RULED: THE SMALLER WAY. The rules it shares
-    with other users ask BY HASH there in Hc: its claims rule
-    (`headerValidation.hpp`) and its two checks at a write (`NativeFunctions.cpp`). The
-    lines its compiler forces change; it refuses in words only where a whole feature is
-    the other half's; it stays in the build (H.9, with the lines counted again and the
-    tests that move). Ours within it: its checks at a write are today's two read by
-    hash, not 5.2's rule whole, which stays owed. The other way takes the program and
-    its entries out until its half lands.
+13. The node program written in C++ at Hc. RULED ANEW, SINCE THAT PROGRAM HAS A BUILDER
+    OF ITS OWN: this set edits no file of it. Its claims rule (`headerValidation.hpp`),
+    its checks at a write (`NativeFunctions.cpp`), the lines its compiler forces and
+    its tests are that builder's, who follows the Rust node and builds 5.2 whole. The
+    smaller way this point had, two rules by hash in Hc and a refusal in words, is
+    built by nobody (H.9, which keeps the count of lines as information). The program
+    is behind `PSIBASE_BUILD_CPP_NODE`, off unless asked for.
 14. The C++ builds of `Producers` and `AuthSig`. SETTLED: out of the build at Hc, with
     the one test case H.9 names, to come back with the other half.
-15. `programs/snapshot`. SETTLED: changed at Hc as far as the library forces; moved to
-    the node's one place in 5c (H.9, 5.3). The other way, the two programs checking no
+15. `programs/snapshot`. SETTLED ANEW: the same builder's as the node program written
+    in C++ (13), and edited by no step of this set. What the library forces there, and
+    the node's one place it moves to in 5c, are in H.9 and 5.3. The other way, the two programs checking no
     signature of their own and leaving it to the node that loads, was not weighed: what
     uses them beyond the tests was not read.
 16. The files no compiler reads, and the other keepers' files. SETTLED: a list by
@@ -11324,7 +11353,7 @@ the narrow reading after it, more again: it is about 4,800 inside the width and 
 |---|---|---|---|---|
 | 5a | The library: `Consensus::listed`. No caller yet. BUILT by id (`rust/psibase/src/block.rs`, with test 1 beside it); taken to the whole hash, and to a bare list, by Ha of H.9 | 1 | built: about 100 lines. Ha: about 60 | nothing after Hc: its library's claims rule asks by hash there, with `listed` inside it (H.9) |
 | 5b | A listed checker accepts by `01` only; the tests' verify services return `true`. BUILT. THE RULE IS ASKED IN ONE PLACE, the root every run of verify code is entered through (`exec_root_called`, `transaction_context.rs`): what held the code of a transaction's claim to `01` there (3.2, V5) is asked of both verify modes, so a root of the listed mode is held to it by whatever way it is entered. WHAT TURNED RED, with the rule tried alone on the whole node workspace: 12 tests. Nine of `consensus_sim`, three in `attest.rs` and six in `joint.rs`, whose verify services returned nothing. And three this text had not named, each entering code at a root of the listed mode that did not answer `01`: `sha256_is_the_same_in_every_kind_of_run` (`index_threads.rs`) and `verify_mode_makes_no_tail_call_by_account_or_by_id` (`tail_calls.rs`), whose flagged modules answer `true` after what they check; and `verify_bls_accepts_and_refuses` (`system_services.rs`), by `verifyAgg`, which returns `true` (5.5: built before this step's rule, which needs it). NOT RED, though this text named them (second reading, the last two bodies not read): `consensus_sim`'s `routing.rs`, whose module answers `true` all the same, so that what its test says of it stays so (the chain's verify service takes the key); `replaced_change.rs` and `light_records.rs`, where no test turned red and the verify services are as they were | 6 | about 300 lines | the same in its listed mode; its builds of the checkers return `true` (3.3, owed already) |
-| Hb, Hc | THE WIDTH, AND THE FLIP IN IT (H.9). Of this step: the record's three members; P0, P1, P2 and the entry of P4, with the list handed to the check by every caller and a state signature checked on an auth state (5.3); listed code under version 0 (5.3); C1 of 5.4 and its words; the library's claims rule in the node and in `Producers`; the rule of 5.2 at every write; `Producers` by hash; the provers and the node's call for its keys; the boot; EVERY former of a producer's claim (H.9's table: none is left for 5m); `programs/snapshot` as far as the library forces; and every line of the relay that reads a claim's first member (places 1 to 3; place 4's call; `listed` in its core) | 1a, 3, 5, 13 to 16, 19 to 22, 25, 26; 11a and 11b of H.8 | Hc is about 14,200 lines, where the first count was 10,500 and the second 13,000 (H.9 has what changed); about 4,800 of them are this step's | all of it but the rules it shares (H.9). Its claim and record are widened in Hc; its claims rule and its two checks at a write ask by hash there; the lines its compiler forces change; its C++ builds of `Producers` and `AuthSig` are out of the build from Hc. Owed: every whole feature, and the rest of 5.2's rule at a write. Until its twin lands the two node programs make no network together |
+| Hb, Hc | THE WIDTH, AND THE FLIP IN IT (H.9). Of this step: the record's three members; P0, P1, P2 and the entry of P4, with the list handed to the check by every caller and a state signature checked on an auth state (5.3); listed code under version 0 (5.3); C1 of 5.4 and its words; the library's claims rule in the node and in `Producers`; the rule of 5.2 at every write; `Producers` by hash; the provers and the node's call for its keys; the boot; EVERY former of a producer's claim (H.9's table: none is left for 5m); `programs/snapshot` as far as the library forces; and every line of the relay that reads a claim's first member (places 1 to 3; place 4's call; `listed` in its core) | 1a, 3, 5, 13 to 16, 19 to 22, 25, 26; 11a and 11b of H.8 | Hc is about 14,200 lines, where the first count was 10,500 and the second 13,000 (H.9 has what changed); about 4,800 of them are this step's | all of it (H.9): its claim and record are widened in its library with Hc, and no file of the program is edited by this set. Its claims rule, its checks at a write by 5.2 whole, the lines its compiler forces and every whole feature are its own builder's. The C++ builds of `Producers` and `AuthSig` are out of the build from Hc. Until its twin lands the two node programs make no network together |
 | 5c | WHAT THE FLIP LEAVES. Listed code on the engines that count, under the ceiling (P3, P4); the compile step, at V4 and at P3; C2 and C3 of 5.4 (C1 and its words are in the width; test 9 holds them here on the engines that count); the auth state without its rows by account; the list made in one place; the node's two loaders hold a loaded record to the claims rule, and the file's loader asks who signed before it runs a check; the file's loader makes its auth state from the record IN OFFICE of the node it loads into where that node has a change pending, test first: a load into a node whose own status has a change of the services pending (5.3, "In one case the code does not do that yet", with the lines); the third loader, `programs/snapshot`, asks the node's one place through a door of the tester, and its own copy of P0 goes; the second `VerifyProver`. (`verifyAgg` returns `true`: BUILT ahead of this step, before 5b, 5.5) | 7, 7a, 7b, 8, 9, 9a, 10, 11, 12, 12a, 18 | about 1,850 lines, more than half of them tests (it was 1,600 before the third loader) | the same rules in its listed mode; the ceiling's number; the constant 14; its loaders |
 | 5d | The first block held to the claims rule | 17 | about 200 lines | the same check at its first block |
 | 5e | A refusal at V5 carries the block, as bytes: the trace's member, the refusal's member and `RTransact`'s writer, the library, the vector; the Rust signers read the member | 23, 24, 24a | about 800 lines; the least certain of these sizes, since the writer was not read | the same member, from the vector; its signers read it |
