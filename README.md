@@ -83,9 +83,17 @@ git submodule update --init --recursive
 mkdir build && cd build
 cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=psidk ..
 make -j $(nproc)
+make -j $(nproc) wasm-tests
 ../tests/run-suite.sh . -j $(nproc)
 make install
 ```
+
+`make` alone builds nothing that only the tests need. The C++ test programs (`*-test.wasm`,
+`psibase-tests.wasm`), the test services and the test packages (`test-packages/`) are built by the
+target `wasm-tests`. `ctest` builds that target before the first test that needs one of them (its
+entry `build-wasm-tests`, with as many jobs as `CMAKE_BUILD_PARALLEL_LEVEL` says), so the second
+line above can be left out; it is there because `make -j` builds them faster. If a test program
+that you run by hand is not in the build directory, `wasm-tests` is the target that builds it.
 
 `tests/run-suite.sh <build-dir> [ctest arguments]` runs `ctest` with one new folder as every test's temporary folder and removes it when the run ends, so a test that was killed leaves nothing behind (the folder is made in `/tmp`, or in `PSIBASE_TEST_ROOT`).
 
