@@ -27,7 +27,8 @@ Accept: application/json | application/octet-stream
 ## Reply
 
 Refusals before the transaction is accepted are what they are today: a
-status of 4xx/5xx and words (`text/plain` or `text/html`). Nothing was tried.
+status of 4xx/5xx and words (`text/plain`, with `X-Content-Type-Options:
+nosniff`). Nothing was tried.
 (Proposed: a refusal of the TRANSACTION with status 500 is the refusal
 object below, as JSON, and no longer words.)
 

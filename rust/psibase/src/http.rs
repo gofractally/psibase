@@ -247,10 +247,10 @@ impl HttpReply {
         if self.status != 200 {
             let status = self.status;
             // The reason, when the answer has one: the words of a refusal
-            // (host-api.md, section 16: a JSON object with `text`), or a
-            // page's text.
+            // (host-api.md, section 16: a JSON object with `text`; or
+            // plain words, `text/plain`), or a page's text.
             let json = self.contentType == "application/json";
-            if json || self.contentType == "text/html" {
+            if json || self.contentType == "text/html" || self.contentType == "text/plain" {
                 if let Ok(msg) = self.text() {
                     let msg = if json {
                         serde_json::from_str::<serde_json::Value>(&msg)
@@ -377,5 +377,30 @@ mod reply_error_tests {
             .json::<serde_json::Value>()
             .unwrap_err();
         assert_eq!(e.to_string(), "Request returned 404 [1]");
+    }
+
+    // A refusal in plain words is `text/plain` (the chain's HTTP service
+    // and transact's server answer so): its words are the reason, as a
+    // page's text is.
+    #[test]
+    fn a_refusal_in_plain_words_gives_its_words() {
+        let e = reply(400, "text/plain", "Login failed")
+            .json::<serde_json::Value>()
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Request returned 400 Login failed");
+        let e = reply(404, "text/html", "no such page")
+            .json::<serde_json::Value>()
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Request returned 404 no such page");
+    }
+
+    // An answer of any other type gives the status alone: its bytes are
+    // not taken for words.
+    #[test]
+    fn an_answer_of_another_type_gives_the_status_alone() {
+        let e = reply(400, "application/octet-stream", "Login failed")
+            .json::<serde_json::Value>()
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Request returned 400");
     }
 }

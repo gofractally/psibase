@@ -4016,6 +4016,77 @@ TEST_CASE("A query is answered when it comes with no socket")
    }
 }
 
+// A REFUSAL IN PLAIN WORDS IS PLAIN TEXT. What the HTTP service and this
+// service answer in words made in code (no such resource, a method a
+// route does not take, a sign-in that is spent) is `text/plain` and
+// carries `X-Content-Type-Options: nosniff`: the type the answer names is
+// the type it is taken as. The status and the words are as they were, and
+// so are the other headers (the methods a route takes, here). A page is
+// no refusal: a file of a site is answered as the type it was stored
+// with, and the HTTP service puts no such header on it.
+//
+// Fails where one of these refusals names another type or is without the
+// header, where its status or its words are others, and where the header
+// is put on an answer that is no refusal.
+//
+// WRITTEN, NOT BUILT OR RUN.
+TEST_CASE("A refusal in plain words is text/plain and forbids type guessing; a page is left as "
+          "it is")
+{
+   SignIns f;
+   auto&   t            = f.t;
+   auto    plainRefusal = [&](const HttpReply& reply, int status, std::string_view words)
+   {
+      INFO(statusAndText(reply));
+      CHECK(static_cast<int>(reply.status) == status);
+      CHECK(reply.contentType == "text/plain");
+      CHECK(valuesOf(reply, "X-Content-Type-Options") == only("nosniff"));
+      CHECK(replyText(reply) == words);
+   };
+
+   // THE HTTP SERVICE: a host that no server answers and that has no
+   // site, at any path
+   plainRefusal(fetch(t, "bob.psibase.io", "/nope.txt"), 404,
+                "The resource '/nope.txt' was not found");
+
+   // THIS SERVICE: a method the route does not take (405, with the
+   // methods it does take) ...
+   {
+      const auto reply = fetch(t, "transact.psibase.io", "/push_transaction");
+      plainRefusal(reply, 405, "The resouce '/push_transaction' does not accept the method GET.");
+      CHECK(valuesOf(reply, "Allow") == only("POST, OPTIONS"));
+   }
+   // ... and a sign-in that was exchanged before (400)
+   {
+      transactor<LoginInterface> login{f.alice, f.getUser};
+      Tapos       tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                    std::chrono::system_clock::now()) +
+                                std::chrono::seconds(10),
+                        .flags = Tapos::do_not_broadcast_flag};
+      Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io", 1)}};
+      auto        signIn = [&]
+      {
+         SignedTransaction strx{psio::shared_pssz<Transaction>{trx}};
+         return t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      };
+      REQUIRE(static_cast<int>(signIn().status) == 200);
+      plainRefusal(signIn(), 400, "Login already used");
+   }
+
+   // A PAGE: a file of alice's site, of the type it was stored with
+   REQUIRE(t.from(f.alice)
+               .to<Sites>()
+               .storeSys("/page.html", "text/html", std::nullopt, std::vector<char>{'<', 'p', '>'})
+               .succeeded());
+   {
+      const auto page = fetch(t, "alice.psibase.io", "/page.html");
+      REQUIRE(static_cast<int>(page.status) == 200);
+      CHECK(page.contentType == "text/html");
+      CHECK(replyText(page) == "<p>");
+      CHECK(valuesOf(page, "X-Content-Type-Options").empty());
+   }
+}
+
 TEST_CASE("Test runAs")
 {
    DefaultTestChain t;

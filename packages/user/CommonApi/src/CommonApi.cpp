@@ -1383,12 +1383,15 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          {
             if (request.contentType != "application/json")
             {
+               // A refusal in plain words is plain text, and says that
+               // its type is not to be guessed.
                auto headers = allowCors();
                headers.push_back({"Allow", "application/json"});
+               headers.push_back({"X-Content-Type-Options", "nosniff"});
                auto msg = std::string_view("Content-Type must be application/json");
                return HttpReply{
                    .status      = HttpStatus::unsupportedMediaType,
-                   .contentType = "text/html",
+                   .contentType = "text/plain",
                    .body        = {msg.begin(), msg.end()},
                    .headers     = std::move(headers),
                };
