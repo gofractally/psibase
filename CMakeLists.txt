@@ -1912,8 +1912,10 @@ psibase_package(
         WASM ${PRODUCERS_RUST_WASM}
         SCHEMA ${PRODUCERS_RUST_SCHEMA}
         UI_EVENTS ${PRODUCERS_RUST_UI_EVENTS}
-        # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what its
-        # pages and its terminal view read the producers and send their actions by.
+        # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what a view
+        # reads the producers and sends their actions by. The app ships a service, a query service and this
+        # plugin. It has no page and no terminal view yet: packages/system/Producers/ui holds only the queries
+        # a page will ask, and no line of the build names it.
         SITE ${ClientPlugin_FILE_producers} /client/client-plugin.wasm
         FLAGS isPrivileged
         SERVER producers+1
@@ -2080,7 +2082,6 @@ psibase_package(
         "Registry(^${PSIBASE_VERSION})" 
         "StagedTx(^${PSIBASE_VERSION})" 
         "Packages(^${PSIBASE_VERSION})"
-        "Producers(^${PSIBASE_VERSION})"
         "StagedTx(^${PSIBASE_VERSION})"
         "Transact(^${PSIBASE_VERSION})"
         "SetCode(^${PSIBASE_VERSION})"
