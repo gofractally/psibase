@@ -183,6 +183,7 @@ try {
     [],
     ["mutex", "rwlock", "spin_mutex", "std"],
   );
+  library(await crate("gimli", "0.32.3"), "gimli", [], ["read", "read-core"]);
   library(
     await crate("wasmparser", "0.228.0"),
     "wasmparser",

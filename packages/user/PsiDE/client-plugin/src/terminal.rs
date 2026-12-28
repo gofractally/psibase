@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 mod compare;
+mod locate;
 mod project;
 mod publish;
 
@@ -31,7 +32,8 @@ interface! {
         fn cmd_compare() -> Progress;
         fn cmd_build() -> Progress;
         fn cmd_debug() -> Progress;
-        fn cmd_locate() -> Progress;
+        /// Resolve a trap's absolute Wasm byte offset using embedded DWARF.
+        fn cmd_locate(module: String, offset: String) -> Progress;
         fn cmd_agent() -> Progress;
         fn cmd_test_ui() -> Progress;
     }
@@ -53,7 +55,8 @@ pub(super) fn help() -> Progress {
         "clpsi pside deploy RELEASE --account NAME [--publish CID]".into(),
         "clpsi pside ask PROVIDER/MODEL \"prompt\"  One request, may incur charges".into(),
         "Build or verify in the PsiDE editor, or run psidk build / psidk verify.".into(),
-        "Use psidk for debug, locate, agent, test-ui and full project checks.".into(),
+        "clpsi pside locate DIR --module site/app.wasm --offset 0x123".into(),
+        "Use psidk for debug, agent, test-ui and full project checks.".into(),
     ])
 }
 
@@ -61,7 +64,7 @@ pub(super) fn companion(command: &str) -> Error {
     let task = match command {
         "verify" => "Rebuilding and comparing a release requires the SDK.",
         "build" => "Compiling a project requires the SDK.",
-        "debug" | "locate" => "Source debugging requires the SDK.",
+        "debug" => "Source debugging requires the SDK.",
         "test-ui" => "UI tests need a browser.",
         _ => "The coding assistant needs a project workspace.",
     };
@@ -207,8 +210,8 @@ impl ApiHandler for PsiDE {
     async fn cmd_debug(&self) -> Result<Progress> {
         Err(companion("debug"))
     }
-    async fn cmd_locate(&self) -> Result<Progress> {
-        Err(companion("locate"))
+    async fn cmd_locate(&self, module: String, offset: String) -> Result<Progress> {
+        locate::run(module, offset).await
     }
     async fn cmd_agent(&self) -> Result<Progress> {
         Err(companion("agent"))

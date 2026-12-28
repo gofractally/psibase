@@ -25,12 +25,16 @@ clpsi pside audit ./hall
 clpsi pside deps ./hall
 clpsi pside test tickets --report json
 clpsi pside efficiency tickets
+clpsi pside locate ./debug --module site/hall.wasm --offset 0x123
 clpsi pside compare ./original ./rebuilt
 clpsi pside deploy ./release --account hall
 ```
 
 Extract the starter ZIP into `hall` before auditing it. Audit checks layout and
-pins. Dependencies checks local interface and library digests. Compare reads
+pins. Locate reads embedded DWARF from a selected core Wasm file up to
+4 MiB. Supply the absolute byte offset in the module. The plugin never
+executes the module or opens a path found in its debug symbols.
+The deps command checks local interface and library digests. Compare reads
 the supplied files in chunks and rejects extra paths, missing files or changed
 bytes. Give the folders distinct names. The host can omit hidden files.
 Comparison alone cannot prove how either folder was built.
@@ -43,7 +47,7 @@ separate publishing workflow. No approval can be supplied by another app.
 `clpsi pside build PROJECT` checks the source and reports its fingerprint,
 then exits unsuccessfully because this host cannot run the toolchain.
 Use the editor or `psidk build` and `psidk verify` for compilation and
-independent reproduction. Browser automation, the coding agent and source
+independent reproduction. Browser automation, the coding agent and interactive
 debugging use the editor or psidk. A single `clpsi pside ask` request also
 requires model sharing, inference consent and a Vault HTTP provider.
 

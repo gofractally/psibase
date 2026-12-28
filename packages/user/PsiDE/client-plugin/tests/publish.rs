@@ -861,7 +861,8 @@ fn command_help_and_fallbacks_distinguish_plugin_and_sdk_work() {
         .lines
         .join("\n");
     assert!(help.contains("deploy RELEASE") && help.contains("psidk verify"));
-    for name in ["debug", "locate", "test_ui", "agent"] {
+    assert!(help.contains("locate DIR --module"));
+    for name in ["debug", "test_ui", "agent"] {
         let err = command(&mut h, &format!("cmd_{name}"), to_pssz(&())).unwrap_err();
         assert!(err.contains(&format!("psidk {}", name.replace('_', "-"))));
     }
