@@ -83,6 +83,13 @@ directory (the log files) is copied to --out.
 files read through x-admin over HTTP, and refused outside them
 (psinode/MOUNTS.md); its report is --out/report.txt.
 
+`image-pages` runs live/image_pages_live.py: a chain started from a
+snapshot file serves the pages the chain it was cut from served
+(gofractally/psibase#3522), goes on with the chain, and gives an image a
+third node serves a page from. Three psinode-rs, one after the other, and
+the two snapshot programs beside P; nothing on TCP. On a failure the
+nodes' logs are copied to --out.
+
 `clean` removes what the steps wrote: each directory by its name, then F
 itself. A directory it does not know is left, and reported.
 
@@ -116,6 +123,7 @@ LOGGING_LIVE = os.path.join(NODE, 'psinode', 'live', 'logging_live.py')
 MOUNTS_LIVE = os.path.join(NODE, 'psinode', 'live', 'mounts_live.py')
 DELTA_JOIN_LIVE = os.path.join(NODE, 'psinode', 'live', 'delta_join_live.py')
 DELTA_ATTEST_LIVE = os.path.join(NODE, 'psinode', 'live', 'delta_attest_live.py')
+IMAGE_PAGES_LIVE = os.path.join(NODE, 'psinode', 'live', 'image_pages_live.py')
 
 # Everything a step or a ctest entry puts below the fixtures directory.
 # `clean` removes these and nothing else.
@@ -258,6 +266,11 @@ def step_corpus(args):
             remove_scratch(work)
     for name in ('single/a.snapshot', 'single/tap-a.p2pcap', 'cluster/a.snapshot', 'cluster/relay-g-e.p2pcap'):
         need(os.path.join(out, name), 'a file of the capture')
+    if args.psinode_rs:
+        # What the Rust program said when it made no file of the node that joined by a peer's
+        # snapshot (capture_chain.py, the step 'create-snapshot g is refused'). Without it the
+        # capture did not get that far, or the program made a file: tests/snapshot.rs reads it.
+        need(os.path.join(out, 'cluster/g.create-snapshot.refused.txt'), 'a file of the capture')
     print('PSINODE_DIFFTEST_CORPUS=%s' % out, flush=True)
 
 
@@ -488,6 +501,31 @@ def step_delta_attest(args):
     step_delta_join(args, DELTA_ATTEST_LIVE)
 
 
+def step_image_pages(args):
+    """live/image_pages_live.py: psinode-rs and, beside it, the programs
+    that make a snapshot file and load one."""
+    check_build(args.build, psinode=False)
+    tools = os.path.dirname(args.psinode_rs)
+    for name in ('psinode-rs', 'psinode-rs-create-snapshot', 'psinode-rs-load-snapshot'):
+        need(os.path.join(tools, name), name)
+    fresh(args.out)
+    work = scratch('psinode-rs-ci-')
+    try:
+        try:
+            run([sys.executable, IMAGE_PAGES_LIVE, '--build', args.build, '--tools', tools,
+                 '--work', os.path.join(work, 'w')], args.time_limit)
+        except SystemExit:
+            # the nodes' logs, not their databases and not the file
+            if os.path.isdir(os.path.join(work, 'w')):
+                for name in sorted(os.listdir(os.path.join(work, 'w'))):
+                    if name.endswith('.log'):
+                        shutil.copy(os.path.join(work, 'w', name), os.path.join(args.out, name))
+            raise
+    finally:
+        remove_scratch(work)
+    passed(args.out)
+
+
 def step_socket_paths(args):
     """With a scratch directory whose path is long, no node of a live script
     is given a unix socket's path that is too long: the scripts keep the
@@ -580,7 +618,7 @@ def step_clean(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'logging', 'mounts', 'delta-join', 'delta-attest', 'socket-paths', 'clean'])
+    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'logging', 'mounts', 'delta-join', 'delta-attest', 'image-pages', 'socket-paths', 'clean'])
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
@@ -638,7 +676,7 @@ def main():
     if args.step == 'p2p':
         required('tools', 'out')
         args.out = os.path.abspath(args.out)
-    if args.step in ('logging', 'mounts', 'delta-join', 'delta-attest'):
+    if args.step in ('logging', 'mounts', 'delta-join', 'delta-attest', 'image-pages'):
         required('psinode_rs', 'out')
         args.out = os.path.abspath(args.out)
         args.psinode_rs = os.path.abspath(args.psinode_rs)
@@ -649,11 +687,11 @@ def main():
     if args.tester:
         args.tester = os.path.abspath(args.tester)
     # (`mounts` uses no fixture: it must not leave one behind after `clean`.)
-    if args.step not in ('mounts', 'delta-join', 'delta-attest'):
+    if args.step not in ('mounts', 'delta-join', 'delta-attest', 'image-pages'):
         os.makedirs(os.path.join(args.fixtures, 'aot-cache'), exist_ok=True)
     {'corpus': step_corpus, 'kept': step_kept, 'logs': step_logs, 'modules': step_modules,
      'live': step_live, 'p2p': step_p2p, 'logging': step_logging, 'mounts': step_mounts, 'delta-join': step_delta_join,
-     'delta-attest': step_delta_attest}[args.step](args)
+     'delta-attest': step_delta_attest, 'image-pages': step_image_pages}[args.step](args)
 
 
 if __name__ == '__main__':

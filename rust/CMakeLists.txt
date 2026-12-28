@@ -1862,6 +1862,30 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
     TIMEOUT 3300
 )
 
+# A chain started from a snapshot file serves the pages the chain it was
+# cut from served (gofractally/psibase#3522): psinode/live/image_pages_live.py.
+# One psinode-rs produces a chain booted with Minimal and is asked four
+# addresses; psinode-rs-create-snapshot makes a file of its directory,
+# psinode-rs-load-snapshot loads it into a new one, and a psinode-rs started
+# there must answer the same four with the same bytes, at once and after a
+# block of its own; a file made of ITS directory is loaded into a third, which
+# must answer the first of them. Nothing on TCP. Its
+# scratch directory is in <build>/rust-node-work and removed when it ends;
+# the nodes' logs are kept in ${CMAKE_BINARY_DIR}/rust-node-live/image-pages
+# when it fails.
+add_test(
+    NAME rust-node-live-image-pages
+    COMMAND ${rust_node_ci} image-pages --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs
+            --out ${CMAKE_BINARY_DIR}/rust-node-live/image-pages --time-limit 600
+)
+set_tests_properties(rust-node-live-image-pages PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 900
+)
+
 # Attesting delta sets (doc/consensus/delta-set-attestation.md, section 9):
 # psinode/live/delta_attest_live.py, psinode-rs nodes only, nothing on TCP.
 # One producer and a follower, then three and seven BFT producers under

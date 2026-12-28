@@ -90,7 +90,7 @@ fn main() {
     match create_snapshot_file(&database, &positional[1], options) {
         Ok(made) => {
             eprintln!(
-                "Snapshot of block {} written: {} bytes{}, {} signatures",
+                "Snapshot of block {} written: {} bytes{}, {} signatures; of the write-only database, the bytes of {} replicated chunks of the file store: {} bytes",
                 made.head.header.blockNum,
                 made.bytes,
                 if options.gzip {
@@ -98,7 +98,12 @@ fn main() {
                 } else {
                     ""
                 },
-                made.signatures
+                made.signatures,
+                made.rows
+                    .get(&(psibase::DbId::WriteOnly as u32))
+                    .copied()
+                    .unwrap_or(0),
+                made.write_only_bytes
             );
         }
         Err(failed) => {

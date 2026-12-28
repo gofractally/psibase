@@ -190,11 +190,23 @@ branch whose block header has `trxHash` and `previousDelta`,
 and sends, they are not a comparison with another node. The C++ node cannot
 make them until it has the header. Before that the capture was of the C++
 psinode 0.29.0 (2026-12-02), and the tables and numbers below describe
-that one where they name sizes and counts. `--reduce` drops every `service` row and every row or
+that one where they name sizes and counts. `--reduce` drops every `service` row, with it every
+row of `writeOnly` (the bytes of a chunk such a row names: a file with the bytes and not the
+row is refused by every loader), and every row or
 message larger than 64 KiB. A dropped peer message leaves a record of its
 size, SHA-256 and type byte, so sequence checks still see it. Reduced files
 are named `*.reduced.*`; the tests skip only the state-root check on them
 (it needs every row). Sizes: 2.2 MB in 25 files.
+
+A capture made from the Rust programs today differs from the table below in one node, `g`,
+which gets its state from a peer. A transfer between peers carries no row of `writeOnly`
+yet, so `g` has the small rows of the file store's replicated chunks and not their bytes,
+and `psinode-rs-create-snapshot` makes no file of it (gofractally/psibase#3522). Such a
+capture holds no `cluster/g.light.snapshot`. It holds what the program said,
+`cluster/g.create-snapshot.refused.txt`, and its dump of `g` (`cluster/node-1.statedump`)
+has `g`'s rows of `service`, its block log and its block proofs beside `native`,
+`prevAuthServices` and `nativeSubjective`. The build's corpus step asks for the refusal file
+(`psinode/ci/rust_node_ci.py`), and `psinode/tests/snapshot.rs` reads both.
 
 | File (under `fixtures/`) | From | Holds |
 |---|---|---|
