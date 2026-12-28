@@ -234,3 +234,27 @@ fn the_call_limits_have_a_range() {
         Some("maxServicesPerTransaction too big")
     );
 }
+
+/// The note that stands for a trace too large or too deep to send is a
+/// line of its own in the console output a client prints: it ends with a
+/// line end, so that the note of the next transaction, or whatever is
+/// printed after it, does not run on from it. Console output that a service
+/// wrote is printed as it was written. (The fault: three such notes of one
+/// boot printed as one line.)
+#[test]
+fn the_note_of_a_cut_trace_is_printed_as_a_line() {
+    let note =
+        deep_trace(1).cut("is 5 bytes packed, more than the 4 that transact+1 keeps and sends");
+    assert!(note.is_cut());
+    assert_eq!(
+        note.console().to_string(),
+        "The trace of this transaction is 5 bytes packed, more than the 4 that transact+1 keeps and sends: its action traces are omitted.\n"
+    );
+    assert_eq!(
+        format!("{}{}", note.console(), note.console())
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(deep_trace(2).console().to_string(), "consoleconsole");
+}
