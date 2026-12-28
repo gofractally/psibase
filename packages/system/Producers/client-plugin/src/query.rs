@@ -318,11 +318,13 @@ impl Query {
         }
     }
 
-    /// An account a decision of the producers froze, with the auth
-    /// service that was taken from it. None: no decision froze it
-    /// (that nobody can act as an account is not this: an account
-    /// may have been made so, and no decision unfreezes it).
-    /// Answered to any account that is signed in.
+    /// An account a decision of the producers froze. None: no
+    /// decision froze it (that nobody can act as an account is not
+    /// this: an account may have been made so, and no decision
+    /// unfreezes it). The auth service the freeze took from it is
+    /// kept by the accounts service and answered there
+    /// (`frozenAccounts`). Answered to any account that is signed
+    /// in.
     ///
     /// - `account`: the account asked about.
     // (Never held: the service's to answer.)

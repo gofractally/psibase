@@ -435,12 +435,13 @@ pub struct Settings {
     pub maxUiEvents: Limit,
 }
 
-/// An account a decision of the producers froze.
+/// An account a decision of the producers froze. (The auth service
+/// the freeze took from it is not here: it is kept in one place, by
+/// the accounts service, whose own query answers it:
+/// `frozenAccounts { account authService }`.)
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::GraphqlObject)]
 pub struct Frozen {
     pub account: AccountNumber,
-    /// The auth service the freeze took from it.
-    pub was: AccountNumber,
 }
 
 /// What the account that asks is.

@@ -2146,9 +2146,10 @@ fn recorded_frozen(chain: &Chain, account: AccountNumber) -> bool {
 /// gives it back the auth service it had.
 ///
 /// `Unfreeze` PUTS BACK WHAT A DECISION TOOK, and nothing else: this
-/// service keeps its own record of the account and of the auth service
-/// taken from it, written by the `Freeze` that is made and gone with the
-/// `Unfreeze` that is made. An account nobody can act as for another
+/// service keeps its own record of the account (the account alone: the
+/// auth service taken from it is the accounts service's to keep),
+/// written by the `Freeze` that is made and gone with the `Unfreeze`
+/// that is made. An account nobody can act as for another
 /// reason (it was made so) has no such record: to unfreeze it is
 /// refused, and to freeze it is refused in the words that are true of
 /// it.

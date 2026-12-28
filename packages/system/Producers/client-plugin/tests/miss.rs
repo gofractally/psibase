@@ -20,7 +20,7 @@ fn a_miss_forwards_the_whole_query() {
     for text in [
         "{ upgrade(result: 3) { result label before { account } } }",
         "{ running(account: \"tokens\") { account folder before } }",
-        "{ frozen(account: \"dave\") { account was } }",
+        "{ frozen(account: \"dave\") { account } }",
         // With fields that are held beside it: the whole query goes.
         "{ network { needed } results { id } upgrade(result: 3) { result } }",
         // What the service refuses in its own words.
@@ -42,7 +42,7 @@ fn a_miss_forwards_the_whole_query() {
     }
 
     // The node cannot be asked: the failure is the caller's.
-    let query = Prepared::new("{ frozen(account: \"carol\") { account was } }");
+    let query = Prepared::new("{ frozen(account: \"carol\") { account } }");
     host.says(
         &query.request,
         Says::Fails("host: the node cannot be reached".to_string()),

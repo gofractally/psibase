@@ -1555,14 +1555,19 @@ fn a_card_is_answered_with_its_account(chain: psibase::Chain) -> Result<(), psib
 }
 
 /// Q16. FROZEN IS THE RECORD OF A DECISION. An account the producers
-/// froze is answered so, to anybody who is signed in, with the auth
-/// service the freeze took from it, until a decision unfreezes it. An
-/// account nobody can act as that no decision froze (one made so) is
-/// not answered as frozen: no decision of the producers gives it an
-/// auth service, and a page must not offer to unfreeze it.
+/// froze is answered so, to anybody who is signed in, until a decision
+/// unfreezes it. An account nobody can act as that no decision froze
+/// (one made so) is not answered as frozen: no decision of the
+/// producers gives it an auth service, and a page must not offer to
+/// unfreeze it. The answer says the account and no more: the auth
+/// service the freeze took is the accounts service's record, which
+/// this service cannot read ("cannot read from another service's
+/// prefix") and which that service's own query side answers
+/// (`frozenAccounts`).
 ///
-/// Fault it catches: the record of the account that asks answered for
-/// the account asked about.
+/// Faults it catches: the record of the account that asks answered for
+/// the account asked about; an account answered as frozen from what
+/// nobody can do as it, where no decision froze it.
 #[psibase::test_case(packages("Producers"))]
 fn frozen_is_the_record_of_a_decision(chain: psibase::Chain) -> Result<(), psibase::Error> {
     settle(&chain);
@@ -1574,15 +1579,12 @@ fn frozen_is_the_record_of_a_decision(chain: psibase::Chain) -> Result<(), psiba
         .get()?;
     chain.start_block();
     let frozen = |account: AccountNumber| {
-        let query = format!("{{ frozen(account: \"{account}\") {{ account was }} }}");
+        let query = format!("{{ frozen(account: \"{account}\") {{ account }} }}");
         answer(&chain, Some(STRANGER), &query)["frozen"].clone()
     };
     assert_eq!(frozen(X), Value::Null);
     propose(&chain, A, Change::Freeze(X));
-    assert_eq!(
-        frozen(X),
-        json!({"account": X.to_string(), "was": "auth-any"})
-    );
+    assert_eq!(frozen(X), json!({"account": X.to_string()}));
     assert_eq!(frozen(made_so), Value::Null);
     assert_eq!(frozen(STRANGER), Value::Null);
     propose(&chain, A, Change::Unfreeze(X));

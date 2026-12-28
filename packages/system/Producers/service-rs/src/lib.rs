@@ -370,12 +370,14 @@ pub mod tables {
         }
     }
 
-    /// AN ACCOUNT A DECISION FROZE (`Change::Freeze`), with the auth
-    /// service that was taken from it. Written when the freeze is made
-    /// and erased when a decision unfreezes the account: `Unfreeze` is
-    /// for an account that has this record and for no other. (That
-    /// nobody can act as an account is not this: an account may have
-    /// been made so, and no decision gives it an auth service.)
+    /// AN ACCOUNT A DECISION FROZE (`Change::Freeze`): the account, and
+    /// nothing else. Written when the freeze is made and erased when a
+    /// decision unfreezes the account: `Unfreeze` is for an account
+    /// that has this record and for no other. (That nobody can act as
+    /// an account is not this: an account may have been made so, and no
+    /// decision gives it an auth service.) The auth service that was
+    /// taken from the account is kept once, by the accounts service,
+    /// which puts it back; who wants to know it reads it there.
     #[table(name = "FrozenTable", index = 8)]
     #[derive(
         Debug,
@@ -388,7 +390,6 @@ pub mod tables {
     )]
     pub struct Frozen {
         pub account: AccountNumber,
-        pub was: AccountNumber,
     }
     impl Frozen {
         #[primary_key]
@@ -1476,11 +1477,10 @@ pub mod service {
             Change::MaxUiEvents(count) => {
                 as_owned(transact::Wrapper::pack_from(transact::SERVICE).setMaxUiEvents(*count));
             }
-            // What is taken from the account is kept here, and leaves
-            // with the unfreeze: the accounts service keeps its own
-            // record to put it back from, which no other service reads.
+            // What is taken from the account is not kept here: the
+            // accounts service keeps its own record of it, and puts it
+            // back from that when the account is unfrozen.
             Change::Freeze(account) => {
-                let was = auth_of(*account).unwrap_or_else(|none| abort_message(&none));
                 as_owned(accounts::Wrapper::pack_from(ACCOUNTS).freeze(vec![*account], None));
                 // What was asked for is held to what is true after it:
                 // the accounts service changes nothing of an account it
@@ -1492,10 +1492,7 @@ pub mod service {
                     ))
                 }
                 FrozenTable::read_write()
-                    .put(&Frozen {
-                        account: *account,
-                        was,
-                    })
+                    .put(&Frozen { account: *account })
                     .unwrap();
             }
             Change::Unfreeze(account) => {
