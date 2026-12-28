@@ -48,7 +48,7 @@ export type SpecRow = {
 
 const ACCOUNTS_API = "packages/system/Accounts/client-plugin/api/src/lib.rs";
 const ACCOUNTS_HPP = "packages/system/Accounts/include/services/system/Accounts.hpp";
-const RACCOUNTS = "packages/system/Accounts/src/RAccounts.cpp:86-90 (getAccount, getAccounts: each row has authService)";
+const RACCOUNTS = "packages/system/Accounts/src/RAccounts.cpp:107-120 (getAccount, getAccounts: each row has authService)";
 const AUTHSIG_API = "packages/system/AuthSig/client-plugin/api/src/lib.rs";
 const AUTHSIG_HPP = "packages/system/AuthSig/include/services/system/AuthSig.hpp";
 const MULTI_QUERY = "packages/system/MultiAuth/query-service/src/lib.rs";
@@ -63,7 +63,7 @@ const LIVE = "packages/system/Accounts/ui/src/hooks-live.ts";
 const PAGE = "packages/system/Accounts/ui/src/page.ts";
 /** A page talks only to its own app's plugin: so each read of another app is a call the accounts plugin makes. */
 const ONLY_OWN = "doc/src/specifications/app-architecture/client-plugins.md:44";
-const ONE_SLOT = `${ACCOUNTS_HPP}:29-50 (the account row: accountNum, authService, authSequence, txSequence; ONE auth service, no owner, no manager)`;
+const ONE_SLOT = `${ACCOUNTS_HPP}:29-51 (the account row: accountNum, authService, authSequence, txSequence, fullName; ONE auth service, no owner, no manager)`;
 const SLOTS = "an owner slot and a manager slot on the account";
 const SLOTS_NEEDS =
     "accounts service: two slots on the account row in place of the one `authService`, each naming an account or an auth service (owner: the last word, and the only one that sets either slot; manager: everything else), `setOwner` and `setManager` authorized by the owner, and both in `getAccount`. Transact asks the manager's auth for an account's actions and the owner's for these two. This changes a declared row and action of a system service: ask before a chain is meant to live.";
@@ -191,7 +191,7 @@ export const SPEC: SpecRow[] = [
         where: SLOTS,
         needs: `${SLOTS_NEEDS} What can be shown before that (class b): ONE card for the account's one auth service, from the accounts plugin reading its own service's \`getAccount(account).authService\`.`,
         hooks: ["watchSlots"],
-        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:178-252 (the plugin's calls: none reads the accounts service)`],
+        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:168-169 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:178-252 (the plugin's calls: none reads the accounts service)`],
     },
     {
         id: "manager.card",
@@ -343,7 +343,7 @@ export const SPEC: SpecRow[] = [
         where: "the terminal's host shows one app's view at a time",
         needs: "The broker can show another app's view INSTEAD of the current one (for a decision); it has no nesting. To build: the terminal's host draws a second view in a region of the first, for an app the first names by account only, under the same rule (producer-controlled auth service of the account shown), keys and prompts staying the host's. auth-sig and auth-multi have terminal views to show; accounts' view then gets its Security tab.",
         hooks: [],
-        evidence: ["rust/psibase_broker/src/broker.rs:155, 581 (another app's view in place of the current one)", "packages/system/AuthSig/cli-view, packages/system/MultiAuth/cli-view (their terminal views)", "packages/system/Accounts/cli-view/src/model.rs:13-19 (accounts' view: Profile, Services)"],
+        evidence: ["rust/psibase_broker/src/broker.rs:155, 581 (another app's view in place of the current one)", "packages/system/AuthSig/cli-view, packages/system/MultiAuth/cli-view (their terminal views)", "packages/system/Accounts/cli-view/src/model.rs:27-37 (accounts' view: Profile, Services)"],
     },
     // What a panel shows is the auth service's own: these rows say what the mock's sample panels draw, and what each needs.
     {
@@ -537,7 +537,7 @@ export const SPEC: SpecRow[] = [
         where: "a list of the auth services a network offers",
         needs: "Nothing lists them: the roles registry records which services answer `roleInfo`, the App Store has no kind for an auth service. Either a category in the App Store's listing (`category = \"auth\"`, set by `listIfReady`) or a table in accounts that an auth service adds itself to; then `backed` as panel.backed, and the description as slot.service.",
         hooks: ["watchAuthServices"],
-        evidence: ["packages/system/Roles/service/src/lib.rs:112-126 (InformsTable: who answers roleInfo, not a directory)", `${STORE_QUERY}:323 (apps(category, search))`, "packages/system/Accounts/plugin/accounts/wit/world.wit:25 (admin.get-auth-services: reads the connected accounts' rows, no catalogue)"],
+        evidence: ["packages/system/Roles/service/src/lib.rs:112-126 (InformsTable: who answers roleInfo, not a directory)", `${STORE_QUERY}:323 (apps(category, search))`, "packages/system/Accounts/plugin/accounts/wit/world.wit:21 (admin.get-auth-services: reads the connected accounts' rows, no catalogue)"],
     },
     {
         id: "slot.change.unbacked",
@@ -578,7 +578,7 @@ export const SPEC: SpecRow[] = [
         where: "an auth service saying it is ready for an account, before a slot names it",
         needs: "So that a slot is never given to a service that has nothing for the account (no key, no member: the account would be lost). Today `setAuthServ` asks the new service `canAuthUserSys(account)`; keep that check in `setOwner` / `setManager`, and the set-up happens in the service's own panel or page for that account BEFORE the change is sent.",
         hooks: ["changeSlot"],
-        evidence: ["packages/system/Accounts/service-rs/src/lib.rs:254-270 (setAuthServ: the new service must accept the account)"],
+        evidence: ["packages/system/Accounts/service-rs/src/lib.rs:332-348 (setAuthServ: the new service must accept the account)"],
     },
     {
         id: "slot.waiting",
