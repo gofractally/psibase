@@ -14,7 +14,13 @@ pub mod tables {
     use psibase::*;
 
     /// What the node that hosts an account keeps for it: bytes that are
-    /// the host's alone. Nothing on the chain looks inside them.
+    /// the host's alone to read a meaning into. Nothing on the chain
+    /// looks inside them.
+    ///
+    /// A row never holds a secret. It is public in three places:
+    /// `getHost` answers anybody, the row lies in every node's state, and
+    /// the transaction that carried `setHost` lies in a block. A value
+    /// kept here must stand guessing by anybody.
     #[table(name = "HostTable", index = 0)]
     #[derive(
         Debug,
@@ -95,8 +101,19 @@ pub mod service {
 
     /// Sets the host data of the sender's account: `data` as it is given,
     /// at most `MAX_HOST_DATA` bytes. Empty `data` removes what is kept:
-    /// the account is open again. The account's sign-ins end, as they do
-    /// when a key is replaced.
+    /// the account is open again. `data` is public: see `HostRecord`.
+    ///
+    /// The account's number in `accounts` (`authSequence`), the number a
+    /// sign-in's token is held to, moves on EVERY call that is not
+    /// refused, also one that changes nothing, as it moves when a key is
+    /// replaced. `accounts` moves it only for an account whose auth
+    /// service this is.
+    ///
+    /// A sign-in made before is then no longer the account. Nothing here
+    /// keeps anybody from a new one: `/login` asks with `FIRST_AUTH_FLAG`
+    /// alone, and until it asks with `GATEWAY_FLAG` a new sign-in as an
+    /// account with host data is anybody's at once. By itself host data
+    /// protects no account.
     #[action]
     fn setHost(data: Vec<u8>) {
         let sender = get_sender();
@@ -114,13 +131,16 @@ pub mod service {
                 })
                 .unwrap();
         }
-        // What the host keeps for the account changed: the sign-ins made
-        // before it end, as they do when a key is replaced. Accounts acts
-        // on this only for an account whose auth service this is.
+        // On every call that is not refused, also one that changed
+        // nothing: the account's number moves, as it does when a key is
+        // replaced, and a sign-in made before is no longer the account.
+        // Accounts acts on this only for an account whose auth service
+        // this is.
         accounts::Wrapper::call().incAuthSeq(sender);
     }
 
-    /// The host data of `account`, or none
+    /// The host data of `account`, or none. Answers anybody: a row never
+    /// holds a secret (see `HostRecord`).
     #[action]
     fn getHost(account: AccountNumber) -> Option<Vec<u8>> {
         HostTable::read()

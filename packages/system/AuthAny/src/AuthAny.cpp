@@ -75,8 +75,9 @@ namespace SystemService
          table.erase(sender);
       else
          table.put(HostRecord{.account = sender, .data = std::move(data)});
-      // What the host keeps for the account changed: the sign-ins made
-      // before it end, as they do when a key is replaced. Accounts acts on
+      // On every call that is not refused, also one that changed nothing:
+      // the account's number moves, as it does when a key is replaced, and
+      // a sign-in made before is no longer the account. Accounts acts on
       // this only for an account whose auth service this is.
       to<Accounts>().incAuthSeq(sender);
    }

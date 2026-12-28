@@ -61,11 +61,20 @@ namespace SystemService
       ///
       /// A node's own gateway asks.
       ///
-      /// This flag says that the question is asked for a transaction
-      /// that came to this node over HTTP and is in no block yet. It is
-      /// never set while a block is applied, nor for a transaction
-      /// received from another node: the answer a block gets does not
-      /// depend on it.
+      /// With this flag a caller says that the question is asked for a
+      /// transaction that came to this node over HTTP and is in no block
+      /// yet. Transact never sets it for a transaction in a block, nor
+      /// for one received from another node.
+      ///
+      /// The flag is the caller's word and no more. ANYBODY may send
+      /// `checkAuthSys` to an auth service as an action, with this flag
+      /// and with any `signedIn`, and that action runs in a block. So an
+      /// auth service answers from chain state and its arguments alone,
+      /// whether or not the flag is set, and reads nothing of the node's
+      /// own under it: a service that did would give a block one result
+      /// on one node and another on the next. (The tests of the gateway
+      /// check send exactly that action in a block: `asked_each_way` in
+      /// rust/node/psinode-native/tests/system_services.rs.)
       ///
       /// Most auth services take no notice of it: a key decides
       /// everywhere. A service that leaves an account to the node that

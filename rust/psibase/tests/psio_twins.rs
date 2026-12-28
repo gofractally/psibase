@@ -865,6 +865,16 @@ fn a_caller_of_the_auth_interface_that_names_no_sign_in_packs_todays_call() {
 /// a caller that names no sign-in (the call as it was before the
 /// argument) and for one that names bob's. The Rust caller of the service
 /// packs both, and the service's record reads both and packs them again.
+///
+/// WHAT THIS SHOWS TODAY, AND WHAT IT DOES NOT. The fixture's first call
+/// (no sign-in) was written by the C++ twins program before the argument
+/// was there: that half compares Rust with C++. Its second call (bob's
+/// sign-in), and its lines of the names of auth-any and auth-delg, were
+/// TYPED IN from what Rust packs, on a machine with no C++ build, and the
+/// fixture's schema line is older than both. So the second half compares
+/// Rust with Rust, until the C++ twins program has written those lines
+/// (`PSIBASE_WRITE_RUST_TWINS=1 psibase-psio-tests '[twins]'`): the schema
+/// line is made again, and the others must come out as they were typed.
 #[test]
 fn auth_delg_check_auth_sys_with_no_sign_in_and_with_one_is_what_cpp_packs() {
     use psibase::services::auth_delegate;

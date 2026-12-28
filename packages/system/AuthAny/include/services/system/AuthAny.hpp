@@ -13,7 +13,13 @@
 namespace SystemService
 {
    /// What the node that hosts an account keeps for it: bytes that are the
-   /// host's alone. Nothing on the chain looks inside them.
+   /// host's alone to read a meaning into. Nothing on the chain looks
+   /// inside them.
+   ///
+   /// A row never holds a secret. It is public in three places: `getHost`
+   /// answers anybody, the row lies in every node's state, and the
+   /// transaction that carried `setHost` lies in a block. A value kept
+   /// here must stand guessing by anybody.
    struct HostRecord
    {
       psibase::AccountNumber account;
@@ -69,12 +75,25 @@ namespace SystemService
       /// Sets the host data of the sender's account
       ///
       /// `data` is kept as it is given, at most `maxHostData` bytes. Empty
-      /// `data` removes what is kept: the account is open again.
+      /// `data` removes what is kept: the account is open again. `data` is
+      /// public: see [HostRecord].
       ///
-      /// The account's sign-ins end, as they do when a key is replaced.
+      /// The account's number in `accounts` (`authSequence`), the number a
+      /// sign-in's token is held to, moves on EVERY call that is not
+      /// refused, also one that changes nothing, as it moves when a key is
+      /// replaced. `accounts` moves it only for an account whose auth
+      /// service this is.
+      ///
+      /// A sign-in made before is then no longer the account. Nothing here
+      /// keeps anybody from a new one: `/login` asks with `firstAuthFlag`
+      /// alone, and until it asks with [AuthInterface::gatewayFlag] a new
+      /// sign-in as an account with host data is anybody's at once. By
+      /// itself host data protects no account.
       void setHost(std::vector<char> data);
 
       /// The host data of `account`, or none
+      ///
+      /// Answers anybody: a row never holds a secret (see [HostRecord]).
       std::optional<std::vector<char>> getHost(psibase::AccountNumber account);
    };
    PSIO_REFLECT(AuthAny,  //
