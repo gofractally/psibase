@@ -81,15 +81,15 @@ pub fn held_by_node_actions(producer: AccountNumber, key: &AnyPublicKey) -> Vec<
 /// (Seven characters: no account made later can have the name.)
 pub const HOST_ACCOUNT: AccountNumber = account!("hosting");
 
-/// The host data of [`HOST_ACCOUNT`]: that of a password account with no
-/// password (`psibase_signin::HostData`, version 1: a header of two bytes,
-/// the width its cap of 2,048 bytes gives, then the version). So the
-/// account has host data, and nothing opens it.
-///
-/// WRITTEN HERE AS BYTES, not made by that crate: this file is part of
-/// every service's WASM build, and the crate would bring its stretch
-/// (scrypt, with salsa20, cipher and inout) into each of them. A test
-/// below holds the bytes to that crate's vectors.
+/// The host data of [`HOST_ACCOUNT`]: that of a password account with no password
+/// (`psibase_signin::HostData`, version 1: a header of two bytes, the width its cap
+/// of 2,048 bytes gives, then the version). So the account has host data, and
+/// nothing opens it. WRITTEN HERE AS BYTES, not made by that crate. A feature can
+/// keep the crate's stretch (scrypt) out of a service's build, but this file is part
+/// of every service's WASM build, and that crate in the library changes the bytes of
+/// every stored module, and so every key checker's hash. A test below holds the
+/// bytes to that crate's vectors. When every module is made again for another
+/// reason, the two records of host data move to a crate of their own that both take.
 pub const HOST_DATA_WITH_NO_PASSWORD: [u8; 3] = [1, 0, 1];
 
 /// What a boot sends to make [`HOST_ACCOUNT`], as ONE GROUP, so that the
