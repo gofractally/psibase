@@ -254,7 +254,10 @@ if(ENTER_PAGE_TEST_NODE)
 
     # What a page's build counts among its sources (packages/if-build-needed.mjs),
     # on a made-up tree: a page that takes PSIO's TypeScript by path is built
-    # again when the pin of external/psio moves. No build is needed.
+    # again when the pin of external/psio moves, and a page whose build
+    # compiles Rust when a library its crate links by path changes; what a
+    # build writes (a folder named as an output, a *.tsbuildinfo file) builds
+    # nothing. No build is needed.
     add_test(
         NAME page-build-inputs-unit
         COMMAND ${ENTER_PAGE_TEST_NODE} --test ${CMAKE_SOURCE_DIR}/packages/if-build-needed.test.mjs
