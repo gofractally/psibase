@@ -4930,6 +4930,111 @@ fn a_first_block_seats_no_finality_key_its_account_has_not_registered() {
     );
 }
 
+// IN A FIRST BLOCK THE PROOF OF A KEY IS ASKED ALL THE SAME. A chain's
+// first block has no record yet, so there the service does not ask
+// whether the record lists the code of a key that is registered (the
+// test above registers one). That is the only thing it leaves out. The
+// claim's code is asked for the proof, by its hash, in a first block as
+// in every other: a key whose code does not answer `true` is registered
+// in no block, as a candidate's key or as a finality key. (That the
+// record IS asked from the second block on:
+// `producers_its_rows_checks_and_texts`, a candidate's key and a finality
+// key of code the record does not list.)
+#[test]
+fn a_first_block_asks_the_proof_of_a_key_all_the_same() {
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    // A key of the checker `says-no`, whose code answers `false`
+    let no_key = |n: u8| Claim {
+        verifier: psibase::CodeByHashRow::of_module(&answers(Some(0)), 0, 1).codeHash,
+        rawData: vec![n, n, n],
+    };
+    let seated = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let wrote = seated.clone();
+    let _chain = Chain::with_services(
+        "producers-first-proof",
+        transact_wasm(),
+        true,
+        vec![
+            ("says-yes", CodeRow::IS_VERIFY, answers(Some(1))),
+            ("says-no", CodeRow::IS_VERIFY, answers(Some(0))),
+        ],
+        move |bc| {
+            let boot = || Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            // A first block in which alice registers `key` to sign
+            // blocks with and `finality`, and the set seats alice with
+            // the two
+            let first = |key: Claim, finality: Claim| {
+                let set = vec![Producer {
+                    name: account("alice"),
+                    auth: key.clone(),
+                    finality: Some(finality.clone()),
+                }];
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    action(
+                        "accounts",
+                        "accounts",
+                        "newAccount",
+                        psio::to_pssz(&(
+                            account("alice"),
+                            account("auth-any"),
+                            NewAccountMode::RequireNew,
+                        )),
+                    ),
+                    action("alice", "producers", "regCandidate", offers(&key)),
+                    action(
+                        "alice",
+                        "producers",
+                        "regFinality",
+                        finality_of(Some(finality)),
+                    ),
+                    action(
+                        "producers",
+                        "producers",
+                        "setProducers",
+                        psio::to_pssz(&(set,)),
+                    ),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ]
+            };
+            // A candidate's key whose code says no; a finality key whose
+            // code says no.
+            transact_refused_by(
+                "producers",
+                push(bc, boot(), first(no_key(1), yes_key(2))),
+                NOT_ACCEPTED,
+            );
+            transact_refused_by(
+                "producers",
+                push(bc, boot(), first(yes_key(1), no_key(2))),
+                NOT_ACCEPTED,
+            );
+            // The same block with both keys under the code that says
+            // yes is taken: what was refused was the proof.
+            push(bc, boot(), first(yes_key(1), yes_key(2))).unwrap();
+            let status: StatusRow = bc
+                .db
+                .kv_get(DbId::Native, &psibase::status_key())
+                .unwrap()
+                .unwrap();
+            *wrote.borrow_mut() = status.consensus.next.map(|next| next.consensus.data);
+        },
+    );
+    assert_eq!(
+        seated.borrow().clone(),
+        Some(ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![Producer {
+                name: account("alice"),
+                auth: yes_key(1),
+                finality: Some(yes_key(2)),
+            }],
+        }))
+    );
+}
+
 // ---------------------------------------------------------------------
 // transact: the Rust service in the place of the stub. Transactions go
 // through its `processTransaction`, in blocks begun with its startBlock.
