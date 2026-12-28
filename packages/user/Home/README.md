@@ -421,7 +421,7 @@ Each with the alternative that was not taken.
     entry has none shows none; nothing else is said of an app. (`apps.txt`
     names the apps of this tree and no other. An app a network adds is named
     by its listing in the app store, not by that file; and since decision 36
-    the store, not the file, says which apps a dock has.) The search
+    the account's own list, not the file, says which apps a dock has.) The search
     looks at the name, the line and the account. This replaced the grid of
     tiles headed "Your apps". The approved drawing grouped the apps under
     "Start here" and "More apps"; the dock has nothing that says which apps
@@ -854,49 +854,36 @@ Each with the alternative that was not taken.
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).
 
-36. **Which apps are in a dock is the app store's answer, and the landing
-    page is the store's front** (2026-12-11; the owner: "the app store is
-    what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
-    apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
-    `appstore`'s `my_apps` for the account: the apps the network pre-adds
-    plus the ones the account added, in the account's order, each with the
-    name and picture of its listing. It is asked on the store's own
-    channel (`carry.ask("appstore", "my_apps")`, decision 17: the dock
-    opens a channel as that app's view), so "signed in to Home" is enough
-    and no app is opened to learn it. The last answer is kept on the
-    device per account (`home.dock.v1`) and is the first picture of the
-    next load; the store's answer replaces it.
-    THE LANDING PAGE under the account's own apps is discovery: the
-    store's categories, its featured apps and its list, each row with
-    "Add" (one call, `add`, on the same channel; the dock redraws on the
-    store's `changed`) or "Open". A row's name opens the store's page of
-    that app in the frame. "Get more apps" in the network's panel opens
-    the store. PICTURES are the
-    store's own door for a listing's picture, asked through the dock
-    (`/proxy/appstore/listing/<app>/icon`): the dock's session serves it,
-    so a gated network needs no exception. A picture that fails is the
-    app's letter. AN APP THAT IS PRE-ADDED BUT NOT LISTED (today: the apps
-    whose site is still in Sites) is in the dock by its account, named
-    from the network's `apps.txt` where that file has a row for it; with
-    neither a listing nor a row it is not in the dock (`dockOf` in
-    `ui/src/store.ts`). WITH THE STORE ON A NETWORK THE STORE
-    ALONE DECIDES: `apps.txt` only names things, it puts nothing in a
-    dock. THE DOCK ASSUMES THE STORE: a network without the AppStore
-    package has an empty dock and a line saying the store is waited for.
-    AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
-    added it (the store is asked about that one account, once); it is in
-    no list until it is added. An account the store does not list gets
-    the line and the link to a tab of its own, as before. The search
-    field looks in both parts and says `No app matches "..."` once, when
-    neither has it.
-    The worker (decision 29) keeps none of this: `/proxy/...` and the
-    store's queries are never cached.
-    ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query
-    service itself through `/proxy`: answered as nobody, so it cannot say
-    whose apps; (b) (was about the panel's "All apps", which is gone:
-    decision 3); (c) an
-    exception in the gate for the store's pictures: the dock's own session
-    already serves them.
+36. **Which apps are in a dock is the account's own list, one of its
+    settings; an account that never changed it has the network's starting
+    grid.** `ui/src/grid.ts` (the rules, tested apart) and `main.ts`.
+    THE DOCK'S LIST is `apps` of the account's settings (decision 35). AN
+    ACCOUNT THAT NEVER ADDED OR REMOVED AN APP has the network's starting
+    grid, asked of the chain at each load (`roles-hooks.ts`
+    `startingGrid`). THE LIST IS KNOWN ONCE IT IS READ: the first reading
+    of the settings has ended and, where the account has no list of its
+    own, the chain has answered the starting grid (`main.ts` `listRead`).
+    Until then what this device kept of the list is drawn and NO APP IS
+    FRAMED FROM IT (`arrive.ts` `waitsForList`).
+    ADD AND REMOVE ARE ONE WRITE OF THE ACCOUNT'S SETTINGS EACH, AND THE
+    STORE IS TOLD NOTHING (`grid.ts` `added`, `removed`; `main.ts`
+    `addApp`, `removeApp`). "Add" is on the dock's own row under the home
+    screen, "Add an app", and on a row of the store's list; "Remove" is on
+    the home screen and on the dock's note over an app that cannot open
+    inside the page. Remove also takes away what the account gave that
+    app. The first Add or Remove makes the list the account's own: what is
+    written is the starting grid as it is then, with the one change.
+    WHAT THE DOCK ASKS THE STORE FOR, each a live query of the store's own
+    view (decision 17; `hooks.ts` `apps`, `featured`, `app`,
+    `categories`): a page of its list, its featured apps, one app asked
+    about by name, and its categories. THE STORE IS NOT ASKED WHICH APPS
+    ARE THE ACCOUNT'S, AND SAYS NOTHING OF IT. An app of the list is
+    called by its listing's name and picture where the store has handed
+    the dock its card, by `apps.txt` where that file has a row of it, and
+    by its account otherwise (`store.ts` `calledBy`; `grid.ts` `gridOf`).
+    A listing's picture is asked through the dock's own host (`store.ts`
+    `pictureOf`: `/proxy/appstore/listing/...`); the worker (decision 29)
+    keeps nothing under `/proxy/`.
 
 37. **An app's link to another app of the dock is shown IN THE DOCK,
     whatever window the link asked for** (2026-12-11; the owner, in the
@@ -1262,7 +1249,7 @@ Each with the alternative that was not taken.
     `standingOf`, `arrive.ts` `isNetworksOwn`). The accounts service's
     page, "Account settings" in the account's menu, is shown that way, at
     `/@accounts/<account>/<tab>`. An app the store lists is the person's
-    to add, whoever speaks for it (decision 45). ONE EXCEPTION: an app
+    to add, whoever speaks for it. ONE EXCEPTION: an app
     that a row of the dock's own account menu offers a page of (the one
     list, `roles-hooks.ts` `makeAccountWays`; `menuOffers`) is framed by
     the same rule WHETHER THE STORE LISTS IT OR NOT: the dock's own row

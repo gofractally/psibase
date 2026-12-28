@@ -22,7 +22,7 @@ const keeps = (app: string): Partial<Holds> => ({ blocked: [app], allowed: [app]
 /** The block and the desk's part of what goes. */
 const kept = (goes: { blocks: string[]; desk: string[] }) => ({ blocks: goes.blocks, desk: goes.desk });
 
-describe("the chain has not said where an account stands (N): the store has said the list, and `accounts` is in nobody's list", () => {
+describe("the chain has not said where an account stands (N): the list is read, and `accounts` is in nobody's list", () => {
     // THE FAULT THIS HOLDS (gofractally/psibase#3428, the certain case): the chain's answer is kept for the life of
     // the page, so when the list is first read in a load it is not there, and a block the person had set on a
     // page of the network's own was dropped there, every time.
@@ -142,7 +142,7 @@ describe("A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE",
     });
 });
 
-describe("only this device's copy of the list is there: the store has not answered since the dock started", () => {
+describe("only this device's copy of the list is there: the list is not read since the dock started as the account", () => {
     const all = { ...keeps("evil"), offer: "evil", refused: { app: "wallet", askerApp: "evil" }, storeSaid: false };
     it("no block is dropped from the copy", () => {
         expect(whatGoes(holds(all), knows()).blocks).toEqual([]);
@@ -180,7 +180,7 @@ describe("WHAT SHE ALLOWED AN APP GOES WHEN THE APP IS NOT IN HER LIST (gofracta
     });
 });
 
-describe("which blocked apps the network is asked about, once the store has said the list (blockedToAsk)", () => {
+describe("which blocked apps the network is asked about, once the list is read (blockedToAsk)", () => {
     it("AN ACCOUNT WITH NO BLOCK OUTSIDE ITS LIST CAUSES NO REQUEST", () => {
         expect(blockedToAsk(["forum", "chat"], knows({ list: ["forum", "chat"] }), () => false)).toEqual([]);
     });
@@ -255,7 +255,7 @@ describe("the asking for a block outside the list: the store, then the chain, an
         await asker.run(["evil"]);
         expect(did).toEqual(["store evil", "keep store evil", "settle"]);
     });
-    it("ONCE FOR AN APP AND A LOAD: the store's next answer asks nothing again, though nothing was kept", async () => {
+    it("ONCE FOR AN APP AND A LOAD: the list's next reading asks nothing again, though nothing was kept", async () => {
         const { did, asker } = dock({ store: () => Promise.resolve(undefined) });
         await asker.run(["accounts"]);
         await asker.run(["accounts"]);

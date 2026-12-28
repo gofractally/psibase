@@ -254,7 +254,7 @@ const isListed = (app: string) => list.has(app) || storeKnown.has(app) || app ==
 const inDock = (app: string) => list.has(app);
 /**
  * WHAT THE DOCK MAKES A FRAME FOR: an app the account HAS INSTALLED (its own list), the store, and "Account & keys"
- * (arrive.ts `mayFrame`; README, decision 45). An app the store lists that the account has not installed is never
+ * (arrive.ts `mayFrame`). An app the store lists that the account has not installed is never
  * framed: its page in the store is shown instead (`show`, "carried").
  */
 // (`stackAuth`: the auth services of the stack in use, once the frame has confirmed it: `roleAuth`, below.)
@@ -485,7 +485,7 @@ const ownTab = (href: string) => {
  * THE APP IN FRONT ASKS FOR ANOTHER APP (a plain link to it, `dock.open`): it is shown IN THE DOCK if the account
  * has it installed. One the store lists that the account has NOT installed is never opened for a page's asking (a
  * page can ask with nobody pressing anything): the dock shows that app's page in the store and keeps the place
- * (`show`; README, decision 45). An app the dock has not heard of yet is asked of the store, once;
+ * (`show`). An app the dock has not heard of yet is asked of the store, once;
  * what the store does not list is shown only if it is one of the network's own pages (arrive.ts `isNetworksOwn`), and
  * gets the dock's plain line if not (`show`): NO TAB IS OPENED AT AN APP'S OWN ADDRESS. Only a host that keeps its own
  * address (desk.ts `keepsOwnAddress`: the network's front page, say) gets a tab of its own, while the press that asked
@@ -955,7 +955,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // ("Account & keys" has one page, whatever the address says: desk.ts `keysPage`.)
     const keys = app === KEYS_APP;
     const route = keys ? "/" : (path ?? desk.routes[app] ?? "/");
-    // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (README, decision 45). No frame is made for any other, nothing
+    // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (arrive.ts `mayFrame`). No frame is made for any other, nothing
     // of it is loaded, it is told nothing and entered as nobody.
     if (!mayShow(app)) {
         // (A NAME NO ACCOUNT CAN HAVE: nothing is asked about it, of the store or anybody. arrive.ts `mayBeAccount`.)
@@ -5864,7 +5864,7 @@ const onDevice = (user: string) => {
     get stray() {
         return stray?.app;
     },
-    /** The place the dock keeps while the store's page of an app that is not installed is shown (README, decision 45); null: none. */
+    /** The place the dock keeps while the store's page of an app that is not installed is shown; null: none. */
     get carried() {
         return carried ? { app: carried.app, path: carried.path, asker: carried.asker ?? null, how: carried.how ?? null, cut: carried.cut ?? null } : null;
     },

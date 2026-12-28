@@ -1,9 +1,8 @@
-// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK (README,
-// decision 45; the owner, 2026-12-12: an outside link "may only open your
-// installed app or direct you to the app store, after install it can
-// redirect you to the link's destination"). Nothing here touches the page,
-// so that it is tested without a browser. Who calls it: main.ts, `show` and
-// "carried".
+// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK: an outside
+// link opens an installed app or sends the person to the app store, and
+// after the install the place the link named is opened. Nothing here
+// touches the page, so that it is tested without a browser. Who calls it:
+// main.ts, `show` and "carried".
 //
 // WHY. Opening an app in the dock lets it run as the person (decision 2;
 // Supervisor `seedFromDock`): its page is framed at once, entered as the
@@ -63,8 +62,8 @@ export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: stri
  * settings"): it is in nobody's list and needs no adding. No name decides it, and an account somebody else made, of
  * whatever name, has another owner and gets the dock's plain line.
  *
- * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it
- * (README, decision 45), and this changes nothing for it. `standing`: the chain's answer about the account, as kept
+ * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it,
+ * and this changes nothing for it. `standing`: the chain's answer about the account, as kept
  * for the account the dock is open as; undefined: not asked, or it could not be asked, which is never "it is".
  *
  * EXCEPT AN APP A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF (`offered`: roles-hooks.ts `menuOffers`). The store's
