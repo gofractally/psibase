@@ -485,7 +485,6 @@ LISTED = together(
         packages/system/AuthSig/plugin/src/status.rs
         packages/system/AuthSig/plugin/src/types.rs
         packages/system/AuthSig/record/tests/common/mod.rs
-        packages/system/AuthSig/service-rs/src/lib.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/system/Credentials/plugin/src/claim.rs
         packages/system/Credentials/service/src/lib.rs
