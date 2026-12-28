@@ -4013,14 +4013,19 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          // claim it carries run, up to the cap above, within the limits of
          // a run in the mode verify (doc/consensus/claims-build.md, 3.5).
          //
-         // An account on auth-any asks for no key: a request is signed in
-         // as it with no claim at all, and with claims unless code that
-         // one of them names says no.
+         // THE DOOR ASKS AS A GATEWAY, AND NOBODY IS SIGNED IN YET: the
+         // question carries `gatewayFlag` and no sign-in. An OPEN account
+         // on auth-any asks for no key: a request is signed in as it with
+         // no claim at all, and with claims unless code that one of them
+         // names says no. An account on auth-any that is left to its host
+         // is not signed in here at all: its auth service says no to a
+         // gateway with nobody signed in, and its sign-in is its host's to
+         // give. An auth service that goes by keys does not read the bit.
          auto account = to<Accounts>().getAccount(sender);
          if (!account)
             return make404("Account not found");
          Actor<AuthInterface> auth(RTransact::service, account->authService);
-         auto                 flags = AuthInterface::firstAuthFlag;
+         auto                 flags = AuthInterface::firstAuthFlag | AuthInterface::gatewayFlag;
          if (!auth.checkAuthSys(flags, sender, ServiceMethod{AccountNumber{}, MethodNumber{}},
                                 claims, std::nullopt))
          {
