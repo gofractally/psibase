@@ -12499,6 +12499,24 @@ fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it(
         ),
         (Ok(()), taken_as_multi())
     );
+    // THE SAME KEY UNDER A HASH THAT ONLY BEGINS LIKE THE STORED ONE: its
+    // first 8 bytes, and zeros after them. It names no code, so the node
+    // refuses the proof; and the claim is not the member's, whose claim
+    // is all 32 bytes.
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            look_alike(&k1),
+            asks_its_auth(TEAM),
+            &[&a]
+        ),
+        (
+            Err("the claim names code this chain does not hold".to_string()),
+            no.clone()
+        )
+    );
     // THE SAME KEY UNDER ANOTHER ID. The code named accepts everything, so
     // the node takes the proof; the claim is not the member's.
     assert_eq!(
