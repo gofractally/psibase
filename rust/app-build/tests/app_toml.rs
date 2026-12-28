@@ -84,11 +84,13 @@ mod real_projects {
                 ("server/todo-query.wasm".to_string(), "+1".to_string())
             ]
         );
-        // The pages are bundled from one file, which is the toolkit's
-        // work: no folder is taken as it is.
+        // The pages are a folder taken as it is, and beside it a script
+        // bundled from one file, which is the toolkit's work.
         let pages = app.pages.as_ref().unwrap();
-        assert_eq!(pages.entry.as_deref(), Some("site/src/todo.ts"));
-        assert_eq!(pages.source, None);
+        assert_eq!(
+            (pages.source.as_deref(), pages.entry.as_deref()),
+            (Some("site"), Some("ui/src/todo.ts"))
+        );
         assert_eq!(
             app.carried,
             ["profile.json", "terms-of-service.md", "appstore"]
@@ -105,6 +107,42 @@ mod real_projects {
         );
     }
 
+    /// THE EXAMPLE OF THE FORM HAS ITS PAGES IN TWO PLACES. `site/` holds
+    /// what is carried as it is, the shell among it; `ui/` holds what the
+    /// script is bundled from, and none of that lies in the folder that
+    /// is carried. The shell is where a build looks for it (`index.html`
+    /// of `source`), and the one script it names is the entry, by its
+    /// path from the app's folder: a build that bundles writes the
+    /// bundle's name in that place.
+    #[test]
+    fn todo_has_its_shell_where_a_build_looks_for_it() {
+        let app = real("examples/todo");
+        let pages = app.pages.as_ref().unwrap();
+        let entry = pages.entry.as_deref().unwrap();
+        let shell = pages.shell().unwrap();
+        assert_eq!(shell, "site/index.html");
+        let html = text_of(&format!("examples/todo/{shell}"));
+        let scripts: Vec<&str> = html
+            .split("<script")
+            .skip(1)
+            .filter_map(|tag| tag.split("src=\"").nth(1)?.split('"').next())
+            .collect();
+        assert_eq!(scripts, [format!("/{entry}")]);
+        for (file, there) in [
+            ("site/index.html", true),
+            ("site/style.css", true),
+            ("ui/src/todo.ts", true),
+            ("site/src/todo.ts", false),
+            ("site/package.json", false),
+        ] {
+            assert_eq!(
+                tree().join("examples/todo").join(file).is_file(),
+                there,
+                "examples/todo/{file}"
+            );
+        }
+    }
+
     #[test]
     fn the_plan_says_each_part_its_source_and_its_file() {
         let plan = app_build::plan(&real("examples/todo"));
@@ -115,7 +153,7 @@ mod real_projects {
             "          becomes server/todo-query.wasm (the code of todo+1), with server/todo-query.schema.json beside it\n",
             "          becomes client/client-plugin.wasm.br (compressed)\n",
             "          becomes cli/cli.wasm.br (compressed)\n",
-            "pages     bundled from site/src/todo.ts by the toolkit; the bundle becomes site/\n",
+            "pages     site/, as it is, becomes site/\n          bundled from ui/src/todo.ts by the toolkit; the bundle becomes site/\n          the bundle's shell: site/index.html\n",
             "needs     accounts: the accounts that own lists\n",
         ] {
             assert!(plan.contains(line), "the plan has no line {line:?}:\n{plan}");
