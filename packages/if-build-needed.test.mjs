@@ -249,20 +249,25 @@ const depInfoOf = (module) => module.replace(/\.wasm$/, '.d');
 // in <list>, one a line, and before them a file that a build script writes, anew and with other content at
 // every build (cargo lists those too, from the crate's target folder). With no <list> it writes no dep-info
 // file. For the tool that transpiles the module, it writes a file into <folder>, where one is given, anew
-// and with other content at every build. For the tool that writes a crate's bindings before cargo compiles
+// and with other content at every build. For the tool that generates a crate's bindings before cargo compiles
 // (src/bindings.rs, a file git ignores, among the crate's own sources), it writes <generated>, where one is
-// given: the same bytes at every build. For the bundler, it writes dist. Then it adds a line to <record>.
+// given, from the wit file of that crate (wit/world.wit, beside src): other bytes when that file is other, the
+// same when it is the same. Cargo compiles the bindings with the crate, so the dep-info file lists them too.
+// For the bundler, it writes dist. Then it adds a line to <record>.
 const STAND_IN = String.raw`
 const fs = require('fs');
 const path = require('path');
 const [built, list, record, folder, generated] = process.argv.slice(2);
-if (generated) fs.writeFileSync(generated, '// Generated. DO NOT EDIT!\n');
+if (generated) {
+    const world = fs.readFileSync(path.join(path.dirname(generated), '../wit/world.wit'), 'utf-8');
+    fs.writeFileSync(generated, '// Generated. DO NOT EDIT!\n/* from:\n' + world + '*/\n');
+}
 const made = path.resolve(path.dirname(built), 'build/out/made.rs');
 fs.mkdirSync(path.dirname(made), { recursive: true });
 fs.writeFileSync(built, 'module');
 fs.writeFileSync(made, '// written by the build of ' + process.hrtime.bigint() + '\n');
 if (fs.existsSync(list)) {
-    const files = [made, ...fs.readFileSync(list, 'utf-8').split('\n').filter(Boolean)];
+    const files = [made, ...(generated ? [path.resolve(generated)] : []), ...fs.readFileSync(list, 'utf-8').split('\n').filter(Boolean)];
     const written = (file) => file.replace(/ /g, '\\ ');
     fs.writeFileSync(built.replace(/\.wasm$/, '.d'), written(path.resolve(built)) + ': ' + files.map(written).join(' ') + '\n');
 }
@@ -275,17 +280,19 @@ fs.writeFileSync('dist/index.html', 'x');
 fs.appendFileSync(record, 'built\n');
 `;
 
-// Adds such a page to a made tree, and what its crate is compiled from beside its own file: a library of the
-// tree's (rust/lib, of the workspace rust/), one of whose files has a space in its name; a file the library's
-// build script asks to be told of, which is not there; and a crate of a registry, outside the tree. rust/other
-// is a crate the page does not link. Answers those files' full paths, `list` (the file the stand-in takes what
-// it lists from), `depInfo` and `made` (the two files the stand-in writes beside the module).
+// Adds such a page to a made tree, its crate with the wit file a tool generates the crate's bindings from, and
+// what the crate is compiled from beside its own file: a library of the tree's (rust/lib, of the workspace
+// rust/), one of whose files has a space in its name; a file the library's build script asks to be told of,
+// which is not there; and a crate of a registry, outside the tree. rust/other is a crate the page does not
+// link. Answers those files' full paths, `list` (the file the stand-in takes what it lists from), `depInfo`
+// and `made` (the two files the stand-in writes beside the module).
 function rustPage(root, { page = 'Rust', at = `packages/user/${page}/ui`, module = MODULE } = {}) {
     write(root, `${at}/package.json`, '{}\n');
     write(root, `${at}/src/main.ts`, 'export const page = "rust";\n');
     write(root, `${at}/wasm/Cargo.toml`, '[package]\nname = "page"\n\n[dependencies]\nlib = { path = "../../../../../rust/lib" }\ndep = "1.0.0"\n');
     write(root, `${at}/wasm/Cargo.lock`, '# dep 1.0.0, by its checksum\n');
     write(root, `${at}/wasm/src/lib.rs`, 'pub fn page() { lib::library() }\n');
+    write(root, `${at}/wasm/wit/world.wit`, 'package made:page;\n\nworld page {\n    export run: func();\n}\n');
     write(root, 'rust/Cargo.toml', '[workspace]\nmembers = ["lib", "other"]\n\n[workspace.dependencies]\nserde = "1"\n');
     write(root, 'rust/lib/Cargo.toml', '[package]\nname = "lib"\n\n[dependencies]\nserde.workspace = true\n');
     write(root, 'rust/lib/src/lib.rs', '#[path = "deep/two words.rs"]\nmod deep;\npub fn library() {}\n');
@@ -633,4 +640,83 @@ test('the admin page\'s build line builds its crate from the lock file in the tr
         assert.ok(fs.existsSync(path.join(startedIn, 'Cargo.lock')), `\`${step}\` is started where no Cargo.lock is`);
         assert.ok(step.split(' ').includes('--locked'), `\`${step}\` may write the crate's Cargo.lock: it does not name --locked`);
     }
+});
+
+// What a tool of the build generates (gofractally/psibase#3542): a crate's bindings, src/bindings.rs, which
+// cargo-component writes from the crate's wit files before cargo compiles the crate. No checkout has the file,
+// and every build writes it again. The stand-in writes it from wit/world.wit, so the build that follows a
+// change of that file writes other bindings than the build before it.
+const BINDINGS = 'wasm/src/bindings.rs';
+const WIT = 'wasm/wit/world.wit';
+const OTHER_WORLD = (name) => `package made:${name};\n\nworld ${name} {\n    export run: func();\n    export stop: func();\n}\n`;
+
+test('a crate\'s bindings, which a tool of the build generates, are no source: a build that followed a change of their wit file wrote other ones, and the step started again builds nothing', () => {
+    const root = made();
+    rustPage(root);
+    const page = path.join(root, 'packages/user/Rust/ui');
+    const depfile = path.join(root, 'Rust.d');
+    const runGenerating = () => runRust(root, { build: rustBuild(root, 'Rust', MODULE, '', BINDINGS), depfile });
+    assert.equal(runGenerating(), 1);
+    assert.equal(runGenerating(), 1, `nothing changed, and the page was built again. The script said:\n${said}`);
+    const before = fs.readFileSync(path.join(page, BINDINGS), 'utf-8');
+    // The wit file is a source: the page is built, and that build writes the bindings anew, with other bytes.
+    fs.writeFileSync(path.join(page, WIT), OTHER_WORLD('page'));
+    assert.equal(runGenerating(), 2, 'the wit file the bindings are generated from changed and the page kept its module');
+    assert.notEqual(fs.readFileSync(path.join(page, BINDINGS), 'utf-8'), before, 'the build did not write other bindings');
+    assert.equal(
+        runGenerating(),
+        2,
+        `nothing changed since the build, and the page was built again: the bindings that build generated were read as a source. The script said:\n${said}`,
+    );
+    assert.match(said, /Not building; No source changes\./);
+    // Not read to decide, so not on the list written for the build system; what they are generated from is.
+    const list = fs.readFileSync(depfile, 'utf-8');
+    assert.ok(!list.includes(path.join(page, BINDINGS)), `the generated bindings are on the list written for the build system:\n${list}`);
+    assert.ok(list.includes(` ${path.join(page, WIT)} `), `the wit file is not on the list written for the build system:\n${list}`);
+});
+
+test('what a crate\'s bindings are generated from still builds the page: a wit file changed or added, the crate\'s Cargo.toml, its own source; and so does a bindings.rs that is not directly in a src folder', () => {
+    const root = made();
+    rustPage(root);
+    const at = 'packages/user/Rust/ui';
+    const runGenerating = () => runRust(root, { build: rustBuild(root, 'Rust', MODULE, '', BINDINGS) });
+    assert.equal(runGenerating(), 1);
+    write(root, `${at}/${WIT}`, OTHER_WORLD('page'));
+    assert.equal(runGenerating(), 2, 'a wit file of the crate changed and the page kept its module');
+    write(root, `${at}/wasm/wit/deps/host.wit`, 'package made:host;\n');
+    assert.equal(runGenerating(), 3, 'a wit file came to the crate and the page kept its module');
+    fs.appendFileSync(path.join(root, at, 'wasm/Cargo.toml'), '\n[package.metadata.component]\npackage = "made:page"\n');
+    assert.equal(runGenerating(), 4, 'the crate\'s Cargo.toml changed and the page kept its module');
+    write(root, `${at}/wasm/src/lib.rs`, 'mod bindings;\npub fn page() { lib::library() }\n');
+    assert.equal(runGenerating(), 5, 'a source of the crate changed and the page kept its module');
+    // A file of that name in another place is no tool's: a person keeps it, and it is read as every source is.
+    write(root, `${at}/wasm/src/by-hand/bindings.rs`, 'pub fn by_hand() {}\n');
+    assert.equal(runGenerating(), 6, 'a bindings.rs deeper than a src folder came and the page kept its module');
+    write(root, `${at}/wasm/src/by-hand/bindings.rs`, 'pub fn by_hand() -> u8 { 1 }\n');
+    assert.equal(runGenerating(), 7, 'a bindings.rs deeper than a src folder changed and the page kept its module');
+    write(root, `${at}/wasm/bindings.rs`, 'pub fn beside_the_manifest() {}\n');
+    assert.equal(runGenerating(), 8, 'a bindings.rs in no src folder came and the page kept its module');
+});
+
+test('the bindings a build generates for a crate outside the page come by the dep-info file alone, and are no source either; that crate\'s wit folder, which the build line names, is', () => {
+    const root = made();
+    rustPage(root);
+    // The page's build compiles the library with the page's crate, and its tool generates the library's bindings
+    // too. The library is not in the page's folder: the dep-info file lists its files, the bindings among them,
+    // and no wit file. The build line names the folder of those.
+    write(root, 'rust/lib/wit/world.wit', 'package made:lib;\n\nworld lib {\n    export run: func();\n}\n');
+    const bindings = path.join(root, 'rust/lib/src/bindings.rs');
+    const runGenerating = () =>
+        runRust(root, { args: ['--rust-dep-info', depInfoOf(MODULE), '../../../../rust/lib/wit'], build: rustBuild(root, 'Rust', MODULE, '', bindings) });
+    assert.equal(runGenerating(), 1);
+    assert.equal(runGenerating(), 1, `nothing changed, and the page was built again. The script said:\n${said}`);
+    const before = fs.readFileSync(bindings, 'utf-8');
+    write(root, 'rust/lib/wit/world.wit', OTHER_WORLD('lib'));
+    assert.equal(runGenerating(), 2, 'a wit file of the library changed and the page kept its module');
+    assert.notEqual(fs.readFileSync(bindings, 'utf-8'), before, 'the build did not write other bindings');
+    assert.equal(
+        runGenerating(),
+        2,
+        `nothing changed since the build, and the page was built again: the library's bindings, which that build generated, were read as a source. The script said:\n${said}`,
+    );
 });
