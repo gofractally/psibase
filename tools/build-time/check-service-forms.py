@@ -5,7 +5,10 @@ Thirteen system services are written in C++ and in Rust. cmake/ServiceForms.cmak
 lists them, with the form a build packs when nothing else is said, and a build
 folder holds one option for each (PSIBASE_FORM_<Name>, rust or cpp;
 gofractally/psibase#3523). The form that is not packed is not part of the default
-build: no object, no module and no schema of it.
+build: no object, no module and no schema of it. The C++ form that is not packed
+is built with the tests, by the wasm project's target wasm-tests, unless the list
+says that it is NOT BUILT (CPP_NOT_BUILT): its source is then kept in the tree and
+no target compiles it.
 
 This reads the list of the tree a build folder was configured from and the
 options that folder holds, and asks the configured build what it would build. It
@@ -14,14 +17,16 @@ it, by that file's own functions (the lists are the same from ninja 1.11 as from
 a later one). It fails, naming each one, when
 
  1. the list cannot be read as a list: no entry, an entry without its default,
-    its crate or its package, a `;` in the words of a refusal (CMake reads one
-    as the end of a word, and would say other words than are written), a
-    service or a crate named twice, or two forms that would write a module of
-    one name;
+    its crate or its package, REFUSED or CPP_NOT_BUILT without words, a `;` in
+    such words (CMake reads one as the end of a word, and would say other words
+    than are written), a service or a crate named twice, or two forms that
+    would write a module of one name; or an entry says CPP_NOT_BUILT and also
+    DEFAULT cpp (the form that is packed is built), REFUSED (one reason is
+    said once) or CPP_NODE_TESTS (tests would read a module nothing makes);
  2. the folder's option for a service is missing, is neither rust nor cpp, or is
-    a form the list refuses; the wasm project was configured with another value
-    than the main project; or the folder holds an option for a service the list
-    does not have;
+    a form the list refuses or says is not built; the wasm project was
+    configured with another value than the main project; or the folder holds an
+    option for a service the list does not have;
  3. the form the folder names is not built by the default build: for the C++
     form, <Name>.wasm and its schema in the wasm project's `all`; for the Rust
     form, <crate>.wasm in the main project's `all`;
@@ -42,6 +47,14 @@ a later one). It fails, naming each one, when
     statement waits for is an input of it as well: for a package that names
     `wasm`, every file the main project lists as left by the wasm project's
     build. A C++ module on that list is an input of every such package.)
+ 6. what the list says of a C++ form that is not packed is not so. Where the
+    list does not say CPP_NOT_BUILT: neither the module nor an object of its
+    target is an input of the wasm project's `wasm-tests` or `all` (a form
+    that no target builds is said in the list, not left to be found). Where
+    the list says CPP_NOT_BUILT: anything of that form is an input of the wasm
+    project's `wasm-tests` or `wasm-node-tests` (rule 4 holds `all`), or the
+    wasm project has a target of its name (<Name>, <Name>-debug) in none of
+    them. Nothing is asked for of a form that is not built.
 
 What it cannot see: a module that a test opens from inside, and whether the form
 a folder names works on a chain. A form that is not the default is another
@@ -130,8 +143,9 @@ def arguments(text, at):
 
 def read_list(text):
     """The entries of the list, each {'name', 'default', 'crate', 'package', 'refused' (the
-    words, or '' where the other form can be chosen), 'cpp_node_tests'}, and what is wrong
-    with the list (rule 1), as text."""
+    words, or '' where the other form can be chosen), 'not_built' (the words, or '' where
+    the C++ form is built), 'cpp_node_tests'}, and what is wrong with the list (rule 1), as
+    text."""
     services, wrong = [], []
     for call in re.finditer(r'^' + ENTRY + r'\(', text, re.MULTILINE):
         line = text.count('\n', 0, call.start()) + 1
@@ -140,24 +154,41 @@ def read_list(text):
             wrong.append(f'the list, line {line}: an entry that does not end, or has no name')
             continue
         entry = {'name': words[0][0], 'default': '', 'crate': '', 'package': '', 'refused': '',
-                 'cpp_node_tests': False}
-        key, refused = None, []
+                 'not_built': '', 'cpp_node_tests': False}
+        key, said, given = None, {'REFUSED': [], 'CPP_NOT_BUILT': []}, set()
         for word, quoted in words[1:]:
-            if not quoted and word in ('DEFAULT', 'CRATE', 'PACKAGE', 'REFUSED'):
+            if not quoted and word in ('DEFAULT', 'CRATE', 'PACKAGE', 'REFUSED', 'CPP_NOT_BUILT'):
                 key = word
+                given.add(word)
             elif not quoted and word == 'CPP_NODE_TESTS':
                 entry['cpp_node_tests'], key = True, None
-            elif key == 'REFUSED':
-                refused.append(word)
+            elif key in said:
+                said[key].append(word)
             elif key and not entry[key.lower()]:
                 entry[key.lower()] = word
             else:
                 wrong.append(f"the list, line {line}: {entry['name']} has a word that belongs "
                              f'to nothing: {word}')
-        entry['refused'] = ' '.join(refused)
-        if ';' in entry['refused']:
-            wrong.append(f"the list, line {line}: the words that refuse a form of "
-                         f"{entry['name']} hold a `;`, which ends a word for CMake")
+        entry['refused'] = ' '.join(said['REFUSED'])
+        entry['not_built'] = ' '.join(said['CPP_NOT_BUILT'])
+        for keyword, words_of, what in (
+                ('REFUSED', entry['refused'], 'refuse a form of'),
+                ('CPP_NOT_BUILT', entry['not_built'], 'say why no target builds the C++ form of')):
+            if keyword in given and not words_of.strip():
+                wrong.append(f"the list, line {line}: {entry['name']} says {keyword} and no "
+                             'words why')
+            if ';' in words_of:
+                wrong.append(f"the list, line {line}: the words that {what} "
+                             f"{entry['name']} hold a `;`, which ends a word for CMake")
+        if 'CPP_NOT_BUILT' in given:
+            for held, why in (
+                    (entry['default'] == 'cpp', 'DEFAULT cpp: the form that is packed is built'),
+                    ('REFUSED' in given, 'REFUSED: one reason is said once'),
+                    (entry['cpp_node_tests'],
+                     'CPP_NODE_TESTS: tests would read a module that nothing makes')):
+                if held:
+                    wrong.append(f"the list, line {line}: {entry['name']} says CPP_NOT_BUILT "
+                                 f'and {why}')
         for key in ('default', 'crate', 'package'):
             if not entry[key]:
                 wrong.append(f"the list, line {line}: {entry['name']} has no {key.upper()}")
@@ -243,7 +274,7 @@ def of_rust(lines, base, build, source, crate):
 
 
 def findings(services, wrong, outer, inner, cpp_node, build, source, inner_all, outer_all,
-             packed):
+             packed, inner_tests, inner_small, targets):
     """Every finding, as text, and a line that sums up a build with none.
 
     services, wrong: what read_list gave. outer, inner: the options the main project's cache
@@ -251,9 +282,19 @@ def findings(services, wrong, outer, inner, cpp_node, build, source, inner_all, 
     node program written in C++. build, source: absolute paths. inner_all, outer_all: the
     inputs of the wasm project's `all` and of the main project's. packed: for each package
     of the list, the inputs of its file, or None where the build has no such file.
+    inner_tests, inner_small: the inputs of the wasm project's `wasm-tests` and
+    `wasm-node-tests`, or None where it has no such target. targets: names that are
+    targets of the wasm project; of every service whose C++ form the list says is not
+    built, <Name> and <Name>-debug were asked.
     """
     wasm = os.path.join(build, 'wasm')
     found = list(wrong)
+    with_tests = {ASK.FIXTURE: inner_tests, ASK.SMALL: inner_small}
+    for target in sorted(with_tests):
+        if with_tests[target] is None:
+            found.append(f'the wasm project has no target {target}: what the tests build of a '
+                         'C++ form cannot be told')
+    in_all = set(inner_all)
     listed = {entry['name'] for entry in services}
     for name in sorted(set(outer) - listed):
         found.append(f"the build folder holds {OPTION}{name}='{outer[name]}', and the list has "
@@ -274,6 +315,9 @@ def findings(services, wrong, outer, inner, cpp_node, build, source, inner_all, 
         if form != entry['default'] and entry['refused']:
             found.append(f"{name}: {OPTION}{name} is '{form}', a form the list refuses: "
                          + entry['refused'])
+        if form != entry['default'] and entry['not_built']:
+            found.append(f"{name}: {OPTION}{name} is '{form}', and the list says that form is "
+                         'not built: ' + entry['not_built'])
         if inner.get(name) != form:
             found.append(f"{name}: the main project is configured with '{form}' and the wasm "
                          f"project with '{inner.get(name, 'no value')}' (a build configures "
@@ -310,6 +354,29 @@ def findings(services, wrong, outer, inner, cpp_node, build, source, inner_all, 
                 for line in cpp_outer[kind]:
                     found.append(f"{packs}, and an input of the main project's `all` is the "
                                  f'{kind} of its C++ form: {line}')
+            # What the list says of the C++ form that is not packed (rule 6).
+            if entry['not_built']:
+                seen = bool(cpp_inner)
+                for target in sorted(with_tests):
+                    more = of_cpp([line for line in with_tests[target] or [] if line not in in_all],
+                                  wasm, build, source, name)
+                    for kind in sorted(more):
+                        for line in more[kind]:
+                            seen = True
+                            found.append(f'{name}: the list says its C++ form is not built, and '
+                                         f"an input of the wasm project's `{target}` is of it "
+                                         f'(the {kind}): {line}')
+                if not seen:
+                    for target in sorted(set(targets) & {name, name + '-debug'}):
+                        found.append(f'{name}: the list says its C++ form is not built, and the '
+                                     f'wasm project has a target {target}')
+            elif inner_tests is not None:
+                built = of_cpp(list(inner_tests) + list(inner_all), wasm, build, source, name)
+                if not set(built) & {'module', 'object'}:
+                    found.append(f'{name}: the list says the tests build its C++ form, and '
+                                 "neither its module nor an object of it is an input of the wasm "
+                                 f"project's `{ASK.FIXTURE}` or `all` (a form that no target "
+                                 'builds is said in the list: CPP_NOT_BUILT)')
 
         file = '/'.join(PACKAGES + (package + '.psi',))
         lines = packed.get(package)
@@ -329,9 +396,11 @@ def findings(services, wrong, outer, inner, cpp_node, build, source, inner_all, 
                for form in FORMS}
     moved = ' '.join(f"{entry['name']}={chosen[entry['name']]}" for entry in services
                      if chosen.get(entry['name'], entry['default']) != entry['default'])
+    unbuilt = ' '.join(sorted(entry['name'] for entry in services if entry['not_built']))
     summary = (f'{len(chosen)} services, each packed in one form, and nothing of its other '
                f"form in the default build; Rust form: {by_form['rust'] or 'none'}; C++ form: "
-               f"{by_form['cpp'] or 'none'}; not the default: {moved or 'none'}")
+               f"{by_form['cpp'] or 'none'}; not the default: {moved or 'none'}; C++ form not "
+               f"built by any target: {unbuilt or 'none'}")
     return found, summary
 
 
@@ -359,6 +428,12 @@ def check(build, ninja):
         packed = {entry['package']: ASK.inputs(
             ninja, '/'.join(PACKAGES + (entry['package'] + '.psi',)), build)
             for entry in services if entry['package']}
+        inner_tests = ASK.inputs(ninja, ASK.FIXTURE, inner)
+        inner_small = ASK.inputs(ninja, ASK.SMALL, inner)
+        # (a name that is no target of the wasm project has no inputs to give)
+        targets = {target for entry in services if entry['not_built']
+                   for target in (entry['name'], entry['name'] + '-debug')
+                   if ASK.inputs(ninja, target, inner) is not None}
     except SystemExit as stop:
         print(f'check-service-forms: {stop}')
         return 1
@@ -369,7 +444,7 @@ def check(build, ninja):
     found, summary = findings(
         services, wrong, options(main), options(cached(os.path.join(inner, 'CMakeCache.txt'))),
         main.get('PSIBASE_BUILD_CPP_NODE', '').upper() in ('ON', 'TRUE', 'YES', 'Y', '1'),
-        build, source, inner_all, outer_all, packed)
+        build, source, inner_all, outer_all, packed, inner_tests, inner_small, targets)
     for line in found:
         print(line)
     if found:
@@ -382,9 +457,9 @@ def check(build, ninja):
 
 def self_test():
     build, source = '/b', '/s'
-    # A list of three, as text: K and R packed in their Rust form by default, A in its C++
+    # A list of four, as text: K, R and N packed in their Rust form by default, A in its C++
     # form. The C++ form of R is refused, and the tests of the node program written in C++
-    # read the C++ modules of K and R.
+    # read the C++ modules of K and R. The C++ form of N is not built.
     text = (
         '# psibase_service_form(Ghost DEFAULT cpp CRATE ghost PACKAGE Ghost) in a comment\n'
         'function(psibase_service_form name)\n'
@@ -395,11 +470,14 @@ def self_test():
         'psibase_service_form(R DEFAULT rust CRATE r-svc PACKAGE R\n'
         '    CPP_NODE_TESTS\n'
         '    REFUSED "its C++ form lacks (two) things,"\n'
-        '            "and \\"more\\"")\n')
+        '            "and \\"more\\"")\n'
+        'psibase_service_form(N DEFAULT rust CRATE n-svc PACKAGE N\n'
+        '    CPP_NOT_BUILT "its source reads a member"\n'
+        '                  "as what it is not")\n')
     listed, wrong = read_list(text)
-    crates = {'K': 'k-svc', 'A': 'a-svc', 'R': 'r-svc'}
-    packages = {'K': 'K', 'A': 'ASvc', 'R': 'R'}
-    defaults = {'K': 'rust', 'A': 'cpp', 'R': 'rust'}
+    crates = {'K': 'k-svc', 'A': 'a-svc', 'R': 'r-svc', 'N': 'n-svc'}
+    packages = {'K': 'K', 'A': 'ASvc', 'R': 'R', 'N': 'N'}
+    defaults = {'K': 'rust', 'A': 'cpp', 'R': 'rust', 'N': 'rust'}
     target = 'packages/system/rust-services-target/wasm32-wasip1/release'
 
     def cpp_form(name, schema=True, target_name=None):
@@ -448,7 +526,8 @@ def self_test():
 
     def a_build(old=False, values=None, builds=None, packs=None, inner_values=None,
                 cpp_node=False, more_inner=(), more_default=(), more_outer=(), more_all=(),
-                without=(), no_option=(), lists=(), services=listed, problems=wrong):
+                without=(), no_option=(), lists=(), services=listed, problems=wrong,
+                no_tests=(), more_tests=(), more_small=(), tests_target=True):
         """The findings of a made-up build. values: the options its folder holds (the
         defaults where nothing is said). builds, packs: the form of each service that the
         build compiles and that its package is made from (what the options say, where
@@ -456,7 +535,10 @@ def self_test():
         without: packages the build does not have. no_option: services the folder holds no
         option for. lists: files the main project lists as left by the wasm project's build,
         besides those of the C++ forms the build compiles. old: asked as ninja 1.11
-        answers."""
+        answers. The target wasm-tests builds the C++ module of every service the build
+        packs in its Rust form, but of those the list says are not built and those of
+        no_tests. more_tests, more_small: what wasm-tests and wasm-node-tests take in
+        besides. tests_target: whether the wasm project has a target wasm-tests."""
         values = dict(defaults, **(values or {}))
         builds = dict(values, **(builds or {}))
         packs = dict(values, **(packs or {}))
@@ -464,12 +546,21 @@ def self_test():
         inner, inner_default = list(more_inner), list(more_default)
         outer, outer_default = list(more_outer), list(more_all)
         by_products = ['wasm-prefix/src/wasm-stamp/wasm-build'] + list(lists)
+        unbuilt = {entry['name'] for entry in services if entry['not_built']}
+        with_tests = list(more_tests)
         for name in sorted(defaults):
             if builds[name] == 'cpp':
                 made, default = cpp_form(name)
                 inner += made
                 inner_default += default
                 by_products += [f'{name}.wasm', f'{name}-schema.json']
+            elif name not in unbuilt and name not in no_tests:
+                made, default = cpp_form(name, schema=False)
+                inner += made
+                with_tests += default
+        inner.append((['wasm-node-tests'], 'phony', list(more_small)))
+        if tests_target:
+            inner.append((['wasm-tests'], 'phony', with_tests))
         for name in sorted(defaults):
             if name not in without:
                 outer += package(name, packs[name], by_products)
@@ -480,10 +571,17 @@ def self_test():
         packed = {packages[name]: ASK.inputs(
             'ninja', f'share/psibase/packages/{packages[name]}.psi', '/b', ask_outer)
             for name in defaults}
+        # (asked of every service here, so that a target of another service's name is seen
+        # to be no finding of this one)
+        targets = {target for name in defaults for target in (name, name + '-debug')
+                   if ASK.inputs('ninja', target, '/b/wasm', ask_inner) is not None}
         return findings(services, problems, values,
                         values if inner_values is None else inner_values, cpp_node, build,
                         source, ASK.inputs('ninja', 'all', '/b/wasm', ask_inner),
-                        ASK.inputs('ninja', 'all', '/b', ask_outer), packed)[0]
+                        ASK.inputs('ninja', 'all', '/b', ask_outer), packed,
+                        ASK.inputs('ninja', 'wasm-tests', '/b/wasm', ask_inner),
+                        ASK.inputs('ninja', 'wasm-node-tests', '/b/wasm', ask_inner),
+                        targets)[0]
 
     def a_list(more):
         return read_list(text + more)[1]
@@ -492,12 +590,19 @@ def self_test():
     k_bare, k_bare_default = cpp_form('K', schema=False)
     r_bare, r_bare_default = cpp_form('R', schema=False)
     k_again, k_again_default = cpp_form('K', schema=False, target_name='KNotPreinitialized')
+    n_bare, n_bare_default = cpp_form('N', schema=False)
+    n_other, n_other_default = cpp_form('N', schema=False, target_name='NOther')
     a_rust = package('A', 'rust')[2:]
     cases = [
-        ('the list is read: three entries, a comment and the definition left out',
-         wrong + [name for name in ('K', 'A', 'R')
+        ('the list is read: four entries, a comment and the definition left out',
+         wrong + [name for name in ('K', 'A', 'R', 'N')
                   if name not in [entry['name'] for entry in listed]]
-         + ([] if len(listed) == 3 else ['not three']), 0, ''),
+         + ([] if len(listed) == 4 else ['not four']), 0, ''),
+        ('the words that say a C++ form is not built are read as one sentence, and only '
+         'where they stand',
+         [] if [entry['not_built'] for entry in listed]
+         == ['', '', '', 'its source reads a member as what it is not']
+         and not listed[3]['refused'] else [str(listed)], 0, ''),
         ('the words of a refusal are read as one sentence, quotes and brackets in them',
          [] if listed[2]['refused'] == 'its C++ form lacks (two) things, and "more"'
          else [listed[2]['refused']], 0, ''),
@@ -523,6 +628,24 @@ def self_test():
         ('a refusal with a `;` in its words', a_list(
             'psibase_service_form(X DEFAULT cpp CRATE x-svc PACKAGE X REFUSED "one; two")\n'),
          1, 'the words that refuse a form of X hold a `;`'),
+        ('a refusal without words', a_list(
+            'psibase_service_form(X DEFAULT cpp CRATE x-svc PACKAGE X REFUSED)\n'),
+         1, 'X says REFUSED and no words why'),
+        ('a C++ form said to be not built, without words', a_list(
+            'psibase_service_form(X DEFAULT rust CRATE x-svc PACKAGE X CPP_NOT_BUILT "")\n'),
+         1, 'X says CPP_NOT_BUILT and no words why'),
+        ('a C++ form said to be not built, with a `;` in the words', a_list(
+            'psibase_service_form(X DEFAULT rust CRATE x-svc PACKAGE X CPP_NOT_BUILT "a; b")\n'),
+         1, 'the words that say why no target builds the C++ form of X hold a `;`'),
+        ('a C++ form that is the default, said to be not built', a_list(
+            'psibase_service_form(X DEFAULT cpp CRATE x-svc PACKAGE X CPP_NOT_BUILT "why")\n'),
+         1, 'X says CPP_NOT_BUILT and DEFAULT cpp'),
+        ('a C++ form refused and said to be not built', a_list(
+            'psibase_service_form(X DEFAULT rust CRATE x-svc PACKAGE X REFUSED "one"\n'
+            '    CPP_NOT_BUILT "two")\n'), 1, 'X says CPP_NOT_BUILT and REFUSED'),
+        ('a C++ form that tests of the C++ node read, said to be not built', a_list(
+            'psibase_service_form(X DEFAULT rust CRATE x-svc PACKAGE X CPP_NODE_TESTS\n'
+            '    CPP_NOT_BUILT "why")\n'), 1, 'X says CPP_NOT_BUILT and CPP_NODE_TESTS'),
         ('a service named twice',
          a_list('psibase_service_form(K DEFAULT cpp CRATE k2 PACKAGE K2)\n'), 1,
          'the name K more than once'),
@@ -614,7 +737,8 @@ def self_test():
          a_build(values={'K': 'cpp'}, inner_values=defaults), 1,
          "K: the main project is configured with 'cpp' and the wasm project with 'rust'"),
         ('the wasm project configured with no value',
-         a_build(inner_values={'K': 'rust', 'A': 'cpp'}), 1, "the wasm project with 'no value'"),
+         a_build(inner_values={'K': 'rust', 'A': 'cpp', 'N': 'rust'}), 1,
+         "R: the main project is configured with 'rust' and the wasm project with 'no value'"),
         ('an option for a service the list does not have', a_build(values={'Z': 'rust'},
                                                                     inner_values=defaults),
          1, "the build folder holds PSIBASE_FORM_Z='rust', and the list has no service Z"),
@@ -631,6 +755,64 @@ def self_test():
         ('with the C++ node, a service its tests do not read is held as before', a_build(
             cpp_node=True, services=[dict(entry, cpp_node_tests=False) for entry in listed],
             more_inner=k_bare, more_default=k_bare_default), 3, '(the module): /b/K.wasm'),
+        # What the list says of a C++ form that is not packed (rule 6).
+        ('the list says the tests build the C++ form of K, and no target builds it',
+         a_build(no_tests=['K']), 1,
+         "K: the list says the tests build its C++ form, and neither its module nor an object "
+         "of it is an input of the wasm project's `wasm-tests` or `all`"),
+        ('the same of two services, each said', a_build(no_tests=['K', 'R']), 2,
+         'R: the list says the tests build its C++ form'),
+        ('with the C++ node, a module that is in the default build is built',
+         a_build(cpp_node=True, no_tests=['K', 'R'], more_inner=k_bare + r_bare,
+                 more_default=k_bare_default + r_bare_default), 0, ''),
+        ('a module the tests build under the name of its link step: an object of the target '
+         'is enough', a_build(no_tests=['R'], more_inner=[
+             (['packages/system/R/R-prestart.wasm'], 'CXX_EXECUTABLE_LINKER', [r_bare[0][2][0]]),
+             r_bare[1]], more_tests=['packages/system/R/R-prestart.wasm']), 0, ''),
+        ('a C++ form the build packs is not asked for in the tests',
+         a_build(values={'K': 'cpp'}, no_tests=['K']), 0, ''),
+        ('the wasm project has no target wasm-tests', a_build(tests_target=False), 1,
+         'the wasm project has no target wasm-tests'),
+        ('nothing is asked for of a C++ form that is not built', a_build(no_tests=['N']), 0, ''),
+        ('the C++ form that is not built, built with the tests all the same',
+         a_build(more_inner=n_bare, more_tests=n_bare_default), 3,
+         "N: the list says its C++ form is not built, and an input of the wasm project's "
+         '`wasm-tests` is of it (the module): /b/N.wasm'),
+        ('and its object and its source are said too',
+         a_build(more_inner=n_bare, more_tests=n_bare_default), 3,
+         '`wasm-tests` is of it (the source): /s/packages/system/N/src/N.cpp'),
+        ('its source compiled by a target of another name, for the tests',
+         a_build(more_inner=n_other, more_tests=n_other_default), 1,
+         '`wasm-tests` is of it (the source): /s/packages/system/N/src/N.cpp'),
+        ('built by the small target of the node tests',
+         a_build(more_inner=n_bare, more_small=n_bare_default), 3,
+         "an input of the wasm project's `wasm-node-tests` is of it (the object)"),
+        # (rule 4 says it of `all`, once: the module, its object and its source)
+        ('built by the default build', a_build(more_inner=n_bare, more_default=n_bare_default),
+         3, "N: the build packs the Rust form, and an input of the wasm project's `all` is of "
+         'its C++ form (the module): /b/N.wasm'),
+        ('built by the default build and by the tests: said once, of the default build',
+         a_build(more_inner=n_bare, more_default=n_bare_default, more_tests=n_bare_default),
+         3, "N: the build packs the Rust form, and an input of the wasm project's `all`"),
+        ('a target of its name that the tests build: what it makes is said, not its name',
+         a_build(more_inner=n_bare + [(['N'], 'phony', n_bare_default)],
+                 more_tests=n_bare_default), 3, '`wasm-tests` is of it (the object)'),
+        ('a target of its name that the default build builds: the same',
+         a_build(more_inner=n_bare + [(['N'], 'phony', n_bare_default)],
+                 more_default=n_bare_default), 3, 'is of its C++ form (the source)'),
+        ('a target of its name that neither the default build nor the tests build',
+         a_build(more_inner=n_bare + [(['N'], 'phony', n_bare_default)]), 1,
+         'N: the list says its C++ form is not built, and the wasm project has a target N'),
+        ('the same of its debug target', a_build(more_inner=[
+            (['N-debug'], 'phony', ['/b/N-debug.wasm']),
+            (['/b/N-debug.wasm'], 'CXX_EXECUTABLE_LINKER', [])]), 1,
+         'the wasm project has a target N-debug'),
+        ('a target of another service has that name in no way', a_build(more_inner=[
+            (['K'], 'phony', ['/b/K.wasm'])]), 0, ''),
+        ('the folder holds the form that the list says is not built',
+         a_build(values={'N': 'cpp'}), 1,
+         "N: PSIBASE_FORM_N is 'cpp', and the list says that form is not built: its source "
+         'reads a member as what it is not'),
     ]
     values = entries(['PSIBASE_FORM_K:STRING=cpp\n', '// a comment\n', '# another\n', '\n',
                       'PSIBASE_FORM_K-STRINGS:INTERNAL=rust;cpp\n',
