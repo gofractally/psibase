@@ -308,11 +308,10 @@ mod tests {
 
     const PARTNER: u64 = 7;
 
-    /// A checker for a made-up page: every byte of it `byte`. A page's
-    /// `checker` has the type the schema file gives it, so the width is
-    /// taken from the member this is written into.
-    fn hash<const WIDTH: usize>(byte: u8) -> [u8; WIDTH] {
-        [byte; WIDTH]
+    /// A checker for a made-up page: the 32 bytes of a hash, every one of
+    /// them `byte`.
+    fn hash(byte: u8) -> [u8; 32] {
+        [byte; 32]
     }
 
     fn node(account: u64) -> q::DataAccountsByPartnerEdgesNode {

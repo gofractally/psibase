@@ -104,10 +104,11 @@ const HELD: [(&str, &str); 2] = [
 /// holds in it.
 const R1: &str = "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
 
-/// The node's list of checkers, as a node answers it: 16 bytes an entry.
+/// The node's list of checkers, as a node answers it: 40 bytes an entry,
+/// the account's number and the hash of the code it holds.
 fn checkers() -> Vec<u8> {
     HELD.iter()
-        .flat_map(|(account, id)| [number(account).to_le_bytes().to_vec(), unhex(id)].concat())
+        .flat_map(|(account, hash)| [number(account).to_le_bytes().to_vec(), unhex(hash)].concat())
         .collect()
 }
 

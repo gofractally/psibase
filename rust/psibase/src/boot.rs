@@ -1137,7 +1137,7 @@ mod tests {
         // With a key that signs blocks, its verify service is required too.
         let verifier = crate::KeyType::Secp256r1.verifier();
         let key = Some(AnyPublicKey {
-            key: Claim {
+            key: crate::ClaimKey {
                 service: verifier,
                 rawData: vec![1, 2, 3, 4].into(),
             },
@@ -1643,7 +1643,8 @@ mod tests {
                 rawData: vec![9, 10, 11, 12, 13, 14, 15, 16].into(),
             },
         });
-        let boot = |packages: &mut [PackagedService<Cursor<Vec<u8>>>]| {
+        let boot = |essential: &EssentialServices,
+                    packages: &mut [PackagedService<Cursor<Vec<u8>>>]| {
             create_boot_transactions(
                 &block_key,
                 &None,
@@ -1651,13 +1652,27 @@ mod tests {
                 false,
                 TimePointSec::default(),
                 packages,
-                &EssentialServices::with_key(&block_key),
+                essential,
                 0,
             )
         };
 
-        let mut packages = [package("Accounts", "network"), checker_package()];
-        let (first, _) = boot(&mut packages).unwrap();
+        // A boot as a chain is started: the three services every chain
+        // needs from its first block, and the checker of the key.
+        let required = EssentialServices::with_key(&block_key);
+        let mut packages = [
+            package("Accounts", "network"),
+            package_of_services(
+                "Core",
+                &[
+                    ("transact", &b"transact"[..]),
+                    ("producers", &b"producers"[..]),
+                    ("setcode", &b"setcode"[..]),
+                ],
+            ),
+            checker_package(),
+        ];
+        let (first, _) = boot(&required, &mut packages).unwrap();
         // What the first block stores for the checker's account.
         let genesis = psio::from_pssz::<Transaction>(first[0].transaction.bytes()).unwrap();
         let data = psio::from_pssz::<GenesisActionData>(&genesis.actions[0].rawData).unwrap();
@@ -1694,9 +1709,14 @@ mod tests {
             "the first producer's claim is not of the hash the first block stores"
         );
 
-        // No package of the boot holds the checker's code.
+        // No package of the boot holds the checker's code. A caller that
+        // requires the checker is refused before this, by the list of what
+        // it requires (the test of the required services, above); one that
+        // requires nothing is refused here, where the claim is formed.
         let mut packages = [package("Accounts", "network")];
-        let refused = boot(&mut packages).err().map(|e| e.to_string());
+        let refused = boot(&EssentialServices::empty(), &mut packages)
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(
             refused,
             Some(no_checker_in_the_boot(checker_account).to_string())
