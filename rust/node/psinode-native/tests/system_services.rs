@@ -12016,6 +12016,158 @@ fn auth_sig_makes_no_numbered_name_of_its_own() {
     assert_eq!(made_on(&mut chain, NEW), Some(account("auth-sig")));
 }
 
+// auth-delg. FAULT (before this change): any account had `auth-delg` make
+// a numbered name of `auth-delg` that was no account yet, with an owner of
+// the asker's choice.
+// THE RULE DIFFERS FROM auth-sig's IN ONE THING. The accounts of a package
+// are made THROUGH `auth-delg`: every install asks it for each account of
+// the package, in the mode that takes an account that is there, and this
+// service's own query service is `auth-delg+1`. So a numbered name of its
+// own THAT IS AN ACCOUNT is met as any account that exists. What is
+// refused is MAKING one: for anybody, its owner included, and also where
+// the base approved the name before (this service cannot see an
+// approval; the approval of another account's numbered name is seen by
+// `accounts`, as before).
+#[test]
+fn auth_delg_makes_no_numbered_name_of_its_own() {
+    const WORDS: &str = "Subaccounts can only be created by the primary account";
+    const THERE: &str = "auth-delg+1";
+    use NewAccountMode::{KeepExisting, MatchExisting, RequireNew};
+    // A chain on which `auth-delg+1` is an account, made by its base, and
+    // `auth-delg` is owned by alice (so a transaction may hold an action
+    // sent as `auth-delg`: alice needs no key).
+    let mut chain = Chain::with_transact("auth-delg-numbered", transact_wasm(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let new = |sender: &str, name: &str, auth: &str| {
+            let arguments = psio::to_pssz(&(account(name), account(auth), RequireNew));
+            action(sender, "accounts", "newAccount", arguments)
+        };
+        let owner = psio::to_pssz(&(account("alice"),));
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("accounts", "alice", "auth-any"),
+                new("accounts", "bob", "auth-any"),
+                new("auth-delg", THERE, "auth-delg"),
+                action("auth-delg", "auth-delg", "setOwner", owner),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    });
+    let owned = |name: &str, owner: &str, mode: NewAccountMode| {
+        let arguments = psio::to_pssz(&(account(name), account(owner), mode));
+        action(owner, "auth-delg", "newAccount", arguments)
+    };
+    let asked = |chain: &mut Chain, name: &str, owner: &str, mode: NewAccountMode| {
+        let arguments = psio::to_pssz(&(account(name), account(owner), mode));
+        chain.call_started(owner, "auth-delg", "newAccount", arguments)
+    };
+    let owner_of = |chain: &mut Chain, name: &str| -> Option<AccountNumber> {
+        let arguments = psio::to_pssz(&(account(name),));
+        let answer = chain.call_started("bob", "auth-delg", "getOwner", arguments);
+        psio::from_pssz(&answer.unwrap()).unwrap()
+    };
+    let approved_by = |base: &str, name: &str| {
+        let arguments = psio::to_pssz(&(account(name),));
+        action(base, "accounts", "preapproveAcc", arguments)
+    };
+    let made = Ok(psio::to_pssz(&true));
+    let not_made = Ok(psio::to_pssz(&false));
+
+    // THE FAULT: one that is no account is made for nobody, in no mode
+    // (alice owns `auth-delg` here: not for its owner either)
+    for name in ["auth-delg+2", "auth-delg+3", "auth-delg+255"] {
+        assert_eq!(account(name).base(), account("auth-delg"));
+        assert!(account(name).is_subaccount());
+        for sender in ["bob", "alice"] {
+            for mode in [RequireNew, MatchExisting, KeepExisting] {
+                refused_by("auth-delg", asked(&mut chain, name, sender, mode), WORDS);
+            }
+        }
+        assert_eq!(made_on(&mut chain, name), None, "{name}");
+        assert_eq!(owner_of(&mut chain, name), None, "{name}");
+    }
+
+    // ... also where the base approved the name before in the same
+    // transaction, as an install does for each numbered name of a package
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert_eq!(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![
+                approved_by("auth-delg", "auth-delg+2"),
+                owned("auth-delg+2", "alice", MatchExisting)
+            ]
+        ),
+        Err(WORDS.to_string()),
+        "a numbered name of auth-delg that its base approved"
+    );
+    // (the same two actions for a numbered name of ANOTHER account, which
+    // its base approved: made, as before)
+    assert_eq!(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![
+                approved_by("alice", "alice+1"),
+                owned("alice+1", "alice", MatchExisting)
+            ]
+        ),
+        Ok(vec![Vec::new(), psio::to_pssz(&true)]),
+        "a numbered name of alice that alice approved"
+    );
+    chain.finish(bc);
+    assert_eq!(made_on(&mut chain, "auth-delg+2"), None);
+    assert_eq!(made_on(&mut chain, "alice+1"), Some(account("auth-delg")));
+    assert_eq!(owner_of(&mut chain, "alice+1"), Some(account("alice")));
+
+    // ONE THAT IS AN ACCOUNT is met as any account that exists: what an
+    // install asks again each time this service's package is installed.
+    // Nothing is made, and nobody becomes its owner by asking.
+    assert_eq!(made_on(&mut chain, THERE), Some(account("auth-delg")));
+    for sender in ["bob", "alice"] {
+        for mode in [MatchExisting, KeepExisting] {
+            assert_eq!(
+                asked(&mut chain, THERE, sender, mode),
+                not_made,
+                "{sender}, {mode:?}"
+            );
+        }
+        refused_by(
+            "accounts",
+            asked(&mut chain, THERE, sender, RequireNew),
+            "account already exists",
+        );
+    }
+    assert_eq!(owner_of(&mut chain, THERE), None);
+
+    // A numbered name of ANOTHER account that nobody approved: refused by
+    // `accounts` in the same words, whoever asks, the base itself included
+    // (who asks `accounts` here is `auth-delg`, not the base).
+    for sender in ["bob", "alice"] {
+        refused_by(
+            "accounts",
+            asked(&mut chain, "alice+2", sender, RequireNew),
+            WORDS,
+        );
+        assert_eq!(made_on(&mut chain, "alice+2"), None);
+        assert_eq!(owner_of(&mut chain, "alice+2"), None);
+    }
+
+    // (and a name that is no numbered name is made as before)
+    assert_eq!(asked(&mut chain, "ownedone", "alice", RequireNew), made);
+    assert_eq!(made_on(&mut chain, "ownedone"), Some(account("auth-delg")));
+    assert_eq!(owner_of(&mut chain, "ownedone"), Some(account("alice")));
+}
+
 // ---------------------------------------------------------------------
 // verify-bls: one key, several keys' sum, and the proof of possession.
 
