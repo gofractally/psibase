@@ -676,7 +676,6 @@ LISTED = together(
         packages/local/XAdmin/src/Handover.cpp
         packages/local/XKeys/include/services/local/VaultSign.hpp
         packages/local/XKeys/src/XKeys.cpp
-        packages/local/XRun/src/XRun.cpp
         packages/local/XSignup/src/XSignup.cpp
         packages/system/Transact/src/RTransact.cpp
     '''),
