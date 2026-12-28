@@ -336,9 +336,9 @@ if(DEFINED WASI_SDK_PREFIX)
         list(JOIN CMAKE_C_COMPILER_LAUNCHER " " wasm_c_launcher)
         set(wasm_cc "${wasm_c_launcher} ${wasm_cc}")
     endif()
-    # See wasm/CMakeLists.txt
-    set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
-        "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, and the archives of the other wasm libraries are kept, for every build directory configured with it")
+    # PSIBASE_WASM_DEPS_DIR: the directory the wasm libraries are kept in for
+    # every build directory of a machine.
+    include(cmake/WasmDeps.cmake)
 
     # wasm_archive(<variable> <url> <file name> <sha256>)
     #
