@@ -171,11 +171,11 @@ fn an_entry_that_is_no_file_of_the_project_is_refused() {
 fn a_key_of_the_pages_that_is_not_known() {
     assert_eq!(
         refused("[pages]\nbundler = \"vite\"\n"),
-        "app.toml line 2: [pages] has no key `bundler`. Its keys are: entry, source, single-page, and the table [pages.policy]"
+        "app.toml line 2: [pages] has no key `bundler`. Its keys are: entry, source, single-page, and the tables [pages.policy] and [pages.scripts]"
     );
     assert_eq!(
         refused("[pages]\nentry = \"ui/src/main.ts\"\n[pages.other]\n"),
-        "app.toml line 3: [pages] has no key `other`. Its keys are: entry, source, single-page, and the table [pages.policy]"
+        "app.toml line 3: [pages] has no key `other`. Its keys are: entry, source, single-page, and the tables [pages.policy] and [pages.scripts]"
     );
 }
 

@@ -285,6 +285,30 @@ fn pages_bundled_from_an_entry_are_the_toolkits_to_build() {
     assert!(!made.0.join("out").exists());
 }
 
+/// A SCRIPT OF THE SITE IS THE TOOLKIT'S TO BUNDLE TOO: pages that are a
+/// folder taken as it is, with a script beside them, are not laid out
+/// by this command, which runs no bundler.
+#[test]
+fn a_script_of_the_site_is_the_toolkits_to_bundle() {
+    let made = Made::new(
+        "script",
+        &[
+            (
+                "project/app.toml",
+                "[pages]\n[pages.scripts]\n\"approve.js\" = \"ui/approve.ts\"\n",
+            ),
+            ("project/ui/approve.ts", "export {}\n"),
+            ("project/site/index.html", "<p>a page</p>"),
+        ],
+    );
+    assert_eq!(
+        made.refused(),
+        "the site has the script approve.js, bundled from ui/approve.ts ([pages.scripts]), and \
+         the toolkit is what bundles: this command runs no bundler. Nothing was written"
+    );
+    assert!(!made.0.join("out").exists());
+}
+
 /// The site's settings come from the description: a settings file
 /// among the pages is refused, not written over.
 #[test]
