@@ -2,8 +2,8 @@
 //! (`../../DESIGN.md`, part B). Pure arithmetic: nothing here reads or
 //! changes a chain, and NOTHING IN THIS PACKAGE CHANGES A CONSENSUS SET.
 //! The count says whether the producers who voted admit the host; adding
-//! it to the set stays the producers' own act (`producers.addProducer`,
-//! proposed and voted like any action of theirs).
+//! it to the set stays the producers' own act (`producers.propose` of
+//! `Admit(host)`, voted like any decision of theirs).
 
 /// How long the producers have to vote from the moment a host asks.
 pub const VOTING_SECONDS: u32 = 7 * 24 * 60 * 60;

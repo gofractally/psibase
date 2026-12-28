@@ -6747,14 +6747,15 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
   nothing of it was kept. (A stored factor of 0 that no setter wrote still fails that
   way, where the capacities are derived.)
 
-KNOWN, AND NOT MENDED HERE: two settings still fail the transaction that derives the
-capacities by a division by zero, in no words of the service, and keep nothing of it.
-One is a stored replay factor of 0 that no setter wrote, just above. The other is
-`setMaxProds` of the producers' service, which takes 0 (read in its Rust build): a
-block's bandwidth is divided by the most producers there may be, so with 0 there
-`set_specs` and `set_network_variables` fail until it is set again. Neither stops a
+KNOWN, AND NOT MENDED HERE: one setting still fails the transaction that derives the
+capacities by a division by zero, in no words of the service, and keeps nothing of it:
+a stored replay factor of 0 that no setter wrote, just above. It does not stop a
 block's start or any other transaction: the capacities a block's start divides by are
-the stored ones.
+the stored ones. (There was a second: a block's bandwidth is divided by the most
+producers there may be, and the producers' service took 0 for it. Its action
+`setMaxProds` is gone. The most producers is changed by a decision of the producers,
+`MaxProducers`, which the service holds to at least the number of producers in force:
+it is never 0.)
 
 The rate is set as that service's other prices are, by the service's own account: the
 action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
@@ -9777,7 +9778,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `packages/user/Relay/live/two-chains.sh`. The texts of the plugins' WIT files that say
   what a claim's checker is: `packages/system/AuthSig/plugin/wit/world.wit`,
   `MultiAuth/plugin/wit/world.wit` and `wit/deps/supervisor-roles.wit`,
-  `Producers/plugin/wit/world.wit`, `Transact/plugin/transact/wit/world.wit`,
+  `Transact/plugin/transact/wit/world.wit`,
   `packages/user/UnionVote/plugin/wit/deps/supervisor-roles/world.wit`; and
   `packages/user/PowerPlay/client-plugin/api/schema.graphql`,
   `tools/schema-docs/page/tokens.client.schema.graphql`.
@@ -10628,8 +10629,12 @@ verifiers. With this step:
 | `regCandidate(endpoint, claim, proof)` | the claim's hash is listed: `listed` of the status row's record, the pending one where a change is pending | `a producer's claim names code the consensus does not list` |
 | | that code accepts the proof of the key: the library's `checker_accepts` (3.5), which asks by hash in the run mode `verify` and takes `true` only | `the claim's code did not accept the proof` |
 | `regFinality` | the same two, by the action `verifyPop`: a second function of the library beside `checker_accepts`, for that action | the same two |
-| `setConsensus`, `setProducers`, `addProducer`, `removeProducer` | `claims_are_listed` of the record the action would write | the first text |
-| `setFinality(code)` | its argument is 32 bytes where it was an account, and `claims_are_listed` holds of the record with it | the first text |
+| `setProducers` (a chain's first block), `takeKey`, and the vote that decides a change of the set (`Admit`, `Remove`, `Set`, by `propose` or `vote`) | `claims_are_listed` of the record the action would write | the first text |
+
+(The service has no `setConsensus`, `addProducer`, `removeProducer` or `setFinality` any
+more: the producers decide a change of their set by the votes of their accounts, and
+nothing sets the code that checks a sum of signatures. If something ever does, its
+argument is 32 bytes and `claims_are_listed` holds of the record with it.)
 
 `check_verify_services` goes: it asked an account's flag, and no claim names an account.
 The service's checks are for a person's sake: they say early, in words, what the node
@@ -11150,9 +11155,9 @@ The list and a producer's claim:
     P1's text; with a good hash and a bad proof, `the claim's code did not accept the
     proof`.
 21. (P) `a_finality_key_is_proven_by_hash`: `regFinality` the same way, by `verifyPop`.
-21a. (P) `a_set_and_a_sum_name_listed_code`: `setProducers` with one claim that names a
-    hash the list lacks, and `setFinality` with such a hash, are refused by the service in
-    the first text of 5.5.
+21a. (P) `a_set_names_listed_code`: `setProducers` with one claim that names a hash the
+    list lacks is refused by the service in the first text of 5.5. (No action sets a
+    sum's code any more: 5.5.)
 22. (P) the tests of the producers' authority that are there, unchanged and green.
 
 What a signer is told:

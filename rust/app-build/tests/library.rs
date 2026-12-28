@@ -9,6 +9,7 @@
 //! real toolchain on the real tree.)
 
 mod fake;
+mod script;
 
 use app_build::library::{make, version_of, Changed, Done, Plan};
 use fake::{is_a_key, names, Set, KIT, LIBC, SOURCES};

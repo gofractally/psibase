@@ -6,7 +6,6 @@ import {
     ListTodo,
     type LucideIcon,
     Package,
-    Pickaxe,
     Server,
     Settings,
 } from "lucide-react";
@@ -28,11 +27,6 @@ interface Menu {
 }
 
 export const appMenus: Menu[] = [
-    {
-        title: "Block production",
-        icon: Pickaxe,
-        path: "block-production",
-    },
     {
         title: "Branding",
         icon: FolderUp,

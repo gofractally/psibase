@@ -99,32 +99,6 @@ class Staged extends PluginInterface {
     }
 }
 
-class Producers extends PluginInterface {
-    protected override readonly _intf = "producers" as const;
-
-    get registerCandidate() {
-        return this._call<
-            [endpoint: string, claim: unknown, proof: Uint8Array]
-        >("registerCandidate");
-    }
-
-    get addProducer() {
-        return this._call<[name: string]>("addProducer");
-    }
-
-    get removeProducer() {
-        return this._call<[name: string]>("removeProducer");
-    }
-
-    get unregisterCandidate() {
-        return this._call<[]>("unregisterCandidate");
-    }
-
-    get graphql() {
-        return this._call<[query: string], string>("graphql");
-    }
-}
-
 class VirtualServer extends PluginInterface {
     protected override readonly _intf = "virtual-server" as const;
 
@@ -186,7 +160,6 @@ class Accounts extends PluginInterface {
 export class Plugin {
     readonly packaging: Packaging;
     readonly staged: Staged;
-    readonly producers: Producers;
     readonly virtualServer: VirtualServer;
     readonly sites: Sites;
     readonly transact: Transact;
@@ -196,7 +169,6 @@ export class Plugin {
     constructor(readonly service: Account) {
         this.packaging = new Packaging();
         this.staged = new Staged();
-        this.producers = new Producers();
         this.virtualServer = new VirtualServer();
         this.sites = new Sites();
         this.transact = new Transact();
@@ -206,7 +178,6 @@ export class Plugin {
         const instances = [
             this.packaging,
             this.staged,
-            this.producers,
             this.virtualServer,
             this.sites,
             this.transact,

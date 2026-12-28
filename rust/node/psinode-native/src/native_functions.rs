@@ -409,7 +409,12 @@ fn verify_status_change(
     // doc/consensus/claims-build.md: each such hash is held by an entry
     // of that list, as the state's rows are now (an entry whose account
     // lost its flag earlier in this block holds nothing).
-    check_claims_are_listed(&next.consensus)?;
+    check_claims_are_listed(&next.consensus)
+        // (The rule judges a block's header too, where no sender is to
+        // blame, and gives no cause there. Here a sender asked: it is
+        // told that what it sent is refused, as by the lines beside
+        // this one.)
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.what()))?;
     check_as(
         claims_are_held(&bc.db, &next.consensus)?,
         Cause::Argument,

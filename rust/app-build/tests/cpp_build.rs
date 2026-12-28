@@ -9,6 +9,7 @@
 //! says what each variable holds). tests/real.rs runs the real ones.
 
 mod fake;
+mod script;
 
 use app_build::cpp::{self, asks_for_the_base_only};
 use app_build::cpp_build::{build, places, Given, Made, Places};

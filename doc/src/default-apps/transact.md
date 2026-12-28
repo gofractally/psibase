@@ -282,9 +282,9 @@ other account's:
   answers with that account's own keys: when its keys change, the shared account's number does
   not move, and a sign-in of the shared account made under the member's old keys goes on. (A
   member that is a key is part of the shared account's record: replacing it moves the number.)
-- The producers' two accounts (`prods-weak`, `prods-strong`) are entered by enough of the
-  producers, each with its own account's keys. A change of the producers, or of a producer's
-  keys, does not move the number of either account.
+- The producers' joint account (`producers+3`) is entered by enough of the producers, each
+  with its own account's keys. A change of the producers, or of a producer's keys, does not
+  move the account's number.
 - What an open socket of `x-events` subscribed to before, while the socket keeps it. A
   subscription reads as the account it was made under, and the token it was made under is not
   looked at again for its sake: what was subscribed then goes on being delivered after the

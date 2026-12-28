@@ -550,7 +550,6 @@ LISTED = together(
         rust/node/psinode-prover/fixtures/prover-check.json
         rust/node/psinode/live/bank_bench.py
         rust/node/psinode/live/delta_attest_live.py
-        rust/node/psinode/live/relay_line_live.py
         rust/node/psitest/tests/run_action.rs
         rust/psibase/src/claims.rs
         rust/psibase/src/native_tables.rs
@@ -587,7 +586,6 @@ LISTED = together(
         packages/system/MultiAuth/client-plugin/api/src/lib.rs
         packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
         packages/system/MultiAuth/plugin/wit/world.wit
-        packages/system/Producers/plugin/wit/world.wit
         packages/system/Transact/plugin/query-auth/src/lib.rs
         packages/system/Transact/plugin/query-auth/wit/impl.wit
         packages/system/Transact/plugin/transact/wit/world.wit

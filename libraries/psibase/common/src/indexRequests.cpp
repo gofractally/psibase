@@ -261,29 +261,4 @@ namespace psibase
          return std::nullopt;
       return IndexRecord{count, indexed ? turned(*words, count) : std::move(*words)};
    }
-
-   std::optional<std::string> standardOpenRefusal(AccountNumber         caller,
-                                                  std::span<const char> prefix,
-                                                  std::uint32_t         mode)
-   {
-      auto expected    = psio::to_key(caller);
-      auto startsWith = [&](std::size_t size)
-      {
-         return prefix.size() >= size && !std::memcmp(prefix.data(), expected.data(), size);
-      };
-      switch (mode)
-      {
-         case 2:
-         case 3:
-            if (!startsWith(expected.size()))
-               return caller.str() + " cannot write to another service's prefix";
-            return std::nullopt;
-         case 1:
-            if (!startsWith(expected.size() - 1))
-               return caller.str() + " cannot read from another service's prefix";
-            return std::nullopt;
-         default:
-            return "invalid mode";
-      }
-   }
 }  // namespace psibase

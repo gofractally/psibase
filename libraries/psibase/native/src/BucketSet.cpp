@@ -1,7 +1,9 @@
 #include <psibase/BucketSet.hpp>
 
+#include <psibase/ExecutionContext.hpp>
 #include <psibase/Failure.hpp>
 #include <psibase/check.hpp>
+#include <psibase/indexRequests.hpp>
 #include <psio/to_hex.hpp>
 
 using namespace psibase;
@@ -29,6 +31,31 @@ std::optional<Database::KVResult> Bucket::trimResult(std::optional<Database::KVR
       result->key = result->key.subspan(prefix.size());
    }
    return result;
+}
+
+BucketSet BucketSet::startingWith(std::vector<Bucket> entries)
+{
+   BucketSet result;
+   result.started = entries.size();
+   result.buckets = std::move(entries);
+   return result;
+}
+
+std::vector<Bucket> psibase::startingHandles(AccountNumber account, const DbMode& dbMode)
+{
+   if (dbMode.verifyOnly)
+      return {};
+   // Thread 0 is the history index, whose `events` database is the
+   // write-only one; no run mode names it, and none names a thread above 3.
+   const DbId        db = !dbMode.indexThread        ? DbId::service
+                          : *dbMode.indexThread == 0 ? DbId::writeOnly
+                                                     : eventsDb(*dbMode.indexThread);
+   std::vector<char> own(sizeof(account.value));
+   for (std::size_t i = 0; i < own.size(); ++i)
+      own[i] = static_cast<char>(account.value >> (8 * (own.size() - 1 - i)));
+   std::vector<char> family(own.begin(), own.end() - 1);
+   return {Bucket{db, std::move(own), KvMode::readWrite},
+           Bucket{db, std::move(family), KvMode::read}};
 }
 
 KvHandle BucketSet::open(DbId db, std::vector<char> prefix, KvMode mode, std::uint32_t limit)
@@ -83,6 +110,8 @@ std::vector<KvHandle> BucketSet::add(std::vector<Bucket>&& src, std::uint32_t li
 void BucketSet::close(KvHandle handle)
 {
    auto idx = static_cast<std::size_t>(handle);
+   // A handle the table started with is not closed
+   check(idx >= started, Cause::refused, startingHandlesStay);
    check(idx < buckets.size() && buckets[idx].mode != KvMode::none, Cause::refused, "Invalid bucket");
    //buckets[idx] = {};
    buckets[idx].mode = KvMode::none;

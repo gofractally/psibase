@@ -9,7 +9,6 @@ installed on it, and the proposals waiting for the producers.
   are installed, and their versions. Choose one and install it.
 - **Pending transactions**: changes proposed for the network that wait
   for the producers. Accept or reject them here.
-- **Block production**: who produces blocks.
 - **Branding**: the network's name and logo.
 - **Resources** and their pricing, and accounts that are frozen.
 

@@ -452,6 +452,12 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          auto [ca, db] = getCode(service);
 
          code   = std::move(ca);
+         // The two handles the instance starts with, before any of its code
+         // runs: they follow from the account of its code row and the run
+         // mode it is made in (doc/consensus/host-api.md, "The two handles
+         // a service starts with").
+         buckets = BucketSet::startingWith(
+             startingHandles(code.codeNum, transactionContext.dbMode));
          // The code itself is read only to compile it. It is hundreds of
          // kilobytes, and a context is created for every service a
          // transaction touches; reading and unpacking it each time, to then

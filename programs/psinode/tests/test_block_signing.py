@@ -22,13 +22,13 @@ class TestBlockSigning(unittest.TestCase):
 
         print("setting producers")
         # A key that no node holds: nobody can prove it, so its producer
-        # cannot register it as a candidate's key, and the Producers
-        # service takes no key into a set that its holder has not proven
-        # (regCandidate).
+        # cannot register as a candidate with it (regCandidate), and the
+        # producers cannot decide a set that names an account which is
+        # neither a producer in force nor a registered candidate.
         unowned_key = "3059301306072a8648ce3d020106082a8648ce3d0301070342000457ba94147759d2ec5691a669da54ccb7e6a2852fad0cbcc31814b20cdf3e995966e680f22c3f57ee7386ffe7d14fead13757d52db02a95b563ae0932f17fbe27"
         with self.assertRaises(TransactionError) as refused:
             prods[0].set_producers([prods[0], prods[1], prods[2], {"name":prods[3].producer,"auth":{"service":verifier_for(bytes.fromhex(unowned_key)), "rawData":unowned_key}}], 'bft')
-        self.assertIn('The key of %s is not one it registered with a proof' % prods[3].producer, str(refused.exception))
+        self.assertIn('%s is not a registered candidate' % prods[3].producer, str(refused.exception))
         # The producers are as they were, and the chain goes on
         self.assertEqual(prods[0].get_producers(), ([prods[0].producer], []))
         prods[0].wait(new_block(), timeout=20)
