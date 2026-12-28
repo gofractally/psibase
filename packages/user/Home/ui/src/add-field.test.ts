@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../CommonApi/common/packages/common-lib/src/quiet-field";
-import { type AddDoings, type AddParts, type May, addLands, addRowShown, addText, mayAdd, mountAddField, whyNot } from "./add-field";
+import { type AddDoings, type AddParts, type May, addLands, addRowShown, addText, cantAdd, mayAdd, mountAddField, whyNot } from "./add-field";
 import { nextAsked, parse, welcomeAsked } from "./desk";
 import { type ListState, mayChange } from "./grid";
 import { settingsAt } from "./settings-core";
@@ -403,5 +403,18 @@ describe("why an app cannot be added or removed now, by what this device knows, 
         ["her apps could not be loaded: the press that asks for them again goes with the line", "cant" as May, { line: "Can't load your apps", again: true }],
     ])("%s", (_, may, said) => {
         expect(whyNot(may)).toEqual(said);
+    });
+});
+
+describe("why an app that is not on the home screen cannot be put there now, as the one line beside a press that is not offered (cantAdd)", () => {
+    it.each([
+        ["it can, and there is room: nothing is said", "yes" as May, false, undefined],
+        ["the page's own host is not connected", "no-network" as May, false, "No network"],
+        ["her apps are being read for the first time", "loading" as May, false, "Loading your apps…"],
+        ["her apps could not be loaded", "cant" as May, false, "Can't load your apps"],
+        ["it could be written, and her home screen holds as many apps as it can", "yes" as May, true, "Your home screen is full."],
+        ["her list is not known and may be full: what this device does not know is said first", "loading" as May, true, "Loading your apps…"],
+    ])("%s", (_, may, full, said) => {
+        expect(cantAdd(may, full)).toBe(said);
     });
 });
