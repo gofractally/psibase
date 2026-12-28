@@ -1673,60 +1673,6 @@ namespace psibase
 
    namespace
    {
-      // The one call an index service makes, answered by the node
-      // (rust/node/psinode-native/INDEX-THREADS.md, "The standard
-      // database"): the call every service's library makes for its standard
-      // database, db::open. The service does not know what thread it is on;
-      // it sees its standard database as any service does, and only the node
-      // knows that it is the events database of the thread.
-      //
-      // The handle is of the thread's events database, under the prefix the
-      // service asked for, by db's own rule (standardOpenRefusal). The
-      // service takes it with importHandles, as after any call to db::open.
-      // Every other call fails the event: to another service, to another
-      // action of db, as another sender, with flags, or for any database
-      // but `service`.
-      //
-      // Returns the size of the answer, which is the result.
-      std::int32_t standardOpen(NativeFunctions& self,
-                                const Action&    act,
-                                std::uint64_t    flagsRaw,
-                                std::uint32_t    thread)
-      {
-         static constexpr const char*   refused   = "an index service cannot call another service";
-         static constexpr AccountNumber dbService = AccountNumber{"db"};
-         auto&                          tc        = self.transactionContext;
-         check(act.service == dbService && act.method == MethodNumber{"open"}, Cause::argument,
-               refused);
-         check(static_cast<CallFlags>(flagsRaw) == CallFlags::none, Cause::argument, refused);
-         auto caller = self.code.codeNum;
-         check(act.sender == caller, Cause::refused,
-               "service is not authorized to call as another sender");
-         std::tuple<std::uint32_t, std::vector<char>, std::uint8_t> args;
-         try
-         {
-            args = psio::from_pssz<std::tuple<std::uint32_t, std::vector<char>, std::uint8_t>>(
-                act.rawData);
-         }
-         catch (...)
-         {
-            fail(Cause::argument, "invalid argument encoding for open");
-         }
-         auto& [db, prefix, mode] = args;
-         if (db != static_cast<std::uint32_t>(DbId::service))
-            fail(Cause::refused, caller.str() + " cannot open db " + std::to_string(db) +
-                                     ": an index service has its standard database only");
-         check(prefix.size() <= tc.config.maxKeySize, Cause::argument, "key is too big");
-         if (auto refusal = standardOpenRefusal(caller, prefix, mode))
-            fail(Cause::refused, *refusal);
-         // As db would leave it: one exported handle, the caller's to import
-         tc.exportedHandles.clear();
-         tc.importedHandles.clear();
-         tc.importedHandles.push_back(
-             Bucket{eventsDb(thread), std::move(prefix), static_cast<KvMode>(mode)});
-         return static_cast<std::int32_t>(setResult(self, psio::to_pssz(std::uint32_t{0})));
-      }
-
       // A call of another service. Returns the size of the callee's return
       // value, or -size - 1 of the bytes of its abort; either is left as
       // the result.
@@ -1834,12 +1780,10 @@ namespace psibase
       // over them.
       const Action act{AccountNumber{sender}, AccountNumber{service}, MethodNumber{method},
                        std::vector<char>(args.begin(), args.end())};
-      // An index service is alone with its database: its gas is counted in
-      // its own instance, and what it stores depends on nothing else. The
-      // one call it makes the node answers itself.
-      const std::int32_t size = dbMode.indexThread
-                                    ? standardOpen(*this, act, flagsRaw, *dbMode.indexThread)
-                                    : callService(*this, act, flagsRaw);
+      // (No index service comes here: its `call` is refused where it
+      // enters, whatever it names. It is alone with its database, which it
+      // has from the two handles it starts with.)
+      const std::int32_t size = callService(*this, act, flagsRaw);
       // What the call left as the result is the return value, or the bytes
       // of an abort when its size came back as -size - 1. It stays the
       // result for getResult (what did not fit).
