@@ -791,10 +791,24 @@ if(RUST_HOST_TRIPLE)
     set(ipfs_tests Ipfs-client-tests)
 endif()
 
+# The app build (rust/app-build) and the reader of app.toml it links (rust/app-reader). Each is a workspace of
+# its own with its own lock, so `rs-tests` does not reach them, and neither had an entry: a build ran none of
+# their tests. They need nothing of this build. The four of app-build that run the real C++ compiler are left
+# out by their own marks (tests/real.rs says what to name to run them).
+add_test(
+    NAME rs-test-app-reader
+    COMMAND cargo test -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/app-reader/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/app-reader-tests
+)
+add_test(
+    NAME rs-test-app-build
+    COMMAND cargo test -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/app-build/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/app-build-tests
+)
+set_tests_properties(rs-test-app-reader rs-test-app-build PROPERTIES TIMEOUT 3600)
+
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests rs-test-terminal rs-reproducible-wasm ${ipfs_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests rs-test-terminal rs-reproducible-wasm rs-test-app-reader rs-test-app-build ${ipfs_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # NATIVE TESTS THAT HAD NO ENTRY. A count on head 0e403fc8e2 found 195 Rust crates with tests and 86 of them with
