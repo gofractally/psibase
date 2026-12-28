@@ -13606,7 +13606,9 @@ fn asked_action() -> (AccountNumber, MethodNumber) {
 /// What Transact refuses a transaction with whose `sender` is not let
 /// through by its auth service
 fn no_authority_for(sender: &str) -> String {
-    format!("Authorization for {sender} -> accounts::getAuthOf failed")
+    // (a method is printed as its number reads: in lower case)
+    let method = MethodNumber::from("getAuthOf");
+    format!("Authorization for {sender} -> accounts::{method} failed")
 }
 
 /// `checkFirstAuth` of a transaction of these actions, asked by bob in a
