@@ -4211,17 +4211,20 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
             ("says-yes", CodeRow::IS_VERIFY, answers(Some(1))),
             ("says-no", CodeRow::IS_VERIFY, answers(Some(0))),
             ("says-nothing", CodeRow::IS_VERIFY, answers(None)),
+            // (aborts with the one byte 01: the node writes an abort's
+            // bytes where a value's would be)
+            ("says-aborts", CodeRow::IS_VERIFY, says(&[1], true)),
         ],
         |_| {},
     );
     // (a claim names the code a verify service holds, by its hash)
-    let codes = ["says-yes", "says-no", "says-nothing"]
+    let codes = ["says-yes", "says-no", "says-nothing", "says-aborts"]
         .map(|name| (name, code_of(&chain, name).expect("its code").codeHash));
     let key = move |service: &str| Claim {
         verifier: codes
             .iter()
             .find(|(name, _)| *name == service)
-            .expect("one of the three")
+            .expect("one of the four")
             .1,
         rawData: vec![1, 2, 3],
     };
@@ -4263,6 +4266,19 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
         ),
         "the claim's code did not accept the proof",
     );
+    // (an abort is no `true` either, whatever its bytes are: this code
+    // aborts with the one byte 01. The service's run goes on, and it
+    // refuses in the same words)
+    refused_by(
+        "producers",
+        pr(
+            &mut chain,
+            "alice",
+            "regCandidate",
+            candidate(&key("says-aborts")),
+        ),
+        "the claim's code did not accept the proof",
+    );
     assert_eq!(proven(&mut chain, "alice"), None);
     assert_eq!(
         pr(
@@ -4299,6 +4315,11 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
     refused_by(
         "producers",
         pr(&mut chain, "alice", "regFinality", finality("says-nothing")),
+        "the claim's code did not accept the proof",
+    );
+    refused_by(
+        "producers",
+        pr(&mut chain, "alice", "regFinality", finality("says-aborts")),
         "the claim's code did not accept the proof",
     );
     assert_eq!(registered(&mut chain), None);
