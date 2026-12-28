@@ -44,12 +44,12 @@
 #
 #   -DPSIBASE_FORM_<Name>=rust     or     -DPSIBASE_FORM_<Name>=cpp
 #
-# A value that is neither, a form that is refused, and an option that
-# names no service of the list each stop the configure, with a line that
-# names the service, the value and the reason. Nothing falls back to a
-# default. A build folder keeps its values, as it keeps every option;
-# while one of them is not the default, every configure prints one line
-# that names each such service.
+# A value that is neither, a form that is refused, a C++ form that is not
+# built, and an option that names no service of the list each stop the
+# configure, with a line that names the service, the value and the reason.
+# Nothing falls back to a default. A build folder keeps its values, as it
+# keeps every option; while one of them is not the default, every
+# configure prints one line that names each such service.
 #
 # WHAT A BUILD DOES WITH THE OTHER FORM. The form that is not packed is
 # not part of the default build: no object, no module, no schema of it.
