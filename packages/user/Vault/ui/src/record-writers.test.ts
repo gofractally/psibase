@@ -907,7 +907,7 @@ describe("AN OPENING IS WRITTEN WITH A STAMP OR NOT AT ALL (store.ts `remember`;
     });
 });
 
-describe("A RECORD THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING IS WRITTEN NO STATE (store.ts `editContents`): a vault with the mark is not the account's own yet, and a state is kept only in a vault that is", () => {
+describe("A RECORD THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING IS WRITTEN NO STATE (store.ts `editContents`, `create`): a vault with the mark is not the account's own yet, and a state is kept only in a vault that is", () => {
     const at = `notes\n${ERASABLE}one`;
     /** A sign-up's vault as its making leaves it, in storage that is emptied first: made for a new account by its passkey (its secret is the passkey's own), open, the mark standing. */
     const leftOpen = async () => {
@@ -986,5 +986,24 @@ describe("A RECORD THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING IS WRITTEN NO
     it("NO WRITE OF THE RECORD HAS A STATE BESIDE THE MARK, at whichever read of the one the other was started", async () => {
         const { written } = await raced();
         expect({ writes: written.length > 0, stateBesideTheMark: written.filter((r) => r.provisional && r.state).length }).toEqual({ writes: true, stateBesideTheMark: 0 });
+    });
+
+    it("THE MAKING MAKES NO RECORD THAT CARRIES THE MARK WITH A STATE (`create`, whoever calls it; the vault's own opening never hands it both): handed both, it is refused in words and nothing is written, where there is no vault and over a vault a sign-up left. With the mark and no state, and with a state and no mark, the record is made", async () => {
+        const NOT_WITH_A_STATE = "A vault for a new account is made with nothing in it.";
+        // (A sealed state as a backup file brings one: the making does not open it.)
+        const state = { nonce: new Uint8Array(12).fill(1), data: new Uint8Array(24).fill(2) };
+        const make = async (withState: boolean, mark: boolean) => ending(store.create(ID, wrapper(LATER), await checkOf(LATER), withState ? state : undefined, mark));
+        const made = () => (record() ? { mark: record()!.provisional ?? "none", state: record()!.state !== undefined } : "nothing");
+
+        rows.clear();
+        expect({ ended: await make(true, true), made: made() }).toEqual({ ended: NOT_WITH_A_STATE, made: "nothing" });
+        await leftOpen();
+        const before = record();
+        expect({ ended: await make(true, true), written: record() !== before }).toEqual({ ended: NOT_WITH_A_STATE, written: false });
+
+        rows.clear();
+        expect({ ended: await make(false, true), made: made() }).toEqual({ ended: 0, made: { mark: true, state: false } });
+        rows.clear();
+        expect({ ended: await make(true, false), made: made() }).toEqual({ ended: 0, made: { mark: "none", state: true } });
     });
 });

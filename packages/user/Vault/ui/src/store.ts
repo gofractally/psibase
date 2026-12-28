@@ -84,12 +84,14 @@ export interface VaultRecord {
     proved?: number;
     /**
      * Made when a passkey was made for a NEW account, before the account
-     * exists: nothing is kept in it yet, and no state is written into the
-     * record while the mark stands (`editContents`). If that sign-up is
-     * given up and the name is asked for again with a new passkey, this
-     * vault is made anew for that passkey. The mark goes the first time the
-     * vault is opened for the account once it exists (`confirm`); a vault
-     * without the mark is never replaced.
+     * exists. A VAULT THAT CARRIES THIS MARK IS NOBODY'S YET: nothing is
+     * kept in it (no record is made with the mark and a state, and no
+     * state is written into one: `create`, `editContents`), and nothing is
+     * read out of it for an app, open or locked (`recallOwn`, `ownState`).
+     * If that sign-up is given up and the name is asked for again with a
+     * new passkey, this vault is made anew for that passkey. The mark goes
+     * the first time the vault is opened for the account once it exists
+     * (`confirm`); a vault without the mark is never replaced.
      */
     provisional?: boolean;
     /**
@@ -455,11 +457,17 @@ const copied = async (id: string) => {
  * none of them lands on the new one: not its opening, and not what it would keep beside (the mark that the account
  * came to be, the check value of a secret that is not this vault's). THE COUNT THE NEW VAULT HAS IS ANSWERED: its
  * maker's own writes after this are held to it. (A vault made where there was none has the count of no vault, 0.)
+ *
+ * NO RECORD IS MADE THAT CARRIES THE MARK WITH A STATE (`provisional` and `state` both): a vault for a new account is
+ * made with nothing in it, as nothing is written into it while the mark stands (`editContents`). Handed both, nothing
+ * is made. That is its caller's fault and no race (asked again it is refused again), so it fails in words of its own
+ * and not as an unlock that a lock overtook.
  */
 export const create = async (id: string, wrapper: Wrapper, check: Check, state?: VaultRecord["state"], provisional = false, rooted = false, begun?: Begun): Promise<number> => {
     const made = await update(
         id,
         (there, beside) => {
+            if (provisional && state) throw new Error("A vault for a new account is made with nothing in it.");
             // Only over one that was made for an account that never came to be.
             if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
             if (begun && (locksOf(there) !== begun.locks || begun.beside?.stand(beside) === false)) throw new LockedMeanwhile();
@@ -748,9 +756,8 @@ const keep = async (id: string, v: Uint8Array, since: number, fresh: boolean, st
     });
 };
 
-/** V, if the vault is unlocked here. */
-export const recall = async (id: string): Promise<Uint8Array | undefined> => {
-    const record = await load(id);
+/** V as an opening keeps it in `record` (`Cache`), opened. None where the record keeps no opening. */
+const openingOf = async (record: VaultRecord | undefined): Promise<Uint8Array | undefined> => {
     const cache = record?.cache;
     if (!record || !cache) return undefined;
     try {
@@ -760,6 +767,44 @@ export const recall = async (id: string): Promise<Uint8Array | undefined> => {
     } catch {
         return undefined;
     }
+};
+
+/**
+ * V, if the vault is unlocked here, WHETHER OR NOT THE VAULT IS THE ACCOUNT'S OWN YET: also of a record that carries
+ * the mark of a new account's making (`VaultRecord.provisional`).
+ *
+ * FOR THE VAULT'S OWN PAGES AND THE OPENING ITSELF (session.ts `stateOf`, `openWith`, `secretByPasskey`; passkey/;
+ * enter/page.ts), and for the question whether a vault's holder locked it (keystore.ts `lockedByHolder`, which uses
+ * no key). WHAT ANSWERS AN APP, OR MAKES A KEY FOR ONE, READS `recallOwn`.
+ */
+export const recall = async (id: string): Promise<Uint8Array | undefined> => openingOf(await load(id));
+
+/** Whether `record` is THE VAULT OF ITS ACCOUNT: there is one, and it carries no mark of a new account's making (`VaultRecord.provisional`). */
+const isOwn = (record: VaultRecord | undefined): record is VaultRecord => !!record && !record.provisional;
+
+/**
+ * V OF A VAULT THAT IS THE ACCOUNT'S OWN, if it is unlocked here. A VAULT THAT CARRIES THE MARK IS NOBODY'S YET:
+ * nothing is read out of it for an app, open or locked, and this answers none, as where the name has no vault.
+ * ONE READ OF THE RECORD: the mark and the opening are of the same record.
+ *
+ * What an app is answered from and what its keys are made from: session.ts `keysOf` and `createErasable`, keystore.ts
+ * `appKey` and `vaultForRoots`.
+ */
+export const recallOwn = async (id: string): Promise<Uint8Array | undefined> => {
+    const record = await load(id);
+    return isOwn(record) ? openingOf(record) : undefined;
+};
+
+/**
+ * THE STATE OF THE ACCOUNT'S OWN VAULT, AS AN APP IS TOLD IT: "none" where the record carries the mark, open or
+ * locked, as where there is no record. One read of the record, as `recallOwn`.
+ */
+export const ownState = async (id: string): Promise<"none" | "locked" | "unlocked"> => {
+    const record = await load(id);
+    if (!isOwn(record)) return "none";
+    const v = await openingOf(record);
+    v?.fill(0);
+    return v ? "unlocked" : "locked";
 };
 
 // A request to show private material, made by an app through Supervisor

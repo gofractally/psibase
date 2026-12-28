@@ -731,7 +731,8 @@ const appKey = async (account: string, app: string, direct: boolean, epochs: Epo
     appOf(app);
     const chain = await chainId();
     if (direct) {
-        const v = await store.recall(store.vaultId(bytesToHex(chain), account));
+        // (Of the account's OWN vault, as everything that makes a key for an app: store.ts `recallOwn`.)
+        const v = await store.recallOwn(store.vaultId(bytesToHex(chain), account));
         if (!v) throw new VaultError("locked", "the vault is locked", { account });
         const key = await settingsKeyOf(account, app, v).finally(() => v.fill(0));
         if (!key) throw noPortable(account);
@@ -779,7 +780,8 @@ const chainKeyOf = async (account: string): Promise<string | undefined> => {
 
 /**
  * What the account's key roots and its keys in every app are made from, for the functions of session.ts that take a
- * vault: V of `account`'s vault where the vault's own storage is; under the DOCK's pages in a browser that keeps
+ * vault: V of `account`'s own vault where the vault's own storage is (store.ts `recallOwn`: of a vault that carries
+ * the mark of a new account's making, nothing); under the DOCK's pages in a browser that keeps
  * that storage apart, P ITSELF from the dock's grant (enter/grant.ts, version 2; enter/kept.ts `vaultSecretKept`
  * says when that grant stands). Under any other app's pages there is nothing to make one from. The caller wipes it.
  */
@@ -804,7 +806,7 @@ const vaultForRoots = async (account: string, direct: boolean, epochs: Epochs): 
         p.fill(0);
         return held;
     }
-    const v = await store.recall(store.vaultId(bytesToHex(await chainId()), account));
+    const v = await store.recallOwn(store.vaultId(bytesToHex(await chainId()), account));
     if (!v) throw new VaultError("locked", "the vault is locked", { account });
     return v;
 };

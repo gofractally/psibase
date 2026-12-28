@@ -48,10 +48,16 @@ export const stateOf = async (account: string): Promise<State> => {
     return (await store.recall(id)) ? "unlocked" : "locked";
 };
 
-/** The account's keys, if its vault is unlocked in this browser. */
+/**
+ * THE STATE OF THE ACCOUNT'S OWN VAULT, AS AN APP IS TOLD IT (store.ts `ownState`): a vault that carries the mark of a
+ * new account's making is nobody's yet, and is "none" to an app, open or locked. (`stateOf` is the vault's own pages'.)
+ */
+export const ownStateOf = async (account: string): Promise<State> => store.ownState(await idOf(account));
+
+/** The account's keys, if its vault is the account's own and unlocked in this browser (store.ts `recallOwn`). */
 export const keysOf = async (account: string): Promise<Keys | undefined> => {
     const id = await idOf(account);
-    const v = await store.recall(id);
+    const v = await store.recallOwn(id);
     if (!v) return undefined;
     const scope = { chainId: await chainId(), account };
     return keysFrom(v, scope, await store.readContents(id, stateKey(v, scope)));
@@ -68,12 +74,13 @@ const keysFrom = (v: Uint8Array, scope: { chainId: Uint8Array; account: string }
 /**
  * Makes one of a service's erasable sub-seeds: 32 random bytes, kept in
  * the vault's state. From then on they are something that must not be lost
- * while the keys under them are needed. The vault must be unlocked.
+ * while the keys under them are needed. The vault must be the account's
+ * own (store.ts `recallOwn`), and unlocked.
  */
 export const createErasable = async (account: string, service: string, name: string) => {
     if (!name.startsWith(ERASABLE) || name.length > 32) throw new Error("That is not a name for an erasable sub-seed.");
     const id = await idOf(account);
-    const v = await store.recall(id);
+    const v = await store.recallOwn(id);
     if (!v) throw new Error("the vault is locked");
     try {
         const key = stateKey(v, { chainId: await chainId(), account });
