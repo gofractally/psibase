@@ -92,7 +92,7 @@ fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
 /// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`): which checker account holds which code
 /// now. It is read each time a new key is to be made a member and never kept. The answer's bytes have one
 /// reader, the library's (`psibase::Checkers::of_bytes`): it is called here, and nothing else in this plugin
-/// reads them. A read that fails, or an answer the reader refuses, is no list: no key is given an id then.
+/// reads them. A read that fails, or an answer the reader refuses, is no list: no key is given a checker then.
 fn current_checkers() -> Result<psibase::Checkers, Error> {
     let answer = Server::get_bytes("/common/checkers")?;
     psibase::Checkers::of_bytes(&answer).map_err(|why| {
@@ -104,11 +104,11 @@ fn current_checkers() -> Result<psibase::Checkers, Error> {
 }
 
 /// THE ACCOUNT'S OWN KEYS AS THE HOST'S CLAIMS: what `wrap` answers where this device holds enough of them.
-/// Each of `keys` is a key of the record with the id of its checker's code AS THE RECORD HOLDS IT (`logic::
-/// key_members`: the id stored with the key, which need not be the id of the code any checker account holds
-/// now). The 8 bytes go into the host's claim as they are, beside the key, and nothing else does: no id is
-/// worked out here from a key's type or from a name.
-fn own_key_claims(keys: Vec<(psibase::CodeId, Vec<u8>)>) -> Vec<Claim> {
+/// Each of `keys` is a key of the record with the hash of its checker's code AS THE RECORD HOLDS IT
+/// (`logic::key_members`: the hash stored with the key, which need not be that of the code any checker
+/// account holds now). The 32 bytes go into the host's claim as they are, beside the key, and nothing else
+/// does: no hash is worked out here from a key's type or from a name.
+fn own_key_claims(keys: Vec<(psibase::Checksum256, Vec<u8>)>) -> Vec<Claim> {
     keys.into_iter()
         .map(|(checker, raw_data)| Claim {
             checker: checker.to_vec(),
@@ -288,7 +288,7 @@ impl Api for AuthMulti {
                 label: m.label,
             })
             .collect();
-        // A NEW KEY (handed in with no checker) is given the id of the code
+        // A NEW KEY (handed in with no checker) is given the hash of the code
         // its type's checker account holds now. The node's list is read
         // only where there is one; a key that came with its checker is
         // taken as it was read.

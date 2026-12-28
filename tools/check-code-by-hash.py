@@ -509,8 +509,6 @@ LISTED = together(
         packages/system/MultiAuth/client-plugin/tests/checkers.rs
         packages/system/MultiAuth/client-plugin/tests/new_keys.rs
         packages/system/MultiAuth/client-plugin/tests/reads.rs
-        packages/system/MultiAuth/plugin/src/lib.rs
-        packages/system/MultiAuth/plugin/src/logic.rs
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
@@ -572,8 +570,6 @@ LISTED = together(
         packages/system/AuthSig/record/src/lists.rs
         packages/system/AuthSig/record/tests/lists.rs
         packages/system/MultiAuth/client-plugin/api/src/lib.rs
-        packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
-        packages/system/MultiAuth/plugin/wit/world.wit
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psizam/tests/claim_code.rs
