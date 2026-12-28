@@ -7491,15 +7491,14 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
 // is refused), and `getRunLimit` reads it. A billing service that
 // Transact's row names may set another limit after it: in its answer to
 // `startTransaction`, and with `transact::setTransactionLimits` while the
-// transaction's actions run. It asks `cpu-limit` for nothing.
-// (`cpu-limit::setCpuLimit` is still there, takes a limit from the billing
-// service that is named and from nobody else, and nobody calls it.)
+// transaction's actions run. `cpu-limit` SETS NO LIMIT: the action it
+// had for it, `setCpuLimit`, is gone (gofractally/psibase#3478), for the
+// billing service that is named as for anybody.
 //
 // The chain is the default one: its `cpu-limit` is the package's own, and
 // its billing service (`vserver`, named by its install) is not enabled,
-// so its answer names no limit: the default stays. What it answered, and
-// that `cpu-limit` was asked for no limit, are read from a transaction's
-// trace.
+// so its answer names no limit: the default stays. What it answered is
+// read from a transaction's trace.
 //
 // WHAT THIS CASE DOES NOT HOLD: what a transaction's run was armed with (a
 // tester gives a test no way to read it), that a run over the limit is cut
@@ -7509,40 +7508,24 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
 // rust/node/psinode-native/tests/system_services.rs:
 // `transact_arms_the_default_run_limit_and_a_billing_service_sets_another_after_it`,
 // `the_default_run_limit_is_a_row_that_the_account_transact_alone_sets`,
-// `cpu_limit_takes_a_limit_from_the_billing_service_alone`,
+// `nobody_moves_a_transactions_limit_through_cpu_limit`,
 // `a_run_ten_times_the_default_is_not_cut_in_the_first_block_nor_under_a_longer_limit`
 // and the three whose names begin
 // `a_pushed_transaction_that_never_ends_is_cut`.
 TEST_CASE("Transact has a default run limit, which the account transact alone sets")
 {
    DefaultTestChain t;
-   auto             alice   = t.addAccount("alice");
-   const auto       refused = "Unauthorized call to setCpuLimit";
+   auto             alice = t.addAccount("alice");
    auto             limit = [&] { return t.from(alice).to<Transact>().getRunLimit().returnVal(); };
    auto             set   = [&](AccountNumber sender, std::uint64_t nanoseconds)
    { return t.from(sender).to<Transact>().setRunLimit(nanoseconds); };
    // What one transaction's trace says of its limit: whether the billing
-   // service was called `startTransaction`, the limit its answer named
-   // (none: the default stays), and every limit `cpu-limit` was asked for,
-   // in order: who asked, and the limit
-   using Asked = std::pair<AccountNumber, std::optional<std::uint64_t>>;
+   // service was called `startTransaction`, and the limit its answer
+   // named (none: the default stays)
    struct Seen
    {
       bool                         started = false;
       std::optional<std::uint64_t> answered;
-      std::vector<Asked>           asked;
-   };
-   std::function<void(const ActionTrace&, std::vector<Asked>&)> within =
-       [&](const ActionTrace& action, std::vector<Asked>& out)
-   {
-      if (action.action.service == CpuLimit::service &&
-          action.action.method == MethodNumber{"setCpuLimit"})
-         out.push_back({action.action.sender,
-                        std::get<0>(psio::from_pssz<std::tuple<std::optional<std::uint64_t>>>(
-                            action.action.rawData))});
-      for (const auto& inner : action.innerTraces)
-         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
-            within(*below, out);
    };
    auto seen = [&]
    {
@@ -7552,28 +7535,23 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
       REQUIRE(!trace.error);
       Seen out;
       for (const auto& action : trace.actionTraces)
-      {
          if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"startTransaction"}))
          {
             out.started  = true;
             out.answered = psio::from_pssz<TransactionLimits>(call->rawRetval).runNs;
          }
-         within(action, out.asked);
-      }
       return out;
    };
    const std::uint64_t longer = 350'000'000;
 
-   // No row: the starting value of the code. `transact` asks `cpu-limit`
-   // for nothing, and so does the billing service: it is not enabled, and
-   // its answer to the start names no limit
+   // No row: the starting value of the code. The billing service is not
+   // enabled, and its answer to the start names no limit
    CHECK(Transact::defaultRunLimitNs == std::uint64_t{200'000'000});
    CHECK(limit() == Transact::defaultRunLimitNs);
    {
       const auto first = seen();
       CHECK(first.started);
       CHECK(!first.answered.has_value());
-      CHECK(first.asked.empty());
    }
 
    // Nobody but `transact` sets it: not the billing service either
@@ -7592,27 +7570,33 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
       const auto after = seen();
       CHECK(after.started);
       CHECK(!after.answered.has_value());
-      CHECK(after.asked.empty());
    }
 
-   // `cpu-limit` TAKES A LIMIT FROM THE BILLING SERVICE THAT IS NAMED, and
-   // from nobody else: not from `transact` either
+   // `cpu-limit` SETS NO LIMIT: the action is one the service has not,
+   // for the billing service that is named, for `transact` and for
+   // anybody. (Three transactions of one block, each of another sender.)
    auto asks = [&](AccountNumber sender)
    {
-      return t.from(sender).to<CpuLimit>().setCpuLimit(std::optional<std::uint64_t>{1'000'000'000});
+      return t.pushTransaction(t.makeTransaction({Action{
+          .sender  = sender,
+          .service = CpuLimit::service,
+          .method  = MethodNumber{"setCpuLimit"},
+          .rawData = psio::to_pssz(std::tuple(std::optional<std::uint64_t>{1'000'000'000}))}}));
    };
-   CHECK(asks(alice).failed(refused));
-   CHECK(asks(Transact::service).failed(refused));
-   CHECK(asks(VirtualServer::service).succeeded());
-   // With no billing service named, the name `vserver` is nothing, and
-   // nothing is asked of `cpu-limit` in a transaction
+   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
+   for (auto sender : {VirtualServer::service, Transact::service, alice})
+   {
+      const auto trace = asks(sender);
+      INFO(sender.str() << ": " << trace.error.value_or("no error"));
+      REQUIRE(trace.error.has_value());
+      CHECK(trace.error->contains("unknown service action: setcpulimit"));
+   }
+
+   // With no billing service named a transaction is not started with any
    REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(AccountNumber{}).succeeded());
-   CHECK(asks(VirtualServer::service).failed(refused));
-   CHECK(asks(Transact::service).failed(refused));
    {
       const auto unnamed = seen();
       CHECK(!unnamed.started);
-      CHECK(unnamed.asked.empty());
    }
 }
 

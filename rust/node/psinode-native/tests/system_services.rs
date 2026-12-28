@@ -1806,20 +1806,17 @@ fn the_small_services_answer() {
             Ok(psio::to_pssz(&Vec::<AccountNumber>::new()))
         );
     }
-    // A limit is taken from the billing service that `transact`'s row
-    // names, and this chain's `transact` keeps no rows: so from nobody
-    // here, a limit or none. Not from the name `vserver`, which was the
-    // one name it was taken from, and not from `transact`, which arms its
-    // default run limit by the host call and asks this service nothing
-    // (gofractally/psibase#3471;
-    // `cpu_limit_takes_a_limit_from_the_billing_service_alone` for a
-    // chain that names one, and what that one is answered).
+    // IT SETS NO LIMIT: the action `setCpuLimit` it had is gone, whoever
+    // sends it, with a limit or with none
+    // (`nobody_moves_a_transactions_limit_through_cpu_limit` for a chain
+    // that names a billing service, and for an ask from inside a
+    // transaction).
     for sender in ["alice", "vserver", "transact"] {
         for limit in [Some(1_000_000_000u64), None] {
             refused_by(
                 "cpu-limit",
                 chain.call(sender, "cpu-limit", "setCpuLimit", psio::to_pssz(&(limit,))),
-                "Unauthorized call to setCpuLimit",
+                "unknown service action: setcpulimit",
             );
         }
     }
@@ -22917,9 +22914,9 @@ fn auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_
 // own tests of a limit raised and lowered in flight). While the
 // transaction's actions run the service may set another
 // (`transact::setTransactionLimits`: the tests of the call back, above).
-// (`cpu-limit` still takes a limit from the billing service `transact`'s
-// row names, by its own action `setCpuLimit`, which no service of the tree
-// calls any more: its test is the last but one of this file.)
+// (`cpu-limit` sets no limit: the action it had for it, `setCpuLimit`, is
+// gone, and nobody moves a limit through it. Its test is the last but one
+// of this file.)
 //
 // NOT ARMED: the transactions of a chain's first block (its boot, where an
 // install may be long) and the node's own transaction at the start of a
@@ -23035,11 +23032,13 @@ fn stands_for_billing(limit: Option<std::time::Duration>) -> Vec<u8> {
     .unwrap()
 }
 
-/// What stands for a billing service that asks `cpu-limit` for a limit:
-/// called `ask`, it calls the built `cpu-limit` in the run mode `rpc`
-/// (the value 1 of `call`'s flags), `setCpuLimit` with `limit` or with
-/// none. A call of it that is refused ends it in a trap. It answers every
-/// call with the one byte `00`, as [`takes_every_call`] does.
+/// What stands for a billing service that asks `cpu-limit` for a limit,
+/// as the billing service of the package set did while `cpu-limit` had
+/// the action: called `ask`, it calls the built `cpu-limit` in the run
+/// mode `rpc` (the value 1 of `call`'s flags), `setCpuLimit` with `limit`
+/// or with none. A call of it that is refused ends it in a trap. It
+/// answers every call with the one byte `00`, as [`takes_every_call`]
+/// does.
 ///
 /// It stands at any account, and calls as the account it stands at.
 fn asks_cpu_limit(limit: Option<std::time::Duration>) -> Vec<u8> {
@@ -23684,25 +23683,36 @@ fn the_default_run_limit_is_a_row_that_the_account_transact_alone_sets() {
     }
 }
 
-// `cpu-limit` TAKES A LIMIT FROM THE BILLING SERVICE THAT `transact`'S ROW
-// NAMES, AND FROM NOBODY ELSE. (`transact` does not call this action, and
-// no billing service of the tree does any more: a transaction's limits
-// are the answer of `startTransaction` and `setTransactionLimits`.) No
-// name is in its code: before this it took
-// `setCpuLimit` from the account `vserver`, whoever held it, and from no
-// other billing service. It reads the row itself (the node opens it: the
-// service is privileged), so who may ask costs no call. `transact` is not
-// among those it takes one from: that arms its default by the host call.
+// NOBODY MOVES A TRANSACTION'S LIMIT THROUGH `cpu-limit`. The service had
+// an action for it, `setCpuLimit`, which it took from the billing service
+// `transact`'s row names: a second way to the setting `transact` keeps,
+// open to that service at any time, in the stretch of
+// `setTransactionLimits` and outside it. THE ACTION IS GONE
+// (gofractally/psibase#3478). A transaction's limit is moved through
+// `transact` alone: the default it arms, the answer of the billing
+// service to `startTransaction`, and that service's call back in its
+// stretch, which the tests
+// `transact_arms_the_default_run_limit_and_a_billing_service_sets_another_after_it`,
+// `a_billing_service_sets_the_limits_of_a_transaction_it_was_started_with`,
+// `the_call_back_is_refused_outside_its_stretch` and
+// `the_call_back_is_refused_every_sender_but_the_service_the_transaction_started_with`
+// hold.
 //
-// Asked two ways: sent as each account by itself, with a limit and with
-// none, and from inside a transaction in the run mode `rpc` by a service
-// that asks it ([`asks_cpu_limit`]), at `biller` and at `vserver`.
-// FAULTS this fails from: a limit taken from the name `vserver` where the
-// row names another service, or none; a limit refused the service the row
-// names because its name is not `vserver`; a limit taken from anybody.
+// Asked two ways, as the action was while it was there: sent as each
+// account by itself, with a limit and with none, and from inside a
+// transaction in the run mode `rpc` by a service that asks it
+// ([`asks_cpu_limit`]), at `biller` and at `vserver`. With `biller`
+// named, whose ask is then made in the stretch of a transaction it was
+// started with, and with no billing service named. Every one is refused,
+// as an action the service has not, and the run is left armed with the
+// default.
+// FAULTS this fails from: the action left in, or put back, for the
+// billing service that is named or for anybody. (The module of before
+// takes the named service's limit: the transaction it asks in is applied
+// and its run is left armed with what it asked for.)
 #[test]
-fn cpu_limit_takes_a_limit_from_the_billing_service_alone() {
-    const REFUSED: &str = "Unauthorized call to setCpuLimit";
+fn nobody_moves_a_transactions_limit_through_cpu_limit() {
+    const GONE: &str = "unknown service action: setcpulimit";
     // (what stands for a billing service ends in a trap where its call
     // of `cpu-limit` is refused: the transaction fails with the trap's
     // words)
@@ -23710,72 +23720,43 @@ fn cpu_limit_takes_a_limit_from_the_billing_service_alone() {
     let sets = |chain: &mut Chain, sender: &str, limit: Option<u64>| {
         chain.call_started(sender, "cpu-limit", "setCpuLimit", psio::to_pssz(&(limit,)))
     };
-    let both = [Some(1_000_000_000u64), None];
     // The service is asked to by alice, in a transaction: it asks
-    // `cpu-limit` for a limit in the run mode `rpc`. (What its action
-    // answers is the stand-in's one byte.)
-    let asks = |chain: &mut Chain, service: &str| -> Result<(), String> {
-        let bc = chain.block();
-        bc.call_start_block().unwrap();
-        let told = action("alice", service, "ask", Vec::new());
-        let result = push(&bc, tapos_of(chain, 5), vec![told]);
-        chain.finish(bc);
-        result.map(|_| ())
+    // `cpu-limit` for a limit in the run mode `rpc`. Whether the
+    // transaction was applied, and what its run was left armed with.
+    let asks = |chain: &mut Chain, service: &str| {
+        let ask = action("alice", service, "ask", Vec::new());
+        let (_, result, left) = one_transaction(chain, vec![ask]);
+        (result, left)
     };
     let more = vec![
         ("vserver", 0, asks_cpu_limit(Some(ARMED))),
         ("biller", 0, asks_cpu_limit(Some(ARMED))),
     ];
     let mut chain = chain_with_billers("cpu-limit-who", more, None);
+    let refused = (Err(TRAPPED.to_string()), Some(DEFAULT_RUN_LIMIT));
 
-    // NO BILLING SERVICE: nobody
-    assert_eq!(billing_service(&mut chain), None);
-    for sender in ["transact", "alice", "vserver", "biller", "accounts"] {
-        for limit in both {
-            refused_by("cpu-limit", sets(&mut chain, sender, limit), REFUSED);
+    // (`biller` named first, then nobody)
+    for named in [Some("biller"), None] {
+        assert_eq!(
+            chain.call_started(
+                "transact",
+                "transact",
+                "setBillingService",
+                billing_of(named)
+            ),
+            Ok(Vec::new())
+        );
+        assert_eq!(billing_service(&mut chain), named.map(account));
+        // (the named service first: it is the one the action was for)
+        for service in ["biller", "vserver"] {
+            assert_eq!(asks(&mut chain, service), refused, "{service}, {named:?}");
+        }
+        for sender in ["biller", "transact", "alice", "vserver", "accounts"] {
+            for limit in [Some(1_000_000_000u64), None] {
+                refused_by("cpu-limit", sets(&mut chain, sender, limit), GONE);
+            }
         }
     }
-    for service in ["vserver", "biller"] {
-        assert_eq!(asks(&mut chain, service), Err(TRAPPED.to_string()));
-    }
-
-    // `biller` IS NAMED: `biller`. The name `vserver` is nothing.
-    assert_eq!(
-        chain.call_started(
-            "transact",
-            "transact",
-            "setBillingService",
-            billing_of(Some("biller"))
-        ),
-        Ok(Vec::new())
-    );
-    for limit in both {
-        assert_eq!(sets(&mut chain, "biller", limit), Ok(Vec::new()));
-        for sender in ["transact", "alice", "vserver", "accounts"] {
-            refused_by("cpu-limit", sets(&mut chain, sender, limit), REFUSED);
-        }
-    }
-    assert_eq!(asks(&mut chain, "biller"), Ok(()));
-    assert_eq!(asks(&mut chain, "vserver"), Err(TRAPPED.to_string()));
-
-    // `vserver` IS NAMED in its place: `vserver`, and `biller` no more.
-    assert_eq!(
-        chain.call_started(
-            "transact",
-            "transact",
-            "setBillingService",
-            billing_of(Some("vserver"))
-        ),
-        Ok(Vec::new())
-    );
-    for limit in both {
-        assert_eq!(sets(&mut chain, "vserver", limit), Ok(Vec::new()));
-        for sender in ["transact", "alice", "biller"] {
-            refused_by("cpu-limit", sets(&mut chain, sender, limit), REFUSED);
-        }
-    }
-    assert_eq!(asks(&mut chain, "vserver"), Ok(()));
-    assert_eq!(asks(&mut chain, "biller"), Err(TRAPPED.to_string()));
 }
 
 /// A service whose action runs a loop as many times round as its

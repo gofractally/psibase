@@ -469,7 +469,7 @@ longer or shorter, and the limit set last holds. It does so in its answer to
 the interface, `transact::setTransactionLimits`: taken from the service the transaction was
 started with and from nobody else, and only from the return of `startTransaction` to the call
 of `endTransaction`. A record that names no limit asks for the default again; the answer is
-the limits in force. (`cpu-limit::setCpuLimit` is no part of this any more: nobody calls it.)
+the limits in force. (`cpu-limit` sets no limit: its action `setCpuLimit` is gone.)
 
 No limit is armed for the transactions of a chain's first block, where an install may be
 long, nor for the node's own transaction at the start of a block.

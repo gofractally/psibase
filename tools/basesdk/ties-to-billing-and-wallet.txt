@@ -48,9 +48,10 @@ cut      packages/system/Transact/service-rs/src (lib.rs, state.rs) called `vser
 cut      c++: packages/system/Transact/src/Transact.cpp, RTransact.cpp: the same, by the
          same row. Both include services/system/BillingInterface.hpp for that interface, a
          file of Transact's own folder; neither includes VirtualServer.hpp any more
-cut      packages/system/CpuLimit/service-rs/src/lib.rs:37-58 (c++: src/CpuLimit.cpp:31-62)
-         took `setCpuLimit` from `vserver` alone. It takes it from the account that row of
-         Transact names and from nobody else; no row: from nobody (gofractally/psibase#3471)
+cut      packages/system/CpuLimit (both forms) took `setCpuLimit` from `vserver` alone, then
+         from the account that row of Transact names (gofractally/psibase#3471). The action
+         is gone: a transaction's limits are Transact's, and the service reads no row of
+         Transact's and includes no header of it (gofractally/psibase#3478)
 service  packages/user/Ipfs/query-service/src/lib.rs:594-634, `billed` and `quote`: whether
          `vserver` has code, and its price when it has. Without it: no price, no fault
 no tie   StagedTx (nft), the transact plugin (tokens), Events (vserver): text of tests only
