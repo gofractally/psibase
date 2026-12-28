@@ -62,6 +62,17 @@ run at a time. It fails as well when
     such. They are ExternalProject steps, which can be given no pool but
     the console, and are put one after another.)
 
+THE PACKAGER FIRST. cargo-psibase itself is built by `cargo build --bin
+cargo-psibase` into a folder other steps build into as well (the host's
+tools and the modules of rust/: md2man, reserved-names, psibase ...).
+Every packaging step and every service's build waits for cargo-psibase,
+and the step that takes cargo's lock on that folder first is built first.
+So it fails as well when
+
+14. another step that builds into the folder cargo-psibase is built into
+    does not wait for that build. (A build that is given a cargo-psibase
+    has no such step, and this rule nothing to hold.)
+
 What it cannot see: one packaging step of a folder can still wait,
 holding a place, for a step of rule 13 that builds into the same folder
 outside the pool; and what a test entry builds when ctest runs it
@@ -178,6 +189,15 @@ def packaged(parts):
     return None
 
 
+def the_packager(parts):
+    """The target folder a command builds cargo-psibase itself into, or None."""
+    for part in parts:
+        if (os.path.basename(part[0]) if part else '') == 'cargo' and part[1:2] == ['build'] \
+                and ('--bin', TOOL) in zip(part, part[1:]):
+            return option(part, '--target-dir')
+    return None
+
+
 def node(build, name):
     """A name of a build.ninja as one path: CMake names a file of the build folder from that
     folder and, as a second output, by its whole path."""
@@ -225,8 +245,8 @@ def read_file(path):
 
 
 def packaging(build, made, pools, read):
-    """The findings of rules 10 to 13, and what was found, in words."""
-    found, packed, own, pooled = [], {}, {}, {}
+    """The findings of rules 10 to 14, and what was found, in words."""
+    found, packed, own, pooled, packagers = [], {}, {}, {}, []
     for at, (outputs, _, variables, _, _) in enumerate(made):
         parts = parts_of(variables.get('COMMAND', ''))
         called = os.path.basename(outputs[0]) if outputs else '?'
@@ -235,6 +255,8 @@ def packaging(build, made, pools, read):
             folders = {option(part, '--target-dir') for part in parts} - {None}
             for folder in folders:
                 own.setdefault(folder, []).append((called, pool, at))
+            if the_packager(parts) is not None:
+                packagers.append((called, the_packager(parts), at))
         else:
             called = called[:-len('.stamp')] if called.endswith('.stamp') else called
             folder = FOLDER.search(read(params) or '')
@@ -286,6 +308,18 @@ def packaging(build, made, pools, read):
                     f"{' '.join(named)})"
                     + (f", and {len(beside)} other steps build into it one after another"
                        if beside else ''))
+    # 14. cargo-psibase's own build is the first into its folder
+    for first, folder, first_at in packagers:
+        after = [(name, at) for name, _, at in own.get(folder, []) if at != first_at]
+        for name, at in after:
+            if first_at not in reached(at):
+                found.append(f'{name} builds into {folder} and does not wait for the build of '
+                             f'{TOOL} there ({first}), which every packaging step and every '
+                             "service's build waits for")
+        told.append(f'{TOOL} is built into {folder} before the {len(after)} other steps that '
+                    'build into it')
+    if not packagers:
+        told.append(f'no step builds {TOOL}')
     return found, '; '.join(told)
 
 
@@ -472,23 +506,30 @@ def self_test():
                 f'  DESC = Packaging {name}.psi with cargo-psibase\n'
                 + (f'  pool = {pool}\n' if pool else '') + '  restat = 1\n\n')
 
-    def external(name, folder=user, after='', pool=None):
+    def external(name, folder=user, after='', pool=None, tool=''):
         """A step that names its target folder in its own command (as a client plugins' step
-        does), and the name other steps wait for it by."""
+        does), and the name other steps wait for it by. With `tool`: a program of the
+        host's is built."""
         return (f'build {name}-stamp/{name}-build | ${{cmake_ninja_workdir}}{name}-stamp/'
                 f'{name}-build: CUSTOM_COMMAND {name}-stamp/{name}-configure'
                 + (f' || {after}' if after else '') + '\n'
-                f'  COMMAND = cd /s/user && cargo build -r --target wasm32-wasip1 '
-                f'--manifest-path /s/user/Cargo.toml --target-dir {folder} -p {name} && '
-                f'/usr/bin/cmake -E touch /b/{name}-stamp/{name}-build\n'
+                + (f'  COMMAND = cd /s/rust && cargo build -r --bin {tool} --manifest-path '
+                   f'/s/rust/Cargo.toml --target-dir {folder} && ' if tool else
+                   f'  COMMAND = cd /s/user && cargo build -r --target wasm32-wasip1 '
+                   f'--manifest-path /s/user/Cargo.toml --target-dir {folder} -p {name} && ')
+                + f'/usr/bin/cmake -E touch /b/{name}-stamp/{name}-build\n'
                 + (f'  pool = {pool}\n' if pool else '') + '\n'
                 f'build {name}-done: CUSTOM_COMMAND {name}-stamp/{name}-build\n'
                 f'  COMMAND = cd /b && /usr/bin/cmake -E touch /b/{name}-done\n\n'
                 f'build {name}: phony {name}-done\n\n')
 
+    tools = '/b/rust'
+    packager = external(TOOL, tools, tool=TOOL)
     packages = (package('Hosts') + package('Nft') + package('AuthDyn', system, 'system')
                 + external('plugins') + external('roles', after='plugins')
-                + external('delegate', after='roles'))
+                + external('delegate', after='roles') + packager
+                + external('md2man', tools, after=TOOL, tool='md2man')
+                + external('names', tools, after=TOOL, tool='reserved-names'))
     other = ('build share/Accounts.psi: CUSTOM_COMMAND Accounts.wasm\n'
              '  COMMAND = cd /b && /b/rust/release/cargo-psibase package --target-dir '
              '/b/elsewhere/target\n  restat = 1\n\n'
@@ -650,6 +691,34 @@ def self_test():
         ('two steps into a folder no package is packed into', packs(
             hosts + dyn + external('plugins', '/b/rust') + external('roles', '/b/rust')), 0, ''),
     ]
+    # cargo-psibase's own build (rule 14).
+    late = external('md2man', tools, tool='md2man')
+    cases += [
+        ('a tool is built into the folder without waiting for cargo-psibase', packs(
+            hosts + dyn + packager + late), 1,
+         f'md2man-build builds into {tools} and does not wait for the build of {TOOL} there '
+         f'({TOOL}-build)'),
+        ('cargo-psibase waits for the tool', packs(
+            hosts + dyn + external(TOOL, tools, after='md2man', tool=TOOL) + late), 1,
+         f'md2man-build builds into {tools} and does not wait'),
+        ('a tool waits for a tool that waits for cargo-psibase', packs(
+            hosts + dyn + packager + external('md2man', tools, after=TOOL, tool='md2man')
+            + external('names', tools, after='md2man', tool='reserved-names')), 0, ''),
+        ('two of three tools do not wait', packs(
+            hosts + dyn + packager + late + external('names', tools, tool='reserved-names')
+            + external('doc', tools, after=TOOL, tool='gen-cpp-doc')), 2,
+         f'names-build builds into {tools} and does not wait'),
+        ('a module of the same folder, built by a second command of a step', packs(
+            hosts + dyn + packager + external('plugins').replace(
+                ' && /usr/bin/cmake -E touch', f' && cargo build -r -p vault --target-dir {tools}'
+                ' && /usr/bin/cmake -E touch', 1)), 1,
+         f'plugins-build builds into {tools} and does not wait'),
+        ('no step builds cargo-psibase: the tools need no order', packs(
+            hosts + dyn + late + external('names', tools, tool='reserved-names')), 0, ''),
+        ('a tool built into another folder need not wait', packs(
+            hosts + dyn + packager + external('md2man', '/b/elsewhere', tool='md2man')), 0, ''),
+    ]
+
     read = [(words('a$ b c$:d | e: RULE f || g'), ['a b', 'c:d', '|', 'e', ':', 'RULE', 'f', '||',
                                                    'g']),
             (parts_of("cd '/s/a b' && x $$HOME"), [['cd', '/s/a b'], ['x', '$HOME']]),
@@ -663,7 +732,15 @@ def self_test():
             (node('/b', '/s/z'), '/s/z'),
             (packaged(parts_of('cd /b && cmake -DPARAMS=/b/p.cmake -P /s/' + PACKAGER)),
              '/b/p.cmake'),
-            (packaged(parts_of('cd /b && cmake -P /s/other.cmake')), None)]
+            (packaged(parts_of('cd /b && cmake -P /s/other.cmake')), None),
+            (the_packager(parts_of(f'cd /s && /x/cargo build -r --bin psibase --bin {TOOL} '
+                                   '--target-dir /b/rust')), '/b/rust'),
+            (the_packager(parts_of('cd /s && cargo build -r --bin md2man --target-dir /b/rust')),
+             None),
+            (the_packager(parts_of(f'cd /s && cargo test --bin {TOOL} --target-dir /b/rust')),
+             None),
+            (the_packager(parts_of(f'cd /s && /b/rust/release/{TOOL} build --bin {TOOL} '
+                                   '--target-dir /b/t')), None)]
     cases.append(('a line of ninja, a command and a manifest are read',
                   [repr(got) for got, wanted in read if got != wanted], 0, ''))
     failed = 0
