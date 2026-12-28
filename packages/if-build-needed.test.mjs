@@ -12,7 +12,9 @@
 //
 // The cases at the end are of a page whose build compiles Rust: its crate
 // links libraries of the tree by path, and the page is built from their
-// files too (gofractally/psibase#3404).
+// files too; and of what a build writes where sources are (a folder named
+// as an output, a *.tsbuildinfo file), which is read as no source
+// (gofractally/psibase#3404).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
