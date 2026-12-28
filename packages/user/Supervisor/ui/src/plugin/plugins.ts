@@ -12,16 +12,21 @@ import { LoadedPlugin, ServiceContext } from "./service-context";
 export class Plugins {
     private supervisor: Supervisor;
 
-    private serviceContexts: { [service: string]: ServiceContext } = {};
+    // A Map: a service's name is a word from outside, and a Map has an
+    // entry only for a name that was put into it, where an object answers
+    // some names with members of its own.
+    private serviceContexts = new Map<string, ServiceContext>();
 
     private getServiceContext(service: string): ServiceContext {
-        if (!this.serviceContexts[service]) {
-            this.serviceContexts[service] = new ServiceContext(
+        let context = this.serviceContexts.get(service);
+        if (!context) {
+            context = new ServiceContext(
                 service,
                 new PluginHost(this.supervisor),
             );
+            this.serviceContexts.set(service, context);
         }
-        return this.serviceContexts[service];
+        return context;
     }
 
     // `note`: told of each plugin as it is first loaded. A page's own set
@@ -49,7 +54,7 @@ export class Plugins {
 
     /** The plugin if it was asked for before; nothing is made or loaded (unlike `getPlugin`). */
     public find(plugin: QualifiedPluginId): Plugin | undefined {
-        return this.serviceContexts[plugin.service]?.find(plugin.plugin);
+        return this.serviceContexts.get(plugin.service)?.find(plugin.plugin);
     }
 
     public getAssertPlugin(plugin: QualifiedPluginId): Plugin {
@@ -70,7 +75,7 @@ export class Plugins {
     //   using `disposeAll` to properly clean up and free their memory.
     public async instantiateAll(): Promise<void> {
         await Promise.all(
-            Object.values(this.serviceContexts).map((c) => c.instantiateAll()),
+            [...this.serviceContexts.values()].map((c) => c.instantiateAll()),
         );
     }
 
@@ -81,7 +86,7 @@ export class Plugins {
     // This allows the gc to reclaim memory associated with the instantiated
     //   plugins.
     public disposeAll(): string[] {
-        return Object.values(this.serviceContexts).flatMap((c) =>
+        return [...this.serviceContexts.values()].flatMap((c) =>
             c.disposeAll(),
         );
     }
