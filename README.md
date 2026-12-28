@@ -114,6 +114,11 @@ The following are some of the common/useful build flags you can use to configure
 | CMAKE_EXPORT_COMPILE_COMMANDS | `yes`,`no`        | Tell CMake to generate compile_commands.json, used by various tools (e.g. clang format intellisense) |
 | CMAKE_INSTALL_PREFIX          | `psidk`           | Binary install location.                                                                             |
 
+The third-party libraries of the wasm side (zlib, gmp and OpenSSL built, Boost unpacked) are made
+once for every build directory of a machine, in `psibase/wasm-deps` under `$XDG_CACHE_HOME`, else
+under `$HOME/.cache`: `-DPSIBASE_WASM_DEPS_DIR=<directory>` names another directory for them, and
+`-DPSIBASE_WASM_DEPS_DIR=OFF` makes them in each build directory.
+
 The node program written in C++ (`programs/psinode`), its tester and its snapshot tools are built only with `-DPSIBASE_BUILD_CPP_NODE=ON` (the default is `OFF`); on this branch they are not maintained and may not compile.
 
 ## Running psibase infrastructure 🚀
