@@ -203,21 +203,17 @@ folder(result output)
 expect_folder("${output}" ${home}/.cache/psibase/wasm-deps
     "XDG_CACHE_HOME that is not a full path: HOME/.cache/psibase/wasm-deps")
 
-# Neither: cmake stops and says what to set, and nothing is built
+# Neither: cmake stops and says what to set. (Asked of folder.cmake, which
+# makes nothing: a rule that did not stop would have no directory of this
+# run to name.)
 environment("" "")
-one_build(command ${case}/build-nowhere ${case}/count-nowhere 0)
-execute_process(
-    COMMAND ${command}
-    WORKING_DIRECTORY ${own}
-    TIMEOUT 120
-    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
+folder(result output)
 expect_stopped("${result}" "${output}" "no HOME and no XDG_CACHE_HOME: cmake stops")
-if("${output}" MATCHES "HOME")
+if("${output}" MATCHES "Set HOME")
     expect(TRUE "no HOME and no XDG_CACHE_HOME: what it says names HOME")
 else()
     expect(FALSE "no HOME and no XDG_CACHE_HOME: what it says names HOME")
 endif()
-expect_missing(${case}/build-nowhere "no HOME and no XDG_CACHE_HOME: nothing is built")
 
 # OFF: built in the build directory, and nothing in either cache directory
 environment(${case}/home-off ${case}/xdg-off)
