@@ -2636,6 +2636,95 @@ TEST_CASE("A guest's token that is not taken is said to have been passed over, l
    }
 }
 
+// THE LAST STEP OF A SIGN-IN LEAVES A VISITOR'S COOKIE THAT STANDS
+// (gofractally/psibase#3532).
+// `POST /common/accept-session` with `visitorOnly=1` sets the network-wide
+// cookie alone, and so replaces the one a browser has. With `ifNoVisitor=1`
+// beside it the cookie is set only if the browser has none that stands:
+// where one stands the answer is the same, without the cookie. The route
+// is not shown the cookie. The chain's HTTP service tells it whether one
+// stands, by the lookup its own gate goes by, under a header's name that
+// it removes from every request first.
+//
+// Fails if the cookie is set beside one that stands; if what a request
+// says under the header's name reaches the route; or if a cookie that is
+// there and names nobody (its sign-in has ended) is taken to stand. The
+// first answer is a guard: the route answers so without the field.
+//
+// WRITTEN, NOT BUILT OR RUN. For both testers: the accounts sign in
+// without a key.
+namespace
+{
+   // The form with both fields, from the sign-in page's origin, with these
+   // headers beside it
+   HttpReply visitorIfNone(TestChain&              t,
+                           const std::string&      token,
+                           std::vector<HttpHeader> headers = {})
+   {
+      const std::string form =
+          "token=" + token + "&maxAge=600&path=%2F&visitorOnly=1&ifNoVisitor=1";
+      headers.push_back({"Origin", "https://supervisor.psibase.io"});
+      return t.http(HttpRequest{.host        = whoHost,
+                                .method      = "POST",
+                                .target      = "/common/accept-session",
+                                .contentType = "application/x-www-form-urlencoded",
+                                .headers     = std::move(headers),
+                                .body        = std::vector<char>(form.begin(), form.end())});
+   }
+}  // namespace
+
+TEST_CASE("The last step of a sign-in leaves a visitor's cookie that stands, by the node's "
+          "own reading of it")
+{
+   SignIns          f;
+   auto&            t      = f.t;
+   const auto       alices = t.login(f.alice, f.getUser);
+   const auto       bobs   = t.login(f.bob, f.getUser);
+   const HttpHeader stands = visitorCookie(bobs);
+   REQUIRE(lookup(t, {stands}).visitor == "bob");
+   // Whether a reply sets the visitor's cookie, and no other, to the
+   // form's token with the form's max age
+   auto setsVisitor = [&](const HttpReply& reply)
+   {
+      const auto cookies = valuesOf(reply, "Set-Cookie");
+      return cookies.size() == 1 && cookies[0].starts_with("__Secure-VISITOR=" + alices + ";") &&
+             cookies[0].ends_with("; Max-Age=600");
+   };
+
+   // No visitor's cookie: it is set
+   const auto none = visitorIfNone(t, alices);
+   INFO(replyText(none));
+   REQUIRE(static_cast<int>(none.status) == 200);
+   CHECK(setsVisitor(none));
+
+   // One that stands: the same answer, and nothing is set
+   {
+      const auto reply = visitorIfNone(t, alices, {stands});
+      CHECK(statusAndText(reply) == statusAndText(none));
+      CHECK(valuesOf(reply, "Set-Cookie").empty());
+   }
+   // What a request says under the header's name is not the node's word:
+   // "one stands" where there is none, "none stands" beside one that does
+   {
+      const auto reply = visitorIfNone(t, alices, {{"X-Psibase-Visitor-Stands", "1"}});
+      CHECK(statusAndText(reply) == statusAndText(none));
+      CHECK(setsVisitor(reply));
+   }
+   {
+      const auto reply = visitorIfNone(t, alices, {stands, {"X-Psibase-Visitor-Stands", "0"}});
+      CHECK(statusAndText(reply) == statusAndText(none));
+      CHECK(valuesOf(reply, "Set-Cookie").empty());
+   }
+   // A cookie whose sign-in has ended names nobody, and is replaced
+   f.moveNumber(f.bob);
+   REQUIRE(lookup(t, {stands}).visitor == "");
+   {
+      const auto reply = visitorIfNone(t, alices, {stands});
+      CHECK(statusAndText(reply) == statusAndText(none));
+      CHECK(setsVisitor(reply));
+   }
+}
+
 // What a signer reads before it signs (doc/consensus/claims.md, section
 // 8): GET /common/tapos/head, one packed record of 67 bytes. The block it
 // names is the newest final block, with the id the chain's record of
