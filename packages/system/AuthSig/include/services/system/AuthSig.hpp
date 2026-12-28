@@ -365,6 +365,11 @@ namespace SystemService
          ///
          /// A caller that has a single key passes it as both (`KeySpec::of`).
          ///
+         /// A numbered name of this service's own (`auth-sig+1` to `auth-sig+255`) is
+         /// refused here, in the words `accounts` has for a numbered name: `accounts`
+         /// lets a base make its numbered names, and the base it would see is this
+         /// service, whoever asked.
+         ///
          /// (Members that are added to this action come after `partner`, optional.)
          void newAccount(psibase::AccountNumber                name,
                          KeySpec                               owner,

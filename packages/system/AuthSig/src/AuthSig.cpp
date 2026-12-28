@@ -469,6 +469,12 @@ namespace SystemService
                                   KeySpec                               active,
                                   std::optional<psibase::AccountNumber> partner)
       {
+         // A numbered name is its base's to make: Accounts asks that the
+         // sender be the base, and the sender it sees here is this service.
+         // So a numbered name of this service's own would be made for
+         // whoever asks. It is nobody's to make here.
+         if (name.subaccount() && name.base() == AuthSig::service)
+            abortMessage("Subaccounts can only be created by the primary account");
          // The partner is who the caller names: the rules of requestPartnerChange.
          if (partner)
          {
