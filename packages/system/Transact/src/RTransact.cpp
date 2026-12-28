@@ -30,6 +30,24 @@ using namespace LocalService;
 
 namespace
 {
+   // A REFUSAL IN PLAIN WORDS IS PLAIN TEXT, and says that its type is not
+   // to be guessed (`X-Content-Type-Options: nosniff`): the words may
+   // carry what the request brought (its target, its method), and they
+   // are text whatever shows them. Every answer of this file whose body
+   // is words made here is made by this function, with the headers its
+   // route gives it (who may read it, `Allow`). An answer in JSON or in
+   // bytes is not made here.
+   HttpReply plainRefusal(HttpStatus              status,
+                          std::string_view        words,
+                          std::vector<HttpHeader> headers = {})
+   {
+      headers.push_back({"X-Content-Type-Options", "nosniff"});
+      return HttpReply{.status      = status,
+                       .contentType = "text/plain",
+                       .body        = std::vector(words.begin(), words.end()),
+                       .headers     = std::move(headers)};
+   }
+
    // Must be run inside PSIBASE_SUBJECTIVE_TX
    void scheduleVerify(const Checksum256&                 id,
                        psio::pssz_view<SignedTransaction> trx,
@@ -1197,11 +1215,8 @@ namespace
          }
          else
          {
-            std::string_view msg = "The transaction trace has no JSON text";
-            send(HttpReply{.status      = HttpStatus::internalServerError,
-                           .contentType = "text/plain",
-                           .body        = std::vector(msg.begin(), msg.end()),
-                           .headers     = allowCors()},
+            send(plainRefusal(HttpStatus::internalServerError,
+                              "The transaction trace has no JSON text", allowCors()),
                  jsonClients);
          }
       }
@@ -1766,10 +1781,7 @@ namespace
       const auto& [jsonClients, binClients] = clients;
       for (const auto* sockets : {&jsonClients, &binClients})
          for (auto socket : *sockets)
-            to<HttpServer>().sendReply(socket, HttpReply{.status      = status,
-                                                         .contentType = "text/plain",
-                                                         .body = std::vector(text.begin(), text.end()),
-                                                         .headers = allowCors()});
+            to<HttpServer>().sendReply(socket, plainRefusal(status, text, allowCors()));
    }
 
    std::string notTriedTooFar(BlockNum after, BlockNum head)
@@ -3878,39 +3890,23 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
 
    auto make400 = [&](std::string_view message)
    {
-      return HttpReply{
-          .status      = HttpStatus::badRequest,
-          .contentType = "text/html",
-          .body{message.begin(), message.end()},
-          .headers = allowCors(request, AccountNumber{"supervisor"}),
-      };
+      return plainRefusal(HttpStatus::badRequest, message,
+                          allowCors(request, AccountNumber{"supervisor"}));
    };
    auto make404 = [&](std::string_view message)
    {
-      return HttpReply{
-          .status      = HttpStatus::notFound,
-          .contentType = "text/html",
-          .body{message.begin(), message.end()},
-          .headers = allowCors(request, AccountNumber{"supervisor"}),
-      };
+      return plainRefusal(HttpStatus::notFound, message,
+                          allowCors(request, AccountNumber{"supervisor"}));
    };
    auto make415 = [&](std::string_view message)
    {
-      return HttpReply{
-          .status      = HttpStatus::unsupportedMediaType,
-          .contentType = "text/html",
-          .body{message.begin(), message.end()},
-          .headers = allowCors(request, AccountNumber{"supervisor"}),
-      };
+      return plainRefusal(HttpStatus::unsupportedMediaType, message,
+                          allowCors(request, AccountNumber{"supervisor"}));
    };
    auto make503 = [&](std::string_view message)
    {
-      return HttpReply{
-          .status      = HttpStatus::serviceUnavailable,
-          .contentType = "text/html",
-          .body{message.begin(), message.end()},
-          .headers = allowCors(request, AccountNumber{"supervisor"}),
-      };
+      return plainRefusal(HttpStatus::serviceUnavailable, message,
+                          allowCors(request, AccountNumber{"supervisor"}));
    };
 
    check(getSender() == HttpServer::service, "Wrong sender");
@@ -3928,12 +3924,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
                                     request.target, request.method);
          auto headers = allowCorsSubdomains(request);
          headers.push_back({"Allow", "POST, OPTIONS"});
-         return HttpReply{
-             .status      = HttpStatus::methodNotAllowed,
-             .contentType = "text/html",
-             .body{message.begin(), message.end()},
-             .headers = std::move(headers),
-         };
+         return plainRefusal(HttpStatus::methodNotAllowed, message, std::move(headers));
       }
       if (request.contentType != "application/octet-stream")
          return make415("Expected PSSZ encoded signed transaction (application/octet-stream)");
@@ -3943,22 +3934,13 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          auto message =
              std::format("The transaction is {} bytes. push_transaction accepts at most {} bytes.",
                          body.size(), maxPushedTransactionSize);
-         return HttpReply{
-             .status      = HttpStatus::contentTooLarge,
-             .contentType = "text/html",
-             .body{message.begin(), message.end()},
-             .headers = allowCorsSubdomains(request),
-         };
+         return plainRefusal(HttpStatus::contentTooLarge, message,
+                             allowCorsSubdomains(request));
       }
 
       auto textReply = [&](HttpStatus status, std::string_view message)
       {
-         return HttpReply{
-             .status      = status,
-             .contentType = "text/plain",
-             .body{message.begin(), message.end()},
-             .headers = allowCorsSubdomains(request),
-         };
+         return plainRefusal(status, message, allowCorsSubdomains(request));
       };
       auto       query = request.query<WaitFor>();
       const auto level = query.level();
@@ -3996,12 +3978,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          auto message = std::format(
              "The transaction is {} bytes. A block on this chain holds at most {} bytes.",
              packed.size(), maxBlockSize);
-         return HttpReply{
-             .status      = HttpStatus::contentTooLarge,
-             .contentType = "text/html",
-             .body{message.begin(), message.end()},
-             .headers = allowCorsSubdomains(request),
-         };
+         return plainRefusal(HttpStatus::contentTooLarge, message,
+                             allowCorsSubdomains(request));
       }
       auto id          = psibase::sha256(packed.data(), packed.size());
       bool json        = acceptJson(request.headers);
@@ -4311,10 +4289,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          return HttpReply{.headers = allowCorsSubdomains(request)};
       auto text = [&](HttpStatus status, std::string_view message)
       {
-         return HttpReply{.status      = status,
-                          .contentType = "text/html",
-                          .body{message.begin(), message.end()},
-                          .headers = allowCorsSubdomains(request)};
+         return plainRefusal(status, message, allowCorsSubdomains(request));
       };
       if (request.method != "POST")
       {
@@ -4355,10 +4330,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       // is meant to.
       if (!to<XAdmin>().isAdmin(std::optional<AccountNumber>{}, socket, forwardedFor(request)))
       {
-         std::string_view msg = "Not authorized";
-         return HttpReply{.status      = HttpStatus::forbidden,
-                          .contentType = "text/html",
-                          .body        = std::vector(msg.begin(), msg.end())};
+         return plainRefusal(HttpStatus::forbidden, "Not authorized");
       }
       return HttpReply{.contentType = "application/octet-stream", .body = getJWTKey()};
    }
@@ -4366,11 +4338,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
    {
       if (!to<XAdmin>().isAdmin(user, socket, forwardedFor(request)))
       {
-         std::string_view msg = "Not authorized";
-         return HttpReply{.status      = user ? HttpStatus::forbidden : HttpStatus::unauthorized,
-                          .contentType = "text/html",
-                          .body        = std::vector(msg.begin(), msg.end()),
-                          .headers     = allowCors(request, AccountNumber{"x-admin"})};
+         return plainRefusal(user ? HttpStatus::forbidden : HttpStatus::unauthorized,
+                             "Not authorized", allowCors(request, AccountNumber{"x-admin"}));
       }
       HttpReply reply{
           .contentType = "application/json",

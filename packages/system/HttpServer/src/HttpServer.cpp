@@ -172,6 +172,23 @@ namespace SystemService
       // would be refused with no other sign.
       static_assert(std::ranges::is_sorted(allowedHeaders));
 
+      // A REFUSAL IN PLAIN WORDS IS PLAIN TEXT, and says that its type is
+      // not to be guessed (`X-Content-Type-Options: nosniff`): the words
+      // may carry what the request brought (its target), and they are
+      // text whatever shows them. The one place that says so for this
+      // service's own refusals in words. Its refusals in JSON and its
+      // redirects, which have no body, are not made here; a page is no
+      // refusal and gets nothing from here.
+      HttpReply plainRefusal(HttpStatus status, std::string_view words)
+      {
+         auto headers = allowCors();
+         headers.push_back({"X-Content-Type-Options", "nosniff"});
+         return HttpReply{.status      = status,
+                          .contentType = "text/plain",
+                          .body        = std::vector(words.begin(), words.end()),
+                          .headers     = std::move(headers)};
+      }
+
       // A reply to a request that reached its service through another app's
       // host (`/proxy/<service>/...`, gofractally/psibase#2328) is delivered
       // on that app's origin. The service that answers is not that app, so
@@ -216,9 +233,10 @@ namespace SystemService
          else if (hasBody && !http_detail::isProxiedDataType(result.contentType) &&
                   !(picture && http_detail::isProxiedPictureOnlyType(result.contentType)))
          {
-            // An error's words are kept, as words: most services say why
-            // they refuse in a few words sent as text/html. Anything else
-            // of a kind that is not data is not delivered.
+            // An error's words are kept, as words: a service may say why
+            // it refuses in a few words sent as text/html (this service's
+            // own are text/plain already: plainRefusal). Anything else of
+            // a kind that is not data is not delivered.
             if (status >= 400)
                result.contentType = "text/plain";
             else
@@ -1168,11 +1186,7 @@ namespace SystemService
       if (service_opt->subaccount())
       {
          std::string msg = "The resource '" + req.target + "' was not found";
-         sendReplyImpl(HttpServer::service, sock,
-                       {.status      = HttpStatus::notFound,
-                        .contentType = "text/html",
-                        .body        = std::vector(msg.begin(), msg.end()),
-                        .headers     = allowCors()});
+         sendReplyImpl(HttpServer::service, sock, plainRefusal(HttpStatus::notFound, msg));
          return;
       }
 
@@ -1568,12 +1582,7 @@ namespace SystemService
          else
          {
             std::string msg = "The resource '" + req.target + "' was not found";
-            sendReplyImpl(server, sock,
-                          {.status      = HttpStatus::notFound,
-                           .contentType = "text/html",
-                           .body        = std::vector(msg.begin(), msg.end()),
-                           .headers     = allowCors()},
-                          via());
+            sendReplyImpl(server, sock, plainRefusal(HttpStatus::notFound, msg), via());
          }
       }
    }  // serve()
