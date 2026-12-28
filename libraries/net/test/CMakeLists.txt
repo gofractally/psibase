@@ -84,6 +84,14 @@ consensus_test(test_consensus-consensus-change consensus-change)
 # enters an action by hash: doc/consensus/claims-build.md, H.3, H.5, 5.3)
 consensus_test(test_consensus-code-by-hash code-by-hash)
 
+# The two entries above read test services (VerifyMirror.wasm,
+# VerifyWithCall.wasm, VerifyFlagsService.wasm). Those are built when a test
+# is run and not by the default build: the fixture wasm-tests of
+# rust/CMakeLists.txt (gofractally/psibase#3523), as the node's entries that
+# install a test package have it (programs/psinode/CMakeLists.txt).
+set_tests_properties(test_consensus-consensus-change test_consensus-code-by-hash
+    PROPERTIES FIXTURES_REQUIRED wasm-tests)
+
 # (the snapshot tools on the directory of a node: the test runs them, wasm
 # programs of the wasm part of the build, in processes of the build's tester,
 # PSIBASE_TESTER)
@@ -91,13 +99,6 @@ add_dependencies(test_consensus psibase-tester)
 target_compile_definitions(test_consensus PRIVATE
     PSIBASE_PSITEST_EXECUTABLE="${PSIBASE_TESTER_EXECUTABLE}"
     PSIBASE_SNAPSHOT_TOOLS_DIR="${ROOT_BINARY_DIR}/share/psibase/wasm")
-# (which tester that is: seven cases of test_snapshot_tools.cpp are known to
-# fail in the Rust tester and, by reading, pass in the tester written in C++,
-# so their mark, the tag [!shouldfail], is there in a build with the Rust
-# tester and in no other: KNOWN_TO_FAIL_ON_THE_RUST_TESTER in that file)
-if(PSIBASE_TESTER STREQUAL "rust")
-    target_compile_definitions(test_consensus PRIVATE PSIBASE_TESTER_IS_RUST)
-endif()
 consensus_test(test_consensus-snapshot-tools snapshot-tools)
 
 # (the proof that a node holds a block key, for the account that registers
