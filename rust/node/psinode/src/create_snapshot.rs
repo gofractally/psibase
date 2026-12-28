@@ -15,7 +15,14 @@
 //! 1. the header (magic, version);
 //! 2. every row of `service`, then every row of `native`, at the state of
 //!    the newest block whose `SnapshotRow` has enough signatures; the
-//!    `KvMerkle` root of each is the `StateChecksum` of the footer;
+//!    `KvMerkle` root of each is the `StateChecksum` of the footer.
+//!    Between the two, the rows of the write-only database that state
+//!    names: the bytes of every chunk of the file store's replicated tier
+//!    (an app's pages, its client plugin), in the order of their keys,
+//!    each checked against the hash that names it before it is written
+//!    (`psinode_native::fork_db::named_write_only_rows`; the C++ program
+//!    does not write them yet). A node that does not have the bytes of
+//!    one of them, or has them wrong, makes no file and says which chunk;
 //! 3. block log rows: with `--blocks` all of them (as that state has them),
 //!    without it the headers alone (no transactions) of the blocks that
 //!    start, commit and end each consensus change, and every block from the
@@ -98,6 +105,9 @@ pub struct Made {
     pub threshold: usize,
     /// Rows written per database number (`0xffffffff`: the footer).
     pub rows: BTreeMap<u32, u64>,
+    /// The bytes of the values of the rows of the write-only database
+    /// (1): the chunks of the file store's replicated tier.
+    pub write_only_bytes: u64,
     /// Bytes before compression.
     pub bytes: u64,
 }
@@ -481,6 +491,23 @@ pub fn create_snapshot(
     let mut merkle = KvMerkle::new();
     write_db(&database, DbId::Service, &mut out, Some(&mut merkle))?;
     let service_root = merkle.root();
+    // Rust only, until the C++ programs write them: the rows of the
+    // write-only database the state names, after `service` and before
+    // `native`: the bytes of every chunk of the file store's replicated
+    // tier, each read and held to its hash and length here. They are in
+    // no root: what holds them true for whoever loads the file is the
+    // chunk's small row, a row of `service`. A node that does not have
+    // them all makes no file.
+    let mut write_only_bytes = 0u64;
+    native(psinode_native::fork_db::named_write_only_rows(
+        &database,
+        &mut |key, value| {
+            out.row(DbId::WriteOnly as u32, key, value)
+                .map_err(|failed| psinode_native::error::Error::msg(failed.0))?;
+            write_only_bytes += value.len() as u64;
+            Ok(())
+        },
+    ))?;
     write_db(&database, DbId::Native, &mut out, Some(&mut merkle))?;
     let native_root = merkle.root();
     let mut need_signatures = Vec::new();
@@ -558,6 +585,7 @@ pub fn create_snapshot(
         signatures: footer.signatures.len(),
         threshold,
         rows: out.rows,
+        write_only_bytes,
         bytes: out.bytes,
     })
 }
@@ -720,6 +748,20 @@ mod tests {
         signers: &[&str],
         reference: bool,
     ) -> std::result::Result<usize, String> {
+        let (_dir, shared) = store(num, signers, reference, &|_| ());
+        choose(&shared)
+            .map(|chosen| chosen.footer.signatures.len())
+            .map_err(|failed| failed.0)
+    }
+
+    /// That store, in its directory. `more` writes more rows of the
+    /// state.
+    fn store(
+        num: BlockNum,
+        signers: &[&str],
+        reference: bool,
+        more: &dyn Fn(&Database),
+    ) -> (tempfile::TempDir, SharedDatabase) {
         use psinode_storage::{DatabaseConfig, OpenMode};
         let dir = tempfile::tempdir().unwrap();
         let shared = SharedDatabase::open(
@@ -748,6 +790,7 @@ mod tests {
         database
             .kv_put(StatusRow::DB, &nt::status_key(), &status)
             .unwrap();
+        more(&database);
         let revision = session.write_revision(&id).unwrap();
         shared.set_head(&writer, revision).unwrap();
         if reference {
@@ -790,9 +833,251 @@ mod tests {
                 &psio::to_pssz(&row),
             )
             .unwrap();
-        choose(&shared)
-            .map(|chosen| chosen.footer.signatures.len())
-            .map_err(|failed| failed.0)
+        (dir, shared)
+    }
+
+    /// A chunk as the file store keeps it, written by hand with the
+    /// store's own format: its small row in `service`, and its bytes in
+    /// the database of its tier.
+    fn keep_chunk(database: &Database, bytes: &[u8], refs: u32, tier: u8) {
+        use psibase::files_format::{self, stored_chunk};
+        let ipfs = psibase::services::ipfs::SERVICE.value;
+        let hash = files_format::sha256(bytes);
+        database
+            .kv_put_raw(
+                DbId::Service,
+                &stored_chunk::row_key(ipfs, &hash),
+                &psio::to_pssz(&stored_chunk::Row {
+                    hash,
+                    size: bytes.len() as u32,
+                    refs,
+                    tier,
+                }),
+            )
+            .unwrap();
+        let db = if tier == files_format::REPLICATED {
+            DbId::WriteOnly
+        } else {
+            DbId::Service
+        };
+        database
+            .kv_put_raw(db, &stored_chunk::data_key(ipfs, &hash), bytes)
+            .unwrap();
+    }
+
+    fn chunk_bytes_key(bytes: &[u8]) -> Vec<u8> {
+        psibase::files_format::stored_chunk::data_key(
+            psibase::services::ipfs::SERVICE.value,
+            &psibase::files_format::sha256(bytes),
+        )
+    }
+
+    /// The chunks of the tests below: one a transaction can read, and
+    /// three replicated ones, of which one is held by nothing any more.
+    fn chunks() -> [(Vec<u8>, u32, u8); 4] {
+        use psibase::files_format::{pattern, OBJECTIVE, REPLICATED};
+        [
+            (b"bytes a transaction can read".to_vec(), 1, OBJECTIVE),
+            (pattern(70_000), 1, REPLICATED),
+            (b"a client plugin".to_vec(), 2, REPLICATED),
+            (b"held by nothing, not yet released".to_vec(), 0, REPLICATED),
+        ]
+    }
+
+    /// A file holds, between the rows of `service` and those of `native`,
+    /// the bytes of every chunk its own state names in the file store's
+    /// replicated tier, in the order of their keys, and no other row of
+    /// the write-only database (gofractally/psibase#3522): without them a
+    /// chain started from the file names pages it cannot serve.
+    #[test]
+    fn a_file_holds_the_bytes_of_the_replicated_chunks_its_state_names_between_service_and_native()
+    {
+        use psibase::files_format::{self, stored_chunk};
+        use psinode_difftest::snapshot_file::SnapshotFile;
+        let ipfs = psibase::services::ipfs::SERVICE.value;
+        let (_dir, shared) = store(5, &["a", "b"], true, &|database| {
+            for (bytes, refs, tier) in chunks() {
+                keep_chunk(database, &bytes, refs, tier);
+            }
+            // Rows of the write-only database that are a node's own, and
+            // one of another service at the key a chunk's bytes would
+            // have under it.
+            database
+                .kv_put_raw(DbId::WriteOnly, &[0, 1, 2, 3], b"a node's own row")
+                .unwrap();
+            let page = &chunks()[1].0;
+            database
+                .kv_put_raw(
+                    DbId::WriteOnly,
+                    &stored_chunk::data_key(ipfs + 1, &files_format::sha256(page)),
+                    page,
+                )
+                .unwrap();
+        });
+        let mut bytes = Vec::new();
+        let made = create_snapshot(&shared, Options::default(), &mut bytes).unwrap();
+        let file = SnapshotFile::parse(&bytes).unwrap();
+        const WRITE_ONLY: u32 = DbId::WriteOnly as u32;
+        let held: Vec<(Vec<u8>, Vec<u8>)> = file
+            .rows
+            .iter()
+            .filter(|row| row.db == WRITE_ONLY)
+            .map(|row| (row.key.clone(), row.value.clone()))
+            .collect();
+        // The three replicated chunks' rows, in the order of their keys.
+        let mut expected: Vec<(Vec<u8>, Vec<u8>)> = chunks()
+            .into_iter()
+            .filter(|(_, _, tier)| *tier == files_format::REPLICATED)
+            .map(|(bytes, _, _)| (chunk_bytes_key(&bytes), bytes))
+            .collect();
+        expected.sort();
+        assert_eq!(expected.len(), 3);
+        assert_eq!(held, expected);
+        // They are the chunks the file's OWN rows of `service` name in
+        // that tier, each with the bytes its hash names.
+        let named: Vec<Vec<u8>> = file
+            .rows
+            .iter()
+            .filter(|row| {
+                row.db == DbId::Service as u32
+                    && row.key.starts_with(&stored_chunk::row_prefix(ipfs))
+            })
+            .map(|row| stored_chunk::read_row(&row.value).expect("a chunk's small row"))
+            .filter(|row| row.tier == files_format::REPLICATED)
+            .map(|row| stored_chunk::data_key(ipfs, &row.hash))
+            .collect();
+        assert_eq!(
+            held.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(),
+            named
+        );
+        for (key, value) in &held {
+            let hash = stored_chunk::hash_of_data_key(ipfs, key).unwrap();
+            assert_eq!(stored_chunk::fault(&hash, value), None);
+        }
+        // Where they are in the file: after every row of `service` and
+        // before every row of `native`.
+        let mut order: Vec<u32> = file.rows.iter().map(|row| row.db).collect();
+        order.dedup();
+        assert_eq!(
+            order,
+            [
+                DbId::Service as u32,
+                WRITE_ONLY,
+                DbId::Native as u32,
+                SNAPSHOT_FOOTER_ID
+            ]
+        );
+        // They are counted, rows and bytes.
+        assert_eq!(made.rows.get(&WRITE_ONLY), Some(&3));
+        assert_eq!(
+            made.write_only_bytes,
+            held.iter()
+                .map(|(_, value)| value.len() as u64)
+                .sum::<u64>()
+        );
+        // And they are in no root of the checksum: the roots are those of
+        // the rows of `service` and of `native`, as before.
+        let root = |db: DbId| {
+            let mut merkle = KvMerkle::new();
+            for row in file.rows.iter().filter(|row| row.db == db as u32) {
+                merkle.push(&row.key, &row.value).unwrap();
+            }
+            merkle.root()
+        };
+        assert_eq!(
+            (made.state.serviceRoot, made.state.nativeRoot),
+            (root(DbId::Service), root(DbId::Native))
+        );
+    }
+
+    /// A node that does not have the bytes of a chunk its state names, or
+    /// has them wrong, makes no file: one that left them out, or held
+    /// other bytes, would be refused by every node that loads it. The
+    /// line says which chunk.
+    #[test]
+    fn no_file_is_made_by_a_node_without_the_bytes_of_a_chunk_its_state_names() {
+        use psibase::files_format::{sha256, Cid};
+        let page = chunks()[1].0.clone();
+        let let_go = chunks()[3].0.clone();
+        let id = |bytes: &[u8]| Cid::raw(sha256(bytes)).to_string();
+        let mut changed = page.clone();
+        changed[0] ^= 1;
+        type Spoil<'a> = &'a dyn Fn(&Database);
+        let cases: [(&str, Spoil, String); 3] = [
+            (
+                "the bytes of a chunk are not there",
+                &|database| {
+                    database
+                        .kv_remove_raw(DbId::WriteOnly, &chunk_bytes_key(&page))
+                        .unwrap()
+                },
+                format!(
+                    "the state names chunk {} in the file store's replicated tier and this node does not have its bytes",
+                    id(&page)
+                ),
+            ),
+            (
+                "nor those of a chunk nothing holds any more",
+                &|database| {
+                    database
+                        .kv_remove_raw(DbId::WriteOnly, &chunk_bytes_key(&let_go))
+                        .unwrap()
+                },
+                format!(
+                    "the state names chunk {} in the file store's replicated tier and this node does not have its bytes",
+                    id(&let_go)
+                ),
+            ),
+            (
+                "a byte of a chunk is changed",
+                &|database| {
+                    database
+                        .kv_put_raw(DbId::WriteOnly, &chunk_bytes_key(&page), &changed)
+                        .unwrap()
+                },
+                format!(
+                    "this node's bytes for chunk {} are not that chunk's: a chunk's bytes do not have the hash given for them",
+                    id(&page)
+                ),
+            ),
+        ];
+        for (what, spoil, words) in cases {
+            let (dir, shared) = store(5, &["a", "b"], true, &|database| {
+                for (bytes, refs, tier) in chunks() {
+                    keep_chunk(database, &bytes, refs, tier);
+                }
+                spoil(database);
+            });
+            let failed =
+                create_snapshot(&shared, Options::default(), &mut Vec::new()).expect_err(what);
+            assert_eq!(failed.0, words, "{what}");
+            // The program: the same line, and no file, whole or in part.
+            drop(shared);
+            let out = tempfile::tempdir().unwrap();
+            let file = out.path().join("chain.snapshot");
+            let failed =
+                create_snapshot_file(dir.path(), file.to_str().unwrap(), Options::default())
+                    .expect_err(what);
+            assert_eq!(failed.0, words, "{what}");
+            assert_eq!(
+                std::fs::read_dir(out.path()).unwrap().count(),
+                0,
+                "{what}: a file was left"
+            );
+        }
+        // (the store of these cases, unspoiled, gives a file by the program)
+        let (dir, shared) = store(5, &["a", "b"], true, &|database| {
+            for (bytes, refs, tier) in chunks() {
+                keep_chunk(database, &bytes, refs, tier);
+            }
+        });
+        drop(shared);
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("chain.snapshot");
+        let made =
+            create_snapshot_file(dir.path(), file.to_str().unwrap(), Options::default()).unwrap();
+        assert_eq!(made.rows.get(&(DbId::WriteOnly as u32)), Some(&3));
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), made.bytes);
     }
 
     /// The threshold is a number of producers (four under BFT: two), as
