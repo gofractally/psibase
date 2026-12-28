@@ -154,8 +154,13 @@
 //! and the fall is one; each run after the one that ended the fall
 //! finds the value at its floor and makes one round. So the two parts
 //! make AT MOST TWO ROUNDS MORE than the roll taken whole: 210,031 for
-//! each of the three figures. `tests/roll.rs` holds that, and reaches
-//! it.
+//! each of the three figures. `tests/roll.rs` holds the two rounds as
+//! "at most", and REACHES, EACH BY ITSELF: the fall of the slowest rate
+//! a setter takes and three rounds, in two parts (the roll taken whole
+//! makes that fall and one); and 10,028 single steps. 210,031 ROUNDS IN
+//! ONE BRINGING-UP IS THE STATED BOUND, WHICH NO TEST REACHES AND NONE
+//! CAN: no rate a setter takes needs 200,000 rounds for its fall (the
+//! slowest need 199,580 for a price and 199,610 for the surge).
 
 use crate::adjuster::Adjuster;
 use crate::math_utils::{ratio_to_ppm, PPM};

@@ -7437,9 +7437,11 @@ TEST_CASE(
    tester::raw::commitState(t.nativeHandle());
    REQUIRE(billingRow(t) == c.alice);
    // (It does fail, in the node's words for a call of an account with no
-   // code: an ordinary transaction is refused while it is named.)
+   // code row, which alice is: she never had code or flags. An ordinary
+   // transaction is refused while she is named. The node's other words,
+   // "service account has no code", are for a code row with no hash.)
    CHECK(Result<void>{t.pushTransaction(t.makeTransaction({nopOf(c.bob, 2)}, 6))}.failed(
-       "service account has no code"));
+       "unknown service account"));
 
    // THE ONE TRANSACTION, queued after the ordinary one: kept, then tried,
    // then queued, and its entry written there

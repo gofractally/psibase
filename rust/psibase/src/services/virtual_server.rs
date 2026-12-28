@@ -127,10 +127,16 @@
 //!   the block it was offered to is given up, the queue does not offer
 //!   it again, and whoever sent it is not told: the same transaction
 //!   pushed again queues nothing while the first waits, and is answered
-//!   as a push that was taken is. Whoever sent it sends ANOTHER. (The
-//!   order in which a node offers what it holds is the node's own and
-//!   no rule of a block; `nextBillingSet` in the queue's source says
-//!   the limits, and what a pusher is told at each level it waits for.)
+//!   as a push that was taken is. Whoever sent it sends ANOTHER. ONE
+//!   EXCEPTION: after the verify services change, the queue queues
+//!   anew every transaction that waited before (`requeue`), this one
+//!   with a new entry, and offers it again unless the chain has it.
+//!   (And what the node program took from the queue and could not fit
+//!   into its block is the node program's to keep: it offers that
+//!   first to the next block it produces.) The order in which a node
+//!   offers what it holds is the node's own and no rule of a block;
+//!   `nextBillingSet` in the queue's source says the limits, and what
+//!   a pusher is told at each level it waits for.
 //!
 //! # The start action
 //!

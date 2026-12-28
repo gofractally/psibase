@@ -313,12 +313,18 @@ namespace
    //    entry or without, and queues its transaction anew with a new
    //    entry (limit 3). Then it is offered again, unless the chain
    //    has it.
-   //    THE NODE PROGRAM ITSELF offers a transaction again only while
-   //    it leads: one that did not fit its block, and one deferred for
-   //    code not yet compiled (blocknet.hpp). When it stops leading it
-   //    drops those; the comment there, that this queue offers a
-   //    transaction again if the block it was taken in was abandoned,
-   //    is true of an ordinary transaction and NOT OF THIS ONE.
+   //    THE NODE PROGRAM ITSELF keeps two kinds of transaction it took
+   //    from `next` (blocknet.hpp; producer.rs of the node written in
+   //    Rust). ONE THAT DID NOT FIT ITS BLOCK IS KEPT, also when the
+   //    node stops leading: it is offered first to the next block this
+   //    node produces (which refuses it if it has expired by then, as
+   //    any block does). So such a hand-out is not lost if this node
+   //    leads again in time. THOSE DEFERRED for code not yet compiled
+   //    are offered again while the node leads and DROPPED when it
+   //    stops (the node written in Rust defers none). The comment
+   //    there, that this queue offers a dropped one again if the block
+   //    it was taken in was abandoned, is true of an ordinary
+   //    transaction and NOT OF THIS ONE.
    //    THAT IS LESS THAN AN ORDINARY TRANSACTION GETS: the queue's
    //    cursor follows forks, so an ordinary one whose block is given
    //    up is offered again.

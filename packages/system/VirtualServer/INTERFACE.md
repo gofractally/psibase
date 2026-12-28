@@ -473,7 +473,13 @@ the hours after it in which nothing was used.
 
 WHAT IT COSTS. In `prestartTx`, the first call of every billed transaction:
 two reads, of the node's status row and of the disk row; no write and no
-call when the figures are of the block. The first billed transaction after a
+call when the figures are of the block. THAT LOOK IS NOT MADE ONCE A
+TRANSACTION: each of the six calls `transact` makes of this service in a
+billed transaction (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
+`finishTx`, `sysStored`) makes it, and so does every read (`get`) and every
+write (`save`, `put`) of a figure's row inside them, two rows read each time
+(a read of the disk row has that row and reads the status row beside it; the
+status row is decoded whole). The first billed transaction after a
 block's start pays the roll and its writes (the two rows of bandwidth and
 CPU, the disk row, the open bars; the index's points where one is due), which
 `transact` tells as the system's (`system` of `finishTx`): nobody's charge.

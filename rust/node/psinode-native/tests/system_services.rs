@@ -6308,7 +6308,8 @@ fn faulty_but_for_its_start() -> Vec<u8> {
 // ownership by the same actions, with the stored modules of `auth-delg`,
 // `producers`, `auth-sig` and `verify-k1`: three producers, each an
 // account of `auth-sig` on a key of its own, so the strong threshold is
-// two.
+// two UNDER CFT, which this chain runs (more than half; under BFT it is
+// more than two thirds, all three). The test reads the two back.
 //
 // * "UNTIL PRODUCERS SET IT": the one transaction signed by two producers
 //   names the billing service; signed by one, it is refused.
@@ -6320,20 +6321,35 @@ fn faulty_but_for_its_start() -> Vec<u8> {
 // * ONE CLAIM SHORT, the one transaction is refused and the service
 //   stays: one producer's claim, and one producer's with the claim of a
 //   key that is no producer's.
-// * WITH THE CLAIMS OF TWO PRODUCERS IT IS TAKEN, the service is gone,
-//   and transactions are taken again.
+// * WITH THE CLAIMS OF TWO PRODUCERS IT IS TAKEN, with no call to the
+//   service it takes away; the service is gone, and transactions are
+//   taken again.
 //
 // WHAT THIS DOES NOT HOLD: a proposal itself (the stored modules have no
 // service of proposals; what is held is that a producer's own ordinary
-// transaction is stopped). And `root` holds code on this chain, as on
-// every chain of this file; its authority is its owner's all the same.
-// FAULTS this fails from: the one transaction billed like any other (it
-// meets the call that fails, and the chain has no way out. It meets it
-// already where it NAMES this service: the calls a transaction makes
-// after its action go to the service just named, so the test stops
-// there, at "two producers name a billing service"); its authority not
-// asked, or met by fewer producers than the strong threshold; a key that
-// is no producer's counted.
+// transaction is stopped). The road through a node's queue: each
+// transaction here is put straight into a block. And `root` holds code
+// on this chain, as on every chain of this file; its authority is its
+// owner's all the same.
+//
+// FAULTS PLANTED AND SEEN RED, each in a module of Transact built beside
+// the tree and run in place of the stored one:
+//
+// * the one transaction billed like any other (it meets the call that
+//   fails, and the chain has no way out. It meets it already where it
+//   NAMES this service: the calls a transaction makes after its action
+//   go to the service just named, so the test stops there, at "two
+//   producers name a billing service");
+// * its authority not asked: at "one producer names a billing service";
+// * the action that takes the service away calling it (`startBilling`,
+//   the one call the stand-in returns from): at the removal, by the
+//   line that reads the trace and by no other line of this test.
+//
+// HELD BY READING ONLY, NOT PLANTED: the authority met by fewer
+// producers than the strong threshold, and a key that is no producer's
+// counted. Those would be faults of the stored modules of `producers`
+// and `auth-delg`, which this test takes as they are; by reading they
+// are red at the two steps "one claim short".
 #[test]
 fn enough_producers_take_a_faulty_billing_service_away_by_one_transaction() {
     const PRODUCERS: [&str; 3] = ["producera", "producerb", "producerc"];
@@ -6450,15 +6466,19 @@ fn enough_producers_take_a_faulty_billing_service_away_by_one_transaction() {
     );
 
     // One transaction in a block of its own, with a claim and a good
-    // signature of each of these keys: applied, or the refusal
+    // signature of each of these keys: applied, or the refusal. (Its
+    // trace is kept until the next one: `last_trace`.)
     let k1 = genesis_id(VERIFY_K1_WASM);
     let mut nonce = 0u32;
+    let last_trace = std::cell::RefCell::new(None);
     let mut run = |chain: &mut Chain, acts: Vec<Action>, signers: &[&Key]| {
         let mut now = seconds(status(chain).head.unwrap().header.time);
         let claimed: Vec<(psibase::CodeId, Signs)> =
             signers.iter().map(|key| (k1, Signs::K1(key))).collect();
-        let (proofs, answers) = run_all_claims(chain, &mut now, &mut nonce, acts, &claimed);
+        let (proofs, answers, trace) =
+            run_all_claims_traced(chain, &mut now, &mut nonce, acts, &claimed);
         assert_eq!(proofs, Ok(()), "every signature is good");
+        *last_trace.borrow_mut() = Some(trace);
         answers.map(|_| ())
     };
     let names = |service: Option<&str>| {
@@ -6538,6 +6558,17 @@ fn enough_producers_take_a_faulty_billing_service_away_by_one_transaction() {
         run(&mut chain, vec![names(None)], &[&keys[1], &keys[2]]),
         Ok(()),
         "two producers take the billing service away"
+    );
+    // NO CALL AT ALL GOES TO THE SERVICE THAT IS TAKEN AWAY, IN THE
+    // TRANSACTION THAT TAKES IT. (That it was applied holds this for
+    // every call the stand-in aborts in. It returns from its start, so
+    // a `startBilling` sent to it here would pass that line unseen:
+    // this one reads the trace.)
+    let removal = last_trace.borrow_mut().take().expect("the trace");
+    assert_eq!(
+        calls_of(&removal, "biller"),
+        Vec::new(),
+        "the service taken away is called nowhere in the transaction"
     );
     assert_eq!(billing_row(&chain), None);
     assert_eq!(billing_service(&mut chain), None);
@@ -14297,6 +14328,23 @@ fn run_all_claims(
     acts: Vec<Action>,
     claimed: &[(psibase::CodeId, Signs)],
 ) -> (Result<(), String>, Result<Vec<Vec<u8>>, String>) {
+    let (proofs, answers, _) = run_all_claims_traced(chain, now, nonce, acts, claimed);
+    (proofs, answers)
+}
+
+/// [`run_all_claims`], and the transaction's trace with it: every call
+/// that was made in it, whether it was applied or refused.
+fn run_all_claims_traced(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    acts: Vec<Action>,
+    claimed: &[(psibase::CodeId, Signs)],
+) -> (
+    Result<(), String>,
+    Result<Vec<Vec<u8>>, String>,
+    psibase::TransactionTrace,
+) {
     *now += 1;
     *nonce += 1;
     let bc = chain.block_at(*now);
@@ -14342,7 +14390,7 @@ fn run_all_claims(
         }
     });
     chain.finish(bc);
-    (proofs, answers)
+    (proofs, answers, trace)
 }
 
 // IN A TRANSACTION OF THE ACCOUNT'S OWN, ONE KEY IS ONE MEMBER, WHATEVER IDS

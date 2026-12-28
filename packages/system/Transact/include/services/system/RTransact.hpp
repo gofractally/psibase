@@ -421,7 +421,7 @@ namespace SystemService
    // entry, with no scan of the queue. No row of the chain's state, and
    // nothing here is consensus. What handing out first costs is said at
    // `nextBillingSet` (RTransact.cpp): three limits, the first of them
-   // that a hand-out which is lost is not made again by this node.
+   // that a hand-out which is lost is not made again by this service.
    struct BillingSetRow
    {
       std::uint64_t        sequence;

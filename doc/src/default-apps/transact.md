@@ -351,7 +351,9 @@ https://github.com/gofractally/psibase/issues/3507.
 booted chain the account `transact` answers to `root`, and `root` to the producers' strong
 threshold (more than two thirds of the producers where the chain runs BFT, more than half
 where it runs CFT). So the transaction carries the claims of that many producers' own
-accounts, and is taken whatever the billing service does. A proposal is not a way out: the
+accounts, and is taken where the billing service aborts in its calls or has no code (one
+that does not return from a call is what this does not cover, above:
+https://github.com/gofractally/psibase/issues/3507). A proposal is not a way out: the
 transactions that make and approve a proposal are ordinary ones, they are billed, and the
 service they mean to remove stops them.
 

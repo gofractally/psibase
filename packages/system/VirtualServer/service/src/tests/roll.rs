@@ -1078,9 +1078,12 @@ fn most_rounds_in_two_parts(single_steps: u32) -> u64 {
 ///   that finds the value at its floor makes one round. So bringing the
 ///   figures up makes at most a round for each single step, one fall and
 ///   three rounds more (`most_rounds_in_two_parts`), which is two over
-///   the bound of one roll. THAT COUNT IS REACHED: a quiet figure at the
-///   top over the longest time there is, parted anywhere but at its
-///   first or last block.
+///   the bound of one roll. THE THREE ROUNDS MORE ARE REACHED: a quiet
+///   figure at the top over the longest time there is, parted anywhere
+///   but at its first or last block, makes the fall of its rate and
+///   three. The most single steps are reached by themselves, below.
+///   THE BOUND'S OWN NUMBER IS NOT, and cannot be: no rate a setter
+///   takes needs `MAX_FALL_ROUNDS` rounds for its fall.
 /// * THE CASE AS IT COMES ON A CHAIN: figures of block 8, quiet, their
 ///   value at its floor, brought up to block 13, the blocks a second
 ///   apart. Parted where the writer parts it, at block 10: four rounds,
@@ -1203,7 +1206,8 @@ fn a_roll_in_two_parts_tells_its_first_part_and_two_rounds_more_at_most() {
     assert!(held_back > 1_000, "{held_back}");
     assert!(two_more > 100, "{two_more}");
 
-    // THE COUNT IS REACHED, AND IS OVER THE BOUND OF ONE ROLL.
+    // THE THREE ROUNDS MORE ARE REACHED: two over what the roll taken
+    // whole makes.
     const LONGEST_QUIET: i64 = u32::MAX as i64;
     for (figure, floor) in [("a price", 1), ("the surge", SURGE_FLOOR)] {
         let slowest = slowest_fall_taken(floor);
