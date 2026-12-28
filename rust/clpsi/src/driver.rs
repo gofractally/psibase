@@ -3555,6 +3555,37 @@ impl Driver {
             }
             "subscribe" => {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
+                if a.request.content_type != host::HEAD
+                    && self.user.is_empty()
+                    && self.node.token.is_some()
+                {
+                    // Nobody is signed in and the node knows this client as
+                    // a guest: such a node tells a guest of blocks and
+                    // nothing more, and CLOSES the socket of one that asks
+                    // a service's query (for every app on it). So the
+                    // query is not sent: it fails here, as not signed in,
+                    // on the schedule of a subscription that came to
+                    // nothing (a plugin that asks again at once does not spin).
+                    // AND NOTHING IS ASKED OF THE NODE FOR IT FIRST: how the
+                    // service takes a query (its door) changes nothing of
+                    // what a guest is told, so the door is not asked. (The
+                    // chain's head is told to everybody, a guest too: below.)
+                    self.sub_failed(&call.app);
+                    let wait = retry_after(self.failed_subs.get(&call.app).map_or(1, |(n, _)| *n));
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let why = failure(
+                            kind::NOT_SIGNED_IN,
+                            "sign in to follow this live: the network tells a guest of blocks only",
+                        );
+                        let _ = tx.send(Msg::Done {
+                            id,
+                            result: Err(anyhow!("{why}")),
+                        });
+                    });
+                    return Ok(());
+                }
                 // How the service takes a query: as this call was given it,
                 // or as the session knows it.
                 let door = door.or_else(|| self.node.doors.known(&call.app));
@@ -3611,30 +3642,6 @@ impl Driver {
                     };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     self.asked_while_closed();
-                    return Ok(());
-                }
-                if self.user.is_empty() && self.node.token.is_some() {
-                    // Nobody is signed in and the node knows this client as
-                    // a guest: such a node tells a guest of blocks and
-                    // nothing more, and CLOSES the socket of one that asks
-                    // a service's query (for every app on it). So the
-                    // query is not sent: it fails here, as not signed in,
-                    // on the schedule of a subscription that came to
-                    // nothing (a plugin that asks again at once does not spin).
-                    self.sub_failed(&call.app);
-                    let wait = retry_after(self.failed_subs.get(&call.app).map_or(1, |(n, _)| *n));
-                    let tx = self.tx.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        let why = failure(
-                            kind::NOT_SIGNED_IN,
-                            "sign in to follow this live: the network tells a guest of blocks only",
-                        );
-                        let _ = tx.send(Msg::Done {
-                            id,
-                            result: Err(anyhow!("{why}")),
-                        });
-                    });
                     return Ok(());
                 }
                 // GraphQL text for a service that takes pql is compiled

@@ -9497,14 +9497,16 @@ mod tests {
         assert_eq!(came, (1, vec![asked(1, OLD)], vec![the_first_answer()]));
     }
 
-    /// A GUEST WHOSE DOOR REQUEST THE GATE REFUSED IS TOLD TO SIGN IN.
-    /// Nobody is signed in, and the node's gate answers shop's door 401
-    /// with no sign. The door is asked once, nothing is asked on the event
-    /// socket, and the plugin is told what a guest's subscription is told:
-    /// sign in to follow this live. THE FAULT: the same: the door asked
-    /// again for as long as the gate refused, and the plugin told nothing.
+    /// A GUEST'S SUBSCRIPTION TO A SERVICE'S QUERY ASKS NO DOOR AND IS TOLD
+    /// TO SIGN IN. Nobody is signed in, shop's door is not known, and the
+    /// node's gate would answer it 401 with no sign. The door is not asked,
+    /// nothing is asked on the event socket, and the plugin is told what a
+    /// guest's subscription is told: sign in to follow this live. THE
+    /// FAULT: the door asked first, a request whose answer changes nothing
+    /// of what a guest is told (and, before that, asked again for as long
+    /// as the gate refused, with the plugin told nothing).
     #[tokio::test]
-    async fn a_guests_subscription_whose_door_is_refused_401_asks_it_once_and_is_told_to_sign_in() {
+    async fn a_guests_subscription_asks_no_door_and_is_told_to_sign_in() {
         let takes = Takes::of(&[A_GUESTS]);
         takes.the_next_doors_go(&[THE_GATES_401; 4]);
         let (mut driver, plugin, _home, played, node) =
@@ -9512,7 +9514,7 @@ mod tests {
         let came = subscribed_at_the_door(&mut driver, &plugin, 1, &played, &node, 1).await;
         assert_eq!(
             came,
-            (1, vec![], vec![Err(A_GUEST_FOLLOWS_BLOCKS.to_string())])
+            (0, vec![], vec![Err(A_GUEST_FOLLOWS_BLOCKS.to_string())])
         );
     }
 
