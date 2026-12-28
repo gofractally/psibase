@@ -63,6 +63,11 @@ if(PSIBASE_TESTER STREQUAL "rust")
     set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${ROOT_BINARY_DIR}/share/psibase)
 endif()
 
+# The services that are written in C++ and in Rust, and the form of each
+# that this build packs (PSIBASE_FORM_<Name>, with the main project's
+# values): ../cmake/ServiceForms.cmake.
+include(${ROOT_SOURCE_DIR}/cmake/ServiceForms.cmake)
+
 function(native_test N)
 endfunction()
 
@@ -100,6 +105,41 @@ function(wasm_test_only_service service)
     if(TARGET ${service}-schema)
         wasm_test_only(${service}-schema-gen ${service}-schema)
     endif()
+endfunction()
+
+# One form per service (gofractally/psibase#3523): a service that is
+# written in C++ and in Rust is packed in one form, and the default build
+# compiles no other. ../cmake/ServiceForms.cmake lists those services.
+#
+# psibase_cpp_form(<target> <Name>): call it for the C++ form of a service
+# where psibase_schema(<target> ...) would be called (<target> is <Name>,
+# or <Name>-debug). For a service that has no Rust form, and for one this
+# build packs in its C++ form, it is psibase_schema: the module is part of
+# the default build, and so is its schema, at the top of the build folder.
+# Where the build packs the Rust form, no schema is generated (nothing
+# would read it) and the module leaves `all` for wasm-tests: tests give a
+# chain the C++ module by its name (VerifyK1.wasm, VerifyBls.wasm, ...),
+# and the C++ form is then still compiled by some build.
+#
+# With PSIBASE_BUILD_CPP_NODE, the module of a service the list marks
+# CPP_NODE_TESTS stays in the default build whatever form is packed, as
+# MockTransact does (../packages/CMakeLists.txt): the tests of the node
+# program written in C++ read it by name, and their entries have no
+# fixture. Its schema is still not generated.
+#
+# Where the list says that the C++ form of the service is not built
+# (CPP_NOT_BUILT: AuthSig, Producers), a call of this stops the configure:
+# no target of that form is declared until the list says otherwise. Which
+# of these holds is decided beside the list
+# (psibase_service_form_cpp_place).
+function(psibase_cpp_form target name)
+    psibase_service_form_cpp_place(${name} place)
+    if(place STREQUAL "packed")
+        psibase_schema(${target} OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    elseif(place STREQUAL "tests")
+        wasm_test_only(${target})
+    endif()
+    # (node-tests: the module stays where it is, in the default build)
 endfunction()
 
 # wasm_test_only_directory(<directory>): every target of a directory that

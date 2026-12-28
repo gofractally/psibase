@@ -7,7 +7,6 @@
 use crate::harness::*;
 use psibase::{Claim, ConsensusData};
 use psinode_prover::{PrivateKey, SoftwareProver};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 const VECTOR: &str = concat!(
@@ -47,25 +46,6 @@ fn test_key() -> ([u8; 32], SoftwareProver) {
         secret,
         SoftwareProver::with_key(psibase::VERIFY_K1, key).unwrap(),
     )
-}
-
-/// `VerifyK1.wasm` of the C++ build `PSINODE_CPP_BUILD` names (ctest sets
-/// it). Without it the part of the test that runs the service is left
-/// out, unless `PSINODE_REQUIRE=1`.
-fn verify_k1() -> Option<Vec<u8>> {
-    let required = std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1");
-    let Some(build) = std::env::var_os("PSINODE_CPP_BUILD") else {
-        assert!(!required, "PSINODE_REQUIRE=1: PSINODE_CPP_BUILD is not set");
-        return None;
-    };
-    let file = PathBuf::from(build).join("VerifyK1.wasm");
-    match std::fs::read(&file) {
-        Ok(code) => Some(code),
-        Err(e) => {
-            assert!(!required, "PSINODE_REQUIRE=1: {}: {e}", file.display());
-            None
-        }
-    }
 }
 
 /// `POST /native/admin/keys/prove`: what the node answers to a body, by
@@ -332,14 +312,15 @@ fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
     assert_eq!(stored, file);
 
     // The service: a chain whose verify services have `verify-k1` with
-    // the code of the build, and whose producer has the claim for the key
-    // UNDER THAT CODE: the hash of the code as this chain stores it, which
-    // is not the vector's. What verifies a producer's signature there is
-    // asked for the digest, the claim and the proof.
-    let Some(code) = verify_k1() else {
-        eprintln!("VerifyK1.wasm is not there (PSINODE_CPP_BUILD): the service was not run");
-        return;
-    };
+    // the code the node's tests keep for it (`verify_k1` of the harness:
+    // the Rust form, which is the form the package VerifyK1 carries), and
+    // whose producer has the claim for the key UNDER THAT CODE: the hash
+    // of the code as this chain stores it. The vector's hash is a fixed
+    // one and need not be this one. What verifies a producer's signature
+    // there is asked for the digest, the claim and the proof. (The C++
+    // form of the service is not part of a default build; the ctest entry
+    // rust-node-cpp-verify-k1 runs that form.)
+    let code = verify_k1();
     let claim = claim_of(&prover, verify_hash(&code));
     let preimage = psibase::candidate_key_preimage(alice, &claim);
     let (_, proof) = psinode::producer::prove_candidate_key(&prover, alice, &claim)

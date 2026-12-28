@@ -376,6 +376,39 @@ add_test(
 )
 set_tests_properties(default-build-has-no-tests-unit PROPERTIES TIMEOUT 300)
 
+# A build packs one form of each service that is written in C++ and in
+# Rust, and compiles no other (gofractally/psibase#3523). The list of those
+# services and the option of each is cmake/ServiceForms.cmake;
+# tools/build-time/check-service-forms.py says what a configured build is
+# held to. It reads the list and the options this build folder holds and
+# asks the build as the entry above does: nothing is built, the first build
+# has to have configured the wasm project, and only ninja can be asked.
+# -unit is the rules' own cases, on a build made up there. -option is the
+# option itself, on a made-up project that includes the list: what the
+# defaults are, that a refused form, a form the list says is not built or
+# a value that is no form stops a configure, and where the target of a C++
+# form is put. It configures in a temporary folder and compiles nothing.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME one-form-per-service
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-service-forms.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM}
+    )
+    set_tests_properties(one-form-per-service PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME one-form-per-service-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-service-forms.py
+            --self-test
+)
+set_tests_properties(one-form-per-service-unit PROPERTIES TIMEOUT 300)
+add_test(
+    NAME one-form-per-service-option
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/test/test_service_forms.py
+            --cmake ${CMAKE_COMMAND} --generator ${CMAKE_GENERATOR}
+)
+set_tests_properties(one-form-per-service-option PROPERTIES TIMEOUT 300)
+
 # The directory the wasm libraries are kept in for every build directory of
 # a machine (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake): which directory
 # it is for each value and environment; that two build directories
@@ -1196,15 +1229,19 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
     TIMEOUT 3600
 )
 
-# The C++ verify-k1 that this build's wasm project makes (VerifyK1.wasm, in
-# the build directory; it is built by default) is code the Rust node admits
+# The C++ form of verify-k1 that this build's wasm project makes
+# (VerifyK1.wasm, in the build directory) is code the Rust node admits
 # for a claim, and a K1 check on it answers: the ignored test
 # the_verify_k1_that_is_named_is_admitted_and_answers of
 # psinode-native/tests/claim_gas_checkers.rs, with the module named. It is
 # admitted (a module that holds a float is refused in the rule's words), an
 # accepted check answers the byte 01, and every refusal is the one the
 # stored Rust build gives. No figure is pinned for it. THE ENTRY FAILS WHERE
-# THE FILE IS NOT THERE: the test reads it and says so.
+# THE FILE IS NOT THERE: the test reads it and says so. The default build
+# makes the module only where it packs that form of verify-k1
+# (-DPSIBASE_FORM_VerifyK1=cpp, cmake/ServiceForms.cmake) or builds the
+# node program written in C++, whose tests read it. Everywhere else the
+# target wasm-tests makes it, and the entry requires that fixture.
 add_test(
     NAME rust-node-cpp-verify-k1
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} CLAIM_GAS_VERIFY_K1=${CMAKE_BINARY_DIR}/VerifyK1.wasm
@@ -1217,6 +1254,9 @@ set_tests_properties(rust-node-cpp-verify-k1 PROPERTIES
     LABELS rust-node
     TIMEOUT 3600
 )
+if(NOT PSIBASE_FORM_VerifyK1 STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
+    set_property(TEST rust-node-cpp-verify-k1 PROPERTY FIXTURES_REQUIRED wasm-tests)
+endif()
 
 # The three entries below compare the Rust side with a program written in
 # C++: registered only with PSIBASE_BUILD_CPP_NODE.

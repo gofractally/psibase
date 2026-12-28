@@ -110,6 +110,13 @@ if(PSIBASE_TESTER STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
     message(FATAL_ERROR "PSIBASE_TESTER=cpp asks for the tester written in C++, which is built only with -DPSIBASE_BUILD_CPP_NODE=ON.")
 endif()
 
+# One form per service (gofractally/psibase#3523): the services that are
+# written in C++ and in Rust, the form of each that a build packs, and the
+# option that chooses the other (-DPSIBASE_FORM_<Name>=rust|cpp). The list,
+# and what it holds a build to, is cmake/ServiceForms.cmake. The options are
+# passed to the wasm project as PSIBASE_TESTER is.
+include(cmake/ServiceForms.cmake)
+
 # The Rust node workspace's tools (psinode-rs, psinode-replay, psitest-rs) are
 # built by one cargo command into one target directory. The ctest entry
 # rust-node-build-node (rust/CMakeLists.txt) runs the same command: built
@@ -614,15 +621,20 @@ if(DEFINED WASI_SDK_PREFIX)
     )
     install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/external/Catch2/LICENSE.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/licenses RENAME LICENSE.catch2 COMPONENT libpsibase)
 
-    # C++ packages
-    set(SERVICES Accounts AuthDelegate AuthAny AuthNone CommonApi
-        CpuLimit Db DynLd Events EventIndex Explorer
+    # C++ packages: the modules and schemas the wasm project's default
+    # build leaves. A service that is written in Rust too is on this list
+    # only where the build packs its C++ form (cmake/ServiceForms.cmake):
+    # where it packs the Rust form, the default build leaves no C++ module
+    # of that service.
+    set(SERVICES CommonApi
+        DynLd Events EventIndex Explorer
         Nop Packages HttpServer Sites RAccounts
         RAuthSig RAuthDelegate RDynLd REvents RPackages
-        RHttpServer RSetCode RTransact SetCode
-        Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
+        RHttpServer RSetCode RTransact
+        VerifyBr1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex
-        GraphqlProxy)
+        GraphqlProxy
+        ${PSIBASE_CPP_FORM_SERVICES})
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
@@ -681,6 +693,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DPSIBASE_TESTER=${PSIBASE_TESTER}
             -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
             -DPSIBASE_BUILD_CPP_NODE=${PSIBASE_BUILD_CPP_NODE}
+            ${PSIBASE_SERVICE_FORM_ARGS}
             -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             # (the directory or OFF, as cmake/WasmDeps.cmake left it: the wasm
@@ -1026,25 +1039,9 @@ include(cmake/RetiredPackages.cmake)
 
 set(PSIBASE_VERSION 0.29)
 
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/TransactService.psi
-    NAME TransactService
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "All transactions enter the chain through this service"
-    SERVICE transact
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/Transact.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Transact-schema.json
-        FLAGS isPrivileged
-        SERVER transact+1
-    SERVICE transact+1
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/RTransact.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RTransact-schema.json
-        FLAGS isPrivileged
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Transact/src/postinstall.json
-    DEPENDS wasm
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "CpuLimit(^${PSIBASE_VERSION}.0)" "Db(^${PSIBASE_VERSION}.0)" "EventsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)"
-)
-
+# (The packages TransactService and AccountsService are declared further
+# down, below cargo_psibase_service, which declares a service's Rust form:
+# transact and accounts are services of cmake/ServiceForms.cmake.)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Transact.psi
     NAME Transact
@@ -1056,25 +1053,6 @@ psibase_package(
         SITE ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
-)
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/AccountsService.psi
-    NAME AccountsService
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "This service facilitates the creation of new accounts"
-    SERVICE accounts
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/Accounts.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Accounts-schema.json
-        SERVER accounts+1
-        # Starts the service and creates the `guest` account, which uses
-        # auth-none (gofractally/psibase#2307; doc/src/default-apps/accounts.md)
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/postinstall.json
-    SERVICE accounts+1
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/RAccounts.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAccounts-schema.json
-    DEPENDS wasm
-    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "AuthNone(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1628,11 +1606,10 @@ function(cargo_psibase_service target)
     endif()
 endfunction()
 
-cargo_psibase_service(AuthSigRust
-    MANIFEST packages/system/AuthSig/service-rs/Cargo.toml
-    CRATE auth-sig-service
-    WASM AUTH_SIG_RUST_WASM
-    SCHEMA AUTH_SIG_RUST_SCHEMA
+psibase_service_form_module(AuthSig
+    WASM AUTH_SIG_WASM
+    SCHEMA AUTH_SIG_SCHEMA
+    TARGET AUTH_SIG_TARGET
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthSigService.psi
@@ -1640,13 +1617,13 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service using Botan to verify signatures"
     SERVICE auth-sig
-        WASM ${AUTH_SIG_RUST_WASM}
-        SCHEMA ${AUTH_SIG_RUST_SCHEMA}
+        WASM ${AUTH_SIG_WASM}
+        SCHEMA ${AUTH_SIG_SCHEMA}
         SERVER auth-sig+1
     SERVICE auth-sig+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig-schema.json
-    DEPENDS wasm AuthSigRust
+    DEPENDS wasm ${AUTH_SIG_TARGET}
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)"
 )
 
@@ -1654,11 +1631,10 @@ psibase_package(
 # use. auth-sig depends on those of the two 256-bit curves, so that an
 # account can choose any verifier allowed for such a key. (VerifyP384 is
 # not one of its dependencies: above.)
-cargo_psibase_service(VerifyK1Rust
-    MANIFEST packages/system/VerifyK1/service-rs/Cargo.toml
-    CRATE verify-k1-service
-    WASM VERIFY_K1_RUST_WASM
-    SCHEMA VERIFY_K1_RUST_SCHEMA
+psibase_service_form_module(VerifyK1
+    WASM VERIFY_K1_WASM
+    SCHEMA VERIFY_K1_SCHEMA
+    TARGET VERIFY_K1_TARGET
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyK1.psi
@@ -1666,17 +1642,16 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Verifies signatures made with secp256k1 keys"
     SERVICE verify-k1
-        WASM ${VERIFY_K1_RUST_WASM}
-        SCHEMA ${VERIFY_K1_RUST_SCHEMA}
+        WASM ${VERIFY_K1_WASM}
+        SCHEMA ${VERIFY_K1_SCHEMA}
         FLAGS isVerify
-    DEPENDS wasm VerifyK1Rust
+    DEPENDS wasm ${VERIFY_K1_TARGET}
 )
 
-cargo_psibase_service(VerifyR1Rust
-    MANIFEST packages/system/VerifyR1/service-rs/Cargo.toml
-    CRATE verify-r1-service
-    WASM VERIFY_R1_RUST_WASM
-    SCHEMA VERIFY_R1_RUST_SCHEMA
+psibase_service_form_module(VerifyR1
+    WASM VERIFY_R1_WASM
+    SCHEMA VERIFY_R1_SCHEMA
+    TARGET VERIFY_R1_TARGET
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyR1.psi
@@ -1684,10 +1659,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Verifies signatures made with secp256r1 (P-256) keys, using Botan"
     SERVICE verify-r1
-        WASM ${VERIFY_R1_RUST_WASM}
-        SCHEMA ${VERIFY_R1_RUST_SCHEMA}
+        WASM ${VERIFY_R1_WASM}
+        SCHEMA ${VERIFY_R1_SCHEMA}
         FLAGS isVerify
-    DEPENDS wasm VerifyR1Rust
+    DEPENDS wasm ${VERIFY_R1_TARGET}
 )
 
 # (verify-br1 has no Rust build: its module is the C++ one.)
@@ -1705,11 +1680,10 @@ psibase_package(
 
 # Not a dependency of any package: a network that proves finality with one
 # aggregated signature (gofractally/psibase#2399) installs it.
-cargo_psibase_service(VerifyBlsRust
-    MANIFEST packages/system/VerifyBls/service-rs/Cargo.toml
-    CRATE verify-bls-service
-    WASM VERIFY_BLS_RUST_WASM
-    SCHEMA VERIFY_BLS_RUST_SCHEMA
+psibase_service_form_module(VerifyBls
+    WASM VERIFY_BLS_WASM
+    SCHEMA VERIFY_BLS_SCHEMA
+    TARGET VERIFY_BLS_TARGET
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/VerifyBls.psi
@@ -1717,10 +1691,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Verifies BLS12-381 signatures, alone or one signature of several keys"
     SERVICE verify-bls
-        WASM ${VERIFY_BLS_RUST_WASM}
-        SCHEMA ${VERIFY_BLS_RUST_SCHEMA}
+        WASM ${VERIFY_BLS_WASM}
+        SCHEMA ${VERIFY_BLS_SCHEMA}
         FLAGS isVerify
-    DEPENDS wasm VerifyBlsRust
+    DEPENDS wasm ${VERIFY_BLS_TARGET}
 )
 
 psibase_package(
@@ -1788,19 +1762,78 @@ psibase_package(
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
+# The services that are written in C++ and in Rust
+# (cmake/ServiceForms.cmake). psibase_service_form_module gives a package
+# the module and the schema of the form this build packs, and declares the
+# Rust form only where that is the form. (TransactService and
+# AccountsService stand here and not with the packages Transact and
+# Accounts above: cargo_psibase_service has to be defined first.)
+psibase_service_form_module(Transact
+    WASM TRANSACT_WASM
+    SCHEMA TRANSACT_SCHEMA
+    TARGET TRANSACT_TARGET
+)
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/TransactService.psi
+    NAME TransactService
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "All transactions enter the chain through this service"
+    SERVICE transact
+        WASM ${TRANSACT_WASM}
+        SCHEMA ${TRANSACT_SCHEMA}
+        FLAGS isPrivileged
+        SERVER transact+1
+    SERVICE transact+1
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/RTransact.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RTransact-schema.json
+        FLAGS isPrivileged
+    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Transact/src/postinstall.json
+    DEPENDS wasm ${TRANSACT_TARGET}
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "CpuLimit(^${PSIBASE_VERSION}.0)" "Db(^${PSIBASE_VERSION}.0)" "EventsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)"
+)
+
+psibase_service_form_module(Accounts
+    WASM ACCOUNTS_WASM
+    SCHEMA ACCOUNTS_SCHEMA
+    TARGET ACCOUNTS_TARGET
+)
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/AccountsService.psi
+    NAME AccountsService
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "This service facilitates the creation of new accounts"
+    SERVICE accounts
+        WASM ${ACCOUNTS_WASM}
+        SCHEMA ${ACCOUNTS_SCHEMA}
+        SERVER accounts+1
+        # Starts the service and creates the `guest` account, which uses
+        # auth-none (gofractally/psibase#2307; doc/src/default-apps/accounts.md)
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/postinstall.json
+    SERVICE accounts+1
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/RAccounts.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAccounts-schema.json
+    DEPENDS wasm ${ACCOUNTS_TARGET}
+    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "AuthNone(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)"
+)
+
+psibase_service_form_module(AuthDelegate
+    WASM AUTH_DELEGATE_WASM
+    SCHEMA AUTH_DELEGATE_SCHEMA
+    TARGET AUTH_DELEGATE_TARGET
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthDelegateService.psi
     NAME AuthDelegateService
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service that delegates authorization to another account"
     SERVICE auth-delg
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthDelegate.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthDelegate-schema.json
+        WASM ${AUTH_DELEGATE_WASM}
+        SCHEMA ${AUTH_DELEGATE_SCHEMA}
         SERVER auth-delg+1
     SERVICE auth-delg+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAuthDelegate.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAuthDelegate-schema.json
-    DEPENDS wasm
+    DEPENDS wasm ${AUTH_DELEGATE_TARGET}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
 )
 
@@ -1822,56 +1855,76 @@ psibase_package(
     PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
+psibase_service_form_module(AuthAny
+    WASM AUTH_ANY_WASM
+    SCHEMA AUTH_ANY_SCHEMA
+    TARGET AUTH_ANY_TARGET
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthAny.psi
     NAME AuthAny
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Insecure auth service that allows any access"
     SERVICE auth-any
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthAny.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthAny-schema.json
+        WASM ${AUTH_ANY_WASM}
+        SCHEMA ${AUTH_ANY_SCHEMA}
         SITE ${Plugins_OUTPUT_FILE_auth_any} /plugin.wasm
-    DEPENDS wasm
+    DEPENDS wasm ${AUTH_ANY_TARGET}
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
+psibase_service_form_module(AuthNone
+    WASM AUTH_NONE_WASM
+    SCHEMA AUTH_NONE_SCHEMA
+    TARGET AUTH_NONE_TARGET
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthNone.psi
     NAME AuthNone
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service that rejects every authorization"
     SERVICE auth-none
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthNone.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthNone-schema.json
+        WASM ${AUTH_NONE_WASM}
+        SCHEMA ${AUTH_NONE_SCHEMA}
         SITE ${Plugins_OUTPUT_FILE_auth_none} /plugin.wasm
-    DEPENDS wasm
+    DEPENDS wasm ${AUTH_NONE_TARGET}
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
+psibase_service_form_module(CpuLimit
+    WASM CPU_LIMIT_WASM
+    SCHEMA CPU_LIMIT_SCHEMA
+    TARGET CPU_LIMIT_TARGET
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/CpuLimit.psi
     NAME CpuLimit
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Service that manages CPU billing"
     SERVICE cpu-limit
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/CpuLimit.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CpuLimit-schema.json
+        WASM ${CPU_LIMIT_WASM}
+        SCHEMA ${CPU_LIMIT_SCHEMA}
         FLAGS isPrivileged allowSubjectiveMode
-    DEPENDS wasm
+    DEPENDS wasm ${CPU_LIMIT_TARGET}
 )
 
+psibase_service_form_module(Db
+    WASM DB_WASM
+    SCHEMA DB_SCHEMA
+    TARGET DB_TARGET
+)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Db.psi
     NAME Db
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Manages service access to the KV database"
     SERVICE db
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/Db.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Db-schema.json
+        WASM ${DB_WASM}
+        SCHEMA ${DB_SCHEMA}
         FLAGS isPrivileged
-    DEPENDS wasm
+    DEPENDS wasm ${DB_TARGET}
 )
 
 psibase_package(
@@ -1977,12 +2030,11 @@ psibase_package(
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "BrotliSvc(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
-cargo_psibase_service(ProducersRust
-    MANIFEST packages/system/Producers/service-rs/Cargo.toml
-    CRATE producers-service
-    WASM PRODUCERS_RUST_WASM
-    SCHEMA PRODUCERS_RUST_SCHEMA
-    UI_EVENTS PRODUCERS_RUST_UI_EVENTS
+psibase_service_form_module(Producers
+    WASM PRODUCERS_WASM
+    SCHEMA PRODUCERS_SCHEMA
+    TARGET PRODUCERS_TARGET
+    UI_EVENTS PRODUCERS_UI_EVENTS
 )
 # Its query service is Rust too (the crate beside the service's): pql and
 # nothing else. The package carries the schema of its queries as text.
@@ -1999,9 +2051,9 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Manages the active producers"
     SERVICE producers
-        WASM ${PRODUCERS_RUST_WASM}
-        SCHEMA ${PRODUCERS_RUST_SCHEMA}
-        UI_EVENTS ${PRODUCERS_RUST_UI_EVENTS}
+        WASM ${PRODUCERS_WASM}
+        SCHEMA ${PRODUCERS_SCHEMA}
+        UI_EVENTS ${PRODUCERS_UI_EVENTS}
         # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what a view
         # reads the producers and sends their actions by. The app ships a service, a query service and this
         # plugin. It has no page and no terminal view yet: packages/system/Producers/ui holds only the queries
@@ -2014,7 +2066,7 @@ psibase_package(
         SCHEMA ${PRODUCERS_QUERY_SCHEMA}
         QUERY_SCHEMA ${PRODUCERS_QUERY_TEXT}
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
-    DEPENDS wasm ProducersRust ProducersQueryRust ClientPlugins
+    DEPENDS wasm ${PRODUCERS_TARGET} ProducersQueryRust ClientPlugins
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2038,11 +2090,10 @@ psibase_package(
     DEPENDS wasm
 )
 
-cargo_psibase_service(SetCodeRust
-    MANIFEST packages/system/SetCode/service-rs/Cargo.toml
-    CRATE setcode-service
-    WASM SETCODE_RUST_WASM
-    SCHEMA SETCODE_RUST_SCHEMA
+psibase_service_form_module(SetCode
+    WASM SETCODE_WASM
+    SCHEMA SETCODE_SCHEMA
+    TARGET SETCODE_TARGET
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/SetCode.psi
@@ -2050,8 +2101,8 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "All compiled code is uploaded to the chain through this service"
     SERVICE setcode
-        WASM ${SETCODE_RUST_WASM}
-        SCHEMA ${SETCODE_RUST_SCHEMA}
+        WASM ${SETCODE_WASM}
+        SCHEMA ${SETCODE_SCHEMA}
         SITE ${Plugins_OUTPUT_FILE_setcode} /plugin.wasm
         FLAGS isPrivileged
         SERVER setcode+1
@@ -2059,7 +2110,7 @@ psibase_package(
     SERVICE setcode+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RSetCode.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RSetCode-schema.json
-    DEPENDS wasm SetCodeRust
+    DEPENDS wasm ${SETCODE_TARGET}
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)"
 )
