@@ -286,9 +286,10 @@ def self_test():
     tree = {}
 
     def crate(folder, name):
+        # (a table with a name of its own stands before the package's)
         tree[f'/s/{folder}/Cargo.toml'] = (
-            f'# a crate\n[package]\nname = "{name}"\nversion = "1.0.0"\n\n[dependencies]\n'
-            'name = "not this one"\n')
+            f'# a crate\n[lib]\nname = "not_this_one"\n\n[package]\nname = "{name}"\n'
+            'version = "1.0.0"\n\n[dependencies]\nname = "nor this one"\n')
         tree[f'/s/{folder}/Cargo.lock'] = 'version = 4\n'
 
     crate('one', 'one-service')
