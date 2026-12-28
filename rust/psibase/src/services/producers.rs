@@ -106,8 +106,13 @@ pub enum Change {
     /// answers no to everybody (`auth-none`), so no transaction sent as
     /// the account passes until it is unfrozen. Nothing else of the
     /// account is touched: code it holds still runs when it is called.
-    /// A freeze that left somebody acting as the account is not made
-    /// ("... was not frozen: somebody still acts as it").
+    /// What is asked after the freeze is the account's auth service,
+    /// and nothing more: a freeze that leaves it with any other than
+    /// `auth-none` is not made ("... was not frozen: somebody still
+    /// acts as it"). A `Freeze` that cannot be made is not ended by
+    /// that: every yes that would carry it is refused, and the
+    /// decision stays open, one of the 32, until its time passes or
+    /// its proposer withdraws it.
     ///
     /// AS THINGS ARE, the accounts service still lets an account's auth
     /// service be set while the account is frozen, and the primary
@@ -424,9 +429,14 @@ mod service {
     /// force or decided and waiting: a seat's finality key is the one
     /// its account was seated with. A seated producer changes its
     /// finality key only by leaving the set and being admitted again.
-    /// So a chain's only producer never gets one (a set is never
-    /// empty), and a producer of the first block, which has none, gets
-    /// one only that way.
+    /// So a chain's only producer keeps what it has, a key or none (a
+    /// set is never empty), and so does a producer of the first block
+    /// until it leaves: that block seats the finality key an account
+    /// registered in it, and no other.
+    ///
+    /// The seat is asked first, before the key is looked at: a seated
+    /// account that sends the key it already has is refused like any
+    /// other, though nothing would change.
     #[action]
     fn regFinality(finality: Option<Claim>, proof: Vec<u8>) {
         unimplemented!();
@@ -483,7 +493,10 @@ mod service {
     ///
     /// Refused: where the sender's registration has no proven key, or
     /// its key is the key in force; while a change of consensus is
-    /// pending; and within a day of the last key the sender took.
+    /// pending; and within a day of the last key the sender took. The
+    /// refusal for a pending change is the node's and comes last, when
+    /// the set is asked for: where another of these also holds, that
+    /// one is the refusal the sender gets.
     #[action]
     fn takeKey() {
         unimplemented!();

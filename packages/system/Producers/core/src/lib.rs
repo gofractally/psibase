@@ -192,11 +192,16 @@ pub fn fingerprint_text(id: &[u8; 32]) -> String {
 /// votes go to the producers in force when the event is emitted, and
 /// for an `Admit` to the candidate it names.
 ///
-/// "Public" is whoever the node lets subscribe. A node whose admin has
-/// switched its identity gate off sends the public events to anybody
-/// who reaches it, signed in or not, while the query service answers
-/// no signed-out asker on any node. That is meant: such a node serves
-/// everybody.
+/// "Public" is whoever the node lets subscribe. A node whose identity
+/// gate is off (its admin switched it off, or it is a test node:
+/// `identityGate`, packages/local/XHttp/src/XHttp.cpp) lets a socket
+/// with no account subscribe (`mayRead`,
+/// packages/local/XEvents/src/XEvents.cpp), and a public event goes
+/// to every filter of its service, whoever the filter's user is
+/// (`wants`, rust/node/psinode-native/src/ui_events.rs). So such a
+/// node sends the public events to anybody who reaches it, while the
+/// query service answers no signed-out asker on any node. That is
+/// meant: such a node serves everybody.
 ///
 /// NOT TOLD: the moment a decided set takes over. That is the node's
 /// act, at the first block after block `Decided::block` is final; no

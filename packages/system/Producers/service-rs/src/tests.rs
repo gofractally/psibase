@@ -61,7 +61,7 @@ const NOT_A_PRODUCER: &str = "only a producer in force";
 // service turns a line that expects this text: the rule is held by the
 // node's own test
 // `a_block_asked_for_producers_and_a_verify_service_announces_the_producers`
-// (rust/node/psinode-native/tests/replaced_change.rs:505), which goes
+// (rust/node/psinode-native/tests/replaced_change.rs), which goes
 // red with the node's check taken out. The lines that expect it stay
 // here as what the chain does.
 const PENDING: &str = "a change of consensus is pending";
@@ -4551,7 +4551,7 @@ fn no_two_seats_have_one_key(chain: psibase::Chain) -> Result<(), psibase::Error
 /// does not write it a second time, so no fault planted in the service
 /// turns that step: the rule is held by the node's own test
 /// `the_writes_of_a_service_that_would_change_both`
-/// (rust/node/psinode-native/tests/replaced_change.rs:673), which goes
+/// (rust/node/psinode-native/tests/replaced_change.rs), which goes
 /// red with the node's check taken out. The step stays here as what
 /// the chain does, and with it what the client is told: that what it
 /// sent is refused, which the service's own refusal used to say and

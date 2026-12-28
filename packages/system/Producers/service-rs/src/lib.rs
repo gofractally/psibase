@@ -1016,13 +1016,14 @@ pub mod service {
         }
         table.put(&candidate).unwrap();
         say_candidate(&candidate);
-        // WHAT IS VOTED IS WHAT IS SEATED. The producers vote on an
-        // account, and its seat is its registration as it is when the
-        // last yes is counted. Another key, or none in place of one, is
-        // another seat than the one the votes so far were given for: an
-        // open decision to admit the sender has nothing to decide, as
-        // when it leaves. (Another address under the same key is the
-        // same seat.)
+        // IN AN ADMISSION, WHAT IS VOTED IS WHAT IS SEATED. The yes
+        // given so far to admit an account was given to its seat as it
+        // was registered then. Another key, or none in place of one, is
+        // another seat: an open decision to admit the sender has
+        // nothing to decide, as when it leaves. (Another address under
+        // the same key is the same seat. A `Set` is the other rule and
+        // is not ended here: it seats what is registered when its last
+        // yes is counted. The two are told side by side at `Change`.)
         if existing.is_some_and(|was| was.claim != candidate.claim) {
             void_admission(sender);
         }
@@ -1054,11 +1055,14 @@ pub mod service {
     // leaving the set and being admitted again, and by nothing else.
     //
     // TWO LIMITS FOLLOW, and are accepted as they are:
-    //  - A chain's only producer never gets a finality key: it cannot
-    //    leave the set, because a set is never empty.
-    //  - A producer of the first block has none (the first block seats
-    //    only what an account has registered, and none has), and gets one
-    //    only by leaving the set and being admitted again.
+    //  - A chain's only producer cannot change its finality key, and
+    //    with none gets none: it cannot leave the set, because a set is
+    //    never empty.
+    //  - A producer of the first block keeps what that block seated it
+    //    with (the first block seats the finality key an account
+    //    registered in it, and no other): it changes it, or gets one
+    //    where it has none, only by leaving the set and being admitted
+    //    again.
     // No block is proved final by these keys today: no action and no
     // first block sets a service for aggregate finality. If that ever
     // gets a road, these two limits are what it has to take up first.
@@ -1130,10 +1134,11 @@ pub mod service {
         candidate.finality = finality;
         table.put(&candidate).unwrap();
         say_candidate(&candidate);
-        // WHAT IS VOTED IS WHAT IS SEATED, for this key as for the key
-        // that signs blocks (`regCandidate`): the yes given so far was
-        // given to the seat with the finality key it had then, and a
-        // candidate that changed it voids its own open admission.
+        // IN AN ADMISSION, WHAT IS VOTED IS WHAT IS SEATED, for this key
+        // as for the key that signs blocks (`regCandidate`): the yes
+        // given so far was given to the seat with the finality key it
+        // had then, and a candidate that changed it voids its own open
+        // admission (and no `Set`: that is the other rule).
         void_admission(sender);
     }
 

@@ -4281,7 +4281,8 @@ fn chain_of_finality_keys(name: &str) -> Chain {
         |_| {},
     );
     accounts_to_seat(&mut chain, &["alice", "bob", "carol"]);
-    // (a seat's key names a checker the chain has: `check_change`)
+    // (a seat's key names a checker the chain has, or the node
+    // refuses the set at the put of the status row)
     assert!(status(&chain)
         .consensus
         .current
