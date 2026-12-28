@@ -130,6 +130,7 @@ const render = async () => {
     const record = await recordHere();
     const said = vaultPageWords(opensByKey(record));
     const words = state === "locked" ? { ...WORDS.locked, ...said.locked } : WORDS[state];
+    // (The page's file has no words for this note: it is set here before its form is ever shown.)
     $("backup-note").textContent = said.backupNote;
     // THE FORM A BACKUP FILE IS GIVEN ON says what the file does here: it opens the vault that is kept in this
     // browser, or brings one back where there is none (opened-with-words.ts `fileForm`). The page's file has no words
@@ -137,9 +138,9 @@ const render = async () => {
     const fileForm = said.fileForm(state !== "none");
     $("restore-note").textContent = fileForm.note;
     $("restore-act").textContent = fileForm.act;
+    // (The page's file has these two too, as they are said of a passkey: the list is on the screen before this script
+    // has run. A test holds each equal to the file's.)
     $("opened-with").textContent = said.openedWith;
-    // (The page's file has this sentence too, as it is said of a passkey: the list is on the screen before this script
-    // has run. A test holds the two equal.)
     $("lost").textContent = said.lost;
     $("state").hidden = false;
     $("state").dataset.state = state;

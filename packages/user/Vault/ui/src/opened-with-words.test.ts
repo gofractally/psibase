@@ -212,6 +212,10 @@ describe("the vault's own page gives a backup file a form, and offers it for a l
         const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
         expect(/<li id="lost">([^<]*)<\/li>/.exec(html)?.[1]).toBe(page(false).lost);
     });
+    it("THE WORD OF THAT LIST FOR WHAT UNLOCKS THE KEYS, WHICH THE SCRIPT SETS TOO (index.html `opened-with`), IS ON THE SCREEN BEFORE THE SCRIPT HAS RUN: the page's file has it as it is said of a passkey", () => {
+        const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+        expect(/<span id="opened-with">([^<]*)<\/span>/.exec(html)?.[1]).toBe(page(false).openedWith);
+    });
 });
 
 describe("what is said of a backup file that is given on the vault's own page: each fault in a sentence of its own", () => {
