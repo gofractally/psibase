@@ -33,6 +33,7 @@
 #include <services/user/Sites.hpp>
 
 #include <services/system/BillingInterface.hpp>
+#include <services/test/Nest.hpp>
 
 using namespace psibase;
 using namespace SystemService;
@@ -7598,6 +7599,140 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
       const auto unnamed = seen();
       CHECK(!unnamed.started);
    }
+}
+
+// THE END NAMES THE SERVICES THAT RAN (gofractally/psibase#3275;
+// doc/consensus/service-count.md, "What a privileged service is told").
+// Transact asks the node once, at the end of a transaction and only where
+// a billing service is named, for the accounts the transaction's execution
+// has called, and hands the answer on in `calledServices` of the end's
+// record: each service whose code ran in the transaction, once, the
+// lowest number first. Nothing is written for it and nothing is kept.
+// (The billing service of the package set takes the list and does nothing
+// with it.)
+//
+// The chain is the default one, so the list is read from the call of
+// `endTransaction` at `vserver` in a transaction's trace. The services of
+// the cases are `nest` and `nesta`, the same code at two accounts
+// (services/test/Nest.hpp): with a width of 1, `nest(n)` at `nest` calls
+// `nesta` where n is not 0, and `nesta` calls itself down to `nest(0)`.
+//
+// WHAT THESE CASES DO NOT HOLD: the whole list. A chain of the packages
+// runs services a case here does not name (the first sender's auth
+// service, `db`), and they are in the list too: the cases hold the order,
+// that no name is there twice, and the names they know of. The node tests
+// of the Rust form hold the whole list, on a chain they build:
+// `the_end_names_every_service_that_ran_a_nested_call_among_them` and
+// `the_end_names_a_service_called_twice_once`
+// (rust/node/psinode-native/tests/system_services.rs). That the node is
+// not asked where no billing service is named is shown nowhere: a host
+// call leaves no trace.
+namespace
+{
+   // The list of called services that the `endTransaction` of a
+   // transaction's trace handed `vserver`
+   std::vector<AccountNumber> toldToHaveRun(const TransactionTrace& trace)
+   {
+      for (const auto& action : trace.actionTraces)
+         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"endTransaction"}))
+            return std::get<0>(psio::from_pssz<std::tuple<TransactionUsage>>(call->action.rawData))
+                .calledServices;
+      FAIL("no endTransaction in the trace");
+      return {};
+   }
+
+   // Each name once, the lowest number first
+   bool lowestFirst(const std::vector<AccountNumber>& names)
+   {
+      for (std::size_t i = 1; i < names.size(); ++i)
+         if (!(names[i - 1].value < names[i].value))
+            return false;
+      return true;
+   }
+
+   // How many calls of `service` a trace holds
+   std::size_t callsOf(const ActionTrace& action, AccountNumber service)
+   {
+      std::size_t count = action.action.service == service ? 1 : 0;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            count += callsOf(*below, service);
+      return count;
+   }
+   std::size_t callsOf(const TransactionTrace& trace, AccountNumber service)
+   {
+      std::size_t count = 0;
+      for (const auto& action : trace.actionTraces)
+         count += callsOf(action, service);
+      return count;
+   }
+}  // namespace
+
+TEST_CASE("The end names every service that ran, a nested call among them")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   t.addService(Nest::service, "Nest.wasm");
+   t.addService(Nest::peer(0), "Nest.wasm");
+   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
+
+   // alice's action goes to `nest`, which calls `nesta`: both are named,
+   // the one alice never named among them
+   auto nested = t.pushTransaction(
+       t.makeTransaction({transactor<Nest>{alice, Nest::service}.nest(1, false, false, 1)}));
+   INFO("nested: " << nested.error.value_or("no error"));
+   REQUIRE(!nested.error);
+   CHECK(callsOf(nested, Nest::peer(0)) == 1);
+   const auto ran = toldToHaveRun(nested);
+   CHECK(lowestFirst(ran));
+   CHECK(ran.size() <= maxCalledServices);
+   for (auto account : {Transact::service, Accounts::service, VirtualServer::service, Nest::service,
+                        Nest::peer(0)})
+   {
+      INFO(account.str());
+      CHECK(std::ranges::count(ran, account) == 1);
+   }
+
+   // The next transaction of the same block calls neither: a count starts
+   // with its execution
+   auto plain = t.pushTransaction(
+       t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(alice)}));
+   INFO("plain: " << plain.error.value_or("no error"));
+   REQUIRE(!plain.error);
+   const auto without = toldToHaveRun(plain);
+   CHECK(lowestFirst(without));
+   for (auto account : {Transact::service, Accounts::service, VirtualServer::service})
+   {
+      INFO(account.str());
+      CHECK(std::ranges::count(without, account) == 1);
+   }
+   CHECK(std::ranges::count(without, Nest::service) == 0);
+   CHECK(std::ranges::count(without, Nest::peer(0)) == 0);
+}
+
+TEST_CASE("The end names a service called twice once")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   t.addService(Nest::service, "Nest.wasm");
+   t.addService(Nest::peer(0), "Nest.wasm");
+   REQUIRE(t.from(alice).to<Transact>().getBillingService().returnVal() == VirtualServer::service);
+
+   // Two root actions go to `nest`. In each, `nest` calls `nesta`, which
+   // calls itself once: `nest` ran twice and `nesta` four times, and each
+   // is in the list once
+   auto twice = t.pushTransaction(
+       t.makeTransaction({transactor<Nest>{alice, Nest::service}.nest(2, false, false, 1),
+                          transactor<Nest>{alice, Nest::service}.nest(2, false, false, 1)}));
+   INFO("twice: " << twice.error.value_or("no error"));
+   REQUIRE(!twice.error);
+   // (what is looked for is in the trace)
+   CHECK(callsOf(twice, Nest::service) == 2);
+   CHECK(callsOf(twice, Nest::peer(0)) == 4);
+   const auto ran = toldToHaveRun(twice);
+   CHECK(lowestFirst(ran));
+   CHECK(std::ranges::count(ran, Nest::service) == 1);
+   CHECK(std::ranges::count(ran, Nest::peer(0)) == 1);
 }
 
 // WHAT A GATEWAY TELLS TRANSACT (`checkFirstAuth`, `execTrx`). A node runs

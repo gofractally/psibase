@@ -178,9 +178,8 @@ namespace SystemService
       /// once, the lowest number first: the node's own count
       /// (`getCalledServices`), which is the same on every node. Transact
       /// and the billing service are among them like any other, where they
-      /// ran. At most maxCalledServices. (HANDED EMPTY TODAY: Transact does
-      /// not ask the node yet. The member is here from the first shape so
-      /// that asking changes no record.)
+      /// ran. At most maxCalledServices. Transact asks the node once, at
+      /// the end of a transaction, and keeps nothing of it.
       std::vector<psibase::AccountNumber> calledServices;
 
       PSIO_REFLECT(TransactionUsage,

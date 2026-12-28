@@ -6998,15 +6998,6 @@ fn the_two_calls_and_no_other_reach_the_billing_service() {
     assert_eq!(calls_of(&trace, "cpu-limit"), methods(&["getCpuTime"]));
     assert_eq!(calls_of(&start, "vserver"), Vec::new());
     assert_eq!(calls_of(&trace, "vserver"), Vec::new());
-    // THE LIST OF THE SERVICES THAT RAN IS HANDED EMPTY: the member is
-    // in the record, and the node is not asked for it yet (a module that
-    // imports that host function loads only on a node program that has
-    // it: gofractally/psibase#3275).
-    assert_eq!(
-        ends_of(&trace, "biller")[0].calledServices,
-        Vec::new(),
-        "the services that ran: not asked of the node yet"
-    );
 
     // Set to another account, the next transaction's calls go there.
     assert_eq!(
@@ -7618,6 +7609,13 @@ fn what_is_stored_up_to_the_return_of_the_start_is_not_told() {
     });
     assert_eq!(ended.len(), 1, "one end");
     assert_eq!(ended[0].cpuNs, 0, "nobody is billed for the run");
+    for ran in ["transact", "accounts", "biller"] {
+        assert!(
+            ended[0].calledServices.contains(&account(ran)),
+            "{ran} ran: {:?}",
+            ended[0].calledServices
+        );
+    }
     let by_action = &ended[0].storedByAction;
     // The set, bob's account, `finishBoot`
     assert_eq!(by_action.len(), 3);
@@ -8953,6 +8951,154 @@ fn the_save_of_the_event_tree_is_last_and_what_it_stores_is_told_with_the_next_e
     );
     assert_eq!(start_bytes(&chain), None, "told once");
     assert_eq!(row_size(&chain, &tree), Some(200));
+}
+
+// THE END NAMES THE SERVICES THAT RAN (gofractally/psibase#3275;
+// doc/consensus/service-count.md, "What a privileged service is told").
+// Transact asks the node once, at the end of a transaction and only where
+// a billing service is named, for the accounts the transaction's
+// execution has called, and hands the answer on in `calledServices` of
+// the end's record: each service whose code ran in the transaction, once,
+// the lowest number first. Nothing is written for it and nothing is kept.
+// (A billing service of the package set takes the list and does nothing
+// with it.)
+//
+// What these tests show and what they do not: the list handed to a
+// stand-in billing service, read from the trace, against the services
+// that ran, which the test knows because it built the chain. THAT THE
+// NODE IS NOT ASKED WHERE NO BILLING SERVICE IS NAMED IS NOT SHOWN: a
+// host call leaves no trace. It is held by reading
+// (`process_transaction`: the call stands inside the branch of a named
+// service).
+
+/// A service that calls `service` this many times, one call after the
+/// other, as itself and with no flag, whenever it is called.
+fn calls_on(service: &str, times: u32) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  ;; (the packed empty argument list)
+  (data (i32.const 0) "\00")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64) (param $me i64) (param i64 i32 i32)
+    (local $left i32)
+    (local.set $left (i32.const {times}))
+    (loop $again
+      (drop (call $call (local.get $me) (i64.const {service}) (i64.const {method})
+        (i32.const 0) (i32.const 1) (i64.const 0) (i32.const 512) (i32.const 256)))
+      (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+      (br_if $again (local.get $left)))))"#,
+        service = account(service).value as i64,
+        method = MethodNumber::from("run").value as i64,
+    ))
+    .unwrap()
+}
+
+/// A chain that bills (`biller`, which takes every call), with `outer`,
+/// which calls `inner` `times` times; `inner`, which does nothing; and
+/// `bystander`, which nobody calls.
+fn chain_of_nested_services(name: &str, times: u32) -> Chain {
+    let more = vec![
+        ("biller", 0, takes_every_call()),
+        ("outer", 0, calls_on("inner", times)),
+        ("inner", 0, answers(None)),
+        ("bystander", 0, answers(None)),
+    ];
+    chain_with_billers(name, more, Some("biller"))
+}
+
+/// The one list of called services that the one end of a transaction's
+/// trace handed `biller`.
+fn told_to_have_run(trace: &psibase::TransactionTrace) -> Vec<AccountNumber> {
+    let mut ended = ends_of(trace, "biller");
+    assert_eq!(ended.len(), 1, "one end");
+    ended.remove(0).calledServices
+}
+
+/// These names as the node tells them: each once, the lowest number first.
+fn lowest_first(names: &[&str]) -> Vec<AccountNumber> {
+    let mut accounts: Vec<AccountNumber> = names.iter().map(|name| account(name)).collect();
+    accounts.sort_by_key(|account| account.value);
+    accounts.dedup();
+    accounts
+}
+
+/// What runs in every transaction of alice's on these chains, whatever
+/// its action: `transact`; `accounts`, which is asked for her auth
+/// service; that auth service; and the billing service, in its start.
+const RAN_IN_EVERY_TRANSACTION: [&str; 4] = ["transact", "accounts", "auth-any", "biller"];
+
+// A NESTED CALL: alice's action goes to `outer`, which calls `inner`.
+// Both are named, the one alice never named among them; `bystander` is
+// not; and the transaction that calls neither names neither.
+// FAULTS this fails from: no list handed; the services of the root
+// actions only (`inner` would be missing); every account that has code;
+// the list of an earlier transaction of the block carried on.
+#[test]
+fn the_end_names_every_service_that_ran_a_nested_call_among_them() {
+    let mut chain = chain_of_nested_services("billing-called-nested", 1);
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let nested = action("alice", "outer", "run", Vec::new());
+    let (trace, result) =
+        bc.push_transaction(signed(tapos_of(&chain, 5), vec![nested]), true, true);
+    assert_eq!(result.map_err(|e| e.what()), Ok(()));
+    let mut ran = RAN_IN_EVERY_TRANSACTION.to_vec();
+    ran.extend(["outer", "inner"]);
+    assert_eq!(told_to_have_run(&trace), lowest_first(&ran));
+    // (what is looked for is in the trace: `outer` called `inner`)
+    assert_eq!(
+        callers_of(&trace, "inner"),
+        vec![(account("outer"), MethodNumber::from("run"))]
+    );
+
+    // THE NEXT TRANSACTION OF THE SAME BLOCK calls neither: a count
+    // starts with its execution.
+    let (trace, result) =
+        bc.push_transaction(signed(tapos_of(&chain, 6), vec![alice_asks()]), true, true);
+    assert_eq!(result.map_err(|e| e.what()), Ok(()));
+    chain.finish(bc);
+    assert_eq!(
+        told_to_have_run(&trace),
+        lowest_first(&RAN_IN_EVERY_TRANSACTION)
+    );
+}
+
+// A SERVICE CALLED TWICE IS NAMED ONCE: `outer` calls `inner` twice, and
+// the transaction has two root actions that go to `outer`, and a third
+// straight to `inner`: `inner` ran five times and `outer` twice, and each
+// is in the list once.
+// FAULTS this fails from: a name for every call (the list would be the
+// trace over again, and could pass 64 names in an ordinary transaction);
+// a name for every root action.
+#[test]
+fn the_end_names_a_service_called_twice_once() {
+    let mut chain = chain_of_nested_services("billing-called-twice", 2);
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let actions = vec![
+        action("alice", "outer", "run", Vec::new()),
+        action("alice", "outer", "run", Vec::new()),
+        action("alice", "inner", "run", Vec::new()),
+    ];
+    let (trace, result) = bc.push_transaction(signed(tapos_of(&chain, 5), actions), true, true);
+    assert_eq!(result.map_err(|e| e.what()), Ok(()));
+    chain.finish(bc);
+    // (what is looked for is in the trace: five calls of `inner`)
+    assert_eq!(calls_of(&trace, "inner").len(), 5);
+    assert_eq!(calls_of(&trace, "outer").len(), 2);
+    let mut ran = RAN_IN_EVERY_TRANSACTION.to_vec();
+    ran.extend(["outer", "inner"]);
+    let told = told_to_have_run(&trace);
+    assert_eq!(told, lowest_first(&ran));
+    assert_eq!(
+        told.iter()
+            .filter(|name| **name == account("inner"))
+            .count(),
+        1
+    );
 }
 
 // THE START'S RECORD: WHO, THE SIZE, AND THE BLOCK. `startTransaction` is

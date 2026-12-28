@@ -39,8 +39,7 @@
 //! 3. `endTransaction(usage)`. THE SETTLEMENT, once at the end of a
 //!    transaction, after its last action and the callbacks: the time the
 //!    run took, what each root action stored, in order, what the system
-//!    stored on its own account, and the services that ran (that list
-//!    is handed empty today: `transact` does not ask the node yet). In a
+//!    stored on its own account, and the services that ran. In a
 //!    transaction of several actions that names the service,
 //!    `storedByAction` has an entry for the root action that named it
 //!    and for each one after it, and `cpuNs` is 0: the clock is read,
@@ -362,9 +361,8 @@ pub struct TransactionUsage {
     /// once, the lowest number first: the node's own count
     /// (`getCalledServices`), which is the same on every node. `transact`
     /// and the billing service are among them like any other, where they
-    /// ran. At most [`MAX_CALLED_SERVICES`]. (HANDED EMPTY TODAY:
-    /// `transact` does not ask the node yet. The member is here from the
-    /// first shape so that asking changes no record.)
+    /// ran. At most [`MAX_CALLED_SERVICES`]. `transact` asks the node
+    /// once, at the end of a transaction, and keeps nothing of it.
     #[psio(max = 64)]
     pub calledServices: Vec<AccountNumber>,
 }

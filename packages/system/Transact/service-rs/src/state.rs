@@ -1125,12 +1125,14 @@ pub fn process_transaction(
         let reading = kv_get_storage_usage();
         add(&mut system_stored, since(reading, closed_at));
         add(&mut system_stored, untold);
-        // THE SERVICES THAT RAN are a member of the record
-        // (`calledServices`), and it is handed EMPTY: the node is not
-        // asked here yet. (It is asked from a later change on, which
-        // needs the host function in every node program that runs this
-        // service: gofractally/psibase#3275.)
-        let called: Vec<AccountNumber> = Vec::new();
+        // THE SERVICES THAT RAN: the node's own count of the accounts
+        // this execution has called so far (gofractally/psibase#3275),
+        // asked ONCE a transaction and only here, where a billing service
+        // is named. Nothing is written for it and nothing is kept. (Each
+        // service whose code ran in the transaction's own run mode, once:
+        // this one, the auth services and the billing service's start
+        // among them. What the end itself calls is not in it.)
+        let called = get_called_services();
         // THE CLOCK, only where this same service was started in this
         // transaction: where it was not, nobody is billed for the run,
         // the clock is not read, and no answer of it is recorded in the

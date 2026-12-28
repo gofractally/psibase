@@ -331,6 +331,35 @@ namespace SystemService
       {
          Transact::Tables(Transact::service).open<StartBytesTable>().erase({});
       }
+
+      // THE SERVICES THAT RAN in the transaction so far, as the node
+      // tells a privileged service (`getCalledServices`,
+      // gofractally/psibase#3275): each once, the lowest number first, at
+      // most 64. One host call; nothing is stored. Asked once, at the end
+      // of a transaction, and only where a billing service is named: it is
+      // a member of the record `endTransaction` is handed.
+      std::vector<AccountNumber> calledServices()
+      {
+         // (8 bytes a name, at most 64 names)
+         char                       bytes[512];
+         auto                       size = raw::getCalledServices(bytes, sizeof(bytes));
+         std::vector<AccountNumber> names;
+         if (size <= 0)
+            return names;
+         auto count = static_cast<std::size_t>(size) / 8;
+         if (count > sizeof(bytes) / 8)
+            count = sizeof(bytes) / 8;
+         names.reserve(count);
+         for (std::size_t i = 0; i < count; ++i)
+         {
+            std::uint64_t number = 0;
+            for (std::size_t byte = 0; byte < 8; ++byte)
+               number |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[8 * i + byte]))
+                         << (8 * byte);
+            names.push_back(AccountNumber{number});
+         }
+         return names;
+      }
    }  // namespace
 
    void Transact::startBoot(psio::pssz_view<std::vector<Checksum256>> bootTransactions)
@@ -1780,12 +1809,14 @@ namespace SystemService
          const auto reading = getStorageUsage();
          add(stored.system, since(reading, closedAt));
          add(stored.system, untold);
-         // THE SERVICES THAT RAN are a member of the record
-         // (`calledServices`), and it is handed EMPTY: the node is not
-         // asked here yet. (It is asked from a later change on, which
-         // needs the host function in every node program that runs this
-         // service: gofractally/psibase#3275.)
-         std::vector<AccountNumber> called;
+         // THE SERVICES THAT RAN: the node's own count of the accounts
+         // this execution has called so far (gofractally/psibase#3275),
+         // asked ONCE a transaction and only here, where a billing service
+         // is named. Nothing is written for it and nothing is kept. (Each
+         // service whose code ran in the transaction's own run mode, once:
+         // this one, the auth services and the billing service's start
+         // among them. What the end itself calls is not in it.)
+         auto called = calledServices();
          // THE CLOCK, only where this same service was started in this
          // transaction: where it was not, nobody is billed for the run,
          // the clock is not read, and no answer of it is recorded in the
