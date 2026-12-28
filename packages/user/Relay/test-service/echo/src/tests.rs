@@ -626,7 +626,10 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     // is given.
     let mut altered = true_events.clone();
     altered.leaves[0] = message_leaf(&record.toChain, seq, b"forged");
-    let digests = || vec![proofs[0].0.to_claim(), proofs[1].0.to_claim()];
+    // A relay claim names the code this chain's `verify-rly` holds, by
+    // its hash.
+    let checker = b.relay_checker();
+    let digests = || b.relay_claims(&proofs);
     let honest = |at: usize| relay_core::ClaimProof::pack(&proofs[at].0, &proofs[at].1);
     refused(
         b.post_raw(
@@ -642,14 +645,14 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     // THE DIGEST IS OF THE VARIANT, not of the bare claim: a transaction
     // whose claim is the hash of the claim's own bytes proves nothing.
     let bare = Claim {
-        service: relay_core::VERIFY_RELAY,
+        verifier: checker,
         rawData: psibase::sha256(&psio::to_pssz(&true_checkpoint))
             .to_vec()
             .into(),
     };
     refused(
         b.post_raw(
-            vec![bare, proofs[1].0.to_claim()],
+            vec![bare, proofs[1].0.to_claim(&checker)],
             vec![honest(0), honest(1)],
             vec![action.clone()],
         ),
@@ -657,12 +660,12 @@ fn what_is_not_proven_is_refused(_chain: psibase::Chain) -> Result<(), psibase::
     );
     // The claim's bytes themselves: not a digest.
     let whole = Claim {
-        service: relay_core::VERIFY_RELAY,
+        verifier: checker,
         rawData: psio::to_pssz(&proofs[0].0).into(),
     };
     refused(
         b.post_raw(
-            vec![whole, proofs[1].0.to_claim()],
+            vec![whole, proofs[1].0.to_claim(&checker)],
             vec![honest(0), honest(1)],
             vec![action.clone()],
         ),
@@ -2169,7 +2172,7 @@ fn a_proof_is_beside_the_transaction_not_in_it(
     let mut trx = Transaction {
         tapos: Default::default(),
         actions: actions.clone(),
-        claims: proofs.iter().map(|(claim, _)| claim.to_claim()).collect(),
+        claims: b.relay_claims(&proofs),
     };
     b.chain.fill_tapos(&mut trx, 2);
     let bare = b.chain.push(&SignedTransaction {
@@ -2303,14 +2306,19 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(
     );
     assert_eq!(received(&b).len(), 1);
 
-    // THE SAME 32 BYTES UNDER ANOTHER VERIFY SERVICE PROVE NOTHING. This
-    // chain's verify-k1 now accepts anything, so a claim that names it
-    // passes the node's check whatever its bytes and its proof are.
-    // Relay looks for its claim under verify-rly, and does not find it.
+    // THE SAME 32 BYTES UNDER OTHER VERIFY CODE PROVE NOTHING. This
+    // chain's verify-k1 now accepts anything, so a claim that names its
+    // code passes the node's check whatever its bytes and its proof are.
+    // Relay looks for its claim under the code verify-rly holds, and does
+    // not find it.
     let (proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
+    let other_code = b
+        .chain
+        .code_hash_of(verify_k1)
+        .expect("verify-k1 holds code on this chain");
     let under_another = |claim: &RelayClaim| Claim {
-        service: verify_k1,
-        rawData: claim.to_claim().rawData,
+        verifier: other_code,
+        rawData: claim.digest().to_vec().into(),
     };
     refused(
         b.post_raw(
@@ -3507,7 +3515,7 @@ fn the_producers_authority_follows_the_producers_account(
     let held = &chain.account_key;
     let block = &chain.key;
     let own = Key::account(77);
-    assert_ne!(held.claim(), block.claim());
+    assert_ne!(held.public(), block.public());
     chain.new_account(ALICE).unwrap();
     let auth_of = |account: AccountNumber| {
         accounts::Wrapper::push_from(&chain.chain, ALICE)
@@ -3519,7 +3527,7 @@ fn the_producers_authority_follows_the_producers_account(
     assert_eq!(auth_of(psibase::FOUNDER_KEY_ACCOUNT), auth_sig::SERVICE);
     assert_eq!(
         chain.status().consensus.current.data.producers()[0].auth,
-        block.claim()
+        block.claim(&chain.chain)
     );
 
     // An act of the chain's own, a new one each time.
@@ -3548,7 +3556,7 @@ fn the_producers_authority_follows_the_producers_account(
     refused(act(&[&own]), unauthorized);
 
     // The hand-over, in one transaction
-    let own_key = psibase::AnyPublicKey { key: own.claim() };
+    let own_key = psibase::AnyPublicKey { key: own.at_rest() };
     chain
         .push_signed(
             vec![
@@ -3619,7 +3627,7 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
     use psibase::services::auth_sig;
     use relay_testing::PRODUCER;
     let own = Key::account(79);
-    let own_key = psibase::AnyPublicKey { key: own.claim() };
+    let own_key = psibase::AnyPublicKey { key: own.at_rest() };
     // THE SAME TRANSACTION RETIRES THE ACCOUNT THAT HELD THE BOOTSTRAP KEY
     // (`fndrkey`): put on auth-none, which authorizes nothing, as its own
     // last act. It owned the producer's account and nothing else that is
