@@ -76,7 +76,12 @@ def asking():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'check-default-build.py')
     spec = importlib.util.spec_from_file_location('check_default_build', path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # (nothing is written beside it: a check leaves the tree as it was)
+    kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = kept
     return module
 
 

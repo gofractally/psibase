@@ -59,7 +59,12 @@ def the_check():
     path = os.path.join(HERE, '..', 'check-service-forms.py')
     spec = importlib.util.spec_from_file_location('check_service_forms', path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # (nothing is written beside it: a test leaves the tree as it was)
+    kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = kept
     return module
 
 
