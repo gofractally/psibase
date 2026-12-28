@@ -187,10 +187,14 @@ namespace psibase
       }
 
       // Whether `key` is a key of the table of failed events of an events
-      // database (psibase/indexRequests.hpp)
+      // database (psibase/indexRequests.hpp). The write-only database is
+      // one of them: it is the events database of index thread 0, the
+      // history index, which takes no index request and so has no row of
+      // the table. (The Rust node: DbId::events_thread, which answers 0
+      // for it.)
       bool inFailedEventsTable(DbId db, std::span<const char> key)
       {
-         if (!eventsThread(db))
+         if (db != DbId::writeOnly && !eventsThread(db))
             return false;
          auto table = psio::to_key(failedIndexEventPrefix());
          return key.size() >= table.size() && !std::memcmp(key.data(), table.data(), table.size());
