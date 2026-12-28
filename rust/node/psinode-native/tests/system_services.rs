@@ -11881,6 +11881,97 @@ fn auth_multi_makes_no_numbered_name_of_its_own() {
     assert_eq!(members, Some(vec![Some(account("alice"))]));
 }
 
+const AUTH_DYN_WASM: &[u8] = include_bytes!("data/auth-dyn-service.wasm");
+
+/// `auth-dyn`'s `Management`, member for member as the service declares
+/// it: it packs the same.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct DynManagement {
+    account: AccountNumber,
+    manager: AccountNumber,
+}
+
+/// Who `auth-dyn` keeps as the manager of this account
+fn dyn_manager(chain: &Chain, name: &str) -> Option<AccountNumber> {
+    let mut at = psio::to_key(&(account("auth-dyn"), 0u16, 0u8));
+    at.extend_from_slice(&psio::to_key(&account(name)));
+    chain
+        .block()
+        .db
+        .kv_get_raw(DbId::Service, &at)
+        .unwrap()
+        .map(|row| psio::from_pssz::<DynManagement>(&row.to_vec()).unwrap())
+        .map(|kept| kept.manager)
+}
+
+// auth-dyn. FAULT (before this change): any account had `auth-dyn` make a
+// numbered name of `auth-dyn` with the asker as its manager. (Its query
+// service, `auth-dyn+1`, is an account of `auth-delg` that is made with
+// the service's package: not through this action. So the rule is
+// auth-sig's: refused first, whoever asks.)
+#[test]
+fn auth_dyn_makes_no_numbered_name_of_its_own() {
+    const WORDS: &str = "Subaccounts can only be created by the primary account";
+    let services = vec![("auth-dyn", 0, AUTH_DYN_WASM.to_vec())];
+    let mut chain =
+        Chain::with_services("auth-dyn-numbered", transact_wasm(), true, services, |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let new = |name: &str| {
+                let arguments = psio::to_pssz(&(
+                    account(name),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                ));
+                action("accounts", "accounts", "newAccount", arguments)
+            };
+            push(
+                bc,
+                boot,
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    new("alice"),
+                    new("bob"),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ],
+            )
+            .unwrap();
+        });
+    let asked = |chain: &mut Chain, sender: &str, name: &str| {
+        let arguments = psio::to_pssz(&(account(name),));
+        chain.call_started(sender, "auth-dyn", "newAccount", arguments)
+    };
+    for name in ["auth-dyn+1", "auth-dyn+2", "auth-dyn+255"] {
+        assert_eq!(account(name).base(), account("auth-dyn"));
+        assert!(account(name).is_subaccount());
+        for sender in ["alice", "bob"] {
+            // THE FAULT
+            refused_by("auth-dyn", asked(&mut chain, sender, name), WORDS);
+        }
+        assert_eq!(made_on(&mut chain, name), None, "{name}");
+        assert_eq!(dyn_manager(&chain, name), None, "{name}");
+    }
+
+    // A numbered name of ANOTHER account: refused by `accounts` in the
+    // same words, whoever asks, the base itself included (who asks
+    // `accounts` here is `auth-dyn`, not the base). No manager stays.
+    for sender in ["bob", "alice"] {
+        refused_by("accounts", asked(&mut chain, sender, "alice+1"), WORDS);
+        assert_eq!(made_on(&mut chain, "alice+1"), None);
+        assert_eq!(dyn_manager(&chain, "alice+1"), None);
+    }
+
+    // (and a name that is no numbered name is made as before: its
+    // manager is who asked)
+    const NEW: &str = "tendedone";
+    assert!(!account(NEW).is_hashed());
+    assert_eq!(asked(&mut chain, "alice", NEW), Ok(Vec::new()));
+    assert_eq!(made_on(&mut chain, NEW), Some(account("auth-dyn")));
+    assert_eq!(dyn_manager(&chain, NEW), Some(account("alice")));
+}
+
 // ---------------------------------------------------------------------
 // verify-bls: one key, several keys' sum, and the proof of possession.
 
