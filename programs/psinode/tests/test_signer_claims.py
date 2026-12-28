@@ -10,6 +10,12 @@
 # of checkers (doc/consensus/vectors/checkers.json). No key is made: the
 # key is a public key's bytes and a signature that is the digest it was
 # given, so that what was signed can be read back.
+#
+# And what the same library puts in a PRODUCER's claim (set_producers,
+# register_candidates): the hash that list gives for the checker account
+# of the key's type, for a key the node's call for its keys answered. There
+# the node is three more canned answers: the producers' query, the proof
+# of a key, and a record of the actions pushed.
 
 import hashlib
 import json
@@ -101,6 +107,106 @@ class Node(psinode.API):
         tapos = {"expiration": "2027-01-15T08:00:05Z", "flags": 0,
                  "refBlockIndex": HEAD['refBlockIndex'], "claimBudget": 0}
         return Transaction(tapos, [Action('alice', 'ink', 'foo', '0000')], [])
+
+
+class JsonReply(Reply):
+    def __init__(self, status_code, value):
+        super().__init__(status_code, json.dumps(value).encode(), 'application/json')
+    def json(self):
+        return json.loads(self.content)
+
+
+def seat(account, code=None, key=b''):
+    '''A producer as the producers' query answers it: bytes are lists of numbers; no key is 32 zero bytes and no bytes'''
+    return {'account': account, 'keyVerifier': list(code or bytes(32)), 'key': list(key)}
+
+
+class ProducersNode(Node):
+    '''A Node that answers the producers' query with the set it was given, proves the keys it holds, and keeps the actions pushed'''
+    # The members the query service's schema has for the set in force and
+    # a pending one (packages/system/Producers/query-service): a query
+    # that asks any other is refused, as the service refuses it
+    SCHEMA = {'network', 'bft', 'needed', 'maxProducers', 'producers', 'account', 'keyVerifier', 'keyId', 'key', 'pending', 'sinceBlock'}
+    def __init__(self, checkers, seats, holds=()):
+        super().__init__(checkers)
+        self.network = {'bft': False, 'needed': 1, 'producers': seats, 'pending': None}
+        self.holds = [key.hex() for key in holds]
+        self.proved = []
+        self.pushed = []
+    def ask_producers(self, query, token=None):
+        unknown = sorted(set(re.findall(r'[A-Za-z]+', query)) - self.SCHEMA)
+        if unknown:
+            raise psinode.GraphQLError({'errors': [{'message': 'the schema has no member %s' % ', '.join(unknown)}]})
+        return {'network': self.network}
+    def push_action(self, sender, service, method, data, keys=[]):
+        self.pushed.append((sender, service, method, data))
+        return len(self.pushed)
+    def request(self, method, path, service=None, **kw):
+        if (method, path, service) == ('POST', '/native/admin/keys/prove', 'x-admin'):
+            self.proved.append(kw['json'])
+            if kw['json']['claim']['rawData'] in self.holds:
+                return JsonReply(200, {'proof': 'aa55'})
+            return Reply(404, b'this node holds no key for that claim', 'text/plain')
+        return super().request(method, path, service, **kw)
+    def did(self, method):
+        return [sender for (sender, service, name, data) in self.pushed if (service, name) == ('producers', method)]
+
+
+class TestProducerClaims(unittest.TestCase):
+    K1 = spki(K1_ALGORITHM, b'\x02' + bytes(range(32)))
+    OTHER = spki(K1_ALGORITHM, b'\x03' + bytes(range(32)))
+    # A key as the node's call for its keys answers it: the word of its type, and the key
+    KEY = {'service': 'verify-k1', 'rawData': K1.hex()}
+
+    def test_a_candidates_claim_names_the_code_its_keys_checker_holds(self):
+        node = ProducersNode(bytes.fromhex(THREE['packed']), [seat('a')], holds=[self.K1])
+        node.set_producers(['a', {'name': 'b', 'auth': self.KEY}])
+        claim = {'verifier': K1_CODE.hex(), 'rawData': self.K1.hex()}
+        # The list was read from the node; the proof was asked for the claim
+        # formed with it, and the candidate registers with that claim
+        self.assertIn(('GET', '/common/checkers', None), node.asked)
+        self.assertEqual(node.proved, [{'account': 'b', 'claim': claim}])
+        self.assertIn(('b', 'producers', 'regCandidate', {'endpoint': '', 'claim': claim, 'proof': 'aa55'}), node.pushed)
+        self.assertEqual(node.pushed[-1], ('a', 'producers', 'propose', {'change': {'Set': {'bft': False, 'producers': ['a', 'b']}}}))
+
+        # The code named is what the list gives NOW for the account, whole
+        node = ProducersNode(entry('verify-k1', BR1_CODE), [seat('a')], holds=[self.K1])
+        node.set_producers(['a', {'name': 'b', 'auth': self.KEY}])
+        self.assertEqual(node.proved[0]['claim']['verifier'], BR1_CODE.hex())
+
+    def test_a_candidate_without_a_key_names_no_code(self):
+        node = ProducersNode(b'not a list', [seat('a')])
+        node.set_producers(['a', 'c'])
+        no_code = {'verifier': '00' * 32, 'rawData': ''}
+        self.assertIn(('c', 'producers', 'regCandidate', {'endpoint': '', 'claim': no_code, 'proof': ''}), node.pushed)
+        # and no list is asked for where no producer has a key
+        self.assertNotIn(('GET', '/common/checkers', None), node.asked)
+        self.assertEqual(node.proved, [])
+
+    def test_no_claim_without_the_hash(self):
+        '''A chain whose list has no entry for the key's type: no claim is formed any other way, and nothing is pushed'''
+        for checkers in (entry('verify-r1', R1_CODE), b''):
+            node = ProducersNode(checkers, [seat('a')], holds=[self.K1])
+            with self.assertRaisesRegex(Exception, r'this chain has no checker for that type of key \(its node lists no code for `verify-k1`\)'):
+                node.set_producers(['a', {'name': 'b', 'auth': self.KEY}])
+            self.assertEqual((node.proved, node.pushed), ([], []))
+
+    def test_a_seat_keeps_its_key_only_under_the_same_code(self):
+        '''A producer in force takes its key (takeKey) unless its seat has that key under the code the checker account holds now: all 32 bytes of the hash are compared'''
+        three = bytes.fromhex(THREE['packed'])
+        same = ProducersNode(three, [seat('a', K1_CODE, self.K1)], holds=[self.K1])
+        same.set_producers([{'name': 'a', 'auth': self.KEY}])
+        self.assertEqual(same.did('takeKey'), [])
+        # code whose hash begins as that one does, and is another
+        other_code = ProducersNode(three, [seat('a', BR1_CODE, self.K1)], holds=[self.K1])
+        other_code.set_producers([{'name': 'a', 'auth': self.KEY}])
+        self.assertEqual(other_code.did('takeKey'), ['a'])
+        other_key = ProducersNode(three, [seat('a', K1_CODE, self.OTHER)], holds=[self.K1])
+        other_key.set_producers([{'name': 'a', 'auth': self.KEY}])
+        self.assertEqual(other_key.did('takeKey'), ['a'])
+        no_key_yet = ProducersNode(three, [seat('a')], holds=[self.K1])
+        no_key_yet.set_producers([{'name': 'a', 'auth': self.KEY}])
+        self.assertEqual(no_key_yet.did('takeKey'), ['a'])
 
 
 class TestSignerClaims(unittest.TestCase):

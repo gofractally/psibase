@@ -465,6 +465,11 @@ STAGED_AND_WIDE = "the id is a staged upload's, and the 8 bytes are an account's
 REQUEST_AND_WIDE = "the id is a request's, and the 8 bytes are a token name's"
 KEY = ('a key at rest: `service` beside `rawData` names the type of a key, and no code '
        '(doc/consensus/claims-build.md, H.2)')
+KEY_ASKED = ("a key as the node's call for its keys takes and answers it (`/native/admin/keys`), and as "
+             "the library of the node's tests in Python is given a producer's key: `service` beside "
+             '`rawData`, and the word `verifier_for_key_type` gives, name the type of a key, and no code. '
+             'That library forms the claim, with the hash read on the chain '
+             '(doc/consensus/claims-build.md, H.9)')
 BEFORE = ('the case of a claim in the form before the whole hash, which every reader refuses: '
           'the vectors say the width that left, on purpose')
 WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
@@ -551,6 +556,9 @@ LISTED = together(
         rust/node/psinode-options/fixtures/config-check.json  "service": "verify-=18  service, then rawData=17
         rust/node/psinode-options/fixtures/config-corpus.json  "service": "verify-=30  service, then rawData=29
     ''', why=KEY),
+    listed(SET, 'none', STAYS, '''
+        programs/psinode/tests/test_signer_claims.py  "service": "verify-=1  service, then rawData=1
+    ''', why=KEY_ASKED),
     listed(SET, 'none', STAYS, '''
         tools/schema-docs/page/docs.js  code id=1
     ''', why=ELEMENT),
