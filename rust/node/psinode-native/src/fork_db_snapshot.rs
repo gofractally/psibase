@@ -281,8 +281,12 @@ pub fn replicated_chunk_count(database: &Database) -> Result<u64> {
 }
 
 /// The first chunk, in the order of the keys, that the state names in the
-/// replicated tier and whose bytes `database` does not have; none when it
-/// has them all.
+/// replicated tier and for which `database` has NO ROW of bytes; none when
+/// it has a row for each. It finds a row that is not there, not a row
+/// that is wrong: the bytes are not read. That is enough for a load, which
+/// held each row to its chunk as it came ([`check_named_write_only_row`]).
+/// Whoever must know that the bytes are the chunk's asks
+/// [`named_write_only_rows`], which reads and checks every one.
 pub fn first_replicated_chunk_without_bytes(database: &Database) -> Result<Option<Checksum256>> {
     let mut first = None;
     replicated_chunks(database, &mut |row| {

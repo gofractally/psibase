@@ -22,7 +22,9 @@
 //!    each checked against the hash that names it before it is written
 //!    (`psinode_native::fork_db::named_write_only_rows`; the C++ program
 //!    does not write them yet). A node that does not have the bytes of
-//!    one of them, or has them wrong, makes no file and says which chunk;
+//!    one of them, or has them wrong, makes no file and says which chunk:
+//!    every one is read and checked before the header is written, so
+//!    nothing goes out either, to a file, a pipe or standard output;
 //! 3. block log rows: with `--blocks` all of them (as that state has them),
 //!    without it the headers alone (no transactions) of the blocks that
 //!    start, commit and end each consensus change, and every block from the
@@ -464,7 +466,11 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
 
 /// C++ `main` of `create-snapshot.cpp` from `write_header` on, and the
 /// choice of the snapshot before it. Nothing is written to `out` when no
-/// snapshot can be made.
+/// snapshot is chosen, or when the node lacks the bytes of a chunk the
+/// state names or holds them wrong: both are known before the header.
+/// (What fails after the header, a block missing from the log or a write
+/// that fails, leaves in `out` what was written until then; the program
+/// writes a named file beside its place and removes that.)
 pub fn create_snapshot(
     shared: &SharedDatabase,
     options: Options,
@@ -480,6 +486,15 @@ pub fn create_snapshot(
     let head = status.head.clone().expect("checked by choose");
     let database = Database::new(shared.clone(), revision);
     let _session = native(database.start_read())?;
+    // Before one byte goes out: every chunk the state names is read and
+    // held to its hash and length, by the walk that writes them below,
+    // taking nothing here. `out` may be what nothing is taken back from
+    // (standard output, a pipe, a path that is a link): a node that
+    // cannot make the whole file writes none of it.
+    native(psinode_native::fork_db::named_write_only_rows(
+        &database,
+        &mut |_, _| Ok(()),
+    ))?;
     let mut out = Out {
         stream: out,
         rows: BTreeMap::new(),
@@ -494,10 +509,10 @@ pub fn create_snapshot(
     // Rust only, until the C++ programs write them: the rows of the
     // write-only database the state names, after `service` and before
     // `native`: the bytes of every chunk of the file store's replicated
-    // tier, each read and held to its hash and length here. They are in
-    // no root: what holds them true for whoever loads the file is the
-    // chunk's small row, a row of `service`. A node that does not have
-    // them all makes no file.
+    // tier, each read and held to its hash and length here (a second
+    // time: the same walk ran before the header, over the same state).
+    // They are in no root: what holds them true for whoever loads the
+    // file is the chunk's small row, a row of `service`.
     let mut write_only_bytes = 0u64;
     native(psinode_native::fork_db::named_write_only_rows(
         &database,

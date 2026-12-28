@@ -117,7 +117,11 @@ third line above.
 `psinode-rs-create-snapshot` reads the rows at the state of the
 snapshot's block, checks each as a loader would, and makes NO FILE of a
 node that does not hold the bytes of a chunk its state names, or holds
-other bytes there:
+other bytes there. Every one is read and checked BEFORE THE HEADER IS
+WRITTEN, so such a node writes nothing at all: not to a file, and not to
+standard output, a pipe or a path that is a link, from which nothing
+could be taken back. (The rows are read a second time as they are
+written, from the same state.) It says:
 
 ```text
 the state names chunk <content id> in the file store's replicated tier and this node
