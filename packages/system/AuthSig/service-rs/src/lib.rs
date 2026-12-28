@@ -677,6 +677,10 @@ pub mod service {
         );
     }
 
+    /// (A numbered name of this service's own, `auth-sig+1` to
+    /// `auth-sig+255`, is refused here in the words `accounts` has for a
+    /// numbered name: `accounts` lets a base make its numbered names, and
+    /// the base it would see is this service, whoever asked.)
     #[action]
     fn newAccount(
         name: AccountNumber,
@@ -706,6 +710,13 @@ pub mod service {
         active: KeySpec,
         partner: Option<AccountNumber>,
     ) {
+        // A numbered name is its base's to make: `accounts` asks that the
+        // sender be the base, and the sender it sees here is this service.
+        // So a numbered name of this service's own would be made for
+        // whoever asks. It is nobody's to make here.
+        if name.is_subaccount() && name.base() == get_service() {
+            abort_message("Subaccounts can only be created by the primary account");
+        }
         // The partner is who the caller names: the rules of requestPartnerChange.
         if let Some(partner) = partner {
             check(
