@@ -1330,7 +1330,15 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          }
          if (request.target == "/common/chainid")
          {
-            return to_json(getStatus().chainId);
+            // Never out of a cache: by this answer alone a page tells a
+            // chain started anew under an address it knows from the chain
+            // it knew, and what it keeps on the device is filed by it. A
+            // copy kept by a browser or by a proxy in front of the node
+            // would let it take one chain for the other
+            // (gofractally/psibase#3552).
+            auto reply = to_json(getStatus().chainId);
+            reply.headers.push_back({"Cache-Control", "no-store"});
+            return reply;
          }
          // WHETHER AN ACCOUNT HOLDS A NAME (gofractally/psibase#3443):
          // `/common/account-exists?name=<name>`, the bare JSON `true` or
