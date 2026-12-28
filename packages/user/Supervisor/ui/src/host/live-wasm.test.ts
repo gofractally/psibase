@@ -190,6 +190,49 @@ describe.skipIf(!built)("the byte values of a page's call through the real super
             h.host.end();
         });
 
+    it("serves the running plugin schema and retains it after transfer to the page", async () => {
+        const { PsszSchema } = await import("../../../../../../external/psio/js/src/pssz");
+        const h = made(PLUGIN);
+        try {
+            const board = await h.page();
+            board.channel.page = true;
+            h.host.schema(board.channel, 11);
+            await turns();
+            const first = board.of("reply").find((r) => r.id === 11);
+            if (!first?.ok || !first.packed) throw new Error("Missing packed schema");
+            const methods = PsszSchema.decode(first.packed).interface("board").methods;
+            expect(methods.map((m) => m.name)).toContain("turned");
+            const original = first.packed.slice();
+            structuredClone(first.packed, { transfer: [first.packed.buffer as ArrayBuffer] });
+            h.host.schema(board.channel, 12);
+            await turns();
+            expect(board.of("reply").find((r) => r.id === 12)).toMatchObject({ ok: true, packed: original });
+        } finally {
+            h.host.end();
+        }
+    });
+
+    it("round-trips a schema-checked PSSZ call through both Wasms and refuses a malformed packet", async () => {
+        const { bytes, record, tuple, u32, utf8 } = await import("../../../../../../external/psio/js/src/types");
+        const h = made(PLUGIN);
+        try {
+            const board = await h.page();
+            board.channel.page = true;
+            const args = tuple(bytes, utf8).encode([IMAGE, "me"]);
+            h.host.call(board.channel, 1, "turned", args);
+            h.host.call(board.channel, 2, "turned", args.subarray(0, 3));
+            await turns();
+            const reply = board.of("reply").find(r => r.id === 1);
+            if (!reply?.ok || !reply.packed) throw new Error("Missing packed reply");
+            expect(reply.json).toBe("");
+            const result = record("Turned", { name: utf8, count: u32, image: bytes }).decode(reply.packed);
+            expect(result).toEqual({ name: "me", count: IMAGE.length, image: IMAGE.slice().reverse() });
+            expect(board.of("reply").find(r => r.id === 2)).toMatchObject({ ok: false, code: "bad-arguments" });
+        } finally {
+            h.host.end();
+        }
+    });
+
     it("an empty byte value, and one of a megabyte, are carried as they are", async () => {
         const { unpackBeside } = await import("@psibase/common-lib/messaging");
         const h = made(PLUGIN);

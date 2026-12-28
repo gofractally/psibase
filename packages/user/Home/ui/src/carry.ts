@@ -11,7 +11,7 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // supervisor makes for the dock (Supervisor host/shell.ts).
 //
 // WHAT IS CARRIED, and nothing else:
-//   page → supervisor: `open`, `call`, `close`, `network-name`. A `view` a
+//   page → supervisor: `open`, `schema`, `call`, `close`, `network-name`. A `view` a
 //     page sends is dropped. A page's channel is renamed
 //     `<app>:<the window's number>:<its own name>`, so that no page can
 //     name another's, and two pages of one app (its tab in the dock and its
@@ -111,7 +111,7 @@ export const PROTOCOL = 1;
 /** The id the page library gives its frame of the supervisor's host, and looks for (common-lib client-plugin.ts `HOST_FRAME`). */
 export const HOST_FRAME_ID = "iframe-client-host";
 
-const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name", "seal", "unseal", "live", "live-stop", "signed"]);
+const CARRIED: ReadonlySet<string> = new Set(["open", "schema", "call", "close", "network-name", "seal", "unseal", "live", "live-stop", "signed"]);
 const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name", "seal", "live-end", "signed"]);
 /**
  * A PAGE'S LIVE QUERY (common-lib client-plugin.ts `live`) is carried as a call is: on the page's own channel, to the
@@ -152,9 +152,10 @@ const buffersOf = (beside: Beside): Transferable[] => [...new Set(beside.bytes.m
  * What the dock does for a page beside calls, as its hello says it (common-lib dock.ts `DockHello.carries`): `seal`
  * (carried to the supervisor's frame), `peer` (the introducer, which the dock itself is the router of: peer.ts), `live`
  * (a page's live query) and `signed` (a page's reading of the record of what this browser sent: Supervisor
- * SIGNED-LOG.md. Until the dock says so, a page in it is told the supervisor has no such call).
+ * SIGNED-LOG.md. Until the dock says so, a page in it is told the supervisor has no such call). `packed` carries
+ * schema requests and binary calls, events and replies on the same page-bound channel.
  */
-export const CARRIES: readonly string[] = ["seal", "peer", "live", "signed"];
+export const CARRIES: readonly string[] = ["seal", "peer", "live", "signed", "packed"];
 /**
  * A frame of the supervisor's host says in its hello which questions of its own it answers (common-lib messaging
  * `CLIENT_HOST_ANSWERS`). `signed`: it has a page's reading of the record, the question, and the dock's five actions on
@@ -555,7 +556,7 @@ export const carrier = (deps: {
         if (typeof m.id !== "number" || typeof m.channel !== "string") return;
         const [id, message] = [m.id, NOT_CARRIED];
         const payload =
-            m.action === "call"
+            m.action === "call" || m.action === "schema"
                 ? { kind: "reply", id, ok: false, source: "host", code: "unavailable", message }
                 : m.action === "seal" || m.action === "unseal"
                   ? { kind: "seal", id, ok: false, code: "unavailable", message }
@@ -1132,7 +1133,7 @@ export const carrier = (deps: {
             deps.post({ type: REQUEST, channel: OWN, action: "session", id: 2 });
         },
         from(page, app, data) {
-            const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; as?: unknown } | null;
+            const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown; method?: unknown; args?: unknown; packed?: unknown; as?: unknown } | null;
             if (!m || m.type !== REQUEST) return false;
             if (typeof m.channel !== "string" || m.channel.length > 64 || typeof m.action !== "string") return true;
             // NOTHING FOR A PAGE THE DOCK DOES NOT SPEAK FOR: not who is signed in, not a channel, not a call. (The dock
@@ -1178,9 +1179,23 @@ export const carrier = (deps: {
                 // for `app`. What the page says of a view, or of a mark, is not passed on.
                 if (!APP.test(app)) return true;
                 channels.set(channel, { page, app, own: m.channel });
-                deps.post({ type: REQUEST, channel, action: "open", view: app });
+                deps.post({ type: REQUEST, channel, action: "open", view: app, ...(m.packed === true ? { packed: true } : {}) });
             } else if (!channels.has(channel)) return notCarried(page, m), true;
-            else if (m.action === "call") {
+            else if (m.action === "schema" || (m.action === "call" && typeof m.args !== "string")) {
+                // Only the dock chooses the plugin for this channel. A page
+                // cannot supply a target, delegation or extra argument bytes.
+                if (!Number.isSafeInteger(m.id)) return true;
+                const refuse = (message: string) =>
+                    deps.tell(page, { type: MESSAGE, channel: m.channel as string, payload: { kind: "reply", id: m.id, ok: false, source: "host", code: "bad-arguments", message } });
+                if (m.as !== undefined || (data as { beside?: unknown }).beside !== undefined)
+                    return refuse("Packed requests use the calling page’s own plugin."), true;
+                if (m.action === "call" && (typeof m.method !== "string" || !isBytes(m.args, CALL_BYTES_MAX)))
+                    return refuse("Expected packed page arguments up to 8 MiB."), true;
+                if (frameAnswers && !frameAnswers.includes("packed"))
+                    return refuse("Supervisor does not support packed page calls."), true;
+                if (m.action === "schema") deps.post({ type: REQUEST, channel, action: "schema", id: m.id });
+                else deps.post({ type: REQUEST, channel, action: "call", id: m.id, method: m.method, args: m.args });
+            } else if (m.action === "call") {
                 if (typeof m.id !== "number" || typeof m.method !== "string" || typeof m.args !== "string") return true;
                 // (Its byte values as they came, beside the JSON; what is not byte values is not carried, and the page is told.)
                 const beside = (data as { beside?: unknown }).beside;
@@ -1454,6 +1469,18 @@ export const carrier = (deps: {
                     return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live-end", id, message: NOT_A_LIVE_ITEM } });
                 }
                 return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "live", id, block: item.block, pending: item.pending, followed: item.followed, answer: item.answer } }, [item.answer.buffer as ArrayBuffer]);
+            }
+            if ((kind === "reply" || kind === "event") && (m.payload as { packed?: unknown }).packed !== undefined) {
+                const { packed, id, beside } = m.payload as { packed?: unknown; id?: number; beside?: unknown };
+                if (!isBytes(packed, CALL_BYTES_MAX) || beside !== undefined) {
+                    if (kind === "reply")
+                        deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "reply", id, ok: false, source: "host", code: "unavailable", message: "Invalid packed reply." } });
+                    return;
+                }
+                // Transferring a subview's buffer would also send the bytes outside it.
+                const bytes = packed.byteOffset === 0 && packed.byteLength === packed.buffer.byteLength && packed.buffer instanceof ArrayBuffer ? packed : new Uint8Array(packed);
+                const payload = { ...(m.payload as object), packed: bytes };
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload }, [bytes.buffer as ArrayBuffer]);
             }
             if (kind === "reply" && (m.payload as { beside?: unknown }).beside !== undefined) {
                 // A REPLY WITH ITS RESULT'S BYTE VALUES: they go on as they came, handed over to the page's window.

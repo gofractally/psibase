@@ -62,7 +62,7 @@ export type ToHost =
       }
     /** `shell`: the frame made this channel as the dock's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. Any other mark, or a member `terminal` (no frame of this tree says one): no channel is made. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
-    | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean }
+    | { t: "attach"; ch: string; app: string; shell?: string; page?: boolean; packed?: true }
     | { t: "detach"; ch: string }
     /**
      * `beside`: the call's byte values, as the page gave them (bytes; host.ts `call`).
@@ -70,7 +70,8 @@ export type ToHost =
      * `onlyReads`). A frame is this origin's own code, as the host is: its word for the channel's app is taken the
      * same way. Anything but `true` is no word.
      */
-    | { t: "call"; ch: string; id: number; method: string; args: string; beside?: Beside; reads?: true }
+    | { t: "schema"; ch: string; id: number }
+    | { t: "call"; ch: string; id: number; method: string; args: string | Uint8Array; beside?: Beside; reads?: true }
     /** The page `ch` opens a live query on its app's plugin (`query`: bytes, as the page gave them), and lets go of one (host.ts `live`, `liveStop`). `reads`: as a call's. */
     | { t: "live"; ch: string; id: number; query: Uint8Array; reads?: true }
     | { t: "live-stop"; ch: string; id: number }
@@ -142,9 +143,16 @@ export type FromHost =
     | { t: "renew" }
     | { t: "refused"; reason: string };
 
-/** What of a message to a frame is handed over and not copied: the bytes of a live query's answer, and the byte values of a call's reply. */
+/** Transfer single-recipient results. An event can fan out to many pages
+ * and keeps its buffer until every recipient has received a clone.
+ */
+export const transferOfPayload = (payload: Payload): Transferable[] => {
+    if (payload.kind === "live") return [payload.answer.buffer as ArrayBuffer];
+    if (payload.kind !== "reply" || !payload.ok) return [];
+    return payload.packed ? [payload.packed.buffer as ArrayBuffer] : transferOfBeside(payload.beside);
+};
 export const transferOf = (message: FromHost): Transferable[] =>
-    message.t !== "payload" ? [] : message.payload.kind === "live" ? [message.payload.answer.buffer as ArrayBuffer] : message.payload.kind === "reply" && message.payload.ok ? transferOfBeside(message.payload.beside) : [];
+    message.t === "payload" ? transferOfPayload(message.payload) : [];
 
 /** Either end's port: a MessagePort, or anything that carries these messages. */
 export type Port<In, Out> = {
@@ -678,6 +686,7 @@ export const serveHost = (
                     app: message.app,
                     ...(message.shell !== undefined ? { shell: message.shell } : {}),
                     ...(message.page === true ? { page: true } : {}),
+                    ...(message.packed === true && message.page === true ? { packed: true as const } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
@@ -699,7 +708,7 @@ export const serveHost = (
                 const channel = frame.channels.get(message.ch);
                 frame.channels.delete(message.ch);
                 if (channel) void host?.then((h) => h.detach(channel));
-            } else if (message.t === "call") {
+            } else if (message.t === "schema" || message.t === "call") {
                 const channel = frame.channels.get(message.ch);
                 if (!channel) return;
                 const fail = (text: string) =>
@@ -707,7 +716,11 @@ export const serveHost = (
                 const run = () => {
                     if (signedOut || !host) return fail(signedOut ? SIGNED_OUT : "the host could not start");
                     host.then(
-                        (h) => frame.channels.get(message.ch) === channel && h.call(channel, message.id, message.method, message.args, message.beside, message.reads === true ? true : undefined),
+                        (h) => {
+                            if (frame.channels.get(message.ch) !== channel) return;
+                            if (message.t === "schema") h.schema(channel, message.id);
+                            else h.call(channel, message.id, message.method, message.args, message.beside, message.reads === true ? true : undefined);
+                        },
                         (e) => fail(`the host could not start: ${(e as Error)?.message ?? e}`),
                     );
                 };
@@ -790,7 +803,7 @@ export const memoryPorts = (): { host: Port<ToHost, FromHost>; frame: Port<FromH
 // ----------------------------------------------------------- a frame's end
 
 /** What a frame uses of a host, wherever the host is. */
-export type HostLike = Pick<ClientHost, "attach" | "detach" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "pageFront" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
+export type HostLike = Pick<ClientHost, "attach" | "detach" | "schema" | "call" | "live" | "liveStop" | "networkName" | "pageSaw" | "pageFront" | "undecided" | "proceed" | "backgroundAnswered" | "end">;
 
 /** The host behind `port`, for this frame. `sign` has a transaction signed here. */
 export const remoteHost = (
@@ -869,7 +882,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.page ? { page: true } : {}) });
+            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.page ? { page: true } : {}), ...(channel.packed ? { packed: true } : {}) });
         },
         detach(channel) {
             const ch = names.get(channel);
@@ -877,6 +890,10 @@ export const remoteHost = (
             channels.delete(ch);
             names.delete(channel);
             port.post({ t: "detach", ch });
+        },
+        schema(channel, id) {
+            const ch = names.get(channel);
+            if (ch !== undefined) port.post({ t: "schema", ch, id });
         },
         call(channel, id, method, args, beside, reads) {
             const ch = names.get(channel);

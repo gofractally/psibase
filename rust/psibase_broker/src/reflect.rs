@@ -57,6 +57,27 @@ use psio::IJson as Json;
 
 /// The most the byte values of one call, or of one result, may be together.
 pub const MAX_BESIDE_BYTES: usize = 8 * 1024 * 1024;
+
+/// The size limit applies to one entire typed page frame.
+pub const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+fn within_page_limit(body: &[u8]) -> Result<()> {
+    if body.len() > MAX_PAGE_BYTES {
+        return Err(anyhow!("page frame exceeds 8 MiB"));
+    }
+    Ok(())
+}
+
+pub(crate) fn peer_callback(method: &str) -> bool {
+    matches!(
+        method,
+        "peer_pending" | "peer_next" | "peer_receive" | "peer_delivered" | "peer_chunk"
+    )
+}
+
+pub(crate) fn supervisor_method(method: &str) -> bool {
+    peer_callback(method) || matches!(method, "shared_changed" | "login")
+}
+
 /// The most byte values one call, or one result, may hold.
 pub const MAX_BESIDE_VALUES: usize = 64;
 /// The digits of what the sender chose, in a marker.
@@ -661,6 +682,44 @@ impl Reflect {
             marker: upper_hex(&chosen),
             bytes,
         })
+    }
+
+    /// A page can call only its own published methods. Host notifications
+    /// use dedicated authenticated dispatch paths even if also in the schema.
+    pub fn check_page_request(&self, method: &str, body: &[u8]) -> Result<()> {
+        if supervisor_method(method) {
+            return Err(anyhow!("callback belongs to Supervisor"));
+        }
+        let (interface, _) = self.method(method)?;
+        self.check_page_type(self.arguments(interface, method)?, body)
+            .map_err(|e| anyhow!("the arguments of {method}: {e}"))
+    }
+
+    /// Direct page frames use the exact schema that was accepted with the
+    /// running module. Never let a caller append unadvertised fields.
+    fn check_page_type(&self, ty: &AnyType, body: &[u8]) -> Result<()> {
+        within_page_limit(body)?;
+        psio::pssz_dynamic::decode_exact::<Pssz>(&self.schema, ty, body)
+            .map_err(|e| anyhow!("{e}"))?;
+        Ok(())
+    }
+
+    pub fn check_page_result(&self, method: &str, body: &[u8]) -> Result<()> {
+        let (_, func) = self.method(method)?;
+        match &func.result {
+            Some(result) => self
+                .check_page_type(result, body)
+                .map_err(|e| anyhow!("the result of {method}: {e}")),
+            None if body.is_empty() => Ok(()),
+            None => Err(anyhow!("unexpected result for {method}")),
+        }
+    }
+
+    pub fn check_page_event(&self, name: &str, body: &[u8]) -> Result<()> {
+        let (interface, _) = self
+            .func(name, true)
+            .ok_or_else(|| anyhow!("{} has no event {name}", self.service))?;
+        self.check_page_type(self.arguments(interface, name)?, body)
     }
 
     /// A method's arguments, packed to JSON (an object by parameter name).

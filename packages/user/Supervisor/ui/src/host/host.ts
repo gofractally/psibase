@@ -33,6 +33,7 @@
 //     says of a block (a query's answer at a block, a block's events).
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
+import { record, utf8 } from "../../../../../../external/psio/js/src/types";
 import { ownAnswers } from "./answers";
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
@@ -93,7 +94,7 @@ export const notEnteredWords = (said: { app: string; account: string }) => `Not 
 export type Payload =
     | { kind: "state"; state: HostState }
     /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
-    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside }
+    | { kind: "reply"; id: number; ok: true; json: string; beside?: Beside; packed?: Uint8Array }
     | {
           kind: "reply";
           id: number;
@@ -127,7 +128,7 @@ export type Payload =
     /** The page's live query `id` is over. `message`: why, in words; none: its plugin ended it. */
     | { kind: "live-end"; id: number; message?: string }
     /** `block`: the block this page view has been shown something of when the event is passed on (its floor, ./floor.ts): who reads BECAUSE of the event reads at it or after. */
-    | { kind: "event"; session: number; name: string; json: string; block?: number }
+    | { kind: "event"; session: number; name: string; json: string; packed?: Uint8Array; block?: number }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
     | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
     /**
@@ -237,6 +238,7 @@ export const HOST_EVENT = "host:";
  * from shop is waiting") and must NOT navigate on it.
  */
 export const REQUEST_WAITING = "host:request-waiting";
+const waitingEvent = record("RequestWaiting", { route: utf8, request: utf8, asker: utf8, origin: utf8 });
 /** What `REQUEST_WAITING` carries: the asked plugin's own route and id, and who asked as the broker stamped it. Nothing of the asker's own words. */
 export type RequestWaiting = {
     route: string;
@@ -260,7 +262,7 @@ export type RequestWaiting = {
  * plugin (`dock/<app>`: no page of the app is behind it). Absent: not known to be one.
  * Only a background transaction and a wake ask it (`appPage`).
  */
-export type Channel = { app: string; shell?: string; page?: boolean; send(payload: Payload): void };
+export type Channel = { app: string; shell?: string; page?: boolean; packed?: true; send(payload: Payload): void };
 /** Whether `channel` is an APP'S PAGE in the dock: another app's view is shown for its requests. */
 const isDocked = (channel: { shell?: string }) => channel.shell === DOCK_APP;
 
@@ -600,7 +602,16 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
  * read public keys (`app_pub`, `app_xpub`), and what `key_ask`, `key_answer_open`, `dismiss`, `dismiss_to`,
  * `wake_at` do, which sign nothing and tell nobody.
  */
-type Open = { channel: Channel; id: number; live?: true; reads?: true };
+type Open = { channel: Channel; id: number; live?: true; reads?: true; packed?: true };
+
+// Only an own-page channel may use the direct binary ABI. A background
+// callback is entered by the host itself and never selected by page bytes.
+const peerMethods = new Set(["peer_pending", "peer_next", "peer_receive", "peer_delivered", "peer_chunk"]);
+const ownPage = (channel: Channel) => channel.page === true && (channel.shell === undefined || channel.shell === DOCK_APP);
+// A view into a broker buffer must never expose unrelated bytes to an app.
+const pageBytes = (bytes: Uint8Array) =>
+    bytes.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength ? bytes : new Uint8Array(bytes);
+
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
 /** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it, and when it is over. */
@@ -994,13 +1005,34 @@ export class ClientHost {
         channel.send({ kind: "go", app: hop.app, path: `/approve.html?${new URLSearchParams({ request: hop.request, user: this.deps.user })}` });
     }
 
-    /**
-     * A page calls its own app's plugin. Answered by a `reply` with `id`. `beside`: the call's BYTE VALUES, as the
-     * page gave them (common-lib messaging, THE BYTE VALUES OF A CALL AND OF ITS RESULT): they are passed to the
-     * broker as bytes, and the reply's come back beside its JSON. Without: the call and its reply are JSON alone.
-     * `reads`: THE CALL ONLY READS, by the frame's word (`Open.reads`): kept with the open call.
+    /** Only a currently attached page may read its own running plugin's schema. */
+    schema(channel: Channel, id: number) {
+        const fail = (message: string) => channel.send({ kind: "reply", id, ok: false, source: "host", code: "unavailable", message });
+        if (!ownPage(channel) || !this.channels.has(channel)) return fail("Expected an attached app page");
+        void this.pluginFor(channel).then((there) => {
+            if (this.ended || !this.channels.has(channel)) return;
+            const apart = this.apart.get(channel);
+            if (apart !== undefined) return fail(apart);
+            const schema = there && this.broker?.schema(channel.app);
+            if (!schema || schema.byteLength > CALL_BYTES_MAX) return fail("No running client plugin schema");
+            channel.send({ kind: "reply", id, ok: true, json: "", packed: schema });
+        }, (error) => {
+            if (!this.ended && this.channels.has(channel)) fail(String(error));
+        });
+    }
+
+    /** A page calls its own plugin. Binary PSSZ carries every argument
+     * in one packet. Legacy calls may still have separate byte values.
+     * The frame's read-only restriction travels with either kind of call.
      */
-    call(channel: Channel, id: number, method: string, args: string, beside?: Beside, reads?: true) {
+    call(channel: Channel, id: number, method: string, args: string | Uint8Array, beside?: Beside, reads?: true) {
+        if (peerMethods.has(method) || method === "shared_changed" ||
+            (typeof args !== "string" && (
+                !ownPage(channel) || !this.channels.has(channel) || beside !== undefined ||
+                !(args instanceof Uint8Array) || !(args.buffer instanceof ArrayBuffer) || args.byteLength > CALL_BYTES_MAX
+            ))) {
+            return channel.send({ kind: "reply", id, ok: false, source: "host", code: "bad-arguments", message: "expected page arguments" });
+        }
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
@@ -1014,16 +1046,20 @@ export class ClientHost {
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
-                const outcome = beside
-                    ? this.broker!.callBeside(channel.app, method, args, beside, isDocked(channel), this.deps.now())
-                    : isDocked(channel)
-                      ? this.broker!.callShown(channel.app, method, args, this.deps.now())
-                      : this.broker!.call(channel.app, method, args, this.deps.now());
+                const packed = typeof args !== "string";
+                if (packed && !this.channels.has(channel)) return;
+                const outcome = packed
+                    ? this.broker!.pageCall(channel.app, method, args, this.deps.now(), isDocked(channel))
+                    : beside
+                      ? this.broker!.callBeside(channel.app, method, args, beside, isDocked(channel), this.deps.now())
+                      : isDocked(channel)
+                        ? this.broker!.callShown(channel.app, method, args, this.deps.now())
+                        : this.broker!.call(channel.app, method, args, this.deps.now());
                 if (outcome.error !== null) {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
                 } else {
-                    this.open.set(outcome.request, { channel, id, ...(reads === true ? { reads } : {}) });
+                    this.open.set(outcome.request, { channel, id, ...(reads === true ? { reads } : {}), ...(packed ? { packed: true as const } : {}) });
                     this.underWay.add(outcome.request);
                 }
                 this.process(outcome);
@@ -1692,9 +1728,11 @@ export class ClientHost {
                 } else if (message.method === "error") {
                     let text: string;
                     try {
-                        text = String(JSON.parse(message.json));
+                        text = message.packed ? utf8.decode(message.packed)
+                            : asked.packed ? "Missing packed error"
+                            : String(JSON.parse(message.json));
                     } catch {
-                        text = message.json;
+                        text = asked.packed ? "Invalid packed error" : message.json;
                     }
                     const timeout = text === "timeout" || text.startsWith("unknown-outcome");
                     // ANOTHER APP'S `needs-user` ended this call, and this host saw that app's plugin ask for its
@@ -1715,6 +1753,16 @@ export class ClientHost {
                     });
                 } else {
                     this.refused.delete(message.inReplyTo);
+                    if (message.packed) {
+                        asked.channel.send({ kind: "reply", id: asked.id, ok: true, json: "", packed: pageBytes(message.packed) });
+                        told();
+                        continue;
+                    }
+                    if (asked.packed) {
+                        asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "unavailable", message: "Missing packed reply" });
+                        told();
+                        continue;
+                    }
                     const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
                     // (The result's byte values, where the call was made with its own beside it, go with the JSON.)
                     const beside = message.beside ? { beside: message.beside } : {};
@@ -1749,9 +1797,26 @@ export class ClientHost {
             } else {
                 // (A page set apart is not this instance's, and is sent nothing of it: `apart`. Asked again when the
                 // names are there, since a page may be set apart while they are looked up.)
-                const pages = [...this.channels].filter((channel) => channel.app === app && !this.apart.has(channel));
+                const eligible = [...this.channels].filter((channel) => channel.app === app && !this.apart.has(channel));
+                const pages = eligible.filter((channel) => !channel.packed);
+                if (message.packed) {
+                    const packed = pageBytes(message.packed);
+                    for (const page of eligible) {
+                        if (page.packed && ownPage(page))
+                            page.send({ kind: "event", session: this.deps.session, name: message.method, json: "", packed, ...eventBlock(this.floors.get(page)) });
+                    }
+                }
                 if (!pages.length) continue;
-                const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf(pages)) ?? message.json;
+                let legacy = message.json;
+                if (message.packed) {
+                    try {
+                        legacy = this.broker!.eventJson(app, message.method, message.packed);
+                    } catch {
+                        this.deps.log(app + ": cannot display event to legacy clients");
+                        continue;
+                    }
+                }
+                const body = this.deps.pql?.displayAccounts(app, legacy, this.floorOf(pages)) ?? legacy;
                 const epoch = this.epoch;
                 const send = (json: string) => {
                     if (epoch !== this.epoch) return;
@@ -2358,8 +2423,10 @@ export class ClientHost {
                     // (`process` drops a plugin's event of a `host:` name), and NOT `present`:
                     // a page that navigated on it would let another app steer the user's view.
                     const hint: RequestWaiting = { route: String(args.route), request: String(args.request), asker: String(args.asker), origin: call.origin };
-                    for (const channel of pages)
-                        channel.send({ kind: "event", session: this.deps.session, name: REQUEST_WAITING, json: JSON.stringify(hint) });
+                    for (const channel of pages) {
+                        const data = channel.packed ? { json: "", packed: waitingEvent.encodeChecked(hint) } : { json: JSON.stringify(hint) };
+                        channel.send({ kind: "event", session: this.deps.session, name: REQUEST_WAITING, ...data });
+                    }
                     return (
                         call.notification ||
                         this.fail(id, failure("host", `${call.app}'s page is not brought to the front from a page of ${call.origin}: the request waits in ${call.app}`))

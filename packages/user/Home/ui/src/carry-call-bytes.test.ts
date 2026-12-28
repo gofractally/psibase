@@ -100,3 +100,62 @@ describe("the byte values of a page's call through the dock", () => {
         );
     });
 });
+
+describe("packed page calls", () => {
+    const channel = "profiles:1:c1";
+
+    it("binds schema and requests to the opened page and carries exact reply and event bytes", () => {
+        const { carry, posted, told } = made();
+        carry.frameUp(["packed"]);
+        carry.from(1, "profiles", ask("open", { packed: true, view: "chat" }));
+        carry.from(1, "profiles", ask("schema", { id: 3, app: "chat" }));
+        carry.from(1, "profiles", ask("call", { id: 4, method: "get", args: BYTES, view: "chat" }));
+        expect(posted[0]).toMatchObject({ channel, view: "profiles", packed: true });
+        expect(posted[1]).toEqual({ type: REQUEST, action: "schema", channel, id: 3 });
+        expect(posted[2]).toEqual({ type: REQUEST, action: "call", channel, id: 4, method: "get", args: BYTES });
+        carry.back(back(channel, { kind: "reply", id: 4, ok: true, packed: BYTES.subarray(1) }));
+        carry.back(back(channel, { kind: "event", packed: BYTES }));
+        const bytes = told[0].message.payload.packed as Uint8Array;
+        expect(bytes).toEqual(BYTES.slice(1));
+        expect(bytes.buffer.byteLength).toBe(bytes.length);
+        expect(told[0].transfer).toEqual([bytes.buffer]);
+        expect(told[1].message.payload.packed).toBe(BYTES);
+        expect(told[1].transfer).toEqual([BYTES.buffer]);
+    });
+
+    it("rejects mixed, oversized and delegated input without sending to the frame", () => {
+        const { carry, posted, told } = made();
+        carry.from(1, "profiles", ask("open", { packed: true }));
+        for (const extra of [{ args: new Uint8Array(CALL_BYTES_MAX + 1) }, { as: "bob" }, { beside: { marker: MARK, bytes: [BYTES] } }])
+            carry.from(1, "profiles", ask("call", { id: 1, method: "get", args: BYTES, ...extra }));
+        expect(posted).toHaveLength(1);
+        expect(told.map(x => x.message.payload.ok)).toEqual([false, false, false]);
+    });
+
+    it("keeps a closed channel closed, including late replies", () => {
+        const { carry, posted, told } = made();
+        carry.from(1, "profiles", ask("open", { packed: true }));
+        carry.from(1, "profiles", ask("close"));
+        carry.from(1, "profiles", ask("schema", { id: 8 }));
+        carry.back(back(channel, { kind: "reply", id: 9, ok: true, packed: BYTES }));
+        expect(posted.map(m => m.action)).toEqual(["open", "close"]);
+        expect(told.map(t => t.message.payload)).toEqual([expect.objectContaining({ id: 8, ok: false, code: "unavailable" })]);
+    });
+
+    it("returns an error locally when the frame has no packed support", () => {
+        const { carry, posted, told } = made();
+        carry.frameUp(["signed"]);
+        carry.from(1, "profiles", ask("open", { packed: true }));
+        carry.from(1, "profiles", ask("schema", { id: 11 }));
+        expect(posted.map(m => m.action)).toEqual(["open"]);
+        expect(told[0].message.payload).toMatchObject({ id: 11, ok: false, source: "host" });
+    });
+
+    it("drops malformed packed events and rejects a reply with two byte formats", () => {
+        const { carry, told } = made();
+        carry.from(1, "profiles", ask("open", { packed: true }));
+        carry.back(back(channel, { kind: "event", packed: "bad" }));
+        carry.back(back(channel, { kind: "reply", id: 4, ok: true, packed: BYTES, beside: { marker: MARK, bytes: [BYTES] } }));
+        expect(told.map(t => t.message.payload)).toEqual([expect.objectContaining({ id: 4, ok: false, code: "unavailable" })]);
+    });
+});
