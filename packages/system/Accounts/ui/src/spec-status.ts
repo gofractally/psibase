@@ -191,7 +191,7 @@ export const SPEC: SpecRow[] = [
         where: SLOTS,
         needs: `${SLOTS_NEEDS} What can be shown before that (class b): ONE card for the account's one auth service, from the accounts plugin reading its own service's \`getAccount(account).authService\`.`,
         hooks: ["watchSlots"],
-        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:168-169 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:178-252 (the plugin's calls: none reads the accounts service)`],
+        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:192-193 (setAuthServ: the account sets its own one auth service)`, RACCOUNTS, `${ACCOUNTS_API}:178-252 (the plugin's calls: none reads the accounts service)`],
     },
     {
         id: "manager.card",
@@ -527,7 +527,7 @@ export const SPEC: SpecRow[] = [
         where: SLOTS,
         needs: "The actions `setOwner` and `setManager` (owner.card), and the accounts plugin's write for each, at passkey freshness 0, guarded by accounts' own plugin. The nearest today: `setAuthServ` replaces the account's one auth service (its sender is the account; the new service must accept the account first). No plugin of accounts adds it.",
         hooks: ["changeSlot"],
-        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:168-169 (setAuthServ)`],
+        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:192-193 (setAuthServ)`],
     },
     {
         id: "slot.change.offered",
@@ -578,7 +578,7 @@ export const SPEC: SpecRow[] = [
         where: "an auth service saying it is ready for an account, before a slot names it",
         needs: "So that a slot is never given to a service that has nothing for the account (no key, no member: the account would be lost). Today `setAuthServ` asks the new service `canAuthUserSys(account)`; keep that check in `setOwner` / `setManager`, and the set-up happens in the service's own panel or page for that account BEFORE the change is sent.",
         hooks: ["changeSlot"],
-        evidence: ["packages/system/Accounts/service-rs/src/lib.rs:332-348 (setAuthServ: the new service must accept the account)"],
+        evidence: ["packages/system/Accounts/service-rs/src/lib.rs:354-366, 374-377 (setAuthServ: the new service must accept the account)"],
     },
     {
         id: "slot.waiting",
