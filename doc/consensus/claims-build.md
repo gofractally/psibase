@@ -8777,6 +8777,8 @@ The four places:
    stack and the call depth; the flags; the sender; `service` 0 and the 32 bytes; the
    count; then the callee found by H.3 (`verify code calls code this chain does not
    hold`), loaded by V4, run under the same rules. A callee that aborts refuses the claim.
+   (Where two of these fail in one call, which text comes first decides no state: the
+   text of a failed call is in no block. No test holds the order of two.)
    A `sender` other than 0 is refused by the rule of every call, in today's words
    (`service is not authorized to call as another sender`; `call_impl`,
    `native_functions.rs`; read): the caller's own number is 0, since it has none.
@@ -10280,6 +10282,21 @@ moves only when a pending change is applied, and where the loaded row has a chan
 pending the loader writes that state as the outgoing producers' (second reading, in
 `load_snapshot.rs`). It is built with Hc, since P1 is.
 
+IN ONE CASE THE CODE DOES NOT DO THAT YET, AND 5c PUTS IT RIGHT (second reading of the
+build; lines of `rust/node/psinode/src/load_snapshot.rs` at 689b0f23e9). Where the node
+that a file is loaded INTO has a change pending in its own status row, the loader makes
+its auth state from that PENDING record: it takes the pending record where there is one
+and the one in office where there is none (:222-225), copies the code of that record's
+services and makes the list from that record (:236-243), and checks the producers in
+office on it (:336, :366) before it moves it. The same state goes to the footer's check
+with the list of the loaded record in office (:1192-1198) and is written as the outgoing
+producers' (:1209-1212). So until 5c the loader's state is the pending record's there,
+and the record in office's everywhere else. It shows only where the pending change is of
+the services' side and a checker of the producers in office calls code the pending list
+lacks: the code under a claim itself is in both lists (5.2). The choice of the pending
+record is older than the width, which made the list from the same record. No test loads
+a file into a node whose own status has a change pending; 5c's first is that one.
+
 THE FILE'S LOADER ASKS WHO SIGNED BEFORE IT RUNS ANYTHING. Today it runs the check for
 EVERY signature of the file's footer, and asks afterwards whether the signer is a
 producer: a good signature of a key that is none is noted and not counted
@@ -10433,6 +10450,24 @@ of a set was proven once by running its checker (5.5), but the first block's pro
 are taken as they are given, and a privileged write of the status row runs nothing
 (second reading). A record may name listed code that cannot be admitted, or that never
 answers `01`: its producers sign nothing any node takes.
+
+A THIRD WAY, WHICH NO RULE REFUSES: CODE THAT A PRODUCER'S CHECKER CALLS LEAVES THE LIST
+WHILE THE CHECKER STAYS (second reading of the build). 5.2 holds the code UNDER a claim
+and nothing that this code calls: `claims_are_held` (`header_validation.rs`) asks the
+hashes the claims themselves name. A change of the services that drops called code is
+therefore taken. A call is asked of the list before the store (C1, 5.4:
+`ExecutionContext`), so from the first block that is checked on the coming list, the one
+after the block that ends the change, the call is refused in C1's words, `listed verify
+code calls code that is not listed`, and with it every signature under that checker, on
+every node: its producers sign nothing any node takes. By account this did not happen: a
+call went to whatever code the callee's account then had, so called code was replaced in
+place. By hash the code that replaces it is other code.
+WHAT AN OPERATOR DOES. Code that a producer's checker calls stays stored and flagged for
+as long as the checker of any claim calls it. To replace it: a new checker that calls
+the new code, and the three steps of 5.2 ("replaced in three steps"). NO GUARD IS BUILT.
+A node cannot know what a checker calls before it runs it, and the write that drops the
+code needs the producers' own authority. No producer's checker in the tree calls code
+today (5.4).
 
 WHEN A CLAIM IS HELD TO THE LIST. The rule is L5 of `header-v2.md`, read by hash: every
 claim of a consensus record names listed code or none (`claims_are_listed`, 5.2).
@@ -11249,7 +11284,7 @@ the narrow reading after it, more again: it is about 4,800 inside the width and 
 | 5a | The library: `Consensus::listed`. No caller yet. BUILT by id (`rust/psibase/src/block.rs`, with test 1 beside it); taken to the whole hash, and to a bare list, by Ha of H.9 | 1 | built: about 100 lines. Ha: about 60 | nothing after Hc: its library's claims rule asks by hash there, with `listed` inside it (H.9) |
 | 5b | A listed checker accepts by `01` only; the tests' verify services return `true`. BUILT. THE RULE IS ASKED IN ONE PLACE, the root every run of verify code is entered through (`exec_root_called`, `transaction_context.rs`): what held the code of a transaction's claim to `01` there (3.2, V5) is asked of both verify modes, so a root of the listed mode is held to it by whatever way it is entered. WHAT TURNED RED, with the rule tried alone on the whole node workspace: 12 tests. Nine of `consensus_sim`, three in `attest.rs` and six in `joint.rs`, whose verify services returned nothing. And three this text had not named, each entering code at a root of the listed mode that did not answer `01`: `sha256_is_the_same_in_every_kind_of_run` (`index_threads.rs`) and `verify_mode_makes_no_tail_call_by_account_or_by_id` (`tail_calls.rs`), whose flagged modules answer `true` after what they check; and `verify_bls_accepts_and_refuses` (`system_services.rs`), by `verifyAgg`, which returns `true` (5.5: built before this step's rule, which needs it). NOT RED, though this text named them (second reading, the last two bodies not read): `consensus_sim`'s `routing.rs`, whose module answers `true` all the same, so that what its test says of it stays so (the chain's verify service takes the key); `replaced_change.rs` and `light_records.rs`, where no test turned red and the verify services are as they were | 6 | about 300 lines | the same in its listed mode; its builds of the checkers return `true` (3.3, owed already) |
 | Hb, Hc | THE WIDTH, AND THE FLIP IN IT (H.9). Of this step: the record's three members; P0, P1, P2 and the entry of P4, with the list handed to the check by every caller and a state signature checked on an auth state (5.3); listed code under version 0 (5.3); C1 of 5.4 and its words; the library's claims rule in the node and in `Producers`; the rule of 5.2 at every write; `Producers` by hash; the provers and the node's call for its keys; the boot; EVERY former of a producer's claim (H.9's table: none is left for 5m); `programs/snapshot` as far as the library forces; and every line of the relay that reads a claim's first member (places 1 to 3; place 4's call; `listed` in its core) | 1a, 3, 5, 13 to 16, 19 to 22, 25, 26; 11a and 11b of H.8 | Hc is about 14,200 lines, where the first count was 10,500 and the second 13,000 (H.9 has what changed); about 4,800 of them are this step's | all of it but the rules it shares (H.9). Its claim and record are widened in Hc; its claims rule and its two checks at a write ask by hash there; the lines its compiler forces change; its C++ builds of `Producers` and `AuthSig` are out of the build from Hc. Owed: every whole feature, and the rest of 5.2's rule at a write. Until its twin lands the two node programs make no network together |
-| 5c | WHAT THE FLIP LEAVES. Listed code on the engines that count, under the ceiling (P3, P4); the compile step, at V4 and at P3; C2 and C3 of 5.4 (C1 and its words are in the width; test 9 holds them here on the engines that count); the auth state without its rows by account; the list made in one place; the node's two loaders hold a loaded record to the claims rule, and the file's loader asks who signed before it runs a check; the third loader, `programs/snapshot`, asks the node's one place through a door of the tester, and its own copy of P0 goes; the second `VerifyProver`. (`verifyAgg` returns `true`: BUILT ahead of this step, before 5b, 5.5) | 7, 7a, 7b, 8, 9, 9a, 10, 11, 12, 12a, 18 | about 1,850 lines, more than half of them tests (it was 1,600 before the third loader) | the same rules in its listed mode; the ceiling's number; the constant 14; its loaders |
+| 5c | WHAT THE FLIP LEAVES. Listed code on the engines that count, under the ceiling (P3, P4); the compile step, at V4 and at P3; C2 and C3 of 5.4 (C1 and its words are in the width; test 9 holds them here on the engines that count); the auth state without its rows by account; the list made in one place; the node's two loaders hold a loaded record to the claims rule, and the file's loader asks who signed before it runs a check; the file's loader makes its auth state from the record IN OFFICE of the node it loads into where that node has a change pending, test first: a load into a node whose own status has a change of the services pending (5.3, "In one case the code does not do that yet", with the lines); the third loader, `programs/snapshot`, asks the node's one place through a door of the tester, and its own copy of P0 goes; the second `VerifyProver`. (`verifyAgg` returns `true`: BUILT ahead of this step, before 5b, 5.5) | 7, 7a, 7b, 8, 9, 9a, 10, 11, 12, 12a, 18 | about 1,850 lines, more than half of them tests (it was 1,600 before the third loader) | the same rules in its listed mode; the ceiling's number; the constant 14; its loaders |
 | 5d | The first block held to the claims rule | 17 | about 200 lines | the same check at its first block |
 | 5e | A refusal at V5 carries the block, as bytes: the trace's member, the refusal's member and `RTransact`'s writer, the library, the vector; the Rust signers read the member | 23, 24, 24a | about 800 lines; the least certain of these sizes, since the writer was not read | the same member, from the vector; its signers read it |
 | 5f | The relay's answers: `verify-rly` returns `true`, and takes `true` only from a producer's checker (place 4). `rs-test-Relay` and `rs-test-Bridge` GREEN | 29, 34, 35, 40 | about 500 lines | nothing in the node. The relay has a Rust build only |
