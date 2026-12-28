@@ -8,6 +8,7 @@ import { accountNumber, portableWrapKey, serviceSecret, settingsKey, stateKey } 
 import { type AnswerKind, answer as answerAsk, answerSecret, ask as makeAsk, openAnswer } from "./ask";
 import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPrivate, masterFrom, plainPrivate, publicKeyOf } from "./app-keys";
 import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
+import { backupFileWords } from "./opened-with-words";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -713,8 +714,11 @@ const passwordKey = async (password: string, numbers: typeof SCRYPT, salt: Uint8
     return crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, [usage]);
 };
 
-/** What the reader says of a file whose own form is at fault: never the password's sentence. */
-const UNREADABLE = "This backup was made in a way this version cannot read.";
+/**
+ * What the reader says of a file whose own form is at fault: never the password's sentence. (Every sentence the reader
+ * says of a file is one of opened-with-words.ts `backupFileWords`.)
+ */
+const UNREADABLE = backupFileWords.unreadable;
 /**
  * THE MOST WORK A FILE MAY ASK OF THE HASHING: N times r, twice what the vault itself writes (`SCRYPT`: 2^20, about
  * 128 MB). The memory the hashing takes is 128 bytes times that: a file is text from outside, and one that names more
@@ -810,12 +814,12 @@ const readBackup = async (account: string, text: string, password: string): Prom
     try {
         file = JSON.parse(text);
     } catch {
-        throw new Error("That is not a vault backup file.");
+        throw new Error(backupFileWords.notAFile);
     }
-    if (file?.kind !== BACKUP_KIND || file.version !== 1) throw new Error("That is not a vault backup file.");
+    if (file?.kind !== BACKUP_KIND || file.version !== 1) throw new Error(backupFileWords.notAFile);
     const here = bytesToHex(await chainId());
-    if (file.chainId !== here) throw new Error("That backup is of a vault on another network.");
-    if (file.account !== account) throw new Error(`That backup is of ${file.account}'s vault, not ${account}'s.`);
+    if (file.chainId !== here) throw new Error(backupFileWords.otherNetwork);
+    if (file.account !== account) throw new Error(backupFileWords.otherAccount(file.account, account));
     const form = formOf(file);
     let v: Uint8Array;
     try {
@@ -827,17 +831,14 @@ const readBackup = async (account: string, text: string, password: string): Prom
             ),
         );
     } catch {
-        throw new Error("The password does not open that backup.");
+        throw new Error(backupFileWords.wrongPassword);
     }
     if (v.length !== 32) {
         v.fill(0);
-        throw new Error("That backup is damaged.");
+        throw new Error(backupFileWords.damaged);
     }
     return { v, state: form.state ?? undefined, byKey: file.byKey === true };
 };
-
-/** What is said of a vault whose record has nothing that a backup file can be checked against (store.ts `VaultRecord.check`). */
-const NO_CHECK = "This vault cannot be checked against a backup file here. Nothing was changed. The file can restore it in another browser.";
 
 /**
  * READS A VAULT FROM ITS BACKUP FILE AND HOLDS ITS SECRET UNTIL THE ACCOUNT'S PASSKEY IS USED, which then wraps it
@@ -858,7 +859,7 @@ export const restoreVault = async (account: string, text: string, password: stri
     const id = await idOf(account);
     const record = await store.load(id);
     // (Before the file is read: nothing a file holds can be checked against such a record.)
-    if (record && !record.check) throw new Error(NO_CHECK);
+    if (record && !record.check) throw new Error(backupFileWords.notCheckable);
     const read = await readBackup(account, text, password);
     try {
         if (!record) {
@@ -868,7 +869,7 @@ export const restoreVault = async (account: string, text: string, password: stri
         }
         const checkKey = stateKey(read.v, { chainId: await chainId(), account });
         try {
-            if (!(await store.opensCheck(id, checkKey, record.check))) throw new Error(`That backup is of another vault of ${account}'s. Nothing was changed.`);
+            if (!(await store.opensCheck(id, checkKey, record.check))) throw new Error(backupFileWords.otherVault(account));
         } finally {
             checkKey.fill(0);
         }

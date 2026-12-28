@@ -3,7 +3,7 @@
 // read before, word for word.
 import { describe, expect, it } from "vitest";
 
-import { enterNotOpened, notMadeWords, ownUnlockSays, unlockWords, vaultPageWords } from "./opened-with-words";
+import { backupFileWords, enterNotOpened, notMadeWords, ownUnlockSays, unlockWords, vaultPageWords } from "./opened-with-words";
 
 const page = vaultPageWords;
 const unlock = unlockWords;
@@ -133,5 +133,25 @@ describe("what the page on the way into an app says where the vault took nothing
         ["an open vault, the chain read", true, true],
     ])("%s: the passkey opens none of the vault's wrappers, and no other try mends that", (_what, chainRead, open) => {
         expect(enterNotOpened("alice", chainRead, open)).toEqual(EARLIER);
+    });
+});
+
+describe("what is said of a backup file that is given on the vault's own page: each fault in a sentence of its own", () => {
+    it.each<[string, () => string, string]>([
+        ["no file was chosen", () => backupFileWords.choose, "Choose the backup file."],
+        ["what was chosen is no backup file of a vault", () => backupFileWords.notAFile, "That is not a vault backup file."],
+        ["the file's own form is at fault", () => backupFileWords.unreadable, "This backup was made in a way this version cannot read."],
+        ["the file is of a vault on another network", () => backupFileWords.otherNetwork, "That backup is of a vault on another network."],
+        ["the file is of another account's vault", () => backupFileWords.otherAccount("bob", "alice"), "That backup is of bob's vault, not alice's."],
+        ["the password does not open the file", () => backupFileWords.wrongPassword, "The password does not open that backup."],
+        ["what the password opened is no vault's secret", () => backupFileWords.damaged, "That backup is damaged."],
+        ["the file is of another vault of the same account, and one is kept here", () => backupFileWords.otherVault("alice"), "That backup is of another vault of alice's. Nothing was changed."],
+        [
+            "the vault kept here has nothing a file can be checked against",
+            () => backupFileWords.notCheckable,
+            "This vault cannot be checked against a backup file here. Nothing was changed. The file can restore it in another browser.",
+        ],
+    ])("%s", (_what, said, words) => {
+        expect(said()).toBe(words);
     });
 });

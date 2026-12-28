@@ -2,6 +2,9 @@
 // account's secret key opened it last (store.ts `byKey`) or a key was just typed (gofractally/psibase#3314). On a
 // road where the key is asked for, nothing says "passkey". One place for the sentences, so that both kinds read the
 // same but for that one thing; a vault opened with a passkey reads what it read before.
+//
+// AND WHAT THEY SAY OF A VAULT'S BACKUP FILE that is given on the vault's own page: each refusal of a file
+// (`backupFileWords`). One place for those sentences too.
 
 /** What opens the vault, as a person calls it. */
 export const openedWith = (byKey: boolean) => (byKey ? "secret key" : "passkey");
@@ -27,6 +30,30 @@ export const vaultPageWords = (byKey: boolean) => {
         /** Under the form a vault is brought back with, from its backup file. */
         restoreNote: `You will then be asked for your account's ${it}, which unlocks the restored vault from now on.`,
     };
+};
+
+/**
+ * WHAT IS SAID OF A BACKUP FILE THAT IS GIVEN ON THE VAULT'S OWN PAGE (page.ts; session.ts `restoreVault`), to bring a
+ * vault back or to open the one that is kept here. Each fault has a sentence of its own, and none says what another
+ * fault would: the file's own form is never the password's to tell. Only the person at the vault's page reads them.
+ */
+export const backupFileWords = {
+    /** No file was chosen. */
+    choose: "Choose the backup file.",
+    /** What was chosen is not a backup file of a vault, by its size, its text or its kind. */
+    notAFile: "That is not a vault backup file.",
+    /** A backup file whose own form is at fault (session.ts `formOf`). */
+    unreadable: "This backup was made in a way this version cannot read.",
+    otherNetwork: "That backup is of a vault on another network.",
+    /** `of`: the account the file names. */
+    otherAccount: (of: string, account: string) => `That backup is of ${of}'s vault, not ${account}'s.`,
+    wrongPassword: "The password does not open that backup.",
+    /** What the password opened is not a vault's secret. */
+    damaged: "That backup is damaged.",
+    /** A vault of the account is kept here, and the file is of another vault of the same account (another browser's). */
+    otherVault: (account: string) => `That backup is of another vault of ${account}'s. Nothing was changed.`,
+    /** The vault kept here has nothing a file can be checked against (store.ts `VaultRecord.check`). */
+    notCheckable: "This vault cannot be checked against a backup file here. Nothing was changed. The file can restore it in another browser.",
 };
 
 /** The vault's unlock on the passkey page (passkey/page.ts `openVault`). */

@@ -30,7 +30,7 @@ import { raiseEpoch } from "./enter/epoch";
 import { checked, isSigned, peek } from "./enter/ticket";
 import { idOf } from "./session";
 import { ownPageStarts } from "./own-page";
-import { vaultPageWords } from "./opened-with-words";
+import { backupFileWords, vaultPageWords } from "./opened-with-words";
 import { type Ticket, dropTicket, getRecord, load, markOwnPage, opensByKey, readTicket } from "./store";
 
 void markOwnPage();
@@ -317,8 +317,8 @@ $("restore").addEventListener("submit", (event) => {
     event.preventDefault();
     void run("", async () => {
         const file = $<HTMLInputElement>("restore-file").files?.[0];
-        if (!file) throw new Error("Choose the backup file.");
-        if (file.size > 65536) throw new Error("That is not a vault backup file.");
+        if (!file) throw new Error(backupFileWords.choose);
+        if (file.size > 65536) throw new Error(backupFileWords.notAFile);
         await restoreVault(account, await file.text(), $<HTMLInputElement>("restore-pass").value);
         $<HTMLFormElement>("restore").reset();
         // Read and held; the account's passkey now makes it this browser's.
