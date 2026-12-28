@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Service.hpp>
 #include <psibase/Table.hpp>
@@ -42,10 +43,18 @@ namespace SystemService
       /// transaction.
       ///
       /// This action forwards verification to the owning account
-      bool checkAuthSys(std::uint32_t               flags,
-                        psibase::AccountNumber      sender,
-                        ServiceMethod               action,
-                        std::vector<psibase::Claim> claims);
+      ///
+      /// What a node's gateway adds to the question is passed on unchanged:
+      /// `flags` whole, and `signedIn`, the account whose sign-in the
+      /// request carries. So an account whose owner is left to its host
+      /// (`auth-any` with host data) is sent as, at a gateway, only under
+      /// the owner's sign-in. The owned account's own sign-in is not the
+      /// owner's: it buys nothing here.
+      bool checkAuthSys(std::uint32_t                         flags,
+                        psibase::AccountNumber                sender,
+                        ServiceMethod                         action,
+                        std::vector<psibase::Claim>           claims,
+                        std::optional<psibase::AccountNumber> signedIn);
 
       /// This is an implementation of the standard auth service interface defined in [SystemService::AuthInterface]
       ///
@@ -152,7 +161,7 @@ namespace SystemService
       psibase::Actor<AuthInterface> authServiceOf(psibase::AccountNumber account);
    };
    PSIO_REFLECT(AuthDelegate,  //
-                method(checkAuthSys, flags, sender, action, claims),
+                method(checkAuthSys, flags, sender, action, claims, signedIn),
                 method(canAuthUserSys, user),
                 method(getDlgsSys, sender),
                 method(isAuthSys, sender, authorizers, method),

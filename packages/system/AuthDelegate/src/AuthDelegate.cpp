@@ -18,16 +18,19 @@ namespace SystemService
       constexpr auto sharedAccounts = psibase::AccountNumber("auth-multi");
    }  // namespace
 
-   bool AuthDelegate::checkAuthSys(std::uint32_t      flags,
-                                   AccountNumber      sender,
-                                   ServiceMethod      action,
-                                   std::vector<Claim> claims)
+   bool AuthDelegate::checkAuthSys(std::uint32_t                flags,
+                                   AccountNumber                sender,
+                                   ServiceMethod                action,
+                                   std::vector<Claim>           claims,
+                                   std::optional<AccountNumber> signedIn)
    {
       auto owner = checkOwner(sender);
 
       auto _ = recurse();
+      // The owner's service decides, with what a node's gateway added to
+      // the question as it came: `flags` whole and the sign-in.
       return authServiceOf(owner).checkAuthSys(flags, owner, std::move(action), std::move(claims),
-                                               std::nullopt);
+                                               signedIn);
    }
 
    void AuthDelegate::canAuthUserSys(psibase::AccountNumber user)
@@ -189,7 +192,10 @@ namespace SystemService
             abortMessage(std::format("{} is owned by the shared account {}; acting for it through "
                                      "a shared account is not built yet",
                                      account.str(), owner.str()));
-         // What checkAuthSys asks for a transaction sent as the account.
+         // What checkAuthSys asks for a transaction sent as the account. No
+         // gateway asks here and no sign-in is passed on: the sender of
+         // this action is the owner, whose own service was asked with them
+         // when the transaction came in.
          if (!Actor<AuthInterface>{service, ownerAuth}.checkAuthSys(
                  0, owner, ServiceMethod{action.service, action.method}, claims, std::nullopt))
             abortMessage(std::format("the owner's authorization does not cover {}::{}",

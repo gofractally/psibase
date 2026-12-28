@@ -859,6 +859,52 @@ fn a_caller_of_the_auth_interface_that_names_no_sign_in_packs_todays_call() {
     );
 }
 
+/// A SERVICE THAT PASSES THE QUESTION ON DECLARES THE ARGUMENT TOO:
+/// `auth-delg`, which hands `signedIn` to its owner's auth service as it
+/// came. The fixture holds its `checkAuthSys` twice, as C++ packs it for
+/// a caller that names no sign-in (the call as it was before the
+/// argument) and for one that names bob's. The Rust caller of the service
+/// packs both, and the service's record reads both and packs them again.
+#[test]
+fn auth_delg_check_auth_sys_with_no_sign_in_and_with_one_is_what_cpp_packs() {
+    use psibase::services::auth_delegate;
+    type Four = (u32, AccountNumber, ServiceMethod, Vec<Claim>);
+    type Read = auth_delegate::psio_actions::args::checkAuthSys;
+    let f = Fixture::load();
+    let in_fixture: Vec<&Vec<u8>> = f
+        .calls
+        .iter()
+        .filter(|(interface, method, _)| interface == "auth-delg" && method == "checkAuthSys")
+        .map(|(_, _, bytes)| bytes)
+        .collect();
+    let (flags, sender, action, claims): Four = psio::from_pssz(in_fixture[0]).unwrap();
+    let packed = |signed_in: Option<AccountNumber>| -> String {
+        let call = auth_delegate::Wrapper::pack().checkAuthSys(
+            flags,
+            sender,
+            action.clone(),
+            claims.clone(),
+            signed_in,
+        );
+        hex(&call.rawData)
+    };
+    let bob = account!("bob");
+    assert_eq!(
+        in_fixture
+            .iter()
+            .map(|bytes| hex(bytes))
+            .collect::<Vec<_>>(),
+        vec![packed(None), packed(Some(bob))],
+        "the fixture's two calls: no sign-in named, and bob's"
+    );
+    for (bytes, signed_in) in in_fixture.iter().zip([None, Some(bob)]) {
+        psio::validate_pssz::<Read>(bytes).unwrap();
+        let read = psio::from_pssz::<Read>(bytes).unwrap();
+        assert_eq!(read.signedIn, signed_in);
+        assert_eq!(hex(&psio::to_pssz(&read)), hex(bytes));
+    }
+}
+
 /// What the caller a service macro generates packs for a call is the
 /// fixture's bytes: the path every Rust client of a C++ service takes.
 #[test]

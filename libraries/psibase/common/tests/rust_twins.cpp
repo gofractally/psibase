@@ -667,8 +667,14 @@ namespace
       CALL(SetCode, "setcode", verifySeq);
       CALL(SetCode, "setcode", defaultVmVersion);
       CALL(SetCode, "setcode", setDefaultVmVersion, 1);
+      // (checkAuthSys twice: a caller that names no sign-in packs the call
+      // as it was before the argument, and one that names it packs it last)
       CALL(AuthDelegate, "auth-delg", checkAuthSys, 3, alice,
-          ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}});
+          ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}},
+          std::optional<AccountNumber>{});
+      CALL(AuthDelegate, "auth-delg", checkAuthSys, 3, alice,
+          ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}},
+          std::optional<AccountNumber>{bob});
       CALL(AuthDelegate, "auth-delg", canAuthUserSys, alice);
       CALL(AuthDelegate, "auth-delg", getDlgsSys, alice);
       CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob},
