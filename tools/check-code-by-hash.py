@@ -664,8 +664,6 @@ LISTED = together(
         doc/verify-sig/diff/gen_cases.cpp
         doc/verify-sig/gen/gen.cpp
         libraries/psibase/native/src/TransactionContext.cpp
-        libraries/psibase/tester/include/psibase/tester.hpp
-        libraries/psibase/tester/src/tester.cpp
         packages/local/XKeys/test/XKeys-test.cpp
         packages/local/XKeys/test/XKeysCaller.hpp
         packages/psibase_tests/include/services/test/CheckerAsker.hpp
