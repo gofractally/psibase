@@ -2913,15 +2913,52 @@ fn file_inside_a_change_with_rows(
     data: &[(u32, Vec<u8>)],
     more: &[(Vec<u8>, Vec<u8>)],
 ) -> Vec<u8> {
-    let joint = JointConsensus {
+    file_of_a_state_and_store(
+        headers_inside_a_change(source),
+        consensus_inside_a_change(),
+        data,
+        more,
+        &StoreRows::default(),
+    )
+}
+
+/// The same with rows of the file store: in the state's `service`
+/// database, and in the file's rows of the write-only database.
+fn file_inside_a_change_with_store(source: &Script, store: &StoreRows) -> Vec<u8> {
+    file_of_a_state_and_store(
+        headers_inside_a_change(source),
+        consensus_inside_a_change(),
+        &[],
+        &[],
+        store,
+    )
+}
+
+fn consensus_inside_a_change() -> JointConsensus {
+    JointConsensus {
         current: consensus(true, &["a", "b", "c", "d"]),
         next: Some(PendingConsensus {
             consensus: consensus(true, &["a", "b", "c", "e"]),
             blockNum: 5,
         }),
-    };
-    let headers = [source.header(2), source.header(5), source.header(6)];
-    file_of_a_state(headers, joint, data, more)
+    }
+}
+
+fn headers_inside_a_change(source: &Script) -> [&BlockHeader; 3] {
+    [source.header(2), source.header(5), source.header(6)]
+}
+
+/// What a file made by hand holds beside the rest of its state.
+#[derive(Default, Clone)]
+struct StoreRows {
+    /// Rows of the state's `service` database, in the order of their
+    /// keys.
+    service: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The file's rows of the write-only database (1), in the order
+    /// given.
+    write_only: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Those rows come after the rows of `native`, not before them.
+    after_native: bool,
 }
 
 /// A snapshot file of the block of the last of `headers` (those of
@@ -2932,6 +2969,19 @@ fn file_of_a_state(
     joint: JointConsensus,
     data: &[(u32, Vec<u8>)],
     more: &[(Vec<u8>, Vec<u8>)],
+) -> Vec<u8> {
+    file_of_a_state_and_store(headers, joint, data, more, &StoreRows::default())
+}
+
+/// The same with `store`'s rows: those of `service` first, as the first
+/// rows of the file, and those of the write-only database after them
+/// (or after the rows of `native`, when `store` says so).
+fn file_of_a_state_and_store(
+    headers: [&BlockHeader; 3],
+    joint: JointConsensus,
+    data: &[(u32, Vec<u8>)],
+    more: &[(Vec<u8>, Vec<u8>)],
+    store: &StoreRows,
 ) -> Vec<u8> {
     let header = |num: u32| -> &BlockHeader {
         headers
@@ -2948,6 +2998,20 @@ fn file_of_a_state(
         consensus: joint,
     };
     let mut rows: Vec<(u32, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut service = psibase::KvMerkle::new();
+    for (key, value) in &store.service {
+        service.push(key, value).unwrap();
+        rows.push((DbId::Service as u32, key.clone(), value.clone()));
+    }
+    let write_only = || {
+        store
+            .write_only
+            .iter()
+            .map(|(key, value)| (DbId::WriteOnly as u32, key.clone(), value.clone()))
+    };
+    if !store.after_native {
+        rows.extend(write_only());
+    }
     let (key, value) = (psio::to_key(&psibase::status_key()), psio::to_pssz(&status));
     let mut native = psibase::KvMerkle::new();
     native.push(&key, &value).unwrap();
@@ -2955,6 +3019,9 @@ fn file_of_a_state(
     for (key, value) in more {
         native.push(key, value).unwrap();
         rows.push((DbId::Native as u32, key.clone(), value.clone()));
+    }
+    if store.after_native {
+        rows.extend(write_only());
     }
     for num in [2u32, 5, 6] {
         rows.push((
@@ -2978,8 +3045,9 @@ fn file_of_a_state(
     let empty = || psibase::KvMerkle::new().root();
     // (what the producers sign names the state delta of the head too:
     // a name the test makes up, as `join_with` does)
+    // (the rows of the write-only database are under no root)
     let checksum = StateChecksum::with_events(
-        Checksum256::default(),
+        service.root(),
         native.root(),
         [empty(), empty(), empty()],
         [0; 3],
@@ -3074,6 +3142,413 @@ fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() 
             "{what}: kept"
         );
     }
+}
+
+/// The state of the two tests below, made with the file store's own
+/// format (`psibase::files_format::stored_chunk`): four chunks of the
+/// store. One a transaction can read (its bytes are a row of `service`),
+/// and three in the replicated tier, whose bytes are rows of the
+/// write-only database: a page, a client plugin that three accounts hold,
+/// and a chunk nothing holds any more (its count is 0: it has its rows
+/// until the store releases it, on every node alike).
+struct StoreState {
+    objective: Vec<u8>,
+    page: Vec<u8>,
+    plugin: Vec<u8>,
+    let_go: Vec<u8>,
+}
+
+impl StoreState {
+    const STORE: u64 = psibase::services::ipfs::SERVICE.value;
+
+    fn new() -> Self {
+        StoreState {
+            objective: b"bytes a transaction can read".to_vec(),
+            page: psibase::files_format::pattern(70_000),
+            plugin: b"a client plugin".to_vec(),
+            let_go: b"held by nothing, not yet released".to_vec(),
+        }
+    }
+
+    /// The key of a chunk's bytes.
+    fn data_key(bytes: &[u8]) -> Vec<u8> {
+        use psibase::files_format::{sha256, stored_chunk};
+        stored_chunk::data_key(Self::STORE, &sha256(bytes))
+    }
+
+    /// The id a refusal names a chunk by.
+    fn id(bytes: &[u8]) -> String {
+        use psibase::files_format::{sha256, Cid};
+        Cid::raw(sha256(bytes)).to_string()
+    }
+
+    /// A chunk's small row, with the size given.
+    fn small_row(bytes: &[u8], size: usize, refs: u32, tier: u8) -> (Vec<u8>, Vec<u8>) {
+        use psibase::files_format::{sha256, stored_chunk};
+        let hash = sha256(bytes);
+        (
+            stored_chunk::row_key(Self::STORE, &hash),
+            psio::to_pssz(&stored_chunk::Row {
+                hash,
+                size: size as u32,
+                refs,
+                tier,
+            }),
+        )
+    }
+
+    /// The whole file's rows: the state's `service` rows, and the bytes
+    /// of the three replicated chunks, each in the order of the keys.
+    fn rows(&self) -> StoreRows {
+        use psibase::files_format::{OBJECTIVE, REPLICATED};
+        let row = |bytes: &[u8], refs, tier| Self::small_row(bytes, bytes.len(), refs, tier);
+        let mut service = vec![
+            row(&self.objective, 1, OBJECTIVE),
+            (Self::data_key(&self.objective), self.objective.clone()),
+            row(&self.page, 1, REPLICATED),
+            row(&self.plugin, 3, REPLICATED),
+            row(&self.let_go, 0, REPLICATED),
+        ];
+        service.sort();
+        let mut write_only: Vec<(Vec<u8>, Vec<u8>)> = [&self.page, &self.plugin, &self.let_go]
+            .into_iter()
+            .map(|bytes| (Self::data_key(bytes), bytes.clone()))
+            .collect();
+        write_only.sort();
+        StoreRows {
+            service,
+            write_only,
+            after_native: false,
+        }
+    }
+}
+
+/// The rows of `service`, of the write-only database and of `native` at
+/// the head of a node's database.
+fn state_rows(system_context: &Rc<SystemContext>) -> [Vec<(Vec<u8>, Vec<u8>)>; 3] {
+    let shared = &system_context.shared_database;
+    let database = Database::new(shared.clone(), shared.get_head());
+    let _session = database.start_read().unwrap();
+    [DbId::Service, DbId::WriteOnly, DbId::Native].map(|db| {
+        let mut rows = Vec::new();
+        let mut from = Vec::new();
+        while let Some(row) = database.kv_greater_equal_raw(db, &from, 0).unwrap() {
+            from.clone_from(&row.key);
+            from.push(0);
+            rows.push((row.key, row.value));
+        }
+        rows
+    })
+}
+
+/// A file with `store`'s rows, loaded into `system_context`'s database:
+/// the rows the load leaves in the write-only database, or what the file
+/// is refused with. A file that is taken leaves the file's `service`
+/// rows; a file that is refused leaves the database as it was.
+fn load_with_store(
+    system_context: &Rc<SystemContext>,
+    source: &Script,
+    store: &StoreRows,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+    let before = state_rows(system_context);
+    let mut notes = Vec::new();
+    let result = psinode::load_snapshot::load_snapshot(
+        system_context,
+        &file_inside_a_change_with_store(source, store),
+        &mut notes,
+    );
+    let [service, write_only, _native] = state_rows(system_context);
+    match result {
+        Ok(loaded) => {
+            assert_eq!(service, store.service);
+            assert_eq!(
+                loaded
+                    .rows
+                    .get(&(DbId::WriteOnly as u32))
+                    .copied()
+                    .unwrap_or(0),
+                write_only.len() as u64,
+                "the rows the load says it wrote"
+            );
+            assert_eq!(
+                loaded.write_only_bytes,
+                write_only.iter().map(|row| row.1.len() as u64).sum::<u64>()
+            );
+            Ok(write_only)
+        }
+        Err(refused) => {
+            assert!(
+                state_rows(system_context) == before,
+                "something of a refused file is kept: {}",
+                refused.0
+            );
+            Err(refused.0)
+        }
+    }
+}
+
+/// The same into a new database.
+fn load_new_with_store(
+    source: &Script,
+    store: &StoreRows,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    load_with_store(&system_context, source, store)
+}
+
+/// A SNAPSHOT FILE CARRIES THE BYTES OF THE FILE STORE'S REPLICATED
+/// CHUNKS (gofractally/psibase#3522). The pages of every app are files of
+/// that tier: the state names each chunk in a small row of `service`,
+/// under the checksum the producers sign, and the chunk's bytes are a
+/// row of the write-only database (1), which that checksum does not
+/// cover. A file holds those rows between its rows of `service` and
+/// those of `native`, and a load puts them into the node's database:
+/// every one the state names, whatever its count, and nothing else. A
+/// chain started from the file can then serve what its state names.
+///
+/// The file is the one of the tests above (the state of block 6 of a
+/// chain, signed by two of its producers, who have no key) with rows of
+/// the store added to its state.
+#[test]
+fn a_file_gives_the_bytes_of_the_replicated_chunks_its_state_names() {
+    use psibase::files_format::OBJECTIVE;
+    let source = bft_chain_with_a_change_pending();
+    let state = StoreState::new();
+    let whole = state.rows();
+    assert_eq!(whole.write_only.len(), 3);
+    assert_eq!(
+        load_new_with_store(&source, &whole),
+        Ok(whole.write_only.clone()),
+        "the write-only database after the load is the file's rows of it"
+    );
+    // A state that names no chunk in that tier (the store keeps one chunk,
+    // which a transaction can read): its file has no such row, and the
+    // node's write-only database has none.
+    let mut service = vec![
+        StoreState::small_row(&state.objective, state.objective.len(), 1, OBJECTIVE),
+        (
+            StoreState::data_key(&state.objective),
+            state.objective.clone(),
+        ),
+    ];
+    service.sort();
+    let none = StoreRows {
+        service,
+        write_only: Vec::new(),
+        after_native: false,
+    };
+    assert_eq!(load_new_with_store(&source, &none), Ok(Vec::new()));
+    // Over a database that holds a state already: the write-only database
+    // is the new file's rows of it and no row of before.
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    assert_eq!(
+        load_with_store(&system_context, &source, &whole),
+        Ok(whole.write_only.clone())
+    );
+    assert_eq!(
+        load_with_store(&system_context, &source, &none),
+        Ok(Vec::new())
+    );
+}
+
+/// THE ROWS OF THE WRITE-ONLY DATABASE IN A FILE ARE HELD TO THE FILE'S
+/// OWN STATE (gofractally/psibase#3522). Nothing signs those rows; what
+/// holds them true is the state, which is signed: a row is taken only as
+/// the bytes of a chunk the state names in the replicated tier, of the
+/// length the state gives and with the hash that names them, and every
+/// such chunk must come, once. A file that fails in any of it is refused
+/// whole, in words that say what (a key, or the chunk's id), and the
+/// database is as it was. There is no file without those rows for a
+/// state that names such chunks: the file of an older program is refused
+/// like any other that leaves them out.
+#[test]
+fn a_file_that_does_not_give_exactly_the_bytes_its_state_names_is_refused_whole() {
+    use psibase::files_format::{sha256, stored_chunk, REPLICATED};
+    use psinode_native::fork_db::{NOT_A_CHUNK_ROW, NOT_A_NAMED_CHUNK};
+    let source = bft_chain_with_a_change_pending();
+    let state = StoreState::new();
+    let whole = state.rows();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02X}")).collect() };
+    // What a load into a new database says of the whole file with one
+    // change made to it.
+    let changed = |change: &dyn Fn(&mut StoreRows)| -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+        let mut rows = whole.clone();
+        change(&mut rows);
+        load_new_with_store(&source, &rows)
+    };
+    let at = |bytes: &[u8]| -> usize {
+        let key = StoreState::data_key(bytes);
+        whole
+            .write_only
+            .iter()
+            .position(|row| row.0 == key)
+            .unwrap()
+    };
+    let left_out = |count: usize, first: &[u8]| -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+        Err(format!(
+            "the snapshot leaves out the bytes of {count} of the chunks its state names; the first is {}",
+            StoreState::id(first)
+        ))
+    };
+    let not_named = |key: &[u8]| -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+        Err(format!("{NOT_A_NAMED_CHUNK}{}", hex(key)))
+    };
+    let not_its_bytes = |bytes: &[u8], words: &str| -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+        Err(format!(
+            "the snapshot's bytes for chunk {} are not that chunk's: {words}",
+            StoreState::id(bytes)
+        ))
+    };
+    // The chunk whose bytes come first, in the order of the keys.
+    let first = [&state.page, &state.plugin, &state.let_go]
+        .into_iter()
+        .min_by_key(|bytes| StoreState::data_key(bytes))
+        .unwrap();
+
+    // NO ROW OF THEM AT ALL: the file an older program made of this
+    // state.
+    assert_eq!(changed(&|rows| rows.write_only.clear()), left_out(3, first));
+    // ONE LEFT OUT, each in turn: the one nothing holds any more too.
+    for bytes in [&state.page, &state.plugin, &state.let_go] {
+        assert_eq!(
+            changed(&|rows| {
+                rows.write_only.remove(at(bytes));
+            }),
+            left_out(1, bytes)
+        );
+    }
+    // BYTES THAT ARE NOT THE CHUNK'S: a byte changed; a byte more, a byte
+    // less (the length the state gives is asked first).
+    assert_eq!(
+        changed(&|rows| rows.write_only[at(&state.page)].1[69_999] ^= 1),
+        not_its_bytes(&state.page, stored_chunk::WRONG_HASH)
+    );
+    assert_eq!(
+        changed(&|rows| rows.write_only[at(&state.page)].1.push(0)),
+        not_its_bytes(
+            &state.page,
+            "the state says it has 70000 bytes and these are 70001"
+        )
+    );
+    assert_eq!(
+        changed(&|rows| {
+            rows.write_only[at(&state.plugin)].1.pop();
+        }),
+        not_its_bytes(
+            &state.plugin,
+            "the state says it has 15 bytes and these are 14"
+        )
+    );
+    // The bytes of one chunk under the key of another.
+    assert_eq!(
+        changed(&|rows| rows.write_only[at(&state.plugin)].1 = state.let_go.clone()),
+        not_its_bytes(
+            &state.plugin,
+            "the state says it has 15 bytes and these are 33"
+        )
+    );
+    // A state whose row gives another size than the chunk's bytes have.
+    assert_eq!(
+        changed(&|rows| {
+            let (key, row) = StoreState::small_row(&state.plugin, 16, 3, REPLICATED);
+            let at = rows.service.iter().position(|row| row.0 == key).unwrap();
+            rows.service[at].1 = row;
+        }),
+        not_its_bytes(
+            &state.plugin,
+            "the state says it has 16 bytes and these are 15"
+        )
+    );
+    // A ROW THE STATE DOES NOT NAME, beside the three it names: bytes
+    // that have the hash of their key and that the store never kept; the
+    // bytes of the chunk a transaction can read; a row under another
+    // service's key; a row under another number of the store; a key a
+    // byte short, a byte long; a node's own row.
+    let never = b"never stored".to_vec();
+    let another_service = stored_chunk::data_key(StoreState::STORE + 1, &sha256(&state.page));
+    let mut another_number = psio::to_key(&(StoreState::STORE, 101u16));
+    another_number.extend_from_slice(&sha256(&state.page));
+    let short = StoreState::data_key(&state.page)[..41].to_vec();
+    let long = [&StoreState::data_key(&never)[..], &[0]].concat();
+    for (what, key, value) in [
+        (
+            "bytes the store never kept",
+            StoreState::data_key(&never),
+            &never,
+        ),
+        (
+            "the bytes of a chunk a transaction can read",
+            StoreState::data_key(&state.objective),
+            &state.objective,
+        ),
+        ("another service's key", another_service, &state.page),
+        ("another number of the store", another_number, &state.page),
+        ("a key one byte short", short, &state.page),
+        ("a key one byte longer", long, &never),
+        ("a node's own row", vec![1], &vec![2]),
+    ] {
+        assert_eq!(
+            changed(&|rows| {
+                rows.write_only.push((key.clone(), value.clone()));
+                rows.write_only.sort();
+            }),
+            not_named(&key),
+            "{what}"
+        );
+    }
+    // THE ORDER: the rows after those of `native`; two rows the other way
+    // round; a row twice.
+    assert_eq!(
+        changed(&|rows| rows.after_native = true),
+        Err("Databases are in the wrong order".to_string())
+    );
+    assert_eq!(
+        changed(&|rows| rows.write_only.swap(0, 1)),
+        Err("Keys must be inserted in increasing order".to_string())
+    );
+    assert_eq!(
+        changed(&|rows| {
+            let again = rows.write_only[2].clone();
+            rows.write_only.push(again);
+        }),
+        Err("Keys must be inserted in increasing order".to_string())
+    );
+    // A STATE THE STORE DID NOT WRITE: a row in its table of chunks that
+    // is not a chunk's. Nothing is taken on a guess of what it names.
+    let (cut_key, cut_row) = StoreState::small_row(&never, never.len(), 1, REPLICATED);
+    assert_eq!(
+        changed(&|rows| {
+            rows.service
+                .push((cut_key.clone(), cut_row[..cut_row.len() - 1].to_vec()));
+            rows.service.sort();
+        }),
+        Err(format!("{NOT_A_CHUNK_ROW}{}", hex(&cut_key)))
+    );
+
+    // OVER A DATABASE THAT HOLDS A STATE: a refused file leaves its rows
+    // as they were (`load_with_store` compares them), those of the
+    // write-only database too.
+    let dir = tempfile::tempdir().unwrap();
+    let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+    assert_eq!(
+        load_with_store(&system_context, &source, &whole),
+        Ok(whole.write_only.clone())
+    );
+    let mut spoiled = whole.clone();
+    spoiled.write_only[at(&state.page)].1[0] ^= 1;
+    assert_eq!(
+        load_with_store(&system_context, &source, &spoiled),
+        not_its_bytes(&state.page, stored_chunk::WRONG_HASH)
+    );
+    let mut without = whole.clone();
+    without.write_only.clear();
+    assert_eq!(
+        load_with_store(&system_context, &source, &without),
+        left_out(3, first)
+    );
+    assert_eq!(state_rows(&system_context)[1], whole.write_only);
 }
 
 /// THE LIMITS OF A FILE'S STATE ARE HELD TO WHAT A BLOCK COULD HAVE

@@ -19,14 +19,17 @@ Checked: the file is made and loaded; b answers each of the four with the
 status and the bytes a answered. b produces nothing: a page is answered at
 the block of the image.
 
-WHAT IT SHOWS. THE SCRIPT FAILS until a snapshot carries the bytes of the
-store's replicated chunks and a load takes them: b answers the three pages
-with 500, "FAULT in the file store: <content id> is named by a folder but
-its chunk is missing", and the file asked for by its id with 404. The
-image holds each chunk's small row (rows of `service`) and leaves out its
-bytes (rows of the write-only database, which the loader empties). With a
-writer that carries them and a loader that does not take them, the load is
-refused ("Unexpected database id: 1"). It passes with both.
+WHAT IT SHOWS. A snapshot file carries the bytes of the store's replicated
+chunks (rows of the write-only database, between `service` and `native`)
+and a load takes them, each held to the state that names it. With
+programs that do neither, the image holds each chunk's small row (rows of
+`service`) and not its bytes, and b answers the three pages with 500,
+"FAULT in the file store: <content id> is named by a folder but its chunk
+is missing", and the file asked for by its id with 404: what this script
+was written to show, and failed with until both programs had the rule.
+With a writer that carries the rows and a loader that does not take them,
+the load is refused ("Unexpected database id: 1"); with a loader that
+checks them and does not write them, b answers as without them.
 
   image_pages_live.py --build <build dir> --tools <dir of the node's programs> --work <empty dir>
                       [--host <name>.localhost] [--keep]

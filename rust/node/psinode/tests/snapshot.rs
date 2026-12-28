@@ -4,6 +4,12 @@
 //!   port of `psibase load-snapshot`);
 //! * corrupted files, refused with the reason the program written in C++
 //!   gives, the database left as it was;
+//! * the rows of the write-only database a file carries (the bytes of the
+//!   file store's replicated chunks, gofractally/psibase#3522): loaded,
+//!   and refused when they are not exactly those the file's state names
+//!   (the same on a state made by hand, where no capture is needed:
+//!   `light_records.rs`, `a_file_gives_the_bytes_…` and the test after
+//!   it);
 //! * the snapshot transfer recorded between two nodes of a capture
 //!   (`cluster/relay-g-e.p2pcap`: `e`, loaded from a snapshot file, serves
 //!   the new node `g`), replayed into the Rust node as the receiver, and
@@ -42,6 +48,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const SERVICE: u32 = 0;
+const WRITE_ONLY: u32 = DbId::WriteOnly as u32;
 const NATIVE: u32 = 2;
 const BLOCK_LOG: u32 = DbId::BlockLog as u32;
 const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
@@ -192,9 +199,23 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         assert_eq!(loaded.head, head, "{name}: head");
         assert_eq!(notes(), vec!["Verified signature".to_string()], "{name}");
 
-        let ours = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
+        let ours = dump(&shared, dir.path(), &[SERVICE, WRITE_ONLY, NATIVE]);
         let service = assert_rows_equal(name, &ours, &file, SERVICE);
         let native = assert_rows_equal(name, &ours, &file, NATIVE);
+        // The node's write-only database is the file's rows of it: the
+        // bytes of every chunk the state names in the file store's
+        // replicated tier. A chain with pages has such chunks, and this
+        // must not pass on a file that shows nothing.
+        let write_only = assert_rows_equal(name, &ours, &file, WRITE_ONLY);
+        assert_eq!(
+            write_only,
+            replicated_chunks(&file).len(),
+            "{name}: the chunks its state names in the replicated tier"
+        );
+        assert!(
+            write_only > 0,
+            "{name}: the capture's chain keeps no file in the store's replicated tier: nothing is shown"
+        );
 
         let chain = ForkDb::new(system_context.clone()).unwrap();
         assert_eq!(
@@ -328,11 +349,12 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         // Again, over itself (the path with an existing status row).
         load_bytes(&system_context, &bytes)
             .unwrap_or_else(|e| panic!("{name}: refused the second time: {e}"));
-        let again = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
+        let again = dump(&shared, dir.path(), &[SERVICE, WRITE_ONLY, NATIVE]);
         assert_rows_equal(name, &again, &file, SERVICE);
+        assert_rows_equal(name, &again, &file, WRITE_ONLY);
         assert_rows_equal(name, &again, &file, NATIVE);
         eprintln!(
-            "{name}: head {} {}, {service} service rows and {native} native rows equal, log start {}, {} block log rows",
+            "{name}: head {} {}, {service} service rows, {write_only} rows of the write-only database and {native} native rows equal, log start {}, {} block log rows",
             head.header.blockNum,
             hex(&head.blockId),
             loaded.log_start,
@@ -507,18 +529,52 @@ fn corruptions() -> Vec<Corruption> {
         Corruption {
             name: "a row of a database that is not part of a snapshot",
             apply: |file| {
-                let at = file.rows.iter().position(|r| r.db == NATIVE).unwrap();
+                let at = file.rows.iter().position(|r| r.db > 5).unwrap();
                 file.rows.insert(
                     at,
                     Row {
-                        db: 1,
+                        db: 5,
                         key: vec![1],
                         value: vec![2],
                     },
                 );
                 None
             },
-            reason: "Unexpected database id: 1",
+            reason: "Unexpected database id: 5",
+        },
+        Corruption {
+            name: "a row of the write-only database that is not a chunk's bytes",
+            apply: |file| {
+                // (the first row of that database: the keys ascend)
+                let at = file.rows.iter().position(|r| r.db != SERVICE).unwrap();
+                file.rows.insert(
+                    at,
+                    Row {
+                        db: WRITE_ONLY,
+                        key: vec![1],
+                        value: vec![2],
+                    },
+                );
+                None
+            },
+            reason: "the snapshot holds a row of the write-only database that is not the bytes of a chunk its state names: key 01",
+        },
+        Corruption {
+            name: "the rows of the write-only database after those of native",
+            apply: |file| {
+                let moved: Vec<Row> = file
+                    .rows
+                    .iter()
+                    .filter(|r| r.db == WRITE_ONLY)
+                    .cloned()
+                    .collect();
+                assert!(!moved.is_empty(), "the file has no such row");
+                file.rows.retain(|r| r.db != WRITE_ONLY);
+                let at = file.rows.iter().position(|r| r.db > NATIVE).unwrap();
+                file.rows.splice(at..at, moved);
+                None
+            },
+            reason: "Databases are in the wrong order",
         },
         Corruption {
             name: "the databases out of order",
@@ -614,6 +670,179 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
             corruption.name,
             refused.0.replace('\n', " / ")
         );
+    }
+}
+
+/// The chunks a file's own rows of `service` name in the file store's
+/// replicated tier, in the order of their keys.
+fn replicated_chunks(file: &SnapshotFile) -> Vec<psibase::files_format::stored_chunk::Row> {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    let prefix = stored_chunk::row_prefix(psibase::services::ipfs::SERVICE.value);
+    rows_of(file, SERVICE)
+        .iter()
+        .filter(|(key, _)| key.starts_with(&prefix))
+        .map(|(_, value)| stored_chunk::read_row(value).expect("a chunk's small row"))
+        .filter(|row| row.tier == REPLICATED)
+        .collect()
+}
+
+/// A FILE'S ROWS OF THE WRITE-ONLY DATABASE ARE HELD TO ITS OWN STATE
+/// (gofractally/psibase#3522), on the file of a chain a node ran: a row
+/// is taken only as the bytes of a chunk the state names in the file
+/// store's replicated tier, with the hash that names them, and every
+/// such chunk must come. Each change below is refused in its own words,
+/// into a new database and over one that holds the good file, and the
+/// database is left as it was. (The same, with more cases, on a state
+/// made by hand: `light_records.rs`.)
+#[test]
+fn a_file_whose_write_only_rows_are_not_those_its_state_names_is_refused() {
+    use psibase::files_format::{sha256, stored_chunk, Cid, OBJECTIVE};
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let original = SnapshotFile::read(&corpus.join("single/a.light.snapshot")).unwrap();
+    let store = psibase::services::ipfs::SERVICE.value;
+    let named = replicated_chunks(&original);
+    let held = rows_of(&original, WRITE_ONLY);
+    assert!(
+        held.len() >= 2 && held.len() == named.len(),
+        "the capture's file holds {} rows of the write-only database and its state names {} chunks",
+        held.len(),
+        named.len()
+    );
+    let id = |hash: &Checksum256| Cid::raw(*hash).to_string();
+    let not_named =
+        |key: &[u8]| format!("{}{}", psinode::load_snapshot::NOT_A_NAMED_CHUNK, hex(key));
+    let first_at = original
+        .rows
+        .iter()
+        .position(|row| row.db == WRITE_ONLY)
+        .unwrap();
+    // A row put among the file's rows of that database, where its key
+    // belongs.
+    let with_row = |key: Vec<u8>, value: Vec<u8>| {
+        let mut file = original.clone();
+        let at = file
+            .rows
+            .iter()
+            .position(|row| row.db > WRITE_ONLY || (row.db == WRITE_ONLY && row.key > key))
+            .unwrap();
+        file.rows.insert(
+            at,
+            Row {
+                db: WRITE_ONLY,
+                key,
+                value,
+            },
+        );
+        file
+    };
+    let mut cases: Vec<(&str, SnapshotFile, String)> = Vec::new();
+    {
+        let mut file = original.clone();
+        let at = file.rows[first_at + 1].value.len() - 1;
+        file.rows[first_at + 1].value[at] ^= 1;
+        cases.push((
+            "one bit of a chunk's bytes",
+            file,
+            format!(
+                "the snapshot's bytes for chunk {} are not that chunk's: {}",
+                id(&named[1].hash),
+                stored_chunk::WRONG_HASH
+            ),
+        ));
+    }
+    {
+        let mut file = original.clone();
+        file.rows.remove(first_at + 1);
+        cases.push((
+            "a chunk's bytes taken out",
+            file,
+            format!(
+                "the snapshot leaves out the bytes of 1 of the chunks its state names; the first is {}",
+                id(&named[1].hash)
+            ),
+        ));
+    }
+    {
+        // (the file a program that writes no such row makes of this
+        // state)
+        let mut file = original.clone();
+        file.rows.retain(|row| row.db != WRITE_ONLY);
+        cases.push((
+            "every row of the write-only database taken out",
+            file,
+            format!(
+                "the snapshot leaves out the bytes of {} of the chunks its state names; the first is {}",
+                named.len(),
+                id(&named[0].hash)
+            ),
+        ));
+    }
+    {
+        let never = b"bytes the store never kept".to_vec();
+        let key = stored_chunk::data_key(store, &sha256(&never));
+        cases.push((
+            "bytes with the hash of their key that the state does not name",
+            with_row(key.clone(), never),
+            not_named(&key),
+        ));
+    }
+    {
+        let key = stored_chunk::data_key(store + 1, &named[0].hash);
+        cases.push((
+            "a chunk's bytes under another service's key",
+            with_row(key.clone(), held[0].1.clone()),
+            not_named(&key),
+        ));
+    }
+    // The bytes of a chunk a transaction can read, where the chain has
+    // one (service code is kept so).
+    let prefix = stored_chunk::row_prefix(store);
+    let objective = rows_of(&original, SERVICE)
+        .iter()
+        .filter(|(key, _)| key.starts_with(&prefix))
+        .map(|(_, value)| stored_chunk::read_row(value).expect("a chunk's small row"))
+        .find(|row| row.tier == OBJECTIVE);
+    if let Some(objective) = objective {
+        let key = stored_chunk::data_key(store, &objective.hash);
+        let bytes = rows_of(&original, SERVICE)
+            .into_iter()
+            .find(|(k, _)| *k == key)
+            .expect("the bytes of an objective chunk are a row of service")
+            .1;
+        cases.push((
+            "the bytes of a chunk a transaction can read",
+            with_row(key.clone(), bytes),
+            not_named(&key),
+        ));
+    }
+
+    // A database that holds the good file already.
+    let good_dir = tempfile::tempdir().unwrap();
+    let (good_context, good_shared) = open(good_dir.path(), OpenMode::CreateNew);
+    load_bytes(&good_context, &original.to_bytes()).unwrap();
+    let good_state = dump(&good_shared, good_dir.path(), &[0, 1, 2, 3, 4, 5]);
+    assert_eq!(rows_of(&good_state, WRITE_ONLY), held);
+
+    for (name, file, reason) in &cases {
+        let bytes = file.to_bytes();
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let refused = match load_bytes(&system_context, &bytes) {
+            Ok(_) => panic!("{name}: the file was accepted"),
+            Err(refused) => refused,
+        };
+        assert_eq!(&refused.0, reason, "{name}");
+        assert_empty(dir.path(), system_context, &shared, name);
+
+        let refused = match load_bytes(&good_context, &bytes) {
+            Ok(_) => panic!("{name}: the file was accepted over an existing database"),
+            Err(refused) => refused,
+        };
+        assert_eq!(&refused.0, reason, "{name}, over an existing database");
+        let state = dump(&good_shared, good_dir.path(), &[0, 1, 2, 3, 4, 5]);
+        assert!(state == good_state, "{name}: the existing state changed");
+        eprintln!("{name}: refused: {reason}");
     }
 }
 
