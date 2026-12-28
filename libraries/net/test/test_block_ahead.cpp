@@ -1010,6 +1010,9 @@ namespace
       header.blockNum       = chain.commit_index() + 1000;
       header.producer       = AccountNumber{"nobody"};
       header.consensusState = chain.light_validate().stateHash;
+      // (every header has the root of the deployment tree: which root is not
+      // looked at where a header comes without its block)
+      header.deploymentRoot = Checksum256{};
       const auto id         = BlockInfo{header}.blockId;
       node.send(BlockHeaderMessage{psio::shared_pssz<SignedBlock>{SignedBlock{Block{header}}}});
       for (const auto& part : parts)
@@ -1064,6 +1067,55 @@ TEST_CASE("a_snapshot_whose_block_is_dated_ahead_is_refused", "[ahead]")
                             for (std::size_t at = 0; at + 4 <= row.size() && at < 16; at += 4)
                                row[at + 3] = static_cast<char>(0x7f);
                          }) != "taken");
+}
+
+// A SNAPSHOT CANNOT INVENT A DEPLOYMENT ROOT OR COME WITHOUT ONE, AND IT
+// IS REFUSED FOR THAT FIRST (doc/consensus/deployment-directory.md, 7.3).
+// The state that came names a head; the head's header has the root of the
+// deployment tree, is the header of the head's id, and the state's root
+// row names that root. A snapshot that fails this is refused for its
+// head, in the plain words of the check and as what a peer sent, before a
+// signature is looked at (it has none here: "Not enough signatures on
+// snapshot" is what a snapshot that passes the head check is refused
+// with). The twins of
+// a_snapshot_cannot_invent_a_deployment_root_or_come_without_one and
+// a_snapshot_whose_state_fails_the_head_check_is_refused_for_that_first
+// in rust/node/psinode/tests/light_records.rs.
+TEST_CASE("a snapshot cannot invent a deployment root or come without one",
+          "[ahead][deployment-tree]")
+{
+   TEST_START(logger);
+   // The status row with another header for its head, under the id that
+   // header has (`ofHeader`), or under the id the head had
+   auto withHead = [](const std::function<void(BlockHeader&)>& change, bool ofHeader)
+   {
+      return [change, ofHeader](std::vector<char>& row)
+      {
+         auto status = psio::from_pssz<StatusRow>(row);
+         REQUIRE(status.head.has_value());
+         REQUIRE(status.head->header.deploymentRoot.has_value());
+         change(status.head->header);
+         if (ofHeader)
+            status.head->blockId = BlockInfo{status.head->header}.blockId;
+         const auto packed = psio::to_pssz(status);
+         row.assign(packed.begin(), packed.end());
+      };
+   };
+   // (the control: the row written back as it is passes the head check)
+   CHECK(snapshotRefusal(0, withHead([](BlockHeader&) {}, true)) ==
+         "Not enough signatures on snapshot");
+   // The head names a root the state's tree does not have
+   CHECK(snapshotRefusal(
+             0, withHead([](BlockHeader& header) { header.deploymentRoot->fill(8); }, true)) ==
+         "deployment directory disagrees with head commitment");
+   // The head's header has no root
+   CHECK(snapshotRefusal(0, withHead([](BlockHeader& header) { header.deploymentRoot.reset(); },
+                                     true)) == "the header has no deploymentRoot");
+   CHECK(snapshotRefusal(0, withHead([](BlockHeader& header) { header.deploymentRoot.reset(); },
+                                     false)) == "the header has no deploymentRoot");
+   // The head's header is not the header of the head's id
+   CHECK(snapshotRefusal(0, withHead([](BlockHeader& header) { header.deploymentRoot->fill(8); },
+                                     false)) == "deployment header differs from head id");
 }
 
 // What has come due is taken in the order it arrived, across connections.
@@ -1687,6 +1739,9 @@ TEST_CASE("a_fast_forward_header_dated_ahead_is_refused", "[ahead]")
       header.time           = blockTimeFromSeconds(clockSeconds() + seconds);
       header.producer       = AccountNumber{"nobody"};
       header.consensusState = chain.light_validate().stateHash;
+      // (every header has the root of the deployment tree: which root is not
+      // looked at where a header comes without its block)
+      header.deploymentRoot = Checksum256{};
       std::string result    = "taken";
       try
       {
