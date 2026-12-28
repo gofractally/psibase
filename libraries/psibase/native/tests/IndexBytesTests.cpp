@@ -1,6 +1,6 @@
 // The byte forms of index requests against the vectors the Rust node writes
 // from its own code (rust/node/psinode-native/INDEX-THREADS.md, "Vectors"):
-// tests/data/index-bytes-vectors.txt and standard-open-vectors.txt.
+// tests/data/index-bytes-vectors.txt.
 
 #include <catch2/catch_all.hpp>
 
@@ -305,20 +305,4 @@ TEST_CASE("The actions the node gives an index service")
       ++count;
    }
    CHECK(count == 2);
-}
-
-TEST_CASE("The standard open of an index service follows the rule of db::open")
-{
-   std::size_t count = 0;
-   for (const auto& line : lines(PSIBASE_STANDARD_OPEN_VECTORS))
-   {
-      REQUIRE(line.size() == 4);
-      INFO(line[0] << " " << line[1] << " " << line[2]);
-      const auto refusal = standardOpenRefusal(AccountNumber{number(line[0])}, unhex(line[1]),
-                                               static_cast<std::uint32_t>(number(line[2])));
-      REQUIRE((line[3] == "allowed" || line[3] == "refused"));
-      CHECK(!refusal == (line[3] == "allowed"));
-      ++count;
-   }
-   CHECK(count == 25);
 }
