@@ -83,7 +83,11 @@ echo "===== sccache ====="
 ${DOCKER} sccache -s
 echo "===== build start ====="
 mkdir -p build
-${DOCKER} bash -c "cd build && cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_DEBUG_WASM=no -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache .."
+# (PSIBASE_WASM_DEPS_DIR=OFF: the wasm libraries are made in the build directory, as nothing
+# outside the workspace outlives the container.)
+${DOCKER} bash -c "cd build && cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_DEBUG_WASM=no \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+  -DPSIBASE_WASM_DEPS_DIR=OFF .."
 ${DOCKER} bash -c "cd build && make -j $(nproc) && ( echo '===== sccache ====='; sccache -s; echo '===== ccache ====='; ccache -s )"
 echo =====
 ${DOCKER} bash -c "cd rust && cargo build --target-dir ../build/rust --release"

@@ -343,6 +343,10 @@ add("")
 if(DEFINED IS_WASM)
     add("-debug")
     add_subdirectory(common/tests)
+    # Test programs: built by the target wasm-tests, not by the default
+    # build (wasm/CMakeLists.txt). Said here and not in that directory,
+    # whose files are shared.
+    wasm_test_only_directory(common/tests)
 endif()
 
 if(IS_WASM)

@@ -19,6 +19,8 @@
 *.pem
 build
 build-*
+# Not a build folder: the tools that judge a change to the build
+!/tools/build-time
 psidk-book.tar.gz
 psidk-ubuntu-*.tar.gz
 CMakeCache.txt

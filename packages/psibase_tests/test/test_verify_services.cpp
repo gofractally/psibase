@@ -259,14 +259,17 @@ TEST_CASE("SetCode: code that is not admissible fails the transaction that store
 }
 
 // A DEFAULT CHAIN IS HANDED TO A TEST WITH NO CHANGE OF CONSENSUS WAITING
-// (gofractally/psibase#3472). The boot asks for its producers in one of its
-// own transactions, and a change of consensus is in office two blocks after
-// the block that asks. FAULT: where that was the boot's last transaction
-// (which one it is depended on the bytes of the packages that follow it) the
-// change was still waiting in a test's first block. There setcode refuses a
-// change of the verify services, and one block later the boot's change took
-// office among the test's own blocks, where a test that reads the headers
-// counted it as its own.
+// (gofractally/psibase#3472). The boot names the chain's producers in its
+// first block, and they are in office from the second (TestChain::boot):
+// no change the boot asked for is waiting when the chain is handed over.
+// FAULT: the boot asked for its producers in one of the transactions of its
+// later blocks, and a change of consensus is in office two blocks after the
+// block that asks. Where that was the boot's last transaction (which one it
+// was depended on the bytes of the packages that followed it) the change
+// was still waiting in a test's first block. There setcode refuses a change
+// of the verify services, and one block later the boot's change took office
+// among the test's own blocks, where a test that reads the headers counted
+// it as its own.
 TEST_CASE("A default chain is handed over with no change of consensus waiting")
 {
    DefaultTestChain t;
