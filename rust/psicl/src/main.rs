@@ -1091,14 +1091,13 @@ async fn run(cli: Cli) -> Result<()> {
             match command {
                 VaultCommand::Serve => vaultd::serve(home).await,
                 VaultCommand::Stop => {
-                    println!(
-                        "{}",
-                        if VaultClient::new(&home).stop() {
-                            "the vault process ended: its keys are locked"
-                        } else {
-                            "no vault process runs"
-                        }
-                    );
+                    let vault = VaultClient::new(&home);
+                    // A process that runs on, or may, is this command's
+                    // failure: said in words, with status 1.
+                    match vault.stop().said(vault.pid()) {
+                        Ok(line) => println!("{line}"),
+                        Err(why) => bail!("{why}"),
+                    }
                     Ok(())
                 }
                 VaultCommand::Status => {
