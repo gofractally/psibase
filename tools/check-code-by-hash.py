@@ -503,6 +503,10 @@ PRODUCER_ZERO = ("the 8 zero bytes are a producer's name, the account 0, before 
 BINDING_LEFT = ('the text names the binding of an id to code (native table 31), which left, to say that '
                 'it left and that no node asks it; wherever it speaks of the code a claim names it says '
                 'the hash')
+CPP_OWES = ('the text is the list of what the node program written in C++ owes. It names the id of 8 '
+            'bytes, the table that bound it and the names that left with it as what that program and '
+            'the services built from C++ still have, or never had, to say what follows; of the rule '
+            'itself it says the hash')
 RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
             'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
             'speaks the whole hash')
@@ -518,7 +522,6 @@ LISTED = together(
     listed(SET, 'Hc', TEXT, '''
         NEXT.md
         doc/consensus/claims-build.md
-        doc/consensus/cpp-follows.md
     '''),
     listed(SET, 'none', STAYS, '''
         rust/node/psinode-options/capture/config_check.py  service, then rawData=1
@@ -638,6 +641,9 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         doc/consensus/claims.md  code's id=1  code id=1
     ''', why=BINDING_LEFT),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/cpp-follows.md  8 bytes or 16 hex beside code=4  CodeId=1  CodeIdRefusal=1  bindCodeId=1  checkerId=1  code id=1  codeId=1  code_id=1
+    ''', why=CPP_OWES),
     listed(SET, 'Hc', FORMS, '''
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
