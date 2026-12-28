@@ -525,9 +525,9 @@ export const SPEC: SpecRow[] = [
         item: "Change the owner / Change the manager: choose, then confirm",
         class: "c",
         where: SLOTS,
-        needs: "The actions `setOwner` and `setManager` (owner.card), and the accounts plugin's write for each, at passkey freshness 0, guarded by accounts' own plugin. The nearest today: `setAuthServ` replaces the account's one auth service (its sender is the account; the new service must accept the account first), behind the old plugin's `set-auth-service`, which only the host may call.",
+        needs: "The actions `setOwner` and `setManager` (owner.card), and the accounts plugin's write for each, at passkey freshness 0, guarded by accounts' own plugin. The nearest today: `setAuthServ` replaces the account's one auth service (its sender is the account; the new service must accept the account first). No plugin of accounts adds it.",
         hooks: ["changeSlot"],
-        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:150-151 (setAuthServ)`, "packages/system/Accounts/plugin/accounts/src/interfaces/api.rs:13-25 (set-auth-service: for the host only)"],
+        evidence: [ONE_SLOT, `${ACCOUNTS_HPP}:168-169 (setAuthServ)`],
     },
     {
         id: "slot.change.offered",
