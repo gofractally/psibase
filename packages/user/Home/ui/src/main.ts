@@ -2040,8 +2040,11 @@ const addRow = mountAddField(
         // `standingOf`). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
         // next press is the "again"; no clock is set for it. A press joins an asking about the same account that is
         // still in the air (`standingFlights`: the same question, still open); A KEPT ANSWER IS NEVER USED IN ITS
-        // PLACE. What is answered is kept where `show` keeps it (`standings`). Nothing is asked of the account's own
-        // host.
+        // PLACE. What is answered is kept where `show` keeps it (`standings`), and WHAT WAITS FOR THAT ACCOUNT'S
+        // STANDING IS DECIDED THEN (`settle`, as wherever a standing is kept), by what is known at that moment, which
+        // is before anything is added: a block on an app outside the list, or the bar's offer about it, goes where
+        // the chain says that there is no such account, or one the producers do not speak for, and not at some later
+        // event. Nothing is asked of the account's own host.
         standing: (account) => {
             const as = who;
             return standingFlights
@@ -2055,6 +2058,7 @@ const addRow = mountAddField(
                 .then((said) => {
                     if (who !== as || !said) return undefined;
                     standings.set(account, said.answer);
+                    settle();
                     return said.answer.there ? "exists" : "none";
                 });
         },

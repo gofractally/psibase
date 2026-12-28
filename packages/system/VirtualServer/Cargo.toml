@@ -17,6 +17,10 @@ Accounts = "0.29.0"
 Host = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
+# The postinstall sends transact.setBillingService: an install script may
+# call only a service of a package named here, and `transact` is the
+# service of TransactService (Transact above carries its plugins).
+TransactService = "0.29.0"
 Producers = "0.29.0"
 HttpServer = "0.29.0"
 # Files: the site is the folder `site` of the `vserver` account's files
