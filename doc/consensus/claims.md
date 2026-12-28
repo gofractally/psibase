@@ -684,7 +684,8 @@ It is entered with the action
 ```
 sender 0, service 0, method "verifySys",
 rawData = its own codeHash (32 bytes) | VerifyArgs
-VerifyArgs = { signedHash: 32 bytes, claim: Claim, proof: bytes }
+VerifyArgs = { transactionHash: 32 bytes, claim: Claim, proof: bytes }
+             transactionHash is the member's name; it holds signedHash (section 3)
 ```
 
 The node finds the code by the first 32 bytes of the data. The code is handed the words 0,
@@ -692,21 +693,68 @@ The node finds the code by the first 32 bytes of the data. The code is handed th
 reads no hash before them. It is told no name of its own and nothing of who called it
 (`claims-build.md`, H.5).
 
-It accepts only by returning the value `true` from `verifySys` (packed: the one byte `01`).
-Returning nothing, returning anything else, or aborting refuses. So code that does not
-understand the call refuses: "did not refuse" can never be the result of "did not understand"
-(#3152), which matters now that a claim may name any code. The bytes of `VerifyArgs` are what
-they were (its first member was called `transactionHash`; it now holds `signedHash`).
+The node forms that action itself for a transaction's claim. A run that is handed to it
+in another form (a row of the node's own queue of runs, a tool) is refused before anything
+is counted or loaded, in this order: where `service` is not 0 (`an action that names code
+by its hash has service 0`); where `sender` is not 0 (`a verify run has sender 0`); where
+the data is shorter than 32 bytes (`an action that names code has the code's 32-byte hash
+before its arguments`). Next, of a transaction's claim, come the two refusals of section
+5: it names code, and code the chain holds. Before any of this a transaction has as many
+proofs as claims (`proofs and claims must have same size`: section 7 has the order of
+what is asked before a run).
+
+It accepts only where the value of its action is `true` when the action ends (packed: the
+one byte `01`). That value is what the node reads, and all it reads. `verifySys` sets it
+by returning `true`. A module's start function, or its `start` export, may have set it
+before: the node runs both before `called`, in the same action, the first time a check
+enters the code (`start` is handed 0), and the last value set counts. So code whose
+start function or `start` left `01`, and whose `verifySys` returns nothing, accepts. No
+value, any other value, or an abort in any of the three refuses: an abort with the
+code's own text, the others with `the claim's code did not accept the proof`. So code
+that does not understand the call refuses: "did not refuse" can never be the result of
+"did not understand" (#3152), which matters now that a claim may name any code. The bytes
+of `VerifyArgs` are what they were. Its first member is still NAMED `transactionHash`: in
+the Rust library, in the library written in C++, and as the first parameter of every
+checker's `verifySys`. The name stayed and the content changed: it HOLDS `signedHash`,
+where it held the transaction's id.
 
 - No database, no clock, no randomness, no sockets: the answer depends on its arguments and
-  on the code it calls, nothing else.
+  on the code it calls, nothing else. No event, no file and no section of the node's own
+  data either (`checkoutSubjective`, `commitSubjective` and `abortSubjective` are refused
+  outright: `subjective sections are disabled during proof verification`). It is given
+  neither of the two handles a service starts with and can open none (`kvOpen`: `service
+  may not open databases`), so every call that uses a handle finds none. Every call of
+  the node, with what verify code is told for it, is listed in `claims-build.md`, 3.2.
 - It may call other verify code, and nothing else: `call` with `sender` 0, `service` 0 and
   the callee's `codeHash`, 32 bytes, before the arguments in `rawData`. The callee is entered
   as above, runs under the same rules and draws on the same budget. Which hash it calls is
   its own matter: a constant in its code, or part of the claim's data. The depth limit is the
-  chain's call depth.
+  chain's call depth. A call in another form is refused, in this order and each in its own
+  words: with a flag (`Can only change run mode in a transaction` for a run mode,
+  `Invalid call flags: N` for any other value); with a `sender` other than 0 (`service is
+  not authorized to call as another sender`); with a `service` other than 0, or data
+  shorter than 32 bytes (the two texts of the entry, above); where the check has no room
+  for one more code (next point); of code the chain does not hold (`verify code calls
+  code this chain does not hold`). A callee that aborts refuses the claim, whatever its
+  caller does after it. (A run that ended accepted and had recorded the answer of a
+  subjective call would be refused all the same, `proof called a subjective service`: a
+  second guard, since verify code makes no call with a flag.)
+- How many different codes one check runs, the claim's own among them, is limited:
+  `numExecutionMemories` of the chain's limits for proofs, which is 64 at the most. A
+  code is counted before it is looked for, and one more than the limit is refused:
+  `exceeded maximum number of running services`. The rule is `service-count.md`'s
+  ("Every execution has its own count": the verification of one proof); section 7 has
+  what is asked of that limit before any run.
 - It runs under one fixed profile of the engine (the strict, deterministic one), whatever
-  profile the account that holds the bytes was deployed with: one id, one behaviour.
+  profile the account that holds the bytes was deployed with: one hash, one behaviour.
+  It is judged by the rules of that profile's code version, 0, where a node loads it to
+  run it by its hash, and under the chain's limits FOR PROOFS, not those for transactions
+  under which it was stored. Code those limits do not admit refuses every claim that
+  names it, in admission's words, though the chain holds it (section 5, "Code a node is
+  about to compile"). Code with a tail-call instruction in it is refused, though a row of
+  version 2 may hold it: `code named by its hash has a tail call: it is run by the rules
+  of code version 0, which have none` (`tail-calls.md`, section 1). And so is code that
+  holds a float, a vector or an atomic operator (section 7, which has that rule).
 - It cannot learn or rely on an account name for itself: it has none.
 
 ## 7. The budget
@@ -1227,8 +1275,8 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 - the code's row and what an upload states (`inflatedSize`); the limit of 15 MiB; what a
   code row is counted as when it is written;
 - the 16-bit pattern, `TOP`, the rounding; one budget for a transaction; billed as stated;
-- what verify code is given (`VerifyArgs`, the action), that it accepts only by returning
-  `true`, and that it has no database.
+- what verify code is given (`VerifyArgs`, the action), that it accepts only by the value
+  `true` of its action (section 6), and that it has no database.
 
 **May still move** (none of it changes the bytes of a transaction):
 
@@ -1269,11 +1317,12 @@ to the upload that wrote the row; nothing counted at removal.
 **The producers' own signatures** change in three things, written out as step 5 of
 `claims-build.md` and not built. A producer's claim names its checker by the whole hash of
 its code, which must be code the consensus record lists: the code of an account that
-carries the flag `isVerify`. That code accepts only by returning `true` and is run by the
-rules of code named by its hash, as the code of a transaction's claim is. And it calls
-listed code only. The list stays in the consensus record, and it is the only verify code a
-header ever carries. A check of a producer's signature is counted, under one ceiling that
-is the same on every node; it states no budget, draws on none and is billed to nobody.
+carries the flag `isVerify`. That code accepts only by the value `true` of its action and
+is run by the rules of code named by its hash, as the code of a transaction's claim is
+(section 6). And it calls listed code only. The list stays in the consensus record, and it
+is the only verify code a header ever carries. A check of a producer's signature is
+counted, under one ceiling that is the same on every node; it states no budget, draws on
+none and is billed to nobody.
 
 THAT LAST SENTENCE IS TURNED BY THE OWNER'S WORD (24 December 2026: "a white listed set
 has no gas limit"; applied to this step on 27 December 2026): the check programs the
