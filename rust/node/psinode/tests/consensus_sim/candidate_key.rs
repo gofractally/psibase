@@ -7,7 +7,6 @@
 use crate::harness::*;
 use psibase::{Claim, ConsensusData};
 use psinode_prover::{PrivateKey, SoftwareProver};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 const VECTOR: &str = concat!(
@@ -30,25 +29,6 @@ fn test_key() -> ([u8; 32], SoftwareProver) {
         secret,
         SoftwareProver::with_key(psibase::VERIFY_K1, key).unwrap(),
     )
-}
-
-/// `VerifyK1.wasm` of the C++ build `PSINODE_CPP_BUILD` names (ctest sets
-/// it). Without it the part of the test that runs the service is left
-/// out, unless `PSINODE_REQUIRE=1`.
-fn verify_k1() -> Option<Vec<u8>> {
-    let required = std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1");
-    let Some(build) = std::env::var_os("PSINODE_CPP_BUILD") else {
-        assert!(!required, "PSINODE_REQUIRE=1: PSINODE_CPP_BUILD is not set");
-        return None;
-    };
-    let file = PathBuf::from(build).join("VerifyK1.wasm");
-    match std::fs::read(&file) {
-        Ok(code) => Some(code),
-        Err(e) => {
-            assert!(!required, "PSINODE_REQUIRE=1: {}: {e}", file.display());
-            None
-        }
-    }
 }
 
 /// `POST /native/admin/keys/prove`: what the node answers to a body, by
@@ -267,13 +247,13 @@ fn the_proof_of_a_candidate_key_is_as_the_vector_says_and_verify_k1_takes_it() {
     assert_eq!(stored, file);
 
     // The service: a chain whose producer has the claim, so that the
-    // chain's verify services have `verify-k1` with the code of the
-    // build. What verifies a producer's signature there is asked for the
-    // digest, the claim and the proof.
-    let Some(code) = verify_k1() else {
-        eprintln!("VerifyK1.wasm is not there (PSINODE_CPP_BUILD): the service was not run");
-        return;
-    };
+    // chain's verify services have `verify-k1`, with the code the node's
+    // tests keep for it (`verify_k1` of the harness: the Rust form, which
+    // is the form the package VerifyK1 carries). What verifies a
+    // producer's signature there is asked for the digest, the claim and
+    // the proof. (The C++ form of the service is not part of a default
+    // build; the ctest entry rust-node-cpp-verify-k1 runs that form.)
+    let code = verify_k1();
     let mut sim = Sim::new(seed_or(601));
     sim.add("a");
     sim.boot(0, &cft(&["a"]));

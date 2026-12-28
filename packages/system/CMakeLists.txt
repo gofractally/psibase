@@ -1,9 +1,12 @@
+# A service of the wasm project. Its schema is generated, and the module is
+# part of the default build, unless the service is written in Rust too and
+# the build packs that form (psibase_cpp_form, wasm/CMakeLists.txt).
 function(add_system_service suffix name)
     add_executable(${name}${suffix} ${ARGN})
     target_mapped_include_directories(${name}${suffix} PUBLIC include)
     target_link_libraries(${name}${suffix} PUBLIC services_system${suffix} services_local psibase-service-simple-malloc${suffix})
     set_target_properties(${name}${suffix} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
-    psibase_schema(${name}${suffix} OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    psibase_cpp_form(${name}${suffix} ${name})
 endfunction()
 
 function(add_system_service_full_malloc suffix name)
@@ -11,7 +14,7 @@ function(add_system_service_full_malloc suffix name)
     target_mapped_include_directories(${name}${suffix} PUBLIC include)
     target_link_libraries(${name}${suffix} PUBLIC services_system${suffix} services_local psibase-service${suffix})
     set_target_properties(${name}${suffix} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
-    psibase_schema(${name}${suffix} OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    psibase_cpp_form(${name}${suffix} ${name})
 endfunction()
 
 function(add_system_test_impl suffix name)
