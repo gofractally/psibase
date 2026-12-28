@@ -33,12 +33,13 @@ use futures::executor::block_on;
 use k256::ecdsa::signature::hazmat::PrehashSigner;
 use psibase::services::{merkle, producers};
 use psibase::{
-    account, AccountNumber, Action, BftConsensus, BlockHeader, Chain, Checksum256, Claim,
-    Consensus, ConsensusData, JointConsensus, PendingConsensus, Producer, SignedTransaction,
-    StatusRow, Transaction, TransactionTrace,
+    account, AccountNumber, Action, BlockHeader, Chain, Checksum256, Claim, Consensus,
+    ConsensusData, JointConsensus, PendingConsensus, SignedTransaction, StatusRow, Transaction,
+    TransactionTrace,
 };
 #[allow(unused_imports)]
 use psibase::{Push, ServiceWrapper};
+use psio::pssz::BoundedList;
 use relay::Record;
 use relay_core::{
     block_signing_hash, channel_id, commit_signing_hash, key_services, message_key, settled,
@@ -225,14 +226,14 @@ impl TestChain {
         // One change of consensus at a time: whatever the boot announced
         // has ended before the next is asked for.
         this.settle();
-        let bft = ConsensusData::BftConsensus(BftConsensus {
-            producers: vec![Producer {
-                name: PRODUCER,
-                auth: this.key.claim(),
-                finality: None,
-            }],
-        });
-        this.as_producers(vec![producers::Wrapper::pack().setConsensus(bft)])
+        // The producers decide their own set and its form
+        // (gofractally/psibase#2484): the one producer in force decides
+        // alone, and keeps its seat with the key in force.
+        let bft = producers::Change::Set {
+            bft: true,
+            producers: BoundedList(vec![PRODUCER]),
+        };
+        this.as_producers(vec![producers::Wrapper::pack_from(PRODUCER).propose(bft)])
             .ok()
             .unwrap();
         this.settle();
@@ -271,7 +272,10 @@ impl TestChain {
         // A producer's key is one it has registered with a proof that it
         // holds it (gofractally/psibase#2484): the key's signature of the
         // digest made for the account and the claim, as a node answers
-        // `psibase prove-key`.
+        // `psibase prove-key`. A producer in force then takes the key it
+        // registered, alone (`takeKey`: once a day at most, so a test
+        // chain's producer changes its key once unless the test moves
+        // the chain's time on by a day).
         let key = Key::new(seed);
         let proof = key.sign(&psibase::candidate_key_digest(PRODUCER, &key.claim()));
         self.as_producers(vec![producers::Wrapper::pack_from(PRODUCER).regCandidate(
@@ -281,14 +285,7 @@ impl TestChain {
         )])
         .ok()
         .unwrap();
-        let bft = ConsensusData::BftConsensus(BftConsensus {
-            producers: vec![Producer {
-                name: PRODUCER,
-                auth: Key::new(seed).claim(),
-                finality: None,
-            }],
-        });
-        self.as_producers_in_block(vec![producers::Wrapper::pack().setConsensus(bft)])
+        self.as_producers_in_block(vec![producers::Wrapper::pack_from(PRODUCER).takeKey()])
             .ok()
             .unwrap();
     }

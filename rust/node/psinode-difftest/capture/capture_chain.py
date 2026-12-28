@@ -430,29 +430,16 @@ class Capture:
 
         self.workload(a)
 
-        # Producer key rotation: a new consensus in a header, joint consensus
-        # until it is irreversible.
-        key2 = self.new_key(a)
-
-        def rotate():
-            # The first consensus change has to be irreversible before the
-            # producers service takes another.
-            last = None
-            for _ in range(10):
-                try:
-                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
-                except psinode.TransactionError as e:
-                    last = e
-                    time.sleep(2)
-            raise last
+        # (ONE KEY FOR THE ONE PRODUCER. A producer takes a key of its own
+        # at most once a day (`takeKey`), and nothing else gives a seated
+        # producer another key: the change from one key to a second that
+        # this run made here is no longer in it.)
         if not self.args.no_conformance:
             self.failures(a, key1)
             self.conformance(a)
         if self.args.loop_service:
             self.loop_service(a)
 
-        self.step('producer a changes its key', rotate)
-        self.step('blocks after the key change', lambda: self.wait_blocks(a, 4))
         self.workload(a, suffix='b')
         self.follow(a, self.args.follow_seconds)
 

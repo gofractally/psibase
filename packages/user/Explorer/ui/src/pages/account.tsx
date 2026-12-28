@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, KeyRound, Package, Radio, Server, Store } from "lucide-react";
+import { ExternalLink, KeyRound, Package, Server, Store } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 
 import { siblingUrl } from "@psibase/common-lib";
@@ -15,7 +15,6 @@ import {
     fetchAuthRecord,
     fetchCode,
     fetchInstalledPackages,
-    fetchProducersInfo,
     fetchSiteConfig,
 } from "@/lib/queries";
 
@@ -85,22 +84,17 @@ export const AccountPage = () => {
         queryFn: fetchInstalledPackages,
         staleTime: 5 * 60_000,
     });
-    const producers = useQuery({
-        queryKey: ["producers", "info"],
-        queryFn: fetchProducersInfo,
-        staleTime: 30_000,
-    });
     const profile = useProfile(name || null);
 
     const stats = useLiveChain((s) => s.stats);
 
     const pkg = packages.data?.find((p) => p.accounts.includes(name) || p.services.includes(name));
-    const isProducer = producers.data?.producers.some((p) => p.name === name) ?? false;
+    // What the account produced, read from the recent blocks.
     const producerStats = stats.producers.find((p) => p.name === name);
     const isService = !!code.data;
     // Corroborating evidence that the account exists even if the accounts
     // service lookup failed (never claim "does not exist" on a fetch error).
-    const knownElsewhere = isProducer || isService || !!pkg || !!authSig.data || !!authDelg.data || !!authDynMgmt.data;
+    const knownElsewhere = isService || !!pkg || !!authSig.data || !!authDelg.data || !!authDynMgmt.data;
     const lookupFailed = account.isError;
     const exists = lookupFailed ? knownElsewhere : account.data !== null && account.data !== undefined;
     const siteUrl = siblingUrl(null, name, "/");
@@ -152,11 +146,6 @@ export const AccountPage = () => {
                                             <Server className="size-3" /> Service
                                         </Badge>
                                     )}
-                                    {isProducer && (
-                                        <Badge className="gap-1 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/15">
-                                            <Radio className="size-3" /> Provider
-                                        </Badge>
-                                    )}
                                     {app.data && (
                                         <Badge variant="outline" className="gap-1">
                                             <Store className="size-3" /> {app.data.status || "App"}
@@ -185,23 +174,19 @@ export const AccountPage = () => {
             />
 
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                {isProducer || producerStats ? (
+                {producerStats ? (
                     <StatCard
                         label="Blocks"
                         accent="var(--chart-5)"
-                        value={formatNumber(producerStats?.blocks ?? 0)}
+                        value={formatNumber(producerStats.blocks)}
                         sub={
-                            producerStats ? (
-                                <>
-                                    last{" "}
-                                    <Link to={`/blocks/${producerStats.lastBlockNum}`} className="text-primary font-mono hover:underline">
-                                        #{formatNumber(producerStats.lastBlockNum)}
-                                    </Link>{" "}
-                                    <TimeAgo time={producerStats.lastBlockTime} />
-                                </>
-                            ) : (
-                                "none in window"
-                            )
+                            <>
+                                last{" "}
+                                <Link to={`/blocks/${producerStats.lastBlockNum}`} className="text-primary font-mono hover:underline">
+                                    #{formatNumber(producerStats.lastBlockNum)}
+                                </Link>{" "}
+                                <TimeAgo time={producerStats.lastBlockTime} />
+                            </>
                         }
                     />
                 ) : (

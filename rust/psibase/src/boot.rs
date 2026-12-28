@@ -891,8 +891,7 @@ mod tests {
     ///   it stands for THE PRODUCERS' STRONG THRESHOLD, and the producers'
     ///   service answers for it when enough producers authorize, each by
     ///   its own account: more than two thirds of them where the chain
-    ///   runs BFT, more than half where it runs CFT. (`producers+2` is the
-    ///   weak one, a third rounded up or one producer: not this.)
+    ///   runs BFT, more than half where it runs CFT.
     /// * no action of the boot gives either of the two another owner or
     ///   another auth service.
     ///

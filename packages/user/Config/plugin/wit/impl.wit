@@ -3,7 +3,6 @@ package config:plugin;
 world impl {
     include host:client/imports;
     include host:http/imports;
-    include producers:plugin/imports;
     include branding:plugin/imports;
     include transact:plugin/imports;
     import transact:plugin/network;
@@ -18,7 +17,6 @@ world impl {
     import packages:plugin/private-api;
     include staged-tx:plugin/imports;
     export branding;
-    export producers;
     export packaging;
     export settings;
     export virtual-server;

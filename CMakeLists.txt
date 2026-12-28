@@ -612,7 +612,7 @@ if(DEFINED WASI_SDK_PREFIX)
     set(SERVICES Accounts AuthDelegate AuthSig AuthAny AuthNone CommonApi
         CpuLimit Db DynLd Events EventIndex Explorer
         Nop Packages Producers HttpServer Sites RAccounts
-        RAuthSig RAuthDelegate RDynLd REvents RPackages RProducers
+        RAuthSig RAuthDelegate RDynLd REvents RPackages
         RHttpServer RSetCode RTransact SetCode
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
@@ -810,7 +810,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts ../system/Producers:producers)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -916,7 +916,6 @@ add_rs_component_workspace(packages/:Plugins
     transact-admin
     transact-query-auth
     config
-    producers
 )
 
 include(GNUInstallDirs)
@@ -1401,13 +1400,22 @@ cargo_psibase_package(
 # service and everything else as it was.
 #
 #   cargo_psibase_service(<target> MANIFEST <Cargo.toml> CRATE <name>
-#                         WASM <variable> SCHEMA <variable>)
+#                         WASM <variable> SCHEMA <variable>
+#                         [UI_EVENTS <variable>] [QUERY_SCHEMA <variable>])
 #
 # builds the crate with `cargo-psibase build` and sets the two variables to
 # the files that leaves: the module
 # (<crate>.wasm) and its schema (<crate>.schema.json). <target> depends on
 # both. The package gives the two files as WASM and SCHEMA and names
 # <target> in DEPENDS.
+#
+# The same build leaves two more documents beside those, empty for a
+# service that declares nothing of the kind: its UI events
+# (<crate>.ui-events.json) and the schema of its queries as text
+# (<crate>.query.graphql). UI_EVENTS and QUERY_SCHEMA set a variable to
+# each, for the package's keywords of the same names, and make the file
+# one of the command's outputs. Name them only for a service that
+# declares UI events, or its query root: an empty document is not packed.
 #
 # - THE COMMAND RUNS IN THE CRATE'S DIRECTORY. That directory is taken from
 #   MANIFEST here and cannot be given apart from it. The size of the
@@ -1451,9 +1459,9 @@ cargo_psibase_package(
 #   start all of them at once.
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS cargo_psibase_service=1)
 function(cargo_psibase_service target)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MANIFEST;CRATE;WASM;SCHEMA" "")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MANIFEST;CRATE;WASM;SCHEMA;UI_EVENTS;QUERY_SCHEMA" "")
     if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_MANIFEST OR NOT ARG_CRATE OR NOT ARG_WASM OR NOT ARG_SCHEMA)
-        message(FATAL_ERROR "cargo_psibase_service(<target> MANIFEST <Cargo.toml> CRATE <name> WASM <variable> SCHEMA <variable>)")
+        message(FATAL_ERROR "cargo_psibase_service(<target> MANIFEST <Cargo.toml> CRATE <name> WASM <variable> SCHEMA <variable> [UI_EVENTS <variable>] [QUERY_SCHEMA <variable>])")
     endif()
     get_filename_component(manifest ${ARG_MANIFEST} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
     get_filename_component(crate-dir ${manifest} DIRECTORY)
@@ -1461,6 +1469,17 @@ function(cargo_psibase_service target)
     set(target-dir ${CMAKE_CURRENT_BINARY_DIR}/${crate-path}/target)
     set(wasm ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.wasm)
     set(schema ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.schema.json)
+    # (written again by every run of the command: the module is removed
+    # first, and cargo-psibase then writes all it leaves beside it)
+    set(documents)
+    if(ARG_UI_EVENTS)
+        set(ui-events ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.ui-events.json)
+        list(APPEND documents ${ui-events})
+    endif()
+    if(ARG_QUERY_SCHEMA)
+        set(query-schema ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.query.graphql)
+        list(APPEND documents ${query-schema})
+    endif()
 
     find_program(PSIBASE_NODE node REQUIRED)
     get_property(metadata-files GLOBAL PROPERTY PSIBASE_CARGO_METADATA_FILES)
@@ -1494,7 +1513,7 @@ function(cargo_psibase_service target)
             CFLAGS_wasm32_wasip1=--sysroot=${WASI_SDK_PREFIX}/share/wasi-sysroot)
     endif()
     add_custom_command(
-        OUTPUT ${wasm} ${schema}
+        OUTPUT ${wasm} ${schema} ${documents}
         COMMAND cargo metadata --locked --format-version 1 --manifest-path ${manifest} > /dev/null
         COMMAND ${CMAKE_COMMAND} -E rm -f ${wasm}
         COMMAND ${CMAKE_COMMAND} -E env ${environment}
@@ -1508,9 +1527,15 @@ function(cargo_psibase_service target)
         COMMENT "Building ${ARG_CRATE} (the Rust build of a system service) with cargo-psibase"
         VERBATIM
     )
-    add_custom_target(${target} DEPENDS ${wasm} ${schema})
+    add_custom_target(${target} DEPENDS ${wasm} ${schema} ${documents})
     set(${ARG_WASM} ${wasm} PARENT_SCOPE)
     set(${ARG_SCHEMA} ${schema} PARENT_SCOPE)
+    if(ARG_UI_EVENTS)
+        set(${ARG_UI_EVENTS} ${ui-events} PARENT_SCOPE)
+    endif()
+    if(ARG_QUERY_SCHEMA)
+        set(${ARG_QUERY_SCHEMA} ${query-schema} PARENT_SCOPE)
+    endif()
 endfunction()
 
 cargo_psibase_service(AuthSigRust
@@ -1867,6 +1892,16 @@ cargo_psibase_service(ProducersRust
     CRATE producers-service
     WASM PRODUCERS_RUST_WASM
     SCHEMA PRODUCERS_RUST_SCHEMA
+    UI_EVENTS PRODUCERS_RUST_UI_EVENTS
+)
+# Its query service is Rust too (the crate beside the service's): pql and
+# nothing else. The package carries the schema of its queries as text.
+cargo_psibase_service(ProducersQueryRust
+    MANIFEST packages/system/Producers/query-service/Cargo.toml
+    CRATE r-producers
+    WASM PRODUCERS_QUERY_WASM
+    SCHEMA PRODUCERS_QUERY_SCHEMA
+    QUERY_SCHEMA PRODUCERS_QUERY_TEXT
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Producers.psi
@@ -1876,14 +1911,20 @@ psibase_package(
     SERVICE producers
         WASM ${PRODUCERS_RUST_WASM}
         SCHEMA ${PRODUCERS_RUST_SCHEMA}
-        SITE ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
+        UI_EVENTS ${PRODUCERS_RUST_UI_EVENTS}
+        # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what a view
+        # reads the producers and sends their actions by. The app ships a service, a query service and this
+        # plugin. It has no page and no terminal view yet: packages/system/Producers/ui holds only the queries
+        # a page will ask, and no line of the build names it.
+        SITE ${ClientPlugin_FILE_producers} /client/client-plugin.wasm
         FLAGS isPrivileged
         SERVER producers+1
     SERVICE producers+1
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/RProducers.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RProducers-schema.json
+        WASM ${PRODUCERS_QUERY_WASM}
+        SCHEMA ${PRODUCERS_QUERY_SCHEMA}
+        QUERY_SCHEMA ${PRODUCERS_QUERY_TEXT}
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
-    DEPENDS wasm ProducersRust
+    DEPENDS wasm ProducersRust ProducersQueryRust ClientPlugins
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2041,7 +2082,6 @@ psibase_package(
         "Registry(^${PSIBASE_VERSION})" 
         "StagedTx(^${PSIBASE_VERSION})" 
         "Packages(^${PSIBASE_VERSION})"
-        "Producers(^${PSIBASE_VERSION})"
         "StagedTx(^${PSIBASE_VERSION})"
         "Transact(^${PSIBASE_VERSION})"
         "SetCode(^${PSIBASE_VERSION})"
@@ -2438,7 +2478,6 @@ psibase_package(
     ACCOUNTS
         # The network's settings app. A caller of this name is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/Producers/plugin/src/lib.rs:222
         #   packages/system/StagedTx/plugin/src/lib.rs:118
         #   packages/system/Transact/plugin/transact/src/lib.rs:276
         #   packages/system/VirtualServer/plugin/src/lib.rs:61

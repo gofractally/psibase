@@ -2991,6 +2991,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "producers-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "producers-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "client-picture",
+ "event-wire",
+ "producers-client-api",
+ "producers-core",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "psio-pql-macros",
+ "serde_json",
+]
+
+[[package]]
+name = "producers-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
+]
+
+[[package]]
 name = "profiles"
 version = "0.29.0"
 dependencies = [

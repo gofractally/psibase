@@ -35,11 +35,13 @@ Phases (each boots a chain of its own):
          includes one itself
 
   rotate three CFT producers (--rotate-producers, --rotate-algorithm)
-         that sign with keys of their own, and every key is changed in
-         one setConsensus (gofractally/psibase#2496): every checkpoint
-         around the change is attested on every node, but those whose
-         own block is within the change (C9), which the leaders' logs
-         name. A producer whose commit was not in the chain when its key
+         that sign with keys of their own, and one of them takes
+         another key (its own takeKey: a producer takes one at most
+         once a day, and no action changes every key at once any more,
+         as gofractally/psibase#2496 ran it): every checkpoint around
+         the change is attested on every node, but those whose own
+         block is within the change (C9), which the leaders' logs name.
+         A producer whose commit was not in the chain when its key
          changed signs it again
 
   stopall seven BFT producers are stopped cleanly, the leader second to
@@ -236,19 +238,23 @@ class Live(delta_join_live.Live):
         self.check(status == 200, 'keys: b proves its own: %s' % status)
 
     def set_keyed(self, node, producers, signed_by, algorithm='BftConsensus'):
-        """setConsensus (BFT) signed with the keys of the claims `signed_by`.
-        First each producer registers its key as a candidate, with the
-        proof of the node that holds it (psinode.py, register_candidates):
-        the Producers service takes no key into a set without one."""
-        node.api().register_candidates(producers, provers=[n.api() for n in self.nodes if n.running()],
-                                       keys=[self.signers[c['rawData']] for c in signed_by])
-        return node.api().push_action('producers', 'producers', 'setConsensus',
-                                      {'consensus': {algorithm: {'producers': producers}}},
-                                      keys=[self.signers[c['rawData']] for c in signed_by])
+        """The producers `producers`, each with its key, by the producers'
+        own acts (psinode.py, set_producers), signed with the keys of the
+        claims `signed_by`. Each producer registers its key as a
+        candidate, with the proof of the node that holds it; a producer
+        in force takes a new key itself, alone (takeKey: one producer at
+        a time, and each at most once a day); the set is the decision of
+        the producers in force."""
+        return node.api().set_producers(producers, 'bft' if algorithm == 'BftConsensus' else 'cft',
+                                        provers=[n.api() for n in self.nodes if n.running()],
+                                        keys=[self.signers[c['rawData']] for c in signed_by])
 
     def phase_rotate(self):
         algorithm = self.args.rotate_algorithm
         names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'][:self.args.rotate_producers]
+        if len(names) < 2:
+            # (a took its one key of the day where the set got its keys)
+            raise ValueError('rotate needs two producers or more: the key that changes is another producer\'s than a\'s')
         what = 'rotate (%d, %s)' % (len(names), algorithm)
         self.chain('rotate')
         self.packages = ['Minimal', 'Explorer', 'TestUsers', 'AuthSig']
@@ -267,19 +273,26 @@ class Live(delta_join_live.Live):
         keyed_at = a.head()[0]
         wait('attested under the first keys',
              lambda: min((attested_of(q) or (0,))[0] for q in producers) >= keyed_at + 5 * SPAN, limit=400)
-        # every key changed in one change
-        new = {q.name: self.new_key(q) for q in producers}
+        # ONE KEY CHANGES, the second producer's. A producer takes a key
+        # of its own at most once a day (takeKey) and nothing else gives
+        # a seated producer another key: a took its first above, and the
+        # others were seated with theirs by the set, which is no taking.
+        # So the change here is one producer's own takeKey, which is one
+        # change of consensus, as the checks below expect. (What this no
+        # longer runs: every producer's key changed in one change,
+        # gofractally/psibase#2496. No action makes that change any more.)
+        new = dict(keys)
+        new[names[1]] = self.new_key(producers[1])
         asked = a.head()[0]
         producers_new = [{'name': n, 'auth': new[n]} for n in names]
         signed = [self.signers[keys[n]['rawData']] for n in names]
-        a.api().register_candidates(producers_new, provers=[q.api() for q in producers], keys=signed)
         if self.args.rotate_push_at is not None:
             # (to place the change against the checkpoints: the block
             # that announces it is the next one or the one after)
             wait('the head to push at', lambda: a.head()[0] % SPAN == self.args.rotate_push_at % SPAN, limit=30)
         pushed_at = a.head()[0]
-        a.api().push_action('producers', 'producers', 'setConsensus',
-                            {'consensus': {algorithm: {'producers': producers_new}}}, keys=signed)
+        a.api().set_producers(producers_new, 'bft' if algorithm == 'BftConsensus' else 'cft',
+                              provers=[q.api() for q in producers], keys=signed)
         pushed = a.head()[0]
         wait('blocks after the change', lambda: a.head()[0] >= pushed + 12 * SPAN, limit=400)
         first = (asked - 3 * SPAN) // SPAN * SPAN + SPAN - 1
@@ -304,7 +317,7 @@ class Live(delta_join_live.Live):
                           ', '.join('%d, in the change begun at block %d' % (c, within[c]) for c in sorted(within)) or 'none',
                           missing or 'none'))
         self.check(all(pushed_at < begun <= c < begun + SPAN for c, begun in within.items()) and len(within) <= 1,
-                   '%s: setConsensus was pushed at head %d; the checkpoints within the change, whose commits the leaders left out and said so (checkpoint, the block that announced the change): %s'
+                   '%s: the key was taken at head %d; the checkpoints within the change, whose commits the leaders left out and said so (checkpoint, the block that announced the change): %s'
                    % (what, pushed_at, sorted(within.items()) or 'none: no checkpoint was within it'))
         again = self.logged(producers, r'signs its commit to its set at block \d+ again')
         replaced = self.logged(producers, r'held under the key it had is replaced')
@@ -1088,7 +1101,7 @@ def main():
     parser.add_argument('--stopall-rounds', type=int, default=2)
     parser.add_argument('--rotate-producers', type=int, default=3)
     parser.add_argument('--rotate-push-at', type=int, default=None,
-                        help='phase rotate: push setConsensus when the head is this modulo the checkpoint span')
+                        help='phase rotate: the key is taken when the head is this modulo the checkpoint span')
     parser.add_argument('--rotate-algorithm', default='CftConsensus', choices=['CftConsensus', 'BftConsensus'])
     parser.add_argument('--rate', type=int, default=3000000)
     parser.add_argument('--prune-blocks', type=int, default=240,

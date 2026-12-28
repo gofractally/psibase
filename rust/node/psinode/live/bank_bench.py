@@ -462,7 +462,6 @@ class Chain:
         # other producers' accounts are open (auth-any): a benchmark's.
         for o in others:
             self.psibase_cli(['create', '-a', self.url(), '-s', self.state['producer_key'], '-i', o['name']], timeout=120)
-        mode = 'BftConsensus' if a.consensus == 'bft' else 'CftConsensus'
         # (the sender of a transaction pays for it: `producers` needs fuel)
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': '0'}
@@ -484,8 +483,12 @@ class Chain:
             self.push([{'sender': o['name'], 'service': 'producers', 'method': 'regCandidate',
                         'data': {'endpoint': '', 'claim': producer['auth'], 'proof': json.loads(body)['proof']}}],
                       name='candidate-' + o['name'])
-        self.push([{'sender': 'producers', 'service': 'producers', 'method': 'setConsensus',
-                    'data': {'consensus': {mode: {'producers': producers}}}}], sign=self.state['producer_key'], name='consensus')
+        # The set is the producers' own decision: the one producer in
+        # force proposes it, and its proposal is all the yes it needs. It
+        # keeps the key it has; the others take the keys they registered.
+        self.push([{'sender': 'prod', 'service': 'producers', 'method': 'propose',
+                    'data': {'change': {'Set': {'bft': a.consensus == 'bft', 'producers': [p['name'] for p in producers]}}}}],
+                  sign=self.state['producer_key'], name='consensus')
         self.state['consensus'] = '%s, %d producers' % (a.consensus, len(producers))
         self.save()
         time.sleep(8)

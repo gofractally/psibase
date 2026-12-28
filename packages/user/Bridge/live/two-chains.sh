@@ -150,7 +150,10 @@ boot() { # name host port
     echo "[$first,{\"sender\":\"merkle\",\"service\":\"merkle\",\"method\":\"setRange\",\"data\":{\"length\":$RANGE}}]" |
         P push $api - > "$dir/range.log" 2>&1 || { echo "setting the range length on chain $name failed; see $dir/range.log" >&2; }
     candidate prod "$claim" || true
-    echo "[$first,{\"sender\":\"producers\",\"service\":\"producers\",\"method\":\"setConsensus\",\"data\":{\"consensus\":{\"BftConsensus\":{\"producers\":[{\"name\":\"prod\",\"auth\":$claim}]}}}}]" |
+    # BFT is the producers' own decision (producers.propose): the one
+    # producer proposes the set of itself under BFT, and its proposal is
+    # all the yes it needs. It keeps the key in force.
+    echo "[{\"sender\":\"prod\",\"service\":\"producers\",\"method\":\"propose\",\"data\":{\"change\":{\"Set\":{\"bft\":true,\"producers\":[\"prod\"]}}}}]" |
         P push $api - > "$dir/bft.log" 2>&1 || { echo "moving chain $name to BFT failed; see $dir/bft.log" >&2; }
     settled bft
     # An account that carries and sends: it accepts any sender, and signs nothing.

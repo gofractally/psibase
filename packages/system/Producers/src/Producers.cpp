@@ -191,42 +191,20 @@ namespace SystemService
       check(std::ranges::adjacent_find(keys) == keys.end(), "Two producers have the same key");
    }
 
-   // The rules of the node for a change of consensus, as far as a service
-   // can see them, in the node's words (doc/consensus/header-v2.md, L5 and
-   // L6). `status` is the status row; `producers` the set asked for.
-   // - One change at a time: none while a change announced by an earlier
-   //   block is pending. (A change asked for earlier in this block is not
-   //   announced yet: this one replaces it.)
-   // - A change is of the producers or of the verify services, not both:
-   //   what is written here keeps the verify services of the current
-   //   consensus, and is refused if this block already asked for others.
-   // - Every claim names a verify service that the current consensus has.
-   // The chain's first block is held to none of them: it sets both sides.
-   static void checkChange(const StatusRow& status, const std::vector<psibase::Producer>& producers)
-   {
-      check(!status.consensus.next || status.consensus.next->blockNum == status.current.blockNum,
-            "a change of consensus is pending");
-      const auto& current = status.consensus.current;
-      bool        first =
-          std::visit([](const auto& c) { return c.producers.empty(); }, current.data);
-      if (first)
-         return;
-      if (status.consensus.next)
-      {
-         const auto& asked = status.consensus.next->consensus;
-         check(asked.services == current.services && asked.wasmConfig == current.wasmConfig,
-               "a change of consensus changes the producers or the verify services, not both");
-      }
-      auto has = [&](const Claim& claim)
-      {
-         return claim == Claim{} ||
-                std::ranges::contains(current.services, claim.service,
-                                      &BlockHeaderAuthAccount::codeNum);
-      };
-      for (const auto& prod : producers)
-         check(has(prod.auth) && (!prod.finality || has(*prod.finality)),
-               "a producer's claim names a verify service the chain does not have yet");
-   }
+   // THE NODE'S RULES FOR A CHANGE OF CONSENSUS ARE WRITTEN IN THE NODE,
+   // and nowhere here (doc/consensus/header-v2.md, L5 and L6). The node
+   // holds every put of the status row to them (`verifyStatusChange`,
+   // libraries/psibase/native/src/NativeFunctions.cpp) and refuses the
+   // put, and with it the transaction, in its own words
+   // (`consensusChange`, psibase/headerValidation.hpp):
+   // - while a change an earlier block announced is pending;
+   // - in the block that announces other verify services (a change is
+   //   of the producers or of the verify services, not both);
+   // - where a claim names a verify service the consensus in force does
+   //   not have.
+   // A rule is written once. This service checks what is its own to
+   // know and asks for the set; the node says whether the chain takes
+   // it now.
 
    // What a change of consensus made in this block starts from: the change
    // already made in this block, if there is one, or else the current
@@ -256,7 +234,6 @@ namespace SystemService
           },
           consensus);
       check(!!status, "Missing status row");
-      std::visit([&](const auto& c) { checkChange(*status, c.producers); }, consensus);
       auto aggregateFinality = pendingOrCurrent(*status).aggregateFinality;
       check(!aggregateFinality || std::holds_alternative<BftConsensus>(consensus),
             "Finality by one aggregated signature needs BFT consensus");
@@ -284,7 +261,6 @@ namespace SystemService
       check(prods.size() <= maxProds,
             "Maximum producers (" + std::to_string(maxProds) + ") exceeded");
       checkVerifyServices(prods);
-      checkChange(status, prods);
       auto aggregateFinality = pendingOrCurrent(status).aggregateFinality;
       checkFinality(prods, aggregateFinality);
       checkKeys(prods, status.consensus.current);
@@ -313,11 +289,10 @@ namespace SystemService
    // The producers a change made by addProducer or removeProducer starts
    // from: those of the current consensus, or of the change this block
    // already asked for. A change announced by an earlier block is pending,
-   // and nothing is added to it or taken from it.
+   // and nothing is added to it or taken from it: the set made from these
+   // is then one the node refuses to have written (its rule, above).
    static std::vector<psibase::Producer> producersToChange(const StatusRow& status)
    {
-      check(!status.consensus.next || status.consensus.next->blockNum == status.current.blockNum,
-            "a change of consensus is pending");
       return std::visit([](const auto& c) { return c.producers; }, pendingOrCurrent(status).data);
    }
 
@@ -361,8 +336,6 @@ namespace SystemService
       auto table  = Native::tables().open<StatusRow>();
       auto status = table.get({});
       check(!!status, "Missing status row");
-      check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
-            "a change of consensus is pending");
       Consensus next = pendingOrCurrent(*status);
       if (service)
       {

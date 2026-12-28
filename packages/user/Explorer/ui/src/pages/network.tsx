@@ -15,7 +15,6 @@ import {
     fetchChainId,
     fetchInstalledPackages,
     fetchNetworkName,
-    fetchProducersInfo,
     fetchSnapshotInfo,
 } from "@/lib/queries";
 import { GENESIS_BLOCK } from "@/lib/types";
@@ -28,9 +27,7 @@ import { StatusDot } from "@/components/live-indicator";
 import { KeyValue, PageHeader, Panel } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { TimeAgo } from "@/components/time-ago";
-import { DOC_PATHS, consensusDocPath } from "@/lib/docs";
-
-import { Badge } from "@shared/shadcn/ui/badge";
+import { DOC_PATHS } from "@/lib/docs";
 
 export const NetworkPage = () => {
     const { head, stats, status, lastPollAt, error } = useLiveChain();
@@ -38,7 +35,6 @@ export const NetworkPage = () => {
 
     const networkName = useQuery({ queryKey: ["branding", "name"], queryFn: fetchNetworkName, staleTime: Infinity });
     const chainId = useQuery({ queryKey: ["chain", "id"], queryFn: fetchChainId, staleTime: Infinity });
-    const producers = useQuery({ queryKey: ["producers", "info"], queryFn: fetchProducersInfo, refetchInterval: 15_000 });
     const snapshot = useQuery({ queryKey: ["transact", "snapshot"], queryFn: fetchSnapshotInfo, staleTime: 60_000 });
     const packages = useQuery({ queryKey: ["packages", "installed"], queryFn: fetchInstalledPackages, staleTime: 5 * 60_000 });
     const genesis = useQuery({
@@ -71,7 +67,7 @@ export const NetworkPage = () => {
         <div className="flex flex-col gap-4">
             <PageHeader
                 title={networkName.data ? `Network: ${networkName.data}` : "Network"}
-                description="Network identity, consensus configuration, and health"
+                description="Network identity, consensus term and commit, and health"
             />
 
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -157,47 +153,6 @@ export const NetworkPage = () => {
                         </DocLabel>
                     }
                 >
-                    <KeyValue
-                        label={
-                            <DocLabel
-                                path={consensusDocPath(producers.data?.mode)}
-                                topic={producers.data?.mode ?? "consensus modes"}
-                            >
-                                Mode
-                            </DocLabel>
-                        }
-                    >
-                        {producers.data ? (
-                            <span className="flex items-center gap-2">
-                                <Badge variant="outline" className="font-mono">{producers.data.mode}</Badge>
-                                <span className="text-muted-foreground text-xs">
-                                    {producers.data.mode === "BFT" ? "Byzantine fault tolerant" : producers.data.mode === "CFT" ? "Crash fault tolerant" : ""}
-                                </span>
-                            </span>
-                        ) : "—"}
-                    </KeyValue>
-                    <KeyValue label="Providers">
-                        <div className="flex flex-wrap gap-2">
-                            {producers.data?.producers.map((p) => <AccountLink key={p.name} name={p.name} />)}
-                        </div>
-                    </KeyValue>
-                    {producers.data?.nextConsensus && (
-                        <KeyValue
-                            label={
-                                <DocLabel path={DOC_PATHS.jointConsensus} topic="joint consensus">
-                                    Pending change
-                                </DocLabel>
-                            }
-                        >
-                            <div className="flex flex-wrap items-center gap-2">
-                                <Badge variant="outline" className="font-mono">{producers.data.nextMode}</Badge>
-                                {producers.data.nextProducers.map((p) => <AccountLink key={p.name} name={p.name} />)}
-                                {producers.data.jointStart && (
-                                    <span className="text-muted-foreground text-xs">from #{formatNumber(producers.data.jointStart)}</span>
-                                )}
-                            </div>
-                        </KeyValue>
-                    )}
                     <KeyValue
                         label={
                             <DocLabel path={DOC_PATHS.peerConsensus} topic="consensus terms">

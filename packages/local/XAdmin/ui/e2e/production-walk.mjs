@@ -1650,16 +1650,30 @@ export const partOne = async (options = {}) => {
         const key = (view.keys ?? []).find((k) => k.label === "node.block-signing");
         expect(key, `the vault holds no node.block-signing: ${JSON.stringify((view.keys ?? []).map((k) => k.label))}`);
         blockKeyHex = key.public.toLowerCase();
-        // What the chain says its producer's key is
+        // What the chain says its producer's key is. (The Producers app answers a key as its bytes, a list of numbers:
+        // the vault's is held against them as bytes. The question's text is held to its answer by that service's own
+        // test: packages/system/Producers/query-service/src/tests.rs, Q18.)
+        const vaultKey = Buffer.from(blockKeyHex, "hex");
+        expect(vaultKey.length > 0 && vaultKey.toString("hex") === blockKeyHex, `the vault's node.block-signing is not a key in hex: ${blockKeyHex.slice(0, 80)}`);
+        const seatIn = (text) => {
+            try {
+                return (JSON.parse(text).data?.network?.producers ?? []).find((seat) => seat.account === W.producer);
+            } catch {
+                return undefined;
+            }
+        };
+        const holdsIt = (seat) => Boolean(seat) && Buffer.from(seat.key ?? []).includes(vaultKey);
         let said = "";
-        for (let i = 0; i < 40 && !said.includes(blockKeyHex); i += 1) {
-            const reply = await askChain(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ producers { name auth { service rawData } } }" });
-            said = `${reply.status} ${reply.text}`.toLowerCase();
-            if (!said.includes(blockKeyHex)) await pause(500);
+        let seat;
+        for (let i = 0; i < 40 && !holdsIt(seat); i += 1) {
+            const reply = await askChain(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ network { producers { account keyService key } } }" });
+            said = `${reply.status} ${reply.text}`;
+            seat = seatIn(reply.text);
+            if (!holdsIt(seat)) await pause(500);
         }
         // (The faults: a chain booted with no block key, which on the Development set was the rule; a key made in the browser.)
-        expect(said.includes(`"name":"${W.producer}"`), `the chain's producers: ${said.slice(0, 300)}`);
-        expect(said.includes(blockKeyHex), `the producer's key on chain is not the vault's node.block-signing (${blockKeyHex.slice(0, 24)}…): ${said.slice(0, 400)}`);
+        expect(seat, `the chain's producers: ${said.slice(0, 300)}`);
+        expect(holdsIt(seat), `the producer's key on chain is not the vault's node.block-signing (${blockKeyHex.slice(0, 24)}…): ${said.slice(0, 400)}`);
         // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE: the vault has a key for it that is not the block key
         const account = (view.keys ?? []).find((k) => k.label === "node.account.producer");
         expect(account, `the vault holds no node.account.producer: ${JSON.stringify((view.keys ?? []).map((k) => k.label))}`);

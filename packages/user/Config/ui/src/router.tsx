@@ -3,7 +3,6 @@ import { createBrowserRouter } from "react-router-dom";
 import { ProtectedRoute } from "@shared/components/protected-route";
 
 import { Layout } from "./components/layout";
-import { BlockProduction } from "./pages/block-production";
 import { Branding } from "./pages/branding";
 import { FreezeAccounts } from "./pages/freeze-accounts";
 import { Loader } from "./pages/loader";
@@ -26,14 +25,6 @@ export const router = createBrowserRouter([
         path: "/",
         element: <Layout />,
         children: [
-            {
-                path: "block-production",
-                element: (
-                    <ProtectedRoute>
-                        <BlockProduction />
-                    </ProtectedRoute>
-                ),
-            },
             {
                 path: "branding",
                 element: (

@@ -1,0 +1,34 @@
+[package]
+name = "producers-client-plugin"
+description = "The producers' client plugin (/client/client-plugin.wasm): the producers, the candidates, the open decisions and the named releases as the signed-in account may read them, kept by the service's events"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../user"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+# The chain crate: an account's number, and the decoding of a UI event.
+# With it in, the plugin is built for wasm32-wasip1 (as Roles' is).
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+producers-client-api = { path = "api", version = "0.29.0" }
+# The service's UI events and the kinds of change, as the service declares
+# and emits them: the one declaration, which the plugin decodes by.
+producers-core = { path = "../core", version = "0.29.0" }
+# The body of an event as a subscriber is sent it.
+event-wire = { path = "../../../user/EventWire", version = "0.29.0" }
+# The dispatcher over the picture, a miss, and the word to the host of
+# each answer given from it.
+client-picture = { path = "../../../user/ClientPicture", version = "0.29.0" }
+# The plugin's own queries of the service, compiled when this is built.
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
+
+[dev-dependencies]
+# The tests read an answer as the GraphQL response it is.
+serde_json.workspace = true

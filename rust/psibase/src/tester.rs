@@ -942,6 +942,92 @@ impl Chain {
         Ok(())
     }
 
+    /// Finishes blocks until no change of the producers is waiting to
+    /// take over, and returns the chain's status then.
+    fn producers_settled(&self) -> Result<StatusRow, anyhow::Error> {
+        for _ in 0..20 {
+            let status = self
+                .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())?
+                .ok_or_else(|| anyhow!("the chain has no status"))?;
+            if status.consensus.next.is_none() {
+                return Ok(status);
+            }
+            self.start_block();
+        }
+        Err(anyhow!(
+            "a change of the producers did not end in 20 blocks"
+        ))
+    }
+
+    /// Makes the producers of this chain `names`, in this order, under
+    /// BFT or else CFT, as the producers themselves do it
+    /// (gofractally/psibase#2484): a name that is neither a producer in
+    /// force nor a candidate registers as a candidate, with no block key
+    /// and no address; the first producer in force proposes the set and
+    /// the others vote yes, in their order, until it is decided; and
+    /// blocks are finished until the set is the one in force.
+    ///
+    /// A producer in force keeps its seat and its key; a candidate comes
+    /// in with the key it registered. A change of the producers that is
+    /// waiting when this is called (a chain's first block leaves one) is
+    /// let take over first.
+    ///
+    /// Every account that acts here is one the chain takes at its word
+    /// (`auth-any`, as a tester chain's own producer and the accounts of
+    /// [`Chain::new_account`] are): the transactions are not signed. A
+    /// set the service refuses is this call's error, with the service's
+    /// text.
+    pub fn set_producers(&self, names: &[AccountNumber], bft: bool) -> Result<(), anyhow::Error> {
+        use services::producers::{Change, Wrapper, SERVICE, YES};
+        let status = self.producers_settled()?;
+        let in_force: Vec<AccountNumber> = status
+            .consensus
+            .current
+            .data
+            .producers()
+            .iter()
+            .map(|seat| seat.name)
+            .collect();
+        let Some(first) = in_force.first() else {
+            return Err(anyhow!("the chain has no producers"));
+        };
+        for name in names {
+            // (the service's table 0, by account: its candidates)
+            let registration = psio::to_key(&(SERVICE, 0u16, 0u8, *name));
+            if !in_force.contains(name) && self.kv_get_bytes(DbId::Service, &registration).is_none()
+            {
+                Wrapper::push_from(self, *name)
+                    .regCandidate(String::new(), crate::Claim::default(), Vec::new())
+                    .get()?;
+            }
+        }
+        let set = Change::Set {
+            bft,
+            producers: psio::pssz::BoundedList(names.to_vec()),
+        };
+        let id = Wrapper::push_from(self, *first).propose(set).get()?;
+        for voter in &in_force[1..] {
+            let decided = |status: Option<StatusRow>| {
+                status.is_some_and(|status| status.consensus.next.is_some())
+            };
+            if decided(self.kv_get::<StatusRow, _>(StatusRow::DB, &status_key())?) {
+                break;
+            }
+            Wrapper::push_from(self, *voter).vote(id, YES).get()?;
+        }
+        let status = self.producers_settled()?;
+        let now = &status.consensus.current.data;
+        let seated: Vec<AccountNumber> = now.producers().iter().map(|seat| seat.name).collect();
+        if seated != names || matches!(now, crate::ConsensusData::BftConsensus(_)) != bft {
+            let seated: Vec<String> = seated.iter().map(|name| name.to_string()).collect();
+            return Err(anyhow!(
+                "the producers' set was not decided: in force are {}",
+                seated.join(", ")
+            ));
+        }
+        Ok(())
+    }
+
     /// Deploy a service
     ///
     /// Set code on an account. Also creates the account if needed.

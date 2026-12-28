@@ -1291,23 +1291,24 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     );
     let after_isverify = code_over > 0 && isverify_delta == 0;
 
-    // The status row is also written by the producer service when the producer set is changed
-    let producers = psibase::services::producers::SERVICE;
-    chain.new_account(account!("prod2"))?;
-    let auth_any = psibase::Claim::default();
-    psibase::services::producers::Wrapper::push_from(&chain, producers)
-        .setProducers(vec![
-            psibase::Producer {
-                name: PRODUCER_ACCOUNT,
-                auth: auth_any.clone(),
-                finality: None,
-            },
-            psibase::Producer {
-                name: account!("prod2"),
-                auth: auth_any,
-                finality: None,
-            },
-        ])
+    // The status row is also written by the producer service when the
+    // producers decide a change of their set
+    // (gofractally/psibase#2484). The chain's one producer decides
+    // alone: its proposal of the set, with the candidate that registered,
+    // is the write. (Not `Chain::set_producers`: that finishes blocks
+    // until the set is in force, and the row is read here while the set
+    // is pending.)
+    use psibase::services::producers;
+    let prod2 = account!("prod2");
+    chain.new_account(prod2)?;
+    producers::Wrapper::push_from(&chain, prod2)
+        .regCandidate(String::new(), psibase::Claim::default(), vec![])
+        .get()?;
+    producers::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .propose(producers::Change::Set {
+            bft: false,
+            producers: psio::pssz::BoundedList(vec![PRODUCER_ACCOUNT, prod2]),
+        })
         .get()?;
     // What the producers' write grew the status row by, as the node
     // counted it: the row as the service left it (the node has not

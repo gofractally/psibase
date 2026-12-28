@@ -12,7 +12,6 @@ members = [
     "system/Transact/plugin/admin/",
     "system/Transact/plugin/query-auth/",
     "system/SetCode/plugin/",
-    "system/Producers/plugin/",
     "user/Aes/plugin",
     "user/Base64/plugin",
     "user/ClientData/plugin",
