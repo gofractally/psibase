@@ -1892,14 +1892,17 @@ mod tests {
     /// so ([`Takes::at_each_read`]). And what the node does with its NEXT
     /// reads whatever they carry, where the test says so
     /// ([`Takes::the_next_reads_go`]); with its next pushes
-    /// ([`Takes::the_next_pushes_go`]); and with the next requests for an
-    /// app's plugin file ([`Takes::the_next_plugin_files_go`]).
+    /// ([`Takes::the_next_pushes_go`]); with the next requests for an
+    /// app's plugin file ([`Takes::the_next_plugin_files_go`]); and with
+    /// the next requests for a service's door
+    /// ([`Takes::the_next_doors_go`]).
     #[derive(Clone)]
     struct Takes(
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         Elsewhere,
         Said,
         SaidOfPushes,
+        Said,
         Said,
     );
 
@@ -2064,9 +2067,25 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 Default::default(),
+                Default::default(),
             );
             takes.now(tokens);
             takes
+        }
+
+        /// THE NEXT REQUESTS FOR A SERVICE'S DOOR the node gets
+        /// ([`DOOR_LINE`]), in the order it gets them, go as `said`: this
+        /// status and these words ([`Then::Says`]), or held back
+        /// ([`Then::Held`]). Those after them: 404, the service publishes
+        /// no schema.
+        fn the_next_doors_go(&self, said: &[Then]) {
+            *self.5.lock().unwrap() = said.iter().copied().collect();
+        }
+
+        /// What the test said of the door the node was asked for just now,
+        /// if it said.
+        fn said_of_this_door(&self) -> Option<Then> {
+            self.5.lock().unwrap().pop_front()
         }
 
         /// THE NEXT REQUESTS FOR AN APP'S PLUGIN FILE the node gets, in the
@@ -2166,7 +2185,10 @@ mod tests {
     /// carries a token the node takes, 401 where not, or as the test said
     /// of its next reads. AN APP'S PLUGIN FILE ([`FILE_LINE`]): 404, the
     /// node has none, unless the test said 401 or 503 of the next ones
-    /// ([`Takes::the_next_plugin_files_go`]). Anything else: 404. It has an
+    /// ([`Takes::the_next_plugin_files_go`]). A SERVICE'S DOOR
+    /// ([`DOOR_LINE`]): 404, the service publishes no schema, unless the
+    /// test said otherwise of the next ones
+    /// ([`Takes::the_next_doors_go`]). Anything else: 404. It has an
     /// event socket: the test has the node's end of each one opened
     /// ([`Played`]). And it holds a read's answer back where the test said
     /// so ([`Then::Held`]): the test has each such read as the node holds
@@ -2243,6 +2265,14 @@ mod tests {
                     Some(Then::Refused) => a_reads_answer(false, request),
                     Some(Then::Fails) => the_node_is_stopping(),
                     Some(Then::Says(status, sign, body)) => says(status, sign, body),
+                    _ => ("404 Not Found", String::new(), Vec::new()),
+                }
+            } else if line == DOOR_LINE {
+                // (How a service takes a query: as the test said of the
+                // next doors; it publishes no schema.)
+                match takes.said_of_this_door() {
+                    Some(Then::Says(status, sign, body)) => says(status, sign, body),
+                    Some(Then::Held) => (HELD_BACK, String::new(), Vec::new()),
                     _ => ("404 Not Found", String::new(), Vec::new()),
                 }
             } else if line.starts_with(PUSH_BEGINS) {
@@ -9306,6 +9336,152 @@ mod tests {
                 sign_ins(&played)
             ),
             (not_taken, false, went_with(&[OLD]), went_with(&[OLD]), 0)
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A subscription asked before its service's door is known
+
+    /// How a service is asked how it takes a query (its door), as the node
+    /// gets it.
+    const DOOR_LINE: &str = "GET /pql-schema HTTP/1.1";
+
+    /// A DOOR THE NODE REFUSES WITH NO SIGN: 401 in the words of a node's
+    /// gate, which lets a guest ask nothing of most services and says
+    /// nothing of a token; and 403.
+    const THE_GATES_401: Then = Then::Says(
+        "401 Unauthorized",
+        false,
+        br#"{"error":"sign-in required"}"#,
+    );
+    const DOOR_403: Then = Then::Says("403 Forbidden", false, MEMBERS_ONLY);
+
+    /// What a guest's subscription to a service's query is told.
+    const A_GUEST_FOLLOWS_BLOCKS: &str =
+        "not-signed-in: sign in to follow this live: the network tells a guest of blocks only";
+
+    /// SHOP'S PLUGIN SUBSCRIBES, as its request `number`, and the driver
+    /// runs until that subscription was told one thing, OR UNTIL THE NODE
+    /// WAS ASKED FOR A DOOR MORE THAN `most` TIMES in all: then it ends at
+    /// once. What the test has then: how often the node was asked for a
+    /// door, the queries on its event sockets, and what the subscription
+    /// was told.
+    async fn subscribed_at_the_door(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        played: &Played,
+        node: &Sockets,
+        most: usize,
+    ) -> (usize, Vec<(usize, u32, Option<String>)>, Vec<Told>) {
+        subscribes(driver, plugin, "shop", number);
+        let end = Instant::now() + Duration::from_secs(60);
+        while plugin.replies(number).is_empty()
+            && count(&played.lines, DOOR_LINE) <= most
+            && Instant::now() < end
+        {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        (
+            count(&played.lines, DOOR_LINE),
+            node.queries(),
+            what_it_was_told(plugin, number),
+        )
+    }
+
+    /// A SUBSCRIPTION WHOSE DOOR THE NODE REFUSES GOES AS TEXT, AND THE
+    /// DOOR IS ASKED ONCE FOR EACH CALL. Shop's door is not known, and the
+    /// node answers it 403. The door is asked once, the query goes to the
+    /// event socket as the text it is, and the plugin has its first
+    /// answer. The plugin's next subscription asks the door again, once (a
+    /// refusal says nothing of the service's door, so nothing of it is
+    /// kept), and is answered as the first. THE FAULT: the call made anew
+    /// when the door's answer came, which found the door unknown and asked
+    /// it again, and so on for as long as the node refused; and the
+    /// refusal kept as the service's door.
+    #[tokio::test]
+    async fn a_subscription_whose_door_is_refused_403_asks_it_once_a_call_and_goes_as_text() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[DOOR_403; 4]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-403", false, SignIn::Gives, &takes).await;
+        let first = subscribed_at_the_door(&mut driver, &plugin, 1, &played, &node, 1).await;
+        let second = subscribed_at_the_door(&mut driver, &plugin, 2, &played, &node, 2).await;
+        assert_eq!(
+            (first, second),
+            (
+                (1, vec![asked(1, OLD)], vec![the_first_answer()]),
+                (
+                    2,
+                    vec![asked(1, OLD), asked(2, OLD)],
+                    vec![the_first_answer()]
+                )
+            )
+        );
+    }
+
+    /// AND SO WHERE THE DOOR IS ANSWERED 401 WITH NO SIGN, in a gate's
+    /// words: the door is asked once, the query goes to the event socket
+    /// as text, and the plugin has its first answer. THE FAULT: the same,
+    /// the door asked again for as long as the node refused.
+    #[tokio::test]
+    async fn a_subscription_whose_door_is_refused_401_with_no_sign_asks_it_once_and_goes_as_text() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[THE_GATES_401; 4]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-401", false, SignIn::Gives, &takes).await;
+        let came = subscribed_at_the_door(&mut driver, &plugin, 1, &played, &node, 1).await;
+        assert_eq!(came, (1, vec![asked(1, OLD)], vec![the_first_answer()]));
+    }
+
+    /// A GUEST WHOSE DOOR REQUEST THE GATE REFUSED IS TOLD TO SIGN IN.
+    /// Nobody is signed in, and the node's gate answers shop's door 401
+    /// with no sign. The door is asked once, nothing is asked on the event
+    /// socket, and the plugin is told what a guest's subscription is told:
+    /// sign in to follow this live. THE FAULT: the same: the door asked
+    /// again for as long as the gate refused, and the plugin told nothing.
+    #[tokio::test]
+    async fn a_guests_subscription_whose_door_is_refused_401_asks_it_once_and_is_told_to_sign_in() {
+        let takes = Takes::of(&[A_GUESTS]);
+        takes.the_next_doors_go(&[THE_GATES_401; 4]);
+        let (mut driver, plugin, _home, played, node) =
+            a_guests_session("g-door-401", SignIn::Gives, &takes).await;
+        let came = subscribed_at_the_door(&mut driver, &plugin, 1, &played, &node, 1).await;
+        assert_eq!(
+            came,
+            (1, vec![], vec![Err(A_GUEST_FOLLOWS_BLOCKS.to_string())])
+        );
+    }
+
+    /// A SUBSCRIPTION ITS PLUGIN LET GO OF WHILE ITS DOOR WAS ASKED IS NOT
+    /// ASKED FOR. Shop's door is not known, and the node holds its answer
+    /// back; the plugin lets go of the subscription; the node answers the
+    /// door (shop publishes no schema). Nothing is asked for that
+    /// subscription: what the node gets on the event socket is bank's
+    /// query, asked after, under the first number. And shop's plugin was
+    /// told nothing. THE FAULT: the call made when the door's answer came,
+    /// whoever still waits for it: a query asked for a subscription nobody
+    /// holds, which nothing ends.
+    #[tokio::test]
+    async fn a_subscription_let_go_of_while_its_door_is_asked_is_not_asked_for() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_with_its_socket("door-let-go", false, SignIn::Gives, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let door = the_read_held_back(&mut driver, &mut played).await;
+        let held = door.is_some();
+        asks_host(&mut driver, &plugin, "shop", None, 0, CANCEL, &1u64);
+        if let Some((door, _)) = door {
+            let no_schema = ("404 Not Found", String::new(), Vec::new());
+            door.answered(no_schema).await
+        }
+        let bank = banks_plugin(&mut driver);
+        subscribes(&mut driver, &bank, "bank", 1);
+        let banks = told(&mut driver, &bank, 1, 1, &played, &node, (0, 2)).await;
+        assert_eq!(
+            (held, what_it_was_told(&plugin, 1), node.queries(), banks),
+            (true, vec![], vec![asked(1, OLD)], vec![the_first_answer()])
         );
     }
 }

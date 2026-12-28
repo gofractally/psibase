@@ -257,8 +257,12 @@ pub enum Msg {
     /// A subscription that was held back is due.
     Subscribe(events::Command),
     /// A plugin's call that waited to learn how its service takes a
-    /// query ([`crate::pql`]): that is known now.
-    DoorKnown(HostCall),
+    /// query ([`crate::pql`]): the service was asked, and this is what
+    /// the request for its door came to. THE CALL GOES ON WITH IT, ONCE:
+    /// a node that refused the question has said nothing of the door, so
+    /// nothing of it is kept, and it is the plugin's next call that asks
+    /// again.
+    DoorKnown(HostCall, crate::pql::Door),
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
     /// A pushed transaction has the node's answer: the transaction as it
@@ -3066,7 +3070,12 @@ impl Driver {
                     self.module_changed(&app, &file);
                 }
             }
-            Msg::DoorKnown(call) => self.host_call(call),
+            Msg::DoorKnown(call, door) => {
+                // Still wanted (its asker may have ended meanwhile)?
+                if self.broker.is_open(call.id) {
+                    self.plugin_asks(call, Some(door));
+                }
+            }
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
@@ -3298,8 +3307,15 @@ impl Driver {
         if call.kind == Kind::View {
             return self.screen_call(call);
         }
+        self.plugin_asks(call, None)
+    }
+
+    /// A plugin's call is made, and where it cannot be the plugin is told
+    /// why. `door`: how the call's service takes a query, where the host
+    /// asked the service that for this call ([`Msg::DoorKnown`]).
+    fn plugin_asks(&mut self, call: HostCall, door: Option<crate::pql::Door>) {
         let id = call.id;
-        if let Err(error) = self.plugin_call(call) {
+        if let Err(error) = self.plugin_call(call, door) {
             self.broker.host_fail(id, &format!("{error:#}"));
         }
     }
@@ -3439,7 +3455,9 @@ impl Driver {
         self.node.fixed().asked_by_nobody(self.user.is_empty())
     }
 
-    fn plugin_call(&mut self, call: HostCall) -> Result<()> {
+    /// `door`: what a call that waited for its service's door was given
+    /// ([`Msg::DoorKnown`]); used for that call, and kept nowhere.
+    fn plugin_call(&mut self, call: HostCall, door: Option<crate::pql::Door>) -> Result<()> {
         let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
         let id = call.id;
         match call.method.as_str() {
@@ -3534,18 +3552,21 @@ impl Driver {
             }
             "subscribe" => {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
-                if a.request.content_type == host::GRAPHQL
-                    && self.node.doors.known(&call.app).is_none()
-                {
+                // How the service takes a query: as this call was given it,
+                // or as the session knows it.
+                let door = door.or_else(|| self.node.doors.known(&call.app));
+                if a.request.content_type == host::GRAPHQL && door.is_none() {
                     // How the service takes a query is not known yet: it
-                    // is asked (once a session), and the call made then.
+                    // is asked (once a session), and the call made then
+                    // WITH WHAT THAT REQUEST CAME TO, whatever it is: the
+                    // door is asked once for a call.
                     // THAT REQUEST IS THE HOST'S OWN: where it fails as a
                     // request the plugin is told as a read's failed
                     // request is, by the same rule ([`told_the_plugin`]).
                     let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
                     tokio::spawn(async move {
                         let _ = match node.door(&call.app).await {
-                            Ok(_) => tx.send(Msg::DoorKnown(call)),
+                            Ok((door, _)) => tx.send(Msg::DoorKnown(call, door)),
                             Err(error) => tx.send(Msg::Done {
                                 id,
                                 result: Err(told_the_plugin(error)),
@@ -3611,7 +3632,7 @@ impl Driver {
                 }
                 // GraphQL text for a service that takes pql is compiled
                 // here, as for a read; the answer is read with it when it comes.
-                let (request, compiled) = match self.node.doors.known(&call.app) {
+                let (request, compiled) = match door {
                     Some(crate::pql::Door::Pql(schema))
                         if a.request.content_type == host::GRAPHQL =>
                     {
@@ -9523,7 +9544,7 @@ pub(crate) mod tests {
         );
         let said = |driver: &mut Driver, call: HostCall| {
             driver
-                .plugin_call(call)
+                .plugin_call(call, None)
                 .map_err(|error| format!("{error:#}"))
         };
         assert_eq!(
@@ -9758,7 +9779,7 @@ pub(crate) mod tests {
             // process has no record of its own to say otherwise.)
             assert_eq!(
                 driver
-                    .plugin_call(an_ask(0, Asker::OwnView))
+                    .plugin_call(an_ask(0, Asker::OwnView), None)
                     .map_err(|error| format!("{error:#}")),
                 Err(NOT_ITS_VIEW.to_string())
             );
