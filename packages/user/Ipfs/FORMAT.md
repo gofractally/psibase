@@ -737,7 +737,7 @@ chunk's bytes, raw, with nothing before or after them:
 
 | Bytes | What | For the account `ipfs` |
 |---|---|---|
-| 0 to 7 | the account `ipfs` (the service that WRITES the row, in both databases: not `ipfs+1`, which reads it), a 64-bit number, big-endian | `08 99 14 8c 9a 73 d6 00` |
+| 0 to 7 | the account `ipfs` (the service that WRITES the row, in both databases: not `ipfs+1`, which reads it), a 64-bit number, big-endian | `17 5a e3 dc 00 00 00 00` |
 | 8 to 9 | 100 (`CHUNK_DATA`), a 16-bit number, big-endian | `00 64` |
 | 10 to 41 | the sha-256 of the chunk's bytes | |
 
@@ -747,7 +747,7 @@ chunk's bytes, raw, with nothing before or after them:
 | 1 replicated | `writeOnly` (1) | the same 42 bytes |
 
 So the chunk with hash `67e9…8f08` is the row
-`0899148c9a73d600 0064 67e9b72c…a2818f08` of database 0 or of database 1,
+`175ae3dc00000000 0064 67e9b72c…a2818f08` of database 0 or of database 1,
 and never of both: which one is `tier` in the chunk's small row (table 1
 of `ipfs`, key the hash). In code: `ipfs::store::chunk_row(service, hash)`
 answers the database, the whole key and the chunk's size;
@@ -759,6 +759,40 @@ chunk's bytes. The key of a chunk never changes and its value never
 changes while the row is there; a chunk put again as objective MOVES (the
 row leaves database 1 and appears in database 0 in one transaction), and a
 released chunk's row is removed.
+
+**A chunk's two rows, for whoever is not the service.** A chunk has two
+rows: the small one in `service` (table 1, which says its size, its count
+and its tier) and the row of its bytes above. `core::stored_chunk` is the
+one place that says what they are, and the service, the query service and
+a node all call it; nothing of it is written a second time:
+
+| | |
+|---|---|
+| the small row's whole key | 43 bytes: the account, `00 01` (the table), `00` (its primary index), the hash. `row_key`; `row_prefix` is the first 11 |
+| the small row's value | 42 bytes: `29` (41, the size of what follows), the hash, the size and the count (each a 32-bit number, little-endian), the tier (one byte). `read_row` reads it, and takes no value that is not exactly this |
+| the key of the bytes | the 42 bytes of the table above. `data_key`; `hash_of_data_key` reads a key back and takes no key that is not exactly this |
+| the check of bytes against a hash | at most 1,048,576 bytes, and their sha-256 is the hash. `fault` answers what is wrong, in the words `putChunks` refuses with |
+
+`vectors/chunk-rows.json` pins all of it for a port: the rows of three
+stored chunks byte for byte, bytes the check passes and bytes it refuses.
+The test `a_chunks_two_rows_are_at_the_keys_the_format_gives…` puts those
+chunks through `putChunks` and holds the rows the service wrote equal to
+the vectors.
+
+**What an image holds** (gofractally/psibase#3522). Every node holds the
+replicated tier whole, so a chain started from an image (a snapshot file)
+serves the pages the chain it was cut from served. The image carries, as
+rows of database 1 between its rows of `service` and those of `native`,
+the bytes of EVERY chunk whose small row in the image's own state says
+tier 1, whatever its count (a chunk nothing holds any more has its rows
+until `collect` releases it), and no other row of that database. They are
+under no signed root, and need none: the small row is state, under the
+checksum the producers sign, and the loader takes a row only as the bytes
+of a chunk such a row names, of the size the row gives and with the hash
+of its key. An image whose state names a replicated chunk and does not
+hold its bytes is refused; so is one with any other row of database 1. A
+node that does not hold the bytes of a chunk its state names makes no
+image. (`rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md`, "Rows of 1".)
 
 - The uploader says which with each `putChunks(chunks, tier)`. The hash is
   checked in the action before the bytes are written, either way, so the
@@ -788,10 +822,13 @@ released chunk's row is removed.
   market; a net decrease returns the bytes to the payer's reserved disk,
   up to what the payer has itself paid for, and pays no tokens. A
   WRITE-ONLY BYTE IS COUNTED AND NOT CHARGED:
-  the write-only database has no price yet. And the platform's own
-  description of that database is that a node may expire or wipe it. Both
-  have to be settled before the replicated tier holds anything that
-  matters: a price, and that nodes keep it.
+  the write-only database has no price yet. That has to be settled
+  before the replicated tier holds anything that matters. That nodes keep
+  the tier is settled (gofractally/psibase#3522): every node holds the
+  bytes of every replicated chunk, an image carries them and a load checks
+  them ("What an image holds", above). What a node may still drop from
+  that database is what is its own: its history index, its record of the
+  transactions pushed to it.
 
 ## A file of more than one chunk, as a reply
 
@@ -899,7 +936,10 @@ each as the network's two numbers say):
 ## What a folder names is there
 
 This is the tier every node holds by consensus, so content a folder names
-is not "found or not": it is there.
+is not "found or not": it is there. That is true of both tiers' bytes on
+a node that followed the chain from its first block and on a node started
+from an image, which carries the replicated bytes ("What an image holds",
+above).
 
 - If a folder is stored, every file and folder it names is stored, and
   so is everything under those: `putFolder` and every edit refuse a

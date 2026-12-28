@@ -32,15 +32,116 @@ databases go backwards (`:307-313`):
 | # | `db` | Rows | Source |
 |---|---|---|---|
 | 1 | 0 `service` | every row, in key order | the state of the snapshot block |
+| 1a | 1 `writeOnly` | Rust programs only, so far: the bytes of every chunk the state names in the file store's replicated tier, in key order, and no other row ("Rows of 1" below) | the same state: which chunks, from its `service` rows; their bytes, from the node's write-only database |
 | 2 | 2 `native` | every row, in key order | the same |
 | 3 | 3 `blockLog` | with `--blocks`: every row. Without: the blocks that start, commit and end each consensus change, and every block from the start of a change that had not ended at the snapshot block, **headers only** (`Block{header}` re-encoded, `:119-122`) | the block log of that state, and the node-local `ConsensusChangeRow`s |
 | 4 | 4 `blockProof` | with `--blocks`: every row. Without: the proofs of the blocks that end a change (and of every block of an unfinished one), where the node has them | the same state |
 | 5 | 65 `nativeSubjective` | one `BlockDataRow` (the BFT `BlockConfirm`) per change, of the last header copied when the change's end was reached, where the node has it | node-local |
 | 6 | `0xffffffff` footer | key `00 00 00`: `StateChecksum{serviceRoot, nativeRoot}`. Then one row per signature, key `00 01 00` + the signer's account (u64, big-endian): `StateSignature{account, claim, rawData}` | computed; the node-local `SnapshotRow` |
 
-Included: all of `service` and `native`. Excluded: `writeOnly`, the event
+Included: all of `service` and `native`, and of `writeOnly` the bytes of
+the file store's replicated chunks (Rust programs; "Rows of 1" below).
+Excluded: every other row of `writeOnly` (a node's history index, its
+record of the transactions pushed to it), the event
 databases, every node-local row but the block data rows above (so: no
 keys, no node configuration, no usage counters, no consensus record).
+
+**Rows of 1: the rule of the format** (gofractally/psibase#3522; the Rust
+programs have it, the C++ programs do not yet: see the end of this part).
+The pages of every app, and the client plugins, are files of the file
+store's replicated tier (`packages/user/Ipfs/FORMAT.md`). The state names
+each chunk of such a file in a small row of `service` (its hash, size,
+count and tier), and the chunk's bytes are a row of `writeOnly`, which no
+transaction reads. A state without those bytes names pages it cannot
+serve: a chain started from a file that left them out answered every page
+with an error. So a file holds them, between its rows of `service` and
+those of `native`, in key order:
+
+- the bytes of EVERY chunk whose small row in the file's own state says
+  the replicated tier, whatever its count (a chunk nothing holds any more
+  has its rows until the store releases it, in a later block, on every
+  node alike), and
+- no other row of that database.
+
+No signature covers database 1 (the signed checksum is of `service`,
+`native` and the events databases), and none is needed: the small row is
+a row of `service`, under the checksum, and it names the bytes by their
+hash. There is one value that passes for each key. The loader takes a row
+of 1 only if all of these hold, and refuses the whole file otherwise,
+keeping nothing of it:
+
+1. the key is the store's key of a chunk's bytes (42 bytes: the account
+   `ipfs`, the number 100, a hash);
+2. the file's `service` rows, read before it, hold that chunk's small
+   row, and the row says the replicated tier;
+3. the value has the length that row gives, and passes the store's own
+   check of bytes against their hash (at most 1,048,576 bytes, sha-256
+   equal to the hash of the key);
+4. the keys ascend, so no key comes twice;
+5. when the rows are all read, every chunk the state names in that tier
+   has its bytes.
+
+What a chunk's rows are, how the small row is read and the check of
+bytes against a hash are the store's own, in one place
+(`psibase::files_format::stored_chunk`, the store's source; vectors in
+`packages/user/Ipfs/vectors/chunk-rows.json`); the node calls them
+(`psinode-native/src/fork_db_snapshot.rs`: `named_write_only_rows` for a
+writer, `check_named_write_only_row` and
+`first_replicated_chunk_without_bytes` for a loader) and writes none of
+it a second time. The refusals:
+
+```text
+the snapshot holds a row of the write-only database that is not the bytes of a chunk
+  its state names: key <the key, upper-case hex>
+the snapshot's bytes for chunk <content id> are not that chunk's: <what is wrong>
+the snapshot leaves out the bytes of <n> of the chunks its state names; the first is
+  <content id>
+Keys must be inserted in increasing order
+the state holds, in the file store's table of chunks, a row that is not a chunk's:
+  key <the key, upper-case hex>
+```
+
+(each on one line; `<what is wrong>` is "the state says it has N bytes
+and these are M" or the store's words, "a chunk is at most 1048576 bytes",
+"a chunk's bytes do not have the hash given for them"). The last is of a
+state no write of the store made: nothing is taken on a guess of what
+such a row names.
+
+The loader empties `writeOnly` first, as it always did, so after a load
+the database holds the file's rows and no other. The header's version
+stays 0: there is no file without these rows for a state that names such
+chunks, no option to leave them out, and no reader of the older form. A
+file an older program made of a chain with pages is refused with the
+third line above.
+
+`psinode-rs-create-snapshot` reads the rows at the state of the
+snapshot's block, checks each as a loader would, and makes NO FILE of a
+node that does not hold the bytes of a chunk its state names, or holds
+other bytes there:
+
+```text
+the state names chunk <content id> in the file store's replicated tier and this node
+  does not have its bytes
+this node's bytes for chunk <content id> are not that chunk's: <what is wrong>
+```
+
+Its line on success says how many such rows the file has and their
+bytes; `psinode-rs-load-snapshot` writes one line of its own, before the
+three lines of the C++ program, with the rows, the bytes and the time the
+checks took. A row costs its value and 54 bytes.
+
+**The C++ programs do not have this rule yet.** `create-snapshot` writes
+no row of 1 and `load-snapshot` refuses any ("Unexpected database id:
+1"). Until they do: a file the Rust program makes of a chain with pages
+is refused by the C++ loader, and a file the C++ program makes of such a
+chain is refused by the Rust loader (the third line above). The tests
+that compare the two programs' files (`tests/create_snapshot.rs`) compare
+them without the rows of 1, and fail on the day a C++ file holds one, so
+that the allowance ends itself. **Not covered here:** a snapshot that
+comes from a peer, and a join by state deltas, carry no row of 1 (a part
+of database 1 is refused, below), so a node that joined that way has the
+small rows and not the bytes; it serves no page of that tier and can make
+no file.
 
 **Rows of 65: the rule of the format** (gofractally/psibase#2284; decided
 for both nodes). A file holds a row of `nativeSubjective` only if
@@ -482,10 +583,11 @@ as the head.
 `psinode-rs-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE` reads what
 the C++ program reads in its order and **writes the same bytes** (compared
 in `tests/create_snapshot.rs` and in every live phase that makes a
-snapshot). Differences:
+snapshot), but for the rows of database 1. Differences:
 
 | | C++ | Rust | Why |
 |---|---|---|---|
+| Rows of 1 `writeOnly` | none written; any is refused on load | the bytes of the file store's replicated chunks, written and required ("Rows of 1" above) | a chain started from a file must serve its pages (gofractally/psibase#3522) |
 | `-s KEY-FILE` | signs with a key file | refused, status 2 | no private keys in files |
 | `-z` | zlib's deflate | another deflate | the compressed bytes differ, what they inflate to is equal; the gzip header (no name, no time, OS 255) is equal |
 | A run that fails | leaves the part it wrote under the file's name | writes beside the file and renames when whole | a partial file must not look like a snapshot |
