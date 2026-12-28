@@ -507,6 +507,10 @@ CPP_OWES = ('the text is the list of what the node program written in C++ owes. 
             'bytes, the table that bound it and the names that left with it as what that program and '
             'the services built from C++ still have, or never had, to say what follows; of the rule '
             'itself it says the hash')
+RECORD_OF_TIPS = ('the text is the record of this line tip by tip: it says what an earlier tip had where the '
+                  'hash is (its first 8 bytes), names the two files of the key service that hold answers '
+                  'of that width as what is red until they are written again, and keeps one dated record '
+                  'of a run made at that tip')
 RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
             'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
             'speaks the whole hash')
@@ -520,7 +524,6 @@ LISTED = together(
         rust/node/psinode-prover/fixtures/prover-check.json
     '''),
     listed(SET, 'Hc', TEXT, '''
-        NEXT.md
         doc/consensus/claims-build.md
     '''),
     listed(SET, 'none', STAYS, '''
@@ -644,6 +647,9 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         doc/consensus/cpp-follows.md  8 bytes or 16 hex beside code=4  CodeId=1  CodeIdRefusal=1  bindCodeId=1  checkerId=1  code id=1  codeId=1  code_id=1
     ''', why=CPP_OWES),
+    listed(SET, 'none', STAYS, '''
+        NEXT.md  8 bytes or 16 hex beside code=2  code id=1
+    ''', why=RECORD_OF_TIPS),
     listed(SET, 'Hc', FORMS, '''
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
