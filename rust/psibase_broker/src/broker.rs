@@ -57,7 +57,11 @@
 //!   own service's plugin WITH ITS WORD that the user allowed it
 //!   (`tx_add_allowed`: gofractally/psibase#2463). The word is said per
 //!   action, by the plugin that built it, and by nobody for it: an action
-//!   added without it is asked about as before.
+//!   added without it is asked about as before. ONE KIND IS REFUSED AND
+//!   NOT ASKED ABOUT: what would be asked about and holds an action of an
+//!   account-control service ([`guarded`]). Such an action is approved in
+//!   a page of its owning app, and a host's question about a whole
+//!   transaction is not that approval.
 //! - **What the host is told of a transaction, for its own check.** The
 //!   broker decides whether the user is asked; a host that reaches a key
 //!   checks once more, from what it is about to sign, and for that it is
@@ -2544,6 +2548,29 @@ impl Broker {
             // another app's request.)
             self.counters.refused += 1;
             return Err("a transaction with evidence is one app's own: it is not confirmed and not under a permission".to_string());
+        }
+        if confirm {
+            // AN ACCOUNT-CONTROL SERVICE'S ACTION IS APPROVED IN A PAGE OF ITS
+            // OWNING APP ([`guarded`]; for a service that names a front, a
+            // page of its front), and by nothing a host draws: a host's
+            // question is about the whole transaction, and it is not the
+            // approval of such an action. So a transaction the user would
+            // be asked about that holds one is refused here, for every
+            // host, and none is handed it: whether the action was added
+            // with its plugin's word that the user allowed it or without,
+            // in a shared transaction or by its own plugin's `submit`. The
+            // first such action, in the transaction's order, is the one
+            // named. (With evidence too, the refusal above is the one
+            // answered. A transaction that is NOT asked about is not this
+            // rule's: [`guarded_refusal`].)
+            if let Some(action) = actions.iter().find(|action| guarded(&action.service)) {
+                self.counters.refused += 1;
+                return Err(format!(
+                    "an action of {} is never signed on a confirmation: it is approved in a page of {}",
+                    action.service,
+                    owner_of(&action.service)
+                ));
+            }
         }
         // Said to the host only when the permission is WHY nobody is asked.
         call.under = (approved_before && crosses).then(|| call.app.clone());
@@ -6939,6 +6966,83 @@ mod tests {
                 }],
                 "who joined is the front, once, whichever of the two services the action is of"
             );
+        }
+    }
+
+    #[test]
+    fn a_transaction_the_user_is_asked_about_is_refused_when_it_holds_an_account_control_services_action(
+    ) {
+        // app-store's own view asked its plugin, which asked accounts' plugin. Accounts' plugin adds the
+        // action of the service it fronts to app-store's transaction PLAINLY, without the word that the
+        // user allowed it: the transaction is one the user is asked about, and an account-control
+        // service's action is approved in a page of its owning app, never on a confirmation. It is
+        // refused where it leaves: the opener is answered, it is counted, and no host is handed it.
+        // THE SECOND ROUND is the same transaction with evidence attached: it is refused as a
+        // transaction with evidence is, in that rule's own sentence, which stands first.
+        const NOT_ON_A_CONFIRMATION: &str =
+            "an action of setcode is never signed on a confirmation: it is approved in a page of accounts";
+        const EVIDENCE: &str =
+            "a transaction with evidence is one app's own: it is not confirmed and not under a permission";
+        let mut broker = Broker::new("alice", "c");
+        let (view, store, accounts) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("app-store", Box::new(store.clone()));
+        broker.add_plugin("accounts", Box::new(accounts.clone()));
+        broker.set_allowed_verifiers("app-store", vec![account("app-store")]);
+        view.send_next(request("app-store", "publish", 1));
+        broker.add_view("app-store", Box::new(view));
+        broker.pump();
+        let at_store = store.last().request;
+        store.send_next(Envelope {
+            on_behalf_of: Some(at_store),
+            ..request("accounts", "set_code", 2)
+        });
+        poke(&mut broker, "app-store");
+        let at_accounts = accounts.last().request;
+        for (local, evidence, words) in
+            [(10u64, false, NOT_ON_A_CONFIRMATION), (20, true, EVIDENCE)]
+        {
+            store.send_next(host_request("tx_open", local, vec![], at_store));
+            poke(&mut broker, "app-store");
+            let handle: u64 = psio::from_pssz(&answer_to(&store, local).body).unwrap();
+            store.send_next(host_request(
+                "tx_add",
+                local + 1,
+                psio::to_pssz(&(handle, action("publish"))),
+                at_store,
+            ));
+            if evidence {
+                store.send_next(host_request(
+                    "tx_prove",
+                    local + 2,
+                    prove(handle, vec![piece("app-store", 8, 1)]),
+                    at_store,
+                ));
+            }
+            poke(&mut broker, "app-store");
+            accounts.send_next(host_request(
+                "tx_add",
+                local + 3,
+                psio::to_pssz(&(handle, for_service("setcode", "setCode"))),
+                at_accounts,
+            ));
+            poke(&mut broker, "accounts");
+            let before = broker.counters.refused;
+            store.send_next(host_request(
+                "tx_submit",
+                local + 4,
+                psio::to_pssz(&(handle,)),
+                at_store,
+            ));
+            let calls = poke(&mut broker, "app-store");
+            assert!(
+                calls.iter().all(|call| call.method != SUBMIT),
+                "no host is handed it"
+            );
+            assert_eq!(
+                said(&store, local + 4),
+                (ERROR.to_string(), words.to_string())
+            );
+            assert_eq!(broker.counters.refused - before, 1, "{words}");
         }
     }
 

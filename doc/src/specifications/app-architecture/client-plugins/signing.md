@@ -138,12 +138,16 @@ Legacy plugins and client plugins keep grants separately.
 
 ## Restricted services
 
-_The denylist_ (policy, by service, in the check): STANDING is refused for, and CONFIRMED
-will never approve, actions of the account-control services: every service whose name
+_The denylist_ (policy, by service, in the check): STANDING is refused for, and no
+confirmation approves, actions of the account-control services: every service whose name
 begins `auth-` (`auth-sig`, `auth-any`, `auth-delg`, `auth-dyn`, `auth-none`, `auth-rcovr`),
 `accounts` (and `setcode`, whose actions are `accounts`'s: it names it as its front and has
 no page), `staged-tx`, `packages`, `transact`, `key-roots`. Their actions are sent only from
-their own apps' pages (OWN). `key-roots`'s actions are never an app's: the host adds them
+their own apps' pages (OWN). Such an action is approved in a page of its owning app, and a
+host's question about a whole transaction is not that approval: a transaction the user would
+be asked about that holds one is refused by the broker where it leaves (`hand_to_driver` in
+`rust/psibase_broker`), for the terminal and a browser alike, and no host is handed it.
+`key-roots`'s actions are never an app's: the host adds them
 itself (the publication suffix, and the person's remove in the dock). The `auth-` rule is a match on the name's beginning: an account
 anybody creates with such a name (`auth-foo`) is denied STANDING too, whatever it is. That
 errs on the safe side: its own pages still send its own actions, and nothing is signed for it

@@ -576,6 +576,16 @@ it: it served another app's plugin; or another app's plugin
 added to it; unattended that needs `--yes`) and for what a plugin itself
 asks (`host.ask`). The rule is the broker's (`must_confirm`), not clpsi's.
 
+One kind of what crosses apps is not asked about: a transaction that holds
+an action of an account-control service (`accounts` and the service it
+fronts, the `auth-` services, `staged-tx`, `packages`, `transact`,
+`key-roots`). Such an action is approved in its owning app's own view, and
+clpsi's question, which is about the whole transaction, is not that
+approval. The broker refuses the transaction where it leaves and clpsi is
+not handed it: the plugin is answered `an action of <service> is never
+signed on a confirmation: it is approved in a page of <app>`, with a person
+at the terminal, with nobody, or under `--yes`.
+
 What no view asked for (a plugin acting on an event, a timer or a wake) is
 not signed, with one way through: SENDING IN THE BACKGROUND
 (`packages/user/Supervisor/BACKGROUND-SEND.md` is the rule, the same in the
