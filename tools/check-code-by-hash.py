@@ -561,8 +561,6 @@ LISTED = together(
         packages/system/AuthSig/client-plugin/tests/live.rs
         packages/system/AuthSig/client-plugin/tests/record.rs
         packages/system/AuthSig/plugin/wit/world.wit
-        packages/system/AuthSig/record/src/lib.rs
-        packages/system/AuthSig/record/src/lists.rs
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psizam/tests/claim_code.rs

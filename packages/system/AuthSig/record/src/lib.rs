@@ -2,8 +2,8 @@
 //! (gofractally/psibase#3275).
 //!
 //! auth-sig's query service (`auth-sig+1`) answers an account's record to a
-//! compiled query, `POST /pql`: the two keys, each WITH the id of the code
-//! that checks its signatures (`checker`, 8 bytes), the recovery partner,
+//! compiled query, `POST /pql`: the two keys, each WITH the hash of the code
+//! that checks its signatures (`checker`, 32 bytes), the recovery partner,
 //! the two waits, the state, a change that is pending and the owner keys
 //! that are still good for a while. This crate is the ONE maker of that
 //! request ([`request`]) and the ONE reader of its answer ([`read`]). Both
@@ -189,10 +189,10 @@ impl ChangeKind {
 /// A key as an account's record holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
-    /// The id of the code that checks signatures made with the key: its 8
-    /// bytes, as they are stored with the key. Never 8 zero bytes, which
-    /// name no code ([`NotRecord::NoCode`]).
-    pub checker: [u8; 8],
+    /// The hash of the code that checks signatures made with the key: its
+    /// 32 bytes, as they are stored with the key. Never 32 zero bytes,
+    /// which name no code ([`NotRecord::NoCode`]).
+    pub checker: [u8; 32],
     /// The key: the DER bytes of its SubjectPublicKeyInfo.
     pub key: Vec<u8>,
     /// The sequence value the key was derived with.
@@ -295,7 +295,7 @@ pub enum NotRecord {
     OtherDefinitions,
     /// The record is of another account than the one that was asked.
     AnotherAccount { asked: u64, answered: u64 },
-    /// The id stored with a key is 8 zero bytes, which name no code.
+    /// The hash stored with a key is 32 zero bytes, which name no code.
     /// `key`: which key of the record (`owner`, `active`, `pending.owner`,
     /// `pending.active`, `priorOwners`) or of a set of new keys listed
     /// with it (`recoveryRequests.owner`, `recoveryRequests.active`).
@@ -353,7 +353,7 @@ impl NotRecord {
                 name(*asked)
             ),
             NotRecord::NoCode { key } => {
-                format!("the id stored with the key `{key}` is 8 zero bytes, which name no code")
+                format!("the hash stored with the key `{key}` is 32 zero bytes, which name no code")
             }
             NotRecord::NoSuchState(number) => {
                 format!("a state numbered {number}, which is none of normal, paused, frozen")
@@ -385,8 +385,30 @@ pub fn not_signed_in_as(account: impl Display) -> String {
 
 // -------------------------------------------------------------- the reader
 
-fn key(place: &'static str, checker: [u8; 8], key: Vec<u8>, seq: u64) -> Result<Key, NotRecord> {
-    if checker == [0; 8] {
+/// What is said of a key whose checker is not 32 bytes ([`key`]).
+const NOT_A_HASH: &str = "a key's checker is not the 32 bytes of a hash";
+
+/// THE ONE MAKER OF A KEY, from what a prepared query's reader gave. A
+/// key's checker is the hash of its code, 32 bytes, and NO OTHER FORM OF
+/// A CHECKER IS EVER TAKEN: bytes of another width are no answer, and
+/// nothing is filled up or cut.
+///
+/// The width is a parameter because the type the reader gives `checker`
+/// is not written in this crate: `pql_query!` takes it from the schema
+/// file the service publishes (`../schema.bin`), when this crate is
+/// built. Under a schema file whose `checker` is not 32 bytes this crate
+/// still builds, and reads no key.
+fn key<const WIDTH: usize>(
+    place: &'static str,
+    checker: [u8; WIDTH],
+    key: Vec<u8>,
+    seq: u64,
+) -> Result<Key, NotRecord> {
+    let checker: [u8; 32] = checker
+        .as_slice()
+        .try_into()
+        .map_err(|_| NotRecord::NotAnAnswer(NOT_A_HASH))?;
+    if checker == [0; 32] {
         return Err(NotRecord::NoCode { key: place });
     }
     Ok(Key { checker, key, seq })
@@ -501,7 +523,7 @@ mod lists;
 ///
 /// The answer is taken whole or refused whole: every byte of it is of the
 /// type the query selects, the record is of the account that was asked,
-/// and every key in it has an id that names code. A request the service
+/// and every key in it has a hash that names code. A request the service
 /// refused, a field it could not answer and other definitions are each a
 /// refusal, never "no record".
 pub fn read(account: u64, answer: &[u8]) -> Result<Option<Record>, NotRecord> {
@@ -615,7 +637,7 @@ pub fn with_ids_request(account: u64) -> Vec<u8> {
 /// [`read_ids`] reads them, by the same two texts.
 ///
 /// The answer is taken whole or refused whole, as [`read`] takes one: the
-/// record is of the account that was asked and every key in it has an id
+/// record is of the account that was asked and every key in it has a hash
 /// that names code. A request the service refused, a field it could not
 /// answer and other definitions are each a refusal, never "no record" and
 /// never a record of which no set waits; and so is the answer to
