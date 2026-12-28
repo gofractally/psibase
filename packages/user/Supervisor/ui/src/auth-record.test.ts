@@ -20,16 +20,6 @@ const the = (account: string) => file.cases.find((c) => c.account === account)!;
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-/**
- * HELD, NOT RED. The file's records still answer, beside each key, a checker of the width before the whole hash,
- * and the seam (./stored-checker.ts) takes 32 bytes and nothing shorter: that a record's checker goes through the
- * seam as it came cannot be shown from that file. Each such test is SKIPPED UNDER ITS OWN NAME, with this reason in
- * its name, and with what turns it back: THE FILE MADE AGAIN BY ITS MAKER, the service's own test
- * (packages/system/AuthSig/test/src/AuthSig-pql-test.cpp), which writes it from the running service; nobody writes
- * it by hand. The test is turned back in the commit that follows the file's.
- */
-const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back when its maker, AuthSig's test AuthSig-pql-test.cpp, has written the file again from the running service";
-const held = (name: string, body: () => void) => it.skip(`${name} [${HELD}]`, body);
 
 // The record in the file's plain members: an account as its name, bytes as hex, a time as RFC 3339.
 const time = (seconds: bigint | null) => (seconds === null ? null : new Date(Number(seconds) * 1000).toISOString().replace(".000Z", "Z"));
@@ -106,12 +96,13 @@ describe("every key the record holds (`keysOf`), each with the checker beside it
 });
 
 describe("a record's checker as a claim's verifier (./stored-checker.ts)", () => {
-    held("is the 32 bytes the record answered, in order", () => {
+    it("is the 32 bytes the record answered, in order", () => {
         for (const account of ["alice", "carol", "dave", "erin"]) for (const one of keysOf(recordOf(bytesOf(the(account).answer))!)) expect(hex(storedChecker(one.checker)!), account).toBe(hex(one.checker));
     });
-    held("a hash is never read from text, an account's name included: the file's checker of decimal digits as text gives nothing", () => {
+    it("a hash is never read from text, an account's name included: the file's checker of decimal digits as text gives nothing", () => {
         const digits = the("erin").record!.owner.checker;
-        expect(digits).toBe("1234567890123456");
+        // (What the file's case is there for: a hash whose hex is decimal digits only.)
+        expect(digits).toMatch(/^[0-9]+$/);
         expect([storedChecker(digits), storedChecker("verify-sig"), storedChecker(accountNumber("verify-sig"))]).toEqual([undefined, undefined, undefined]);
         expect(hex(storedChecker(bytesOf(digits))!)).toBe(digits);
     });
