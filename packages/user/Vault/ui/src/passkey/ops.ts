@@ -34,7 +34,7 @@ import {
     saysHeld,
     sealFor,
 } from "../enter/transport";
-import type { ChainRecord } from "../cli-login/chain-record";
+import { type ChainRecord, type Failed, readEnded } from "../cli-login/chain-record";
 import { type Begun, LockedMeanwhile, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, holdsRestore, load, locksOf, putRecord, recall, seesOwnPage, terminalNoteId } from "../store";
 import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
@@ -393,8 +393,16 @@ type ChainNames = Pick<ChainRecord, "owner" | "active">;
  * or a secret is held from its backup file) and the passkey at hand is not the account's (`"not-its-passkey"`;
  * `read`: whether the chain's record of the account could be read); or the vault is open and the chain's record
  * could not be read, so that nothing is known of whose the passkey is (`"not-checked"`).
+ *
+ * A READ THAT THE NODE REFUSED, NOT KNOWING THIS BROWSER, IS TOLD APART FROM ONE THAT COULD NOT BE MADE
+ * (cli-login/chain-record.ts `readEnded`): `"refused"` in the place of `"not-checked"`, and `refused` beside
+ * `"not-its-passkey"` where the record was not read for that reason. Asking again does not mend a refusal, and the
+ * page says so (opened-with-words.ts `ownUnlockSays`).
  */
-export type OwnOutcome = { outcome: Awaited<ReturnType<typeof openWith>> | "wrong-passkey" } | { outcome: "not-its-passkey"; read: boolean } | { outcome: "not-checked" };
+export type OwnOutcome = { outcome: Awaited<ReturnType<typeof openWith>> | "wrong-passkey" } | { outcome: "not-its-passkey"; read: boolean; refused?: true } | { outcome: "not-checked" | "refused" };
+
+/** `"not-its-passkey"`, with how the read of the account's record ended (`failed`: none where it was read). */
+export const notItsPasskey = (failed?: Failed): OwnOutcome => ({ outcome: "not-its-passkey", read: failed === undefined, ...(failed === "refused" ? { refused: true as const } : {}) });
 
 /** Whether the vault is open in this storage. (What is read to tell is wiped.) */
 const isOpen = async (id: string): Promise<boolean> => {
@@ -447,34 +455,28 @@ export const openOwnWith = async (kept: Unlocked, account: string, fresh: boolea
                 throw e;
             },
         );
+    /** The record could not be had: which way (`OwnOutcome`). */
+    const notRead = (failed: Failed): OwnOutcome => ({ outcome: failed === "refused" ? "refused" : "not-checked" });
     const id = await idOf(account);
     if ((await load(id))?.provisional) {
-        let read = true;
-        const chain = await chainOf().catch(() => {
-            read = false;
-            return undefined;
-        });
-        if (!read) return { outcome: "not-checked" };
+        const { chain, failed } = await readEnded(chainOf());
+        if (failed) return notRead(failed);
         // (A chain that has no such account names no key: a label alone is never taken here.)
-        if (!chain || !whoseIs(kept, account, chain).its) return { outcome: "not-its-passkey", read };
+        if (!chain || !whoseIs(kept, account, chain).its) return notItsPasskey();
         return opens(false, true);
     }
     const first = await opens(false, false);
     if (first.outcome !== "wrong-passkey") return first;
     const open = await isOpen(id);
     if (!open && !(await holdsRestore(id))) return first;
-    let read = true;
-    const chain = await chainOf().catch(() => {
-        read = false;
-        return undefined;
-    });
+    const { chain, failed } = await readEnded(chainOf());
     if (open) {
-        if (!read) return { outcome: "not-checked" };
+        if (failed) return notRead(failed);
         // (A chain that has no such account names no key: a label alone is never taken here.)
-        if (!chain || !whoseIs(kept, account, chain).its) return { outcome: "not-its-passkey", read };
+        if (!chain || !whoseIs(kept, account, chain).its) return notItsPasskey();
         return opens(false, true);
     }
-    if (!mayMakeVault(kept, account, chain)) return { outcome: "not-its-passkey", read };
+    if (!mayMakeVault(kept, account, chain)) return notItsPasskey(failed);
     return opens(true, false);
 };
 

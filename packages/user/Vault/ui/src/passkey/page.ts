@@ -63,13 +63,13 @@ import { bytesToHex, signText } from "./account-keys";
 import { fromB64Url, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
-import { readRecord } from "../cli-login/chain-record";
+import { readEnded, readRecord } from "../cli-login/chain-record";
 import { noteChosen } from "../enter/chosen";
 import { epochs } from "../enter/epoch";
 import { takeAsked } from "../go-mark";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
-import { toVaultPage, wayOn } from "./way-on";
+import { toSignIn, toVaultPage, wayOn } from "./way-on";
 import { mayMakeVault } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { ownPageStarts } from "../own-page";
@@ -81,7 +81,7 @@ import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { namedPasskey } from "./named-passkey";
-import { activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys, unlockBegins } from "./ops";
+import { type OwnOutcome, activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, notItsPasskey, openVaultWith, publicKeys, unlockBegins } from "./ops";
 import { ownLoginText } from "./own-login";
 import {
     Cancelled,
@@ -97,7 +97,7 @@ import {
     unlockWith,
 } from "./passkey";
 import { WORDS as KEY_WORDS, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
-import { notMadeWords, notOpenedTitle, ownUnlockSays, signUpWords, unlockWords } from "../opened-with-words";
+import { notOpenedTitle, ownUnlockSays, signUpWords, unlockWords } from "../opened-with-words";
 import { type Asked, wayAsked } from "./way-asked";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -855,8 +855,17 @@ const openVault = async () => {
     const fresh = query.get("fresh") === "1" && takeAsked(window.sessionStorage, account, back?.href ?? "");
     const done = back?.href ?? `/?${new URLSearchParams({ account })}`;
     $("who").textContent = `${account} on ${rootName}`;
-    const stop = async (title: string, detail: string, again: boolean, file = false) => {
+    const stop = async (title: string, detail: string, again: boolean, file = false, signIn = false) => {
         screen(title, detail);
+        if (signIn) {
+            // THE NODE REFUSED TO BE ASKED ABOUT THE ACCOUNT, NOT KNOWING THIS BROWSER (`signIn`: opened-with-words.ts
+            // `ownUnlockSays`). The one way on is signing in (way-on.ts `toSignIn`), and nothing is beside it: another
+            // try here would be refused the same.
+            const on = toSignIn(account, rootHost(), location.protocol);
+            await button(on.label);
+            location.replace(on.href);
+            return;
+        }
         if (again) {
             // (The button names what the next try asks for first: opened-with-words.ts.)
             await button(unlockWords(asked === "key").again, back ? () => location.replace(back.href) : undefined);
@@ -902,6 +911,8 @@ const openVault = async () => {
                     }),
                 )
             ).unlock();
+            /** No vault is kept here, and what was used is not taken for the account's: what the opening would answer of it (ops.ts `notItsPasskey`). */
+            let notMade: OwnOutcome | undefined;
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
                 // from its file): it is made for the account's passkey.
@@ -910,17 +921,10 @@ const openVault = async () => {
                 // which test, is the opening's own to decide: ops.ts `openOwnWith`.)
                 // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
                 // record can be read, or it says the account. Refused only where neither holds.
-                let read = true;
-                const chain = await readRecord(account).catch(() => {
-                    read = false;
-                    return undefined;
-                });
-                if (!mayMakeVault(unlocked, account, chain)) {
-                    // (A typed key whose account's keys could not be read is not said to be another account's: that
-                    // is not known. opened-with-words.ts `notMadeWords`.)
-                    const why = notMadeWords(keyUsed, read, account);
-                    return await stop(why.title, why.detail, true);
-                }
+                // (A typed key whose account's keys could not be read is not said to be another account's: that is
+                // not known; and where the node refused the read, that is what it is told. opened-with-words.ts.)
+                const { chain, failed } = await readEnded(readRecord(account));
+                if (!mayMakeVault(unlocked, account, chain)) notMade = notItsPasskey(failed);
             }
             // THE VAULT'S OWN UNLOCK (ops.ts `openOwnWith`). Where what was used opens no wrapper of a vault that has
             // something to give it (the vault is open; or its secret is held from its backup file), the opening reads
@@ -929,14 +933,14 @@ const openVault = async () => {
             // opens anything. What is said where the vault was not opened, and whether the vault's backup file is
             // offered (only where the record has what a file is checked against and the vault is locked at the look
             // below): opened-with-words.ts `ownUnlockSays`.
-            const opened = await begun.openOwn(unlocked, fresh, () => readRecord(account));
+            const opened = notMade ?? (await begun.openOwn(unlocked, fresh, () => readRecord(account)));
             // THE LOOK AFTER THE ANSWER, where the vault took nothing: whether it is open here now. The answer alone
             // does not say (another tab may open the vault after it), and a vault that is open is offered no file and
             // told nothing of an earlier passkey. (What is read to tell is wiped.)
             const still = opened.outcome === "wrong-passkey" ? await store.recall(await idOf(account)) : undefined;
             still?.fill(0);
-            const said = ownUnlockSays(opened, keyUsed, account, store.hasCheck(record), still !== undefined);
-            if (said) return await stop(said.title, said.detail, said.again, said.file);
+            const said = ownUnlockSays(opened, keyUsed, account, store.hasCheck(record), still !== undefined, rootName);
+            if (said) return await stop(said.title, said.detail, said.again, said.file, said.signIn);
             if (query.get("again") === "1" && back) {
                 // Sent here because something on that page needed the
                 // account's signature while its vault was locked. That was

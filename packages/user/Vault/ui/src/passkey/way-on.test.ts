@@ -1,7 +1,7 @@
 // A screen of the passkey page that does nothing always has a way on (way-on.ts).
 import { describe, expect, it } from "vitest";
 
-import { toVaultPage, wayOn } from "./way-on";
+import { toSignIn, toVaultPage, wayOn } from "./way-on";
 
 const ROOT = "net.test:8443";
 /** The vault's own origin, where its pages are. */
@@ -35,6 +35,12 @@ describe("the way on from a screen that does nothing", () => {
         expect(wayOn(invite, "invite", ROOT, "https:")).toEqual({ label: "Back to your invitation", href: invite.href });
         const app = new URL("https://tokens.net.test:8443/wallet");
         expect(wayOn(app, "vault", ROOT, "https:")).toEqual({ label: "Back to tokens.net.test", href: app.href });
+    });
+});
+
+describe("the way on to signing in, from a screen that says this browser is not signed in to the network", () => {
+    it("THE SIGN-IN PAGE AND NOTHING ELSE: its address carries no word, no step and no way back, so nothing sends the person on from there by itself; the control names the account", () => {
+        expect(toSignIn("alice", ROOT, "https:")).toEqual({ label: "Sign in to alice", href: "https://supervisor.net.test:8443/sign-in.html" });
     });
 });
 

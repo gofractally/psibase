@@ -87,9 +87,9 @@
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
-import { keyId, readRecord } from "../cli-login/chain-record";
+import { keyId, readEnded, readRecord } from "../cli-login/chain-record";
 import { accountKeyPublicId, forgetAccountKey, forgetStaleKeys, keepsAccountKey } from "../keystore";
-import { couldNotCheckAccount, didNotWorkTitle, enterNotOpened, notOpenedTitle, unlockWords } from "../opened-with-words";
+import { didNotWorkTitle, enterNotOpened, enterNotRead, notOpenedTitle, unlockWords } from "../opened-with-words";
 import { ownPageStarts } from "../own-page";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
@@ -276,11 +276,9 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
     // on another device) is not handed on. It goes, and the passkey makes
     // the present one. Where the record cannot be read, what is kept is
     // taken as it is, and the numbers the sign-in page passed are used.
-    let read = true;
-    const chain = await readRecord(account).catch(() => {
-        read = false;
-        return undefined;
-    });
+    // (`failed`: the read failed, and which way: the node refused it, not knowing this browser, or it could not be
+    // asked. Where the page cannot go on without the record it says which, and offers its retry only for the second.)
+    const { chain, failed } = await readEnded(readRecord(account));
     const keptId = await accountKeyPublicId(account);
     if (chain && keptId !== undefined && keptId !== safeKeyId(chain.active.key)) await forgetAccountKey(account);
     // A VAULT THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING IS NOBODY'S YET (store.ts `VaultRecord.provisional`):
@@ -288,10 +286,11 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
     // word. WHERE THE CHAIN'S RECORD COULD NOT BE READ THE PAGE SAYS SO AT ONCE and asks for no passkey: none can
     // take the mark off while the chain is not read (passkey/ops.ts `adopt` is then told that nobody found the
     // passkey to be the account's, and such an opening opens no marked vault: session.ts `openWith`).
-    if (record?.provisional && !read) {
+    // (WHERE THE NODE REFUSED THE READ the page says that, and offers no retry: opened-with-words.ts `enterNotRead`.)
+    if (record?.provisional && failed) {
         v?.fill(0);
-        const said = couldNotCheckAccount(account);
-        return stop(said.title, said.detail, { label: "Try again", run: () => location.reload() });
+        const said = enterNotRead(account, failed, rootName);
+        return stop(said.title, said.detail, said.again ? { label: "Try again", run: () => location.reload() } : undefined);
     }
     if (record && v && (await keepsAccountKey(account, epochs()))) {
         if (!record.provisional) return { v, whole: true };
@@ -375,15 +374,15 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         const tryAgain = { label: "Try again", run: () => location.reload() };
         /**
          * THE SCREEN WHERE NOTHING OF THE PASSKEY IS TAKEN HERE (opened-with-words.ts `enterNotOpened`), by what the
-         * chain said of the account (its record unread; read, with its keys; read, and no key record for the name)
-         * and by this page's look at the vault NOW. The vault's backup file is the way on where that says so (`file`:
-         * to the vault's own page, where the file is given, with this page's way back); else this page's retry where
-         * that says so (`again`); else nothing but the way back. Never returns.
+         * chain said of the account (its record unread; the read refused; read, with its keys; read, and no key
+         * record for the name) and by this page's look at the vault NOW. The vault's backup file is the way on where
+         * that says so (`file`: to the vault's own page, where the file is given, with this page's way back); else
+         * this page's retry where that says so (`again`); else nothing but the way back. Never returns.
          */
         const notTaken = async (): Promise<never> => {
             const still = await store.recall(id);
             still?.fill(0);
-            const said = enterNotOpened(account, chain ? "keys" : read ? "none" : "unread", still !== undefined, store.hasCheck(await store.load(id)));
+            const said = enterNotOpened(account, chain ? "keys" : (failed ?? "none"), still !== undefined, store.hasCheck(await store.load(id)), rootName);
             const withFile = () => toVaultPage(unlockWords(false).openWithFile, account, back, location.origin);
             return stop(said.title, said.detail, said.file ? withFile() : said.again ? tryAgain : undefined);
         };
@@ -391,9 +390,10 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
             if (!chain) {
                 // (READ, AND NO KEY RECORD FOR THE NAME: the network was asked, and answered. The page does not say
                 // that it could not be asked; it says what it says of that answer wherever it meets it.)
-                if (read) return await notTaken();
-                const said = couldNotCheckAccount(account);
-                return await stop(said.title, said.detail, tryAgain);
+                if (!failed) return await notTaken();
+                // (NOT READ: which way, and the retry only where the network could not be asked. `enterNotRead`.)
+                const said = enterNotRead(account, failed, rootName);
+                return await stop(said.title, said.detail, said.again ? tryAgain : undefined);
             }
             ownerSeq = chain.owner.seq;
             activeSeq = chain.active.seq;
@@ -403,11 +403,11 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         // which is all the test has where the chain was not read, is not that: passkey/ops.ts `adopt`.)
         const adopted = await adopt(kept, account, ownerSeq, activeSeq, begun, whose?.its === true && whose.by === "key");
         // (What is said: opened-with-words.ts `enterNotOpened`, by this page's look AFTER the answer. An open vault
-        // that took nothing: the account could not be checked where the chain is unread, and where it is read with
-        // its keys the screen is the one this page gives a failure it does not know; no file either way. A locked
-        // vault that the passkey does not open: its backup file is offered where the record has what a file is
-        // checked against. And where the chain was read and has no key record for the name: the passkey is not this
-        // account's, at either.)
+        // that took nothing: the account could not be checked where the chain is unread (where the node refused the
+        // read: that this browser is not signed in, and no retry), and where it is read with its keys the screen is
+        // the one this page gives a failure it does not know; no file either way. A locked vault that the passkey
+        // does not open: its backup file is offered where the record has what a file is checked against. And where
+        // the chain was read and has no key record for the name: the passkey is not this account's, at either.)
         if (adopted.vault === "wrong-passkey") return await notTaken();
     } finally {
         kept.wipe();

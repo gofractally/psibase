@@ -37,6 +37,14 @@ export const wayOn = (back: URL | undefined, what: string | null, root: string, 
 };
 
 /**
+ * THE WAY ON TO SIGNING IN, from a screen that says this browser is not signed in to the network (the node refused to
+ * be asked about `account`: opened-with-words.ts). The sign-in page of the network, and NOTHING ELSE IN THE ADDRESS: no
+ * step, no cause and no way back, so that page sends nobody on by itself, least of all back to the screen they came
+ * from. `root`: the network's host (with its port); `protocol`: this page's.
+ */
+export const toSignIn = (account: string, root: string, protocol: string): WayOn => ({ label: `Sign in to ${account}`, href: `${protocol}//supervisor.${root}/sign-in.html` });
+
+/**
  * THE WAY ON TO THE VAULT'S OWN PAGE FOR `account` (index.html), from a screen that could not open the account's vault
  * with what was used: the vault's backup file is given there (gofractally/psibase#3461). `label`: what the control
  * says. `origin`: the vault's, which is this page's.

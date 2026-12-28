@@ -271,20 +271,30 @@ const chainNaming = (secret: number) => {
     const n = accountNumber("alice");
     return { owner: { key: publicKeyHex(ownerSecret(CHAIN, root, n, 0n)), seq: 0n }, active: { key: publicKeyHex(activeSecret(CHAIN, root, n, 0n, 0n)), seq: 0n } };
 };
-/** The chain's record of alice cannot be read (the node does not answer); and the chain answers that it has no account alice. */
+/**
+ * The chain's record of alice cannot be read (the node does not answer); the node refuses the read (it does not know
+ * this browser); and the chain answers that it has no account alice.
+ */
 const UNREAD = "unread";
+const REFUSED = "refused";
 const NO_ACCOUNT = "no such account";
-type ChainSays = ReturnType<typeof chainNaming> | typeof UNREAD | typeof NO_ACCOUNT;
+type ChainSays = ReturnType<typeof chainNaming> | typeof UNREAD | typeof REFUSED | typeof NO_ACCOUNT;
+/** The network the pages are of, as they name it to a person. */
+const NET = "net.test";
 /**
  * THE VAULT'S OWN UNLOCK with what the passkey `secret` unlocked (passkey/ops.ts `beginUnlock`): what became of it.
- * `chain`: alice's record as the chain has it, `UNREAD` or `NO_ACCOUNT`. `says`: the account the passkey says it is for.
+ * `chain`: alice's record as the chain has it, `UNREAD`, `REFUSED` or `NO_ACCOUNT`. `says`: the account the passkey
+ * says it is for.
  */
 const ownUnlock = async (secret: number, chain: ChainSays, says?: string) => {
     const begun = await ops.beginUnlock("alice");
     const kept = await used(secret, says);
+    // (The refusal as the read itself throws it, of the modules this test loaded.)
+    const { NotSignedIn } = await import("./cli-login/chain-record");
     try {
         return await begun.openOwn(kept, false, async () => {
             ++chainAsked;
+            if (chain === REFUSED) throw new NotSignedIn();
             if (chain === UNREAD) throw new Error("the node did not answer");
             return chain === NO_ACCOUNT ? undefined : chain;
         });
@@ -398,11 +408,29 @@ describe("THE VAULT'S OWN UNLOCK AT A VAULT THAT CARRIES THE MARK ASKS THE CHAIN
             const was = copied();
             const outcome = await ownUnlock(SIGN_UP, UNREAD, "alice");
             expect([outcome, chainAsked, record(), writtenSince(before), await told()]).toEqual([{ outcome: "not-checked" }, 1, was, [], "none"]);
-            expect(ownUnlockSays(outcome, false, "alice", store.hasCheck(record()), false)).toEqual({
+            expect(ownUnlockSays(outcome, false, "alice", store.hasCheck(record()), false, NET)).toEqual({
                 title: "This passkey could not be checked",
                 detail: "alice's keys could not be read from the network just now, so the vault was not opened.",
                 again: true,
                 file: false,
+            });
+        },
+    );
+
+    it.each(MARKED)(
+        "THE NODE REFUSES THE READ OF ALICE'S RECORD (it does not know this browser), the passkey the vault was made with, the marked vault %s: nothing is opened, the record is as it was, nothing is written, and THE ANSWER SAYS THAT IT WAS REFUSED: the page says that this browser is not signed in, and offers signing in and no other try",
+        async (_what, kept) => {
+            await kept();
+            const before = new Map(rows);
+            const was = copied();
+            const outcome = await ownUnlock(SIGN_UP, REFUSED, "alice");
+            expect([outcome, chainAsked, record(), writtenSince(before), await told()]).toEqual([{ outcome: "refused" }, 1, was, [], "none"]);
+            expect(ownUnlockSays(outcome, false, "alice", store.hasCheck(record()), false, NET)).toEqual({
+                title: "This passkey could not be checked",
+                detail: "This browser is not signed in to net.test, so alice cannot be checked with the network. Sign in to alice first.",
+                again: false,
+                file: false,
+                signIn: true,
             });
         },
     );
@@ -426,7 +454,7 @@ describe("THE VAULT'S OWN UNLOCK AT A VAULT THAT CARRIES THE MARK ASKS THE CHAIN
             const was = copied();
             const outcome = await ownUnlock(SIGN_UP, chain(), "alice");
             expect([outcome, chainAsked, record(), writtenSince(before), await told()]).toEqual([{ outcome: "not-its-passkey", read: true }, 1, was, [], "none"]);
-            expect(ownUnlockSays(outcome, false, "alice", store.hasCheck(record()), false)).toEqual({ title: "Not this account's passkey", detail: "That passkey is not alice's.", again: true, file: false });
+            expect(ownUnlockSays(outcome, false, "alice", store.hasCheck(record()), false, NET)).toEqual({ title: "Not this account's passkey", detail: "That passkey is not alice's.", again: true, file: false });
         },
     );
 

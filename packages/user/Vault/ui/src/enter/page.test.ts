@@ -52,8 +52,11 @@ interface Played {
     onclick?: () => void;
 }
 
-/** What the node answers of alice's record: it cannot be read, the chain has no such account, or her two keys. */
-type Chain = "unread" | "no such account" | { owner: string; active: string };
+/**
+ * What the node answers of alice's record: it cannot be read (the node fails); the node refuses the read, not knowing
+ * this browser; the chain has no such account; or her two keys.
+ */
+type Chain = "unread" | "refused" | "no such account" | { owner: string; active: string };
 /** Alice's record as the chain has it where her keys are those the passkey `secret` makes. */
 const naming = (secret: number): Chain => ({ owner: publicKeyHex(ownerSecret(CHAIN, rootOf(secret), N, 0n)), active: publicKeyHex(activeSecret(CHAIN, rootOf(secret), N, 0n, 0n)) });
 
@@ -99,6 +102,7 @@ beforeEach(() => {
         if (url !== "/proxy/auth-sig/graphql") return new Response("", { status: 404 });
         ++chainAsked;
         if (chain === "unread") return new Response("", { status: 503 });
+        if (chain === "refused") return new Response("", { status: 401 });
         const account = chain === "no such account" ? null : { state: "Normal", owner: { key: chain.owner, seq: "0" }, active: { key: chain.active, seq: "0" } };
         return new Response(JSON.stringify({ data: { account } }));
     });
@@ -174,6 +178,20 @@ const IN_HAND = {
 /** It has none: as where no key of the account stands here. */
 const BY_THE_PASSKEY = { title: "Your passkey is needed", lede: "This browser's vault has no key for alice yet. Its passkey puts it there.", act: "Use your passkey", went: [] };
 const COULD_NOT_CHECK = { title: "Could not check the account", lede: "Could not ask the network which keys alice has now. Try again.", act: "Try again", went: [] };
+/** The node refused the read: what is so is said, and no retry is offered (it would ask the same and be refused the same). */
+const NOT_SIGNED_IN = {
+    title: "Could not check the account",
+    lede: "This browser is not signed in to net.example, so alice cannot be checked with the network. Go back and sign in again.",
+    act: "",
+    went: [],
+};
+/** The page's way back, as its control reads; and where the visit is sent once it is pressed. */
+const wayBack = () => shown("cancel");
+const pressedBack = () => {
+    elements.get("cancel")?.onclick?.();
+    return went;
+};
+const STOPPED = [`${SIGN_IN}?vg=1&vg_error=stopped`];
 
 describe("THE ACCOUNT'S OWN VAULT, OPEN, AND A KEY OF THE ACCOUNT'S THAT STANDS: its secret is taken in hand as it is kept", () => {
     it("THE CHAIN'S RECORD CANNOT BE READ: what is kept is taken as it is", async () => {
@@ -200,6 +218,17 @@ describe("A VAULT THAT CARRIES THE MARK, AND THE KEY ITS MAKING KEPT: its secret
         chain = "unread";
         await opened();
         expect([seen(), chainAsked]).toEqual([{ ...COULD_NOT_CHECK, mark: true }, 1]);
+    });
+
+    it.each([
+        ["OPEN", false],
+        ["LOCKED", true],
+    ])("THE NODE REFUSES THE READ (it does not know this browser), the marked vault %s: the page says at once that this browser is not signed in to the network, asks for no passkey, OFFERS NO RETRY, and the mark stands. Its way back is the one control, and takes the visit back to the sign-in page", async (_what, locked) => {
+        await marked(locked);
+        chain = "refused";
+        await opened();
+        expect([seen(), wayBack(), chainAsked]).toEqual([{ ...NOT_SIGNED_IN, mark: true }, "Back", 1]);
+        expect(pressedBack()).toEqual(STOPPED);
     });
 
     it("THE CHAIN WAS READ AND HAS NO SUCH ACCOUNT: nothing is taken in hand, the mark stands, and the page goes on as where no key of the account stands here", async () => {
@@ -274,6 +303,27 @@ describe("A PASSKEY IS AT HAND OF WHICH THE VAULT KEPT HERE TAKES NOTHING (it op
         chain = "unread";
         await opened({ pk: await heldFrom(ANOTHER) });
         expect(seen()).toEqual({ ...COULD_NOT_CHECK, mark: false });
+    });
+
+    it("THE NODE REFUSES THE READ, and the address carries no numbers: the page says that this browser is not signed in to the network, and offers no retry; its way back is the one control", async () => {
+        await ownAlone(true);
+        chain = "refused";
+        await opened({ pk: await heldFrom(ANOTHER) });
+        expect([seen(), wayBack()]).toEqual([{ ...NOT_SIGNED_IN, mark: false }, "Back"]);
+    });
+
+    it("THE CHAIN'S RECORD CANNOT BE READ, the address carries the numbers, and her OPEN vault takes nothing of the passkey: the account could not be checked, and that may be tried again, as before", async () => {
+        await ownAlone(false);
+        chain = "unread";
+        await opened({ pk: await heldFrom(ANOTHER), ...NUMBERS });
+        expect(seen()).toEqual({ ...COULD_NOT_CHECK, mark: false });
+    });
+
+    it("THE NODE REFUSES THE READ, the address carries the numbers, and her OPEN vault takes nothing of the passkey: the page says that this browser is not signed in to the network, and offers no retry; its way back is the one control", async () => {
+        await ownAlone(false);
+        chain = "refused";
+        await opened({ pk: await heldFrom(ANOTHER), ...NUMBERS });
+        expect([seen(), wayBack()]).toEqual([{ ...NOT_SIGNED_IN, mark: false }, "Back"]);
     });
 
     it.each(VAULT)(

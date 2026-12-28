@@ -160,17 +160,21 @@ const chainNaming = (secret: number) => {
     const n = accountNumber("alice");
     return { owner: { key: publicKeyHex(ownerSecret(CHAIN, root, n, 0n)), seq: 0n }, active: { key: publicKeyHex(activeSecret(CHAIN, root, n, 0n, 0n)), seq: 0n } };
 };
-/** The chain's record of alice cannot be read: the node does not answer. */
+/** The chain's record of alice cannot be read: the node does not answer. And the node refuses the read: it does not know this browser. */
 const UNREAD = "unread";
+const REFUSED = "refused";
 /**
  * THE VAULT'S OWN UNLOCK with what the passkey `secret` unlocked (passkey/ops.ts `beginUnlock`): what became of it.
- * `chain`: alice's record as the chain has it, or `UNREAD`. `says`: the account the passkey says it is for.
+ * `chain`: alice's record as the chain has it, `UNREAD` or `REFUSED`. `says`: the account the passkey says it is for.
  */
-const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> | typeof UNREAD, says?: string) => {
+const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> | typeof UNREAD | typeof REFUSED, says?: string) => {
     const begun = await ops.beginUnlock("alice");
     const kept = await used(secret, says);
+    // (The refusal as the read itself throws it, of the modules this test loaded.)
+    const { NotSignedIn } = await import("./cli-login/chain-record");
     try {
         return await begun.openOwn(kept, false, async () => {
+            if (chain === REFUSED) throw new NotSignedIn();
             if (chain === UNREAD) throw new Error("the node did not answer");
             return chain;
         });
@@ -574,6 +578,13 @@ describe("WHO TAKES WHAT IS HELD, AND WHAT ENDS IT", () => {
         const before = copied();
         expect([await ownUnlock(STRANGER, UNREAD), record(), await held()]).toEqual([{ outcome: "not-its-passkey", read: false }, before, true]);
         expect([await ownUnlock(LATER, UNREAD, "alice"), record()!.wrappers.length]).toEqual([{ outcome: "unlocked" }, 2]);
+    });
+
+    it("THE NODE REFUSES THE READ OF ALICE'S RECORD (it does not know this browser): a passkey that does not say alice adds nothing, and THE ANSWER SAYS THAT THE READ WAS REFUSED, apart from one that could not be made; one that says alice opens the vault", async () => {
+        expect(await given(await lockedWithItsFile())).toBeUndefined();
+        const before = copied();
+        expect([await ownUnlock(STRANGER, REFUSED), record(), await held()]).toEqual([{ outcome: "not-its-passkey", read: false, refused: true }, before, true]);
+        expect([await ownUnlock(LATER, REFUSED, "alice"), record()!.wrappers.length]).toEqual([{ outcome: "unlocked" }, 2]);
     });
 
     it("THE VAULT'S OWN UNLOCK WITH NOTHING HELD: a passkey that opens no wrapper opens nothing, as ever, whoever's it is; and the passkey that opens a wrapper opens the vault", async () => {
