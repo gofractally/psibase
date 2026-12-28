@@ -9,6 +9,10 @@
 // run time the build writes); and one with neither. A page's "build" writes
 // its dist and adds a line to a record outside the page, so a test reads
 // how often the page was built. No build of the repository is needed.
+//
+// The cases at the end are of a page whose build compiles Rust: its crate
+// links libraries of the tree by path, and the page is built from their
+// files too (gofractally/psibase#3404).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -78,10 +82,12 @@ function made({ psio = true, runtime = true } = {}) {
 // Runs the script for `page` as its package.json does; answers how often the page has been built so far
 // (with `refused`, what the script said when it ended in an error). With `stopped` the build is one that
 // was stopped midway: it empties dist, writes a part of it and ends in an error, and so must the script.
-function run(root, page, { ownSources = false, depfile, refused = false, stopped = false } = {}) {
-    const dir = path.join(root, 'packages/user', page, 'ui');
+// `at` is where the page is in the tree, `args` what the page's build line names before the command, and
+// `build` a command to run in place of the one here (it adds its line to the same record).
+function run(root, page, { ownSources = false, depfile, refused = false, stopped = false, at = `packages/user/${page}/ui`, args = [], build } = {}) {
+    const dir = path.join(root, at);
     const record = path.join(root, `built-${page}`);
-    const build = stopped
+    build ??= stopped
         ? `node -e "const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});fs.mkdirSync('dist');fs.writeFileSync('dist/part.js','x');process.exit(1)"`
         : `node -e "const fs=require('fs');fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/index.html','x');fs.appendFileSync(process.argv[1],'built\\n')" "${record}"`;
     const env = { ...process.env };
@@ -94,7 +100,7 @@ function run(root, page, { ownSources = false, depfile, refused = false, stopped
     }
     const done = spawnSync(
         process.execPath,
-        [path.join(root, 'packages/if-build-needed.mjs'), ...(ownSources ? ['--own-sources'] : []), build],
+        [path.join(root, 'packages/if-build-needed.mjs'), ...(ownSources ? ['--own-sources'] : []), ...args, build],
         { cwd: dir, env, encoding: 'utf-8' },
     );
     if (refused) {
@@ -216,4 +222,228 @@ test('a page whose build was stopped midway is built again, also when its source
     write(root, source, first);
     assert.equal(run(root, 'Plain'), 2, 'the dist that a stopped build left was taken as whole');
     assert.equal(run(root, 'Plain'), 2, 'nothing changed, and the page was built again');
+});
+
+// A page whose build compiles Rust (gofractally/psibase#3404).
+//
+// Its crate (wasm/, in the page) links libraries of the tree by path. cargo
+// writes, beside the module it builds, a dep-info file: one rule, the
+// module, then every file the module was compiled from, by full path. The
+// page's build line names that file to the script (--rust-dep-info).
+
+// Where cargo builds the module of the made-up page's crate, and where it then writes the dep-info file.
+const MODULE = 'wasm/target/wasm32-wasip1/release/page.wasm';
+const depInfoOf = (module) => module.replace(/\.wasm$/, '.d');
+
+// Stands for such a page's build. Run in the page's directory:
+//
+//   node build.cjs <module> <list> <record>
+//
+// For cargo, it writes <module> and, beside it and named as cargo names it, the dep-info file: the files named
+// in <list>, one a line, and before them a file that a build script writes, anew and with other content at
+// every build (cargo lists those too, from the crate's target folder). With no <list> it writes no dep-info
+// file. For the bundler, it writes dist. Then it adds a line to <record>.
+const STAND_IN = String.raw`
+const fs = require('fs');
+const path = require('path');
+const [built, list, record] = process.argv.slice(2);
+const made = path.resolve(path.dirname(built), 'build/out/made.rs');
+fs.mkdirSync(path.dirname(made), { recursive: true });
+fs.writeFileSync(built, 'module');
+fs.writeFileSync(made, '// written by the build of ' + process.hrtime.bigint() + '\n');
+if (fs.existsSync(list)) {
+    const files = [made, ...fs.readFileSync(list, 'utf-8').split('\n').filter(Boolean)];
+    const written = (file) => file.replace(/ /g, '\\ ');
+    fs.writeFileSync(built.replace(/\.wasm$/, '.d'), written(path.resolve(built)) + ': ' + files.map(written).join(' ') + '\n');
+}
+fs.mkdirSync('dist', { recursive: true });
+fs.writeFileSync('dist/index.html', 'x');
+fs.appendFileSync(record, 'built\n');
+`;
+
+// Adds such a page to a made tree, and what its crate is compiled from beside its own file: a library of the
+// tree's (rust/lib, of the workspace rust/), one of whose files has a space in its name; a file the library's
+// build script asks to be told of, which is not there; and a crate of a registry, outside the tree. rust/other
+// is a crate the page does not link. Answers those files' full paths, `list` (the file the stand-in takes what
+// it lists from), `depInfo` and `made` (the two files the stand-in writes beside the module).
+function rustPage(root, { page = 'Rust', at = `packages/user/${page}/ui`, module = MODULE } = {}) {
+    write(root, `${at}/package.json`, '{}\n');
+    write(root, `${at}/src/main.ts`, 'export const page = "rust";\n');
+    write(root, `${at}/wasm/Cargo.toml`, '[package]\nname = "page"\n\n[dependencies]\nlib = { path = "../../../../../rust/lib" }\ndep = "1.0.0"\n');
+    write(root, `${at}/wasm/Cargo.lock`, '# dep 1.0.0, by its checksum\n');
+    write(root, `${at}/wasm/src/lib.rs`, 'pub fn page() { lib::library() }\n');
+    write(root, 'rust/Cargo.toml', '[workspace]\nmembers = ["lib", "other"]\n\n[workspace.dependencies]\nserde = "1"\n');
+    write(root, 'rust/lib/Cargo.toml', '[package]\nname = "lib"\n\n[dependencies]\nserde.workspace = true\n');
+    write(root, 'rust/lib/src/lib.rs', '#[path = "deep/two words.rs"]\nmod deep;\npub fn library() {}\n');
+    write(root, 'rust/lib/src/deep/two words.rs', 'pub fn deep() {}\n');
+    write(root, 'rust/other/Cargo.toml', '[package]\nname = "other"\n');
+    write(root, 'rust/other/src/lib.rs', 'pub fn other() {}\n');
+    const registry = `registry-of-${path.basename(root)}/dep-1.0.0/src/lib.rs`;
+    write(tree, registry, 'pub fn dep() {}\n');
+    write(root, 'stand-in/build.cjs', STAND_IN);
+    const files = {
+        own: path.join(root, at, 'wasm/src/lib.rs'),
+        lib: path.join(root, 'rust/lib/src/lib.rs'),
+        spaced: path.join(root, 'rust/lib/src/deep/two words.rs'),
+        absent: path.join(root, 'rust/lib/settings.toml'),
+        registry: path.join(tree, registry),
+    };
+    const list = path.join(root, `stand-in/listed-${page}`);
+    fs.writeFileSync(list, Object.values(files).join('\n') + '\n');
+    return {
+        ...files,
+        other: path.join(root, 'rust/other/src/lib.rs'),
+        list,
+        depInfo: path.join(root, at, depInfoOf(module)),
+        made: path.join(root, at, path.dirname(module), 'build/out/made.rs'),
+    };
+}
+
+// The stand-in as the build command of `page`, and the script run for the made-up page 'Rust' as its build line would.
+const rustBuild = (root, page, module = MODULE) =>
+    `"${process.execPath}" "${path.join(root, 'stand-in/build.cjs')}" "${module}" "${path.join(root, `stand-in/listed-${page}`)}" "${path.join(root, `built-${page}`)}"`;
+const runRust = (root, options = {}) =>
+    run(root, 'Rust', { args: ['--rust-dep-info', depInfoOf(MODULE)], build: rustBuild(root, 'Rust'), ...options });
+
+test('a page whose build compiles Rust is built again when a file of a library its crate links by path changes, once', () => {
+    const root = made();
+    const { lib, spaced } = rustPage(root);
+    assert.equal(runRust(root), 1);
+    assert.equal(runRust(root), 1, 'nothing changed, and the page was built again');
+    // A file of the library has other content; no file of the page has.
+    fs.writeFileSync(lib, '#[path = "deep/two words.rs"]\nmod deep;\npub fn library() { deep::deep() }\n');
+    assert.equal(runRust(root), 2, 'the page kept the module it built from the library before');
+    assert.equal(runRust(root), 2, 'the page was built a second time for one change of the library');
+    fs.writeFileSync(spaced, 'pub fn deep() -> u8 { 1 }\n');
+    assert.equal(runRust(root), 3, 'a file whose name has a space, written `\\ ` in the dep-info file, went unread');
+    assert.equal(runRust(root), 3);
+});
+
+test('such a page is left alone when nothing changed, when only the time of a file changed, and when a file its crate is not compiled from changed', () => {
+    const root = made();
+    const { lib, registry, other } = rustPage(root);
+    assert.equal(runRust(root), 1);
+    assert.equal(runRust(root), 1, 'nothing changed, and the page was built again');
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(lib, later, later);
+    assert.equal(runRust(root), 1, 'only the time of a library file changed, and the page was built again');
+    // Which version of a registry's crate is built is in the crate's Cargo.lock, in the page: its files are no source.
+    fs.writeFileSync(registry, 'pub fn dep() -> u8 { 2 }\n');
+    assert.equal(runRust(root), 1, 'a file outside the tree was read as a source');
+    fs.writeFileSync(other, 'pub fn other() -> u8 { 2 }\n');
+    assert.equal(runRust(root), 1, 'a crate the page does not link was read as its source');
+});
+
+test('the list written for the build system names what the crate was compiled from outside the page, from the first build on', () => {
+    const root = made();
+    const { lib, spaced, absent, registry, other, depInfo, made: madeByBuild } = rustPage(root);
+    const depfile = path.join(root, 'Rust.d');
+    const listed = () => {
+        runRust(root, { depfile });
+        return fs.readFileSync(depfile, 'utf-8');
+    };
+    // (A space in a name is written `\ ` in this list too.)
+    const names = (list, file) => [' ', '\n'].some((end) => list.includes(` ${file.replace(/ /g, '\\ ')}${end}`));
+    for (const [when, list] of [['the run that built the page', listed()], ['a run that built nothing', listed()]]) {
+        for (const file of [lib, spaced, path.join(root, 'rust/lib/Cargo.toml'), path.join(root, 'rust/Cargo.toml')]) {
+            assert.ok(names(list, file), `${file} is not on the list after ${when}:\n${list}`);
+        }
+        // The dep-info file is read to decide, and so is on the list; no step makes it before this one.
+        assert.ok(names(list, depInfo), `the dep-info file is not on the list after ${when}:\n${list}`);
+        // A file that is not there is not named (the step would start at every build): the folder it would come to is.
+        assert.ok(!names(list, absent) && names(list, path.dirname(absent)), `${absent}: not as it should be on the list after ${when}:\n${list}`);
+        for (const file of [registry, other, path.join(root, 'rust/other/Cargo.toml'), madeByBuild]) {
+            assert.ok(!names(list, file), `${file} is on the list after ${when}:\n${list}`);
+        }
+    }
+    assert.equal(fs.readFileSync(path.join(root, 'built-Rust'), 'utf-8'), 'built\n');
+});
+
+test('a Cargo.toml above a file the crate is compiled from is a source: the library\'s own and its workspace\'s', () => {
+    const root = made();
+    rustPage(root);
+    assert.equal(runRust(root), 1);
+    // A feature of a dependency is in no .rs file.
+    write(root, 'rust/lib/Cargo.toml', '[package]\nname = "lib"\n\n[dependencies]\nserde = { workspace = true, features = ["rc"] }\n');
+    assert.equal(runRust(root), 2, 'the library\'s Cargo.toml changed and the page kept its module');
+    // The version the library asks for is in its workspace's Cargo.toml (`workspace = true`).
+    write(root, 'rust/Cargo.toml', '[workspace]\nmembers = ["lib", "other"]\n\n[workspace.dependencies]\nserde = "2"\n');
+    assert.equal(runRust(root), 3, 'the Cargo.toml of the library\'s workspace changed and the page kept its module');
+    write(root, 'rust/other/Cargo.toml', '[package]\nname = "other"\nversion = "2.0.0"\n');
+    assert.equal(runRust(root), 3, 'the Cargo.toml of a crate the page does not link was read as its source');
+});
+
+test('a build that ran and left no dep-info file ends in an error that says so, and is not taken for done', () => {
+    const root = made();
+    const { list } = rustPage(root);
+    const files = fs.readFileSync(list);
+    // (With no list the stand-in writes no dep-info file: the build line names a file cargo does not write.)
+    fs.rmSync(list);
+    assert.match(
+        runRust(root, { refused: true }),
+        /Error: the build ended and there is no dep-info file at wasm\/target\/wasm32-wasip1\/release\/page\.d \(--rust-dep-info\)/,
+    );
+    assert.equal(fs.readFileSync(path.join(root, 'built-Rust'), 'utf-8'), 'built\n', 'the build did not run');
+    fs.writeFileSync(list, files);
+    assert.equal(runRust(root), 2, 'a build that left no dep-info file was taken for done');
+    assert.equal(runRust(root), 2);
+});
+
+test('what the crate is compiled from changes with a build: a file that comes to it is a source from that build on, a file that leaves it is none', () => {
+    const root = made();
+    const { own, lib, spaced, absent, list } = rustPage(root);
+    assert.equal(runRust(root), 1);
+    // The library gets a module: a file of it changes, and cargo lists one more.
+    const added = path.join(root, 'rust/lib/src/added.rs');
+    fs.writeFileSync(added, 'pub fn added() {}\n');
+    fs.writeFileSync(lib, '#[path = "deep/two words.rs"]\nmod deep;\nmod added;\npub fn library() {}\n');
+    fs.appendFileSync(list, `${added}\n`);
+    assert.equal(runRust(root), 2);
+    assert.equal(runRust(root), 2, 'the file that build was the first to list was not recorded with it');
+    fs.writeFileSync(added, 'pub fn added() -> u8 { 1 }\n');
+    assert.equal(runRust(root), 3, 'a file the crate came to be compiled from is no source');
+    // The library loses a module: cargo lists one less.
+    fs.writeFileSync(lib, 'mod added;\npub fn library() {}\n');
+    fs.writeFileSync(list, [own, lib, added, absent].join('\n') + '\n');
+    assert.equal(runRust(root), 4);
+    assert.equal(runRust(root), 4, 'the file that build listed no more was missed and the page built again');
+    fs.writeFileSync(spaced, 'pub fn deep() -> u8 { 2 }\n');
+    assert.equal(runRust(root), 4, 'a file the crate is no more compiled from is still a source');
+    // The file the library's build script asked to be told of comes to be there.
+    fs.writeFileSync(absent, 'setting = 1\n');
+    assert.equal(runRust(root), 5, 'a listed file that was not there came, and the page kept its module');
+    assert.equal(runRust(root), 5);
+});
+
+test('a build that leaves a dep-info file of another place ends in an error: no list of another tree\'s files is taken for this page\'s', () => {
+    const root = made();
+    rustPage(root);
+    // What a tree that was copied with its target folder holds, where cargo did not write the file anew: every
+    // path in it is of the tree it came from, and none is under this one.
+    const rewrite = `"${process.execPath}" -e "const fs=require('fs');const [file,here,there]=process.argv.slice(1);fs.writeFileSync(file,fs.readFileSync(file,'utf-8').split(here).join(there))"`;
+    const build = `${rustBuild(root, 'Rust')} && ${rewrite} "${depInfoOf(MODULE)}" "${root}" "${path.join(tree, 'the-tree-it-came-from')}"`;
+    assert.match(runRust(root, { refused: true, build }), /Error: the build ended and wasm\/target\/wasm32-wasip1\/release\/page\.d was written in another place/);
+    assert.equal(runRust(root), 2, 'a build that left the list of another tree was taken for done');
+    assert.equal(runRust(root), 2);
+});
+
+test('the admin page, by its own build line: it is built again when a library its crate links by path changes', () => {
+    // The line as it is in the tree: what it names to the script, and the module its command has transpiled.
+    const line = JSON.parse(fs.readFileSync(path.join(here, 'local/XAdmin/ui/package.json'), 'utf-8')).scripts.build;
+    const [, named, command] = /^node \S*\/if-build-needed\.mjs (.*?) '(.*)'$/.exec(line) ?? [];
+    const module = /jco transpile (\S+\.wasm) /.exec(command ?? '')?.[1];
+    assert.ok(module, `the admin page's build line is not as this test reads it:\n${line}`);
+    const root = made();
+    const at = 'packages/local/XAdmin/ui';
+    const { lib } = rustPage(root, { page: 'XAdmin', at, module });
+    // The folder the line names as an output is there before the first build, as the stand-in would leave it:
+    // a file that a build writes into it is read as a source of the page today (the other cause in
+    // gofractally/psibase#3404), and this case is not about that.
+    write(root, `${at}/wasm-transpiled/x_admin.js`, 'export {};\n');
+    const runAdmin = () => run(root, 'XAdmin', { at, args: named.split(' ').filter(Boolean), build: rustBuild(root, 'XAdmin', module) });
+    assert.equal(runAdmin(), 1);
+    assert.equal(runAdmin(), 1, 'nothing changed, and the page was built again');
+    fs.writeFileSync(lib, '#[path = "deep/two words.rs"]\nmod deep;\npub fn library() { deep::deep() }\n');
+    assert.equal(runAdmin(), 2, 'the admin page kept the module it built from the library before');
+    assert.equal(runAdmin(), 2, 'the admin page was built a second time for one change of the library');
 });
