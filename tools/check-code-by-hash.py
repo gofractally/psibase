@@ -674,8 +674,6 @@ LISTED = together(
     ''', why=MODULE_OF),
     listed(SET, 'Hc', FORMS, '''
         packages/local/XAdmin/src/Handover.cpp
-        packages/local/XKeys/include/services/local/VaultSign.hpp
-        packages/local/XKeys/src/XKeys.cpp
         packages/local/XSignup/src/XSignup.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
