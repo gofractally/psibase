@@ -25,40 +25,50 @@ const homeWorker = (): Plugin => ({
     name: "home-worker",
     apply: "build",
     enforce: "post",
-    generateBundle(_options, bundle) {
-        const worker = Object.values(bundle).find((item) => item.type === "chunk" && item.isEntry && item.name === "sw");
-        if (!worker || worker.type !== "chunk") throw new Error("home-worker: the worker's chunk was not built");
-        // THE WAY OUT (`HOME_WORKER=off yarn build`): `/sw.js` is the script that removes the dock's worker and all
-        // it kept (sw-kill.js), and the page registers none (src/pwa.ts, `WORKER`).
-        if (WORKER_OFF) {
-            worker.code = fs.readFileSync(path.resolve(appDirectory, "sw-kill.js"), "utf8");
-            worker.fileName = "sw.js";
-            return;
-        }
-        if (worker.imports.length || worker.dynamicImports.length) throw new Error("home-worker: the worker must be one file");
-        const hash = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex").slice(0, 16);
-        const files: { url: string; revision: string }[] = [];
-        for (const item of Object.values(bundle)) {
-            if (item === worker) continue;
-            files.push({ url: `/${item.fileName}`, revision: hash(item.type === "chunk" ? item.code : item.source) });
-        }
-        // (What `public/` holds is copied beside the bundle: the manifest and the icons.)
-        const open = path.resolve(appDirectory, "public");
-        const walk = (dir: string) => {
-            for (const entry of fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []) {
-                const at = path.join(dir, entry.name);
-                if (entry.isDirectory()) walk(at);
-                else if (!entry.name.startsWith(".")) files.push({ url: `/${path.relative(open, at).split(path.sep).join("/")}`, revision: hash(fs.readFileSync(at)) });
+    // Give the worker its permanent name before Rollup indexes chunks.
+    // The shared immutable list reads those keys, not a renamed fileName.
+    outputOptions(options) {
+        const entries = options.entryFileNames ?? "assets/[name]-[hash].js";
+        options.entryFileNames = chunk => chunk.isEntry && chunk.name === "sw"
+            ? "sw.js"
+            : typeof entries === "function" ? entries(chunk) : entries;
+    },
+    generateBundle: {
+        // Hash the final chunks after Vite has filled import and preload URLs.
+        order: "post",
+        handler(_options, bundle) {
+            const worker = Object.values(bundle).find((item) => item.type === "chunk" && item.isEntry && item.name === "sw");
+            if (!worker || worker.type !== "chunk") throw new Error("home-worker: the worker's chunk was not built");
+            // THE WAY OUT (`HOME_WORKER=off yarn build`): `/sw.js` is the script that removes the dock's worker and all
+            // it kept (sw-kill.js), and the page registers none (src/pwa.ts, `WORKER`).
+            if (WORKER_OFF) {
+                worker.code = fs.readFileSync(path.resolve(appDirectory, "sw-kill.js"), "utf8");
+                return;
             }
-        };
-        walk(open);
-        files.sort((a, b) => a.url.localeCompare(b.url));
-        if (!files.some((file) => file.url === "/index.html")) throw new Error("home-worker: the shell's page is not among the files");
-        const build = { version: hash(JSON.stringify(files)), files };
-        const mark = JSON.stringify("__HOME_PRECACHE__");
-        if (!worker.code.includes(mark)) throw new Error("home-worker: the worker has no place for the list");
-        worker.code = worker.code.replace(mark, JSON.stringify(JSON.stringify(build)));
-        worker.fileName = "sw.js";
+            if (worker.imports.length || worker.dynamicImports.length) throw new Error("home-worker: the worker must be one file");
+            const hash = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex").slice(0, 16);
+            const files: { url: string; revision: string }[] = [];
+            for (const item of Object.values(bundle)) {
+                if (item === worker || item.fileName === "_immutable.txt") continue;
+                files.push({ url: `/${item.fileName}`, revision: hash(item.type === "chunk" ? item.code : item.source) });
+            }
+            // (What `public/` holds is copied beside the bundle: the manifest and the icons.)
+            const open = path.resolve(appDirectory, "public");
+            const walk = (dir: string) => {
+                for (const entry of fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []) {
+                    const at = path.join(dir, entry.name);
+                    if (entry.isDirectory()) walk(at);
+                    else if (!entry.name.startsWith(".")) files.push({ url: `/${path.relative(open, at).split(path.sep).join("/")}`, revision: hash(fs.readFileSync(at)) });
+                }
+            };
+            walk(open);
+            files.sort((a, b) => a.url.localeCompare(b.url));
+            if (!files.some((file) => file.url === "/index.html")) throw new Error("home-worker: the shell's page is not among the files");
+            const build = { version: hash(JSON.stringify(files)), files };
+            const mark = JSON.stringify("__HOME_PRECACHE__");
+            if (!worker.code.includes(mark)) throw new Error("home-worker: the worker has no place for the list");
+            worker.code = worker.code.replace(mark, JSON.stringify(JSON.stringify(build)));
+        },
     },
 });
 
