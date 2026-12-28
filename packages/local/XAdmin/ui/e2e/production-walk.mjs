@@ -55,6 +55,22 @@
 //   PSINODE_BIN    the node to start (default the build's psinode-rs)
 //   PSINODE_ARGS   more options for the node, which are then in the hand-off's
 //                  command line (a person's start has none)
+//   BEHIND_PROXY=1 THE NODE BEHIND A PROXY, as a server runs one: the node is
+//                  started with --host and its UNIX socket and nothing else
+//                  (no https listener, no --tls-cert, no --tls-key), and the
+//                  walk starts Caddy (the `caddy` on PATH: nothing is
+//                  installed) in front of it on <https-port>, on 127.0.0.1
+//                  alone, with a Caddyfile it writes in the chain directory:
+//                  `admin off`, `auto_https off`, one site for the host and
+//                  `*.<host>` with the certificate the walk has for the host
+//                  (PSIBASE_CA), and everything sent on to the socket
+//                  (`proxyFile`). What the walk and its browser ask of
+//                  <https-port> then goes through the proxy; what the walk
+//                  asks over the socket reaches the node as before. Caddy
+//                  runs on while the node is restarted and is stopped at the
+//                  end BY ITS PID (caddy.pid in the chain directory, beside
+//                  psinode.pid); with KEEP_RUNNING=1 it is left running with
+//                  the node and is in the hand-off (`proxy`)
 //   KEEP_RUNNING=1 leave the node running at the end and write the hand-off
 //                  beside the chain directory (<chain-dir>.handoff.json);
 //                  default: the node is stopped by its PID and the chain
@@ -70,7 +86,8 @@
 //
 // NO KEY AND NO SECRET IS WRITTEN TO DISK BY THIS WALK, but the TLS
 // listener's own key (which the node reads from a file and which signs
-// nothing of the chain). The producer's account and its blocks are on keys
+// nothing of the chain; with BEHIND_PROXY=1 it is the proxy that reads it,
+// and the node reads none). The producer's account and its blocks are on keys
 // of the node's vault. (With HAND_OVER=1 the walk's OWN stand-in for a
 // person's key is written in the chain directory, for the command line to
 // sign with, and goes with that directory: it is no key of the node's.)
@@ -355,7 +372,10 @@ const startNode = async () => {
     let last;
     for (let i = 0; i < 40; i += 1) {
         try {
-            await ask(`x-admin.${W.host}`, "/admin-login/state");
+            const answer = await ask(`x-admin.${W.host}`, "/admin-login/state");
+            // (BEHIND_PROXY: a 502 is the proxy's own answer while the node's socket takes no connection yet. Waited
+            // out as no answer is.)
+            if (W.proxy && answer.status === 502) throw new Error("the proxy answers 502: the node's socket does not take its connection");
             return;
         } catch (e) {
             last = e;
@@ -382,6 +402,118 @@ const stopNode = async () => {
     }
     W.pid = undefined;
     W.tokens = {};
+};
+
+/**
+ * BEHIND_PROXY=1. THE PROXY'S FILE, as a server's is. Nothing of Caddy's own is on but its listener (`admin off`: no
+ * admin port; `auto_https off`: no certificate is asked of anybody, and no port 80 is opened to redirect from). ONE
+ * site answers for the network's name and for every name one label under it, with the one certificate that covers
+ * both (the walk's: its leaf and the CA's certificate after it, which Caddy sends as the node does), and sends every
+ * request on to the node's UNIX socket.
+ *
+ * The rest is Caddy's own way with `reverse_proxy`, and is what a page and a terminal need of a proxy: the Host is
+ * passed on as the browser sent it; the node is told the visitor's scheme (`X-Forwarded-Proto: https`, which a node
+ * hears on its UNIX socket and nowhere else) and that the request was passed on (`X-Forwarded-For`); no other header
+ * of a request or of an answer is taken away or changed (Cookie, Set-Cookie, Origin, Sec-Fetch-*,
+ * Content-Security-Policy, Cache-Control); nothing is kept to answer with later (this proxy has no cache); an
+ * upgrade to a WebSocket is passed on, and no timer of the proxy's ends such a connection; a request's body has no
+ * limit of the proxy's.
+ *
+ * TWO LINES MORE ARE THE WALK'S OWN: `bind 127.0.0.1` (the walk's node listens on this machine alone, and so does
+ * what stands in front of it), and `handle_errors`, which makes the proxy's OWN answer, the 502 while the node is
+ * down, one that no browser keeps. Which versions of HTTP the proxy speaks is left as Caddy has it: a browser is
+ * offered HTTP/2, and HTTP/3 on the same port over UDP, where the node by itself speaks HTTP/1.1.
+ */
+export const proxyFile = ({ host, port, cert, key, socket }) => {
+    // (A name in the file is one quoted word: what would end the word or be read as something of Caddy's is refused.)
+    const word = (name) => {
+        expect(!/["\\{}\r\n]/.test(name), `the proxy's file cannot name ${name}: a quote, a backslash, a brace or a line's end is in it`);
+        return `"${name}"`;
+    };
+    return [
+        "{",
+        "\tadmin off",
+        "\tauto_https off",
+        "}",
+        "",
+        `https://${host}:${port}, https://*.${host}:${port} {`,
+        "\tbind 127.0.0.1",
+        `\ttls ${word(cert)} ${word(key)}`,
+        `\treverse_proxy ${word(`unix/${socket}`)}`,
+        "\thandle_errors {",
+        "\t\theader Cache-Control no-store",
+        '\t\trespond "{err.status_code} {err.status_text}"',
+        "\t}",
+        "}",
+        "",
+    ].join("\n");
+};
+
+/**
+ * BEHIND_PROXY=1. Starts Caddy in front of the node's socket with `proxyFile`; resolves when it answers on the
+ * walk's https port. Started ONCE, before the node, and not again when the node is restarted: a server's proxy runs
+ * on while its node is down. What Caddy keeps for itself (its own copy of the file it runs, its storage) is put in
+ * the chain directory and goes with it: nothing is written in the home directory.
+ */
+const startProxy = async () => {
+    const file = path.join(W.chainDir, "Caddyfile");
+    fs.writeFileSync(file, proxyFile({ host: W.host, port: W.port, cert: W.proxy.cert, key: W.proxy.key, socket: W.socket }));
+    const own = path.join(W.chainDir, "caddy");
+    const log = fs.openSync(path.join(W.chainDir, "caddy.log"), "a");
+    W.proxy.commandLine = ["caddy", "run", "--config", file, "--adapter", "caddyfile"];
+    let gone;
+    const child = spawn(W.proxy.commandLine[0], W.proxy.commandLine.slice(1), { env: { ...process.env, XDG_DATA_HOME: own, XDG_CONFIG_HOME: own }, stdio: ["ignore", log, log], detached: true });
+    child.once("error", (e) => (gone = `it could not be started (${e.message}): is \`caddy\` on PATH?`));
+    child.once("exit", (code, signal) => (gone = `it stopped with ${signal ?? `status ${code}`}`));
+    child.unref();
+    if (child.pid) {
+        W.proxy.pid = child.pid;
+        fs.writeFileSync(path.join(W.chainDir, "caddy.pid"), `${child.pid}\n`);
+    }
+    // (The node is not up yet: the proxy's own 502 is the answer that shows the proxy. WHAT THE LAST TRY FAILED WITH
+    // IS SAID, as for the node.)
+    let answer;
+    let last;
+    for (let i = 0; i < 80 && !answer; i += 1) {
+        await pause(250);
+        expect(!gone, `the proxy did not start: ${gone}: see ${W.chainDir}/caddy.log`);
+        try {
+            answer = await ask(`x-admin.${W.host}`, "/admin-login/state");
+        } catch (e) {
+            last = e;
+        }
+    }
+    expect(answer, `the proxy's https port did not answer in 20 s (${String(last?.message ?? last).split("\n")[0].slice(0, 200)}): see ${W.chainDir}/caddy.log`);
+    // (The faults: a port that another program holds, which answers in the proxy's place while Caddy is still on its
+    // way out; a Caddy that stopped right after its first answer.)
+    await pause(500);
+    expect(!gone, `the proxy did not stay: ${gone}: see ${W.chainDir}/caddy.log`);
+    expect(/caddy/i.test(String(answer.headers.server ?? "")), `what answers on port ${W.port} is not the proxy: its Server is "${answer.headers.server ?? ""}", status ${answer.status}`);
+};
+
+/** BEHIND_PROXY=1. Stops the proxy BY ITS PID: asked to end, and killed where it has not ended in 10 s (a Caddy that is asked to end waits for the connections it holds). */
+const stopProxy = async () => {
+    const pid = W?.proxy?.pid;
+    if (!pid) return;
+    const there = () => {
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch {
+            return false;
+        }
+    };
+    for (const [signal, tries] of [["SIGTERM", 40], ["SIGKILL", 8]]) {
+        try {
+            process.kill(pid, signal);
+        } catch {
+            /* gone */
+        }
+        for (let i = 0; i < tries && there(); i += 1) await pause(250);
+        if (!there()) break;
+        console.log(`     the proxy (pid ${pid}) did not end on ${signal}`);
+    }
+    W.proxy.pid = undefined;
 };
 
 /** What the passkey was asked, counted where the page asks: one `create` or `get` is one touch. */
@@ -751,12 +883,14 @@ export const unlock = async () => {
     same((await vaultView()).state, "unlocked", "the vault after the sign-in");
 };
 
-/** Stops the node by its PID, closes the browser, and removes the chain directory (unless it is to be kept). */
+/** Stops the node by its PID (and the proxy of BEHIND_PROXY by its own), closes the browser, and removes the chain directory (unless it is to be kept). */
 export const close = async ({ keep = false } = {}) => {
     if (!W) return;
     await W.browser?.close().catch(() => undefined);
     if (keep) return;
     await stopNode();
+    // (BEHIND_PROXY: after the node, as a server's proxy outlives its node. Nothing where there is none.)
+    await stopProxy();
     if (W.madeDir) fs.rmSync(W.chainDir, { recursive: true, force: true });
 };
 
@@ -902,16 +1036,31 @@ export const partOne = async (options = {}) => {
     // no --key, no --producer (the admin page names the producer); the one-time
     // password is in the environment and nowhere else.
     W.commandLine = [node, chainDir, "--host", host, "--listen", `https://127.0.0.1:${W.port}`, "--listen", W.socket, "--tls-cert", tls.cert, "--tls-key", tls.key, ...(options.extraArgs ?? [])];
+    // BEHIND_PROXY: THE COMMAND LINE OF A NODE THAT A PROXY SERVES TLS FOR. Its name and its UNIX socket, and nothing
+    // else: no listener on a port, no certificate and no key of its own. The certificate is the proxy's to serve,
+    // on the walk's https port (`startProxy`).
+    if (options.behindProxy) {
+        W.proxy = { cert: tls.cert, key: tls.key };
+        W.commandLine = [node, chainDir, "--host", host, "--listen", W.socket, ...(options.extraArgs ?? [])];
+    }
     W.env = { ...process.env, PSIBASE_ADMIN_ENROLL_PASSWORD: password, PSINODE_RS_PREFIX: build };
     delete W.env.PSINODE_DEV_VAULT_SECRET;
+    if (W.proxy) await startProxy();
     await startNode();
     console.log(`node: pid ${W.pid}, ${W.commandLine.join(" ")}`);
+    if (W.proxy) console.log(`proxy: pid ${W.proxy.pid}, ${W.proxy.commandLine.join(" ")}`);
     // (A fault of the walk's own that nothing catches ends the process: the node it started is not left running.)
     for (const kind of ["uncaughtException", "unhandledRejection"])
         process.once(kind, (e) => {
             console.log(`FAIL the walk itself stopped: ${e?.stack ?? e}`);
             try {
                 if (W.pid) process.kill(W.pid, "SIGTERM");
+            } catch {
+                /* gone */
+            }
+            // (Nor the proxy in front of it.)
+            try {
+                if (W.proxy?.pid) process.kill(W.proxy.pid, "SIGTERM");
             } catch {
                 /* gone */
             }
@@ -2335,6 +2484,8 @@ export const partOne = async (options = {}) => {
         admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
+        // (BEHIND_PROXY alone: what serves `httpsPort` in front of the node's socket. Without it there is no such member.)
+        ...(W.proxy ? { proxy: { pid: W.proxy.pid, commandLine: W.proxy.commandLine, file: path.join(chainDir, "Caddyfile"), log: path.join(chainDir, "caddy.log") } } : {}),
         gate: { on: gateOn, ...(gateOn === null ? { onWhy: gateWhy } : {}) },
         packages: {
             installed: packageSet,
@@ -2356,12 +2507,13 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", openingFails: process.env.OPENING_FAILS === "1", createGift: process.env.CREATE_GIFT || undefined, createFund: process.env.CREATE_FUND || undefined, createPot: process.env.CREATE_POT || undefined, handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", openingFails: process.env.OPENING_FAILS === "1", createGift: process.env.CREATE_GIFT || undefined, createFund: process.env.CREATE_FUND || undefined, createPot: process.env.CREATE_POT || undefined, handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean), behindProxy: process.env.BEHIND_PROXY === "1" });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
             fs.writeFileSync(file, `${JSON.stringify(handoff, null, 2)}\n`);
             console.log(`the node is left running (pid ${W.pid}); the hand-off is in ${file}; stop it with: kill ${W.pid}`);
+            if (W.proxy?.pid) console.log(`the proxy is left running in front of it (pid ${W.proxy.pid}); stop it with: kill ${W.proxy.pid}`);
         }
     } catch (e) {
         results.failed.push(`the walk itself: ${e?.message ?? e}`);
