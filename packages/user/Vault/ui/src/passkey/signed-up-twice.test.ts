@@ -202,7 +202,7 @@ describe("a name signed up twice in one browser, the later sign-up while the fir
         const passkeys = await import("./passkey");
         const store = await import("../store");
         const { handle } = await ops.holdAndDescribe(
-            await passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(FIRST.id), secret: passkeys.passkeySecret({ first: new Uint8Array(32).fill(FIRST.answers) })!, secretIs: "passkey" }),
+            await passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(FIRST.id), secret: passkeys.passkeyAnswer({ first: new Uint8Array(32).fill(FIRST.answers) })!, secretIs: "answer" }),
         );
         const adopted = (await ops.passkeyOp({ op: "pk/adopt", handle, account: "alice", ownerSeq: "0", activeSeq: "0" })) as { vault: string };
 

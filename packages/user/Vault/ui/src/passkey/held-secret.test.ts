@@ -77,7 +77,7 @@ afterEach(() => {
 
 /** A passkey is used in `place`: what it unlocked. */
 const used = (place: Place, secret = 0x2a) =>
-    at(place).passkey.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" });
+    at(place).passkey.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(32).fill(secret), secretIs: "answer" });
 /** What `place` holds, as its storage keeps it: the rows by their handle. */
 const rows = (place: Place) => rowsOf(place.stored, "psibase-passkey", "held");
 /** How many records `place` holds. (A count: no handle is printed by a failing test.) */

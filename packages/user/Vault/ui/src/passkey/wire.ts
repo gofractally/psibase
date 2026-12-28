@@ -111,7 +111,11 @@ export type PasskeyOp =
      * browser is not kept.
      */
     | { op: "pk/keeps-account-key"; account: string }
-    /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */
+    /**
+     * The account is signed out of this browser: its epoch is raised, which ends every hold of what a passkey unlocked;
+     * the vault forgets the signing key it kept for it, whichever it is, and its grants; its vault here is locked; and
+     * what is held for it from a backup file is held no longer (ops.ts; keystore.ts `signedOutHere`).
+     */
     | { op: "pk/forget-account"; account: string }
     /**
      * A KEY THE PERSON BROUGHT AS A KEY FILE, for `account` (PKCS #8 in PEM armor, as the sign-in page read it): the

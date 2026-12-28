@@ -2,8 +2,8 @@
 // section 2). Fixed-width binary throughout, as in #2275.
 //
 //   From the passkey (passkey/account-keys.ts, suite 3; this module has none of it):
-//   root      = H(1, W[64])                                        64 bytes; W: the passkey's secret (a secret key
-//                                                                  typed in a passkey's place IS the root)
+//   root      = H(1, W[64])                                        64 bytes; W: this network's seed, made 64 bytes
+//                                                                  (a secret key typed in a passkey's place IS the seed)
 //   wrap key  = H(7, root[64], account u64le)[0..32]     unlocks V; changes with the passkey
 //   P         = H(8, root[64], account u64le)[0..32]     THE VAULT SECRET FROM THE PASSKEY (2026-12-10):
 //                                                        the V of every vault made since; the same on
@@ -37,7 +37,6 @@
 // Nothing in this module stores anything or talks to anyone.
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { p256 } from "@noble/curves/p256";
-import { hkdf } from "@noble/hashes/hkdf";
 import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha256";
 import { sha512 } from "@noble/hashes/sha512";
@@ -228,9 +227,3 @@ export const slip10P256Derive = (master: Slip10Key, path: number[]): Slip10Key =
     return node;
 };
 
-/** `secret-v1`: bytes for an app's own use. */
-export const derivedSecret = (subSeed: Uint8Array, label: string, length: number) => {
-    if (!Number.isInteger(length) || length < 1 || length > 64)
-        throw new Error("a derived secret is 1 to 64 bytes");
-    return hkdf(sha256, need(subSeed, 32, "sub-seed"), undefined, utf8ToBytes(label), length);
-};
