@@ -22,8 +22,8 @@
 //!
 //! * `bring_up` STORES them. It is the first thing in every call
 //!   `transact` makes of this service in a transaction
-//!   (`startTransaction`, `endTransaction`, `settlementStored`), and
-//!   before any other write of one of these rows
+//!   (`startTransaction`, `endTransaction`), and before any other write
+//!   of one of these rows
 //!   (`RateLimitPricing::save`, `CapacityPricing::put`): so a write
 //!   never lands on figures of an earlier block.
 //! * WHICH BLOCK THE STORED FIGURES ARE OF IS READ FROM THE ROW THAT

@@ -534,18 +534,13 @@ namespace SystemService
       /// which pays no tokens. The payer's credit moves once, for the sum.
       /// The write-only bytes are recorded and not charged.
       /// `usage.systemStored` is what the system's own bookkeeping stored:
-      /// taken from the bytes left, charged to nobody. A transaction
-      /// without a payer (the boot's) has all of it counted as bytes
-      /// nobody paid for.
+      /// taken from the bytes left, charged to nobody. What the settlement
+      /// of the transaction before stored itself (a credit row it made) is
+      /// in it. A transaction without a payer (the boot's) has all of it
+      /// counted as bytes nobody paid for.
       ///
       /// `usage.calledServices` is taken and nothing is done with it.
       void endTransaction(TransactionUsage usage);
-
-      /// What settlement itself stored (`settlementStored` of the billing
-      /// interface: a credit row settlement made), told by `transact` when
-      /// there is a net: accounted on the capacity curve, charged to
-      /// nobody.
-      void settlementStored(SettlementStored stored);
 
       /// The fuel `user` has, and what waits in its fuel escrow to be taken
       /// into it at the next refill: two figures, in the billing token's
@@ -793,7 +788,6 @@ namespace SystemService
                 method(set_disk_params, params),
                 method(startTransaction, start),
                 method(endTransaction, usage),
-                method(settlementStored, stored),
                 method(get_resources, user),
                 method(canPushTransaction, block),
                 method(set_billing_params, history_price, quiet_discount_ppm),

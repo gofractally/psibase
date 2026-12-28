@@ -447,10 +447,12 @@ namespace SystemService
    // holds does not drift, and nothing is called for it.
    //
    // THE SAME ROW KEEPS WHAT A TRANSACTION STORED AFTER THE LAST READING
-   // ITS BILLING SERVICE WAS TOLD: the root of the event tree is saved
-   // after everything of the billing service has run, and what that save
-   // stores (in a transaction that emitted an event of the proven kind)
-   // is told with the next end.
+   // ITS BILLING SERVICE WAS TOLD, which is the reading taken before its
+   // end is called: what the end itself stored (a transaction has two
+   // calls of its billing service, and none after the end), and what the
+   // save of the event tree's root stored, which comes after everything
+   // of the billing service has run (in a transaction that emitted an
+   // event of the proven kind). Both are told with the next end.
    //
    // THE ROW IS THERE ONLY WHILE A BILLING SERVICE IS NAMED AND ONLY WHERE
    // SOMETHING WAS STORED NET. A chain that names no billing service
@@ -673,12 +675,11 @@ namespace SystemService
       /// Names the service that bills, or none (gofractally/psibase#3467).
       ///
       /// While one is named, this service tells it of every transaction
-      /// (`startTransaction`, `endTransaction`, and `settlementStored`
-      /// where the end stored something net: the interface of
-      /// `BillingInterface.hpp`, sent to the account named here), and
-      /// takes `setTransactionLimits` from it alone. While none is named
-      /// it makes none of these calls and stores nothing for them: a
-      /// chain that never sends this has no billing.
+      /// in two calls (`startTransaction` and `endTransaction`: the
+      /// interface of `BillingInterface.hpp`, sent to the account named
+      /// here), and takes `setTransactionLimits` from it alone. While
+      /// none is named it makes none of these calls and stores nothing
+      /// for them: a chain that never sends this has no billing.
       ///
       /// NO BILLING SERVICE IS CALLED AT A BLOCK'S START
       /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT

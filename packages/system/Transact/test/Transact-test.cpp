@@ -9003,6 +9003,214 @@ TEST_CASE("Transact keeps what a block's start stored for the next settlement")
    CHECK(!kept().has_value());
 }
 
+// WHAT AN END STORES IS HANDED TO THE NEXT END, AND TO NOBODY TWICE
+// (gofractally/psibase#3478). A transaction has exactly two calls of its
+// billing service: `endTransaction` is the last, and Transact reads
+// nothing and calls nobody when it has returned. What the end stored
+// waits in Transact's row (`StartBytesTable`, its table 8) with the row's
+// own bytes; the next transaction's end is told of it in `systemStored`
+// and takes the row away; the end after that is told nothing of it.
+//
+// The billing service here is a stand-in of 183 bytes, given as its
+// bytes (its text is beside them): called `endTransaction` it stores one
+// row of its own, 100 bytes under the key "stored", always the same row,
+// so only the first end stores something net; and it answers every call
+// with the one byte `00` (no limit named). The billing service of the
+// package set stores nothing net in an ordinary end, so it cannot show
+// this.
+//
+// The three transactions are in one block: no start of a block comes
+// between them. What the second end is told is measured against the
+// third's, a transaction of the same shape in the same block. (Not
+// against the first's: that end is also told what the starts of the
+// blocks before it left in the row, which this case does not know.)
+//
+// WHAT THIS CASE HOLDS LOOSELY: what a transaction removed on its own
+// account. A transaction removes up to `maxExpiredRemoved` expired
+// records before it writes its own, so that side is held to a whole
+// number of records, at most that many. The Rust build of Transact is
+// held to the byte on both sides, on a chain its test builds:
+// `what_an_end_stores_is_handed_to_the_next_end_and_to_nobody_twice`
+// (rust/node/psinode-native/tests/system_services.rs).
+//
+// NOT RUN where it was written: this case was written by reading; the
+// Linux build is its first compile. No case of this file named another
+// billing service than the package set's before this one, nor gave an
+// account code from bytes of the case's own.
+//
+// FAULTS this fails from: a call made after the end; the last reading
+// taken after the end, so that what a settlement stores is told to
+// nobody; the row handed on and left where it lies, so that the end
+// after the next is told of it again; a row written for an end that
+// stored nothing net.
+namespace
+{
+   // (module
+   //   (import "env" "kvPut"
+   //     (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+   //   (import "env" "setRetval" (func $setRetval (param i32 i32)))
+   //   (memory (export "memory") 1)
+   //   (data (i32.const 16) "stored")
+   //   (func (export "psibase_alloc") (param i32) (result i32)
+   //     (i32.const 1024))
+   //   (func (export "called")
+   //     (param $sender i64) (param $service i64) (param $method i64)
+   //     (param i32 i32)
+   //     ;; 751193765800050688 is the method `endTransaction`
+   //     (if (i64.eq (local.get $method) (i64.const 751193765800050688))
+   //       (then (drop (call $kvPut (i32.const 0) (i32.const 16)
+   //         (i32.const 6) (i32.const 256) (i32.const 100) (i32.const 0)))))
+   //     (call $setRetval (i32.const 900) (i32.const 1))))
+   // clang-format off
+   const unsigned char storesInItsEnd[] = {
+       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x1d, 0x04, 0x60,
+       0x06, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7e, 0x60, 0x02, 0x7f,
+       0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x05, 0x7e, 0x7e, 0x7e,
+       0x7f, 0x7f, 0x00, 0x02, 0x1d, 0x02, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x6b,
+       0x76, 0x50, 0x75, 0x74, 0x00, 0x00, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73,
+       0x65, 0x74, 0x52, 0x65, 0x74, 0x76, 0x61, 0x6c, 0x00, 0x01, 0x03, 0x03,
+       0x02, 0x02, 0x03, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x23, 0x03, 0x06,
+       0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0d, 0x70, 0x73, 0x69,
+       0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02,
+       0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x03, 0x0a, 0x32, 0x02,
+       0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x2a, 0x00, 0x20, 0x02, 0x42, 0x80,
+       0x80, 0x80, 0x80, 0x80, 0xd8, 0xb1, 0xb6, 0x0a, 0x51, 0x04, 0x40, 0x41,
+       0x00, 0x41, 0x10, 0x41, 0x06, 0x41, 0x80, 0x02, 0x41, 0xe4, 0x00, 0x41,
+       0x00, 0x10, 0x00, 0x1a, 0x0b, 0x41, 0x84, 0x07, 0x41, 0x01, 0x10, 0x01,
+       0x0b, 0x0b, 0x0c, 0x01, 0x00, 0x41, 0x10, 0x0b, 0x06, 0x73, 0x74, 0x6f,
+       0x72, 0x65, 0x64};
+   // clang-format on
+   static_assert(sizeof(storesInItsEnd) == 183);
+
+   // What the end of a transaction handed `service` as the system's
+   StorageUsage systemStoredAt(const TransactionTrace& trace, AccountNumber service)
+   {
+      for (const auto& action : trace.actionTraces)
+         if (auto* call = callOf(action, service, MethodNumber{"endTransaction"}))
+            return std::get<0>(psio::from_pssz<std::tuple<TransactionUsage>>(call->action.rawData))
+                .systemStored;
+      FAIL("no endTransaction in the trace");
+      return {};
+   }
+
+   // The methods `service` was called by in a trace, in the order of the
+   // calls
+   void methodsAt(const ActionTrace& action, AccountNumber service, std::vector<MethodNumber>& out)
+   {
+      if (action.action.service == service)
+         out.push_back(action.action.method);
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            methodsAt(*below, service, out);
+   }
+   std::vector<MethodNumber> methodsAt(const TransactionTrace& trace, AccountNumber service)
+   {
+      std::vector<MethodNumber> out;
+      for (const auto& action : trace.actionTraces)
+         methodsAt(action, service, out);
+      return out;
+   }
+}  // namespace
+
+TEST_CASE("What an end stores is handed to the next end, and to nobody twice")
+{
+   DefaultTestChain t;
+   auto             alice  = t.addAccount("alice");
+   auto             biller = t.addAccount("biller");
+   // (the stand-in's bytes name the method by its number)
+   REQUIRE(MethodNumber{"endTransaction"}.value == 751193765800050688ull);
+   const auto stated = notCompressed(storesInItsEnd);
+   REQUIRE(t.from(biller)
+               .to<SetCode>()
+               .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
+               .succeeded());
+   // Named by the account transact, in a transaction of that one action,
+   // which makes neither of a transaction's two calls: the stand-in is
+   // started, and has ended nothing yet
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(biller).succeeded());
+
+   // The row of Transact's table 8 as it lies, if it is there
+   auto keptKey = psibase::tablePrefix(Transact::service, 8);
+   keptKey.push_back(0);
+   auto kept = [&]() -> std::optional<StartBytes>
+   {
+      auto row = t.kvGetRaw(DbId::service, keptKey);
+      if (!row)
+         return std::nullopt;
+      CHECK(row->size() == 17);
+      return psio::from_pssz<StartBytes>(*row);
+   };
+   // The stand-in's own row, if it is there: under its account, "stored"
+   std::vector<char> storedKey;
+   psio::to_key(std::tuple{biller}, storedKey);
+   for (char c : std::string_view{"stored"})
+      storedKey.push_back(c);
+   auto storedRow = [&] { return t.kvGetRaw(DbId::service, storedKey); };
+   // What the two rows are counted as, and a record of a transaction
+   // that was applied (`AppliedTrx`: 12 bytes under a key of 23)
+   const std::uint64_t ownRow = storageCost(keptKey.size(), 17);
+   const std::uint64_t counts = storageCost(storedKey.size(), 100);
+   const std::uint64_t record = storageCost(23, 12);
+   const std::uint64_t most   = maxExpiredRemoved * record;
+   REQUIRE(storedKey.size() == 8 + 6);
+   // A transaction of alice's (she asks about `of`: three of them in one
+   // block are three transactions), which the stand-in is called in
+   // twice, at its start and at its end; and what that end was told
+   const std::vector<MethodNumber> twoCalls{MethodNumber{"startTransaction"},
+                                            MethodNumber{"endTransaction"}};
+   auto                            settle = [&](AccountNumber of)
+   {
+      auto trace = t.pushTransaction(
+          t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(of)}));
+      INFO("the transaction: " << trace.error.value_or("no error"));
+      REQUIRE(!trace.error);
+      CHECK(methodsAt(trace, biller) == twoCalls);
+      return systemStoredAt(trace, biller);
+   };
+
+   t.startBlock();
+   CHECK(!storedRow().has_value());
+
+   // THE TRANSACTION IN WHOSE END THE SERVICE MAKES ITS ROW. The row is
+   // stored after the reading that end was given: it waits in Transact's
+   // row, with that row's own bytes, and nothing else does (a row the
+   // starts of blocks left was taken away before that reading).
+   settle(alice);
+   {
+      const auto made = storedRow();
+      REQUIRE(made.has_value());
+      CHECK(made->size() == 100);
+   }
+   const auto held = kept();
+   REQUIRE(held.has_value());
+   CHECK(held->added == counts + ownRow);
+   CHECK(held->removed == 0);
+
+   // THE NEXT END IS TOLD OF IT, as the system's, and takes the row away.
+   // Its own end stores nothing net (the service's row is written again
+   // as it lies): nothing waits.
+   const auto next = settle(biller);
+   CHECK(!kept().has_value());
+   // AND NOBODY IS TOLD TWICE: the end after it is told a transaction's
+   // own, and nothing waits
+   const auto again = settle(Transact::service);
+   CHECK(!kept().has_value());
+
+   // Each of the two wrote its own record: what the first of them was
+   // told over that, as added, is what waited, to the byte.
+   REQUIRE(next.objectiveAdded >= again.objectiveAdded);
+   CHECK(next.objectiveAdded - again.objectiveAdded == held->added);
+   // As removed it was told the kept row, which its end took away, and
+   // beside it the expired records it removed itself.
+   REQUIRE(next.objectiveRemoved >= held->removed + ownRow);
+   const auto ownRemoved = next.objectiveRemoved - held->removed - ownRow;
+   INFO("removed on their own account: " << ownRemoved << " and " << again.objectiveRemoved);
+   CHECK(ownRemoved % record == 0);
+   CHECK(ownRemoved <= most);
+   CHECK(again.objectiveRemoved % record == 0);
+   CHECK(again.objectiveRemoved <= most);
+}
+
 // THE RECORDS OF THE BILLING INTERFACE, AS BYTES
 // (services/system/BillingInterface.hpp). Transact calls the service that
 // bills with a record for each call, and the records are the same bytes in
@@ -9052,7 +9260,6 @@ namespace billing_vectors
       std::optional<std::string>                           runNs;
       std::optional<std::string>                           cpuNs;
       std::optional<std::vector<std::string>>              systemStored;
-      std::optional<std::vector<std::string>>              stored;
       std::optional<std::vector<std::vector<std::string>>> storedByAction;
       std::optional<std::vector<std::string>>              calledServices;
    };
@@ -9070,7 +9277,6 @@ namespace billing_vectors
                 runNs,
                 cpuNs,
                 systemStored,
-                stored,
                 storedByAction,
                 calledServices)
 
@@ -9184,22 +9390,16 @@ TEST_CASE("The records of the billing interface are the bytes of the vectors")
          CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<2>>);
          CHECK(record.capped == psio::max_dynamic_data_v<TransactionUsage>.has_value());
       }
-      else if (record.record == "SettlementStored")
-      {
-         CHECK(record.width == psio::auto_pssz_width_v<SettlementStored>);
-         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<3>>);
-         CHECK(record.capped == psio::max_dynamic_data_v<SettlementStored>.has_value());
-      }
       else if (record.record == "QueueQuestion")
       {
          CHECK(record.width == psio::auto_pssz_width_v<QueueQuestion>);
-         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<4>>);
+         CHECK(record.argumentsWidth == psio::auto_pssz_width_v<Methods::method_arg_tuple<3>>);
          CHECK(record.capped == psio::max_dynamic_data_v<QueueQuestion>.has_value());
       }
       else
          FAIL("no such record");
    }
-   CHECK(recordsSeen == 6);
+   CHECK(recordsSeen == 5);
 
    // EACH CASE: the stated members pack to the file's bytes, as the record
    // and as the argument list, and the file's bytes read as those members
@@ -9253,26 +9453,18 @@ TEST_CASE("The records of the billing interface are the bytes of the vectors")
          CHECK(psio::method_args_to_pssz<BillingInterface, 2>(stated) == arguments);
          CHECK(psio::from_pssz<TransactionUsage>(packed) == stated);
       }
-      else if (c.record == "SettlementStored")
-      {
-         REQUIRE(c.stored.has_value());
-         SettlementStored stated{.stored = usage(*c.stored)};
-         CHECK(psio::to_pssz(stated) == packed);
-         CHECK(psio::method_args_to_pssz<BillingInterface, 3>(stated) == arguments);
-         CHECK(psio::from_pssz<SettlementStored>(packed) == stated);
-      }
       else if (c.record == "QueueQuestion")
       {
          QueueQuestion stated{.blockNum  = static_cast<BlockNum>(number(c.blockNum)),
                               .blockTime = time(c.blockTime)};
          CHECK(psio::to_pssz(stated) == packed);
-         CHECK(psio::method_args_to_pssz<BillingInterface, 4>(stated) == arguments);
+         CHECK(psio::method_args_to_pssz<BillingInterface, 3>(stated) == arguments);
          CHECK(psio::from_pssz<QueueQuestion>(packed) == stated);
       }
       else
          FAIL("no such record");
    }
-   CHECK(casesSeen >= 6);
+   CHECK(casesSeen >= 5);
 
    // A PACKING OF A LATER FORM, with members after those of today, reads as
    // the case it names: the members this build knows, and nothing of the

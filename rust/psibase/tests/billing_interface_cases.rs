@@ -25,8 +25,8 @@
 
 use psibase::services::billing::interface::billing_action_structs as args;
 use psibase::services::billing::{
-    first_shapes, BillingInit, QueueQuestion, SettlementStored, TransactionLimits,
-    TransactionStart, TransactionUsage, MAX_CALLED_SERVICES, RECORD_CAP,
+    first_shapes, BillingInit, QueueQuestion, TransactionLimits, TransactionStart,
+    TransactionUsage, MAX_CALLED_SERVICES, RECORD_CAP,
 };
 use psibase::{AccountNumber, BlockTime, StorageUsage};
 use psio::pssz::{auto_pssz_width, pssz_evolves_from};
@@ -155,15 +155,6 @@ fn usages() -> Vec<(&'static str, TransactionUsage)> {
             },
         ),
     ]
-}
-
-fn settlements() -> Vec<(&'static str, SettlementStored)> {
-    vec![(
-        "a credit row made by settlement",
-        SettlementStored {
-            stored: usage_of([148, 0, 0, 0]),
-        },
-    )]
 }
 
 fn questions() -> Vec<(&'static str, QueueQuestion)> {
@@ -335,19 +326,6 @@ fn file() -> Value {
             &arguments,
         ));
     }
-    for (name, value) in settlements() {
-        let members = json!({ "stored": numbers_of(&value.stored) });
-        let arguments = psio::to_pssz(&args::settlementStored {
-            stored: value.clone(),
-        });
-        cases.push(case(
-            "SettlementStored",
-            name,
-            members,
-            &psio::to_pssz(&value),
-            &arguments,
-        ));
-    }
     for (name, value) in questions() {
         let members = json!({
             "blockNum": value.blockNum.to_string(),
@@ -404,7 +382,7 @@ fn file() -> Value {
              ever changes (pssz-spec.md, section 3.1, 'Evolution and width', and sections 7.5 \
              and 7.6). `records` states the widths of the first day: of the record, and of the \
              argument list that holds it",
-            "five records declare the cap 253 (`recordCap`), with which the argument list is \
+            "four records declare the cap 253 (`recordCap`), with which the argument list is \
              one byte wide like the record; the caps do not move. The end record holds a list \
              with no bound, is four bytes wide, and declares no cap; its list of called \
              services holds at most `maxCalledServices` names",
@@ -419,7 +397,6 @@ fn file() -> Value {
             { "record": "TransactionStart", "action": "startTransaction", "width": 1, "argumentsWidth": 1, "capped": true },
             { "record": "TransactionLimits", "action": "setTransactionLimits", "width": 1, "argumentsWidth": 1, "capped": true },
             { "record": "TransactionUsage", "action": "endTransaction", "width": 4, "argumentsWidth": 4, "capped": false },
-            { "record": "SettlementStored", "action": "settlementStored", "width": 1, "argumentsWidth": 1, "capped": true },
             { "record": "QueueQuestion", "action": "canPushTransaction", "width": 1, "argumentsWidth": 1, "capped": true },
         ],
         "cases": cases,
@@ -523,27 +500,21 @@ fn the_records_of_the_seam_keep_their_first_shape() {
         TransactionUsage,
     >());
     assert!(pssz_evolves_from::<
-        first_shapes::SettlementStored,
-        SettlementStored,
-    >());
-    assert!(pssz_evolves_from::<
         first_shapes::QueueQuestion,
         QueueQuestion,
     >());
 
-    // The widths: 1, 1, 1, 4, 1, 1.
+    // The widths: 1, 1, 1, 4, 1.
     assert_eq!(auto_pssz_width::<BillingInit>(), 1);
     assert_eq!(auto_pssz_width::<TransactionStart>(), 1);
     assert_eq!(auto_pssz_width::<TransactionLimits>(), 1);
     assert_eq!(auto_pssz_width::<TransactionUsage>(), 4);
-    assert_eq!(auto_pssz_width::<SettlementStored>(), 1);
     assert_eq!(auto_pssz_width::<QueueQuestion>(), 1);
 
     // The argument lists: 1 byte, but the end's.
     assert_eq!(auto_pssz_width::<args::startBilling>(), 1);
     assert_eq!(auto_pssz_width::<args::startTransaction>(), 1);
     assert_eq!(auto_pssz_width::<args::endTransaction>(), 4);
-    assert_eq!(auto_pssz_width::<args::settlementStored>(), 1);
     assert_eq!(auto_pssz_width::<args::canPushTransaction>(), 1);
     assert_eq!(auto_pssz_width::<(TransactionLimits,)>(), 1);
 
@@ -554,7 +525,6 @@ fn the_records_of_the_seam_keep_their_first_shape() {
     assert_eq!(psio::pssz::inferred_bound::<TransactionStart>(), Some(37));
     assert_eq!(psio::pssz::inferred_bound::<TransactionLimits>(), Some(11));
     assert_eq!(psio::pssz::inferred_bound::<TransactionUsage>(), None);
-    assert_eq!(psio::pssz::inferred_bound::<SettlementStored>(), Some(33));
     assert_eq!(psio::pssz::inferred_bound::<QueueQuestion>(), Some(9));
     // (a capped record counts as its cap in what holds it: 253 and 2)
     assert_eq!(
@@ -716,7 +686,7 @@ fn the_seam_vectors_read_the_same_in_both_languages() {
         }),
         [0x01u8, 0x01, 0x00, 0xc2, 0xeb, 0x0b, 0x00, 0x00, 0x00, 0x00]
     );
-    // The sizes the design counted: 9, 37 and 33 bytes, and 2 more as an
+    // The sizes the design counted: 9 and 37 bytes, and 2 more as an
     // argument; the end record 52 bytes and 32 for each root action, 8
     // for each service.
     let (_, init) = inits().remove(0);
@@ -724,8 +694,6 @@ fn the_seam_vectors_read_the_same_in_both_languages() {
     let (_, start) = starts().remove(0);
     assert_eq!(psio::to_pssz(&start).len(), 37);
     assert_eq!(psio::to_pssz(&args::startTransaction { start }).len(), 39);
-    let (_, stored_after) = settlements().remove(0);
-    assert_eq!(psio::to_pssz(&stored_after).len(), 33);
     let (_, usage) = usages().remove(1);
     assert_eq!(psio::to_pssz(&usage).len(), 52 + 32 * 2 + 8 * 3);
 
@@ -802,17 +770,6 @@ fn the_seam_vectors_read_the_same_in_both_languages() {
                 );
                 let call: args::endTransaction = psio::from_pssz(&arguments).unwrap();
                 assert_eq!(call.usage, stated);
-            }
-            "SettlementStored" => {
-                let stated = SettlementStored {
-                    stored: members_usage(case, "stored"),
-                };
-                assert_eq!(
-                    psio::from_pssz::<SettlementStored>(&packed),
-                    Ok(stated.clone())
-                );
-                let call: args::settlementStored = psio::from_pssz(&arguments).unwrap();
-                assert_eq!(call.stored, stated);
             }
             "QueueQuestion" => {
                 let stated = QueueQuestion {

@@ -17,7 +17,7 @@
 mod common;
 use common::Scratch;
 use psibase::services::billing::{
-    BillingInit, SettlementStored, TransactionLimits, TransactionStart, TransactionUsage,
+    BillingInit, TransactionLimits, TransactionStart, TransactionUsage,
 };
 use psibase::services::db::{BlockHeaderRead, BlockLogRange};
 use psibase::{
@@ -6625,10 +6625,9 @@ fn a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_bef
 // hold the null one.
 // The calls Transact makes of a billing service go to the account the row
 // names: THE TWO CALLS of a transaction, `startTransaction` and
-// `endTransaction` (and `settlementStored`, only where the end itself
-// stored something net). The one action it takes from a billing service,
-// `setTransactionLimits`, it takes from the service a transaction was
-// started with, and from nobody else.
+// `endTransaction`, and no other. The one action it takes from a billing
+// service, `setTransactionLimits`, it takes from the service a
+// transaction was started with, and from nobody else.
 //
 // NO NAME IS IN THE SERVICE'S CODE. Before this the service called the
 // account `vserver` and took `resMonitoring` and `systemWrite` from that
@@ -6967,16 +6966,16 @@ fn only_the_account_transact_sets_the_billing_service() {
 
 // THE TWO CALLS, AND NO OTHER, GO TO THE ACCOUNT THE ROW NAMES, which is
 // not `vserver` here: `startTransaction` and then `endTransaction`, once
-// each, sent by `transact`, in a transaction; no third call (its end
-// stored nothing net, so no `settlementStored`); none to `vserver`, which
-// stands beside it. At the start of a block no billing service is called,
+// each, sent by `transact`, in a transaction; no call after the end;
+// none to `vserver`, which stands beside it. At the start of a block no
+// billing service is called,
 // whatever its name (gofractally/psibase#3478). The clock is read once,
 // for the end.
 // FAULTS this fails from: a call of before left in (`prestartTx`,
 // `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`, `sysStored`);
 // the two in another order; a call still made to the account `vserver`; a
 // call left out for a service of another name; a call made at a block's
-// start; a third call in a transaction whose end stored nothing.
+// start; a call after the end.
 #[test]
 fn the_two_calls_and_no_other_reach_the_billing_service() {
     let mut chain = chain_with_two_billers("billing-by-name", Some("biller"));
@@ -7908,12 +7907,11 @@ fn faulty_in(call: &str) -> Vec<u8> {
 /// naming to its removal:
 ///
 /// * BLOCKS GO ON: a block starts, and the next ones do;
-/// * where `stops_a_transaction`, an ordinary transaction is refused with
-///   the service's own abort (the fault is there), and else it is applied
-///   (nobody makes that call);
+/// * an ordinary transaction is refused with the service's own abort
+///   (the fault is there);
 /// * THE ONE TRANSACTION takes the service away, and calls it nowhere;
 /// * TRANSACTIONS ARE TAKEN AGAIN, and nothing is called for billing.
-fn a_billing_service_faulty_in(call: &str, stops_a_transaction: bool) {
+fn a_billing_service_faulty_in(call: &str) {
     let name = format!("billing-faulty-{call}");
     let more = vec![("biller", 0, faulty_in(call))];
     let mut chain = chain_with_billers_and_transact_on(&name, more, None, Some("auth-any"));
@@ -7935,11 +7933,7 @@ fn a_billing_service_faulty_in(call: &str, stops_a_transaction: bool) {
     let (_, result) =
         bc.push_transaction(signed(tapos_of(&chain, 5), vec![alice_asks()]), true, true);
     let result = result.map_err(|e| e.what());
-    if stops_a_transaction {
-        assert_eq!(result, Err(FAULTY.to_string()), "{call}: the fault");
-    } else {
-        assert_eq!(result, Ok(()), "{call}: nobody makes that call");
-    }
+    assert_eq!(result, Err(FAULTY.to_string()), "{call}: the fault");
     chain.finish(bc);
 
     let bc = chain.block();
@@ -7965,11 +7959,9 @@ fn a_billing_service_faulty_in(call: &str, stops_a_transaction: bool) {
     assert_eq!(calls_of(&trace, "biller"), Vec::new(), "{call}");
 }
 
-// A BILLING SERVICE THAT FAILS IN ONE OF ITS CALLS, EACH IN TURN: blocks go
-// on, the one transaction takes it away, and transactions are taken again.
-// (`settlementStored` is made only where a transaction's end stored
-// something net, which no end does on this chain: a service that would
-// fail in it stops nothing here.)
+// A BILLING SERVICE THAT FAILS IN ONE OF ITS TWO CALLS, EACH IN TURN:
+// blocks go on, the one transaction takes it away, and transactions are
+// taken again.
 // FAULTS each fails from, and by which line of `a_billing_service_faulty_in`:
 //
 // * `startTransaction`: the one transaction met by the call that fails,
@@ -7986,17 +7978,12 @@ fn a_billing_service_faulty_in(call: &str, stops_a_transaction: bool) {
 // ownership by enough producers: the test after these.
 #[test]
 fn a_billing_service_faulty_in_start_transaction_is_taken_away() {
-    a_billing_service_faulty_in("startTransaction", true);
+    a_billing_service_faulty_in("startTransaction");
 }
 
 #[test]
 fn a_billing_service_faulty_in_end_transaction_is_taken_away() {
-    a_billing_service_faulty_in("endTransaction", true);
-}
-
-#[test]
-fn a_billing_service_faulty_in_settlement_stored_stops_nothing() {
-    a_billing_service_faulty_in("settlementStored", false);
+    a_billing_service_faulty_in("endTransaction");
 }
 
 // NOTHING OF BILLING STOPS A BLOCK. With a billing service named that
@@ -8587,12 +8574,13 @@ fn start_bytes_in(bc: &BlockContext) -> Option<Vec<u8>> {
 //   to the block being built does it there: were that the first action's,
 //   the first payer of each block would be charged for the service's own
 //   rows.)
-// * In `endTransaction`: told in a third call, `settlementStored`, made
-//   ONLY where the end stored something net. An ordinary transaction's
-//   end stores nothing net and has no third call.
-// * In `settlementStored` itself, and by the save of the event tree's
-//   root after it: kept in Transact's row (table 8) and told with the
-//   next end.
+// * In `endTransaction`, THE LAST CALL OF A TRANSACTION: nothing is read
+//   and nobody is called when it has returned. What it stored is kept in
+//   Transact's row (table 8) and told with the NEXT end, in
+//   `systemStored`, and to nobody twice. An ordinary transaction's end
+//   stores nothing net, and no row is written for it.
+// * By the save of the event tree's root, which comes after the end: kept
+//   in the same row, for the same end.
 
 /// The key of the row [`stores_in`] stores, below the service's own.
 const STORED_KEY: &str = "stored";
@@ -8659,7 +8647,7 @@ fn row_size(chain: &Chain, key: &[u8]) -> Option<usize> {
 
 // IN `startTransaction`: the transaction in which the row is made is
 // ended with the row in the system's bytes, to the byte, and with nothing
-// stored by its one action; and no third call follows.
+// stored by its one action.
 // FAULTS this fails from: the call made outside the span in which the
 // system works on its own account, so that what the service stores there
 // is told as the first action's and charged to its payer; the bytes told
@@ -8690,45 +8678,70 @@ fn what_a_billing_service_stores_in_start_transaction_is_the_systems_own() {
     assert_eq!(start_bytes(&chain), None, "nothing is left to tell");
 }
 
-// IN `endTransaction`: THE THIRD CALL, ONLY WHERE THE END STORED
-// SOMETHING NET. The transaction in whose end the service makes its row
-// has one more call, `settlementStored`, after the end and with the row's
-// bytes, to the byte; the end's own figures do not hold the row. The next
-// transaction's end writes the row again as it lies: no third call.
-// FAULTS this fails from: no reading after the end, so that what a
-// settlement stores is told to nobody; the third call made for every
-// transaction; the row counted in the end's own figure too.
+// IN `endTransaction`: HANDED TO THE NEXT END, AND TO NOBODY TWICE. A
+// transaction has exactly two calls of its billing service
+// (gofractally/psibase#3478): the end is the last, and Transact reads
+// nothing and calls nobody when it has returned. The transaction in whose
+// end the service makes its row has the two calls, and its end's own
+// figure does not hold the row (it was read before the end ran). What the
+// end stored waits in Transact's row (table 8), which holds it and its own
+// bytes; the NEXT transaction's end is told of it in `systemStored`, to
+// the byte, and takes the row away; the end after that is told nothing of
+// it. (The service writes its row again in every end, as it lies: only the
+// first of them stores something net.)
+// FAULTS this fails from: a call made after the end; the last reading
+// taken after the end, so that what a settlement stores is told to nobody
+// and a service's count of what the chain holds is short by it for good;
+// the row handed on and left where it lies, so that the end after the next
+// is told of it again; a row of table 8 written for an end that stored
+// nothing net.
 #[test]
-fn what_the_end_stores_is_told_in_a_third_call_and_only_then() {
+fn what_an_end_stores_is_handed_to_the_next_end_and_to_nobody_twice() {
     let call = "endTransaction";
     let (mut chain, key, counts) = chain_whose_billing_stores_in("billing-stores-end", call);
-    let stored_after = |trace: &psibase::TransactionTrace| -> Vec<SettlementStored> {
-        handed(trace, "biller", "settlementStored")
+    let system = |trace: &psibase::TransactionTrace| -> (i128, i128) {
+        let end = ends_of(trace, "biller").remove(0).systemStored;
+        (end.objectiveAdded as i128, end.objectiveRemoved as i128)
     };
+    assert_eq!(start_bytes(&chain), None, "nothing waits before");
 
+    // THE TRANSACTION IN WHOSE END THE SERVICE MAKES ITS ROW: two calls,
+    // and its own figure is a transaction's own
     let (_, trace) = a_block_and_a_transaction_expiring(&mut chain, 10);
     assert_eq!(row_size(&chain, &key), Some(100), "the row is made");
     assert_eq!(
         calls_of(&trace, "biller"),
-        methods(&["startTransaction", "endTransaction", "settlementStored"])
+        two_calls(),
+        "nothing is called after the end"
     );
-    let after = stored_after(&trace);
-    assert_eq!(after.len(), 1);
+    let own = system(&trace);
+    // WHAT THE END STORED WAITS IN TRANSACT'S ROW, with the row's own bytes
+    let (kept, added, removed) = start_bytes(&chain).expect("the end stored: a row is kept");
+    let own_row = psibase::storage_cost(start_bytes_key().len() as u64, kept.len() as u64) as i128;
     assert_eq!(
-        (
-            after[0].stored.objectiveAdded as i128,
-            after[0].stored.objectiveRemoved
-        ),
-        (counts, 0),
-        "the row, to the byte"
+        (added as i128, removed),
+        (counts + own_row, 0),
+        "the service's row, to the byte, and the kept row's own bytes"
     );
-    let with_row = ends_of(&trace, "biller").remove(0).systemStored;
 
+    // THE NEXT END IS TOLD OF IT, as the system's: the service's row, and
+    // the kept row made and taken away. Its own end stores nothing net
+    // (the service's row is written again as it lies): nothing waits.
     let (_, trace) = a_block_and_a_transaction_expiring(&mut chain, 10);
-    assert_eq!(calls_of(&trace, "biller"), two_calls(), "no net, no call");
-    let own = ends_of(&trace, "biller").remove(0).systemStored;
-    assert_eq!(with_row, own, "the end's own figure never held the row");
-    assert_eq!(start_bytes(&chain), None, "nothing is left to tell");
+    assert_eq!(calls_of(&trace, "biller"), two_calls());
+    let next = system(&trace);
+    assert_eq!(
+        (next.0 - own.0, next.1 - own.1),
+        (counts + own_row, own_row),
+        "handed to the next end: {next:?} beside a transaction's own {own:?}"
+    );
+    assert_eq!(start_bytes(&chain), None, "handed on, the row is gone");
+
+    // AND TO NOBODY TWICE: the end after it is told a transaction's own
+    let (_, trace) = a_block_and_a_transaction_expiring(&mut chain, 10);
+    assert_eq!(calls_of(&trace, "biller"), two_calls());
+    assert_eq!(system(&trace), own, "told once");
+    assert_eq!(start_bytes(&chain), None);
 }
 
 // THE SAVE OF THE EVENT TREE IS LAST, AND WHAT IS STORED AFTER THE LAST

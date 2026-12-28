@@ -407,6 +407,12 @@ fn the_systems_writes_are_bytes_nobody_paid_for(
     // freed.
     chain.start_block_after(MicroSeconds::from_ticks(15_000_000));
     let records = super::helpers::records(&chain);
+    // WHAT WAITED FROM BEFORE: the settlement of the transaction that
+    // enabled billing took its payer's escrow and made its credit row,
+    // after the reading it was given. `Transact` calls nobody after a
+    // settlement: it hands that on with THIS transaction's, in the
+    // system's bytes, and the curve has it from here.
+    let waited = records.waited();
     // (The producer account has fuel, and bob holds the token: the
     // transfer stores nothing of its own BUT ITS ENTRY IN THE TOKEN
     // SERVICE'S HISTORY LOG, which is the sender's to pay for.)
@@ -430,8 +436,8 @@ fn the_systems_writes_are_bytes_nobody_paid_for(
     assert_eq!(super::helpers::TRANSACTION_RECORD, 51);
     assert_eq!(
         (
-            settled.system.objectiveAdded,
-            settled.system.objectiveRemoved
+            settled.system.objectiveAdded - waited.told().0,
+            settled.system.objectiveRemoved - waited.told().1
         ),
         (51, 2 * 51)
     );
@@ -439,7 +445,7 @@ fn the_systems_writes_are_bytes_nobody_paid_for(
         system_writes(&records, &chain, &sent.trace),
         Vec::<i64>::new()
     );
-    assert_eq!(super::helpers::stored_after(&sent.trace), 0);
+    assert_eq!(super::helpers::stored_after(&chain), 0);
     assert_eq!(user, i128::from(super::helpers::TRANSFER_LOG));
     chain.finish_block();
 
@@ -448,15 +454,18 @@ fn the_systems_writes_are_bytes_nobody_paid_for(
     let records_freed = (super::helpers::rows_bytes(&records_before)
         - super::helpers::rows_bytes(&records_after)) as i128;
     assert_eq!(records_freed, 51);
-    let freed_bytes =
-        disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
+    // (The curve moved by the transaction's own system writes and by
+    // what waited from before, which it was told with them.)
+    let freed_bytes = disk_after.remaining_capacity as i128
+        - disk_before.remaining_capacity as i128
+        + waited.net() as i128;
     assert_eq!(
         freed_bytes, records_freed,
         "Expected the rows of transaction records freed by the transaction's system writes, got {}",
         freed_bytes,
     );
     assert_eq!(
-        (disk_before.unpaid - disk_after.unpaid) as i128,
+        disk_before.unpaid as i128 - disk_after.unpaid as i128 + waited.net() as i128,
         records_freed,
         "such a byte freed again moves the count the other way"
     );
@@ -518,9 +527,9 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     let enabling = setup_enable_billing(&chain, token)?;
     // (That payer's escrow is taken at settlement: billing was off when
     // the transaction began. So its row is made after the reading
-    // `Transact` gives settlement, and is told for the capacity curve at
-    // the transaction's end, not as part of what the system stored while
-    // it ran.)
+    // `Transact` gives settlement, and is told for the capacity curve
+    // with the NEXT settlement, not as part of what the system stored
+    // while it ran.)
     assert_eq!(enabling, Vec::<i64>::new());
     assert_eq!(row_bytes(PRODUCER_ACCOUNT), 206); // (a key of 19 bytes and a value of 110: 129 + 12 + 65)
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
@@ -752,7 +761,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             assert_eq!(account_row(&chain, alice).map(|row| row.paid), paid_for);
             emptied = Some((
                 super::helpers::all_writes(&before, &chain, &billed.trace),
-                super::helpers::stored_after(&billed.trace),
+                super::helpers::stored_after(&chain),
                 tokens_rows - tokens_rows_bytes(),
                 tokens_log_bytes() - tokens_log,
             ));
@@ -778,9 +787,9 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     // ran: the net is the difference of the two rows' figures (they were
     // a row each of one least cost, and no net, before
     // gofractally/psibase#2509). And the credit row freed again at
-    // settlement, which `Transact` tells for the capacity curve after it
-    // (gofractally/psibase#2437: it was three notices of a write, +, -
-    // and -).
+    // settlement, which waits in `Transact`'s row and is told for the
+    // capacity curve with the next settlement (gofractally/psibase#2437:
+    // it was three notices of a write, +, - and -).
     // (And the log rows of that transfer, which the token service writes
     // in its own state: the system's too, here.)
     assert_eq!(writes, vec![credit_row - escrow_row + log_rows]);
@@ -1019,7 +1028,10 @@ fn disk_consumed(chain: &psibase::Chain) -> u64 {
 /// `crate::NODE_OWN_NATIVE_TABLES`: the node writes them itself, outside
 /// every transaction's count), WITH WHAT THE CODE STORED AFTER THE BOOT
 /// IS COUNTED OVER ITS BYTES ([`code_over_count`]), is the capacity less
-/// what is left and what is reserved. An equality, to the byte.
+/// what is left and what is reserved, AND WHAT WAITS FOR THE NEXT
+/// SETTLEMENT (`super::helpers::Waiting`: what the last settlement
+/// stored itself, which the service is told one transaction later). An
+/// equality, to the byte.
 pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool {
     disk_invariant_delta(label, chain) == 0
 }
@@ -1172,7 +1184,9 @@ fn print_native_changes(
 }
 
 /// What is stored, with what the code stored after the boot is counted
-/// over its bytes, less what the curve says is consumed.
+/// over its bytes, less what the curve says is consumed and what waits in
+/// `transact`'s row for the next settlement (the service was not told of
+/// those bytes yet: the row's own are among them).
 fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
     // (Each row as the node counts it: `psibase::storage_cost`.)
     let billed = |key: usize, value: usize| psibase::storage_cost(key as u64, value as u64);
@@ -1197,17 +1211,19 @@ fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
 
     let svc_consumed = disk_consumed(chain);
 
-    let delta = scanned_bytes as i128 + code_over as i128 - svc_consumed as i128;
+    let waiting = super::helpers::waiting(chain).held();
+    let delta = scanned_bytes as i128 + code_over as i128 - svc_consumed as i128 - waiting as i128;
     let before = NATIVE_ROWS_BEFORE.with(|b| b.replace(Some((label.to_string(), rows.clone()))));
     if delta != 0 {
         println!(
-            "[{label}] scanned={} (native={} + service={} - the node's own rows={}) + code stored after the boot, counted over its bytes={} == consumed={}, delta={}",
+            "[{label}] scanned={} (native={} + service={} - the node's own rows={}) + code stored after the boot, counted over its bytes={} == consumed={} + waiting for the next settlement={}, delta={}",
             fmt_num(scanned_bytes),
             fmt_num(all_native),
             fmt_num(service),
             fmt_num(node_own),
             fmt_num(code_over),
             fmt_num(svc_consumed),
+            waiting,
             delta,
         );
         print_native_changes(label, &before, &rows);
@@ -1414,12 +1430,15 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
         system_writes(&before, &chain, &plain.trace),
         Vec::<i64>::new()
     );
-    assert_eq!(super::helpers::stored_after(&plain.trace), 0);
+    assert_eq!(super::helpers::stored_after(&chain), 0);
     let first = proven(psibase::services::tokens::TransferFlags::PROVE);
     first.get()?;
     // With one, what the system writes for it is the tree's growth, and
-    // well inside the budget (`Transact`, `merkleTreeBudget`).
-    let grown = super::helpers::stored_after(&first.trace);
+    // well inside the budget (`Transact`, `merkleTreeBudget`). It waits
+    // for the next settlement; by the time it is read here the start of
+    // the next block has emptied the tree again, so what waits may be
+    // nothing, and is never less.
+    let grown = super::helpers::stored_after(&chain);
     assert!(
         (0..=4096).contains(&grown),
         "the tree grew by {grown} billed bytes"
@@ -1606,8 +1625,9 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(
     taking.get()?;
     assert_eq!(token_calls(&taking.trace), vec!["transfer".to_string()]);
     // The tree is stored after settlement. It is a small row, and every
-    // byte it grows by is counted (gofractally/psibase#2509).
-    let grown = super::helpers::stored_after(&taking.trace);
+    // byte it grows by is counted (gofractally/psibase#2509), with the
+    // next settlement.
+    let grown = super::helpers::stored_after(&chain);
     assert!(
         (0..=4096).contains(&grown),
         "the tree grew by {grown} billed bytes"

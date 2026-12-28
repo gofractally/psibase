@@ -220,8 +220,7 @@ mod service {
         NetworkVariables, ServerSpecs, StorageCost,
     };
     use crate::services::billing::{
-        BillingInit, QueueQuestion, SettlementStored, TransactionLimits, TransactionStart,
-        TransactionUsage,
+        BillingInit, QueueQuestion, TransactionLimits, TransactionStart, TransactionUsage,
     };
     use crate::services::token_types::Quantity;
     use crate::*;
@@ -648,21 +647,13 @@ mod service {
     /// credit moves once, for the sum. The write-only bytes are recorded
     /// and not charged. `usage.systemStored` is what the system's own
     /// bookkeeping stored: taken from the bytes left, charged to nobody.
-    /// A transaction without a payer (the boot's) has all of it counted
-    /// as bytes nobody paid for.
+    /// What the settlement of the transaction before stored itself (a
+    /// credit row it made) is in it. A transaction without a payer (the
+    /// boot's) has all of it counted as bytes nobody paid for.
     ///
     /// `usage.calledServices` is taken and nothing is done with it.
     #[action]
     fn endTransaction(usage: TransactionUsage) {
-        unimplemented!()
-    }
-
-    /// What settlement itself stored (`settlementStored` of the billing
-    /// interface: a credit row settlement made), told by `transact` when
-    /// there is a net: accounted on the capacity curve, charged to
-    /// nobody.
-    #[action]
-    fn settlementStored(stored: SettlementStored) {
         unimplemented!()
     }
 

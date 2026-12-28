@@ -200,17 +200,20 @@ One call of the interface is made before a transaction's first root action
 has returned: `startTransaction`. `transact` reads the counters before and
 after it, takes what moved between the two readings out of what the first
 root action is told to have stored, and adds it to the system's bytes of
-the end. The other calls come after the last root action has returned,
-where everything is the system's:
+the end. The other call, `endTransaction`, comes after the last root
+action has returned, where everything is the system's, AND IS THE LAST
+CALL OF A TRANSACTION: a transaction has exactly two calls of its billing
+service.
 
 - the reading `endTransaction` is told is taken before it is called;
-- a second reading is taken when it has returned. Where `objectiveAdded`
-  and `objectiveRemoved` moved by different amounts between the two, the
-  difference of the two readings is told in a third call,
-  `settlementStored`; where they moved by the same amount that call is not
-  made;
-- what is stored after that second reading is kept for the next end (the
-  next section).
+- when it has returned no reading is taken for it and nobody is called.
+  What the end itself stored is told to nobody in that transaction;
+- it is kept, with whatever else is stored after that reading, for the
+  next end (the next section), which tells it in `systemStored`.
+
+So a billing service is told what its own end stored ONE TRANSACTION
+LATER, as the system's, and once. A service that keeps a measure of what
+the chain holds is behind by those bytes until then.
 
 (A billing service that brings its figures up to the block being built
 does so in the first call a block makes of it, which is
@@ -233,11 +236,13 @@ points.
 The node's own transaction at the start of a block (its form is given in
 `service-count.md`, "The start of a block") is counted like any other, and
 no billing service is called in it (gofractally/psibase#3478). And a
-transaction stores after the last reading its billing service is told:
-`transact` saves the root of the event tree LAST, after `endTransaction`
-and `settlementStored` have returned, so that an event of the proven kind
-a billing service emits while it settles is under the root, and so that no
-code of a billing service runs after the save. So that a billing service's
+transaction stores after the last reading its billing service is told,
+which is the one taken before `endTransaction` is called: the billing
+service may store in that call, and `transact` saves the root of the event
+tree LAST, after `endTransaction` has returned, so that an event of the
+proven kind a billing service emits while it settles is under the root,
+and so that no code of a billing service runs after the save. So that a
+billing service's
 measure of what the chain holds does not drift, `transact` keeps what was
 stored where nobody was told and hands it on:
 
@@ -246,8 +251,8 @@ stored where nobody was told and hands it on:
   counters. Where its row names a billing service, and `objectiveAdded`
   and `objectiveRemoved` moved by different amounts since the reading it
   compares with (for a block's start, the one the transaction began at;
-  for a transaction that was ended, the one taken when `endTransaction`
-  returned), it adds the two
+  for a transaction that was ended, the one taken before `endTransaction`
+  was called), it adds the two
   differences to the one row of its table 8 (`StartBytesTable`: a record of
   two u64, `added` and `removed`; a row that is not there counts as 0 and
   0). Where they moved by the same amount, or no billing service is named,
@@ -271,14 +276,17 @@ WHAT THE ROW CAN HOLD BETWEEN TWO TRANSACTIONS, AND WHAT BOUNDS IT. Two
 sums of 64 bits, added to without a check (they wrap like the counters
 they are differences of). Between two ended transactions it holds what
 the starts of the blocks between them stored, and what the one before
-stored after its last reading: the save of the event tree's root (a write
-of the node's status row, and what the event indexer stores in
-`saveMerkle`) and what the billing service itself stored in
-`settlementStored`. Each of those is one transaction's work, held to that
-transaction's limits like any other; the number of blocks that may pass
-with no transaction ended is not bounded, so neither is the sum. On a
-chain of the package set an ordinary transaction stores nothing net after
-its last reading and writes no row for it.
+stored after its last reading: what the billing service itself stored in
+`endTransaction`, and the save of the event tree's root (a write of the
+node's status row, and what the event indexer stores in `saveMerkle`).
+Each of those is one transaction's work, held to that transaction's
+limits like any other (the end runs under the run limit in force when the
+last action has returned); the number of blocks that may pass with no
+transaction ended is not bounded, so neither is the sum. On a chain of
+the package set an ordinary transaction stores nothing net after its last
+reading and writes no row for it: its billing service keeps what it knows
+of a transaction in memory between its two calls, and stores at the end
+only where a settlement makes or frees a row of its own.
 
 This is state, written by both forms of `transact` at the same points with
 the same bytes.
@@ -299,8 +307,8 @@ is given whole.
   `block` (u32), and `time_us` (i64, NEW: the row is 8 bytes longer), the
   time of that block in microseconds since 1970. `startBilling` sets them to
   the block it runs in.
-- WHERE. At the top of each of the three calls `transact` makes in a
-  transaction (`startTransaction`, `endTransaction`, `settlementStored`),
+- WHERE. At the top of each of the two calls `transact` makes in a
+  transaction (`startTransaction`, `endTransaction`),
   and before any other write of one of the rows
   named above: the status row is read, and where its block `B` is later than
   the marker's block `M`, the figures are rolled and stored, with the marker
