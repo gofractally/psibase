@@ -102,7 +102,10 @@ namespace SystemService
       ///
       /// Anybody may send it, as anybody may make an account: the rules
       /// of `accounts` for a new name hold (its length, its first
-      /// characters).
+      /// characters). A numbered name of this service's own (`auth-any+1`
+      /// to `auth-any+255`) is refused here, in the words `accounts` has
+      /// for a numbered name: `accounts` lets a base make its numbered
+      /// names, and the base it would see is this service, whoever asked.
       void newAccount(psibase::AccountNumber name, std::vector<char> data);
 
       /// `newAccount` for a name that is kept by its spelling (a name too

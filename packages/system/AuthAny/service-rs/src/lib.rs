@@ -152,6 +152,10 @@ pub mod service {
     ///
     /// Anybody may send it, as anybody may make an account: the rules of
     /// `accounts` for a new name hold (its length, its first characters).
+    /// A numbered name of this service's own (`auth-any+1` to
+    /// `auth-any+255`) is refused here, in the words `accounts` has for a
+    /// numbered name: `accounts` lets a base make its numbered names, and
+    /// the base it would see is this service, whoever asked.
     #[action]
     fn newAccount(name: AccountNumber, data: Vec<u8>) {
         create_account(name, None, data);
@@ -161,9 +165,9 @@ pub mod service {
     /// long to be its own number)
     #[action]
     fn newNamed(name: String, data: Vec<u8>) {
-        let Ok(id) = AccountNumber::from_exact(&name) else {
-            abort_message("expected a hashed account name")
-        };
+        // (the number first, zero for a spelling that cannot be read,
+        // then the one check of the spelling: the order of the C++ form)
+        let id = AccountNumber::from_exact(&name).unwrap_or_default();
         if !is_account_name(&name) || !id.is_hashed() {
             abort_message("expected a hashed account name");
         }
@@ -171,6 +175,13 @@ pub mod service {
     }
 
     fn create_account(name: AccountNumber, spelling: Option<String>, data: Vec<u8>) {
+        // A numbered name is its base's to make: `accounts` asks that the
+        // sender be the base, and the sender it sees here is this service.
+        // So a numbered name of this service's own would be made for
+        // whoever asks. It is nobody's to make here.
+        if name.is_subaccount() && name.base() == get_service() {
+            abort_message("Subaccounts can only be created by the primary account");
+        }
         if data.is_empty() {
             abort_message("no host data: an account made here is left to its host");
         }
