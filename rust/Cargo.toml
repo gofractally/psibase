@@ -18,6 +18,7 @@ members = [
     "psibase_vault",
     "psibase_signer",
     "psibase_app_keys",
+    "psibase_signin",
     "clpsi",
     "psibase_service",
     "reserved-names",

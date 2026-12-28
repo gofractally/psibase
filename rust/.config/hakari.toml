@@ -38,11 +38,15 @@ platforms = [
 #
 # psibase_checker_list: the reader of a node's list of key checkers, which a client plugin built
 # for wasm32-unknown-unknown links. It has no dependencies at all and must get none here.
+#
+# psibase_signin: the sign-in rules of a host's password accounts, pure Rust like
+# psibase_app_keys. A client built for wasm32-unknown-unknown may link it for the stretch.
 [final-excludes]
 workspace-members = [
     "psibase_broker",
     "psibase_vault",
     "psibase_app_keys",
+    "psibase_signin",
     "psibase_client_plugin",
     "psibase_code",
     "psibase_code_c",
