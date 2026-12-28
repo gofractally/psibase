@@ -177,16 +177,17 @@ tests) stores the `codeHash` beside each key and accepts a claim only if `verifi
 `rawData` are that pair.
 It holds the code of that hash, so that the code stays stored (section 5, "Who keeps the
 bytes"). Moving a key to newer verify code is the account's own act; no upload by anyone else
-can reach such a key. A key that no service stored with an id (a credential's key, a key
-under `auth-recover`) is checked by the code its checker's account holds when the key is
-used: that follows the chain's own authority over those accounts, not this rule
-(`claims-build.md`, 3.3). In both cases an account counts as a standard checker only where
-it carries the flag `isVerify`, which the chain's authority alone sets: a name is not
-enough, because anybody can make an account that a chain does not have.
+can reach such a key. A key that no service stored with a `codeHash` (a credential's key)
+is checked by the code its checker's account holds when the key is used: that follows the
+chain's own authority over those accounts, not this rule (`claims-build.md`, 3.3; the
+service `auth-recover`, which kept such keys too, is retired: its package has left the
+tree). In both cases an account counts as a standard checker only where it carries the
+flag `isVerify`, which the chain's authority alone sets: a name is not enough, because
+anybody can make an account that a chain does not have.
 
 **How a shared account counts keys** (`auth-multi`; `claims-build.md`, 3.3, "how approvals
-are counted"). In a transaction of the account's own, one key is one member, whatever ids
-it is claimed under and in whichever of its forms: one signature counts once. On a
+are counted"). In a transaction of the account's own, one key is one member, whatever
+hashes it is claimed under and in whichever of its forms: one signature counts once. On a
 proposal no claim is read at all: approvals are counted by seat, each the act of the
 member account that sent `approve`, so one key that stands behind two member accounts
 approves once as each and is two approvals. That is the owner's rule of 26 December 2026
@@ -205,7 +206,7 @@ record, its keys included. The account's own rejection is final, whatever the ac
 question that names no action asks about every action: it is answered at the larger of
 the two numbers, and the account's own word is not taken as an acceptance of it (its own
 rejection is taken, as always). A key that a definer service answers
-for a shared account was never stored by `auth-multi`: it counts only while the id it is
+for a shared account was never stored by `auth-multi`: it counts only while the hash it is
 answered with is that of the code a standard checker for its type of key holds then.
 
 Where `auth-multi` stands (a Rust build only): built, and run in the node's tests, 23 of
@@ -269,7 +270,11 @@ the compiled form of a code does not read its row again: "Other ways", below).
   A chain's own `maxModuleBytes` (8 MiB unless the chain set another) is lower or equal, and
   the admission rule applies it to code the chain runs. Two limits that were there before
   hold as well: the row is a value like any other, so at most the chain's `maxValueSize`
-  (itself at most 15 MiB), and an upload has to fit in a transaction.
+  (itself at most 15 MiB), and an upload has to fit in a transaction. A producer takes a
+  transaction only if, with its proofs, it fits in a block (the chain's `maxBlockSize`,
+  itself at most 8 MiB): `transaction is N bytes with its proofs; a block holds at most M
+  (maxBlockSize)`. That is a producer's rule for what it takes: a node that receives a
+  block of one transaction does not refuse the block for its size.
 - To compare deployed code with a build, inflate and compare the modules, never the hashes: two
   encoders, or two versions of one, may write different streams for the same module.
 
@@ -588,7 +593,7 @@ installed again by the same tool stores nothing twice. A package that holds its 
 already compressed would be a change of tooling, not of these rules, and is not part of
 this set.
 
-An id names the stored bytes, which are the compressed ones. The same program compressed
+A hash names the stored bytes, which are the compressed ones. The same program compressed
 in another place (another encoder, another version or another build of one: the tools'
 library runs natively and, in a browser, as wasm) or at another setting can have other
 bytes and so another hash, and that is accepted (above, "The compressed form": what must
@@ -626,16 +631,17 @@ there. It puts the module in a stream as it is: meta-blocks that are not compres
 bytes before every 64 KiB and one byte at the end (`code_not_compressed` of
 `rust/psibase_code`; for no bytes, the one byte `06`). That is code like any other, and
 its row is counted the same (4 times the module). Of a module that compresses, a
-compressor gives other bytes, and so another hash and id. Not of every module: the tools'
+compressor gives other bytes, and so another hash. Not of every module: the tools'
 compressor keeps a module as it is too when compressing gains nothing, and where it then
 states the same window (2^16: a module of up to 65,520 bytes) it can give these very
 bytes, which are then one code with one hash (a test of `rust/psibase_code` holds that both
-settings do for bytes that do not compress, at six sizes from 1 to 65,520 bytes). Two
-services do so today: the file store's `deploy`, which sets an app's code from the code
-file of its folder, and PowerPlay, whose miners compare the hash of the same form. Two
-plugins send that form in a transaction too, where a module comes from a file on the
-device: Accounts' (a file the person chose) and Workshop's. The hash an app's account
-consents to for a deploy is therefore of that stream (`app_deploy::deployed_code_hash`).
+settings do for bytes that do not compress, at six sizes from 1 to 65,520 bytes). One
+service does so today: the file store's `deploy`, which sets an app's code from the code
+file of its folder. One plugin sends that form in a transaction too, where a module comes
+from a file on the device: Accounts' (a file the person chose). (PowerPlay, whose miners
+compared the hash of the same form, and Workshop, whose plugin sent it, are retired:
+their packages have left the tree.) The hash an app's account consents to for a deploy
+is therefore of that stream (`app_deploy::deployed_code_hash`).
 C++ code that runs as a wasm and forms code (a test chain's first block and package
 install, the node's admin service installing a module) writes the same few lines in C++:
 no compressor, no decoder, and nothing of the other language. So that every writer of this
@@ -668,7 +674,9 @@ names no chain and writes nothing. A chain service cannot ask: it is not a call 
 Measured on three service modules of 207 to 284 KB (one core, optimized): the admission check
 a node already runs at the write costs 3.2 ms per MB of module; inflating costs 3.0 ms per MB
 of module. A usual upload therefore gains under 1 ms on the main thread, beside a check of
-the same size that is there today.
+the same size that is there today. (The two figures came into this text on 25 December
+2026, from a measurement whose record is not in the tree: no program that measures them
+is kept, and what kind of machine it ran on was not written down.)
 
 An earlier draft had the size checked off the main thread, by a standard checker reading the
 code out of the transaction through a claim. It is withdrawn: a checker sees only the
@@ -685,17 +693,17 @@ admission. Verify code reading its transaction is therefore not part of this set
 | the binding of code ids, native table 31: GONE (`claims-build.md`, H.4) | taken out: the node keeps no such table | nothing owed: that node never kept it |
 | a transaction's claim checked by the code it names, by the whole 32-byte hash: the node (`claims-build.md`, H.3; by id it was 3.2). Of the services in the rows below, `auth-sig`, `auth-multi`, `credentials`, `producers` (`claims-build.md`, 5.5) and the checkers `verify-k1`, `verify-r1`, `verify-bls` and `verify-384` are built by the whole hash | built | not yet: the library written in C++ has the claim of 32 bytes, and the node program's half is owed (`cpp-follows.md`) |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
-| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the hash of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
+| the same in `credentials`' `checkAuthSys` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3). (`auth-recover` stood in this row; it is retired, and its package has left the tree) | changed and compiled, not run: their tests need the tester (those of `verify-384` that sign a transaction name the checker by the hash of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
 | the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | built, and run in the node's tests: in a transaction of the account's own one key is one member, as before; a proposal's approvals are counted by seat, each the act of one member account, and no claim is read for them; from a walk of who stands behind whom (`transact::runAs`, the staged-transaction service) at most one seat is counted. The service's own tests need the tester: changed and compiled, not run. What no test shows is said above, under "How a shared account counts keys" | no C++ build |
 | a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
 | the same in the relay and its checker `verify-rly` (with step 5) and in the node-local services that check a signature themselves (`claims-build.md`, 3.3) | not yet | not yet |
 | the signers (`claims-build.md`, 3.4; by the whole hash, H.9 and H.10) | built: the Rust library, the Rust tester library, the node tests' Python signer and the plugins of `auth-sig`, `auth-multi` and `transact` form a claim from the 32 bytes of the code's hash, read from the node's list (`key_claim`; `claims-build.md`, H.9). The pages and the terminal client are their keepers' | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
-| Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
+| Rust callers of the two actions: the file store's deploy (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode and Packages plugins; their tests; the node's Python tests. (PowerPlay and the Workshop plugin stood in this row; both are retired) | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
 | vectors for a header that carries code and for a first block | not yet | not yet |
 | `setcode` refusing its other actions until `init` has run (what holds without it is said above) | not built | not built |
-| PowerPlay's page: a miner compares the hash of its program in the stored form | built (TypeScript); its tests are run with the pages' tests, not yet | |
+| PowerPlay's page: a miner compared the hash of its program in the stored form | RETIRED: PowerPlay's package has left the tree, and its page with it | |
 
 (`vectors/stored-code.json`: streams that are code and that are not; stated sizes that are
 accepted and refused; the limit; the data of a `setCode`; the row; rows wrong in their form,
@@ -704,7 +712,7 @@ hash or key; what rows are counted as, written and removed.)
 ### Uploading verify code
 
 Nothing special: `setCode` on any account the uploader controls, as for any service. No flag,
-nobody's approval, no change of consensus. The id is known before the upload (hash the
+nobody's approval, no change of consensus. The hash is known before the upload (hash the
 compressed file).
 Claims can name it from the block after the one that stored it, for as long as its row is
 stored: while some account runs it, has staged it, or holds it (`holdCode`, below).
@@ -1353,9 +1361,9 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
   `verify-bls`, `auth-sig`, the hold of code in `setcode`, `credentials`' `get_active`,
   and `auth-multi`: a member that is a key, the direct path with one key one member as
   before, and a proposal's approvals counted by seat. Changed and compiled, not run:
-  `auth-recover`, `credentials`' `checkAuthSys`, the three checkers that have a Rust
-  build only, and `auth-multi`'s own tests, which need the tester. `claims-build.md`,
-  3.1 to 3.3.);
+  `credentials`' `checkAuthSys`, the three checkers that have a Rust build only, and
+  `auth-multi`'s own tests, which need the tester; `auth-recover` stood here and is
+  retired. `claims-build.md`, 3.1 to 3.3.);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
 
