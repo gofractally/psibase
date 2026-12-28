@@ -93,7 +93,10 @@ make install
 target `wasm-tests`. `ctest` builds that target before the first test that needs one of them (its
 entry `build-wasm-tests`, with as many jobs as `CMAKE_BUILD_PARALLEL_LEVEL` says), so the second
 line above can be left out; it is there because `make -j` builds them faster. If a test program
-that you run by hand is not in the build directory, `wasm-tests` is the target that builds it.
+that you run by hand is not in the build directory, `wasm-tests` is the target that builds it. The
+Rust node's own crate tests (`ctest -R rust-node-crates`) run no test program and do not wait for
+all of that: their entry `build-wasm-node-tests` builds the target `wasm-node-tests`, which is the
+one test package and the one test service that they read by name.
 
 On a machine that is handed its test packages instead of building them (no `cargo component`, no
 `yarn`), `wasm-tests` cannot be built whole: `build-wasm-tests` fails, and ctest reports every

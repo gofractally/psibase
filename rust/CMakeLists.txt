@@ -308,6 +308,26 @@ set_tests_properties(build-wasm-tests PROPERTIES
     TIMEOUT 7200
 )
 
+# The Rust node's own crate tests (rust-node-crates, below) run no test
+# program. Of what only the tests need they read two things by name, the
+# test package WSEcho and MarkedOutletWriter.wasm, and for those alone the
+# whole of wasm-tests is not built: the target wasm-node-tests builds the
+# two, this entry builds that target, and it is the setup of a fixture of
+# its own. An entry requires one of the two fixtures, never both.
+# It is a build in the build directory, as build-wasm-tests is: alone
+# (RUN_SERIAL), with the jobs the build is asked for. Where the default
+# build is done it has the two services to compile; the time allowed is
+# for a build directory in which it is not.
+add_test(
+    NAME build-wasm-node-tests
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target wasm-node-tests
+)
+set_tests_properties(build-wasm-node-tests PROPERTIES
+    FIXTURES_SETUP wasm-node-tests
+    RUN_SERIAL TRUE
+    TIMEOUT 3600
+)
+
 # The default build builds nothing of the tests, and an entry that runs a
 # test program requires the fixture (tools/build-time/check-default-build.py
 # says what is held to). The configured build is asked with
@@ -996,10 +1016,15 @@ set_tests_properties(rust-node-capture-corpus rust-node-capture-kept PROPERTIES
 set_tests_properties(rust-node-capture-logs PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
 )
-# Every module of the build, the test services and test programs too: they
-# are built first (the fixture wasm-tests, above).
+# Every module that the build directory holds. It names none: the tests it
+# feeds run each module that is there. So it does not have the test
+# programs built (it is a setup of what rust-node-crates requires, and the
+# whole of wasm-tests is not built for the Rust node's crate tests). In a
+# run that builds them all the same, it comes after that (DEPENDS orders
+# two entries of one run and asks for nothing), and copies them too.
 set_tests_properties(rust-node-capture-modules PROPERTIES
-    FIXTURES_REQUIRED "wasm-tests"
+    FIXTURES_REQUIRED "wasm-node-tests"
+    DEPENDS build-wasm-tests
 )
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-capture-logs rust-node-capture-modules PROPERTIES
     FIXTURES_SETUP rust-node-capture
@@ -1086,10 +1111,14 @@ set_tests_properties(rust-node-socket-paths PROPERTIES
     TIMEOUT 60
 )
 
-# Every crate of the node workspace. wasm-tests: psinode-http's tests read
-# test-packages/WSEcho.psi and MarkedOutletWriter.wasm, and psizam's engine
-# tests run every module directly in the build directory
-# (PSINODE_VM_MODULES).
+# Every crate of the node workspace. wasm-node-tests: psinode-http's tests
+# read test-packages/WSEcho.psi and MarkedOutletWriter.wasm, and that
+# fixture builds the two and no test program. psizam's engine tests run
+# every module that is directly in the build directory
+# (PSINODE_VM_MODULES) and name none: in a run that builds the test
+# programs too, this entry comes after that (DEPENDS) and they are among
+# the modules; run by itself it has the modules of the default build and
+# the two.
 add_test(
     NAME rust-node-crates
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} ${rust_node_softhsm_env}
@@ -1097,7 +1126,8 @@ add_test(
             ${rust_node_softhsm_features}
 )
 set_tests_properties(rust-node-crates PROPERTIES
-    FIXTURES_REQUIRED "rust-node-capture;rust-node-state-dump;wasm-tests"
+    FIXTURES_REQUIRED "rust-node-capture;rust-node-state-dump;wasm-node-tests"
+    DEPENDS build-wasm-tests
     RESOURCE_LOCK rust-node-target
     LABELS rust-node
     TIMEOUT 10800

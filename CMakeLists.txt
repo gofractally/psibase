@@ -627,12 +627,20 @@ if(DEFINED WASI_SDK_PREFIX)
     # the step wasm-tests-step, after the project itself.
     set(TEST_SERVICES PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop XSocketListService
-        WSEcho XDelay XVaultAsk XSendFiles ServerId UiEmitter VerifyMirror Nest Calls)
+        XDelay XVaultAsk XSendFiles ServerId UiEmitter VerifyMirror Nest Calls)
     set(WASM_TEST_BYPRODUCTS)
     foreach(s ${TEST_SERVICES})
         list(APPEND WASM_TEST_BYPRODUCTS
             ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
     endforeach()
+    # The few of them that the Rust node's own crate tests read: the service
+    # the test package WSEcho packs, and MarkedOutletWriter.wasm, which no
+    # package packs. The wasm project's target wasm-node-tests builds these
+    # alone: the step wasm-node-tests-step.
+    set(WASM_NODE_TEST_BYPRODUCTS
+        ${CMAKE_CURRENT_BINARY_DIR}/WSEcho.wasm
+        ${CMAKE_CURRENT_BINARY_DIR}/WSEcho-schema.json
+        ${CMAKE_CURRENT_BINARY_DIR}/MarkedOutletWriter.wasm)
 
     ExternalProject_Add(wasm
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wasm
@@ -689,8 +697,10 @@ if(DEFINED WASI_SDK_PREFIX)
     # `cmake --build`, whose number of jobs is CMAKE_BUILD_PARALLEL_LEVEL.
     if(CMAKE_GENERATOR MATCHES "Make")
         set(wasm_tests_build $(MAKE) wasm-tests)
+        set(wasm_node_tests_build $(MAKE) wasm-node-tests)
     else()
         set(wasm_tests_build ${CMAKE_COMMAND} --build . --target wasm-tests)
+        set(wasm_node_tests_build ${CMAKE_COMMAND} --build . --target wasm-node-tests)
     endif()
     add_custom_target(wasm-tests-step
         COMMAND ${wasm_tests_build}
@@ -700,6 +710,18 @@ if(DEFINED WASI_SDK_PREFIX)
         VERBATIM
     )
     add_dependencies(wasm-tests-step wasm)
+    # The same for the few that the Rust node's own crate tests read. The
+    # step of all of them comes after this one: the two build in one
+    # directory, and never at once.
+    add_custom_target(wasm-node-tests-step
+        COMMAND ${wasm_node_tests_build}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wasm
+        BYPRODUCTS ${WASM_NODE_TEST_BYPRODUCTS}
+        COMMENT "Building the test services that the Rust node's crate tests read"
+        VERBATIM
+    )
+    add_dependencies(wasm-node-tests-step wasm)
+    add_dependencies(wasm-tests-step wasm-node-tests-step)
     # `wasm-test` runs the wasm project's own ctest, which has no entry that
     # builds: the test programs are built before it.
     ExternalProject_Add_StepDependencies(wasm test wasm-tests-step)
@@ -2893,7 +2915,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/WSEcho.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/WSEcho-schema.json
         SERVER x-echo
-    DEPENDS wasm-tests-step
+    DEPENDS wasm-node-tests-step
 )
 
 psibase_package(
@@ -3005,6 +3027,14 @@ write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 ${TES
 set_target_properties(${TEST_PACKAGES} test-index PROPERTIES EXCLUDE_FROM_ALL ON)
 add_custom_target(wasm-tests)
 add_dependencies(wasm-tests wasm-tests-step ${TEST_PACKAGES} test-index)
+# The target wasm-node-tests builds the few of these that the Rust node's own
+# crate tests read (rust/CMakeLists.txt, rust-node-crates), and no test
+# program: the test package WSEcho, and MarkedOutletWriter.wasm by the step.
+# It is the setup of the fixture of the same name (build-wasm-node-tests).
+# wasm-tests builds them too.
+add_custom_target(wasm-node-tests)
+add_dependencies(wasm-node-tests wasm-node-tests-step WSEcho)
+add_dependencies(wasm-tests wasm-node-tests)
 
 ExternalProject_Add(
     reserved-names

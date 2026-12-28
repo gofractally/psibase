@@ -43,9 +43,10 @@ def write_set(folder, packages, date=(2020, 1, 1, 0, 0, 0), method=zipfile.ZIP_D
     return folder
 
 
-def run_tool(folder):
+def run_tool(folder, *options):
     """(exit code, standard output as text, standard error as text) of the tool on a folder."""
-    done = subprocess.run([sys.executable, '-I', TOOL, folder], capture_output=True, timeout=120)
+    done = subprocess.run([sys.executable, '-I', TOOL, *options, folder], capture_output=True,
+                          timeout=120)
     return done.returncode, done.stdout.decode('utf-8'), done.stderr.decode('utf-8')
 
 
@@ -144,6 +145,40 @@ class SetMembers(unittest.TestCase):
         code, out, err = run_tool(folder)
         self.assertEqual((code, out), (2, ''))
         self.assertIn('Gamma.psi', err)
+
+    def test_exactly_the_packages_named_gives_the_lines(self):
+        folder = write_set(os.path.join(self.top, 'set'), SET)
+        plain = run_tool(folder)
+        self.assertEqual(run_tool(folder, '--exactly', 'Beta,Alpha'), plain)
+        self.assertEqual((plain[0], len(plain[1].splitlines())), (0, 5))
+
+    def test_a_package_more_than_those_named_is_a_finding(self):
+        # (a target that is to build one package, and built the others too)
+        folder = write_set(os.path.join(self.top, 'set'), SET)
+        code, out, err = run_tool(folder, '--exactly', 'Alpha')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('holds 2 packages and is to hold exactly 1 (Alpha); more: Beta', err)
+        self.assertNotIn('missing', err)
+
+    def test_a_package_named_and_not_there_is_a_finding(self):
+        folder = write_set(os.path.join(self.top, 'set'), SET)
+        code, out, err = run_tool(folder, '--exactly', 'Alpha,Beta,Gamma')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('is to hold exactly 3 (Alpha Beta Gamma); missing: Gamma', err)
+        self.assertNotIn('more', err)
+
+    def test_a_name_is_the_whole_name_of_a_package(self):
+        folder = write_set(os.path.join(self.top, 'set'), SET)
+        code, out, err = run_tool(folder, '--exactly', 'Alph,Beta')
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('more: Alpha; missing: Alph', err)
+
+    def test_exactly_with_no_name_is_refused(self):
+        folder = write_set(os.path.join(self.top, 'set'), SET)
+        code, out, err = run_tool(folder, '--exactly', ',')
+        self.assertEqual((code, out), (2, ''))
+        code, out, err = run_tool('--exactly', folder)
+        self.assertEqual((code, out), (2, ''))
 
 
 if __name__ == '__main__':

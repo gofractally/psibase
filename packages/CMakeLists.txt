@@ -159,6 +159,11 @@ if(DEFINED IS_WASM)
     if(TARGET MockTransact)
         set_target_properties(MockTransact PROPERTIES EXCLUDE_FROM_ALL OFF)
     endif()
+    # The target wasm-node-tests (wasm/CMakeLists.txt): what the Rust node's
+    # own crate tests read by name. psinode-http's tests install the test
+    # package WSEcho, which packs the service WSEcho with its schema, and
+    # give a chain MarkedOutletWriter.wasm.
+    add_dependencies(wasm-node-tests WSEcho WSEcho-schema MarkedOutletWriter)
 
     add_sys_cargo_psibase_test(AuthDyn)
     add_sys_cargo_psibase_test(Credentials)

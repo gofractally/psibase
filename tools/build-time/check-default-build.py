@@ -25,7 +25,22 @@ This asks a configured build what it would build, and builds nothing
     builds does not require the fixture `wasm-tests`, or the fixture has no
     setup entry, or more than one. ctest lists no command for an entry
     whose program is not built: such an entry cannot be judged, and that is
-    a finding too (the default build builds every program an entry runs).
+    a finding too (the default build builds every program an entry runs);
+ 5. what the Rust node's own crate tests read by name is not built by a
+    target of its own. Those tests run no test program, and the whole of
+    `wasm-tests` is not built for them: the target `wasm-node-tests` builds
+    the few they read, and is the setup of a fixture of that name. A
+    finding is: the target is missing in the wasm project or in the main
+    one; the modules and schemas it builds that the default build does not
+    are not exactly SMALL_MODULES and SMALL_SCHEMAS (more is what it is
+    there to leave out); one of them is not built by `wasm-tests` too, or
+    is built by the default build; the main project's target builds
+    another test package than SMALL_PACKAGES, or not those, or asks for
+    the step that builds every test, or takes in a module or a schema of
+    the other tests; the fixture has no setup entry, or more than one; an
+    entry requires both fixtures; an entry of SMALL_ENTRIES is missing, or
+    reaches the fixture `wasm-tests`, itself or through the setup entry of
+    a fixture it requires.
 
 What it cannot see: a test that opens a module or a package from inside
 (a Rust or Python test). Those entries are given the fixture by hand, where
@@ -47,6 +62,16 @@ import subprocess
 import sys
 
 FIXTURE = 'wasm-tests'
+# The few that the Rust node's own crate tests read: the target and the
+# fixture, the modules and the schema its build adds to the default build's
+# (one target of the wasm project each), the test packages the main project's
+# target builds, and the entries that are not to have every test program
+# built (rust/CMakeLists.txt, build-wasm-node-tests).
+SMALL = 'wasm-node-tests'
+SMALL_MODULES = ('MarkedOutletWriter.wasm', 'WSEcho.wasm')
+SMALL_SCHEMAS = ('WSEcho-schema.json',)
+SMALL_PACKAGES = ('WSEcho.psi',)
+SMALL_ENTRIES = ('rust-node-crates',)
 TEST_FOLDERS = {'test', 'tests', 'psibase_tests'}
 TEST_MODULE = re.compile(r'-tests?(-debug)?\.wasm$')
 # The test services the default build still builds, and why.
@@ -82,21 +107,109 @@ def a_tests(line, base, build, source):
     return bool(TEST_FOLDERS.intersection(parts[:-1])) or bool(TEST_MODULE.search(parts[-1]))
 
 
-def top_modules(lines, base, build, source):
+def top_modules(lines, base, build, source, endings=('.wasm',)):
     """The names of the modules directly in the main build directory among some inputs."""
     names = set()
     for line in lines:
         where, parts = placed(line, base, build, source)
-        if where == 'build' and len(parts) == 1 and parts[0].endswith('.wasm'):
+        if where == 'build' and len(parts) == 1 and parts[0].endswith(endings):
             names.add(parts[0])
     return names
 
 
-def findings(build, source, inner_all, inner_tests, outer_all, entries):
-    """Every finding, as text. inner_tests is None when the target wasm-tests does not exist.
+def top_products(lines, base, build, source):
+    """The same, the schemas of services too: what a build of services leaves there."""
+    return top_modules(lines, base, build, source, ('.wasm', '-schema.json'))
 
-    build, source: absolute paths. inner_all, inner_tests, outer_all: lines of `ninja -t
-    inputs`. entries: the `tests` of `ctest --show-only=json-v1`.
+
+def reaches(name, fixture, required, setups, seen=None):
+    """How an entry comes to a fixture: the entries on the way, or None when it does not.
+
+    required: entry -> the fixtures it requires. setups: fixture -> its setup entries.
+    """
+    seen = set() if seen is None else seen
+    if name in seen:
+        return None
+    seen.add(name)
+    if fixture in required.get(name, []):
+        return [name]
+    for other in required.get(name, []):
+        for setup in setups.get(other, []):
+            way = reaches(setup, fixture, required, setups, seen)
+            if way:
+                return [name] + way
+    return None
+
+
+def small_findings(build, source, inner_all, inner_tests, inner_small, outer_tests, outer_small,
+                   only_tests):
+    """The findings of rule 5 that the build's lists give, and what the target adds."""
+    inner = os.path.join(build, 'wasm')
+    found = []
+    wanted = set(SMALL_MODULES) | set(SMALL_SCHEMAS)
+    default = top_products(inner_all, inner, build, source)
+    for name in sorted(wanted & default):
+        found.append(f'{name} is for the target {SMALL}, and the default build builds it')
+    added = set()
+    if inner_small is None:
+        found.append(f'the wasm project has no target {SMALL}')
+    else:
+        added = top_products(inner_small, inner, build, source) - default
+        if added != wanted - default:
+            more, less = sorted(added - wanted), sorted(wanted - default - added)
+            found.append(
+                f'the target {SMALL} of the wasm project builds {len(added)} modules and '
+                f'schemas that the default build does not, and is for exactly {len(wanted)} '
+                f"({' '.join(sorted(wanted))})"
+                + (f"; more: {' '.join(more[:8])}" + (' ...' if len(more) > 8 else '')
+                   if more else '')
+                + (f"; missing: {' '.join(less)}" if less else ''))
+        for name in sorted(added - top_products(inner_tests, inner, build, source)):
+            found.append(f'{name} is built by the target {SMALL} and not by {FIXTURE}')
+
+    def step(lines, target):
+        return any(placed(line, build, build, source)[1][-1:] == (target + '-step',)
+                   for line in lines)
+    if outer_tests is None or not step(outer_tests, FIXTURE):
+        found.append(f"the main project's target {FIXTURE} is missing or does not ask for the "
+                     f'step {FIXTURE}-step: whether {SMALL} asks for it cannot be told')
+    if outer_small is None:
+        found.append(f'the main project has no target {SMALL}')
+        return found, added
+    packages, modules = set(), set()
+    for line in outer_small:
+        where, parts = placed(line, build, build, source)
+        if where != 'build':
+            continue
+        if parts[0] == 'test-packages' and parts[-1].endswith('.psi'):
+            packages.add(parts[-1])
+        elif len(parts) == 1 and parts[0].replace('-schema.json', '.wasm') in only_tests:
+            modules.add(parts[0])
+    if packages != set(SMALL_PACKAGES):
+        found.append(f"the main project's target {SMALL} builds the test packages "
+                     f"{' '.join(sorted(packages)[:8]) or 'none'}"
+                     + (' ...' if len(packages) > 8 else '')
+                     + f", and is for exactly {' '.join(SMALL_PACKAGES)}")
+    for name in sorted(modules - wanted):
+        found.append(f"an input of the main project's target {SMALL} is {name}, which only "
+                     f'{FIXTURE} builds and which is not one of its own')
+    if step(outer_small, FIXTURE):
+        found.append(f"the main project's target {SMALL} asks for the step {FIXTURE}-step, "
+                     'which builds every test program')
+    if not step(outer_small, SMALL):
+        found.append(f"the main project's target {SMALL} does not ask for the step "
+                     f'{SMALL}-step')
+    return found, added
+
+
+def findings(build, source, inner_all, inner_tests, outer_all, entries, inner_small,
+             outer_tests, outer_small):
+    """Every finding, as text. A list of a target that does not exist is None.
+
+    build, source: absolute paths. inner_all, inner_tests, inner_small: lines of `ninja -t
+    inputs` of the wasm project's all, wasm-tests and wasm-node-tests; outer_all,
+    outer_tests, outer_small: the same of the main project. entries: the `tests` of
+    `ctest --show-only=json-v1`.
     """
     inner = os.path.join(build, 'wasm')
     found = []
@@ -129,7 +242,15 @@ def findings(build, source, inner_all, inner_tests, outer_all, entries):
             found.append("an input of the main project's `all` is built only by wasm-tests: "
                          + line)
 
+    small_found, added = small_findings(build, source, inner_all, inner_tests, inner_small,
+                                        outer_tests, outer_small, only_tests)
+    found += small_found
+
     setups = []
+    small_setups = []
+    small_required = 0
+    requires = {}
+    sets_up = {}
     required = 0
     unjudged = [entry['name'] for entry in entries if not entry.get('command')]
     if unjudged:
@@ -140,19 +261,46 @@ def findings(build, source, inner_all, inner_tests, outer_all, entries):
         properties = {p['name']: p['value'] for p in entry.get('properties', [])}
         if FIXTURE in properties.get('FIXTURES_SETUP', []):
             setups.append(entry['name'])
+        if SMALL in properties.get('FIXTURES_SETUP', []):
+            small_setups.append(entry['name'])
+        requires[entry['name']] = properties.get('FIXTURES_REQUIRED', [])
+        for fixture in properties.get('FIXTURES_SETUP', []):
+            sets_up.setdefault(fixture, []).append(entry['name'])
         has = FIXTURE in properties.get('FIXTURES_REQUIRED', [])
+        has_small = SMALL in properties.get('FIXTURES_REQUIRED', [])
         required += has
+        small_required += has_small
+        if has and has_small:
+            found.append(f"the ctest entry {entry['name']} requires both fixtures, {FIXTURE} "
+                         f'and {SMALL}')
         named = sorted({os.path.basename(word) for word in entry.get('command', [])
                         if os.path.basename(word) in only_tests})
-        if named and not has:
+        # (what the small target builds is there with either fixture)
+        enough = has or (has_small and set(named) <= set(SMALL_MODULES))
+        if named and not enough:
             found.append(f"the ctest entry {entry['name']} runs {' '.join(named)}, which only "
                          f"wasm-tests builds, and does not require the fixture {FIXTURE}")
     if len(setups) != 1:
         found.append(f'the fixture {FIXTURE} has {len(setups)} setup entries, not one: '
                      + (' '.join(setups) or 'none'))
+    if len(small_setups) != 1:
+        found.append(f'the fixture {SMALL} has {len(small_setups)} setup entries, not one: '
+                     + (' '.join(small_setups) or 'none'))
+    for name in SMALL_ENTRIES:
+        if name not in requires:
+            found.append(f'there is no ctest entry {name}: it is named as one that is not to '
+                         'have every test program built (SMALL_ENTRIES)')
+            continue
+        way = reaches(name, FIXTURE, requires, sets_up)
+        if way:
+            found.append(f'the ctest entry {name} has every test program built: the fixture '
+                         f"{FIXTURE} is required by {' through '.join(reversed(way))}")
     summary = (f"{len(inner_all)} inputs of the wasm project's default build, none a test's; "
                f'{len(only_tests)} modules are built only by wasm-tests, {len(programs)} of them '
-               f'test programs; {required} ctest entries require the fixture')
+               f'test programs; {required} ctest entries require the fixture; {SMALL} builds '
+               f"{len(added)} of the modules and schemas ({' '.join(sorted(added))}) and the "
+               f'test packages '
+               f"{' '.join(SMALL_PACKAGES)}; {small_required} ctest entries require its fixture")
     return found, summary
 
 
@@ -199,7 +347,9 @@ def check(build, ninja, ctest):
         return 1
     inner_tests = inputs(ninja, FIXTURE, inner)
     found, summary = findings(build, source, inner_all, inner_tests, outer_all,
-                              json.loads('\n'.join(listed))['tests'])
+                              json.loads('\n'.join(listed))['tests'],
+                              inputs(ninja, SMALL, inner), inputs(ninja, FIXTURE, build),
+                              inputs(ninja, SMALL, build))
     for line in found:
         print(line)
     if found:
@@ -220,21 +370,44 @@ def self_test():
                 'libraries/psibase/libpsitestlib.a', '/opt/sdk/tests/crt1.o',
                 '/b/MockTransact.wasm', '/s/packages/psibase_tests/src/MockTransact.cpp',
                 'packages/psibase_tests/CMakeFiles/MockTransact.dir/src/MockTransact.cpp.obj']
-    good_tests = good_all + ['/b/Accounts-test.wasm', '/b/Nest.wasm', '/b/Nest-schema.json',
-                             'packages/psibase_tests/CMakeFiles/Nest.dir/src/Nest.cpp.obj',
-                             '/s/packages/psibase_tests/src/Nest.cpp']
+    small = ['/b/WSEcho.wasm', '/b/WSEcho-schema.json', '/b/MarkedOutletWriter.wasm',
+             'packages/psibase_tests/CMakeFiles/WSEcho.dir/src/WSEcho.cpp.obj',
+             'packages/psibase_tests/WSEcho-schema-gen.wasm',
+             '/s/packages/psibase_tests/src/MarkedOutletWriter.cpp']
+    good_small = good_all + small
+    good_tests = good_small + ['/b/Accounts-test.wasm', '/b/Nest.wasm', '/b/Nest-schema.json',
+                               'packages/psibase_tests/CMakeFiles/Nest.dir/src/Nest.cpp.obj',
+                               '/s/packages/psibase_tests/src/Nest.cpp']
     good_outer = ['Accounts.wasm', 'share/psibase/packages/Accounts.psi', '/s/CMakeLists.txt']
+    good_outer_small = good_outer + ['WSEcho.wasm', 'WSEcho-schema.json',
+                                     'test-packages/WSEcho.psi', 'wasm-node-tests-step',
+                                     'CMakeFiles/wasm-node-tests-step']
+    good_outer_tests = good_outer_small + ['Nest.wasm', 'test-packages/Nest.psi',
+                                           'test-packages/index.json', 'wasm-tests-step',
+                                           'CMakeFiles/wasm-tests-step']
     good_entries = [
         entry('build-wasm-tests', ['cmake', '--build', '/b'], FIXTURES_SETUP=[FIXTURE]),
         entry('t-Accounts-test', ['/b/psitest', '-v', 'Accounts-test.wasm', '-s'],
               FIXTURES_REQUIRED=[FIXTURE]),
         entry('rs-test-X', ['cargo-psibase', 'test'], FIXTURES_REQUIRED=['other']),
         entry('unit', ['python3', 'x.py']),
+        entry('build-wasm-node-tests', ['cmake', '--build', '/b'], FIXTURES_SETUP=[SMALL]),
+        entry('rust-node-capture-modules', ['python3', 'ci.py', 'modules'],
+              FIXTURES_SETUP=['rust-node-capture'], FIXTURES_REQUIRED=[SMALL]),
+        entry('rust-node-crates', ['cargo', 'test'],
+              FIXTURES_REQUIRED=['rust-node-capture', SMALL]),
     ]
 
     def run(inner_all=good_all, inner_tests=good_tests, outer_all=good_outer,
-            entries=good_entries):
-        return findings(build, source, inner_all, inner_tests, outer_all, entries)[0]
+            entries=good_entries, inner_small=good_small, outer_tests=good_outer_tests,
+            outer_small=good_outer_small):
+        return findings(build, source, inner_all, inner_tests, outer_all, entries,
+                        inner_small, outer_tests, outer_small)[0]
+
+    def entries_with(name, **properties):
+        """The entries, one of them given other properties."""
+        return [entry(name, e['command'], **properties) if e['name'] == name else e
+                for e in good_entries]
 
     cases = [
         ('a tree as it should be', run(), 0, ''),
@@ -252,13 +425,15 @@ def self_test():
          1, 'XKeysCaller-schema-gen.wasm'),
         ('a folder named tests above the build is nobody', run(
             inner_all=good_all + ['/elsewhere/tests/other/x.cpp']), 0, ''),
-        ('the service that stays is no longer built by all', run(inner_all=good_all[:6]), 1,
+        ('the service that stays is no longer built by all',
+         run(inner_all=good_all[:6], inner_small=good_all[:6] + small), 1,
          'MockTransact is named as a test service the default build builds'),
         ('a service beside the one that stays is not excused', run(inner_all=good_all + [
             'packages/psibase_tests/CMakeFiles/MockTransactOther.dir/src/x.cpp.obj']), 1,
          'MockTransactOther.dir'),
-        ('no target wasm-tests', run(inner_tests=None), 2, 'has no target wasm-tests'),
-        ('wasm-tests builds no test program', run(inner_tests=good_all), 1,
+        # (and then nothing of the small target is built by it: three findings more)
+        ('no target wasm-tests', run(inner_tests=None), 5, 'has no target wasm-tests'),
+        ('wasm-tests builds no test program', run(inner_tests=good_small), 1,
          'builds no test program'),
         ('a test package in the main all', run(
             outer_all=good_outer + ['test-packages/Nest.psi']), 1, "test package's"),
@@ -277,6 +452,86 @@ def self_test():
         ('no setup entry', run(entries=good_entries[1:]), 1, 'has 0 setup entries'),
         ('two setup entries', run(entries=good_entries + [good_entries[0]]), 1,
          'has 2 setup entries'),
+        ('no target wasm-node-tests in the wasm project', run(inner_small=None), 1,
+         f'the wasm project has no target {SMALL}'),
+        ('the small target builds every test: it depends on wasm-tests',
+         run(inner_small=good_tests), 1, 'more: Accounts-test.wasm Nest-schema.json Nest.wasm'),
+        ('the small target builds one module more', run(inner_small=good_small + ['/b/Nest.wasm']),
+         1, 'more: Nest.wasm'),
+        ('the small target builds one schema more',
+         run(inner_small=good_small + ['/b/Nest-schema.json']), 1,
+         'is for exactly 3 (MarkedOutletWriter.wasm WSEcho-schema.json WSEcho.wasm); more: Nest-s'),
+        ('the small target lacks its schema', run(
+            inner_small=[line for line in good_small if 'WSEcho-schema.json' not in line]), 1,
+         'missing: WSEcho-schema.json'),
+        ('a schema of the small target that wasm-tests does not build', run(
+            inner_tests=[line for line in good_tests if 'WSEcho-schema.json' not in line]),
+         1, f'WSEcho-schema.json is built by the target {SMALL} and not by {FIXTURE}'),
+        ('the schema of the small target in the default build',
+         run(inner_all=good_all + ['/b/WSEcho-schema.json']), 1,
+         'WSEcho-schema.json is for the target wasm-node-tests, and the default build builds it'),
+        ('the small target lacks one of its modules', run(inner_small=good_small[:-4] + small[:2]),
+         1, 'missing: MarkedOutletWriter.wasm'),
+        ('a module of the small target that wasm-tests does not build', run(
+            inner_tests=[line for line in good_tests if 'MarkedOutletWriter.wasm' not in line]),
+         1, f'MarkedOutletWriter.wasm is built by the target {SMALL} and not by {FIXTURE}'),
+        ('a module of the small target in the default build',
+         run(inner_all=good_all + ['/b/WSEcho.wasm']), 1,
+         'WSEcho.wasm is for the target wasm-node-tests, and the default build builds it'),
+        ('no target wasm-node-tests in the main project', run(outer_small=None), 1,
+         f'the main project has no target {SMALL}'),
+        ('the main small target builds another test package',
+         run(outer_small=good_outer_small + ['test-packages/Nest.psi']), 1,
+         'builds the test packages Nest.psi WSEcho.psi'),
+        ('the main small target does not build its package', run(
+            outer_small=[line for line in good_outer_small if not line.endswith('.psi')]), 1,
+         'builds the test packages none'),
+        ('the main small target takes in a module of the other tests',
+         run(outer_small=good_outer_small + ['Nest.wasm']), 1, 'is Nest.wasm, which only'),
+        ('the main small target takes in a schema of the other tests',
+         run(outer_small=good_outer_small + ['Nest-schema.json']), 1,
+         'is Nest-schema.json, which only'),
+        ('the main small target asks for the step of every test',
+         run(outer_small=good_outer_small + ['CMakeFiles/wasm-tests-step']), 1,
+         'asks for the step wasm-tests-step'),
+        ('the main small target does not ask for its own step', run(
+            outer_small=[line for line in good_outer_small if 'step' not in line]), 1,
+         'does not ask for the step wasm-node-tests-step'),
+        ('the step of every test is not to be seen in the main wasm-tests', run(
+            outer_tests=[line for line in good_outer_tests if 'wasm-tests-step' not in line]),
+         1, 'cannot be told'),
+        ('the small fixture has no setup entry', run(
+            entries=[e for e in good_entries if e['name'] != 'build-wasm-node-tests']), 1,
+         f'the fixture {SMALL} has 0 setup entries'),
+        ('the small fixture has two setup entries', run(entries=good_entries + [good_entries[4]]),
+         1, f'the fixture {SMALL} has 2 setup entries'),
+        ('an entry requires both fixtures', run(entries=good_entries + [
+            entry('both', ['python3', 'x.py'], FIXTURES_REQUIRED=[SMALL, FIXTURE])]), 1,
+         'both requires both fixtures'),
+        ("the Rust node's crate tests require every test", run(entries=entries_with(
+            'rust-node-crates', FIXTURES_REQUIRED=['rust-node-capture', FIXTURE])), 1,
+         f'the fixture {FIXTURE} is required by rust-node-crates'),
+        ("the Rust node's crate tests come to every test through a setup entry",
+         run(entries=entries_with('rust-node-capture-modules',
+                                  FIXTURES_SETUP=['rust-node-capture'],
+                                  FIXTURES_REQUIRED=[FIXTURE])), 1,
+         'is required by rust-node-capture-modules through rust-node-crates'),
+        ("no entry of the Rust node's crate tests", run(
+            entries=[e for e in good_entries if e['name'] != 'rust-node-crates']), 1,
+         'there is no ctest entry rust-node-crates'),
+        ('fixtures that require each other end the search', run(entries=entries_with(
+            'rust-node-crates', FIXTURES_REQUIRED=['rust-node-capture', SMALL, 'A']) + [
+            entry('a', ['x'], FIXTURES_SETUP=['A'], FIXTURES_REQUIRED=['B']),
+            entry('b', ['x'], FIXTURES_SETUP=['B'], FIXTURES_REQUIRED=['A'])]), 0, ''),
+        ('an entry that names a module of the small target has its fixture', run(
+            entries=good_entries + [entry('echo', ['python3', 'run.py', '/b/WSEcho.wasm'],
+                                          FIXTURES_REQUIRED=[SMALL])]), 0, ''),
+        ('an entry that names a module of the small target has no fixture', run(
+            entries=good_entries + [entry('echo', ['python3', 'run.py', '/b/WSEcho.wasm'])]),
+         1, 'echo runs WSEcho.wasm'),
+        ('an entry that names a module of the other tests has only the small fixture', run(
+            entries=good_entries + [entry('nest', ['python3', 'run.py', '/b/Nest.wasm'],
+                                          FIXTURES_REQUIRED=[SMALL])]), 1, 'nest runs Nest.wasm'),
     ]
     quoted = [("'/b/a b/x.wasm'", '/b/a b/x.wasm'), ("'/b/it'\\''s/x'", "/b/it's/x"),
               ('/b/x.wasm', '/b/x.wasm')]

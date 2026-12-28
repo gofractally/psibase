@@ -79,8 +79,15 @@ endfunction()
 # rust/CMakeLists.txt). By hand, in the main build directory:
 #   cmake --build . --target wasm-tests
 #
+# wasm-node-tests is a few of them: the test services that the Rust node's
+# own crate tests read (rust/CMakeLists.txt, rust-node-crates; the services
+# are named in packages/CMakeLists.txt). Those tests run no test program,
+# and their fixture, wasm-node-tests, builds no more than these. Each of
+# them is built by wasm-tests as well.
+#
 # wasm_test_only(<target>...): the targets leave `all` and join wasm-tests.
 add_custom_target(wasm-tests)
+add_custom_target(wasm-node-tests)
 function(wasm_test_only)
     set_target_properties(${ARGN} PROPERTIES EXCLUDE_FROM_ALL ON)
     add_dependencies(wasm-tests ${ARGN})
