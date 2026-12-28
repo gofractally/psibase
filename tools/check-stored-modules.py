@@ -116,6 +116,8 @@ TABLE = [
      'auth-any-service.wasm', []),
     ('auth-delg-service', 'packages/system/AuthDelegate/service-rs/Cargo.toml',
      'auth-delg-service.wasm', []),
+    ('auth-dyn-service', 'packages/system/AuthDyn/service/Cargo.toml',
+     'auth-dyn.wasm', []),
     ('auth-multi-service', 'packages/system/MultiAuth/service/Cargo.toml',
      'auth-multi.wasm', []),
     ('auth-none-service', 'packages/system/AuthNone/service-rs/Cargo.toml',
