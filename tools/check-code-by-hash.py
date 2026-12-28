@@ -681,7 +681,6 @@ LISTED = together(
         libraries/psibase/native/tests/ExecutionMemoriesTests.cpp
         libraries/psibase/native/tests/PsizamTests.cpp
         libraries/psibase/native/tests/StorageTimeoutTests.cpp
-        packages/system/Db/test/StoredRowVectors.hpp
         packages/system/Producers/src/Producers.cpp
         programs/snapshot/LightValidator.hpp
         programs/snapshot/create-snapshot.cpp
