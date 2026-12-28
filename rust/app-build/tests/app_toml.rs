@@ -833,11 +833,23 @@ mod refused_descriptions {
         );
     }
 
+    /// (Not refused any more: the app's own sentence for a dependency
+    /// the build writes stands in place of the build's.)
     #[test]
     fn a_dependency_the_build_writes_itself() {
+        let app = taken("written-twice", "account = \"x\"\n[service]\n[dependencies]\ntokens = \"it moves tokens\"\nsetcode = \"sets the code\"\n", &[CRATE]);
+        let needs: Vec<(&str, &str, bool)> = app
+            .dependencies
+            .iter()
+            .map(|d| (d.account.as_str(), d.reason.as_str(), d.by_build))
+            .collect();
         assert_eq!(
-            refused("written-twice", "account = \"x\"\n[service]\n[dependencies]\ntokens = \"it moves tokens\"\nsetcode = \"sets the code\"\n", &[CRATE]),
-            "app.toml line 5: [dependencies] names `setcode`, which the build writes itself for this app. Take the line out"
+            needs,
+            [
+                ("ipfs", "keeps the app's folder", true),
+                ("setcode", "sets the code", false),
+                ("tokens", "it moves tokens", false)
+            ]
         );
     }
 
