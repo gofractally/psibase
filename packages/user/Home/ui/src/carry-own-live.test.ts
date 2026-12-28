@@ -58,7 +58,7 @@ describe("the dock's own live query of an app's plugin", () => {
         expect(new Set(posted.slice(1).map((m) => m.id)).size).toBe(3);
         // (The dock's own plugin: no view is named, as for its questions.)
         carry.live("home", QUERY, a.onItem, a.onEnd);
-        expect(posted.find((m) => m.channel === "dock/home")).toEqual({ type: REQUEST, channel: "dock/home", action: "open" });
+        expect(posted.find((m) => m.channel === "dock/home")).toEqual({ type: REQUEST, channel: "dock/home", action: "open", packed: true });
         carry.forgetOwn();
         await asked;
     });
@@ -252,7 +252,7 @@ describe("the dock's own live query of an app's plugin", () => {
         // (The page's own host says its state on the dock's channel to its OWN plugin: opened by listening, once, with nothing asked and no view named.)
         carry.listen("home");
         carry.listen("home");
-        expect(posted).toEqual([{ type: REQUEST, channel: "dock/home", action: "open" }]);
+        expect(posted).toEqual([{ type: REQUEST, channel: "dock/home", action: "open", packed: true }]);
         carry.live("vserver", QUERY, a.onItem, a.onEnd);
         carry.back(back("dock/home", state(0)));
         carry.back(back("dock/home", state(4)));

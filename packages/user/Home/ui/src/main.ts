@@ -105,12 +105,15 @@ import { allowStep, domainOf, hasLine, hostOf, linesKept, linesOf, ownHosts, pre
 import { brand } from "./brand";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
+import { directApps } from "./direct-apps";
+import { directAccount, directLink, withDirect } from "./direct-installs";
+import { removeApp as withoutApp } from "./launcher-layout";
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
 
 /**
  * What each of the network's own apps is called: the one list every client reads (the landing page, the Terminal
  * and clpsi read the same file), so a person reads the same name everywhere. IT PUTS NOTHING IN A DOCK: the app
- * store alone says which apps are an account's. It names a pre-added app that has no listing yet (`dockOf`).
+ * store supplies pre-added apps with no listing yet (`dockOf`).
  */
 const CANDIDATES: readonly Named[] = appsOf(names);
 type App = DockApp;
@@ -132,7 +135,13 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const stored = read(localStorage.getItem(STORE_KEY));
 const save = () => {
     try {
-        localStorage.setItem(STORE_KEY, JSON.stringify(stored));
+        const desks = { ...stored.desks };
+        if (who && direct) {
+            const open = desk.open.filter(app => !isPrivateOnly(app));
+            const routes = Object.fromEntries(Object.entries(desk.routes).filter(([app]) => !isPrivateOnly(app)));
+            desks[who] = { ...desk, open, routes };
+        }
+        localStorage.setItem(STORE_KEY, JSON.stringify({ ...stored, desks }));
     } catch {
         // Not kept.
     }
@@ -202,12 +211,11 @@ let roleSaid = "";
 let welcomeKnown: WelcomeKnown = "decided";
 /** "<A> opened <B>": the dock's notice under the bar while an app another app's page brought forward is in front (opened.ts). */
 let openedBy: Opened | undefined;
-/**
- * THE DOCK'S APPS: the account's own, as the app store has them on chain (the apps the network pre-adds for
- * everybody, less those the account removed, then those it added: README, decision 36). ON A NETWORK THAT HAS THE
- * STORE THE STORE ALONE SAYS: nothing else puts an app in the dock or lets one be opened.
- * (apps.txt gives only the NAME of a pre-added app that has no listing yet: `dockOf`.)
- */
+let storeApps: App[] = [];
+let direct: ReturnType<typeof directApps> | undefined;
+const isDirect = (app: string) => direct?.accounts().includes(app) === true;
+const isPrivateOnly = (app: string) => isDirect(app) && !storeApps.some(row => row.app === app);
+const mergeApps = () => { apps = withDirect(storeApps, direct?.accounts() ?? []); };
 let apps: App[] = [];
 /** Whether the account's apps are known (an empty list is then "none", not "not known yet"). */
 let appsRead = false;
@@ -877,7 +885,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
     // asked for waits for the store's answer and is shown through here again, by the list as it is now: `known`.)
-    if (!appsRead || waitsForStore(app, dockRead)) {
+    if (!isDirect(app) && (!appsRead || waitsForStore(app, dockRead))) {
         pending = { app, path, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) };
         // (The list is drawn already, from the device's copy: the landing page is not flashed under an app's address.)
         return void (appsRead && draw());
@@ -1125,7 +1133,7 @@ const mark = (name: string, label: string, cls = "mark") => {
     const letter = () => {
         let hue = 0;
         for (const c of name) hue = (hue * 31 + c.charCodeAt(0)) % 360;
-        const made = el("span", { class: cls, "aria-hidden": "true" }, label.charAt(0).toUpperCase());
+        const made = el("span", { class: cls, "aria-hidden": "true" }, label.replace(/^@/, "").charAt(0).toUpperCase());
         made.style.setProperty("--h", String(hue));
         return made;
     };
@@ -1182,6 +1190,7 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         const lines = signedSwitches.now();
         const named = (app: string) => ({ name: backgroundApp(app).name, mark: mark(app, appOf(app)?.name ?? app) });
         const rows = [
+            ...(direct?.rows(el, location.host) ?? []),
             ...reachRows(),
             ...mediaRows(),
             ...askRows(),
@@ -1557,7 +1566,7 @@ const dropOnTop = (gone: (app: string) => boolean) => {
  * it. IF IT WAS IN FRONT the person is where an address naming it would bring them now: through `show`, so the
  * store's page of it (or the dock's plain line).
  */
-const dropGone = () => {
+const dropGone = (privateChange = false) => {
     const front = active && !mayShow(active) ? { app: active, path: desk.routes[active] } : undefined;
     const gone = leftTheList(desk, frames.keys(), mayShow);
     if (!gone.length && !front) return;
@@ -1569,6 +1578,10 @@ const dropGone = () => {
         active = undefined;
         // (A page of the network's own that did not come up, `slotIs`: it was framed without being in the list, so
         // the line over its page in the store does not say that it left the list. arrive.ts `Carried`, "silent".)
+        if (privateChange) {
+            history.replaceState(null, "", "/");
+            return showDesktop(false);
+        }
         show(front.app, front.path, false, undefined, silentOwn.has(front.app) ? "silent" : "removed");
     }
 };
@@ -1624,10 +1637,51 @@ const whenDockRead = (then: () => void) => {
     dockThen.push(then);
     watchDock();
 };
-/** What the store said of the account's apps is taken: the dock's list is that. */
+const forgetDirect = () => {
+    if (!direct) return;
+    desk.open = desk.open.filter(app => !isPrivateOnly(app));
+    for (const app of Object.keys(desk.routes)) if (isPrivateOnly(app)) delete desk.routes[app];
+    direct = undefined;
+    mergeApps();
+};
+
+const connectDirect = () => {
+    if (!who || !carry || who !== device || apart !== undefined || rolePath.length || roleLeft) return forgetDirect();
+    if (direct) return;
+    const as = who;
+    const mine: ReturnType<typeof directApps> = directApps({
+        account: as,
+        bridge: carry,
+        current: () => direct === mine && who === as && device === as && !rolePath.length && !roleLeft && apart === undefined,
+        exists: async app => (await roles.authServiceOf(app)) !== undefined,
+        changed() {
+            mergeApps();
+            if (mine.accounts().length) appsRead = true;
+            dropGone(true);
+            peer.sync();
+            drawDesktop();
+            draw();
+            const request = pending;
+            if (request && isDirect(request.app)) {
+                pending = undefined;
+                if (!request.asker || active === request.asker) show(request.app, request.path, request.push, request.asker, request.how);
+            }
+        },
+        draw: () => { if (settingsPage.up) settingsUi.draw(); },
+        open: app => { if (isDirect(app)) show(app, "/", true, undefined, "pressed"); },
+        navigate: link => {
+            history.pushState(null, "", link);
+            showDesktop(false);
+        },
+    });
+    direct = mine;
+    void mine.load();
+};
+
 const dockSaid = (cards: StoreCard[]) => {
     noteCards(cards);
-    apps = dockOf(cards, CANDIDATES, who ?? "");
+    storeApps = dockOf(cards, CANDIDATES, who ?? "");
+    mergeApps();
     dockRead = true;
     dropGone();
     // (The account's apps are known: the dock is present for those that may reach it while closed.)
@@ -1636,7 +1690,7 @@ const dockSaid = (cards: StoreCard[]) => {
     if (refused && (mayShow(refused.app) || !mayShow(refused.askerApp))) refused = undefined;
     dropAsks();
     try {
-        if (who) localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), who, apps));
+        if (who) localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), who, storeApps));
     } catch {
         // Not kept.
     }
@@ -1834,6 +1888,7 @@ const drawLauncher = () => {
         },
         onRemove: async (app) => {
             if (who !== as || !carry) return false;
+            if (direct && isDirect(app)) return direct.remove(app);
             const removed = await hooks.removeApp(app);
             // (Applied: the store answers the account's apps again by itself, `watchDock`. Not applied: the icon comes back.)
             if (removed.state !== "applied") console.warn("home: the app store did not remove the app:", removed.refused);
@@ -1842,6 +1897,7 @@ const drawLauncher = () => {
         onKeep: (layout) => {
             if (who !== as) return;
             launcherKept += 1;
+            for (const app of direct?.accounts() ?? []) if (isPrivateOnly(app)) layout = withoutApp(layout, app);
             putSettings({ launcher: layout });
         },
     });
@@ -1865,6 +1921,8 @@ const drawDesktop = () => {
         const cant = stray.kind === "unasked" && !stray.again && !link.dark(STORE_APP);
         $("lead").replaceChildren(
             cant ? el("span", { id: "stray" }, el("span", { class: "dot notice", "aria-hidden": "true" }), el("b", {}, stray.app), ` · ${CANT.store} `) : el("span", { id: "stray" }, words.line),
+            ...(direct && directAccount(stray.app) && stray.kind !== "none"
+                ? [el("a", { class: "press quiet", href: directLink(location.origin, stray.app) }, "Review in Home")] : []),
             ...(!words.press
                 ? []
                 : words.opens
@@ -2418,7 +2476,10 @@ const onHostState = (app: string, status: string, session: number | undefined) =
     if (!changed) return;
     if (changed === "back") {
         // (The page's own host: the Roles section is read again, as it is when the account's panel is opened.)
-        if (app === DOCK_APP) readRoles();
+        if (app === DOCK_APP) {
+            readRoles();
+            void direct?.load();
+        }
         if (app === FUEL_APP && fuelAgain) {
             fuelCant = undefined;
             fuelAgain();
@@ -2726,6 +2787,7 @@ const tellPreferences = () => {
 
 /** The account changed (or nobody is signed in): its settings, and its preferences in front for every page. */
 const takeSettings = () => {
+    connectDirect();
     // (A question about a host was for the account that is gone: it goes with it, held or not.)
     if (questionStep(hostWanted, { account: true }) === "go") dropHost();
     settings = undefined;
@@ -4059,7 +4121,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             }
             // (Its own icon, where its page carries one: shown from now on, and kept.)
             const icon = (m as { icon?: unknown }).icon;
-            if (isIcon(icon) && icons[app] !== icon) {
+            if (!isPrivateOnly(app) && isIcon(icon) && icons[app] !== icon) {
                 icons[app] = icon;
                 try {
                     localStorage.setItem(ICONS_KEY, JSON.stringify(icons));
@@ -5191,6 +5253,8 @@ const start = (account_: string | null) => {
     pending = undefined;
     carried = undefined;
     // (The dock's list is the account's own: nothing of the last account's stays.)
+    forgetDirect();
+    storeApps = [];
     apps = [];
     appsRead = false;
     dockRead = false;
@@ -5273,10 +5337,13 @@ const start = (account_: string | null) => {
         if (at) show(at.app, at.path, false);
         return;
     }
+    const firstChannel = !carry;
     carry ??= startCarrier(originOf("supervisor", here), {
         deviceSync(status) {
             if (who && status.user !== who) return;
+            const unlocked = deviceStatus?.phase === "locked" && status.phase !== "locked";
             deviceStatus = status;
+            if (unlocked) void direct?.load();
             panelHolds.me.draw();
         },
         tell: (id, message, transfer) => {
@@ -5325,6 +5392,7 @@ const start = (account_: string | null) => {
     });
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, its
     // balance moved, it added or removed an app, its contacts changed - comes with what is watched: hooks-live.ts.)
+    if (firstChannel) carry.on(DOCK_APP, "installs_changed", () => void direct?.load());
     hooks.connect(carry);
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
     if (rolePath.length) {
@@ -5357,10 +5425,10 @@ const start = (account_: string | null) => {
     let settled = false;
     const known = () => {
         if (who !== as) return;
-        // THE STORE ALONE SAYS WHICH APPS ARE THE ACCOUNT'S. It is asked now. Until it answers, the dock goes by the
+        // Until the store answers, the dock presents its regular apps from the
         // device's copy of its last answer for this account, so that a visit after the first is not held up; on a
         // first visit nothing is known yet, and what the address asked for waits for the answer (`whenDockRead` comes
-        // back here). Nothing else stands in for the store.
+        // back here). Direct installs are read and verified separately.
         if (!dockRead) {
             const kept = who ? keptDock(localStorage.getItem(DOCK_KEY), who) : undefined;
             if (!storeAsked) {
@@ -5369,7 +5437,8 @@ const start = (account_: string | null) => {
                 readStore();
             }
             if (!kept) return void drawDesktop();
-            apps = kept;
+            storeApps = kept;
+            mergeApps();
         }
         // (What waited for the store's answer, `show`: shown now, by the list the store just gave.)
         const waited = dockRead ? pending : undefined;
@@ -5471,9 +5540,11 @@ const onDevice = (user: string) => {
         // (The supervisor's frame is this account's: the account's settings file can be read now, and the dock is
         // present at the node's introducer for the apps that may reach the account.)
         if (syncedAt === 0) syncSettings();
-        peer.sync();
-        if (apart === undefined) return;
+        const partedBefore = apart !== undefined;
         apart = undefined;
+        connectDirect();
+        peer.sync();
+        if (!partedBefore) return;
         drawDesktop();
         watchFigures();
         return active ? show(active, undefined, false) : draw();
@@ -5482,6 +5553,7 @@ const onDevice = (user: string) => {
     if (apart === user || settling) return;
     const at = active ? { app: active, path: desk.routes[active] } : undefined;
     const asked = who;
+    forgetDirect();
     // (This device's supervisor is not the dock's account's: the dock holds no connection as it.)
     peer.reset();
     unloadAll();

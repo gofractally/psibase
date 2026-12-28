@@ -7,6 +7,26 @@ frame under its one bar. With no app in front it shows its own landing page
 through its welcome (decisions 21 and 22). gofractally/psibase#2444. What an app's page must do
 to run here is in `../Supervisor/DOCK-APPS.md`.
 
+## Add a deployed app by account
+
+In Settings → Apps, enter an app account and select **Review**. Check the
+network and account, then choose **Add**. Home checks that the account
+exists. It does not verify the app’s contents or grant permissions.
+**Open** starts the app through the usual Home frame. **Copy link** shares
+`https://home.<network>/#settings/apps/install/<account>` with the account
+name in the fragment. The link opens review. It carries no sender identity.
+
+Home merges these shortcuts with the App Store list, showing one tile per
+account. A shortcut survives removal of a listing. Removing the shortcut
+leaves any separate store installation and existing app data in place.
+
+The Home client plugin saves a Vault-sealed list of up to 128 shortcuts in
+`shared/v1/DirectInstalls` for the signed-in account on this network.
+The list uses the same-account device sync path. A concurrent write to
+the same database forces a reload. Concurrent edits on disconnected
+devices resolve as one row. Acting as a role hides the personal list.
+Adding or removing a shortcut sends no App Store action.
+
 ## What it is
 
 | Part | Where |
@@ -863,11 +883,10 @@ Each with the alternative that was not taken.
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).
 
-36. **Which apps are in a dock is the app store's answer, and the landing
-    page is the store's front** (2026-12-11; the owner: "the app store is
-    what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
-    apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
-    `appstore`'s `my_apps` for the account: the apps the network pre-adds
+36. **The store supplies discovery and its own app list.** Home merges
+    that list with the separately sealed shortcuts described above.
+    `ui/src/store.ts` and the store section of `main.ts` use
+    `appstore`'s `my_apps` for the account, including network defaults
     plus the ones the account added, in the account's order, each with the
     name and picture of its listing. It is asked on the store's own
     channel (`carry.ask("appstore", "my_apps")`, decision 17: the dock
@@ -886,14 +905,9 @@ Each with the alternative that was not taken.
     so a gated network needs no exception. A picture that fails is the
     app's letter. AN APP THAT IS PRE-ADDED BUT NOT LISTED (today: the apps
     whose site is still in Sites) is in the dock by its account, named
-    from the network's `apps.txt`. WITH THE STORE ON A NETWORK THE STORE
-    ALONE DECIDES: `apps.txt` only names things, it puts nothing in a
-    dock. THE DOCK ASSUMES THE STORE: a network without the AppStore
-    package has an empty dock and a line saying the store is waited for.
-    AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
-    added it (the store is asked about that one account, once); it is in
-    no list until it is added. An account the store does not list gets
-    the line and the link to a tab of its own, as before. The search
+    from the network's `apps.txt`. This file only names apps.
+    Shortcuts added by account work independently of the store. Links
+    to other apps follow the checks described below. The search
     field looks in both parts and says `No app matches "..."` once, when
     neither has it.
     The worker (decision 29) keeps none of this: `/proxy/...` and the
@@ -2058,7 +2072,7 @@ refused the browser nothing.
 
 The walk's asking app stands at an account of its own, `shop7walk`, which
 the walk makes: it stores the app's folder in that account's files, lists
-it in the App Store as the account (the dock shows only listed apps), and
+it in the App Store as the account, and
 pre-adds it while it runs. Any chain with the App Store will do.
 
 ```sh

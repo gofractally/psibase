@@ -1,6 +1,6 @@
 [package]
 name = "home-client-api"
-description = "The interface of the dock's client plugin: the dock's one settings file in the user's own files"
+description = "Interface to the Home client plugin for preferences and private app shortcuts"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

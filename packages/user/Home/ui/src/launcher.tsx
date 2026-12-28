@@ -898,7 +898,7 @@ export function Mark({ app }: { app: LauncherApp }) {
     if (app.icon && failed !== app.icon) return <img className="mark icon" alt="" aria-hidden="true" draggable={false} src={app.icon} onError={() => setFailed(app.icon)} />;
     return (
         <span className="mark" aria-hidden="true" style={{ "--h": hueOf(app.app) } as CSSProperties}>
-            {app.name.charAt(0).toUpperCase()}
+            {app.name.replace(/^@/, "").charAt(0).toUpperCase()}
         </span>
     );
 }

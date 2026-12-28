@@ -246,6 +246,7 @@ export interface Carrier {
      * the dock's code never named. (A live query, `live`, only reads too.)
      */
     ask(app: string, method: string, args?: object): Promise<unknown>;
+    askHome(method: string, args: Uint8Array): Promise<Uint8Array>;
     /**
      * WHAT THE PERSON DOES IN THE DOCK'S OWN UI, done by `app`'s client plugin: `ask`, WITH THE WORD THAT A PRESS OF
      * THE PERSON IS BEHIND IT (`intent: true`). The supervisor then takes the call as it takes that app's own page's:
@@ -281,6 +282,7 @@ export interface Carrier {
      * with a `SealError`.
      */
     seal(action: "seal" | "unseal", name: string, data: string, as: string): Promise<string>;
+    sealBytes(action: "seal" | "unseal", name: string, data: Uint8Array, as: string): Promise<Uint8Array>;
     /**
      * THE SUPERVISOR'S LIST OF OUTSIDE HOSTS, for `app`, read or changed by the dock (Supervisor OUTSIDE-HOSTS.md,
      * "The dock's three actions"): on the dock's own channel `dock/<app>`, which no page's channel can be named.
@@ -772,7 +774,7 @@ export const carrier = (deps: {
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
     type Own = {
         app: string;
-        waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>;
+        waiting: Map<number, { packed: boolean; resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>;
         /** The live queries open on it, by the id each was asked with (the ids of `ask`: one sequence). */
         lives: Map<number, { onItem(item: LiveItem): void; onEnd(reason?: string): void }>;
         session: number | undefined;
@@ -790,7 +792,7 @@ export const carrier = (deps: {
             asks.set(channel, (of = { app, waiting: new Map(), lives: new Map(), session: undefined, said: undefined }));
             // (The dock's own plugin: this page IS that app's page, by its origin. A channel that named `home` as a
             // view would be the dock speaking for an app, and the dock has no app's page to speak for there.)
-            deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? {} : { view: app }) });
+            deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? { packed: true } : { view: app }) });
         }
         return { channel, of };
     };
@@ -799,7 +801,7 @@ export const carrier = (deps: {
      * said to the supervisor as `intent: true`; without the word the call only reads there (`ask`). The word is
      * posted HERE and nowhere else.
      */
-    const asked = (app: string, method: string, args: object | undefined, pressed: boolean): Promise<unknown> =>
+    const asked = (app: string, method: string, args: object | undefined, pressed: boolean, packed?: Uint8Array): Promise<unknown> =>
         new Promise((resolve, reject) => {
             if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
             const { channel, of } = ownChannel(app);
@@ -809,8 +811,8 @@ export const carrier = (deps: {
                 mine.waiting.delete(id);
                 reject(new Error("no answer"));
             }, ASK_WAIT_MS);
-            of.waiting.set(id, { resolve, reject, timer });
-            deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}) });
+            of.waiting.set(id, { resolve, reject, timer, packed: !!packed });
+            deps.post({ type: REQUEST, channel, action: "call", id, method, args: packed ?? JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}) });
         });
     /** Every live query open on a channel of the dock's own is over: each is told once, and none is open any more. */
     const endLives = (of: Own, why: string) => {
@@ -827,7 +829,24 @@ export const carrier = (deps: {
     };
     /** What the dock asked of the supervisor's list of outside hosts, by id (the ids of `ask`: one sequence, so that none meets a call's on the same channel). */
     const outsideWaits = new Map<number, { channel: string; resolve(answer: OutsideAnswer): void; timer: ReturnType<typeof setTimeout> }>();
-    const sealing = new Map<number, { resolve(data: string): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    const sealing = new Map<number, { resolve(data: string | Uint8Array): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    const sendSeal = <T extends string | Uint8Array>(action: "seal" | "unseal", name: string, data: T, as: string): Promise<T> =>
+        new Promise((resolve, reject) => {
+            own();
+            const id = ++sealId;
+            const timer = setTimeout(() => {
+                sealing.delete(id);
+                reject(new SealError("unavailable", "no answer"));
+            }, ASK_WAIT_MS * 2);
+            sealing.set(id, {
+                resolve(answer) {
+                    if (typeof answer !== typeof data) return reject(new SealError("unavailable", "unexpected format"));
+                    resolve(answer as T);
+                },
+                reject, timer,
+            });
+            deps.post({ type: REQUEST, channel: OWN, action, id, name, data, as });
+        });
     let sealId = 100;
     const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     const rowing = new Map<number, { resolve(rows: KeyRow[]): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
@@ -885,18 +904,8 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel: OWN, action: "intro-ticket", id, as, ...(provider === undefined ? {} : { provider }) });
             });
         },
-        seal(action, name, data, as) {
-            return new Promise((resolve, reject) => {
-                own();
-                const id = ++sealId;
-                const timer = setTimeout(() => {
-                    sealing.delete(id);
-                    reject(new SealError("unavailable", "no answer"));
-                }, ASK_WAIT_MS * 2);
-                sealing.set(id, { resolve, reject, timer });
-                deps.post({ type: REQUEST, channel: OWN, action, id, name, data, as });
-            });
-        },
+        seal: sendSeal,
+        sealBytes: sendSeal,
         backgroundHeard(onEvent) {
             backgroundTold.add(onEvent);
             return () => void backgroundTold.delete(onEvent);
@@ -1057,6 +1066,11 @@ export const carrier = (deps: {
                 const named = line ? { app, via: line.via, host: line.host } : {};
                 deps.post({ type: REQUEST, channel, action, id, ...named, ...(action === "outside-add" && line ? { asked: { ...named, shown_ms: line.shown_ms ?? 0 } } : {}) });
             });
+        },
+        async askHome(method, args) {
+            const value = await asked(DOCK, method, undefined, false, args);
+            if (!(value instanceof Uint8Array)) throw new Error("missing packed reply");
+            return value;
         },
         ask(app, method, args) {
             return asked(app, method, args, false);
@@ -1290,7 +1304,7 @@ export const carrier = (deps: {
                     if (!waits) return;
                     sealing.delete(sealed.id);
                     clearTimeout(waits.timer);
-                    if (sealed.ok === true && typeof sealed.data === "string") waits.resolve(sealed.data);
+                    if (sealed.ok === true && (typeof sealed.data === "string" || isBytes(sealed.data, CALL_BYTES_MAX))) waits.resolve(sealed.data);
                     else waits.reject(new SealError(typeof sealed.code === "string" ? sealed.code : "unavailable", typeof sealed.message === "string" ? sealed.message.slice(0, 200) : "not done"));
                 }
                 return;
@@ -1307,7 +1321,17 @@ export const carrier = (deps: {
             }
             const mine = asks.get(m.channel);
             if (mine) {
-                const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
+                const said = m.payload as {
+                    kind?: unknown;
+                    id?: unknown;
+                    ok?: unknown;
+                    json?: unknown;
+                    packed?: unknown;
+                    message?: unknown;
+                    name?: unknown;
+                    block?: unknown;
+                    state?: { session?: unknown };
+                };
                 const runsAs = entered(userOfState(m.payload));
                 const status = said.kind === "state" ? (said.state as { status?: unknown } | undefined)?.status : undefined;
                 if (typeof status === "string") deps.hostState?.(mine.app, status, typeof said.state?.session === "number" ? said.state.session : undefined);
@@ -1341,7 +1365,8 @@ export const carrier = (deps: {
                     mine.waiting.delete(said.id);
                     clearTimeout(waits.timer);
                     try {
-                        if (said.ok === true && typeof said.json === "string") waits.resolve(JSON.parse(said.json));
+                        if (said.ok === true && waits.packed && isBytes(said.packed, CALL_BYTES_MAX)) waits.resolve(said.packed);
+                        else if (said.ok === true && !waits.packed && typeof said.json === "string") waits.resolve(JSON.parse(said.json));
                         else waits.reject(new Error(typeof said.message === "string" ? said.message.slice(0, 200) : "refused"));
                     } catch {
                         waits.reject(new Error("the answer could not be read"));

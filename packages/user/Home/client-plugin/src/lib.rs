@@ -5,7 +5,7 @@
 //! asks the Files app's plugin for it (`ipfs.apps`), which sees that the
 //! caller is `home` and holds it to `home`'s folder and its quota. The
 //! bytes are the vault's sealed bytes; this plugin neither seals nor
-//! opens, and holds nothing.
+//! opens. Direct installs live in a separate sealed, shared client row.
 //!
 //! NOBODY IS ASKED ANYTHING HERE. The dock has its folder by the network's
 //! default (Files `AppDefault`); a user who ended that folder in Files is
@@ -16,9 +16,28 @@ pub use home_client_api as api;
 
 use api::ApiHandler;
 use ipfs_client_api::apps as files;
-use psibase_client_plugin::{envelope, host, kind, Error, Remote, Result};
+use psibase_client_plugin::{
+    envelope, host, kind, table, Error, Notify, Remote, Result, Row, Table,
+};
 
 struct Home;
+
+#[derive(Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+struct InstallList {
+    sealed: Vec<u8>,
+}
+
+table!(InstallList as "shared/v1/DirectInstalls", persistent, u8, |_row| 0);
+
+fn check_dock(account: &str) -> Result<()> {
+    own_view()?;
+    if host::sender() != envelope::view_address(api::SERVICE) || host::user() != account {
+        return Err(Error::new(
+            "only the signed-in dock can manage direct installs",
+        ));
+    }
+    Ok(())
+}
 
 fn files() -> files::api::Proxy<Remote> {
     files::api::Proxy(Remote::new(ipfs_client_api::SERVICE))
@@ -38,6 +57,39 @@ fn own_view() -> Result<()> {
 
 impl ApiHandler for Home {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        Ok(())
+    }
+
+    async fn direct_installs(&self, account: String) -> Result<Vec<u8>> {
+        check_dock(&account)?;
+        Ok(Table::<InstallList>::new()
+            .get(&0)
+            .await?
+            .map(|row| row.sealed)
+            .unwrap_or_default())
+    }
+
+    async fn save_direct_installs(
+        &self,
+        account: String,
+        previous: Vec<u8>,
+        sealed: Vec<u8>,
+    ) -> Result<bool> {
+        check_dock(&account)?;
+        if sealed.is_empty() || sealed.len() > 8192 || previous.len() > 8192 {
+            return Err(Error::new("invalid size for sealed installs"));
+        }
+        let expected = (!previous.is_empty()).then_some(InstallList { sealed: previous });
+        Table::<InstallList>::new()
+            .put_if(&InstallList { sealed }, expected.as_ref())
+            .await
+    }
+
+    async fn shared_changed(&self, table: String, keys: Vec<Vec<u8>>) -> Result<()> {
+        check_dock(&host::user())?;
+        if table == InstallList::NAME && keys.iter().any(|key| key.as_slice() == [0]) {
+            api::events::api::Proxy(Notify::views()).installs_changed();
+        }
         Ok(())
     }
 
@@ -69,8 +121,8 @@ impl ApiHandler for Home {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag],
-    tables: [],
+    interfaces: [api::api::Tag,api::events::api::Tag],
+    tables: [InstallList],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Home, &m.method, &m.body).await
     },
