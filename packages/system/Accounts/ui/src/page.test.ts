@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Asking, AskingPages } from "./hooks";
 import { AUTH_SERVICES, type DummyOptions, always, makeDummy, noPagesNote, noPagesQuestion, pagesAlways, pagesNote, pagesQuestion, question, sampleWorld } from "./hooks-dummy";
-import { SPEC, markWords, specMarkdown, specOf, under } from "./spec-status";
+import { SPEC, citeWords, markWords, specMarkdown, specOf, under } from "./spec-status";
 import { buildView, mark, markAlways } from "./spec-view";
 import { placeAddress, placeEvent, placeNamed, placeOfPath } from "./place";
 import { KEY_FORMATS, PANEL_SCRIPT, QUANTUM_TAG, panelBody } from "./panels-mock";
@@ -1420,7 +1420,19 @@ describe("the build status (the mock's, for the builder)", () => {
             expect(row.evidence.length, row.id).toBeGreaterThan(0);
             expect(!!row.where, row.id).toBe(row.class !== "a");
             expect(!!row.needs, row.id).toBe(row.class !== "a");
+            // Evidence names things, never a line: neither "file:12" nor "12-14".
+            for (const cite of row.evidence) expect(citeWords(cite), row.id).not.toMatch(/:\d|\d-\d/);
         }
+        // An entry written out: the file, its names in code type, what they show in brackets; the file alone; a sentence that cites none.
+        expect(
+            [
+                { file: "a/b.rs", names: ["fn one", "TWO"], says: "what they show" },
+                { file: "a/b.rs", names: [], says: "nothing of it reads x" },
+                { file: "a/b.rs", names: ["fn one"], says: "" },
+                { file: "a/b.rs", names: [], says: "" },
+                { file: "", names: [], says: "A sentence of its own." },
+            ].map(citeWords),
+        ).toEqual(["a/b.rs `fn one`, `TWO` (what they show)", "a/b.rs (nothing of it reads x)", "a/b.rs `fn one`", "a/b.rs", "A sentence of its own."]);
         expect([markWords(specOf("services.trusted")!), markWords(specOf("slot.panel")!), markWords(specOf("profile.about")!), markWords(specOf("owner.card")!)]).toEqual([
             "works today",
             "needs host support: a page inside an app's frame is not answered by Home",
@@ -1445,6 +1457,9 @@ describe("the build status (the mock's, for the builder)", () => {
         // What the panel needs is listed with it, once, each with its own status.
         expect([...page.querySelectorAll<HTMLElement>("[data-spec-need]")].map((need) => need.dataset.specNeed)).toEqual(under("slot.panel").map((row) => row.id));
         expect(page.querySelector('[data-spec-need="panel.identity"]')!.className).toBe("spec-mark spec-h");
+        // A marker's tip has the item's evidence, each entry as it is written out.
+        expect(page.querySelector<HTMLElement>('[data-spec-mark="owner.card"]')!.title.split("\n")).toContain("packages/system/Accounts/include/services/system/Accounts.hpp `setAuthServ` (the account sets its own one auth service)");
+        expect(page.querySelector<HTMLElement>('[data-spec-need="panel.identity"]')!.title.split("\n")).toContain("packages/user/Supervisor/ui/src/host/origin.ts `underDock`, `above.length === 2` (exactly two ancestors)");
         // A control keeps its own words: its marker is beside it, not in it.
         expect(words("slot-change-manager")).toBe("Change");
         // The page draws again: the new items are marked too.
@@ -1470,6 +1485,8 @@ describe("the build status (the mock's, for the builder)", () => {
                 const spec = specOf(row.dataset.id!)!;
                 expect({ a: "Page only (works today)", b: "App change (a plugin call, a page or a site setting)", c: "Chain service change", h: "Host support" }[spec.class], spec.id).toBe(group.dataset.kind);
                 expect(row.querySelector(".build-item")!.textContent).toBe(`${spec.screen}: ${spec.item}`);
+                // The row ends with its evidence, written out.
+                expect([...row.querySelectorAll("small")].at(-1)!.textContent, spec.id).toBe(spec.evidence.map(citeWords).join("; "));
             }
         // One thing to build may unblock several items: they are together.
         const slots = groups.find((group) => group.querySelector("h3")!.textContent === "An owner slot and a manager slot on the account")!;
