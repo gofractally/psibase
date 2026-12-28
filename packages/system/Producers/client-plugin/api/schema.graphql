@@ -120,6 +120,19 @@ type Query {
   registered candidate, both or neither.
   """
   me: Me
+  """
+  The account under which the chain's consensus record lists
+  the code of a hash: the record in force, or else the one
+  that is decided and has not taken over. None: neither lists
+  such code. For a reader that wants a name for the code of a
+  key (`keyVerifier`): the record is asked at the time of the
+  answer, and what it lists changes with it. Answered to any
+  account that is signed in.
+  """
+  codeAccount(
+    "the code's hash, 32 bytes."
+    hash: [Int!]!
+  ): AccountNumber
 }
 
 "The producers of the network as they are now."
@@ -153,10 +166,12 @@ type Seat {
   """
   account: AccountNumber!
   """
-  The service that checks the key's signatures. The account
-  with no name (number 0) for a seat with no key.
+  The code that checks the key's signatures, by its hash: the
+  32 bytes the key's claim holds. 32 zero bytes for a seat with
+  no key. (`codeAccount` answers under which account the chain's
+  record lists a hash.)
   """
-  keyService: AccountNumber!
+  keyVerifier: [Int!]!
   """
   The key's id: the SHA-256 of its packed claim, the id the
   service's events carry for the key.
@@ -214,10 +229,12 @@ type Candidate {
   "The address of its node."
   endpoint: String!
   """
-  The service that checks its key's signatures. The account
-  with no name (number 0) for a candidate with no key.
+  The code that checks its key's signatures, by its hash: the
+  32 bytes the key's claim holds. 32 zero bytes for a candidate
+  with no key. (`codeAccount` answers under which account the
+  chain's record lists a hash.)
   """
-  keyService: AccountNumber!
+  keyVerifier: [Int!]!
   """
   The key's id: the SHA-256 of its packed claim, the id the
   service's events carry for the key.

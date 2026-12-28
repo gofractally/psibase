@@ -1666,7 +1666,7 @@ export const partOne = async (options = {}) => {
         let said = "";
         let seat;
         for (let i = 0; i < 40 && !holdsIt(seat); i += 1) {
-            const reply = await askChain(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ network { producers { account keyService key } } }" });
+            const reply = await askChain(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ network { producers { account keyVerifier key } } }" });
             said = `${reply.status} ${reply.text}`;
             seat = seatIn(reply.text);
             if (!holdsIt(seat)) await pause(500);

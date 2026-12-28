@@ -3391,11 +3391,18 @@ class Live(cc.Capture):
             # The producers' queries answer an account that is signed in:
             # the producer's own, which a boot with a block key alone
             # leaves open (auth-any).
+            # A seat's key names its code by the 32 bytes of the code's
+            # hash; under which account the chain's record lists that
+            # code is asked of the record (`codeAccount`; a query's text
+            # gives bytes as hex digits).
             from services import Transact
-            seat = a.graphql('producers', '{ network { producers { account keyService } } }',
-                             token=Transact(a).login('a'))['network']['producers'][0]
-            self.check(seat['keyService'] == 'verify-k1',
-                       '%s producer: the chain has the block signing key (%s)' % (kind, seat['keyService']))
+            token = Transact(a).login('a')
+            seat = a.graphql('producers', '{ network { producers { account keyVerifier } } }',
+                             token=token)['network']['producers'][0]
+            checker = a.graphql('producers', '{ codeAccount(hash: "%s") }' % bytes(seat['keyVerifier']).hex().upper(),
+                                token=token)['codeAccount']
+            self.check(checker == 'verify-k1',
+                       '%s producer: the chain has the block signing key (%s)' % (kind, checker))
 
             def cli(what, argv):
                 r = a.run_psibase(argv, check=False, capture_output=True, text=True)

@@ -90,8 +90,9 @@ pub mod kind {
     psio::JsonText,
 )]
 pub struct KeyRead {
-    /// The service that checks a signature of the key.
-    pub key_service: String,
+    /// The code that checks a signature of the key, by its hash: the
+    /// 32 bytes the key's claim holds.
+    pub key_verifier: Vec<u8>,
     /// The key's id, 32 bytes: what a fingerprint is made of.
     pub key_id: Vec<u8>,
 }
@@ -156,12 +157,14 @@ interface! {
 
         /// The signed-in account, which has offered a node, keeps its
         /// offer with what it now says: the node's address (`endpoint`),
-        /// under the key it has registered (`key_service` and `key`, as
-        /// the account's own registration was answered: the same key
-        /// needs no proof; both empty for an offer without a key), and
-        /// its card (`regCandidate`, then `setCard`, in one
-        /// transaction). For the Producers app's own view only.
-        fn keep(endpoint: String, key_service: String, key: Vec<u8>, says: Says);
+        /// under the key it has registered (`key_verifier` and `key`,
+        /// as the account's own registration was answered: the 32
+        /// bytes of the hash of the key's code, and the key; the same
+        /// key needs no proof; for an offer without a key, 32 zero
+        /// bytes or none, and no key), and its card (`regCandidate`,
+        /// then `setCard`, in one transaction). For the Producers
+        /// app's own view only.
+        fn keep(endpoint: String, key_verifier: Vec<u8>, key: Vec<u8>, says: Says);
 
         /// The signed-in account withdraws its offer (`unregCand`). For
         /// the Producers app's own view only.

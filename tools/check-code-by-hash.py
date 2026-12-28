@@ -513,7 +513,6 @@ LISTED = together(
         packages/system/MultiAuth/plugin/src/lib.rs
         packages/system/MultiAuth/plugin/src/logic.rs
         packages/system/MultiAuth/plugin/tests/logic.rs
-        packages/system/Producers/service-rs/src/lib.rs
         packages/system/Transact/plugin/admin/src/helpers.rs
         packages/system/Transact/plugin/query-auth/src/sign_in.rs
         packages/system/Transact/plugin/shared/packed_claim.rs

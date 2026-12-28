@@ -52,9 +52,11 @@ pub struct Seat {
     /// The producer's account. It votes by this account, not by the
     /// key.
     pub account: AccountNumber,
-    /// The service that checks the key's signatures. The account
-    /// with no name (number 0) for a seat with no key.
-    pub keyService: AccountNumber,
+    /// The code that checks the key's signatures, by its hash: the
+    /// 32 bytes the key's claim holds. 32 zero bytes for a seat with
+    /// no key. (`codeAccount` answers under which account the chain's
+    /// record lists a hash.)
+    pub keyVerifier: Vec<u8>,
     /// The key's id: the SHA-256 of its packed claim, the id the
     /// service's events carry for the key.
     pub keyId: Vec<u8>,
@@ -102,9 +104,11 @@ pub struct Candidate {
     pub account: AccountNumber,
     /// The address of its node.
     pub endpoint: String,
-    /// The service that checks its key's signatures. The account
-    /// with no name (number 0) for a candidate with no key.
-    pub keyService: AccountNumber,
+    /// The code that checks its key's signatures, by its hash: the
+    /// 32 bytes the key's claim holds. 32 zero bytes for a candidate
+    /// with no key. (`codeAccount` answers under which account the
+    /// chain's record lists a hash.)
+    pub keyVerifier: Vec<u8>,
     /// The key's id: the SHA-256 of its packed claim, the id the
     /// service's events carry for the key.
     pub keyId: Vec<u8>,
