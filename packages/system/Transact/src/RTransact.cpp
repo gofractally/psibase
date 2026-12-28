@@ -2813,15 +2813,14 @@ namespace
       // Sent on again by each of N producers it arrived N - 1 times at
       // every node.
       //
-      // HELD, NOT TO LAND AS IT IS: what a node sends to the producers
-      // reaches only the producers it is DIRECTLY connected to. The node
-      // does not pass a service's message on from one node to the next (an
-      // envelope that holds one is refused as the wrong type where it
-      // arrives: rust/node/psinode/src/shortest_path_routing.rs,
-      // recv_routing_envelope; the C++ the same). Until the node relays
-      // these over more than one hop, receivers sending it on again is
-      // what reaches a producer the origin has no connection to, and this
-      // rule strands a transaction on any network that is not a full mesh.
+      // A PRODUCER THE ORIGIN HAS NO CONNECTION TO IS REACHED BY THE NODE,
+      // not by this service: a node passes an envelope that holds a
+      // service's message for the producers on toward its destination, as
+      // it does a consensus message, once and never back to the peer it
+      // came from (rust/node/psinode/src/shortest_path_routing.rs,
+      // recv_routing_envelope; the node program written in C++ the same,
+      // validate_message for WasmProducerMessage in blocknet.hpp). So a
+      // receiver need not send it on again, and does not.
       if (data && !(*data)->received())
          forwardTransaction((*data)->trx());
    }
@@ -4133,8 +4132,9 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
    if (request.method == "POST" && target == "/login")
    {
       auto trx = parseBody<SignedTransaction>(request);
-      // A JSON body gives the packed transaction as hex, which the JSON
-      // reader copies without looking at it; the views below read it.
+      // A JSON body gives the transaction as an object (the text of the
+      // value itself, not hex), which the JSON reader packs; the views
+      // below read it.
       if (!psio::validate_pssz<Transaction>(
               std::span<const char>{trx.transaction.data(), trx.transaction.size()}).ok())
          return make400("Invalid transaction");

@@ -61,10 +61,14 @@ namespace SystemService
       ///
       /// A node's own gateway asks.
       ///
-      /// With this flag a caller says that the question is asked for a
-      /// transaction that came to this node over HTTP and is in no block
-      /// yet. Transact never sets it for a transaction in a block, nor
-      /// for one received from another node.
+      /// With this flag a caller says that the question is asked at a
+      /// door of this node, and not for a block. Three callers set it:
+      /// Transact, for a transaction that came to this node over HTTP
+      /// and is in no block yet (`checkFirstAuth` and `execTrx`, where a
+      /// gateway is named); `r-transact`, for a request to sign in
+      /// (`POST /login`); and `x-keys`, where a service of the node asks
+      /// as an account (`askAs`). Transact never sets it for a
+      /// transaction in a block, nor for one received from another node.
       ///
       /// The flag is the caller's word and no more. ANYBODY may send
       /// `checkAuthSys` to an auth service as an action, with this flag
