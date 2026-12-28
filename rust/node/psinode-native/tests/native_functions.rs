@@ -8544,6 +8544,227 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     );
 }
 
+/// A CLAIM'S CODE THAT CALLS THE CODE ITS CLAIM'S DATA NAMES, for the test
+/// below. The data is 56 bytes: the hash of the code to call (32), a
+/// number to hand it (8), and the 16 bytes it must answer. The code is
+/// handed the packed arguments of a check, in which the claim's data
+/// begins at byte 84 (the test holds that place to the library's
+/// packing); with data of 56 bytes and the empty proof they are 140 bytes.
+/// It calls the code by its hash, giving the hash and the number as they
+/// lie in the data, and accepts where the answer is 16 bytes and they are
+/// the last 16 of the data. Otherwise it returns nothing. Its memory is
+/// one page.
+fn calls_the_code_its_data_names() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64)
+    (param $args i32) (param $len i32)
+    (local $data i32)
+    (if (i32.ne (local.get $len) (i32.const 140)) (then (return)))
+    (local.set $data (i32.add (local.get $args) (i32.const 84)))
+    (if (i64.ne
+          (call $call (i64.const 0) (i64.const 0) (local.get $method)
+            (local.get $data) (i32.const 40) (i64.const 0) (i32.const 512) (i32.const 16))
+          (i64.const 16))
+      (then (return)))
+    (if (i64.ne (i64.load (i32.const 512))
+          (i64.load align=1 (i32.add (local.get $data) (i32.const 40))))
+      (then (return)))
+    (if (i64.ne (i64.load (i32.const 520))
+          (i64.load align=1 (i32.add (local.get $data) (i32.const 48))))
+      (then (return)))
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap()
+}
+
+/// THE CODE THAT CLAIM'S CODE IS MADE TO CALL: handed a number of 8 bytes,
+/// it answers 16 bytes, the number plus 1 and the number times 3. `first`
+/// is run before that. Its memory is two pages.
+fn answers_16_bytes(first: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $args i32) (param $len i32)
+    (local $n i64)
+    {first}
+    (local.set $n (i64.load align=1 (local.get $args)))
+    (i64.store (i32.const 512) (i64.add (local.get $n) (i64.const 1)))
+    (i64.store (i32.const 520) (i64.mul (local.get $n) (i64.const 3)))
+    (call $setRetval (i32.const 512) (i32.const 16))))"#
+    ))
+    .unwrap()
+}
+
+/// A CLAIM'S CODE CALLS THE CODE ITS DATA NAMES, AND BOTH DRAW A SETUP
+/// (doc/consensus/claims.md, section 6: verify code may call other verify
+/// code by its hash, and "which hash it calls is its own matter: a
+/// constant in its code, or part of the claim's data"; section 7 has what
+/// a check costs). The claim's code here reads the hash of other stored
+/// code out of its claim's data, calls that code, and accepts where it
+/// answers the 16 bytes the data says
+/// ([`calls_the_code_its_data_names`], [`answers_16_bytes`]).
+///
+/// * WHAT THE CHECK COSTS, AS ONE TOTAL, under the default pair (a setup
+///   of 1,000,000, so a page of 250,000): the setup of the claim's code,
+///   the setup of the code it calls, a page for each 64 KiB of the two
+///   memories (one page and two), and the count of what the two ran. That
+///   is 2,751,956. The count is made by hand from the table of section 7.
+///   The claim's own setup is the budget's, before anything runs; the rest
+///   is drawn from the run, and is held here to the unit. A transaction
+///   that states the smallest budget which covers the total is accepted,
+///   and one that states the next budget under it is refused.
+/// * THE ANSWER DECIDES: the same claim with another answer in its data is
+///   not accepted.
+/// * A CALLED CODE THAT HOLDS A FLOAT OPERATOR REFUSES THE CLAIM, in the
+///   words for a float in a claim's code, though the chain holds that code
+///   and it would answer as the data says, were it run.
+///
+/// THE FAULTS THIS FAILS FOR: a node that draws no setup for the code a
+/// claim's code calls; and a node that loads such code without asking the
+/// rule against floats of it.
+#[test]
+fn a_claims_code_calls_the_code_its_data_names_and_both_draw_setup() {
+    use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    const FLOAT: &str = "the float operator 0x44: a claim's code may hold none";
+    let mut chain = Chain::new("claim-calls-named-code");
+    chain.set_privileged(true);
+    let caller = stored(&mut chain, &calls_the_code_its_data_names());
+    let callee = stored(&mut chain, &answers_16_bytes(""));
+    let with_a_float = stored(
+        &mut chain,
+        &answers_16_bytes("(drop (f64.sqrt (f64.const 4)))"),
+    );
+    // A claim's data: the hash of the code to call, the number to hand it,
+    // and the 16 bytes it must answer
+    const NUMBER: u64 = 0x0123_4567_89ab_cdef;
+    let answer = [NUMBER.wrapping_add(1), NUMBER.wrapping_mul(3)];
+    let data = |names: &psibase::Checksum256, answer: [u64; 2]| -> Vec<u8> {
+        let mut data = names.to_vec();
+        for word in [NUMBER, answer[0], answer[1]] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        data
+    };
+    let good = data(&callee, answer);
+    // WHAT THE CLAIM'S CODE IS HANDED: the packed arguments of a check.
+    // Where the proof is empty, the claim's data is their bytes from 84 to
+    // the end, which is where the claim's code reads it.
+    let arguments = psio::to_pssz(&psibase::VerifyArgs {
+        transactionHash: [0x5a; 32],
+        claim: Claim {
+            verifier: caller,
+            rawData: good.clone(),
+        },
+        proof: Vec::new(),
+    });
+    assert_eq!((arguments.len(), &arguments[84..]), (140, &good[..]));
+
+    // THE COUNT, by hand (section 7: 1 for an operator, but 16 for a load
+    // or a store, 64 for `call` and 8 for `if`; 1 for a function that
+    // begins to run; 500 for a call to the node and 1 for each byte it
+    // copies).
+    // The claim's code: its `psibase_alloc` makes room for its arguments
+    // ([`HANDED`]); its function; the test of their size (three operators
+    // and the `if`); where the data begins (4); the call (its eight
+    // arguments and `call`, the node's 500, the 40 bytes of the hash and
+    // the number, and the 16 bytes of the answer); the test of the
+    // answer's size (two operators and the `if`); the two comparisons
+    // (each a constant and a load, three operators and a load, `i64.ne`
+    // and the `if`); and its accept.
+    let callers = HANDED
+        + 1
+        + (3 + IF)
+        + 4
+        + (8 + CALL + NODE_CALL + 40 + 16)
+        + (2 + IF)
+        + 2 * ((1 + LOAD) + (3 + LOAD) + 1 + IF)
+        + ACCEPTS;
+    // The code it calls: its `psibase_alloc` makes room for the number;
+    // its function; reading the number (two operators and the load); two
+    // stores (four operators and the store each); and its answer (two
+    // constants, `call`, the node's 500 and the 16 bytes).
+    let callees = HANDED + 1 + (2 + LOAD) + 2 * (4 + STORE) + (2 + CALL + NODE_CALL + 16);
+    let counted = callers + callees;
+    let kept = Run {
+        counted,
+        called: 1,
+        pages: 3,
+    };
+
+    // WHAT THE RUN OF THE CLAIM'S CODE DRAWS, TO THE UNIT: the setup of the
+    // code it calls, three pages, and the count. (The claim's own setup is
+    // not the run's: the budget holds it before anything runs.)
+    let draws = ClaimDraws::of(DEFAULT_PAIR);
+    let run_draws = draws.setup + 3 * draws.page + counted;
+    let (outcome, run, left) = claim_run_of(&chain, caller, &arguments, AMPLE_GAS, draws);
+    println!(
+        "a claim's code that calls the code its data names: its run drew {} ({run:?})",
+        AMPLE_GAS - left
+    );
+    assert_eq!(
+        (outcome, run, AMPLE_GAS - left),
+        (Ok(()), Some(kept), run_draws)
+    );
+
+    // THE CHECK OF A TRANSACTION WITH THAT CLAIM costs, as one total, the
+    // claim's own setup and what its run draws: 2,751,956. Where it states
+    // the smallest budget that covers the total it is accepted, and the
+    // check kept that same run. The next budget under that one states
+    // 2,748,583, less than two setups and three pages alone: refused.
+    let total = DEFAULT_PAIR.setup + run_draws;
+    assert_eq!(total, 2_751_956);
+    let slot = chain.head_slot();
+    let check = |budget: u16, data: &[u8]| {
+        let transaction = Transaction {
+            tapos: psibase::Tapos {
+                refBlockIndex: slot,
+                claimBudget: budget,
+                ..Default::default()
+            },
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                ..Default::default()
+            }],
+            claims: vec![Claim {
+                verifier: caller,
+                rawData: data.to_vec(),
+            }],
+        };
+        chain.check_proofs(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+            proofs: vec![Vec::new()],
+            subjectiveData: None,
+        })
+    };
+    let covers = claim_gas::smallest(DEFAULT_PAIR.limit, total).unwrap();
+    let checked = check(covers, &good).expect("within its budget");
+    assert_eq!(checked.runs, [kept]);
+    assert_eq!(check(covers - 1, &good).err().as_deref(), Some(OVER));
+
+    // THE ANSWER DECIDES: the same claim, with another answer in its data
+    let ample = one_claim_budget();
+    let other = data(&callee, [answer[0], answer[1] ^ 1]);
+    assert_eq!(check(ample, &other).err().as_deref(), Some(NOT_ACCEPTED));
+
+    // A CALLED CODE THAT HOLDS A FLOAT OPERATOR. The chain holds it, and it
+    // would answer as the data says. The claim is refused where the node
+    // loads that code, in the words for a float in a claim's code.
+    let float = data(&with_a_float, answer);
+    assert_eq!(check(ample, &float).err().as_deref(), Some(FLOAT));
+}
+
 /// What [`burner`] uses besides what its proof asks for, where it is
 /// handed arguments and accepts: its `psibase_alloc` (2), its function
 /// (1), reading the number (6 operators at 1 and the load), `block` and
