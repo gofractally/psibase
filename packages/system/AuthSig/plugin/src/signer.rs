@@ -1,7 +1,7 @@
 //! THE KEY A TRANSACTION IS SIGNED WITH, read ONCE for a transaction.
 //!
 //! The transact plugin asks this plugin twice for a transaction of an
-//! account: for a claim (the account's key and the id of the code that
+//! account: for a claim (the account's key and the hash of the code that
 //! checks it, both as the account's record holds them) and then for a proof
 //! of it (a signature by that key). Each ask read the
 //! account's key record from the chain, with the same query: one request of
@@ -14,23 +14,23 @@
 //! signed with is the claim's.
 //!
 //! THE CLAIM'S CHECKER IS THE RECORD'S (doc/consensus/claims-build.md,
-//! 3.4, the first row): the 8 bytes stored WITH the key. It is never worked
-//! out from the key's type or from a checker account's name: the stored id
-//! may be of code that no checker account holds any more, and a claim under
-//! any other id does not count for the key.
+//! 3.4, the first row): the 32 bytes stored WITH the key. It is never worked
+//! out from the key's type or from a checker account's name: the stored
+//! hash may be of code that no checker account holds any more, and a claim
+//! under any other hash does not count for the key.
 //!
 //! The reads are behind `Keys`, so that their number can be counted in a
 //! test.
 
-use psibase::CodeId;
+use psibase::Checksum256;
 
 /// What this plugin reads and converts for a claim and its proof.
 pub trait Keys {
     type Error;
 
-    /// The account's active key (PEM) and the id of its checker's code
+    /// The account's active key (PEM) and the hash of its checker's code
     /// stored with it, from the chain: a request.
-    fn key_record(&mut self, account: &str) -> Result<(String, CodeId), Self::Error>;
+    fn key_record(&mut self, account: &str) -> Result<(String, Checksum256), Self::Error>;
 
     /// The key's DER form, for the claim.
     fn claim_der(&mut self, key: String) -> Result<Vec<u8>, Self::Error>;
@@ -39,10 +39,10 @@ pub trait Keys {
     fn proof_der(&mut self, key: String) -> Result<Vec<u8>, Self::Error>;
 }
 
-/// The claim for the account: the id stored with its key (which need not
-/// be the id of the code the default checker of the key's type holds now),
+/// The claim for the account: the hash stored with its key (which need not
+/// be the hash of the code the default checker of the key's type holds now),
 /// and the key in DER.
-pub fn claim_of<K: Keys>(keys: &mut K, account: &str) -> Result<(CodeId, Vec<u8>), K::Error> {
+pub fn claim_of<K: Keys>(keys: &mut K, account: &str) -> Result<(Checksum256, Vec<u8>), K::Error> {
     let (key, checker) = keys.key_record(account)?;
     Ok((checker, keys.claim_der(key)?))
 }

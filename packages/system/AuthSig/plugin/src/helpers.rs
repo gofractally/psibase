@@ -8,15 +8,15 @@ use crate::types::{
 };
 
 /// The account's sign-in key as its record holds it: the key and, WITH it,
-/// the id of the code that checks its signatures. This is what a claim for
+/// the hash of the code that checks its signatures. This is what a claim for
 /// the account is made of (doc/consensus/claims-build.md, 3.4, the first
-/// row): the id is the record's, read with the key, and is never worked out
+/// row): the hash is the record's, read with the key, and is never worked out
 /// from the key's type, from a checker account's name or from the code
 /// that account holds now.
 ///
 /// It goes through the one read of the record (`read_records`). Where that
 /// read fails, or the account has no record, this fails and no claim is
-/// made: nothing signs under a guessed id.
+/// made: nothing signs under a guessed hash.
 pub fn sign_in_key(account_name: &str) -> Result<StatusKey, CommonTypes::Error> {
     sign_in_key_of(account_name, read_records(Asked::Account(account_name))?)
 }
@@ -139,7 +139,7 @@ fn for_page_through(
 }
 
 /// THE ONE READ OF ACCOUNTS' RECORDS, as plain members: each key with its
-/// checker as the 8 bytes of its code's id.
+/// checker as the 32 bytes of its code's hash.
 ///
 /// Every one of the three is asked of the key service's query side
 /// (`auth-sig+1`) as a compiled query, through the host (`post_pql`: this
@@ -172,7 +172,7 @@ fn for_page_through(
 /// it means.
 ///
 /// What is no record fails the read, in words (`not_read`): a key whose
-/// stored id is 8 zero bytes (they name no code), a request the service
+/// stored hash is 32 zero bytes (they name no code), a request the service
 /// refused, a field it could not answer, an answer that is not one, the
 /// record of another account, a page a list cannot be read on from. "No
 /// record" and "no account" are said only where the service says so. A

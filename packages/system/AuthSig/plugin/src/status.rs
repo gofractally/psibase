@@ -2,12 +2,12 @@
 //! (`queries.account-status`), from the record as its one read gave it
 //! (`types::Status`) and the node's list of checkers.
 //!
-//! A KEY'S CHECKER IS AN ID: the first 8 bytes of the hash of the code that
-//! checks the key's signatures (doc/consensus/claims-build.md, 3.3 and 3.4).
-//! A page is handed those 8 bytes as they were read. Beside them, FOR
-//! SHOWING ONLY, it is handed the account that holds that code now, where a
-//! checker account of this chain does: the name is looked up by the id in
-//! the node's list and is never made from the id, handed back or parsed.
+//! A KEY'S CHECKER IS A HASH: the hash of the code that checks the key's
+//! signatures, whole (doc/consensus/claims-build.md, H.2). A page is handed
+//! those 32 bytes as they were read. Beside them, FOR SHOWING ONLY, it is
+//! handed the account that holds that code now, where a checker account of
+//! this chain does: the name is looked up by the hash in the node's list
+//! and is never made from the hash, handed back or parsed.
 //!
 //! Nothing here asks anything: the two reads are `helpers::read_records`
 //! and `helpers::current_checkers`.
@@ -16,18 +16,18 @@ use crate::bindings::exports::auth_sig::plugin::queries::{
     AccountStatus, KeyInfo, PendingChange, RecoveryRequest,
 };
 use crate::types;
-use psibase::{AccountNumber, Checkers, CodeId};
+use psibase::{AccountNumber, Checkers, Checksum256};
 
 /// The account of `checkers` (the node's list, as the library read it)
-/// that holds the code of the id `checker` now: the first entry with that
-/// id, in the list's order (two accounts may hold the same code). None: no
-/// entry has it, and the key is checked by code that no checker account
-/// holds any more.
-pub fn checker_account(checkers: &Checkers, checker: &CodeId) -> Option<AccountNumber> {
+/// that holds the code of the hash `checker` now: the first entry with
+/// that hash, in the list's order (two accounts may hold the same code).
+/// None: no entry has it, and the key is checked by code that no checker
+/// account holds any more.
+pub fn checker_account(checkers: &Checkers, checker: &Checksum256) -> Option<AccountNumber> {
     checkers
         .entries()
         .iter()
-        .find(|entry| entry.code_id == *checker)
+        .find(|entry| entry.code_hash == *checker)
         .map(|entry| entry.account)
 }
 

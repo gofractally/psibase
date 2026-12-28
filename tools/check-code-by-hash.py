@@ -498,11 +498,6 @@ LISTED = together(
         packages/system/AuthSig/client-plugin/tests/checkers.rs
         packages/system/AuthSig/client-plugin/tests/common/mod.rs
         packages/system/AuthSig/client-plugin/tests/status.rs
-        packages/system/AuthSig/plugin/src/helpers.rs
-        packages/system/AuthSig/plugin/src/lib.rs
-        packages/system/AuthSig/plugin/src/signer.rs
-        packages/system/AuthSig/plugin/src/status.rs
-        packages/system/AuthSig/plugin/src/types.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
@@ -560,7 +555,6 @@ LISTED = together(
         packages/system/AuthSig/client-plugin/tests/callers.rs
         packages/system/AuthSig/client-plugin/tests/live.rs
         packages/system/AuthSig/client-plugin/tests/record.rs
-        packages/system/AuthSig/plugin/wit/world.wit
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psizam/tests/claim_code.rs

@@ -66,10 +66,10 @@ psibase::define_trust! {
 
 struct AuthSig;
 
-/// A key's claim as the host's record carries it: the 8 bytes of the id of
-/// the code that checks the key, as the account's record holds them, and
+/// A key's claim as the host's record carries it: the 32 bytes of the hash
+/// of the code that checks the key, as the account's record holds them, and
 /// the key. Nothing beside the two.
-fn key_claim(checker: psibase::CodeId, raw_data: Vec<u8>) -> Claim {
+fn key_claim(checker: psibase::Checksum256, raw_data: Vec<u8>) -> Claim {
     Claim {
         checker: checker.to_vec(),
         raw_data,
@@ -82,7 +82,7 @@ struct Chain;
 impl signer::Keys for Chain {
     type Error = Error;
 
-    fn key_record(&mut self, account: &str) -> Result<(String, psibase::CodeId), Error> {
+    fn key_record(&mut self, account: &str) -> Result<(String, psibase::Checksum256), Error> {
         let key = sign_in_key(account)?;
         Ok((key.key, key.checker))
     }
@@ -387,7 +387,7 @@ impl Queries for AuthSig {
 }
 
 /// The records asked for, as auth-sig's own page is handed them: each key
-/// with its checker's 8 bytes and, for showing, the checker account that
+/// with its checker's 32 bytes and, for showing, the checker account that
 /// holds that code now. The node's list of checkers is read only where
 /// there is a record; where it cannot be read nothing is answered, so that
 /// no key is shown as if no account held its code.
@@ -451,8 +451,8 @@ impl roles::Guest for AuthSig {
         if bindings::host::client::api::get_sender() != "home" {
             return Err(Unauthorized("wrap".to_string()).into());
         }
-        // The account's sign-in key, under the id of its checker's code as
-        // the record holds it: 1 of 1.
+        // The account's sign-in key, under the hash of its checker's code
+        // as the record holds it: 1 of 1.
         let key = sign_in_key(&account)?;
         Ok(roles::WrapAnswer::Keys(roles::KeySet {
             keys: vec![key_claim(key.checker, HostCrypto::to_der(&key.key)?)],
