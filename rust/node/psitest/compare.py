@@ -140,9 +140,9 @@ CALL_VERIFY = ("waits on the node program written in C++ (gofractally/psibase#32
                "run mode verify of `call` yet (\"Invalid call flags: 3\"), by which a C++ service has a "
                "claim's code asked by its id (psibase::checkerAccepts; doc/consensus/claims-build.md, 3.5)")
 RUST_ONLY = {
-    ("psibase-tests.wasm", "checkerAccepts: the SDK asks the code of an id and takes only true"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: the SDK asks the code a hash names and takes only true"): CALL_VERIFY,
     ("psibase-tests.wasm", "checkerAccepts: the claim the SDK forms names the code that is asked"): CALL_VERIFY,
-    ("psibase-tests.wasm", "checkerAccepts: a checker's code is asked by its id about a signature"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: a checker's code is asked by its hash about a signature"): CALL_VERIFY,
     ("Transact-test.wasm", "A sign-in by key: the claim names the checker's code by its id, and the key's signature signs in"): CALL_VERIFY,
     ("Transact-test.wasm", "No sign-in without the key: an account whose number is the id of the checker's code answers for no claim"): CALL_VERIFY,
     ("Transact-test.wasm", "A sign-in's claims are the account's by its auth service, then accepted by the code each names by id"): CALL_VERIFY,

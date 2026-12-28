@@ -682,13 +682,6 @@ LISTED = together(
         libraries/psibase/native/tests/ExecutionMemoriesTests.cpp
         libraries/psibase/native/tests/PsizamTests.cpp
         libraries/psibase/native/tests/StorageTimeoutTests.cpp
-        packages/psibase_tests/include/services/test/CheckerAsker.hpp
-        packages/psibase_tests/src/CheckerAsker.cpp
-        packages/psibase_tests/src/CredResThief.cpp
-        packages/psibase_tests/test/test_checker_accepts.cpp
-        packages/psibase_tests/test/test_service_count.cpp
-        packages/psibase_tests/test/test_verifier_differential.cpp
-        packages/psibase_tests/test/test_verifier_keys.cpp
         packages/system/Db/test/StoredRowVectors.hpp
         packages/system/Producers/src/Producers.cpp
         packages/system/SetCode/test/RSetCode-test.cpp
