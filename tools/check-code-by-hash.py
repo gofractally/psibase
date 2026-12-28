@@ -514,9 +514,7 @@ LISTED = together(
         rust/node/psinode/live/bank_bench.py
         rust/node/psinode/live/delta_attest_live.py
         rust/node/psitest/tests/run_action.rs
-        rust/psibase/src/claims.rs
         rust/psibase/src/native_tables.rs
-        rust/psibase/tests/id_as_account.rs
         tools/roles-demo/roles-demo-check.sh
         tools/roles-demo/roles-demo.sh
     '''),

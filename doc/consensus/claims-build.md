@@ -8658,10 +8658,11 @@ written there and in 3.2 with the width landing, and 5.3 has it for a producer's
   has incorrect codeId`.
 - **In the library** (`rust/psibase/src/claims.rs`, `native_tables.rs`):
   `claimed_code_id`, `bind_code_id`, `CodeIdRefusal`, `CodeIdRow`, `code_id_key`,
-  `CODE_ID_TABLE`. `CodeId` and `code_id` LEAVE LAST, with the signers, the testers, the
-  tools and the scripts of Hc (H.9): they stay until the plugins and the tests that
-  still call them are turned, and find no code for a node meanwhile. `key_claim` stays
-  and takes a hash. **In the node**:
+  `CODE_ID_TABLE`. `CodeId` and `code_id` LEFT LAST, with the signers, the testers, the
+  tools and the scripts of Hc (H.9): they stayed until the plugins and the tests that
+  still called them were turned (the last was the admin page's wasm), and found no code
+  for a node meanwhile. BUILT: the library has neither. `key_claim` stays and takes a
+  hash. **In the node**:
   `code_of_id` becomes the lookup of H.3; `code_id_of_number` goes (H.5); `bind_code` and
   its two callers go.
 - **Of the node's shortcut** (3.2; 4.5; read: `claim_memory.rs`, which keeps each called
@@ -9112,8 +9113,8 @@ four sources of the node, in the tester's host and in three of its tests), is
 `verify_by_hash`; `CODE_BY_ID_HAS_TAIL_CALL`, `ZERO_ID` and `not_an_id` as the table
 has them; the test `the_code_a_service_asks_sees_no_sender_and_its_own_id` is written
 again under a name without "id" (H.5); `rust/psibase/tests/id_as_account.rs`, which
-says what a code id is when it is read as an account's number, is REMOVED: nothing of 32
-bytes is read so. `ClaimIds` is `ClaimHashes`, and its test file `claim_hashes.rs`; the
+said what a code id is when it is read as an account's number, is REMOVED (built, with
+`code_id`, which it called): nothing of 32 bytes is read so. `ClaimIds` is `ClaimHashes`, and its test file `claim_hashes.rs`; the
 members `codeId` of `vectors/checkers.json` are `codeHash`; the vector `code-id.json` is
 `code-hash.json` (H.4); the tool's `code-id` is `code-hash`
 (H.11, 9). In the files no compiler reads: `vectors/README.md` ("code named by its id");
