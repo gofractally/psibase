@@ -30,7 +30,8 @@
 //! bundled from a file (`[pages] entry`) are the toolkit's to bundle,
 //! and so is a script the site has besides (`[pages.scripts]`): no
 //! bundler runs here, and a folder is not made of an app that has
-//! either.
+//! either. Nor is one made of an app that has a wasm for the page
+//! (`[module.NAME]`): this command builds none yet and fetches nothing.
 //! The project's `profile.json`, `terms-of-service.md` and `appstore/`
 //! are copied as they are, and `psibase.json` is written from the
 //! description ([`crate::manifest`]).
@@ -76,6 +77,13 @@ pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Ve
         ));
     }
 
+    if let Some(module) = app.modules.first() {
+        return Err(format!(
+            "[module.{}] is a wasm for the page, and this command makes none yet: the toolkit \
+             builds a module, and carries one that is named by its handle. Nothing was written",
+            module.name
+        ));
+    }
     if let Some(script) = app.pages.as_ref().and_then(|pages| pages.scripts.first()) {
         return Err(format!(
             "the site has the script {}, bundled from {} ([pages.scripts]), and the toolkit is \

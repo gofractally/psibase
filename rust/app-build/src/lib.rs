@@ -37,6 +37,7 @@ pub use app_reader::{
     manifest, plan, App, Dependency, Fault, Language, Library, Origin, Pages, Role, Unit, CARRIED,
     DEFAULT_POLICY, DESCRIPTION, LIBRARIES, OWN_HEADERS,
 };
+pub use app_reader::{Made, Module, Script, ENTRY_SCRIPT};
 pub use build::{build, steps, Step};
 pub use layout::{folder, layout, schema_layout};
 

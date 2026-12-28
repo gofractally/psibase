@@ -35,6 +35,7 @@
 //! | `[plugin]` | `client-plugin/` | `client/client-plugin.wasm.br` |
 //! | `[cli]` | `cli/` | `cli/cli.wasm.br` |
 //! | `[pages]` | `site/` | `site/` |
+//! | `[module.NAME]` | `modules/NAME/` | `site/NAME.wasm`, nobody's code |
 //!
 //! AN APP IS ONE PRIMARY ACCOUNT. `account` names it; the sub-accounts
 //! are those of the parts in the table above and no table names the code
@@ -52,6 +53,18 @@
 //! folder, a folder of `.cpp` files, or one `.cpp` file) and, for C++
 //! only, `uses` (its libraries, by name) and `stack-size` (bytes). A Rust
 //! part says both in its own `Cargo.toml`, so they are refused here.
+//!
+//! A WASM FOR THE PAGE IS `[module.NAME]`. There are two ways to have
+//! one, and a table says one of them. It is BUILT from source of the
+//! app: its place is `modules/NAME/` unless `source` says another, its
+//! language follows from its place as a part's does, and a C++ one takes
+//! `uses` and `stack-size`. Or it is a file that is NOT BUILT HERE,
+//! named by `handle` (the handle the file store gives the wasm file,
+//! held to the shape of one) with `locations` if wished, as a library's
+//! archive is. Either way it becomes `site/NAME.wasm`: it is nobody's
+//! code, it has no schema, and `psibase.json` does not name it. The name
+//! is small letters, digits and hyphens, and an app that has a module
+//! has `[pages]`.
 //!
 //! A library named in `uses` is a folder `libraries/<name>/` of the
 //! project, which needs no entry, or an outside one, which gets one table
@@ -281,6 +294,45 @@ pub struct Unit {
     pub own_headers: Option<String>,
 }
 
+/// A wasm for the page: `[module.NAME]`. It is nobody's code: no deploy
+/// sets it, it has no schema, and `psibase.json` does not name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Module {
+    pub name: String,
+    pub made: Made,
+}
+
+impl Module {
+    /// The file of the folder to deploy that the module becomes.
+    pub fn file(&self) -> String {
+        format!("site/{}.wasm", self.name)
+    }
+}
+
+/// The two ways to have a module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Made {
+    /// Built from source of the app, as a part is ([`Unit`]).
+    Built {
+        /// Its place in the project: a folder, or one `.cpp` file.
+        source: String,
+        language: Language,
+        /// The libraries it names (C++ only), in the order written.
+        uses: Vec<String>,
+        /// Its stack, in bytes (C++ only). None: the usual one.
+        stack_size: Option<u32>,
+        /// The project's own headers, as a C++ part is given them.
+        own_headers: Option<String>,
+    },
+    /// Not built here: a wasm file, named by the handle the file store
+    /// gives its bytes, which a build has to have and carries as it is.
+    Carried {
+        handle: String,
+        /// Where the file's bytes may be had, in the order written.
+        locations: Vec<String>,
+    },
+}
+
 /// A library a C++ part uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Library {
@@ -288,6 +340,8 @@ pub struct Library {
     pub origin: Origin,
     /// The parts that use it.
     pub used_by: Vec<Role>,
+    /// The modules that use it, by their names.
+    pub used_by_modules: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,7 +431,10 @@ pub struct App {
     pub name: Option<String>,
     /// Its parts, in the order of [`Role`].
     pub units: Vec<Unit>,
-    /// The libraries its C++ parts use, in the order first named.
+    /// The wasms for its pages, in the order of their names.
+    pub modules: Vec<Module>,
+    /// The libraries its C++ parts and modules use, in the order first
+    /// named.
     pub libraries: Vec<Library>,
     pub pages: Option<Pages>,
     /// What it needs on the chain: first what the build writes for every
@@ -498,12 +555,42 @@ struct Table {
     origin: Origin,
 }
 
+/// What names a library in its `uses`: a part, or a module.
+#[derive(Clone)]
+enum User {
+    Part(Role),
+    Module(String),
+}
+
+impl User {
+    /// The table's name in `app.toml`.
+    fn table(&self) -> String {
+        match self {
+            User::Part(role) => role.table(),
+            User::Module(name) => format!("module.{name}"),
+        }
+    }
+}
+
+/// What is built from source of the app, as its table and its place say
+/// it: a part, or a module.
+struct Built {
+    source: String,
+    language: Language,
+    uses: Vec<String>,
+    stack_size: Option<u32>,
+    own_headers: Option<String>,
+}
+
+/// A table's key as it was read: the value, and its line.
+type Written<T> = Option<(T, Option<usize>)>;
+
 struct Reader<'a> {
     files: &'a Files<'a>,
     text_of: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     text: &'a str,
-    /// A part's `uses`: the part, the line, the names.
-    used: Vec<(Role, Option<usize>, Vec<String>)>,
+    /// A table's `uses`: the part or module, the line, the names.
+    used: Vec<(User, Option<usize>, Vec<String>)>,
 }
 
 /// What is written in place of the pages' own command, as a fault says
@@ -516,7 +603,7 @@ const LIBRARY_INSTEAD: &str = "Write the handle of the library's archive, as `ps
 
 /// The tables and keys of a description, as a fault names them.
 const SAYS: &str = "account, name, [service], [query], [index.N], [validate], [nodelocal], \
-                    [plugin], [cli], [pages], [lib.NAME], [dependencies]";
+                    [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies]";
 
 impl Reader<'_> {
     fn read(mut self) -> Result<App, Fault> {
@@ -527,6 +614,7 @@ impl Reader<'_> {
         let mut account_line = None;
         let mut project: Option<(String, Option<usize>)> = None;
         let mut units: Vec<(Unit, Option<usize>)> = Vec::new();
+        let mut modules: Vec<(Module, Option<usize>)> = Vec::new();
         let mut tables = Vec::new();
         let mut pages = None;
         let mut written = Vec::new();
@@ -578,6 +666,15 @@ impl Reader<'_> {
                     }
                 }
                 "pages" => pages = Some(self.pages(item, line)?),
+                "module" => {
+                    let Some(table) = item.as_table_like() else {
+                        return fault(line, "a module is a table with its name: [module.NAME]");
+                    };
+                    for (name, item) in table.iter() {
+                        let line = self.line_of(table, name).or(line);
+                        modules.push((self.module(name, item, line)?, line));
+                    }
+                }
                 "lib" => {
                     let Some(table) = item.as_table_like() else {
                         return fault(
@@ -603,8 +700,44 @@ impl Reader<'_> {
         }
 
         units.sort_by_key(|(unit, _)| unit.role);
-        self.one_source_each(&units)?;
+        if let (None, Some((module, line))) = (&pages, modules.first()) {
+            return fault(
+                *line,
+                format!(
+                    "[module.{}] becomes a file of the site, and the app has no [pages]",
+                    module.name
+                ),
+            );
+        }
+        modules.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+        // (no source is built into two things: the parts, then the modules)
+        let mut built: Vec<(String, &str, &Language, Option<usize>)> = units
+            .iter()
+            .map(|(unit, line)| {
+                (
+                    unit.role.table(),
+                    unit.source.as_str(),
+                    &unit.language,
+                    *line,
+                )
+            })
+            .collect();
+        for (module, line) in &modules {
+            if let Made::Built {
+                source, language, ..
+            } = &module.made
+            {
+                built.push((
+                    format!("module.{}", module.name),
+                    source.as_str(),
+                    language,
+                    *line,
+                ));
+            }
+        }
+        self.one_source_each(&built)?;
         let units: Vec<Unit> = units.into_iter().map(|(unit, _)| unit).collect();
+        let modules: Vec<Module> = modules.into_iter().map(|(module, _)| module).collect();
         if units.is_empty() && pages.is_none() {
             return fault(None, "the app has no part: write at least one of [service], [query], [plugin], [cli], [pages]");
         }
@@ -615,6 +748,7 @@ impl Reader<'_> {
             account,
             name: project.map(|(name, _)| name),
             units,
+            modules,
             libraries,
             pages,
             dependencies: Vec::new(),
@@ -731,25 +865,52 @@ impl Reader<'_> {
             match key {
                 "source" => source = Some((self.place(value, line, &format!("[{name}] source"))?, line)),
                 "uses" => uses = Some((strings(value, line, &format!("[{name}] uses"))?, line)),
-                "stack-size" => match value.as_integer().and_then(|n| u32::try_from(n).ok()) {
-                    Some(bytes) if bytes > 0 => stack_size = Some((bytes, line)),
-                    _ => return fault(line, format!("[{name}] stack-size is a number of bytes: stack-size = 32768")),
-                },
+                "stack-size" => stack_size = Some((bytes_of_a_stack(value, line, &name)?, line)),
                 "sources" => return fault(line, format!("[{name}] cannot list `sources`: every .cpp file in a part's place is built, and a Rust crate's sources are Cargo's to find. Take the line out; `source` names the place")),
                 other => return fault(line, format!("[{name}] has no key `{other}`. A part's keys are: source, uses, stack-size")),
             }
         }
+        let built = self.built(
+            User::Part(role),
+            &role.usual_source(),
+            source,
+            uses,
+            stack_size,
+            line,
+        )?;
+        Ok(Unit {
+            role,
+            own_headers: built.own_headers,
+            source: built.source,
+            language: built.language,
+            uses: built.uses,
+            stack_size: built.stack_size,
+        })
+    }
 
+    /// What a table that is built from source comes to: its place (the
+    /// one written, else the usual one), the language the place says,
+    /// and the keys that are for C++ alone held to that.
+    fn built(
+        &mut self,
+        user: User,
+        usual: &str,
+        source: Written<String>,
+        uses: Written<Vec<String>>,
+        stack_size: Written<u32>,
+        line: Option<usize>,
+    ) -> Result<Built, Fault> {
+        let name = user.table();
         let (source, language) = match source {
             Some((source, line)) => {
                 if !self.files.exists(&source) {
-                    return fault(line, format!("[{name}] names `{source}`, which does not exist. The usual place is `{}/`", role.usual_source()));
+                    return fault(line, format!("[{name}] names `{source}`, which does not exist. The usual place is `{usual}/`"));
                 }
                 let language = self.language(&name, &source, line)?;
                 (source, language)
             }
             None => {
-                let source = role.usual_source();
+                let source = usual.to_string();
                 if !self.files.is_dir(&source) {
                     return fault(line, format!("[{name}] has no `source`, and its usual place `{source}/` does not exist. Make the folder, name another with source = \"...\", or take [{name}] out"));
                 }
@@ -767,18 +928,94 @@ impl Reader<'_> {
         }
         let uses = match uses {
             Some((names, line)) => {
-                self.used.push((role, line, names.clone()));
+                self.used.push((user, line, names.clone()));
                 names
             }
             None => Vec::new(),
         };
-        Ok(Unit {
-            role,
+        Ok(Built {
             own_headers: (!rust && self.files.is_dir(OWN_HEADERS)).then(|| OWN_HEADERS.to_string()),
             source,
             language,
             uses,
             stack_size: stack_size.map(|(bytes, _)| bytes),
+        })
+    }
+
+    // ---- a wasm for the page ----------------------------------------------
+
+    fn module(&mut self, name: &str, item: &Item, line: Option<usize>) -> Result<Module, Fault> {
+        if !names_a_file(name) {
+            return fault(line, format!("[module.{name}] is not a module's name: {NAMES_A_FILE} (it becomes site/<name>.wasm)"));
+        }
+        let table_name = format!("module.{name}");
+        let Some(table) = item.as_table_like() else {
+            return fault(line, format!("`{table_name}` is a table: write [{table_name}] on a line of its own, and its keys under it"));
+        };
+        let what = |key: &str| format!("[{table_name}] {key}");
+        let (mut source, mut uses, mut stack_size) = (None, None, None);
+        let (mut handle, mut locations) = (None, None);
+        for (key, value) in table.iter() {
+            let line = self.line_of(table, key).or(line);
+            match key {
+                "source" => source = Some((self.place(value, line, &what(key))?, line)),
+                "uses" => uses = Some((strings(value, line, &what(key))?, line)),
+                "stack-size" => stack_size = Some((bytes_of_a_stack(value, line, &table_name)?, line)),
+                "handle" => {
+                    let text = string(value, line, &what(key))?;
+                    if !a_handle(&text) {
+                        return fault(line, format!("[{table_name}] handle is a handle of the file store, as `psibase files id` prints one: 59 characters that begin with bafkrei or bafybei; `{text}` is not one"));
+                    }
+                    handle = Some((text, line));
+                }
+                "locations" => locations = Some((strings(value, line, &what(key))?, line)),
+                other => return fault(line, format!("[{table_name}] has no key `{other}`. A module's keys are: source, uses, stack-size where it is built from source of the app; handle, locations where it is not built here")),
+            }
+        }
+        let made = match (source, handle) {
+            (Some((_, of_source)), Some((_, of_handle))) => {
+                // (the line of the one that is written second)
+                return fault(of_source.max(of_handle), format!("[{table_name}] has both `source` and `handle`. There are two ways to have a module: it is built from source of the app (`source`, or its usual place modules/{name}/), or it is a file that is not built here, named by its handle (`handle`, and `locations` if wished). Take one of the two out"));
+            }
+            (None, Some((handle, _))) => {
+                let of_a_built_one = [
+                    ("uses", uses.as_ref().map(|(_, line)| *line)),
+                    ("stack-size", stack_size.as_ref().map(|(_, line)| *line)),
+                ];
+                for (key, written) in of_a_built_one {
+                    if let Some(line) = written {
+                        return fault(line, format!("[{table_name}] is named by its handle, a file that is not built here, so `{key}` is not written: it is for a module built from C++ source of the app"));
+                    }
+                }
+                Made::Carried {
+                    handle,
+                    locations: locations.map(|(them, _)| them).unwrap_or_default(),
+                }
+            }
+            (source, None) => {
+                if let Some((_, line)) = locations {
+                    return fault(line, format!("[{table_name}] has `locations` and no `handle`: locations say where the file that a handle names is to be had"));
+                }
+                let built = self.built(
+                    User::Module(name.to_string()),
+                    &format!("modules/{name}"),
+                    source,
+                    uses,
+                    stack_size,
+                    line,
+                )?;
+                Made::Built {
+                    source: built.source,
+                    language: built.language,
+                    uses: built.uses,
+                    stack_size: built.stack_size,
+                    own_headers: built.own_headers,
+                }
+            }
+        };
+        Ok(Module {
+            name: name.to_string(),
+            made,
         })
     }
 
@@ -845,23 +1082,26 @@ impl Reader<'_> {
         }
     }
 
-    /// No file is built into two parts, and no crate is two parts.
-    fn one_source_each(&self, units: &[(Unit, Option<usize>)]) -> Result<(), Fault> {
-        for (at, (unit, line)) in units.iter().enumerate() {
-            for (earlier, _) in &units[..at] {
-                let (a, b) = (earlier.role.table(), unit.role.table());
-                match (&earlier.language, &unit.language) {
+    /// No file is built into two parts, and no crate is two parts. Each
+    /// thing that is built: its table's name, its place, its language,
+    /// its line.
+    fn one_source_each(
+        &self,
+        built: &[(String, &str, &Language, Option<usize>)],
+    ) -> Result<(), Fault> {
+        for (at, (b, source, language, line)) in built.iter().enumerate() {
+            for (a, earlier_source, earlier_language, _) in &built[..at] {
+                match (earlier_language, language) {
                     (Language::Cpp { sources: one }, Language::Cpp { sources: other }) => {
                         if let Some(file) = one.iter().find(|file| other.contains(file)) {
                             return fault(*line, format!("[{b}] would build `{file}`, which [{a}] builds too. Name one .cpp file for each part, or give each a folder of its own"));
                         }
                     }
-                    _ if earlier.source == unit.source => {
+                    _ if earlier_source == source => {
                         return fault(
                             *line,
                             format!(
-                                "[{b}] names `{}`, which is [{a}] already: one crate is one part",
-                                unit.source
+                                "[{b}] names `{source}`, which is [{a}] already: one crate is one part"
                             ),
                         );
                     }
@@ -928,16 +1168,21 @@ impl Reader<'_> {
     /// table, and every table to a part that uses it.
     fn libraries(&self, tables: Vec<Table>) -> Result<Vec<Library>, Fault> {
         let mut libraries: Vec<Library> = Vec::new();
-        for (role, line, names) in &self.used {
+        for (user, line, names) in &self.used {
+            let table_of_the_user = user.table();
             for name in names {
+                let uses_it = |library: &mut Library| match user {
+                    User::Part(role) => library.used_by.push(*role),
+                    User::Module(module) => library.used_by_modules.push(module.clone()),
+                };
                 if let Some(library) = libraries.iter_mut().find(|l| &l.name == name) {
-                    library.used_by.push(*role);
+                    uses_it(library);
                     continue;
                 }
                 let one_name =
                     !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..";
                 if !one_name {
-                    return fault(*line, format!("[{}] uses `{name}`: a library is named by one word, the name of its folder in {LIBRARIES}/ or of its table [lib.NAME]", role.table()));
+                    return fault(*line, format!("[{}] uses `{name}`: a library is named by one word, the name of its folder in {LIBRARIES}/ or of its table [lib.NAME]", table_of_the_user));
                 }
                 let folder = format!("{LIBRARIES}/{name}");
                 let table = tables.iter().find(|t| &t.name == name);
@@ -945,13 +1190,16 @@ impl Reader<'_> {
                     (Some(table), true) => return fault(table.line, format!("`{name}` is both a folder ({folder}/) and a table [lib.{name}]: a library is one or the other")),
                     (Some(table), false) => table.origin.clone(),
                     (None, true) => Origin::Project { folder },
-                    (None, false) => return fault(*line, format!("[{}] uses `{name}`, and there is no folder `{folder}/` and no table [lib.{name}]. A library of your own goes in that folder; an outside one gets the table, with the handle of its archive", role.table())),
+                    (None, false) => return fault(*line, format!("[{}] uses `{name}`, and there is no folder `{folder}/` and no table [lib.{name}]. A library of your own goes in that folder; an outside one gets the table, with the handle of its archive", table_of_the_user)),
                 };
-                libraries.push(Library {
+                let mut library = Library {
                     name: name.clone(),
                     origin,
-                    used_by: vec![*role],
-                });
+                    used_by: Vec::new(),
+                    used_by_modules: Vec::new(),
+                };
+                uses_it(&mut library);
+                libraries.push(library);
             }
         }
         if let Some(table) = tables
@@ -1175,6 +1423,17 @@ fn a_handle(text: &str) -> bool {
         && matches!(bytes[1], 0x55 | 0x70)
         && bytes[2] == 0x12
         && bytes[3] == 0x20
+}
+
+/// A stack's size as a table says it, in bytes.
+fn bytes_of_a_stack(item: &Item, line: Option<usize>, table: &str) -> Result<u32, Fault> {
+    match item.as_integer().and_then(|n| u32::try_from(n).ok()) {
+        Some(bytes) if bytes > 0 => Ok(bytes),
+        _ => fault(
+            line,
+            format!("[{table}] stack-size is a number of bytes: stack-size = 32768"),
+        ),
+    }
 }
 
 fn string(item: &Item, line: Option<usize>, what: &str) -> Result<String, Fault> {

@@ -4,7 +4,7 @@
 //! build refuses that the reader, which is given names and no bytes,
 //! cannot; and the `psibase.json` the build writes.
 
-use crate::{manifest, App, Language, Origin, Role};
+use crate::{manifest, App, Language, Made, Origin, Role};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -91,8 +91,60 @@ pub fn plan(app: &App) -> String {
         say("", format!("policy (site/_csp): {}", pages.policy));
     }
 
+    for module in &app.modules {
+        let nobodys = "(nobody's code: no schema, and psibase.json does not name it)";
+        match &module.made {
+            Made::Built {
+                source,
+                language,
+                uses,
+                stack_size,
+                own_headers,
+            } => {
+                match language {
+                    Language::Rust { package } => say(
+                        "module",
+                        format!("{}: Rust: the crate {package}, in {source}/", module.name),
+                    ),
+                    Language::Cpp { sources } => {
+                        say(
+                            "module",
+                            format!("{}: C++: {}", module.name, sources.join(", ")),
+                        );
+                        if let Some(folder) = own_headers {
+                            say("", format!("given unasked: the app's own {folder}/"));
+                        }
+                        if !uses.is_empty() {
+                            say("", format!("uses: {}", uses.join(", ")));
+                        }
+                        if let Some(bytes) = stack_size {
+                            say("", format!("stack: {bytes} bytes"));
+                        }
+                    }
+                }
+                say("", format!("becomes {} {nobodys}", module.file()));
+            }
+            Made::Carried { handle, locations } => {
+                say(
+                    "module",
+                    format!("{}: not built here: the file {handle}", module.name),
+                );
+                for location in locations {
+                    say("", format!("to be had from {location}"));
+                }
+                say("", format!("carried as {} {nobodys}", module.file()));
+            }
+        }
+    }
+
     for library in &app.libraries {
-        let users: Vec<String> = library.used_by.iter().map(Role::table).collect();
+        let mut users: Vec<String> = library.used_by.iter().map(Role::table).collect();
+        users.extend(
+            library
+                .used_by_modules
+                .iter()
+                .map(|module| format!("module.{module}")),
+        );
         match &library.origin {
             Origin::Project { folder } => say(
                 "library",
@@ -152,6 +204,18 @@ pub fn plan(app: &App) -> String {
             "a code file's schema names another account than the one the file is the code of"
                 .to_string(),
         );
+    }
+    if let Some(source) = app.pages.as_ref().and_then(|pages| pages.source.as_ref()) {
+        refused.push(format!(
+            "a compiled file (.wasm) is among the source of the pages ({source}/): build it as [module.NAME], or name it by its handle"
+        ));
+    }
+    if !app.modules.is_empty() {
+        let files: Vec<String> = app.modules.iter().map(|module| module.file()).collect();
+        refused.push(format!(
+            "the pages hold a file of the name a module becomes ({})",
+            files.join(", ")
+        ));
     }
     if let Some(pages) = app.pages.as_ref().filter(|pages| !pages.scripts.is_empty()) {
         let names: Vec<String> = pages

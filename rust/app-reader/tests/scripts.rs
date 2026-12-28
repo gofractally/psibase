@@ -65,7 +65,7 @@ fn a_script_of_the_site_besides_the_entrys() {
     );
     assert!(
         plan.contains(
-            "a build   stops before the folder is made where:\n          the pages hold a file of the name a script becomes (site/welcome.mjs, site/approve.js)\n"
+            "a build   stops before the folder is made where:\n          a compiled file (.wasm) is among the source of the pages (site/): build it as [module.NAME], or name it by its handle\n          the pages hold a file of the name a script becomes (site/welcome.mjs, site/approve.js)\n"
         ),
         "{plan}"
     );
