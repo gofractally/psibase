@@ -544,7 +544,6 @@ pub mod service {
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
     const CANDIDATE_KEY_TAG: &[u8] = b"psibase:candidate-key:v1";
     const SENDER_IS_NOT_THE_SERVICE: &str = "sender must match service account";
-    const PENDING: &str = "a change of consensus is pending";
 
     fn check(condition: bool, message: &str) {
         if !condition {
@@ -744,49 +743,22 @@ pub mod service {
         check(!has_duplicate(keys), "Two producers have the same key");
     }
 
-    fn change_made_in_this_block(status: &StatusRow) -> bool {
-        status
-            .consensus
-            .next
-            .as_ref()
-            .is_some_and(|next| next.blockNum == status.current.blockNum)
-    }
-
-    // The rules of the node for a change of consensus, as far as a service
-    // can see them: one change at a time; a change is of the producers or
-    // of the verify services, not both; every claim names a verify service
-    // that the current consensus has. The chain's first block is held to
-    // none but the first.
-    fn check_change(status: &StatusRow, producers: &[Producer]) {
-        check(
-            status.consensus.next.is_none() || change_made_in_this_block(status),
-            PENDING,
-        );
-        let current = &status.consensus.current;
-        if producers_of(&current.data).is_empty() {
-            return;
-        }
-        if let Some(next) = &status.consensus.next {
-            let asked = &next.consensus;
-            check(
-                asked.services == current.services && asked.wasmConfig == current.wasmConfig,
-                "a change of consensus changes the producers or the verify services, not both",
-            );
-        }
-        let has = |claim: &Claim| {
-            no_claim(claim)
-                || current
-                    .services
-                    .iter()
-                    .any(|service| service.codeNum == claim.service)
-        };
-        for prod in producers {
-            check(
-                has(&prod.auth) && prod.finality.as_ref().is_none_or(|finality| has(finality)),
-                "a producer's claim names a verify service the chain does not have yet",
-            );
-        }
-    }
+    // THE NODE'S RULES FOR A CHANGE OF CONSENSUS ARE WRITTEN IN THE NODE,
+    // and nowhere here. The node holds every put of the status row to
+    // them (`verify_status_change`,
+    // rust/node/psinode-native/src/native_functions.rs) and refuses the
+    // put, and with it the transaction, in its own words:
+    // - while a change an earlier block announced is pending ("a change
+    //   of consensus is pending");
+    // - in the block that announces other verify services ("a change of
+    //   consensus changes the producers or the verify services, not
+    //   both");
+    // - where a claim names a verify service the consensus in force
+    //   does not have ("a producer's claim names a verify service the
+    //   chain does not have yet").
+    // A rule is written once. This service checks what is its own to
+    // know (who is registered, with which key, how many seats) and asks
+    // for the set; the node says whether the chain takes it now.
 
     // What a change of consensus made in this block starts from: the
     // change already made in this block, if there is one, or else the
@@ -838,7 +810,6 @@ pub mod service {
         let Some(status) = status else {
             abort_message("Missing status row")
         };
-        check_change(&status, producers);
         let aggregate_finality = pending_or_current(&status).aggregateFinality;
         check(
             aggregate_finality.is_none() || matches!(consensus, ConsensusData::BftConsensus(_)),
@@ -854,7 +825,6 @@ pub mod service {
     fn put_producers(status: StatusRow, from: ConsensusData, prods: Vec<Producer>, max: u8) {
         check_count(&prods, max);
         check_verify_services(&prods, None);
-        check_change(&status, &prods);
         let aggregate_finality = pending_or_current(&status).aggregateFinality;
         check_finality(&prods, aggregate_finality);
         check_keys(&prods, &status.consensus.current);
@@ -891,12 +861,9 @@ pub mod service {
     // removal, a key taken): those of the current consensus, or of the
     // change this block already asked for. A change announced by an
     // earlier block is pending, and nothing is added to it or taken from
-    // it.
+    // it: the set made from these is then one the node refuses to have
+    // written (its rule, above), and nothing of the transaction is kept.
     fn producers_to_change(status: &StatusRow) -> Vec<Producer> {
-        check(
-            status.consensus.next.is_none() || change_made_in_this_block(status),
-            PENDING,
-        );
         producers_of(&pending_or_current(status).data).clone()
     }
 
@@ -1416,11 +1383,12 @@ pub mod service {
         )
     }
 
-    // MAKES a decided change. Where it cannot be made now (a decided set
-    // has not taken over yet; the set would be larger than the maximum; a
-    // key is not what was registered) it aborts with the reason, and with
-    // it the vote that would have decided it: nothing is recorded, and
-    // the same vote decides it when it can be made.
+    // MAKES a decided change. Where it cannot be made now (the set would
+    // be larger than the maximum; a key is not what was registered) it
+    // aborts with the reason; where a decided set has not taken over yet
+    // the node refuses the set this asks for. Either way the vote that
+    // would have decided it fails with it: nothing is recorded, and the
+    // same vote decides it when it can be made.
     fn make(change: &Change, id: u32, now: &InForce) {
         match change {
             Change::Admit(name) => {
@@ -1827,9 +1795,12 @@ pub mod service {
     /// force.
     ///
     /// Refused: where the sender's registration has no proven key, or
-    /// its key is the key in force; while a change of consensus is
-    /// pending; and within `producers_core::OWN_KEY_INTERVAL` seconds of
-    /// the last key the sender took (its first waits for none).
+    /// its key is the key in force; within
+    /// `producers_core::OWN_KEY_INTERVAL` seconds of the last key the
+    /// sender took (its first waits for none); and, by the node, while
+    /// a change of consensus is pending (that rule is the node's, and
+    /// is written there alone: the set is asked for and the node
+    /// refuses it).
     #[action]
     fn takeKey() {
         let sender = get_sender();
@@ -1843,7 +1814,6 @@ pub mod service {
         else {
             abort_message(NOT_IN_FORCE)
         };
-        // (refused here while a change an earlier block made is pending)
         let mut seats = producers_to_change(&status);
         let registered = CandidateInfoTable::read().get_index_pk().get(&sender);
         let Some(claim) = registered

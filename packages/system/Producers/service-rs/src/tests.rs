@@ -52,6 +52,18 @@ const LIFETIME: u32 = 604_800;
 // What the chain says when it refuses (a part of each text).
 const NOT_AUTHORIZED: &str = "runAs: caller is not authorized";
 const NOT_A_PRODUCER: &str = "only a producer in force";
+// The node's rule, in the node's words, and the node's alone to hold:
+// it refuses a service's put of the status row that asks for a change
+// while a change an earlier block announced is pending
+// (`CHANGE_PENDING`, asked at
+// rust/node/psinode-native/src/native_functions.rs:373). The service
+// does not write the rule a second time, so no fault planted in the
+// service turns a line that expects this text: the rule is held by the
+// node's own test
+// `a_block_asked_for_producers_and_a_verify_service_announces_the_producers`
+// (rust/node/psinode-native/tests/replaced_change.rs:505), which goes
+// red with the node's check taken out. The lines that expect it stay
+// here as what the chain does.
 const PENDING: &str = "a change of consensus is pending";
 const NOT_THE_SENDERS: &str = "Authorization for";
 
@@ -609,7 +621,8 @@ fn one_producer_decides_at_once(chain: psibase::Chain) -> Result<(), psibase::Er
         ]
     );
 
-    // The next block: the set is still pending.
+    // The next block: the set is still pending. (The node refuses the
+    // set this would ask for: see `PENDING`.)
     propose(&chain, A, Change::Admit(C)).match_error(PENDING)?;
     assert_eq!(decision(&chain, id + 1), None);
     assert_eq!(outcome(&chain, id + 1), None);
@@ -1612,7 +1625,8 @@ fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert_eq!(said(&chain), vec![taken(block, B, &first)]);
 
     // WHILE A CHANGE IS PENDING nobody takes a key: A, which never took
-    // one and has one to take.
+    // one and has one to take. (The node refuses the set this would ask
+    // for: see `PENDING`.)
     assert!(pending(&chain).is_some());
     take(A).match_error(PENDING)?;
     settle(&chain);
@@ -4529,10 +4543,22 @@ fn no_two_seats_have_one_key(chain: psibase::Chain) -> Result<(), psibase::Error
 /// loses its mark, and the admission is refused for that; then its code,
 /// and the admission is refused because it is no service at all.
 ///
-/// Faults it catches: a claim's checker not looked for in the consensus
-/// in force (a seat is made whose blocks no node can check yet); the
-/// checker's code not looked for (a seat is made under a key nothing
-/// checks).
+/// WHO HOLDS THE FIRST REFUSAL: the node, not the service. It is the
+/// node's rule, in the node's words (`CLAIM_WITHOUT_SERVICE`,
+/// rust/node/psinode-native/src/header_validation.rs:28), asked at the
+/// service's put of the status row (`check_claims`,
+/// rust/node/psinode-native/src/native_functions.rs:407). The service
+/// does not write it a second time, so no fault planted in the service
+/// turns that step: the rule is held by the node's own test
+/// `the_writes_of_a_service_that_would_change_both`
+/// (rust/node/psinode-native/tests/replaced_change.rs:673), which goes
+/// red with the node's check taken out. The step stays here as what
+/// the chain does.
+///
+/// Faults it catches: the service no longer looking for the checker's
+/// code, or for its mark. (The node refuses such a set too, in its one
+/// text for a claim it cannot place; what a fault here loses is the
+/// service's text, which says which of the two it is.)
 #[psibase::test_case(packages("Producers"))]
 fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let in_block = |actions: Vec<Action>| push_in_block(&chain, actions, &[]);
