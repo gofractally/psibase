@@ -36,9 +36,12 @@ a later one). It fails, naming each one, when
     service the list marks CPP_NODE_TESTS, with its objects and its source (the
     tests of the node program written in C++ read that module by name). Its
     schema is not let through;
- 5. the package of a service (share/psibase/packages/<Package>.psi) is missing,
-    is not made from the module and the schema of the form the folder names, or
-    is made from anything of the other form.
+ 5. the package of a service (share/psibase/packages/<Package>.psi) is missing;
+    no input of it is the module, or the schema, of the form the folder names;
+    or an input of it is anything of the other form. (What a package's
+    statement waits for is an input of it as well: for a package that names
+    `wasm`, every file the main project lists as left by the wasm project's
+    build. A C++ module on that list is an input of every such package.)
 
 What it cannot see: a module that a test opens from inside, and whether the form
 a folder names works on a chain. A form that is not the default is another
@@ -67,6 +70,8 @@ SAID = {'rust': 'Rust', 'cpp': 'C++'}
 LEFT = {'.wasm': 'module', '.schema.json': 'schema', '.ui-events.json': 'document',
         '.query.graphql': 'document'}
 MADE = ('wasm32-wasip1', 'release')
+# An entry of a CMakeCache.txt that is a property of another entry.
+PROPERTY = re.compile(r'-(ADVANCED|MODIFIED|STRINGS)$')
 PACKAGES = ('share', 'psibase', 'packages')
 
 
@@ -192,9 +197,10 @@ def cached(path):
 
 
 def options(values):
-    """The options of the service forms among the entries of a cache, {service: value}."""
+    """The options of the service forms among the entries of a cache, {service: value}.
+    (CMake keeps what an option may be as an entry too, <option>-STRINGS: no option.)"""
     return {name[len(OPTION):]: value for name, value in values.items()
-            if name.startswith(OPTION)}
+            if name.startswith(OPTION) and not PROPERTY.search(name)}
 
 
 def of_cpp(lines, base, build, source, name):
@@ -314,10 +320,10 @@ def findings(services, wrong, outer, inner, cpp_node, build, source, inner_all, 
                 'rust': of_rust(lines, build, build, source, crate)}
         for kind in ('module', 'schema'):
             if kind not in made[form]:
-                found.append(f'{packs}, and {file} is not made from the {kind} of that form')
+                found.append(f'{packs}, and no input of {file} is the {kind} of that form')
         for kind in sorted(set(made[other]) & {'module', 'schema', 'document'}):
             for line in made[other][kind]:
-                found.append(f'{packs}, and {file} is made from the {kind} of its '
+                found.append(f'{packs}, and an input of {file} is the {kind} of its '
                              f'{SAID[other]} form: {line}')
     by_form = {form: ' '.join(sorted(name for name, value in chosen.items() if value == form))
                for form in FORMS}
@@ -416,9 +422,15 @@ def self_test():
             default.append(stamp)
         return made, default
 
-    def package(name, form):
+    def package(name, form, waits=()):
         """The main project's statements for a service's package, made from one form; or
-        from 'both': the module of the C++ form and the schemas of the two."""
+        from 'both': the module of the C++ form and the schemas of the two. waits: what
+        the statement of the package waits for (CMake writes every file the wasm
+        project's build is said to leave as an input of a package that names `wasm`)."""
+        return [(outs, rule, taken + (list(waits) if outs[0].endswith('.psi') else []))
+                for outs, rule, taken in package_of(name, form)]
+
+    def package_of(name, form):
         file = f'share/psibase/packages/{packages[name]}.psi'
         about = f'{packages[name]}/service/{name}.json'
         module, schema = (f'{target}/{crates[name]}{ending}' for ending in ('.wasm',
@@ -436,28 +448,31 @@ def self_test():
 
     def a_build(old=False, values=None, builds=None, packs=None, inner_values=None,
                 cpp_node=False, more_inner=(), more_default=(), more_outer=(), more_all=(),
-                without=(), no_option=(), services=listed, problems=wrong):
+                without=(), no_option=(), lists=(), services=listed, problems=wrong):
         """The findings of a made-up build. values: the options its folder holds (the
         defaults where nothing is said). builds, packs: the form of each service that the
         build compiles and that its package is made from (what the options say, where
         nothing is said): a build that does not follow its options is made by these.
         without: packages the build does not have. no_option: services the folder holds no
-        option for. old: asked as ninja 1.11 answers."""
+        option for. lists: files the main project lists as left by the wasm project's build,
+        besides those of the C++ forms the build compiles. old: asked as ninja 1.11
+        answers."""
         values = dict(defaults, **(values or {}))
         builds = dict(values, **(builds or {}))
         packs = dict(values, **(packs or {}))
         values = {name: value for name, value in values.items() if name not in no_option}
         inner, inner_default = list(more_inner), list(more_default)
         outer, outer_default = list(more_outer), list(more_all)
-        by_products = ['wasm-prefix/src/wasm-stamp/wasm-build']
+        by_products = ['wasm-prefix/src/wasm-stamp/wasm-build'] + list(lists)
         for name in sorted(defaults):
             if builds[name] == 'cpp':
                 made, default = cpp_form(name)
                 inner += made
                 inner_default += default
                 by_products += [f'{name}.wasm', f'{name}-schema.json']
+        for name in sorted(defaults):
             if name not in without:
-                outer += package(name, packs[name])
+                outer += package(name, packs[name], by_products)
                 outer_default.append(f'share/psibase/packages/{packages[name]}.psi')
         outer.append((by_products, 'CUSTOM_COMMAND', ['/s/wasm/CMakeLists.txt']))
         ask_inner = ASK.stand_in(inner + [(['all'], 'phony', inner_default)], old)
@@ -547,9 +562,9 @@ def self_test():
         ('the Rust module still built', k_moved, 8,
          f"an input of the main project's `all` is the module of its Rust form: {target}/k-svc"),
         ('the package not made from the form the options name', k_moved, 8,
-         'share/psibase/packages/K.psi is not made from the module of that form'),
+         'no input of share/psibase/packages/K.psi is the module of that form'),
         ('the package made from the other form', k_moved, 8,
-         'share/psibase/packages/K.psi is made from the schema of its Rust form'),
+         'an input of share/psibase/packages/K.psi is the schema of its Rust form'),
         ('the source of the C++ form compiled by another target of the default build',
          a_build(more_inner=k_again, more_default=k_again_default), 1,
          'is of its C++ form (the source): /s/packages/system/K/src/K.cpp'),
@@ -571,13 +586,21 @@ def self_test():
          'module of its Rust form'),
         # (and the schema of the Rust form is then an input of the main `all` too)
         ('a package made from both forms', a_build(packs={'A': 'both'}), 2,
-         'ASvc.psi is made from the schema of its Rust form'),
+         'an input of share/psibase/packages/ASvc.psi is the schema of its Rust form'),
         ('a package made from the C++ module where the Rust form is packed',
          a_build(packs={'K': 'cpp'},
                  more_outer=package('K', 'rust')[2:] + [
                      (['K.wasm', 'K-schema.json'], 'CUSTOM_COMMAND', [])],
                  more_all=[f'{target}/k-svc.wasm']), 6,
-         'K.psi is made from the module of its C++ form: K.wasm'),
+         'an input of share/psibase/packages/K.psi is the module of its C++ form: K.wasm'),
+        ('a file named as a crate names its module, in a folder that is no crate\'s',
+         a_build(more_outer=[(['kept/a-svc.wasm'], 'CUSTOM_COMMAND', ['/s/x.txt'])],
+                 more_all=['kept/a-svc.wasm']), 0, ''),
+        # (an input of the main `all`, and of the package of K, which waits for that build)
+        ('the main project lists a C++ module as left by the wasm build, and its service is '
+         'packed in the Rust form', a_build(lists=['K.wasm', 'K-schema.json']), 4,
+         'K: the build packs the Rust form, and an input of share/psibase/packages/K.psi is '
+         'the module of its C++ form: K.wasm'),
         ('a build without the package of a service', a_build(without=['R']), 2,
          'R: the main project builds no share/psibase/packages/R.psi'),
         ('an option that is neither form', a_build(values={'A': 'c++'}), 1,
@@ -610,6 +633,7 @@ def self_test():
             more_inner=k_bare, more_default=k_bare_default), 3, '(the module): /b/K.wasm'),
     ]
     values = entries(['PSIBASE_FORM_K:STRING=cpp\n', '// a comment\n', '# another\n', '\n',
+                      'PSIBASE_FORM_K-STRINGS:INTERNAL=rust;cpp\n',
                       'PSIBASE_FORM_A:UNINITIALIZED=rust\n', 'PSIBASE_BUILD_CPP_NODE:BOOL=OFF\n',
                       'CMAKE_HOME_DIRECTORY:INTERNAL=/s\n', 'PSIBASE_FORM_R=x=y\n'])
     cases.append(('the options are read from the text of a cache',
