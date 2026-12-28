@@ -73,10 +73,28 @@ So it fails as well when
     does not wait for that build. (A build that is given a cargo-psibase
     has no such step, and this rule nothing to hold.)
 
+ONCE A MACHINE. With -DPSIBASE_CARGO_BUILD_DIR=<directory>
+(cmake/CargoBuildDir.cmake) cargo keeps what the services' builds compile
+in <directory>/rust-services, for every build folder of the machine, and
+only what a build leaves, the modules and their documents, in the target
+folder of the build folder. So it fails as well when
+
+15. the build folder's CMakeCache.txt names such a directory and a
+    service's build is not given it (CARGO_BUILD_BUILD_DIR, in the
+    environment of its `cargo-psibase build`) or is given another one: it
+    compiles everything again, for itself; or one is given a build
+    directory and the cache names none; or the directory is the services'
+    target folder (what a build leaves there, a build from another
+    checkout writes over); or another command of the build names it, as
+    its build directory or its target folder (it would run beside the
+    services' builds, outside their pool).
+
 What it cannot see: one packaging step of a folder can still wait,
 holding a place, for a step of rule 13 that builds into the same folder
-outside the pool; and what a test entry builds when ctest runs it
-(rs-build-*-tests) is in no build.ninja.
+outside the pool; what a test entry builds when ctest runs it
+(rs-build-*-tests) is in no build.ninja; and a build directory that a
+command is given another way than in its own line (the environment ninja
+is started in, a settings file of cargo).
 
 usage: check-rust-services.py BUILD_DIR
        check-rust-services.py --self-test    the rules, on text made here
@@ -101,6 +119,9 @@ PACKAGER = 'cargo-psibase-package.cmake'
 PARAMS = '-DPARAMS='
 FOLDER = re.compile(r'^set\(TARGET_DIR \[\[(.+)\]\]\)\s*$', re.MULTILINE)
 WORKDIR = '${cmake_ninja_workdir}'
+BUILD_DIR = 'CARGO_BUILD_BUILD_DIR'
+MACHINE = re.compile(r'^PSIBASE_CARGO_BUILD_DIR:[A-Z]+=(.*)$', re.MULTILINE)
+KEPT = 'rust-services'
 
 
 def words(line):
@@ -244,6 +265,14 @@ def read_file(path):
         return None
 
 
+def kept_in(cache):
+    """The build directory of cargo's that the services' builds are to be given, from the
+    text of a build folder's CMakeCache.txt; None when that names no directory for it."""
+    named = MACHINE.search(cache or '')
+    value = named.group(1).strip() if named else ''
+    return None if value in ('', 'OFF') else os.path.join(os.path.normpath(value), KEPT)
+
+
 def packaging(build, made, pools, read):
     """The findings of rules 10 to 14, and what was found, in words."""
     found, packed, own, pooled, packagers = [], {}, {}, {}, []
@@ -344,6 +373,7 @@ def findings(build, text, rules='', read=read_file):
 
     found = []
     folders, pooled, sdks, crates = {}, {}, {}, []
+    kept = kept_in(read(os.path.join(build, 'CMakeCache.txt')))
     for outputs, variables, parts, at in services:
         run = parts[at]
         manifest, folder = option(run, '--manifest-path'), option(run, '--target-dir')
@@ -396,6 +426,15 @@ def findings(build, text, rules='', read=read_file):
         for word in UNSET:
             if word not in run:
                 found.append(f'{called}: the command does not have {word}')
+        # 15. the build directory is the one the build folder's cache names
+        given = [word.split('=', 1)[1] for word in run if word.startswith(BUILD_DIR + '=')]
+        if kept is None and given:
+            found.append(f"{called}: is given a build directory of cargo's, {' '.join(given)}, "
+                         'and CMakeCache.txt names none (PSIBASE_CARGO_BUILD_DIR)')
+        elif kept is not None and given != [kept]:
+            found.append(f"{called}: is given {' '.join(given) or 'no directory'} as cargo's "
+                         f'build directory, not {kept} (PSIBASE_CARGO_BUILD_DIR in '
+                         'CMakeCache.txt): it compiles everything again, for itself')
 
     # 2. one target folder
     if len(folders) > 1:
@@ -422,9 +461,22 @@ def findings(build, text, rules='', read=read_file):
         found.append('the builds are not given the same wasi-sdk: '
                      + '; '.join(f"{sdk[0]} ({' '.join(names)})"
                                  for sdk, names in sorted(sdks.items())))
+    # 15. the build directory is for what the services compile, and for nothing else
+    if kept is not None:
+        if kept in folders:
+            found.append(f"the services' target folder {kept} is their build directory "
+                         '(PSIBASE_CARGO_BUILD_DIR in CMakeCache.txt): what a build leaves '
+                         'there, a build from another checkout writes over')
+        for outputs, parts in others:
+            if any(option(part, '--target-dir') == kept or f'{BUILD_DIR}={kept}' in part
+                   for part in parts):
+                found.append(f"another command names the services' build directory {kept}: "
+                             f"the one that writes {outputs[0] if outputs else '?'}")
     summary = (f"{len(services)} services ({' '.join(sorted(crates))}) are built into one "
                f"target folder, {' '.join(folders)}, one at a time (the pool "
-               f"{' '.join(named)})")
+               f"{' '.join(named)}), and what they compile is kept in "
+               + ('that folder' if kept is None else
+                  f'{kept} for every build folder of the machine'))
     more, packages = packaging(build, made, pools, read)
     return found + more, f'{summary}; {packages}'
 
@@ -465,7 +517,7 @@ def self_test():
     crate('q', 'r-two')
 
     def command(folder, name, target='/b/services/target', where=None, checked=True,
-                removed=None, c=C_COMPILER, unset=UNSET, sdk=sdk, sub='build'):
+                removed=None, c=C_COMPILER, unset=UNSET, sdk=sdk, sub='build', kept=None):
         manifest = f'/s/{folder}/Cargo.toml'
         module = removed or f'{target}/wasm32-wasip1/release/{name}.wasm'
         parts = [f'cd {where or "/s/" + folder}']
@@ -478,6 +530,7 @@ def self_test():
                   'CFLAGS_wasm32_wasip1': f'--sysroot={sdk}/share/wasi-sysroot'}
         parts.append(' '.join(['/usr/bin/cmake -E env', *unset,
                                *[f'{name}={values[name]}' for name in c],
+                               *([f'{BUILD_DIR}={kept}'] if kept else []),
                                f'/b/rust/release/cargo-psibase {sub} --manifest-path {manifest} '
                                f'--target-dir {target} --psitest /b/psitest-rs']))
         return ' && '.join(parts)
@@ -719,8 +772,71 @@ def self_test():
             hosts + dyn + packager + external('md2man', '/b/elsewhere', tool='md2man')), 0, ''),
     ]
 
+    # What the services compile, once a machine (rule 15).
+    there = '/m/kept/rust-services'
+
+    def cache(value, kind='PATH'):
+        return {**tree, '/b/CMakeCache.txt': '# a cache\nCMAKE_BUILD_TYPE:STRING=Release\n'
+                f'PSIBASE_CARGO_BUILD_DIR:{kind}={value}\nPSIBASE_WASM_DEPS_DIR:PATH=/m/deps\n'}
+
+    def given(where=there, two=there, target='/b/services/target', at='services/target'):
+        return (statement('one-service', command('one', 'one-service', target, kept=where), at=at)
+                + statement('two-service', command('two', 'two-service', target, kept=two), at=at)
+                + statement('r-two', command('q', 'r-two', target, kept=where), KINDS, at=at))
+
+    cases += [
+        ('the cache names a directory, and every service is given its folder in it',
+         run(given(), tree=cache('/m/kept')), 0, ''),
+        ('the cache names it otherwise written', run(given(), tree=cache('/m/x/../kept/')), 0, ''),
+        ('the cache has it from the command line, before any CMakeLists.txt names it',
+         run(given(), tree=cache('/m/kept', 'UNINITIALIZED')), 0, ''),
+        ('the cache names a directory and no service is given it',
+         run(one + two + query, tree=cache('/m/kept')), 3,
+         f"two-service: is given no directory as cargo's build directory, not {there}"),
+        ('one of three is not given it', run(given(two=None), tree=cache('/m/kept')), 1,
+         "two-service: is given no directory as cargo's build directory"),
+        ('one of three is given another directory',
+         run(given(two='/m/other/rust-services'), tree=cache('/m/kept')), 1,
+         f"two-service: is given /m/other/rust-services as cargo's build directory, not {there}"),
+        ('one is given the directory and, after it, another (the later one is taken)',
+         run(given(two=f'{there} {BUILD_DIR}=/m/other/rust-services'), tree=cache('/m/kept')), 1,
+         f"two-service: is given {there} /m/other/rust-services as cargo's build directory"),
+        ('the services are given the directory itself, not their folder in it',
+         run(given('/m/kept', '/m/kept'), tree=cache('/m/kept')), 3,
+         f"one-service: is given /m/kept as cargo's build directory, not {there}"),
+        ('a service is given a build directory and there is no cache',
+         run(given(None)), 1, "two-service: is given a build directory of cargo's, "
+         f'{there}, and CMakeCache.txt names none'),
+        ('a service is given a build directory and the cache says OFF',
+         run(given(None), tree=cache('OFF')), 1, 'and CMakeCache.txt names none'),
+        ('the cache says OFF, or nothing, and no service is given one',
+         run(one + two + query, tree=cache('OFF')) + run(one + two + query, tree=cache('')), 0,
+         ''),
+        ("the build directory is the services' target folder",
+         run(given(target=there, at=there), tree=cache('/m/kept')), 1,
+         f"the services' target folder {there} is their build directory"),
+        ('another command builds into the build directory', run(
+            given() + 'build x.stamp: CUSTOM_COMMAND\n  COMMAND = cd /s && cargo build -r '
+            f'--target-dir {there}\n\n', tree=cache('/m/kept')), 1,
+         f"another command names the services' build directory {there}: the one that writes "
+         'x.stamp'),
+        ('another command is given the build directory', run(
+            given() + 'build x.stamp: CUSTOM_COMMAND\n  COMMAND = cd /s && /usr/bin/cmake -E '
+            f'env {BUILD_DIR}={there} cargo build -r --target-dir /b/x\n\n',
+            tree=cache('/m/kept')), 1,
+         f"another command names the services' build directory {there}"),
+        ("another command is given a build directory of its own", run(
+            given() + 'build x.stamp: CUSTOM_COMMAND\n  COMMAND = cd /s && /usr/bin/cmake -E '
+            f'env {BUILD_DIR}=/m/kept/other cargo build -r --target-dir /b/x\n\n',
+            tree=cache('/m/kept')), 0, ''),
+    ]
+
     read = [(words('a$ b c$:d | e: RULE f || g'), ['a b', 'c:d', '|', 'e', ':', 'RULE', 'f', '||',
                                                    'g']),
+            (kept_in('X:PATH=/a\nPSIBASE_CARGO_BUILD_DIR:PATH=/m/kept\n'), there),
+            (kept_in('PSIBASE_CARGO_BUILD_DIR-ADVANCED:INTERNAL=1\n# PSIBASE_CARGO_BUILD_DIR:'
+                     'PATH=/no\n'), None),
+            (kept_in(None), None),
             (parts_of("cd '/s/a b' && x $$HOME"), [['cd', '/s/a b'], ['x', '$HOME']]),
             (crate_name('/s/q/Cargo.toml', tree.get), 'r-two'),
             (statements('build a b | ${cmake_ninja_workdir}a: R c | d || e f |@ g\n  x = 1\n')[0],

@@ -449,6 +449,19 @@ add_test(
 )
 set_tests_properties(wasm-deps-directory PROPERTIES TIMEOUT 300)
 
+# The directory cargo keeps what the Rust builds of the system services
+# compile in, for every build directory of a machine
+# (PSIBASE_CARGO_BUILD_DIR, cmake/CargoBuildDir.cmake): what each value
+# means, and which are refused. A cmake script
+# (tests/cmake/cargo-build-dir/run.cmake): no cargo runs and nothing is
+# written. That the services' builds are given the directory is held by
+# rust-services-one-target-folder above.
+add_test(
+    NAME cargo-build-directory
+    COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/tests/cmake/cargo-build-dir/run.cmake
+)
+set_tests_properties(cargo-build-directory PROPERTIES TIMEOUT 300)
+
 # The build step that prepares a page's queries (web-apps.cmake,
 # psibase_page_queries), on its example (tools/page-queries-example).
 # t-page-queries-example-test: the example page's `tsc` (the generated types

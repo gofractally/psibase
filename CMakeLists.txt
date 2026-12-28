@@ -1523,8 +1523,17 @@ cargo_psibase_package(
 # - One of these commands runs at a time (the pool): cargo lets one build
 #   at a time into a target directory, and ninja would otherwise start all
 #   of them at once, each holding one of its places while it waits.
+# - ONCE A MACHINE, where a directory is named for it
+#   (-DPSIBASE_CARGO_BUILD_DIR=<directory>, cmake/CargoBuildDir.cmake):
+#   cargo then keeps what these builds compile in
+#   <directory>/rust-services, for every build directory of the machine,
+#   and only what they leave, the modules and their documents, in the
+#   target directory above. A second build directory of a checkout then
+#   compiles none of the 240 crates again. Not named, all of it is in the
+#   target directory.
 # tools/build-time/check-rust-services.py holds a configured build to these
 # (the ctest entry rust-services-one-target-folder).
+include(cmake/CargoBuildDir.cmake)
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS cargo_psibase_service=1)
 set(PSIBASE_RUST_SERVICES_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/rust-services-target)
 function(cargo_psibase_service target)
@@ -1579,6 +1588,10 @@ function(cargo_psibase_service target)
             CC_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/clang
             AR_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/llvm-ar
             CFLAGS_wasm32_wasip1=--sysroot=${WASI_SDK_PREFIX}/share/wasi-sysroot)
+    endif()
+    # (the directory or OFF, as cmake/CargoBuildDir.cmake left it)
+    if(NOT "${PSIBASE_CARGO_BUILD_DIR}" STREQUAL "OFF")
+        list(APPEND environment CARGO_BUILD_BUILD_DIR=${PSIBASE_CARGO_BUILD_DIR}/rust-services)
     endif()
     add_custom_command(
         OUTPUT ${wasm} ${schema} ${documents}

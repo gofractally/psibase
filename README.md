@@ -161,6 +161,12 @@ else one for each processor; `-DPSIBASE_WASM_DEPS_JOBS=<number>` says another nu
 when one of them does not build, and names the log (`wasm/deps/<library>-build.log` in the build
 directory).
 
+The Rust builds of the system services compile about 240 crates, the same ones in every build
+directory, and each build directory keeps its own. `-DPSIBASE_CARGO_BUILD_DIR=<directory>` names
+one directory for them for every build directory of a machine (`cmake/CargoBuildDir.cmake` says
+what it holds and what it costs): a second build directory of a checkout then compiles none of
+them again. Nothing takes an entry out of the directory; remove it when no build is running.
+
 The node program written in C++ (`programs/psinode`), its tester and its snapshot tools are built only with `-DPSIBASE_BUILD_CPP_NODE=ON` (the default is `OFF`); on this branch they are not maintained and may not compile.
 
 ## Running psibase infrastructure 🚀
