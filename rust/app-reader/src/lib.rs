@@ -127,6 +127,10 @@
 //! [`plan`] says an app in words; [`manifest`] is the `psibase.json` a
 //! build writes for it.
 //!
+//! AS A MODULE the crate is asked and answers in bytes, in the layout
+//! that [`wire`] describes: `module.sh` builds it for a browser, with no
+//! imports, and `tools/check-wasm-no-imports.py` holds a module to that.
+//!
 //! A FOLDER IS THERE WHEN A FILE IS BELOW IT. The names are of files; no
 //! folder is named, so a folder with no file in it is not there, as it is
 //! not in a source archive or in the file store.
@@ -143,6 +147,7 @@ extern crate alloc;
 mod files;
 mod manifest;
 mod plan;
+pub mod wire;
 
 pub use manifest::manifest;
 pub use plan::{plan, schema_file};
@@ -273,6 +278,8 @@ impl Role {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Language {
     /// An ordinary crate: its `Cargo.toml` names it and holds its crates.
+    /// `package` is the crate's name; it is empty where the reader was
+    /// given no text to read it from (the module's `plan`: [`wire`]).
     Rust { package: String },
     /// The `.cpp` files that are built, by their path in the project.
     Cpp { sources: Vec<String> },
@@ -520,6 +527,24 @@ pub fn read<'a>(
     names: impl IntoIterator<Item = &'a str>,
     text_of: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<App, Fault> {
+    read_given(description, names, Some(text_of))
+}
+
+/// As [`read`], given the names alone. No text can be asked for, so a
+/// Rust part's crate is not named: its `package` is empty. The module's
+/// `plan` reads so, for what it is asked with has no place for a text.
+pub(crate) fn read_names<'a>(
+    description: &[u8],
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<App, Fault> {
+    read_given(description, names, None)
+}
+
+fn read_given<'a>(
+    description: &[u8],
+    names: impl IntoIterator<Item = &'a str>,
+    text_of: Option<&dyn Fn(&str) -> Option<Vec<u8>>>,
+) -> Result<App, Fault> {
     let text = core::str::from_utf8(description).map_err(|not| Fault {
         line: Some(lines_before(&description[..not.valid_up_to()]) + 1),
         text: "it is not UTF-8 text".to_string(),
@@ -587,7 +612,8 @@ type Written<T> = Option<(T, Option<usize>)>;
 
 struct Reader<'a> {
     files: &'a Files<'a>,
-    text_of: &'a dyn Fn(&str) -> Option<Vec<u8>>,
+    /// None: there is no text to ask for.
+    text_of: Option<&'a dyn Fn(&str) -> Option<Vec<u8>>>,
     text: &'a str,
     /// A table's `uses`: the part or module, the line, the names.
     used: Vec<(User, Option<usize>, Vec<String>)>,
@@ -1066,7 +1092,10 @@ impl Reader<'_> {
 
     fn crate_name(&self, source: &str, line: Option<usize>) -> Result<String, Fault> {
         let file = within(source, "Cargo.toml");
-        let bytes = (self.text_of)(&file).unwrap_or_default();
+        let Some(text_of) = self.text_of else {
+            return Ok(String::new());
+        };
+        let bytes = text_of(&file).unwrap_or_default();
         let text = core::str::from_utf8(&bytes).unwrap_or_default();
         let name = ImDocument::parse(text).ok().and_then(|doc| {
             doc.as_table()

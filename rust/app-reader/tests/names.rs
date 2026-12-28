@@ -267,6 +267,7 @@ fn nothing_of_the_standard_library_is_named() {
         ("files", include_str!("../src/files.rs")),
         ("manifest", include_str!("../src/manifest.rs")),
         ("plan", include_str!("../src/plan.rs")),
+        ("wire", include_str!("../src/wire.rs")),
     ];
     let lib = files[0].1;
     assert!(
