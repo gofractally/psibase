@@ -271,6 +271,28 @@ add_test(
 )
 set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
 
+# The Rust builds of the system services share one target folder and run
+# one at a time (gofractally/psibase#3523): the second builds its own crate
+# and not, once more, the 240 crates all of them use.
+# tools/build-time/check-rust-services.py says what is held to. It reads
+# the build.ninja of the configured build and builds nothing, so the entry
+# is there for a build made with ninja. -unit is the rules' own cases, on
+# text made up there: no build is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME rust-services-one-target-folder
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-rust-services.py
+                ${CMAKE_BINARY_DIR}
+    )
+    set_tests_properties(rust-services-one-target-folder PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME rust-services-one-target-folder-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-rust-services.py
+            --self-test
+)
+set_tests_properties(rust-services-one-target-folder-unit PROPERTIES TIMEOUT 300)
+
 # The tests of tools/build-time/set-members.py (one line for every file in
 # every package of a folder, so that the packages of two builds are compared
 # with `diff`: the judge of a change to the build that must not change what
