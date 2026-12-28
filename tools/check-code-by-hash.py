@@ -468,6 +468,7 @@ LISTED = together(
         doc/consensus/vectors/delta-attest-rules.py
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
+        libraries/psibase/common/tests/CMakeLists.txt
         packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/local/XAdmin/ui/src/lib/vault-key.ts
         packages/local/XAdmin/ui/test/create-flow.test.mjs
