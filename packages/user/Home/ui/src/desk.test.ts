@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_APPS, MAX_FAVS, MAX_ICON, appsOf, isIcon, readIcons, markPicture, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, welcomeEnds } from "./desk";
+import { openSettings } from "../../../CommonApi/common/packages/common-lib/src/settings";
+import { type HomeSettings, comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, goneApps, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_APPS, MAX_FAVS, MAX_ICON, appsOf, isIcon, readIcons, markPicture, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, welcomeEnds } from "./desk";
+import { type Known, whatGoes } from "./what-goes";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -420,15 +422,6 @@ describe("the account's settings", () => {
         expect(asksAllowing(asksBlocking(asks, "forum"), "shop")).toEqual({ forum: false });
         expect(mayAsk({ asks: asksAllowing(asks, "shop") }, "shop")).toBe(true);
     });
-    it("a block does not outlive the app's removal", () => {
-        const asks = { shop: false, forum: false };
-        expect(asksWithout(asks, new Set(["shop"]))).toEqual({ forum: false });
-        expect(mayAsk({ asks: asksWithout(asks, new Set(["shop"])) }, "shop")).toBe(true);
-        expect(mayAsk({ asks: asksWithout(asks, new Set(["shop"])) }, "forum")).toBe(false);
-        // (Nothing dropped: the setting as it is.)
-        expect(asksWithout(asks, new Set())).toBe(asks);
-        expect(asksWithout(undefined, new Set(["shop"]))).toBeUndefined();
-    });
     it("are auto and no edited list for an account that chose nothing", () => {
         expect(HOME_SETTINGS).toEqual({ appearance: "auto" });
         expect(cleanSettings({})).toEqual({});
@@ -478,6 +471,151 @@ describe("the account's settings", () => {
         expect(apps.map((app) => mayUseMedia(now, app))).toEqual([false, false, true, false]);
         expect(apps.map((app) => frameAllow(now, app))).toEqual(["clipboard-write", "clipboard-write", "clipboard-write; camera; microphone", "clipboard-write"]);
         expect(apps.map((app) => mayAsk(now, app))).toEqual([true, true, false, true]);
+    });
+});
+
+describe("WHAT SHE ALLOWED OR REFUSED AN APP GOES WITH THE APP (gofractally/psibase#3494): one way for `reach`, `media` and `asks`", () => {
+    // (alice let `chat` reach her while closed and use the camera and microphone, said no to both for `shop`, and
+    // blocked `shop` and `forum` from asking for approvals. `mail` may reach her, and `meet` has the camera.)
+    const hers: Partial<HomeSettings> = { reach: { chat: true, shop: false, mail: true }, media: { chat: true, shop: false, meet: true }, asks: { shop: false, forum: false } };
+    /** A device: what its store keeps (the settings' copy, and the notes of what was dropped). */
+    const deviceOf = () => {
+        const kept = new Map<string, string>();
+        return { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, text: string) => void kept.set(key, text), removeItem: (key: string) => void kept.delete(key) };
+    };
+    type Device = ReturnType<typeof deviceOf>;
+    /** The dock's page loaded on that device as `account`: its settings from the device's copy, and what the device noted as dropped. */
+    const load = (device: Device, account = "alice1") => {
+        const key = settingsKeyOf(account);
+        const settings = openSettings<HomeSettings>({ account, app: "home", name: "preferences", defaults: HOME_SETTINGS, clean: cleanSettings, cache: { read: () => device.getItem(key), write: (text) => device.setItem(key, text) } });
+        const gone = goneApps({ account: () => account, store: () => device });
+        gone.read();
+        return { device, settings, gone, now: () => gone.now(settings.get()) };
+    };
+    /** Her page with those settings, as her own presses made them. */
+    const page = (device: Device = deviceOf()) => {
+        const loaded = load(device);
+        loaded.settings.set(hers);
+        return loaded;
+    };
+    /** No role is in use, and her account's auth service is `auth-sig`: the dock may frame its page though it is in nobody's list. */
+    const known = (list: string[]): Known => ({ inDock: (app) => list.includes(app), sessionAuth: { answer: "auth-sig" }, stack: { inUse: false, confirmed: true, auth: [] }, networksOwn: () => false });
+    /** HER LIST IS READ, as the page does it: the store said it (`said` false: only this device's copy of it is there), and what goes by it is dropped. */
+    const listRead = (at: ReturnType<typeof load>, list: string[], said = true) =>
+        at.gone.drop(whatGoes({ storeSaid: said, ...at.gone.named(at.settings.get()), offer: undefined, refused: undefined, open: [], places: [], loaded: [], front: undefined, onTop: [] }, known(list)));
+
+    it("REMOVED, THE PAGE LOADED AGAIN, ADDED AGAIN, AND NO SETTINGS WRITE IN BETWEEN: she is not present for it while closed, and its frame has no camera or microphone", () => {
+        const at = page();
+        listRead(at, ["shop", "mail", "meet", "forum"]);
+        const again = load(at.device);
+        listRead(again, ["shop", "mail", "meet", "forum", "chat"]);
+        // FAULT: what was dropped is kept in the page's memory only, and a load forgets it.
+        expect([mayReachClosed(again.now(), "chat"), frameAllow(again.now(), "chat")]).toEqual([false, "clipboard-write"]);
+    });
+    it("the app is off her list: what she allowed it holds no longer, at once", () => {
+        const at = page();
+        at.gone.drop({ allowed: ["chat"], blocks: [] });
+        // FAULT: `reach` does not go this way: added again, the app is present for her while closed.
+        expect(mayReachClosed(at.now(), "chat")).toBe(false);
+        // FAULT: `media` does not: added again, its frame has the camera and microphone.
+        expect(frameAllow(at.now(), "chat")).toBe("clipboard-write");
+    });
+    it("NEVER WHILE HER LIST IS NOT KNOWN: only this device's copy of it is there, and nothing is dropped by that", () => {
+        const at = page();
+        listRead(at, [], false);
+        // FAULT: dropped though the list was not known.
+        expect([mayReachClosed(at.now(), "chat"), frameAllow(at.now(), "chat")]).toEqual([true, "clipboard-write; camera; microphone"]);
+    });
+    it("an entry that says no goes too: added again, the app is one she never decided anything for", () => {
+        const at = page();
+        at.gone.drop({ allowed: ["shop"], blocks: [] });
+        // FAULT: only an entry that says yes is dropped.
+        expect({ reach: at.now()?.reach, media: at.now()?.media }).toEqual({ reach: { chat: true, mail: true }, media: { chat: true, meet: true } });
+    });
+    it("another app's entries are untouched", () => {
+        const at = page();
+        at.gone.drop({ allowed: ["chat"], blocks: ["shop"] });
+        // FAULT: a setting is emptied when one of its apps goes.
+        expect([mayReachClosed(at.now(), "mail"), frameAllow(at.now(), "meet"), mayAsk(at.now(), "forum")]).toEqual([true, "clipboard-write; camera; microphone", false]);
+    });
+    it("THE BLOCK GOES WHEN THE DOCK MAY NOT FRAME THE APP, as before, and not with what she allowed it", () => {
+        const at = page();
+        at.gone.drop({ allowed: ["shop"], blocks: [] });
+        // FAULT: the block goes with the app's place in the list: an app the dock still frames can ask again.
+        expect(mayAsk(at.now(), "shop")).toBe(false);
+        at.gone.drop({ allowed: [], blocks: ["shop"] });
+        // FAULT: a block outlives the app's removal.
+        expect(mayAsk(at.now(), "shop")).toBe(true);
+    });
+    it("AN APP OFF HER LIST THAT THE DOCK MAY STILL FRAME (her account's auth service): its frame has no camera or microphone after the drop, and the block on it stays", () => {
+        const at = load(deviceOf());
+        at.settings.set({ media: { "auth-sig": true }, asks: { "auth-sig": false } });
+        listRead(at, ["forum"]);
+        // FAULT: these two go by the block's rule: her auth service's page keeps them, with no switch anywhere.
+        expect(frameAllow(at.now(), "auth-sig")).toBe("clipboard-write");
+        expect(mayAsk(at.now(), "auth-sig")).toBe(false);
+    });
+    it("IT RIDES THE NEXT WRITE SHE CAUSES: her settings are then without the app's entries", () => {
+        const at = page();
+        at.gone.drop({ allowed: ["chat"], blocks: [] });
+        at.settings.set({ ...at.gone.riding(at.settings.get()), appearance: "dark" });
+        // FAULT: nothing rides: her file keeps the entries, and a device that never saw the app gone revives them.
+        expect(at.settings.get()).toEqual({ appearance: "dark", reach: { shop: false, mail: true }, media: { shop: false, meet: true }, asks: { shop: false, forum: false } });
+    });
+    it("A SETTING THAT DOES NOT NAME THE APP IS NOT WRITTEN, and with nothing dropped nothing rides", () => {
+        const at = page();
+        // FAULT: each of the three is written with every write of hers.
+        expect(at.gone.riding(at.settings.get())).toEqual({});
+        at.gone.drop({ allowed: ["mail"], blocks: [] });
+        // FAULT: once an app is dropped, all three are written, the two that never named it too.
+        expect(at.gone.riding(at.settings.get())).toEqual({ reach: { chat: true, shop: false } });
+    });
+    it("ONCE IT RODE, THE NOTE IS OVER: what she says of the app after adding it again holds, on this page and after a load", () => {
+        const at = page();
+        at.gone.drop({ allowed: ["chat"], blocks: [] });
+        at.settings.set({ ...at.gone.riding(at.settings.get()), appearance: "dark" });
+        at.settings.set({ reach: { ...at.now()?.reach, chat: true } });
+        // FAULT: the app stays dropped on this page after the write, and her new word is hidden.
+        expect(mayReachClosed(at.now(), "chat")).toBe(true);
+        // FAULT: the device's note outlives the write, and the next load hides her new word.
+        expect(mayReachClosed(load(at.device).now(), "chat")).toBe(true);
+    });
+    it("what the page hands the rule: the apps each setting names AS THEY HOLD NOW, the blocked apart from those she allowed something", () => {
+        const at = page();
+        // FAULT: one list for both, or a setting left out of its list.
+        expect(at.gone.named(at.settings.get())).toEqual({ blocked: ["shop", "forum"], allowed: ["chat", "shop", "mail", "meet"] });
+        at.gone.drop({ allowed: ["chat"], blocks: ["shop"] });
+        // FAULT: an app that was dropped is named again at every reading of the list.
+        expect(at.gone.named(at.settings.get())).toEqual({ blocked: ["forum"], allowed: ["shop", "mail", "meet"] });
+    });
+    it("the note is the account's own: another account on this device has nothing dropped by it", () => {
+        const at = page();
+        at.gone.drop({ allowed: ["chat"], blocks: ["shop"] });
+        const other = load(at.device, "bob");
+        other.settings.set(hers);
+        // FAULT: one note for whoever uses the device.
+        expect([mayReachClosed(other.now(), "chat"), mayAsk(other.now(), "shop")]).toEqual([true, false]);
+    });
+    it("a block this device noted as dropped before holds: the note is where it was", () => {
+        const device = deviceOf();
+        device.setItem("home.asks.gone.v1.alice1", JSON.stringify(["shop"]));
+        // FAULT: the note moved, and a block dropped before is back for an app she added again.
+        expect(mayAsk(page(device).now(), "shop")).toBe(true);
+    });
+    it("a note that cannot be read is no note: the page loads", () => {
+        const device = deviceOf();
+        device.setItem("home.allowed.gone.v1.alice1", "{");
+        // FAULT: the dock's page does not start on a device whose note was damaged.
+        expect(() => load(device)).not.toThrow();
+    });
+    it("ONLY AN ENTRY OF THE SETTING'S OWN IS DROPPED: a name every object carries by itself is no entry, and no setting is written for it", () => {
+        const rides = ["constructor", "toString", "chat", "shop"].map((app) => {
+            const at = load(deviceOf());
+            at.settings.set({ reach: { chat: true, notes: true } });
+            at.gone.drop({ allowed: [app], blocks: [app] });
+            return at.gone.riding(at.settings.get());
+        });
+        expect(rides).toEqual([{}, {}, { reach: { notes: true } }, {}]);
     });
 });
 

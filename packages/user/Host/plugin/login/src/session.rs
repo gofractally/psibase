@@ -7,10 +7,11 @@ use crate::bindings::transact::query_auth::api as QueryAuth;
 use crate::errors::ErrorType::{NotAnApp, SessionRefused};
 use crate::helpers::HOST_APP;
 use crate::kept_token;
+use crate::passed_over;
 use crate::sign_out;
 
-/// The host's plugins and `transact:query-auth`, as `kept_token` and
-/// `sign_out` ask for them.
+/// The host's plugins and `transact:query-auth`, as `kept_token`, `sign_out`
+/// and `passed_over` ask for them.
 struct Plugins;
 
 impl kept_token::Host for Plugins {
@@ -119,4 +120,21 @@ pub(crate) fn disconnect(user: &str, app: &str) -> Result<(), Error> {
 /// (sign_out.rs: it stops at the first app that could not be left).
 pub(crate) fn forget_account(account: &str) -> Result<(), Error> {
     sign_out::forget_account(&mut Plugins, account, HOST_APP)
+}
+
+impl passed_over::Host for Plugins {
+    fn current_user(&mut self, app: &str) -> Option<String> {
+        HostAccounts::get_current_user(app)
+    }
+
+    fn forget_passed_over(&mut self, user: &str, app: &str, token: &str) -> bool {
+        HostAuth::forget_passed_over(user, app, token)
+    }
+}
+
+/// `token` is given up where it is the one kept at `app` for the account
+/// logged in to it (passed_over.rs: the node is asked nothing, and nobody is
+/// logged out).
+pub(crate) fn forget_passed_over(app: &str, token: &str) -> bool {
+    passed_over::give_up(&mut Plugins, app, token)
 }

@@ -1157,6 +1157,14 @@ std::optional<HttpReply> XHttp::query(HttpRequest request)
    return recurse().to<HttpServer>().query(std::move(request));
 }
 
+std::optional<HttpReply> XHttp::hostsRefusal(HttpRequest request, AccountNumber target)
+{
+   check(getSender() == AccountNumber{"x-events"}, "Wrong sender");
+   // Passed on as it comes: the rule is the chain's HTTP service's, which
+   // asks this one for the root host while it answers
+   return recurse().to<HttpServer>().hostsRefusal(std::move(request), target);
+}
+
 bool XHttp::identityRequired()
 {
    // x-events, for its socket; x-proxy, for a chain host that is routed

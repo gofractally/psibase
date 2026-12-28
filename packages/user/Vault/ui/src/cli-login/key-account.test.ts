@@ -12,6 +12,7 @@ import { fakeDatabase } from "../fake-database";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "../passkey/account-keys";
 import { namedPasskey } from "../passkey/named-passkey";
 import { exportedSecretKey, inPlaceOfPasskey, secretKeyOf } from "../passkey/secret-key";
+import { openVault } from "../vault.testkit";
 import { secretForTerminal } from "./terminal-secret";
 import { wayPressed } from "./ways";
 
@@ -36,7 +37,7 @@ afterEach(() => vi.unstubAllGlobals());
 const vaultOf = async (account: string, byKey: boolean, credentialId: Uint8Array) => {
     const root = rootFrom(CHAIN, new Uint8Array(64).fill(0x11));
     const n = accountNumber(account);
-    await session.openWith(account, vaultWrapKey(CHAIN, root, n), credentialId, false, false, false, vaultSecretOf(CHAIN, root, n), byKey);
+    await openVault(session, store, account, vaultWrapKey(CHAIN, root, n), credentialId, { derived: vaultSecretOf(CHAIN, root, n), byKey });
     return (await store.load(`${bytesToHex(CHAIN)}:${account}`))!;
 };
 const ID = new Uint8Array(16).fill(0x5c);

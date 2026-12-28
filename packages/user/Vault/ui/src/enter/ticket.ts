@@ -71,6 +71,11 @@ export const checked = async (partitionSecret: Uint8Array, ticket: string, now =
         const bytes = fromB64Url(body);
         const want = await mac(partitionSecret, bytes);
         const got = fromB64Url(sum);
+        // ONE REQUEST HAS ONE TEXT: the text its maker writes (`signedTicket`). A ticket passes through an app's
+        // hands, and it is known by its text where it is kept or compared (page.ts, go-mark.ts). The last character
+        // of a base64url text can carry bits of no byte, which the decoding drops unasked: several texts decode to
+        // the bytes that check, and only the maker's is taken.
+        if (toB64Url(bytes) !== body || toB64Url(got) !== sum) return undefined;
         if (got.length !== want.length) return undefined;
         let differ = 0;
         for (let i = 0; i < want.length; ++i) differ |= want[i] ^ got[i];

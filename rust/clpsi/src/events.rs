@@ -18,6 +18,41 @@
 //!   live", and the next attempt waits longer;
 //! - the chain switched forks (`EventsReset`), or the node no longer keeps
 //!   the blocks since the answer (`EventsGap`): the socket stays.
+//!
+//! WHO IS ASKING: a connection's first message names the token the session
+//! holds then, and so does every query's ([`query_request`]). A query the
+//! node answers 401 is the sign-in's matter and ends nothing here: the
+//! driver renews the sign-in and asks the same number again, on this
+//! connection (`driver/renewal.rs`).
+//!
+//! A CONNECTION THE NODE CLOSES WITH THE CODE 4401 named a token the node
+//! does not take ([`after_a_close`]): THE ONE THE NODE HOLDS THE SOCKET TO,
+//! which is the last that connection named that the node took
+//! ([`the_sockets_own`]), or its first message's where the node took none.
+//! That token is never presented again, and nothing here connects by a
+//! clock after it: the socket tells the driver ([`Event::NotTaken`]) and
+//! WAITS FOR ITS WORD ([`Command::Connect`]), which comes when the session
+//! holds another token. What the closed connection had not answered yet is
+//! kept and asked with the next one, its plugin told nothing; what it had
+//! answered is over, as at any drop.
+//!
+//! A CONNECTION THE NODE CLOSES WITH ITS CODE FOR THE RULE BETWEEN TWO
+//! APPS' HOSTS ([`BETWEEN_HOSTS`]) asked what the page that opened the
+//! socket may not ask. Nothing a client says changes that, a sign-in
+//! least of all, and the code is not to be tried again: THE SOCKET RESTS
+//! for the rest of the run ([`rests`]). This client names no page when it
+//! opens its socket, and a node asks the rule of no socket that names
+//! none: the arm is a defence, for the day that is no longer so.
+//!
+//! A CONNECTION THE NODE CLOSES WITH 1012 was held to a look at its token
+//! on a branch the chain left. Nothing says that the token ended: where
+//! the connection had lived it is made again at once, its subscriptions
+//! over as a switch of forks ends them on a socket that lives, and no
+//! sign-in comes of it.
+//!
+//! THE SOCKET'S CLOCK IS HANDED TO IT ([`Clock`]): the pause before a
+//! connection is made again is set on that clock, and the socket waits on
+//! no other.
 
 use crate::node::{Node, Socket};
 use futures_util::{SinkExt, StreamExt};
@@ -25,6 +60,8 @@ use psibase::AccountNumber;
 use psibase_client_plugin::{failure, kind};
 use psio::{PsszPack, PsszUnpack};
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -198,16 +235,37 @@ pub enum Command {
     Unsubscribe {
         sub: u32,
     },
+    /// THE DRIVER'S WORD to a socket that waits for it
+    /// ([`Event::NotTaken`]): connect, and say who is asking with the
+    /// token the session holds now. A socket that is not waiting does
+    /// nothing with it.
+    Connect,
 }
 
 #[derive(Debug)]
 pub enum Event {
+    /// THE NODE CLOSED THE CONNECTION WITH 4401: it does not take the
+    /// token it held the socket to (`carried`: [`the_sockets_own`]). The
+    /// socket waits for [`Command::Connect`].
+    NotTaken {
+        carried: Option<String>,
+    },
+    /// A connection has its first message from the node: the node takes
+    /// the token the connection's first message named (`carried`). What
+    /// that says of a sign-in is the driver's to know: it knows whether
+    /// the connection was made at its word.
+    Taken {
+        carried: Option<String>,
+    },
     State(Connection),
     Answer {
         sub: u32,
         block: u32,
         status: u16,
         body: Vec<u8>,
+        /// The token the query's message named ([`query_request`]): the
+        /// node's answer is its word on that one.
+        carried: Option<String>,
     },
     Events {
         sub: u32,
@@ -230,17 +288,34 @@ struct Wanted {
     query: Vec<u8>,
     content_type: Option<String>,
     sent: bool,
+    /// The token the query's message named when it was last sent.
+    carried: Option<String>,
+    /// The node answered the query (200) on the connection that lives.
+    answered: bool,
 }
 
 fn pack(request: &EventSocketRequest) -> Message {
     Message::Binary(psio::to_pssz(request).into())
 }
 
-/// What is sent for a subscription: the query as the node is to make it.
-fn query_request(sub: u32, wanted: &Wanted) -> anyhow::Result<EventSocketRequest> {
+/// What is sent for a subscription: the query as the node is to make it,
+/// AND WHO IS ASKING IT (`token`: the one the session holds when the query
+/// is sent; none where it holds none). A node reads a token that comes
+/// with a query as the socket's own from then on, and drops nothing the
+/// socket has: so a token given at a renewal reaches a living socket with
+/// the next query, and no connection is made anew for it. And a token the
+/// node no longer takes costs that one query its answer (401), where the
+/// token on a message of its own would close the socket for every
+/// subscription on it.
+fn query_request(
+    sub: u32,
+    wanted: &Wanted,
+    token: Option<String>,
+) -> anyhow::Result<EventSocketRequest> {
     let service =
         AccountNumber::from_exact(&wanted.service).map_err(|_| anyhow::anyhow!("not a service"))?;
     Ok(EventSocketRequest {
+        token,
         query: Some(EventQueryRequest {
             sub,
             service,
@@ -255,18 +330,39 @@ fn query_request(sub: u32, wanted: &Wanted) -> anyhow::Result<EventSocketRequest
     })
 }
 
-async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyhow::Result<()> {
-    let request = query_request(sub, wanted)?;
+/// Sends the query of a subscription, with the token `node` holds now.
+async fn send_query(
+    node: &Node,
+    socket: &mut Socket,
+    sub: u32,
+    wanted: &mut Wanted,
+) -> anyhow::Result<()> {
+    let token = node.token.get();
+    let request = query_request(sub, wanted, token.clone())?;
     socket.send(pack(&request)).await?;
     wanted.sent = true;
+    wanted.carried = token;
     Ok(())
 }
 
-/// Runs the socket until the command channel closes.
+/// THE SOCKET'S CLOCK: asked for a wait of some length, it gives the wait,
+/// which ends when the clock says. The program's is the runtime's
+/// ([`the_runtimes_clock`]). A test hands the socket one of its own: what
+/// was set on it comes to the test, and a wait ends when the test says.
+pub type Clock = Box<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+/// The runtime's clock: a wait ends when its time has passed.
+pub fn the_runtimes_clock() -> Clock {
+    Box::new(|pause| Box::pin(tokio::time::sleep(pause)))
+}
+
+/// Runs the socket until the command channel closes. `clock`: what its
+/// pauses are set on.
 pub async fn run(
     node: Node,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
+    clock: Clock,
 ) {
     let mut wanted: HashMap<u32, Wanted> = HashMap::new();
     let mut failures = 0u32;
@@ -289,6 +385,26 @@ pub async fn run(
                 match ended {
                     Ended::Shutdown => return,
                     Ended::Closed(reason, not_live) => (reason, not_live),
+                    Ended::NotTaken(token) => {
+                        if !the_drivers_word(token, &mut commands, &events, &mut wanted).await {
+                            return;
+                        }
+                        continue;
+                    }
+                    // Made again at once: no pause, and nothing of the
+                    // sign-in. Its subscriptions are over as the chain's
+                    // switch of forks ends them on a socket that lives.
+                    Ended::Switched => {
+                        for (sub, _) in wanted.drain() {
+                            let reason = failure(kind::RESET, "the chain switched forks");
+                            let _ = events.send(Event::Ended { sub, reason });
+                        }
+                        let _ = events.send(Event::State(Connection::Connecting));
+                        continue;
+                    }
+                    Ended::Refused(said) => {
+                        return rests(&said, &mut commands, &events, &mut wanted).await
+                    }
                 }
             }
         };
@@ -315,21 +431,110 @@ pub async fn run(
             return;
         }
         // Subscriptions asked for meanwhile are kept for the next connection.
-        let sleep = tokio::time::sleep(Duration::from_millis(pause));
-        tokio::pin!(sleep);
+        let mut sleep = clock(Duration::from_millis(pause));
         loop {
             tokio::select! {
                 _ = &mut sleep => break,
                 command = commands.recv() => match command {
                     None => return,
                     Some(Command::Subscribe { sub, service, target, query, content_type }) => {
-                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false });
+                        wanted.insert(sub, Wanted { service, target, query, content_type, sent: false, carried: None, answered: false });
                     }
                     Some(Command::Unsubscribe { sub }) => { wanted.remove(&sub); }
+                    Some(Command::Connect) => {}
                 },
             }
         }
     }
+}
+
+/// THE NODE CLOSED THE CONNECTION WITH 4401, for the token it held the
+/// socket to (`token`). What that connection had answered may no longer
+/// be complete: it is over, as at any drop, in the ordinary sentence with
+/// the code alone (the node's text is never shown). What it had not
+/// answered is kept for the next connection, and so is what is asked for
+/// meanwhile. The driver is told, and NOTHING CONNECTS UNTIL IT SAYS SO:
+/// no pause, no clock. `false`: the command channel closed.
+async fn the_drivers_word(
+    token: String,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    events: &mpsc::UnboundedSender<Event>,
+    wanted: &mut HashMap<u32, Wanted>,
+) -> bool {
+    let answered: Vec<u32> = wanted
+        .iter()
+        .filter(|(_, want)| want.answered)
+        .map(|(sub, _)| *sub)
+        .collect();
+    for sub in answered {
+        wanted.remove(&sub);
+        let closed = format!("the node closed the connection ({TOKEN_NOT_TAKEN})");
+        let _ = events.send(Event::Ended {
+            sub,
+            reason: failure(kind::LOST, closed),
+        });
+    }
+    let _ = events.send(Event::State(Connection::Connecting));
+    let _ = events.send(Event::NotTaken {
+        carried: Some(token),
+    });
+    loop {
+        match commands.recv().await {
+            None => return false,
+            Some(Command::Connect) => return true,
+            Some(Command::Subscribe {
+                sub,
+                service,
+                target,
+                query,
+                content_type,
+            }) => {
+                let want = Wanted {
+                    service,
+                    target,
+                    query,
+                    content_type,
+                    sent: false,
+                    carried: None,
+                    answered: false,
+                };
+                wanted.insert(sub, want);
+            }
+            Some(Command::Unsubscribe { sub }) => {
+                wanted.remove(&sub);
+            }
+        }
+    }
+}
+
+/// WHAT A PERSON AND A PLUGIN ARE TOLD OF A SOCKET THAT RESTS ([`rests`]),
+/// after the kind `host`: no number, and none of the node's words.
+const NO_LIVE_UPDATES: &str = "the network does not send this client live updates: what is shown is not live, and signing in again does not change that";
+
+/// THE NODE CLOSED THE CONNECTION WITH [`BETWEEN_HOSTS`]: THE SOCKET RESTS
+/// for the rest of the run. `said`: the code and the node's words, for
+/// the developer's log; neither is shown. Every subscription the socket
+/// has is over, with the client's one sentence, and the state is "not
+/// live" with it. NOTHING IS SET ON A CLOCK, AND NO WORD OF THE DRIVER'S
+/// CONNECTS: what is asked from now on is not sent, and its plugin is told
+/// nothing, as while a socket waits for the driver's word. This ends when
+/// the command channel closes.
+async fn rests(
+    said: &str,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    events: &mpsc::UnboundedSender<Event>,
+    wanted: &mut HashMap<u32, Wanted>,
+) {
+    crate::dev_log(&format!(
+        "the event socket: {said}: it is not made again in this run"
+    ));
+    let reason = failure(kind::HOST, NO_LIVE_UPDATES);
+    for (sub, _) in wanted.drain() {
+        let reason = reason.clone();
+        let _ = events.send(Event::Ended { sub, reason });
+    }
+    let _ = events.send(Event::State(Connection::NotLive(reason)));
+    while commands.recv().await.is_some() {}
 }
 
 /// A number below `below`, different from one start of the program to the
@@ -345,10 +550,86 @@ fn jitter(below: u64) -> u64 {
     hasher.finish() % below
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Ended {
     Shutdown,
     /// (why, whether the node was merely full)
     Closed(String, bool),
+    /// The node does not take the token it held the socket to: that token.
+    NotTaken(String),
+    /// The chain went on from another branch, under a connection that
+    /// had lived.
+    Switched,
+    /// The rule between two apps' hosts refuses what the socket asked:
+    /// the code and the node's words, for the developer's log.
+    Refused(String),
+}
+
+/// THE NODE'S OWN CLOSE CODES THIS CLIENT ACTS ON, each written here and
+/// nowhere else in the client's code (the node's event service has them
+/// as `tokenNotTakenCode` and `betweenHostsCode`). The node does not take
+/// the token it holds the socket to:
+const TOKEN_NOT_TAKEN: u16 = 4401;
+/// The rule between two apps' hosts refuses what the socket asked:
+const BETWEEN_HOSTS: u16 = 4403;
+
+/// THE TOKEN THE NODE HOLDS A CONNECTION TO, as this end knows it (`own`:
+/// at first the one the connection's first message named), AFTER A QUERY'S
+/// ANSWER (`status`; `carried`: the token the query's message named). A
+/// node reads a token that comes with a query as the socket's own from
+/// then on ([`query_request`]). One it answers 401 it did not take, and
+/// the socket's own is as it was; so it is after a query that named none.
+/// Any other status is the service's word, to a query the node asked with
+/// that token.
+fn the_sockets_own(own: &mut Option<String>, status: u16, carried: &Option<String>) {
+    if let (false, Some(token)) = (status == 401, carried) {
+        *own = Some(token.clone());
+    }
+}
+
+/// WHAT A CLOSE BY THE NODE IS, BY ITS CODE ALONE (`text`, the node's words
+/// with it, is shown with an ordinary close and never read). 1013: the
+/// node is full, what is shown is not live, and it is asked again much
+/// later. 1008: this client read too slowly. [`TOKEN_NOT_TAKEN`] ON A
+/// CONNECTION THE NODE HOLDS TO A TOKEN (`named`: [`the_sockets_own`]):
+/// the node does not take that token, and nothing connects again by a
+/// clock ([`the_drivers_word`]). [`BETWEEN_HOSTS`], whoever asked: the
+/// rule refuses what the socket asked, and the socket rests ([`rests`]).
+/// 1012 ON A CONNECTION THAT HAD LIVED (`lived`: the node had said
+/// something on it): the chain went on from another branch, and the
+/// connection is made again at once. Every other code, the token's where
+/// no token was named, and 1012 on a connection that never lived (or a
+/// node that closes every connection so would be asked again without a
+/// pause): a lost connection.
+fn after_a_close(code: u16, text: &str, named: Option<String>, lived: bool) -> Ended {
+    match (code, named) {
+        (1013, _) => Ended::Closed(
+            failure(
+                kind::NO_PLACE,
+                format!("the node is busy ({text}): what is shown is not live"),
+            ),
+            true,
+        ),
+        (1008, _) => Ended::Closed(
+            failure(
+                kind::TOO_SLOW,
+                format!("the node closed the connection ({text})"),
+            ),
+            false,
+        ),
+        (TOKEN_NOT_TAKEN, Some(token)) => Ended::NotTaken(token),
+        (BETWEEN_HOSTS, _) => {
+            Ended::Refused(format!("the node closed the connection ({code} {text})"))
+        }
+        (1012, _) if lived => Ended::Switched,
+        _ => Ended::Closed(
+            failure(
+                kind::LOST,
+                format!("the node closed the connection ({code} {text})"),
+            ),
+            false,
+        ),
+    }
 }
 
 async fn serve(
@@ -367,9 +648,11 @@ async fn serve(
     };
     // Who is asking (the token the session holds NOW: each connection's
     // hello reads the holder), then the node's own "a block became the
-    // head".
+    // head". From then on: the token the node holds this connection to
+    // ([`the_sockets_own`]).
+    let mut named = node.token.get();
     let hello = EventSocketRequest {
-        token: node.token.get(),
+        token: named.clone(),
         subscribe: Some(vec![EventFilterRequest {
             service: psibase::services::transact::SERVICE,
             mask: Some(BLOCK_EVENT_BIT),
@@ -381,7 +664,7 @@ async fn serve(
         return closed(&error);
     }
     for (sub, want) in wanted.iter_mut() {
-        if let Err(error) = send_query(socket, *sub, want).await {
+        if let Err(error) = send_query(node, socket, *sub, want).await {
             return closed(&error);
         }
     }
@@ -392,15 +675,17 @@ async fn serve(
                 None => return Ended::Shutdown,
                 Some(Command::Subscribe { sub, service, target, query, content_type }) => {
                     // One subscription per service on a socket: a new one
-                    // replaces the old, which is over.
+                    // replaces the old, which is over. THE SAME NUMBER
+                    // ASKED AGAIN is no new one: its query goes once more
+                    // (with the token held now), and nothing is over.
                     let replaced: Vec<u32> =
-                        wanted.iter().filter(|(_, w)| w.service == service).map(|(sub, _)| *sub).collect();
+                        wanted.iter().filter(|(old, w)| **old != sub && w.service == service).map(|(sub, _)| *sub).collect();
                     for old in replaced {
                         wanted.remove(&old);
                         let _ = events.send(Event::Ended { sub: old, reason: failure(kind::HOST, "replaced by a newer subscription") });
                     }
-                    let mut want = Wanted { service, target, query, content_type, sent: false };
-                    if let Err(error) = send_query(socket, sub, &mut want).await {
+                    let mut want = Wanted { service, target, query, content_type, sent: false, carried: None, answered: false };
+                    if let Err(error) = send_query(node, socket, sub, &mut want).await {
                         wanted.insert(sub, want);
                         return closed(&error);
                     }
@@ -414,6 +699,7 @@ async fn serve(
                         }
                     }
                 }
+                Some(Command::Connect) => {}
             },
             message = socket.next() => {
                 let bytes = match message {
@@ -422,11 +708,7 @@ async fn serve(
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Close(frame))) => {
                         let (code, text) = frame.map(|f| (u16::from(f.code), f.reason.to_string())).unwrap_or((1005, String::new()));
-                        return match code {
-                            1013 => Ended::Closed(failure(kind::NO_PLACE, format!("the node is busy ({text}): what is shown is not live")), true),
-                            1008 => Ended::Closed(failure(kind::TOO_SLOW, format!("the node closed the connection ({text})")), false),
-                            _ => Ended::Closed(failure(kind::LOST, format!("the node closed the connection ({code} {text})")), false),
-                        };
+                        return after_a_close(code, &text, named, live);
                     }
                     Some(Ok(_)) => continue,
                 };
@@ -445,13 +727,20 @@ async fn serve(
                     live = true;
                     *failures = 0;
                     let _ = events.send(Event::State(Connection::Live));
+                    // The node takes the token the first message named: a
+                    // node closes a connection whose token it does not
+                    // take, and says nothing on it.
+                    let _ = events.send(Event::Taken { carried: named.clone() });
                 }
                 match message {
                     EventSocketMessage::Subscribed(_) => {}
                     EventSocketMessage::Result(result) => {
-                        if wanted.contains_key(&result.sub) {
+                        if let Some(want) = wanted.get_mut(&result.sub) {
+                            want.answered |= result.status == 200;
+                            the_sockets_own(&mut named, result.status, &want.carried);
                             let _ = events.send(Event::Answer {
                                 sub: result.sub, block: result.block, status: result.status, body: result.body,
+                                carried: want.carried.clone(),
                             });
                         }
                     }
@@ -498,6 +787,62 @@ pub(crate) mod tests {
         psio::from_pssz::<EventSocketRequest>(message)
             .map(|request| request.token)
             .map_err(|error| format!("no message of the event socket's: {error}"))
+    }
+
+    /// What a client's message asks of the node, read as the node reads
+    /// it: the token it names, the number of the query it asks, and the
+    /// services whose subscriptions it lets go of. None: no message of the
+    /// event socket's.
+    pub(crate) fn what_a_message_asks(
+        message: &[u8],
+    ) -> Option<(Option<String>, Option<u32>, Vec<String>)> {
+        let request = psio::from_pssz::<EventSocketRequest>(message).ok()?;
+        let let_go = request.unsubscribe.unwrap_or_default();
+        Some((
+            request.token,
+            request.query.map(|query| query.sub),
+            let_go.iter().map(|service| service.to_string()).collect(),
+        ))
+    }
+
+    /// What a node says on the event socket, for a test that plays the
+    /// node's end: that a subscription was taken, at `block`.
+    pub(crate) fn nodes_subscribed(block: u32) -> Message {
+        let said = EventSocketMessage::Subscribed(EventsSubscribed { block });
+        Message::Binary(psio::to_pssz(&said).into())
+    }
+
+    /// The node's answer to the query `sub`, read at `block`.
+    pub(crate) fn nodes_answer(sub: u32, block: u32, status: u16, body: &[u8]) -> Message {
+        let said = EventSocketMessage::Result(QueryResult {
+            sub,
+            block,
+            status,
+            body: body.to_vec(),
+        });
+        Message::Binary(psio::to_pssz(&said).into())
+    }
+
+    /// The events of `block` for the subscription `sub` (each a packed
+    /// event body, handed on as it lies), with the block's time.
+    pub(crate) fn nodes_events(sub: u32, block: u32, time: u32, events: &[&[u8]]) -> Message {
+        let said = EventSocketMessage::OfBlock(EventsOfBlock {
+            block,
+            sub,
+            events: events.iter().map(|event| event.to_vec()).collect(),
+            time,
+        });
+        Message::Binary(psio::to_pssz(&said).into())
+    }
+
+    /// A node's close of an event socket: the code, and the node's words
+    /// with it.
+    pub(crate) fn nodes_close(code: u16, words: &'static str) -> Message {
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::from(code),
+            reason: words.into(),
+        }))
     }
 
     #[test]
@@ -639,7 +984,7 @@ pub(crate) mod tests {
         .unwrap();
         let (commands, receiver) = mpsc::unbounded_channel();
         let (events_tx, mut events) = mpsc::unbounded_channel();
-        let running = tokio::spawn(run(node, receiver, events_tx));
+        let running = tokio::spawn(run(node, receiver, events_tx, the_runtimes_clock()));
         commands
             .send(Command::Subscribe {
                 sub: 3,
@@ -770,7 +1115,7 @@ pub(crate) mod tests {
         // (Held to the end: a client whose commands are gone stops.)
         let (_commands, receiver) = mpsc::unbounded_channel();
         let (events_tx, mut events) = mpsc::unbounded_channel();
-        let running = tokio::spawn(run(node, receiver, events_tx));
+        let running = tokio::spawn(run(node, receiver, events_tx, the_runtimes_clock()));
         let wait = std::time::Duration::from_secs(20);
         let head = loop {
             let event = tokio::time::timeout(wait, events.recv())
@@ -814,8 +1159,10 @@ pub(crate) mod tests {
             query: b"{ mine }".to_vec(),
             content_type: None,
             sent: false,
+            carried: None,
+            answered: false,
         };
-        let sent = query_request(17, &text).unwrap().query.unwrap();
+        let sent = query_request(17, &text, None).unwrap().query.unwrap();
         let nodes = NodesQueryRequest {
             sub: 17,
             service: AccountNumber::from_exact("forum").unwrap(),
@@ -843,8 +1190,10 @@ pub(crate) mod tests {
             query: body.clone(),
             content_type: Some("application/x-pql".into()),
             sent: false,
+            carried: None,
+            answered: false,
         };
-        let packed = psio::to_pssz(&query_request(18, &pql).unwrap());
+        let packed = psio::to_pssz(&query_request(18, &pql, None).unwrap());
         let read: EventSocketRequest = psio::from_pssz(&packed).unwrap();
         let query = read.query.unwrap();
         assert_eq!(
@@ -861,8 +1210,744 @@ pub(crate) mod tests {
             &Wanted {
                 service: "Not A Service".into(),
                 ..pql
-            }
+            },
+            None
         )
         .is_err());
+    }
+
+    /// WHAT FOLLOWS A CLOSE BY THE NODE GOES BY THE CLOSE'S CODE ALONE.
+    /// 4401 on a connection the node holds to a token: the node
+    /// does not take that token, whatever words came with the code, and
+    /// the socket waits for the driver's word: no sentence, no pause.
+    /// 1013: the node is full, and what is shown is not live. 1008: this
+    /// client read too slowly. Another code is a lost connection, in the
+    /// node's words. THE FAULT: 4401 taken for an ordinary close, which
+    /// connects again by the clock with the token the node closed it for;
+    /// the words read, not the code; a full node asked again as soon as a
+    /// lost one; a slow reader told that the connection was lost.
+    #[test]
+    fn what_follows_a_close_goes_by_its_code_and_4401_waits_for_the_drivers_word() {
+        let named = || Some("alices-session".to_string());
+        assert_eq!(
+            (
+                after_a_close(4401, "invalid_token", named(), true),
+                after_a_close(4401, "anything else", named(), true),
+                after_a_close(1013, "full", named(), true),
+                after_a_close(1008, "too slow", named(), true),
+                after_a_close(1006, "", named(), true),
+            ),
+            (
+                Ended::NotTaken("alices-session".to_string()),
+                Ended::NotTaken("alices-session".to_string()),
+                Ended::Closed(
+                    failure(
+                        kind::NO_PLACE,
+                        "the node is busy (full): what is shown is not live"
+                    ),
+                    true
+                ),
+                Ended::Closed(
+                    failure(kind::TOO_SLOW, "the node closed the connection (too slow)"),
+                    false
+                ),
+                Ended::Closed(
+                    failure(kind::LOST, "the node closed the connection (1006 )"),
+                    false
+                ),
+            )
+        );
+    }
+
+    /// A 4401 ON A CONNECTION THAT NAMED NO TOKEN is an
+    /// ordinary lost connection: there is no token the node could have
+    /// refused and nothing to renew, and the socket connects again by its
+    /// clock, as after any drop. THE FAULT: such a close taken for the
+    /// sign-in's, which leaves the socket waiting for a word that nothing
+    /// brings.
+    #[test]
+    fn a_4401_where_no_token_was_named_is_an_ordinary_lost_connection() {
+        assert_eq!(
+            after_a_close(4401, "invalid_token", None, true),
+            Ended::Closed(
+                failure(
+                    kind::LOST,
+                    "the node closed the connection (4401 invalid_token)"
+                ),
+                false
+            )
+        );
+    }
+
+    /// A CLOSE WITH 4403 IS THE RULE'S REFUSAL WHOEVER ASKED, AND WHAT THE
+    /// NODE SAID IS KEPT FOR THE DEVELOPER'S LOG. On a connection that
+    /// named a token and had lived, and on one that named none and had
+    /// not: the refusal that is not tried again, with the number and the
+    /// node's words as the log is given them. (Neither is shown: what a
+    /// person reads is the client's own sentence.) THE FAULT: the node's
+    /// words left out of what the log is given.
+    #[test]
+    fn a_4403_is_the_rules_refusal_whoever_asked_and_keeps_the_nodes_words_for_the_log() {
+        let said = || Ended::Refused("the node closed the connection (4403 not yours)".to_string());
+        let named = Some("alices-session".to_string());
+        assert_eq!(
+            (
+                after_a_close(4403, "not yours", named, true),
+                after_a_close(4403, "not yours", None, false),
+            ),
+            (said(), said())
+        );
+    }
+
+    /// THE TOKEN THE NODE HOLDS A CONNECTION TO, AFTER A QUERY'S ANSWER.
+    /// On a connection whose first message named one token: a query that
+    /// named another and is answered 401: the node did not take that one,
+    /// and the socket's own is as it was; a query that named none, and is
+    /// answered: as it was; a query that named another, which its service
+    /// refuses in words of its own (404): the node asked it with that
+    /// token, the socket's own from then on. And on a connection whose
+    /// first message named none: the token of a query that is answered.
+    /// (A query that names another token and is answered, on a connection
+    /// that named one: `driver/renewal.rs` holds it, with what follows.)
+    /// THE FAULT: a token the node refused read as the socket's own; the
+    /// socket's own forgotten at a query that named none, so that the 4401
+    /// for it is read as an ordinary lost connection; a token read as the
+    /// socket's own only where the service answered 200; no token ever
+    /// read as the own of a socket whose first message named none.
+    #[test]
+    fn the_sockets_own_token_is_the_last_it_named_that_the_node_took() {
+        let after = |first: Option<&str>, status: u16, carried: Option<&str>| {
+            let mut own = first.map(str::to_string);
+            the_sockets_own(&mut own, status, &carried.map(str::to_string));
+            own
+        };
+        assert_eq!(
+            (
+                after(Some("first"), 401, Some("refused")),
+                after(Some("first"), 200, None),
+                after(Some("first"), 404, Some("second")),
+                after(None, 200, Some("second")),
+            ),
+            (
+                Some("first".to_string()),
+                Some("first".to_string()),
+                Some("second".to_string()),
+                Some("second".to_string()),
+            )
+        );
+    }
+
+    /// A NODE'S EVENT SOCKETS, PLAYED FOR THE SOCKET'S OWN TESTS: the node
+    /// says `says[n]` to its connection number n when that connection's
+    /// first message has come, and nothing after it; it takes no
+    /// connection beyond those. The node client to reach it with, which
+    /// holds `token`; and the tokens the connections' first messages
+    /// named, as they come.
+    async fn a_node_that_says(
+        token: &str,
+        says: Vec<Message>,
+    ) -> (Node, mpsc::UnboundedReceiver<Option<String>>) {
+        let plays = says.into_iter().map(|says| vec![Plays::Says(says)]);
+        a_node_that_plays(token, plays.collect()).await
+    }
+
+    /// What a played node does on a connection whose first message has
+    /// come ([`a_node_that_plays`]).
+    enum Plays {
+        /// It says this.
+        Says(Message),
+        /// It waits until the client's next message has come.
+        Hears,
+    }
+
+    /// A NODE'S EVENT SOCKETS, PLAYED STEP BY STEP: when the first message
+    /// of its connection number n has come, the node goes through
+    /// `plays[n]` in order, and does nothing after it; it takes no
+    /// connection beyond those. The node client to reach it with, which
+    /// holds `token`; and the tokens the connections' first messages
+    /// named, as they come.
+    async fn a_node_that_plays(
+        token: &str,
+        plays: Vec<Vec<Plays>>,
+    ) -> (Node, mpsc::UnboundedReceiver<Option<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (got, hellos) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // (Each connection stays as the node left it until the test ends.)
+            let mut open = Vec::new();
+            for plays in plays {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let Some(Ok(hello)) = socket.next().await else {
+                    return;
+                };
+                let _ = got.send(the_token_of(&hello.into_data()).unwrap_or_default());
+                for play in plays {
+                    match play {
+                        Plays::Says(says) => drop(socket.send(says).await),
+                        Plays::Hears => drop(socket.next().await),
+                    }
+                }
+                open.push(socket);
+            }
+            std::future::pending::<()>().await;
+        });
+        let api = format!("http://psibase.localhost:{port}/");
+        let node = Node::new(&api, None, None, false).unwrap();
+        node.token.set(Some(token.to_string()));
+        (node, hellos)
+    }
+
+    /// What was set on a test's clock: the wait's length, and its end,
+    /// which the test holds. The wait ends when the test says so, or lets
+    /// go of its end, and never by itself.
+    type Set = (Duration, tokio::sync::oneshot::Sender<()>);
+
+    /// A CLOCK OF THE TEST'S OWN for the socket: each wait set on it comes
+    /// to the test when it is set, whatever its length.
+    fn a_clock_of_the_tests() -> (Clock, mpsc::UnboundedReceiver<Set>) {
+        let (set, sets) = mpsc::unbounded_channel();
+        let clock: Clock = Box::new(move |pause| {
+            let (end, ended) = tokio::sync::oneshot::channel();
+            let _ = set.send((pause, end));
+            Box::pin(async move {
+                let _ = ended.await;
+            })
+        });
+        (clock, sets)
+    }
+
+    /// What came to a test of the socket.
+    enum Came {
+        /// The socket said it.
+        Said(Event),
+        /// A wait was set on the socket's clock.
+        Set(Set),
+    }
+
+    /// What comes next: something the socket said, or a wait set on its
+    /// clock (the socket's words first, where both are there). None:
+    /// neither within 20 s.
+    async fn what_came(
+        events: &mut mpsc::UnboundedReceiver<Event>,
+        sets: &mut mpsc::UnboundedReceiver<Set>,
+    ) -> Option<Came> {
+        let came = async {
+            tokio::select! {
+                biased;
+                Some(event) = events.recv() => Some(Came::Said(event)),
+                Some(set) = sets.recv() => Some(Came::Set(set)),
+                else => None,
+            }
+        };
+        let within = Duration::from_secs(20);
+        tokio::time::timeout(within, came).await.ok().flatten()
+    }
+
+    /// The tokens the connections' first messages named, as the node has
+    /// them by now.
+    fn named_so_far(hellos: &mut mpsc::UnboundedReceiver<Option<String>>) -> Vec<Option<String>> {
+        let mut named = Vec::new();
+        while let Ok(token) = hellos.try_recv() {
+            named.push(token);
+        }
+        named
+    }
+
+    /// NO CLOCK CONNECTS THE SOCKET AFTER A 4401: ONLY THE DRIVER'S WORD
+    /// DOES. The node closes the first connection 4401. The socket says
+    /// that it is connecting and that the token is not taken, AND SETS
+    /// NOTHING ON ITS CLOCK, which is the test's own here: a wait shows
+    /// when it is set, whatever its length. At the driver's word, with
+    /// another token in the holder, the socket connects, names that token,
+    /// and lives. THE FAULT: a wait set on the clock after a 4401, however
+    /// long, at whose end the socket connects by itself.
+    #[tokio::test]
+    async fn after_a_4401_nothing_is_set_on_the_clock_and_the_drivers_word_connects() {
+        let says = vec![nodes_close(4401, "invalid_token"), nodes_subscribed(7)];
+        let (node, mut hellos) = a_node_that_says("alices-session", says).await;
+        let (clock, mut sets) = a_clock_of_the_tests();
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node.clone(), receiver, events_tx, clock));
+        // Until the node took a connection's token; or a wait is set on
+        // the clock; or nothing comes.
+        let mut came = Vec::new();
+        loop {
+            match what_came(&mut events, &mut sets).await {
+                Some(Came::Said(Event::State(state))) => came.push(format!("{state:?}")),
+                Some(Came::Said(Event::NotTaken { carried })) => {
+                    came.push(format!("not taken: {carried:?}"));
+                    // The driver's word, with another token.
+                    node.token.set(Some("the-next".to_string()));
+                    commands.send(Command::Connect).unwrap();
+                }
+                Some(Came::Said(Event::Taken { carried })) => {
+                    came.push(format!("taken: {carried:?}"));
+                    break;
+                }
+                Some(Came::Said(_)) => {}
+                Some(Came::Set((pause, _))) => {
+                    came.push(format!("set on the clock: {} ms", pause.as_millis()));
+                    break;
+                }
+                None => {
+                    came.push("nothing more in 20 s".to_string());
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            (came, named_so_far(&mut hellos)),
+            (
+                vec![
+                    "Connecting".to_string(),
+                    "Connecting".to_string(),
+                    "not taken: Some(\"alices-session\")".to_string(),
+                    "Live".to_string(),
+                    "taken: Some(\"the-next\")".to_string(),
+                ],
+                vec![
+                    Some("alices-session".to_string()),
+                    Some("the-next".to_string())
+                ]
+            )
+        );
+        running.abort();
+    }
+
+    /// A LOST CONNECTION'S PAUSE IS SET ON THE CLOCK THE SOCKET WAS HANDED,
+    /// AND THE SOCKET CONNECTS WHEN THAT WAIT ENDS. The node closes the
+    /// first connection as it goes away (1001): an ordinary close. The
+    /// socket says that it is connecting again, and why, and sets one wait
+    /// on its clock: one second, the first pause. The test ends the wait:
+    /// the socket connects, names the token the session holds, and lives.
+    /// THE FAULT: a pause waited on another clock than the one handed (the
+    /// runtime's): the socket's waits are then out of a test's sight, one
+    /// set after a 4401 among them.
+    #[tokio::test]
+    async fn a_lost_connections_pause_is_set_on_the_clock_the_socket_was_handed() {
+        let says = vec![nodes_close(1001, "going away"), nodes_subscribed(7)];
+        let (node, mut hellos) = a_node_that_says("alices-session", says).await;
+        let (clock, mut sets) = a_clock_of_the_tests();
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let running = tokio::spawn(run(node, receiver, events_tx, clock));
+        // Until the node took a connection's token; or nothing comes.
+        let mut came = Vec::new();
+        loop {
+            match what_came(&mut events, &mut sets).await {
+                Some(Came::Said(Event::State(state))) => came.push(format!("{state:?}")),
+                Some(Came::Said(Event::Taken { carried })) => {
+                    came.push(format!("taken: {carried:?}"));
+                    break;
+                }
+                Some(Came::Said(_)) => {}
+                Some(Came::Set((pause, end))) => {
+                    came.push(format!("set on the clock: {} ms", pause.as_millis()));
+                    // The wait ends.
+                    let _ = end.send(());
+                }
+                None => {
+                    came.push("nothing more in 20 s".to_string());
+                    break;
+                }
+            }
+        }
+        let lost = failure(
+            kind::LOST,
+            "the node closed the connection (1001 going away)",
+        );
+        assert_eq!(
+            (came, named_so_far(&mut hellos)),
+            (
+                vec![
+                    "Connecting".to_string(),
+                    format!("{:?}", Connection::Reconnecting(lost)),
+                    "set on the clock: 1000 ms".to_string(),
+                    "Live".to_string(),
+                    "taken: Some(\"alices-session\")".to_string(),
+                ],
+                vec![
+                    Some("alices-session".to_string()),
+                    Some("alices-session".to_string())
+                ]
+            )
+        );
+        running.abort();
+    }
+
+    /// A SOCKET RUN AGAINST A PLAYED NODE, for the tests of what it does
+    /// at a close: its command channel, what it says, the waits it sets on
+    /// the test's own clock, and the tokens its connections named.
+    struct Run {
+        node: Node,
+        commands: Option<mpsc::UnboundedSender<Command>>,
+        events: mpsc::UnboundedReceiver<Event>,
+        sets: mpsc::UnboundedReceiver<Set>,
+        hellos: mpsc::UnboundedReceiver<Option<String>>,
+        running: Option<tokio::task::JoinHandle<()>>,
+        /// The ends of the waits that stand: a wait whose end is let go of
+        /// is over.
+        standing: Vec<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    /// What a test does when a socket said or set a thing ([`Run::says`]).
+    enum Then {
+        GoesOn,
+        /// Shop's subscription is asked for, as number 1.
+        Asks,
+        /// The wait just set ends.
+        TheWaitEnds,
+        /// The test has what it follows the socket for. (A wait just set
+        /// stands.)
+        Stops,
+    }
+
+    /// What a socket said, as a word of [`Run::says`]: a state; that the
+    /// node took a connection's token, or did not; a subscription's end
+    /// with its reason. None for what these tests do not follow.
+    fn word_of(said: Event) -> Option<String> {
+        match said {
+            Event::State(state) => Some(format!("{state:?}")),
+            Event::Taken { carried } => Some(format!("taken: {carried:?}")),
+            Event::NotTaken { carried } => Some(format!("not taken: {carried:?}")),
+            Event::Ended { sub, reason } => Some(format!("ended {sub}: {reason}")),
+            _ => None,
+        }
+    }
+
+    impl Run {
+        /// The socket of alice's session, at a node that plays `plays`.
+        async fn at(plays: Vec<Vec<Plays>>) -> Run {
+            let (node, hellos) = a_node_that_plays("alices-session", plays).await;
+            let (clock, sets) = a_clock_of_the_tests();
+            let (commands, receiver) = mpsc::unbounded_channel();
+            let (events_tx, events) = mpsc::unbounded_channel();
+            let running = tokio::spawn(run(node.clone(), receiver, events_tx, clock));
+            Run {
+                node,
+                commands: Some(commands),
+                events,
+                sets,
+                hellos,
+                running: Some(running),
+                standing: Vec::new(),
+            }
+        }
+
+        /// A subscription of shop's is asked for, as number `sub`.
+        fn asks(&self, sub: u32) {
+            let command = Command::Subscribe {
+                sub,
+                service: "shop".to_string(),
+                target: "/graphql".to_string(),
+                query: b"{ mine }".to_vec(),
+                content_type: None,
+            };
+            if let Some(commands) = &self.commands {
+                let _ = commands.send(command);
+            }
+        }
+
+        /// WHAT THE SOCKET SAYS AND SETS, AS WORDS, in the order it comes,
+        /// until `then` stops: what it said ([`word_of`]), and each wait it
+        /// set on the clock, with its length. Or until nothing comes for
+        /// 20 s, which is the last word then.
+        async fn says(&mut self, mut then: impl FnMut(&str) -> Then) -> Vec<String> {
+            let mut came = Vec::new();
+            loop {
+                let (word, end) = match what_came(&mut self.events, &mut self.sets).await {
+                    Some(Came::Said(said)) => match word_of(said) {
+                        Some(word) => (word, None),
+                        None => continue,
+                    },
+                    Some(Came::Set((pause, end))) => (
+                        format!("set on the clock: {} ms", pause.as_millis()),
+                        Some(end),
+                    ),
+                    None => {
+                        came.push("nothing more in 20 s".to_string());
+                        return came;
+                    }
+                };
+                let next = then(&word);
+                came.push(word);
+                match (next, end) {
+                    (Then::TheWaitEnds, Some(end)) => drop(end.send(())),
+                    (Then::Stops, end) => {
+                        self.standing.extend(end);
+                        return came;
+                    }
+                    (next, end) => {
+                        self.standing.extend(end);
+                        if let Then::Asks = next {
+                            self.asks(1)
+                        }
+                    }
+                }
+            }
+        }
+
+        /// THE SOCKET ENDS: its command channel closes, and its task is
+        /// over (or that it is not, after 20 s, is the first word). What
+        /// it said and set after what the test followed it for, as words.
+        async fn ends(&mut self) -> Vec<String> {
+            self.commands = None;
+            let mut left = Vec::new();
+            if let Some(running) = self.running.take() {
+                let within = Duration::from_secs(20);
+                if tokio::time::timeout(within, running).await.is_err() {
+                    left.push("the socket's task is not over in 20 s".to_string());
+                }
+            }
+            while let Ok(said) = self.events.try_recv() {
+                left.extend(word_of(said));
+            }
+            while let Ok((pause, end)) = self.sets.try_recv() {
+                left.push(format!("set on the clock: {} ms", pause.as_millis()));
+                self.standing.push(end);
+            }
+            left
+        }
+    }
+
+    /// A CONNECTION OF THE TEST'S OWN to a played node: its first message
+    /// names `token`. Whether the node said something to it (within 20 s).
+    /// A played node takes its connections one after another: so where
+    /// this token stands among those the node got says how many
+    /// connections were made before this one.
+    async fn a_connection_of_the_tests_own(node: &Node, token: &str) -> bool {
+        let hello = EventSocketRequest {
+            token: Some(token.to_string()),
+            ..EventSocketRequest::default()
+        };
+        let answered = async {
+            let mut socket = node.connect_events().await.ok()?;
+            socket.send(pack(&hello)).await.ok()?;
+            socket.next().await?.ok()
+        };
+        let within = Duration::from_secs(20);
+        let answered = tokio::time::timeout(within, answered).await;
+        answered.ok().flatten().is_some()
+    }
+
+    /// The words a node closes a socket with for the rule between two
+    /// apps' hosts: as its HTTP service says them of a page's request.
+    const THE_RULES_WORDS: &str =
+        "{\"error\":\"a page may not ask another app's host; use /proxy/<service>/ on its own host\"}";
+
+    /// What a subscription, and the screen, are told of a socket the node
+    /// closed for that rule: the kind `host` and the client's one
+    /// sentence. No number, and none of the node's words.
+    const RESTS_TOLD: &str = "host: the network does not send this client live updates: what is shown is not live, and signing in again does not change that";
+
+    /// THE SOCKET UP TO THE NODE'S CLOSE FOR THE RULE BETWEEN TWO APPS'
+    /// HOSTS. The node takes the connection, and shop's subscription is
+    /// asked for when it lives; the node, which then has its query, closes
+    /// the connection with the code 4403 and the rule's words. What the
+    /// socket said and set up to its word that what is shown is not live,
+    /// or to a wait it set on its clock. (The node would take two
+    /// connections more.)
+    async fn a_socket_the_rule_closed() -> (Run, Vec<String>) {
+        let closes = nodes_close(4403, THE_RULES_WORDS);
+        let plays = vec![
+            vec![
+                Plays::Says(nodes_subscribed(7)),
+                Plays::Hears,
+                Plays::Says(closes),
+            ],
+            vec![Plays::Says(nodes_subscribed(8))],
+            vec![Plays::Says(nodes_subscribed(9))],
+        ];
+        let mut run = Run::at(plays).await;
+        let came = run.says(|word| match word {
+            word if word.starts_with("taken") => Then::Asks,
+            word if word.starts_with("NotLive") || word.starts_with("set on") => Then::Stops,
+            _ => Then::GoesOn,
+        });
+        let came = came.await;
+        (run, came)
+    }
+
+    /// What a socket says up to its rest, where the node closed it for the
+    /// rule between hosts ([`a_socket_the_rule_closed`]): it lives, its
+    /// one subscription is ended with the client's sentence, and the
+    /// state is "not live" with the same sentence.
+    fn up_to_its_rest() -> Vec<String> {
+        vec![
+            "Connecting".to_string(),
+            "Live".to_string(),
+            "taken: Some(\"alices-session\")".to_string(),
+            format!("ended 1: {RESTS_TOLD}"),
+            format!("{:?}", Connection::NotLive(RESTS_TOLD.to_string())),
+        ]
+    }
+
+    /// A SOCKET THE NODE CLOSES WITH 4403 RESTS, AND IS NOT MADE AGAIN.
+    /// The rule between two apps' hosts refuses what the socket asked, and
+    /// nothing a client says changes that: the node's own word is that
+    /// the code is not to be tried again. The socket ends its
+    /// subscription with the client's sentence, says that what is shown
+    /// is not live, AND SETS NOTHING ON ITS CLOCK; the node has had one
+    /// connection when the socket ends. THE FAULT: the close taken for a
+    /// lost connection, which sets a wait on the clock and connects again
+    /// at its end, again and again for as long as the client runs, and
+    /// shows the number and the node's words.
+    #[tokio::test]
+    async fn a_socket_the_node_closes_4403_rests_and_is_not_made_again() {
+        let (mut run, came) = a_socket_the_rule_closed().await;
+        let left = run.ends().await;
+        assert_eq!(
+            (came, left, named_so_far(&mut run.hellos)),
+            (
+                up_to_its_rest(),
+                Vec::<String>::new(),
+                vec![Some("alices-session".to_string())]
+            )
+        );
+    }
+
+    /// WHAT IS ASKED OF A SOCKET THAT RESTS IS NOT SENT. The socket rests
+    /// (the node closed it 4403); a subscription is asked for after, and
+    /// the socket ends. The next connection the node takes is then the
+    /// test's own: the socket made none for what was asked. THE FAULT: a
+    /// subscription asked for later wakes the socket, which connects and
+    /// sends it.
+    #[tokio::test]
+    async fn what_is_asked_of_a_socket_that_rests_is_not_sent() {
+        let (mut run, came) = a_socket_the_rule_closed().await;
+        run.asks(2);
+        run.ends().await;
+        let answered = a_connection_of_the_tests_own(&run.node, "the-tests-own").await;
+        assert_eq!(
+            (
+                came.last().cloned(),
+                answered,
+                named_so_far(&mut run.hellos)
+            ),
+            (
+                up_to_its_rest().last().cloned(),
+                true,
+                vec![
+                    Some("alices-session".to_string()),
+                    Some("the-tests-own".to_string())
+                ]
+            )
+        );
+    }
+
+    /// A SOCKET THAT RESTS SAYS ITS SENTENCE ONCE. The socket rests (the
+    /// node closed it 4403) and has ended the subscription it had; a
+    /// subscription asked for after is told nothing: nothing more is
+    /// said, and nothing is set on the clock, when the socket ends. THE
+    /// FAULT: every subscription asked for later is ended at once with
+    /// the sentence, so that a plugin that asks again at once is told it
+    /// again and again.
+    #[tokio::test]
+    async fn a_socket_that_rests_says_its_sentence_once() {
+        let (mut run, came) = a_socket_the_rule_closed().await;
+        run.asks(2);
+        let left = run.ends().await;
+        assert_eq!((came, left), (up_to_its_rest(), Vec::<String>::new()));
+    }
+
+    /// A CONNECTION THAT LIVED AND IS CLOSED 1012 IS MADE AGAIN AT ONCE.
+    /// The chain went on from another branch: the node closes the socket
+    /// with an ordinary close, the code 1012. The connection had lived,
+    /// with shop's subscription on it. The subscription ends as it does
+    /// where the node says on a living socket that the chain switched
+    /// forks, and the socket connects again WITH NOTHING SET ON ITS CLOCK,
+    /// names the token the session holds, and lives; it does not say that
+    /// the token is not taken. THE FAULT: the close taken for a lost
+    /// connection, which waits on the clock and says "reconnecting" with
+    /// the number and the node's words.
+    #[tokio::test]
+    async fn a_connection_that_lived_and_is_closed_1012_is_made_again_at_once() {
+        let closes = nodes_close(1012, "branch switched");
+        let plays = vec![
+            vec![
+                Plays::Says(nodes_subscribed(7)),
+                Plays::Hears,
+                Plays::Says(closes),
+            ],
+            vec![Plays::Says(nodes_subscribed(8))],
+        ];
+        let mut run = Run::at(plays).await;
+        let mut taken = 0;
+        let came = run.says(|word| match word {
+            word if word.starts_with("taken") => {
+                taken += 1;
+                match taken {
+                    1 => Then::Asks,
+                    _ => Then::Stops,
+                }
+            }
+            word if word.starts_with("set on") || word.starts_with("not taken") => Then::Stops,
+            _ => Then::GoesOn,
+        });
+        let came = came.await;
+        let alices = "taken: Some(\"alices-session\")".to_string();
+        assert_eq!(
+            (came, named_so_far(&mut run.hellos)),
+            (
+                vec![
+                    "Connecting".to_string(),
+                    "Live".to_string(),
+                    alices.clone(),
+                    "ended 1: reset: the chain switched forks".to_string(),
+                    "Connecting".to_string(),
+                    "Live".to_string(),
+                    alices,
+                ],
+                vec![
+                    Some("alices-session".to_string()),
+                    Some("alices-session".to_string())
+                ]
+            )
+        );
+    }
+
+    /// A 1012 ON A CONNECTION THAT NEVER LIVED TAKES THE ORDINARY PAUSE.
+    /// The node closes the connection 1012 before it said anything on it.
+    /// That is a lost connection as any other: the socket says that it is
+    /// connecting again, and why, and sets its first pause on the clock;
+    /// when that wait ends it connects, and lives. THE FAULT: such a
+    /// connection made again at once too, so that a node that closes
+    /// every connection so is asked again without a pause, for ever.
+    #[tokio::test]
+    async fn a_1012_on_a_connection_that_never_lived_takes_the_ordinary_pause() {
+        let plays = vec![
+            vec![Plays::Says(nodes_close(1012, "branch switched"))],
+            vec![Plays::Says(nodes_subscribed(8))],
+        ];
+        let mut run = Run::at(plays).await;
+        let came = run.says(|word| match word {
+            word if word.starts_with("set on") => Then::TheWaitEnds,
+            word if word.starts_with("taken") => Then::Stops,
+            _ => Then::GoesOn,
+        });
+        let came = came.await;
+        let lost = failure(
+            kind::LOST,
+            "the node closed the connection (1012 branch switched)",
+        );
+        assert_eq!(
+            (came, named_so_far(&mut run.hellos)),
+            (
+                vec![
+                    "Connecting".to_string(),
+                    format!("{:?}", Connection::Reconnecting(lost)),
+                    "set on the clock: 1000 ms".to_string(),
+                    "Live".to_string(),
+                    "taken: Some(\"alices-session\")".to_string(),
+                ],
+                vec![
+                    Some("alices-session".to_string()),
+                    Some("alices-session".to_string())
+                ]
+            )
+        );
     }
 }

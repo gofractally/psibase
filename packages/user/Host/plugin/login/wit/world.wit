@@ -127,6 +127,20 @@ interface admin {
     /// the token is still kept), and the call can be made again.
     logout-for: func(app: string) -> result<_, error>;
 
+    /// Gives up `token` where it is the one kept at `app` for the account logged in
+    /// to `app`, because the node passed it over: it answered a request sent under it
+    /// as nobody's, with the sign that the token is no session there
+    /// (gofractally/psibase#3440).
+    /// Callable only by the supervisor.
+    ///
+    /// NOT A LOG-OUT: the node is asked nothing, no cookie is set or cleared, and the
+    /// account stays logged in to `app` and connected to it. The next log-in there
+    /// finds no token kept and is signed anew.
+    /// * `true`: what was kept was that very token, and it is forgotten.
+    /// * `false`: nobody is logged in to `app`, or what is kept there is another token
+    ///   or none. Nothing changed.
+    forget-passed-over-for: func(app: string, token: string) -> bool;
+
     /// Removes an account from this device: it is logged out of and disconnected from
     /// every app it was connected to, it is no longer a known account, and the private
     /// key stored for its current active key is deleted from the key vault. Nothing on

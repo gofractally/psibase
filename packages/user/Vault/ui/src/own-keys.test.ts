@@ -12,8 +12,10 @@ import { createBase58check } from "@scure/base";
 import { HDKey } from "@scure/bip32";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const H = 0x80000000;
@@ -25,33 +27,8 @@ const DIGEST = bytesToHex(sha256(new TextEncoder().encode("a Bitcoin input's dig
 
 const browser = () => {
     const rows = new Map<string, unknown>();
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    const idb = {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
+    // (The stand-in the vault's tests share: browser.testkit.ts.)
+    const idb = fakeIndexedDBOver(rows);
     return { use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
 };
 
@@ -73,7 +50,7 @@ beforeEach(async () => {
     answer = (await import("./answer")).answer;
     browser().use();
     const k = passkey(0x2a, "bob");
-    await session.openWith("bob", k.key, k.credentialId, false, false, false, k.p);
+    await openVault(session, await import("./store"), "bob", k.key, k.credentialId, { derived: k.p });
 });
 
 /** What the vault answers the APP ITSELF (the way before this one: Supervisor says `service` is calling). */

@@ -1,5 +1,5 @@
 //! AN APP'S SESSION COOKIE, AND THE TOKEN KEPT FOR IT (`set-session`,
-//! `clear-session`).
+//! `clear-session`, `forget-passed-over`).
 //!
 //! `set-session` asks the app's host to make a token its session cookie
 //! (`/common/set-host-cookie`) and keeps the token for the app's later
@@ -24,6 +24,16 @@
 //!
 //! (The door has another 403, for a request that does not come from the
 //! supervisor's origin. This plugin's requests always do.)
+//!
+//! `forget-passed-over` is that 403's own code (`give_up`) with NO DOOR
+//! ASKED: the node has said elsewhere that a token is no session, by
+//! answering a request sent under it as nobody's, with its sign for that
+//! (gofractally/psibase#3440). Where the row kept for the user and the app
+//! holds that very token, the row is deleted and the answer is `true`; where
+//! it holds another, or there is none, nothing changes and the answer is
+//! `false`. The node is asked nothing (the token is not retired: it is no
+//! session), and no cookie is set or taken away. `set-session`'s 403 calls
+//! the same function, so a refused token's row is dropped in one place.
 //!
 //! `clear-session` asks the app's host to take its session cookie away, at
 //! the same door. THE COOKIE GOES FIRST, and only a 2xx is a cookie that is
@@ -129,12 +139,23 @@ pub fn set_session<N: Node>(
             Ok(true)
         }
         NOT_A_SESSION => {
-            if node.kept(user, app).as_deref() == Some(token) {
-                node.forget(user, app);
-            }
+            give_up(node, user, app, token);
             Ok(false)
         }
         status => Err(node.not_set(not_set_words(app, status))),
+    }
+}
+
+/// `forget-passed-over`, and what `set-session` does with a token the cookie
+/// door refused. `true`: the row kept for `user` at `app` held that very
+/// `token`, and is deleted. `false`: it holds another token, or there is
+/// none; nothing changed.
+pub fn give_up<N: Node>(node: &mut N, user: &str, app: &str, token: &str) -> bool {
+    if node.kept(user, app).as_deref() == Some(token) {
+        node.forget(user, app);
+        true
+    } else {
+        false
     }
 }
 

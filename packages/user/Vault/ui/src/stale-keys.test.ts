@@ -10,9 +10,11 @@
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import type { PrivateKey } from "./keystore-codec";
 import { exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const OTHER_CHAIN = bytesToHex(new Uint8Array(32).fill(8));
@@ -20,40 +22,8 @@ const hex = bytesToHex;
 
 const browser = () => {
     const rows = new Map<string, unknown>();
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; onerror?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    // (As the browser's: a row of that id is there already, and the transaction fails.)
-                    add: (row: { id: string }) => {
-                        if (!rows.has(row.id)) return rows.set(row.id, row), request(tx, row.id);
-                        queueMicrotask(() => tx.onerror?.());
-                        return { result: undefined };
-                    },
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    const idb = {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-    (globalThis as { indexedDB?: unknown }).indexedDB = idb;
+    // (The stand-in the vault's tests share: browser.testkit.ts.)
+    (globalThis as { indexedDB?: unknown }).indexedDB = fakeIndexedDBOver(rows);
     return rows;
 };
 
@@ -91,10 +61,15 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-/** `account`'s vault here, opened with its passkey, and its signing key kept at `epoch` (none: kept with no epoch). */
+/**
+ * `account`'s vault here, opened with its passkey, and its signing key kept, BOTH AT `epoch`, as the unlock that signs
+ * an account in stamps both by one rule (passkey/ops.ts `stampOf`). None: THE KEY IS KEPT WITH NO EPOCH (a key from
+ * before one was stamped); the vault's opening has a stamp all the same, the epoch 1 (no opening is written with
+ * none: vault.testkit.ts), so that what locks the vault then is the key's fall.
+ */
 const signedIn = async (account: string, secret: number, epoch?: number) => {
     const k = passkey(secret, account);
-    await session.openWith(account, k.key, k.credentialId, false, false, false, k.p);
+    await openVault(session, store, account, k.key, k.credentialId, { derived: k.p, ...(epoch === undefined ? {} : { stamp: epoch }) });
     await keystore.keepAccountKey(account, signing(), epoch);
 };
 /** The names of the signing-key records in the storage, by the account each is kept for ("": none named). */
@@ -183,6 +158,15 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(await session.stateOf("carol")).toBe("unlocked");
     });
 
+    it("A KEY THAT FELL LOCKS ITS ACCOUNT'S VAULT WHATEVER THE VAULT'S OWN STAMP SAYS: the vault was opened again at the account's present epoch (its opening stands), and the key beside it was kept before", async () => {
+        await signedIn("bob", 0x2a, 3);
+        const k = passkey(0x2a, "bob");
+        await openVault(session, store, "bob", k.key, k.credentialId, { derived: k.p, stamp: 4 });
+        expect(await keystore.forgetStaleKeys({ bob: 4 })).toEqual(["bob"]);
+        expect(keysKept()).toEqual([]);
+        expect(await session.stateOf("bob")).toBe("locked");
+    });
+
     it("ONLY ACCOUNTS' KEYS ON THIS CHAIN: a key a caller handed in (it names no account) and a key kept for another chain are not touched", async () => {
         await signedIn("bob", 0x2a, 3);
         const given = { id: "key:given", iv: new Uint8Array(12), data: new Uint8Array(4) };
@@ -228,7 +212,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
 
     it("THE RECORD IS ANOTHER ACCOUNT'S OWN KEY TOO (derived from that account's passkey): it goes with the account it was brought in for, and NO VAULT IS LOCKED FOR THAT: the owner's vault is as it was", async () => {
         const k = passkey(0x2a, "alice");
-        await session.openWith("alice", k.key, k.credentialId, false, false, false, k.p);
+        await openVault(session, store, "alice", k.key, k.credentialId, { derived: k.p, stamp: 3 });
         const key = signing();
         await keystore.keepAccountKey("alice", { curve: key.curve, secret: key.secret.slice() }, 3);
         await brought("bob", 5, key);

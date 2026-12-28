@@ -1277,7 +1277,15 @@ Each with the alternative that was not taken.
     list, `roles-hooks.ts` `makeAccountWays`; `menuOffers`) is framed by
     the same rule WHETHER THE STORE LISTS IT OR NOT: the dock's own row
     ("＋ New shared account") opens its page at the press, with no "Add
-    app" and no transaction. The owner's rule has no test of the store's
+    app" and no transaction. A ROW OF THAT LIST IS DRAWN ONLY WHERE THE
+    DOCK WOULD FRAME ITS PAGE (`account-ways.ts`; `roles-hooks.ts`
+    `makeWaysDrawn`): a network that has no such service, or one where
+    somebody else speaks for an account of that name, has no such row,
+    and "not known yet" is not drawn either. The chain is asked where
+    each row's service stands ONCE when the dock starts as the account,
+    so that the menu opens whole, and at the menu's opening only for a
+    row with no answer kept (`makeWaysAsker`): one asking each time, no
+    second try and no clock. The owner's rule has no test of the store's
     list; "add it first" is the dock's narrowing for links, and a row of
     the dock's is not one. The rule is BY APP, not by the press and not
     by the one page the row names: a frame is an app's, and its page
