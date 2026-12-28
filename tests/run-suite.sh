@@ -55,9 +55,9 @@ build="$1"
 shift
 
 # Entries that refuse a temporary folder whose resolved path is longer than
-# SHORT_BYTES (tools/landing/clpsi-drivers.sh: 50 bytes for
-# <folder>/clpsi-drivers.XXXXXX, or its homes' sockets do not fit).
-SHORT_ENTRIES='clpsi-drivers'
+# SHORT_BYTES (tools/landing/psicl-drivers.sh: 50 bytes for
+# <folder>/psicl-drivers.XXXXXX, or its homes' sockets do not fit).
+SHORT_ENTRIES='psicl-drivers'
 SHORT_BYTES=29
 
 root="${PSIBASE_TEST_ROOT:-/tmp}"

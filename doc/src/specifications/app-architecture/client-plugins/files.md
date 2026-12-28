@@ -18,7 +18,7 @@ asks its plugin.
 | `save_file(suggested_name) -> Picked?`                                    | the host asks the user where a file is to be kept; none: nowhere. Of the app's proposal only a name is taken                                                                                                                                                                             |
 | `write_file(handle, offset, bytes)`, `finish_file(handle)`                | the file's bytes, in pieces; until `finish_file` they are beside the place under a name that says it is a part (`.<name>.part`), then the file takes its name and the handle is over                                                                                                     |
 
-**The rule, which every host keeps** (in `clpsi`: `rust/clpsi/src/files.rs`, `Grants`):
+**The rule, which every host keeps** (in `psicl`: `rust/psicl/src/files.rs`, `Grants`):
 
 1. **An app never names a file.** No service takes a path, and no answer contains one: a
    plugin knows a name, a place beneath what was chosen, a size and a number. There is no
@@ -39,7 +39,7 @@ asks its plugin.
    is): a plugin acting of its own accord, or serving another app's request, is refused, and
    no chooser comes up under another app's page. Where nobody is at a screen the refusal is
    the host's own (`needs-user: no-terminal`), never an empty choice.
-6. **Naming a file on the host's own command line is choosing it.** `clpsi <app> <command>
+6. **Naming a file on the host's own command line is choosing it.** `psicl <app> <command>
 <file>…` (below) takes each named file or folder as chosen by the user, and they are what
    the plugin's next `pick_files` answers, once; `-o <file>` likewise answers its next
    `save_file`. The plugin sees handles, as ever.
@@ -66,20 +66,20 @@ host without these services answers "no such method", and a plugin says so in wo
 (`term.file(path)`, a VIEW's request for the bytes of a file whose path the user typed into
 the view, is older and is not this: the view names the path. It is bounded to 512 KiB of a
 plain file and is used by the wallet's icon form and the contacts' import. It should be
-replaced by a plugin's `pick_files`; until then, in `clpsi`, a view is trusted with what its
+replaced by a plugin's `pick_files`; until then, in `psicl`, a view is trusted with what its
 user types into it.)
 
 ## An app's commands
 
 A convention (`psibase_client_plugin::command`), like `card`: a client plugin may have
 methods `cmd_<word>(...) -> Progress { lines, done }`, made to be asked in one line by a
-person or a script, with nothing drawn. `clpsi <app> <word> …` is such a line:
+person or a script, with nothing drawn. `psicl <app> <word> …` is such a line:
 
 - a REQUIRED parameter of the method is the next word of the line; an OPTIONAL one is an
   option by its name (`--to @me/docs`, `--to=@me/docs`);
 - **the words left over are files or folders of the device, named by the user**: the host
   takes each as chosen (rule 6 above). The user's own shell completes them (Tab) and expands
-  them (`*.png`, `~/site`); clpsi does neither;
+  them (`*.png`, `~/site`); psicl does neither;
 - `-o <file>` is where a file the command keeps goes; `--yes` approves its transactions; `--`
   ends the options;
 - the lines are printed as they come. A command that takes long does a part of its work in
@@ -88,6 +88,6 @@ person or a script, with nothing drawn. `clpsi <app> <word> …` is such a line:
 - a failure is the call's failure, in the plugin's words, and the process's exit status.
 
 `cmd_help` is the app's own word on its commands; a word that is no command lists them.
-`clpsi call <app> <method> [json]` is unchanged and names no file.
+`psicl call <app> <method> [json]` is unchanged and names no file.
 
 See [open work](work.md#engineering-tasks) for the proposal to derive commands from the schema.

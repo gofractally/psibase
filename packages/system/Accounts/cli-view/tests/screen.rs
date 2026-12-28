@@ -270,7 +270,7 @@ fn the_path_and_the_tabs_there_are_with_no_way_out_to_another_app() {
     for gone in [
         "security",
         "authority",
-        "clpsi open",
+        "psicl open",
         "auth-sig",
         "auth-multi",
         "to come",

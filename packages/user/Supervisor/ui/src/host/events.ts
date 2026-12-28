@@ -1,5 +1,5 @@
 // The ONE event socket of a host (the node's service `x-events`): this is
-// rust/clpsi/src/events.rs for a browser.
+// rust/psicl/src/events.rs for a browser.
 //
 // A query sent on the socket is answered at a block and followed by exactly
 // the events of its service after that block. Every plugin's subscription

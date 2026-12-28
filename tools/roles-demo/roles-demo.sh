@@ -5,8 +5,8 @@
 #   roles-demo.sh <build-dir> <chain-dir> [packages-dir]
 #
 #   <build-dir>     the build whose psibase command and packages booted the chain;
-#                   its clpsi is run too, and must be of a tree that has
-#                   `clpsi checkers` (it prints what a key's claim names its
+#                   its psicl is run too, and must be of a tree that has
+#                   `psicl checkers` (it prints what a key's claim names its
 #                   checker by)
 #   <chain-dir>     the chain's directory (its socket is asked)
 #   [packages-dir]  NOT GIVEN: nothing is installed and no file is looked for.
@@ -69,9 +69,9 @@ DIR=$(cd "${2:?$USAGE}" && pwd -P)
 PKGS=${3:-}
 HOST=${PSIBASE_HOST:-psibase.localhost}
 CLI=$BUILD/rust/release/psibase
-CLPSI=$BUILD/rust/release/clpsi
+PSICL=$BUILD/rust/release/psicl
 [ -S "$DIR/socket" ] || { echo "no node socket at $DIR/socket" >&2; exit 1; }
-[ -x "$CLPSI" ] || { echo "no clpsi at $CLPSI: build it (the acme step asks it which code checks a key)" >&2; exit 1; }
+[ -x "$PSICL" ] || { echo "no psicl at $PSICL: build it (the acme step asks it which code checks a key)" >&2; exit 1; }
 if [ -n "$PKGS" ]; then
     for p in Roles MultiAuth; do
         [ -f "$PKGS/$p.psi" ] || { echo "no $p.psi in $PKGS: build it (see the head of this script)" >&2; exit 1; }
@@ -161,7 +161,7 @@ FIRST=$(openssl pkey -in "$WORK/first.pem" -pubout -outform DER | python3 -c 'im
 # no byte is read or packed in this script and nothing of the line is parsed. It reads the list as nobody (no vault,
 # no sign-in). Where the list does not come, holds no entry for the account, or the account holds no code, it ends
 # with one line of its own on the error stream: that line is this script's failure, as it is.
-checker_hex() { "$CLPSI" -a "http://$HOST/" --proxy "unix:$DIR/socket" checkers "$1"; }
+checker_hex() { "$PSICL" -a "http://$HOST/" --proxy "unix:$DIR/socket" checkers "$1"; }
 as_acme() { # the actions on stdin, as one transaction signed with the scratch key
     if ! P push --sign "$WORK/first.pem" - > "$WORK/push.json" 2> "$WORK/push.err"; then
         cat "$WORK/push.err" "$WORK/push.json" >&2

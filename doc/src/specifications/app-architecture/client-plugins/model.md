@@ -42,7 +42,7 @@ control to the host. The broker delivers replies as new messages.
   | tables with primary and secondary keys   | the same declarations and calls; _transient_ tables in linear memory, _persistent_ tables kept by the host, one API (`.await` on each call) |
   | `emit().ui().name(args)` to sockets      | `emit().name(args)` to its views                                                                                                            |
   | a query answered at a block, then events | a live query: answered as of a block, and again whenever the answer changes (#2583)                                                         |
-  | schema of actions, tables, events        | schema of methods, tables, events (reflection drives `clpsi call`)                                                                          |
+  | schema of actions, tables, events        | schema of methods, tables, events (reflection drives `psicl call`)                                                                          |
   | `getSender`                              | `host.sender()` (who sent this message) and `host.origin()` (which view started the chain of messages)                                      |
 
 - **Every message carries its instance and request.** The broker drops a reply addressed to an

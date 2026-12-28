@@ -3,16 +3,16 @@
 [Client plugins](../client-plugins.md) / [Hosts and views](hosts.md) / [Terminal sign-in through the browser](handoff.md)
 
 **Conformance and the test vector.** The suite is one RFC 9180 prints test vectors for
-(Appendix A.3.1, "DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM", base mode). clpsi's
+(Appendix A.3.1, "DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM", base mode). psicl's
 HPKE is written out over P-256, HMAC-SHA-256 and AES-GCM, and a unit test
-(`hpke_is_rfc_9180s_by_its_appendix_a_3_1` in `rust/clpsi/src/handoff.rs`) holds every step to
+(`hpke_is_rfc_9180s_by_its_appendix_a_3_1` in `rust/psicl/src/handoff.rs`) holds every step to
 the published numbers: DeriveKeyPair for both key pairs, the encapsulated key and the shared
 secret from both sides, the key schedule (context, secret, key, base nonce, exporter secret),
 the encryptions with sequence numbers 0, 1, 2, 4, 255 and 256 with their associated data, and
 the exported values. The Python stand-in checks itself against the same appendix
 (`cli_login_page.py --rfc`). The page's JavaScript should be held to the appendix the same
-way, and then to this vector of the sign-in itself (`rust/clpsi/tests/cli-login-vector.txt`,
-printed by `cli_login_page.py --vector`; a test holds clpsi's Rust to the same bytes):
+way, and then to this vector of the sign-in itself (`rust/psicl/tests/cli-login-vector.txt`,
+printed by `cli_login_page.py --vector`; a test holds psicl's Rust to the same bytes):
 
 ```
 suite     DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, base mode (0x0010 / 0x0001 / 0x0001)
@@ -37,11 +37,11 @@ b    BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9U
 
 ## Testing the page
 
-- `rust/clpsi/tests/cli_login_page.py`: the page's part with Python's standard library only
+- `rust/psicl/tests/cli_login_page.py`: the page's part with Python's standard library only
   (P-256, HKDF, AES-GCM, the code, the POST): a reference to compare JavaScript against, and
   the stand-in `wallet_test.py` uses. `--rfc` checks it against RFC 9180's appendix A.3.1;
   `--vector` prints the vector above.
-- `CLPSI_TEST_SIGN_IN=1 clpsi sign-in --test-key <file> --port <n> --account <name>
+- `PSICL_TEST_SIGN_IN=1 psicl sign-in --test-key <file> --port <n> --account <name>
 [--machine <name>] [--nonce <N>] [--chain <id>] [--root <host>] --json`: the REAL listener and unsealing with a GIVEN one-time key (a PKCS #8
   PEM file or 64 hex digits) and port. It prints one JSON line with the link and the code,
   then one with the record that arrived (`chain`, `account`, `keyType`, `publicKey` of the

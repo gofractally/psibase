@@ -14,17 +14,17 @@ symlink can be stored. FORMAT.md has the vectors and what made them.
 
 ## From the terminal
 
-`clpsi` shows the same things as the web page, over the same client plugin, with the same
+`psicl` shows the same things as the web page, over the same client plugin, with the same
 words: files, folder, site, upload, download, unpin, storage, refund.
 
 ```sh
-clpsi -a https://<network> ipfs        # your files, full screen (sign in first: `clpsi` alone, then "Sign in")
+psicl -a https://<network> ipfs        # your files, full screen (sign in first: `psicl` alone, then "Sign in")
 ```
 
 | Key | What it does |
 |---|---|
 | ↑ ↓ PageUp PageDown Home End | move; `Enter` or `→` opens a folder; `←` (or `Esc`) goes up; `Esc` at the top leaves |
-| `u` | upload: you choose files and folders of this computer in clpsi's own chooser; then what it will cost is shown (what the network already has, new storage, cost) before anything is sent |
+| `u` | upload: you choose files and folders of this computer in psicl's own chooser; then what it will cost is shown (what the network already has, new storage, cost) before anything is sent |
 | `p` | publish a folder of this computer AS a folder here (`site`, say): it takes that folder's place in one step. At `site` that keeps the website's files; the address shows them once `w` published them |
 | `w` | in a folder of your website, where its address does not show what is kept there: publish it. The line under the path says which it is: nothing is published, published, or not published as it is now. Accounts asks you once |
 | `d` | download: keep the file on this computer (you say where) |
@@ -35,7 +35,7 @@ clpsi -a https://<network> ipfs        # your files, full screen (sign in first:
 | `a` | the apps that keep files for you (their folder is `apps/<app>`): what each uses of its quota; `x` stops one (its files stay), `a` allows it again |
 | `Tab` | the uploads in progress: `Enter` continues one that failed, `x` cancels it |
 
-**Choosing files of this computer.** The app never sees a path: clpsi shows its own chooser
+**Choosing files of this computer.** The app never sees a path: psicl shows its own chooser
 (its bar says which app asked), and the app is given only what you chose there. In the
 chooser: ↑ ↓ move, `→` opens a folder and `←` goes up, typing filters the list, a typed path
 (`~/site/`, `/tmp/x`) is completed with `Tab`, `Space` marks files and whole folders (several,
@@ -47,20 +47,20 @@ computer: your shell completes and expands it (`Tab`, `*.png`, `~/photos`), and 
 name is taken as chosen by you. The app reads those and no others.
 
 ```sh
-clpsi ipfs ls @alice/site                       # what is in a folder (@me: yours)
-clpsi ipfs upload notes.txt shots/ --to @me/docs  # files, and folders whole, into a folder of yours (no --to: the top one)
-clpsi ipfs publish ./dist --to @me/site         # the folder becomes that folder, in one switch (site: the files of your website)
-clpsi ipfs download @alice/site/index.html -o index.html   # -o a file, or a folder to keep it in
-clpsi ipfs help
+psicl ipfs ls @alice/site                       # what is in a folder (@me: yours)
+psicl ipfs upload notes.txt shots/ --to @me/docs  # files, and folders whole, into a folder of yours (no --to: the top one)
+psicl ipfs publish ./dist --to @me/site         # the folder becomes that folder, in one switch (site: the files of your website)
+psicl ipfs download @alice/site/index.html -o index.html   # -o a file, or a folder to keep it in
+psicl ipfs help
 ```
 
-clpsi's own options (`-a <node>`, `--dev ipfs=<dir>`) go BEFORE `ipfs`. Each command prints
+psicl's own options (`-a <node>`, `--dev ipfs=<dir>`) go BEFORE `ipfs`. Each command prints
 what it did, a line at a time (the cost before anything is sent), and fails with the reason
 and a non-zero status. Hidden names (`.git`) in a folder you name are left out, and links in
 it are not followed.
 
 Against a live node: `live/boot.sh` boots one, and `live/terminal.py <build> <chain dir> <port>
-<clpsi> <modules dir>` drives a real clpsi through all of the above (written; not yet run).
+<psicl> <modules dir>` drives a real psicl through all of the above (written; not yet run).
 
 Built with the package: `/client/client-plugin.wasm` (`client-plugin/`) and `/cli/cli.wasm`
 (`cli-view/`). Tests with no chain: `cargo test -p ipfs-client-plugin -p ipfs-cli-view --target

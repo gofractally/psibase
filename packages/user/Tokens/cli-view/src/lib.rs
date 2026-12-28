@@ -1197,7 +1197,7 @@ async fn run_act(act: Act) {
                 // the Bridge app's view to the front, and the wallet's
                 // line says what to send there. (A view opens another
                 // app's view; it hands it nothing: the bridge's own form
-                // is filled in by the person, or by `clpsi send`.)
+                // is filled in by the person, or by `psicl send`.)
                 Some(form) if form.kind == api::draft::SEND && to_another_network(&form) => {
                     let to = form
                         .fields

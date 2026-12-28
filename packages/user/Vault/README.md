@@ -511,14 +511,14 @@ through the browser").
 - **In transit**: HPKE (RFC 9180, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
   AES-128-GCM, as the record always was), sealed to the terminal's one-time
   key, bound to that sign-in's nonce, posted to `127.0.0.1` (or pasted).
-- **At rest: nowhere.** clpsi's vault process (`rust/clpsi/src/vaultd.rs`)
+- **At rest: nowhere.** psicl's vault process (`rust/psicl/src/vaultd.rs`)
   hands the secret to `vault.wasm`, which holds it and the roots it makes
   of it IN ITS MEMORY and has no method that makes a file of them or reads
   one. No file, no passphrase and no keychain entry holds the secret, the
   roots or anything made from them. When
   the vault process ends (told to stop, the machine restarted) they are
   gone (idle, the process does not end: it LOCKS, and holds them only as a
-  box sealed under the vault's password; `rust/clpsi/README.md`, "The
+  box sealed under the vault's password; `rust/psicl/README.md`, "The
   vault is locked"): the account's signing
   key unlocks again with its passphrase, and the account's key in an app
   is answered again only after the next sign-in through the browser,
@@ -529,7 +529,7 @@ through the browser").
   stamp (`psibase_broker::Broker::app_keys`, `app_seals`), never a
   module's word. There is no method that gives the secret, a root, an
   app's secret or an app's private key out: a view or a plugin asks the
-  cli supervisor (clpsi), which asks the vault, and gets bytes.
+  cli supervisor (psicl), which asks the vault, and gets bytes.
 
 **What the terminal ends up holding**: on disk, the account's signing
 (active) key under its passphrase, as before, and nothing else. In the
@@ -556,8 +556,8 @@ again gives the same keys. Taking it back needs roots that are NOT these
 which the suite does not have) and every peer re-sealing: neither is
 built. Signing out of the terminal forgets the secret and what was derived from it.
 
-**Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
-(2), `rust/clpsi/src/vaultd.rs` (the secret and the roots are in no file of the home and in no answer), `rust/psibase_vault/tests/sealing.rs`, `ui/src/cli-login/terminal-secret.test.ts`, and end to end
+**Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/psicl/src/appkeys.rs`
+(2), `rust/psicl/src/vaultd.rs` (the secret and the roots are in no file of the home and in no answer), `rust/psibase_vault/tests/sealing.rs`, `ui/src/cli-login/terminal-secret.test.ts`, and end to end
 `KeyNotes/e2e/key-roots-terminal.mjs` (the terminal told the account, its
 code typed into the page; the note sealed in the browser read in the
 terminal, and back).

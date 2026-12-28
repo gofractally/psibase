@@ -6,16 +6,16 @@
 
 [Implementation and test coverage](process.md) distinguishes attached terminals from private processes.
 
-The broker is a process of its own, as the vault is: `clpsi broker serve`, one per (home,
-chain, user). It is started on demand by the first clpsi that finds none; it takes the
+The broker is a process of its own, as the vault is: `psicl broker serve`, one per (home,
+chain, user). It is started on demand by the first psicl that finds none; it takes the
 user's lock (`<home>/<chain>/<user>/broker.lock`) and listens on
 `<home>/broker/<digest of chain and user>.sock` (a socket's path is bounded: 104 bytes on
-macOS), where `<home>` is `~/.clpsi` or `$CLPSI_HOME`; a start race is settled by the
+macOS), where `<home>` is `~/.psicl` or `$PSICL_HOME`; a start race is settled by the
 lock. It runs the
-broker, every plugin instance, and every terminal's view instances. EVERY attended clpsi,
+broker, every plugin instance, and every terminal's view instances. EVERY attended psicl,
 the first included, is a thin terminal attached to it: it sends keys, pointer presses and
 its size, receives composed frames, and runs no wasm. The process exits when its last
-terminal has gone, after a grace of a few seconds (so that a `clpsi call` right after
+terminal has gone, after a grace of a few seconds (so that a `psicl call` right after
 another finds it warm). No terminal owns the plugins, so there is no takeover and no
 election: if the broker process dies, each terminal says so in words and offers to start
 it again (plugins rebuild from the node; persistent tables are on disk; calls in flight
@@ -34,9 +34,9 @@ fail as `instance-ended`).
   app's request goes to the terminal whose call needed it. The vault process is unchanged
   and only the broker process talks to it; the passphrase question for unlocking is a
   host question like the others, so it goes to the terminal whose input needed the key
-  (for a `clpsi call`: that process's own terminal, or the failure "the key is locked"
+  (for a `psicl call`: that process's own terminal, or the failure "the key is locked"
   where nobody is there).
-- `clpsi call` and `clpsi session` attach by DEFAULT when a broker process runs and START
+- `psicl call` and `psicl session` attach by DEFAULT when a broker process runs and START
   one when none does; `--private` runs a broker of the process's own, as before (tests
   that need isolation use it and say why). A script's call behaves the same attached or
   private: same answers, same failure kinds, `--at-least-block` unchanged.
@@ -51,7 +51,7 @@ fail as `instance-ended`).
   question raised in A cannot be answered from B; the broker process outlives the
   terminal that started it while another is attached; it exits after the last one and the
   grace; killing it leaves both terminals saying so and able to start it again; a
-  connection from another uid is refused; `clpsi call` attached changes what an open
+  connection from another uid is refused; `psicl call` attached changes what an open
   screen shows, at once, with no read; a call attached and a call `--private` give the
   same answers and failure kinds.
 
@@ -88,7 +88,7 @@ fail as `instance-ended`).
 
 ## Finding the way: keys, pointing, and what is the client's
 
-- **The way home is the client's.** One key (in `clpsi`: F1, also Ctrl-G) goes from any app to
+- **The way home is the client's.** One key (in `psicl`: F1, also Ctrl-G) goes from any app to
   the landing page, and from the landing page back to the app the user came from. The client
   never sends that key to a view, so no view can take the way home away; the client's bar
   says it. The bar itself is the client's too: pointing at its name is the home key, pointing

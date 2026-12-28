@@ -27,7 +27,7 @@
   session's next reads.
 - **"In block N" is a published block** (gofractally/psibase#2419): the node answers the
   push when block N is its head, so a row the client wrote is tagged with N (and the
-  block's id where the host hands it on: clpsi does, the browser host gives the number
+  block's id where the host hands it on: psicl does, the browser host gives the number
   only) as a row that was read is, and follows the one rule below: a read at N or above replaces it, one
   below N is dropped, N under another id (where both are known) is a reset, and `EventsReset` makes it stale at
   once (block N can still be undone until it is final). No row is held on a time limit.
@@ -80,7 +80,7 @@
   an event for the change, the event does it. Where a service emits none (Profiles'
   `setProfile`, `vserver`'s fuel being used) that is a gap in the SERVICE: a service whose
   state a client shows emits a UI event when it changes.
-- **Reading one's own write from another process** (`clpsi call` after `clpsi call`): the
+- **Reading one's own write from another process** (`psicl call` after `psicl call`): the
   first says the block its transaction was applied in, the second passes it
   (`--at-least-block N`) and the CLIENT asks again until the node's answer is of that block.
   The node holds nothing.

@@ -1,7 +1,7 @@
 //! What each app is called: the account, the name a person reads, one line
 //! saying what it is. ONE LIST (`apps.txt` beside this crate's sources),
 //! read by everything that shows an app by name: the App Store's client
-//! plugin, clpsi, and the dock's page (which reads the same file). A
+//! plugin, psicl, and the dock's page (which reads the same file). A
 //! person reads the same name everywhere, and never an account's name
 //! where a name exists.
 
@@ -52,7 +52,7 @@ pub fn name_of(account: &str) -> &str {
 }
 
 /// THE ORDER APPS ARE SHOWN IN, wherever a list of them is numbered (the
-/// landing page on a terminal, clpsi's own home): the one list's, then the
+/// landing page on a terminal, psicl's own home): the one list's, then the
 /// accounts it does not name, by name. It does not depend on the order
 /// they come in, so it is the same in every run.
 pub fn in_order<T>(mut apps: Vec<T>, account: impl Fn(&T) -> &str) -> Vec<T> {

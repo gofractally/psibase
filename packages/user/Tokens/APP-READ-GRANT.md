@@ -152,7 +152,7 @@ a second app not covered, then refused; revoked) and
 `ui/src/approve/ask.test.ts`: the question's words on the approval page.
 
 Not run: the approval page and the Settings list in a browser, and the terminal
-client's `rust/clpsi/tests/wallet_test.py` (its test plugin now asks with
+client's `rust/psicl/tests/wallet_test.py` (its test plugin now asks with
 `request_read` before it reads).
 
 ## For review

@@ -4,8 +4,8 @@
 
 - **The [broker](#broker-behavioral-parity)** sets the rules for communication between
   modules. Each host instantiates modules and carries messages between them.
-- **`clpsi`**: full-screen terminal. It owns the frame around the view in front, the event
-  socket, HTTP, storage under `~/.clpsi`, and its vault process. Keys in its vault are
+- **`psicl`**: full-screen terminal. It owns the frame around the view in front, the event
+  socket, HTTP, storage under `~/.psicl`, and its vault process. Keys in its vault are
   exportable to start with.
 
 - [Browser host](browser.md) — workers, frames, sessions and the signing bridge.
@@ -18,13 +18,13 @@
 
 ## Broker behavioral parity
 
-The browser loads `supervisor.wasm` and `clpsi` links `psibase_broker` directly.
+The browser loads `supervisor.wasm` and `psicl` links `psibase_broker` directly.
 Both builds use the same [Rust implementation](../client-plugins.md#shared-client-infrastructure). The WebAssembly interface lets
 JavaScript call the broker; a Rust host can call it directly. The planned desktop
 host would follow the same [policy](../client-plugins.md#the-principles).
 
 **The broker decides whether confirmation is required. The host decides how to
-ask.** For example, if a transaction requires confirmation, `clpsi` can prompt the
+ask.** For example, if a transaction requires confirmation, `psicl` can prompt the
 user. The [browser has no prompt yet](browser-status.md#consent), so it must refuse
 the transaction. Neither host may treat a missing prompt as approval.
 
@@ -67,7 +67,7 @@ the broker writes a number as a string of digits (a JSON number where it fits on
 ways.
 
 **The rule, which every host keeps.** It is written once in Rust
-(`psibase_client_plugin::names`: `Directory`, `typed_number`, `account_of_answer`; `clpsi`'s
+(`psibase_client_plugin::names`: `Directory`, `typed_number`, `account_of_answer`; `psicl`'s
 driver and a played host answer by it) and once in the browser
 (`shared-ui/lib/account-resolver.ts`, `names` and `numberOf`), and one file of cases holds
 all of them to it (`rust/psibase_client_plugin/tests/data/host-account-names.json`):
@@ -92,7 +92,7 @@ all of them to it (`rust/psibase_client_plugin/tests/data/host-account-names.jso
    is asked (it may have been registered since). `account_of` keeps nothing. A spelling
    never changes once it is stored, so what is kept is not refreshed, and a plugin may keep
    what it was answered.
-5. **A fork drops everything kept, for every app** (the browser with its floors; `clpsi`
+5. **A fork drops everything kept, for every app** (the browser with its floors; `psicl`
    when a subscription ends with the kind `reset` or the event socket is gone). An answer
    that was on its way is given to the plugin that asked and is not kept.
 6. **Said with nobody to answer** (a notification), nothing is read.
@@ -105,7 +105,7 @@ answered by `names::testing::Played`, which is the rule above over the rows a te
 (`psibase_client_plugin/src/host.rs`) and `rt::user_number` (`rt.rs`), with the rule and
 the played host in `names.rs`. The broker carries both calls. The browser's host answers
 them (`Supervisor/ui/src/host/host.ts` through `pql.ts` and
-`shared-ui/lib/account-resolver.ts`), and so does `clpsi` (`driver.rs`, `Naming`).
+`shared-ui/lib/account-resolver.ts`), and so does `psicl` (`driver.rs`, `Naming`).
 Tests: the cases of `psibase_client_plugin/tests/data/host-account-names.json` in
 `psibase_client_plugin/tests/names.rs`, `driver::tests` and `host/account-names.test.ts`;
 `psibase_broker/tests/names.rs` (two apps' plugins, the app the broker names); and

@@ -5,7 +5,7 @@
 #   the page      ../site: plain files, no bundler. One button has the app's plugin ask the person whether it may
 #                 submit transactions in the background; the page shows what the host says of the switch, and what
 #                 became of the one stamp its plugin tried to add by itself at each visit.
-#   the plugin    ../plugin: the four `bg_*` methods of clpsi's test plugin (rust/clpsi/tests/echo-plugin). Built
+#   the plugin    ../plugin: the four `bg_*` methods of psicl's test plugin (rust/psicl/tests/echo-plugin). Built
 #                 from its own manifest and copied to ../dist/client/client-plugin.wasm (a build output, not
 #                 tracked) BEFORE this package is made.
 #   this service  one action anybody may send, `stamp`, so that the transaction the plugin sends of its own accord is

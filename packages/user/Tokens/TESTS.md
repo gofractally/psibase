@@ -290,8 +290,8 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 - `programs/psinode/tests/test_tokens_live.py` (ctest `psinode_test_tokens_live`): one
   test on a real node, who is sent which event over WebSockets; writes the recording for
   `replay.rs` to `TOKENS_RECORDING` when that names a path (no recording without it).
-- `rust/clpsi/tests/wallet_test.py`: the terminal client against a real node, phases M1
-  to C9. `wallet_test.py [--keep] [--tcp]`; `CLPSI` and `CLPSI_NODE` must be given.
+- `rust/psicl/tests/wallet_test.py`: the terminal client against a real node, phases M1
+  to C9. `wallet_test.py [--keep] [--tcp]`; `PSICL` and `PSICL_NODE` must be given.
 - `packages/user/Tokens/ui/e2e/wallet.mjs`: the wallet in Chromium with virtual
   passkeys. `PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> node wallet.mjs [port] [nameA] [nameB]`.
 - `packages/user/Tokens/ui/e2e/addresses.mjs`: one token's addresses in Chromium
@@ -311,7 +311,7 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
   leads to it, so the steps of `wallet.mjs`, `addresses.mjs`, `terms.mjs` and
   `welcome.mjs` that read what waits, what is held, fuel or the addresses page read
   the groups now, through `ui/e2e/groups.mjs` (so do the balance steps of
-  `rust/clpsi/tests/wallet_test.py`; `Www/ui/e2e/home.mjs`, which had one such
+  `rust/psicl/tests/wallet_test.py`; `Www/ui/e2e/home.mjs`, which had one such
   step and once the standing-permission steps s1 to s4, is removed, and those
   steps have no walk at present: a standing permission is covered by the native
   tests of `client-plugin/tests/payment.rs` and `plugin/src/standing.rs` only). The figures above are of the layout before.
@@ -472,13 +472,13 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 
 Not done, or limited:
 
-- `rust/clpsi/tests/wallet_test.py`: M1 to M3 pass (66 checks: the wallet's tokens
-  operations through clpsi); it STOPS IN M4 at its second headless start, where clpsi
+- `rust/psicl/tests/wallet_test.py`: M1 to M3 pass (66 checks: the wallet's tokens
+  operations through psicl); it STOPS IN M4 at its second headless start, where psicl
   shows "alice's key was replaced ... Sign in again" and never the balance. That text
-  is clpsi's own sign-in check (`rust/clpsi/src/signin.rs`, the stored session's key
-  against the account's), not a tokens answer. Run with `CLPSI_HOST` set to another
+  is psicl's own sign-in check (`rust/psicl/src/signin.rs`, the stored session's key
+  against the account's), not a tokens answer. Run with `PSICL_HOST` set to another
   host name because `psibase.localhost` was another session's node; whether the host
-  override or a defect in clpsi's sign-in at this tip causes it is not established.
+  override or a defect in psicl's sign-in at this tip causes it is not established.
 - `programs/psinode/tests/test_tokens_live.py` passes (78 s), run directly with a
   Python that has `websockets`; its recording feeds `plugin/tests/replay.rs`
   (`TOKENS_RECORDING=/tmp/t2-proxies/tokens-recording.json`).
@@ -583,12 +583,12 @@ ctest --test-dir ~/psibase-t2-build/cmake -R '^psinode_test_tokens_live$'
 cargo test -p tokens-plugin --test replay
 ```
 
-Terminal client (verified from the header of `rust/clpsi/tests/wallet_test.py`; `CLPSI`
-and `CLPSI_NODE` have no default, `rust/clpsi/dev-build.sh` says where the binary is):
+Terminal client (verified from the header of `rust/psicl/tests/wallet_test.py`; `PSICL`
+and `PSICL_NODE` have no default, `rust/psicl/dev-build.sh` says where the binary is):
 
 ```sh
-CLPSI=<clpsi binary> CLPSI_NODE=<dir with psinode, rust/release/psibase, share/psibase/packages> \
-  python3 rust/clpsi/tests/wallet_test.py [--keep] [--tcp]
+PSICL=<psicl binary> PSICL_NODE=<dir with psinode, rust/release/psibase, share/psibase/packages> \
+  python3 rust/psicl/tests/wallet_test.py [--keep] [--tcp]
 ```
 
 Browser (verified from the headers of `ui/e2e/wallet.mjs` and `ui/e2e/addresses.mjs`;

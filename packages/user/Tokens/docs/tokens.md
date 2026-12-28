@@ -5347,10 +5347,10 @@ tells its views).
 
 **How a view calls the plugin.** A view sends a request that names a method and carries the packed
 arguments; the host (the program the plugin runs under: the browser's supervisor, or the terminal
-client `clpsi`) delivers it and brings the reply back. In Rust a view calls through the generated
+client `psicl`) delivers it and brings the reply back. In Rust a view calls through the generated
 proxy, for example `api::api::Proxy(Remote::to(host::service())).balances(Page::first(10))`
 (`packages/user/Tokens/cli-view/src/lib.rs`, the function `plugin`). From a terminal the same call
-is `clpsi call tokens balances '{"page":{"first":10}}'`
+is `psicl call tokens balances '{"page":{"first":10}}'`
 (`packages/user/Tokens/client-plugin/README.md`).
 
 **How a view receives events.** The plugin sends each event of `tokens.events` to all of its own

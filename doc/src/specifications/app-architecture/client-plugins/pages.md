@@ -41,7 +41,7 @@ const receipt = await tokens.call("send", { token: 1, to: "bob", amount: "1.5000
   in the example above, are the form from before live queries: they still work, and a page on
   the model reads nothing that way.
 
-- **A `call`'s arguments and results are still JSON by the plugin's schema** (`clpsi describe
+- **A `call`'s arguments and results are still JSON by the plugin's schema** (`psicl describe
 <service> --typescript` writes the two type maps): bytes are hex text there, except a
   `Uint8Array` among the arguments, which travels beside them; an absent optional is `null`,
   and is written, not left out. This is what is built, not the end state: an intent is to
@@ -137,7 +137,7 @@ plugin for the user's data and have any app's actions signed without a question.
 
 ### The terminal in a page: `cli.<network>`
 
-There is none. An app's terminal view (`/cli/cli.wasm`) is drawn by `clpsi` (the
+There is none. An app's terminal view (`/cli/cli.wasm`) is drawn by `psicl` (the
 [terminal host](terminal.md)) and by no page. The name `cli` has no standing. The base makes
 no account of that name: it is a reserved name (a line of
 `rust/reserved-names/generic-names.txt`). Whoever holds it on a network, a page served at

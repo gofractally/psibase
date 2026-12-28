@@ -113,7 +113,7 @@ import { type FileReading, CANT_APPS, added, arranged, fileSeen, frontAfter, gri
 import { type May, ADD_IDS, addLands, addRowShown, cantAdd, mayAdd, mountAddField, whyNot } from "./add-field";
 
 /**
- * What each of the network's own apps is called: the one list every client of this tree reads (clpsi reads the
+ * What each of the network's own apps is called: the one list every client of this tree reads (psicl reads the
  * same file), so a person reads the same name everywhere. It names an app of the account's list that the store has
  * no listing of (store.ts `calledBy`).
  */

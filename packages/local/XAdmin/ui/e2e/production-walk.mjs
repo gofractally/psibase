@@ -894,7 +894,7 @@ export const partOne = async (options = {}) => {
         caCert: path.join(ca, "ca.pem"),
         password,
         touched: { create: 0, get: 0 },
-        tools: { psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages"), clpsi: fs.existsSync(path.join(build, "rust/release/clpsi")) ? path.join(build, "rust/release/clpsi") : null },
+        tools: { psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages"), psicl: fs.existsSync(path.join(build, "rust/release/psicl")) ? path.join(build, "rust/release/psicl") : null },
         producer: options.producer ?? "prod",
         sentAway: 0,
     };
@@ -2327,7 +2327,7 @@ export const partOne = async (options = {}) => {
     const packageSet = set === "dev" ? "DevDefault" : "ProdDefault";
     const handoff = {
         network: { host, httpsPort: W.port, socket: W.socket, caCert: W.caCert, chainDir },
-        tools: { psibase: W.tools.psibase, packages: W.tools.packages, clpsi: W.tools.clpsi, ...(W.tools.clpsi ? {} : { clpsiWhy: "this build has no clpsi binary at rust/release/clpsi" }) },
+        tools: { psibase: W.tools.psibase, packages: W.tools.packages, psicl: W.tools.psicl, ...(W.tools.psicl ? {} : { psiclWhy: "this build has no psicl binary at rust/release/psicl" }) },
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel, holds: W.signup.holds ?? null }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },

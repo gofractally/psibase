@@ -1,5 +1,5 @@
 //! The bridge on a terminal: `bridge`'s `/cli/cli.wasm`, the same module
-//! under clpsi and under the web terminal.
+//! under psicl and under the web terminal.
 //!
 //! The screens of `../MOCK.md`: what was RECEIVED AND IS NOT YET IN YOUR
 //! BALANCE, with the transfers you were given below it (the first screen,

@@ -28,7 +28,7 @@ import { act, heldFor, rowButton, rowSays } from "./groups.mjs";
 export const NETWORK_TOKEN = "psi";
 export const NETWORK_TOKEN_ISSUER = "psi";
 export const NETWORK_TOKEN_NAME = "psi";
-/** Whether `text` names the network's token: its label as a word of its own (`psi` is also inside `clpsi` and `psibase`). */
+/** Whether `text` names the network's token: its label as a word of its own (`psi` is also inside `psicl` and `psibase`). */
 export const namesNetworkToken = (text) => new RegExp(`(?<![A-Za-z0-9.#-])${NETWORK_TOKEN}(?![A-Za-z0-9.#-])`).test(text);
 
 /** What a sign-up is sent, as the wallet writes it. */

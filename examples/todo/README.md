@@ -82,9 +82,9 @@ todo.app/
     todo-query.wasm         the query service: the code of the account +1
     todo-query.schema.json
   client/
-    client-plugin.wasm.br   runs in the browser (and under clpsi)
+    client-plugin.wasm.br   runs in the browser (and under psicl)
   cli/
-    cli.wasm.br             the terminal view: runs under clpsi
+    cli.wasm.br             the terminal view: runs under psicl
   site/                     the pages
     index.html  style.css   the project's site/
     app.js                  the page's script
@@ -395,61 +395,61 @@ reads.)
 
 ## 6. Use it in a terminal
 
-The terminal client is `clpsi`. It loads the same client plugin as the
+The terminal client is `psicl`. It loads the same client plugin as the
 browser, and the app's terminal view. Build it once from the checkout:
 
 ```sh
 cd $PSIBASE_SRC/rust
-CARGO_TARGET_DIR=$PSIBASE_BUILD/rust cargo build --release -p clpsi
+CARGO_TARGET_DIR=$PSIBASE_BUILD/rust cargo build --release -p psicl
 CARGO_TARGET_DIR=$PSIBASE_BUILD/rust cargo build --release -p psibase_vault --target wasm32-unknown-unknown
 cp $PSIBASE_BUILD/rust/wasm32-unknown-unknown/release/psibase_vault.wasm $PSIBASE_BUILD/rust/release/vault.wasm
 ```
 
 A terminal signs with a key it holds. This makes an account `walt` with such
 a key, gives it fuel, and signs in (`psibase` and `$NODE` are step 4's). (An account that is signed in
-in a browser can also be handed to the terminal, by `clpsi` and "Sign in"
+in a browser can also be handed to the terminal, by `psicl` and "Sign in"
 there; that way was **not run** for this README.)
 
 ```sh
-export CLPSI_HOME=/tmp/mynet-walt CLPSI_PASSPHRASE=demo CLPSI_PASSPHRASE_STORE=file
-mkdir -p $CLPSI_HOME
-alias clpsi="$PSIBASE_BUILD/rust/release/clpsi -a https://mynet.localhost:8911 --ca $HOME/.psibase-dev-ca"
+export PSICL_HOME=/tmp/mynet-walt PSICL_PASSPHRASE=demo PSICL_PASSPHRASE_STORE=file
+mkdir -p $PSICL_HOME
+alias psicl="$PSIBASE_BUILD/rust/release/psicl -a https://mynet.localhost:8911 --ca $HOME/.psibase-dev-ca"
 
-clpsi key generate walt > $CLPSI_HOME/walt.pub
-psibase create -k $CLPSI_HOME/walt.pub walt $NODE
+psicl key generate walt > $PSICL_HOME/walt.pub
+psibase create -k $PSICL_HOME/walt.pub walt $NODE
 # (fuel for the account, from the treasury the first producer holds: `vserver` holds it for walt under its kind 31)
 echo '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":1,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"walt","kind":31,"tag":"0"},"amount":{"value":1000000},"memo":"fuel","data":"","flags":0,"terms":0}}]' | psibase push - $NODE
-clpsi login walt
+psicl login walt
 ```
 
 Now use the app:
 
 ```
-$ clpsi todo list
-Nothing to do. Add something: clpsi <app> add "Buy milk"
+$ psicl todo list
+Nothing to do. Add something: psicl <app> add "Buy milk"
 
-$ clpsi todo add "Buy milk"
+$ psicl todo add "Buy milk"
 Added "Buy milk" to your to-do list
-clpsi: applied in block 103
+psicl: applied in block 103
 
-$ clpsi todo add "Call mum"
+$ psicl todo add "Call mum"
 Added "Call mum" to your to-do list
 
-$ clpsi todo done 1
+$ psicl todo done 1
 Marked item 1 as done
 
-$ clpsi todo list
+$ psicl todo list
   1  [x] Buy milk
   2  [ ] Call mum
 
-$ clpsi todo remove 2
+$ psicl todo remove 2
 Removed item 2 from your to-do list
 ```
 
-`clpsi todo` alone opens the full-screen view:
+`psicl todo` alone opens the full-screen view:
 
 ```
- clpsi  todo │ walt @ mynet.localhost                 ● live #109
+ psicl  todo │ walt @ mynet.localhost                 ● live #109
 To do
 
 ▸ [x] Buy milk
@@ -466,8 +466,8 @@ never sees `walt`'s.
 Two more commands worth knowing:
 
 ```sh
-clpsi describe todo                      # the plugin's methods and events, from its schema
-clpsi --dev todo=site/dist todo list     # run the plugin and view from your build, before deploying
+psicl describe todo                      # the plugin's methods and events, from its schema
+psicl --dev todo=site/dist todo list     # run the plugin and view from your build, before deploying
 ```
 
 ## 7. Change something and deploy again
@@ -757,7 +757,7 @@ tools alone**. What stands in the way, and how the build gets past it today:
 | `cargo-psibase`, `psitest` (build a package, run service tests) | found on `PATH` | Built by the psibase build. The released `cargo-psibase` goes with the released crates. |
 | The page library | imported by the page from `/common/common-lib.js` | Nothing to install: every network serves it. The few types the page uses are declared in [`ui/src/common-lib.d.ts`](ui/src/common-lib.d.ts). |
 | The plugin toolchain | plain `cargo build --target wasm32-wasip1` | Nothing more. A client plugin is a plain wasm module: no component tooling. |
-| The terminal client `clpsi` | used only to run the app | Built from `rust/clpsi` of the checkout. |
+| The terminal client `psicl` | used only to run the app | Built from `rust/psicl` of the checkout. |
 
 So `Cargo.toml` names each crate the way an outside project will, by name and
 version, and `./build.sh` writes `.cargo/config.toml` with a `[patch.crates-io]`

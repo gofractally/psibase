@@ -17,11 +17,11 @@ Each row links to the page with the details.
 
 | Area | Built | Tested | Details |
 |---|---|---|---|
-| Plugin runtime, `clpsi` and the tokens wallet | built | `wallet_test.py` (ctest `clpsi-drivers`, label `live`) and `Tokens-client-tests` | [Wallet and payments](apps.md#wallet-and-payments), [Terminal implementation](terminal-status.md) |
-| Broker as its own crate (`rust/psibase_broker`), linked by `clpsi` and built as `supervisor.wasm` | built | `rs-test-broker` (native); `wallet_test.py` C2 | [Broker behavioral parity](hosts.md#broker-behavioral-parity) |
+| Plugin runtime, `psicl` and the tokens wallet | built | `wallet_test.py` (ctest `psicl-drivers`, label `live`) and `Tokens-client-tests` | [Wallet and payments](apps.md#wallet-and-payments), [Terminal implementation](terminal-status.md) |
+| Broker as its own crate (`rust/psibase_broker`), linked by `psicl` and built as `supervisor.wasm` | built | `rs-test-broker` (native); `wallet_test.py` C2 | [Broker behavioral parity](hosts.md#broker-behavioral-parity) |
 | Broker behavioral parity across builds | partly: the same policy cases are not yet run against both builds | `rs-test-broker` and `Supervisor-live-wasm-test`, separately | [Broker behavioral parity](hosts.md#broker-behavioral-parity) |
 | What an account is called | built, with played hosts only | `psibase_client_plugin/tests/names.rs`, `driver::tests`, `host/account-names.test.ts`, `psibase_broker/tests/names.rs`, `host/live-wasm.test.ts` | [What an account is called](hosts.md#what-an-account-is-called) |
-| Which code checks a key (`host::key_checkers`) | built for the browser's host, with a played node or a played host only; `clpsi`'s answer to the call is not built | `psibase_client_plugin/tests/key_checkers.rs`, the auth-multi and auth-sig client plugins' `tests/checkers.rs`, `MultiAuth/client-plugin/tests/new_keys.rs`, `host/key-checkers.test.ts`, common-lib `test/checkers.test.mjs`, `plugin/checkers-request.test.ts`, `plugin/empty-bytes.test.ts`, `plugin/pql-request.test.ts` | [Which code checks a key](hosts.md#which-code-checks-a-key) |
+| Which code checks a key (`host::key_checkers`) | built for the browser's host, with a played node or a played host only; `psicl`'s answer to the call is not built | `psibase_client_plugin/tests/key_checkers.rs`, the auth-multi and auth-sig client plugins' `tests/checkers.rs`, `MultiAuth/client-plugin/tests/new_keys.rs`, `host/key-checkers.test.ts`, common-lib `test/checkers.test.mjs`, `plugin/checkers-request.test.ts`, `plugin/empty-bytes.test.ts`, `plugin/pql-request.test.ts` | [Which code checks a key](hosts.md#which-code-checks-a-key) |
 | Failure kinds, including a subscription's end | built | `rs-test-client-plugin-runtime` | [Module boundary and versioning](modules.md#the-contract-has-a-version-and-grows-by-adding) |
 | Contract version and frame hit regions | built | `psibase_client_plugin/tests/runtime.rs`; `wallet_test.py` C14 (its older-client checks are skipped unless older builds are supplied) | [Module boundary and versioning](modules.md#the-contract-has-a-version-and-grows-by-adding) |
 | Packaging of `/client/client-plugin.wasm` in app packages | built: the build puts each app's client plugin where its package takes its site files from | `rs-test-client-plugin-imports` checks the built plugins' imports | [Module boundary and versioning](modules.md#the-wasm-boundary) |
@@ -42,5 +42,5 @@ Each row links to the page with the details.
 
 | Area | Built | Tested | Details |
 |---|---|---|---|
-| Evidence in a transaction, terminal (`host.submit_with`, the broker's rules, `clpsi`) | built | `packages/deprecated/EthBridge/tests/evidence_test.py` (run by hand) | [Evidence in a transaction](evidence.md#implementation) |
+| Evidence in a transaction, terminal (`host.submit_with`, the broker's rules, `psicl`) | built | `packages/deprecated/EthBridge/tests/evidence_test.py` (run by hand) | [Evidence in a transaction](evidence.md#implementation) |
 | Evidence in a transaction, browser host | built | `host/evidence.test.ts`, `host/host-evidence.test.ts` (`Supervisor-ui-tests`); `e2e/client-host.mjs` (run by hand) | [Evidence in a transaction](evidence.md#implementation) |

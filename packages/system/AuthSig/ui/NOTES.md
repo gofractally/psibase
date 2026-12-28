@@ -42,4 +42,4 @@ Served from auth-sig's files (`/site`): `ui/site/*`, plus `plugin.wasm`, `client
   partner change asked by B and confirmed by partner A; an owner change cannot be asked, see 1).
   Planted faults that fail by name: partner-lies, details-leak, confirm-nothing, no-reread, sample-as-live
   (scratch runner: forum-build/roles-page/{deploy.sh plant <name>, walk.sh, faults.sh}).
-- Terminal: `clpsi open auth-sig` (read-only status; `d` details, `r` read again).
+- Terminal: `psicl open auth-sig` (read-only status; `d` details, `r` read again).

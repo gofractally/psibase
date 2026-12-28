@@ -621,7 +621,7 @@ pub struct Broker {
     queue: VecDeque<(String, Envelope)>,
     host_calls: Vec<HostCall>,
     outside: Vec<Outside>,
-    /// Apps for which events to views also go outside (`clpsi call` is the view).
+    /// Apps for which events to views also go outside (`psicl call` is the view).
     listening: Vec<String>,
     /// The app whose plugin is asked, before a transaction is signed,
     /// whether it adds anything to keep the payer's fuel up. A host
@@ -1242,7 +1242,7 @@ impl Broker {
         self.hand(address, envelope);
     }
 
-    /// A request made from outside any module, as `from` (`clpsi call` asks
+    /// A request made from outside any module, as `from` (`psicl call` asks
     /// as the app's own view). Its reply comes out of [`Broker::take_outside`]
     /// with `in_reply_to` the number returned here.
     pub fn request_as(&mut self, from: &str, to: &str, method: &str, body: Vec<u8>) -> u64 {

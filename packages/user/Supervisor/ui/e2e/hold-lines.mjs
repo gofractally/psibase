@@ -1,6 +1,6 @@
 // THE HOLD LINES OF A WALK: what a step read, held against what is right, each line with a wrong expectation of its
 // own, and all of them counted. The form of manage-keys.mjs (its `hold`, `wrongEnd`, `holdsEnd`), kept in a file of
-// its own for the walks that take it from here; and the form of the terminal's walk (rust/clpsi
+// its own for the walks that take it from here; and the form of the terminal's walk (rust/psicl
 // tests/new_form_walk.py `hold`). No browser and no chain is asked anything here: hold-lines.selftest.mjs holds every
 // line of this file in node alone.
 //

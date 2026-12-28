@@ -60,7 +60,7 @@ export interface TerminalLink {
 
 /**
  * The version a fragment says it is of, where it says one that is not this
- * page's: the link is from a clpsi that speaks another version of the
+ * page's: the link is from a psicl that speaks another version of the
  * sign-in, which the page says in words.
  */
 export const otherVersion = (fragment: string): string | undefined => {

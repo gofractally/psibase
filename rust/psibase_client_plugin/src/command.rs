@@ -4,10 +4,10 @@
 //! A convention, like [`crate::card`]: a plugin that has commands names
 //! their methods `cmd_<word>`, each answering a [`Progress`]. A host with
 //! a command line offers them under the app's name (the terminal client:
-//! `clpsi <app> <word> …`):
+//! `psicl <app> <word> …`):
 //!
 //! - the method's parameters are the command's options, by name, and its
-//!   words in order (`clpsi ipfs ls @bob/site`, `--to @me/docs`);
+//!   words in order (`psicl ipfs ls @bob/site`, `--to @me/docs`);
 //! - the words left over are files of the device that the user named on
 //!   the command line: the host takes them as CHOSEN by the user, and
 //!   they are what the plugin's next [`crate::host::pick_files`] answers

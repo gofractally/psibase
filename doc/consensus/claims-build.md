@@ -126,7 +126,7 @@ signatures) are unchanged: they hand over what they hand over today.
 ### 2.6 Signers and testers
 
 `sign_transaction` and the testers of both libraries, the Python helpers
-(`programs/psinode/tests/psibase.py`, `psinode.py`), `clpsi`, the Transact plugins and the
+(`programs/psinode/tests/psibase.py`, `psinode.py`), `psicl`, the Transact plugins and the
 pages: read the head (`SigningHead`), build the header with a budget, sign `signedHash`. The
 order a signer works in is `claims.md`, section 8.
 
@@ -2178,7 +2178,7 @@ the Ethereum relayer. What holds them is not the same for all:
 
 NOT done: no tool has been run against a node. THE PAGES' SIDE HAS MOVED TOO, built by the
 session that owns it and joined here as its two branches. The terminal's vault daemon
-and host (`rust/clpsi`): a key no record holds is claimed by the id of the code its
+and host (`rust/psicl`): a key no record holds is claimed by the id of the code its
 type's checker account holds, read from `/common/checkers` at every signing; a piece of
 evidence is claimed by the id of the code its account holds; the host gives a client
 plugin the node's list (`key_checkers`). The browser's hosts and pages (Supervisor ui,
@@ -2195,7 +2195,7 @@ with an id: the two are one id until that checker's account is given other code)
 where the list cannot be had or has no such entry it says so and builds and signs
 nothing. What holds them is
 their author's own tests and walks, as each commit says; of this tree's own runs only
-the compile of the `rust/` workspace reaches `rust/clpsi`, and no page test or walk
+the compile of the `rust/` workspace reaches `rust/psicl`, and no page test or walk
 is among them. What the tools do beyond the table is under
 "The terminal's tools, as built" below.
 
@@ -2523,7 +2523,7 @@ ITS TYPE (`verify-k1`, `verify-r1`) is within it (the costliest K1 check measure
 times over, the costliest R1 check 1.8 times), and the check of a P-384 or of a BLS
 signature is over it. It is NOT KNOWN for a check that is not measured:
 one by `verify-br1` (an R1 key an account stored with that verifier's code, which the
-terminal signs for: `ForClaim::claim_checker`, `rust/clpsi/src/checker.rs:326`), and one
+terminal signs for: `ForClaim::claim_checker`, `rust/psicl/src/checker.rs:326`), and one
 of a claim that is for no key (an app's evidence, a carried proof, a witness). (Of
 `verify-br1` one thing more is known: as the packages build it today its code is refused
 where it is admitted for a claim, before anything of it runs, whatever the budget states:
@@ -2536,7 +2536,7 @@ own code (nothing was run for it); lines are of this tree.
 
 | Signer | Where it states by count | The keys it can sign with, from its code | A P-384 key or a BLS claim? |
 | --- | --- | --- | --- |
-| the terminal (`rust/clpsi`) | `rust/clpsi/src/vaultd.rs:1486` (`to_sign`: the figure for each claim of the transaction). Its tests go by the same figure: `vaultd.rs:4260`, `:4445`, `:4457`, `driver.rs:6819` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (the checker the record holds beside the key, `rust/clpsi/src/checker.rs:326`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/clpsi/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
+| the terminal (`rust/psicl`) | `rust/psicl/src/vaultd.rs:1486` (`to_sign`: the figure for each claim of the transaction). Its tests go by the same figure: `vaultd.rs:4260`, `:4445`, `:4457`, `driver.rs:6819` | K1 and R1 only: its vault holds a P-256 or a secp256k1 key and no other (`rust/psibase_vault/src/lib.rs:186`). It signs for an R1 key whose claim names the code of `verify-br1` too (the checker the record holds beside the key, `rust/psicl/src/checker.rs:326`): whether the figure covers a check by that code is not known, since it is not measured (4.1). After the key's claim come the claims of an app's evidence (`rust/psicl/src/driver.rs:4895`), which are for no key | No. NO MOVE NEEDED for a key checked by its type's default verifier. `verify-br1` and evidence: not known, see below the table |
 | Transact's plugins | `packages/system/Transact/plugin/admin/src/replay.rs:31` (hash mode) and `:33` (sequenced), asked with the count of EVERY claim (`admin/src/helpers.rs:200`); `packages/system/Transact/plugin/query-auth/src/sign_in.rs:42` (a sign-in: one claim or none). `shared/signing_head.rs:87` is a helper of their tests | They hold no key, and their own code bounds no type. The user's claim is handed over by the plugin of the account's auth service; that one and the claims of `add-signature` are signed through `host:crypto`, which takes a private key on P-256 or secp256k1 and no other (`packages/user/Host/plugin/crypto/src/lib.rs:23`). Then the claims of an app's evidence, which are for no key | No, with the hosts as they are: K1 and R1. NO MOVE NEEDED for those. Evidence: see below the table |
 | the relay's carrier | `packages/user/Relay/carrier/src/main.rs:250` | K1 or R1, as it runs today. Its own key is loaded by the library (`main.rs:770`, `psibase::load_private_key`, `rust/psibase/src/crypto.rs:813`): a key in WIF (K1), as text or in a file; a PEM file of a K1 or an R1 key; a token's key (`pkcs11:`) of a type the table names. A PEM file of a P-384 key is REFUSED WHERE IT IS LOADED: such a key is used through verify-384's signer module (`crypto.rs:830`, `:835`), and the carrier gives the library none (`a key of verify-384 is used through its signer module, and this program loads none`, `crypto.rs:252`; only the `psibase` command gives it its modules, `rust/psibase/src/main.rs:4151`). A token's P-384 key is loaded, and what it signs is refused today for another reason (gofractally/psibase#3360). Before its key's claim, one claim for each relay proof it carries, which is for no key (`main.rs:225`) | A P-384 key from a token only, and that does not work today. STAYS BY COUNT: see below the table |
 | the bridge relayer, and the deprecated one | `apps/eth-relay/offchain/relayer/src/main.rs:381` (in no earlier list); `packages/deprecated/EthBridge/relayer/src/main.rs:108` | K1 or R1. Keys loaded by the library (`main.rs:343`; the deprecated one `:78`), each from a file: on Unix a key that is no private regular file is refused before it is loaded (`main.rs:334`; `:69`), so no token's key; elsewhere that check is not compiled. The file holds a key in WIF (K1) or a PEM of a K1 or an R1 key; a PEM of a P-384 key is refused where it is loaded, as the carrier's is. After the keys' claims, one claim for each witness, checked by the bridge's own code: for no key (`main.rs:356`; `:88`) | No, on Unix. STAYS BY COUNT: see below the table |
@@ -8461,7 +8461,7 @@ taken from either reading and not read again.
 
 MENDED AGAIN AFTER A NARROW READING OF THOSE MENDS, each where it stands. Four rulings
 came with it and are written in as rulings: the rules the node program written in C++
-shares with other users ask by hash there, in the width landing (H.9); `rust/clpsi`,
+shares with other users ask by hash there, in the width landing (H.9); `rust/psicl`,
 which is compiled with the tool, changes in that landing by its keeper's commit (H.10);
 the width lands as one set with the other keepers' commits in it, held by the check
 (H.9, H.10, H.11); and the check fails on every old name and on the words that say "id"
@@ -9108,7 +9108,7 @@ text; each place read):
 | "to run it by its id", "code named by its id" in what a vector file says of itself (its member `what`) | "by its hash" | `doc/consensus/vectors/claim-code.json`, written by its maker `claim_code_vectors.py` (three lines of it) | the file is its maker's output: the maker changes and writes it again |
 | `a code id is 8 bytes`; `a code id is 16 hex digits` | GONE with the two functions that say them (`codeIdHex`, `codeIdOfHex`): a hash is written as every 32 bytes are | `packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts`: the pages' library, THIS SET'S, changed in Hc (H.10) | `common-lib/test/transaction-bytes.test.mjs` |
 | `a code id is 8 bytes that are not all zero` | `a code's hash is 32 bytes that are not all zero` | `programs/psinode/tests/psibase.py` | nowhere found by the search |
-| four texts of the terminal's signer | by its keeper | `rust/clpsi/src/checkers.rs` (second reading): its keeper's, changed by its keeper's commit in the landing of Hc (H.10) | not read |
+| four texts of the terminal's signer | by its keeper | `rust/psicl/src/checkers.rs` (second reading): its keeper's, changed by its keeper's commit in the landing of Hc (H.10) | not read |
 
 NEW: `an action that names code by its hash has service 0`; `an action that names code
 has the code's 32-byte hash before its arguments`; `a verify run has sender 0` (H.5: the
@@ -9333,7 +9333,7 @@ line was written:
 | 5b | A listed checker accepts by `01` only; the tests' verify services return `true` (5.12) | 6 of 5.10 | about 300 lines | nothing of this section. First, so that the width landing does not also change what the tests' checkers return |
 | Ha | `Consensus::listed` takes the whole hash (5a, read again): the argument's type, equality in place of the comparison of a beginning, the same question of a bare list, the test's cases | 4 | about 60 lines | nothing: the function has no caller |
 | Hb | The tree's check of H.10 with its list of every file; then the makers of the vectors, and the files they make without a node | 16a, then 1 | about 250 lines of the check and its unit, beside a list of about 300 files; about 400 of makers; the files are made | nothing. THE CHECK LANDS BY ITSELF, green. The makers and their files are built next and LAND WITH Hc, as its first commits: every reader of the three files is red from the commit that changes them (below) |
-| Hc | THE WIDTH, ONE LANDING, WITH THE FLIP IN IT. In this order inside it: the library (the claim, `key_claim`, the record's `aggregateFinality`, the claims rule, the action by hash and its one former, what leaves); the node (H.3, H.4, H.5; a block's claim, above); the services and their stored modules, each stored module made by the tree's own command for it; the C++ side (below); the signers, the testers, the tools and the scripts; then the files a node makes (the record, the reference of a state delta, the peers' messages); the texts (3.1 to 3.5, `claims.md`, `header-v2.md`) | 2, 3, 5 to 17 | about 14,200 lines, where the first count was 10,500 and the second 13,000 (below): about 9,400 for a transaction's claim and what both kinds share, about 4,800 for a block's (5.12). A third of the whole is tests, and about 1,600 lines are these texts. About 1,300 of the 14,200 are in files of other keepers, whose commits are part of the landing | 5b, Ha, Hb; and the keepers of the browser's host and of `rust/clpsi` told before its first commit (H.11, 16). Nothing between its first commit and its last builds a chain: the red entries between them are its own. IT LANDS AS ONE SET, the other keepers' commits in it |
+| Hc | THE WIDTH, ONE LANDING, WITH THE FLIP IN IT. In this order inside it: the library (the claim, `key_claim`, the record's `aggregateFinality`, the claims rule, the action by hash and its one former, what leaves); the node (H.3, H.4, H.5; a block's claim, above); the services and their stored modules, each stored module made by the tree's own command for it; the C++ side (below); the signers, the testers, the tools and the scripts; then the files a node makes (the record, the reference of a state delta, the peers' messages); the texts (3.1 to 3.5, `claims.md`, `header-v2.md`) | 2, 3, 5 to 17 | about 14,200 lines, where the first count was 10,500 and the second 13,000 (below): about 9,400 for a transaction's claim and what both kinds share, about 4,800 for a block's (5.12). A third of the whole is tests, and about 1,600 lines are these texts. About 1,300 of the 14,200 are in files of other keepers, whose commits are part of the landing | 5b, Ha, Hb; and the keepers of the browser's host and of `rust/psicl` told before its first commit (H.11, 16). Nothing between its first commit and its last builds a chain: the red entries between them are its own. IT LANDS AS ONE SET, the other keepers' commits in it |
 | then | step 5, by 5.12 | | | Hc |
 
 WHAT Hb TURNS RED, AND WHAT OF IT LANDS WHEN. This text had "the library's vector tests
@@ -9342,7 +9342,7 @@ Hb makes again (`signed-transaction.json`, `code-id.json`, `checkers.json`): the
 vector tests of the libraries, the node's tests (`native_functions.rs`,
 `state_deltas.rs`), `rust/psibase_checker_list` and the client plugin's test, the tests
 of the plugins of `AuthSig`, `MultiAuth`, `Transact`, `AuthRecover` and `Credentials`,
-two Python tests of the node, `rust/clpsi`, AND THE BROWSER'S TESTS in `Supervisor`,
+two Python tests of the node, `rust/psicl`, AND THE BROWSER'S TESTS in `Supervisor`,
 `Vault`, `Invite`, `common-lib` and `x-admin` (which of the 56 read a file and which
 only name it was not read). Every one that reads a file WHEN IT RUNS is red from the
 commit that changes the file until its own side is moved, which is Hc. TWO DO NOT BUILD,
@@ -9392,7 +9392,7 @@ lines in 148 files read a claim's first member, enter a checker or name
 helper, a test's data, a text. The first count was about 10,500 lines. The second reading
 found parts it left out, and reading for them found more: about 13,000. The narrow
 reading after it found more again: the rules the node program written in C++ shares,
-`rust/clpsi`, the provers' fixtures, the cases of test 11b, and the words that say "id"
+`rust/psicl`, the provers' fixtures, the cases of test 11b, and the words that say "id"
 of code where no name does. It is about 14,200, and can be off by a third either way.
 "Was" is the first count:
 
@@ -9412,7 +9412,7 @@ of code where no name does. It is about 14,200, and can be off by a third either
 | the words that say "id" of code where no name does: comments, the names of tests, texts | not counted | 400 | by a search (H.10): about 370 lines of four phrases and about 230 of three wider ones beside a word for code, in about 240 files, 115 of which the 17 names do not find. A line each, and a part of them in other keepers' files |
 | THIS SET'S | 9,800 | 12,900 | the check of H.10 is Hb's and is not in this figure |
 | the browser's hosts and pages: their keeper's, listed in H.10 and edited in no step of this set | 700 | 1,000 | `inclusion-proof.ts`, `consent.ts`, `transaction.ts` and their tests; `world.wit` of `Host`; `record.graphql`; the words above in its files. ITS KEEPER READS THIS FIGURE AS TOO SMALL (H.10: 35 files more by its own search, the pages that show a key's checker among them) and gives none in its place |
-| `rust/clpsi`: compiled with the tool, changed by a commit of its own in Hc's landing, which this set does not write | not counted | 300 | its `Claim` was formed with `service` and read by it, and its `code_id` gave 8 bytes; by that commit the claim is formed with `verifier` and the code is named by `code_hash`, 32 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it, and reads it as too small (H.10) |
+| `rust/psicl`: compiled with the tool, changed by a commit of its own in Hc's landing, which this set does not write | not counted | 300 | its `Claim` was formed with `service` and read by it, and its `code_id` gave 8 bytes; by that commit the claim is formed with `verifier` and the code is named by `code_hash`, 32 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it, and reads it as too small (H.10) |
 | TOGETHER | 10,500 | 14,200 | |
 
 Beside the lines: 18 stored modules are made again (`tools/check-stored-modules.py
@@ -9639,9 +9639,9 @@ step:
 WHICH PAGES ARE RED, AND FROM WHEN TO WHEN. Between Hc's first commit and its last,
 everything that signs is red, and that is Hc's own: none of those commits is landed by
 itself. AFTER Hc HAS LANDED NO PAGE THAT FORMS OR SIGNS A CLAIM IS RED. RULED: Hc lands
-as ONE SET, with the change of the browser's host and that of `rust/clpsi` in it, each
+as ONE SET, with the change of the browser's host and that of `rust/psicl` in it, each
 by its keeper's commit, and head never stands with every signing page red. The host
-forms every claim a page signs with, from `GET /common/checkers`, and `rust/clpsi` is
+forms every claim a page signs with, from `GET /common/checkers`, and `rust/psicl` is
 built by the same command as the tool (H.10). Neither is this set's to edit, so both
 keepers are told before Hc's first commit, and Hc does not land without their commits.
 The check holds that, and no promise does: its second mode fails while any file that
@@ -9768,7 +9768,7 @@ looked at).
   `tests/test_psibase_types.py`, `tests/test_signer_claims.py`. These are Python scripts
   of the node's tests, and THIS SET'S (H.9, "Who builds which part"); the C++ sources of
   that folder are the builder's of the node program written in C++
-- `rust/clpsi/` (4): `src/checker.rs`, `src/checkers.rs`, `src/driver.rs`,
+- `rust/psicl/` (4): `src/checker.rs`, `src/checkers.rs`, `src/driver.rs`,
   `tests/checkers_command.rs`
 - `rust/node/psinode-native/` (12): `src/block_context.rs`, `src/claim_memory.rs`\*,
   `src/execution_context.rs`\*, `src/native_functions.rs`, `tests/claim_gas_checkers.rs`,
@@ -9784,9 +9784,9 @@ looked at).
   `tests/claims_vectors.rs`, `tests/id_as_account.rs`, `tests/p384.rs`\*,
   `tests/sign_for_block.rs`\*, `tests/wif.rs`
 
-`rust/clpsi` IS ANOTHER KEEPER'S, AND IT IS COMPILED WITH THE TOOL. It is a member of the
+`rust/psicl` IS ANOTHER KEEPER'S, AND IT IS COMPILED WITH THE TOOL. It is a member of the
 Rust workspace (`rust/Cargo.toml`) and is built by the same command as `psibase`
-(`CMakeLists.txt`: `cargo build -r --bin psibase --bin clpsi`). Before the commit that
+(`CMakeLists.txt`: `cargo build -r --bin psibase --bin psicl`). Before the commit that
 turned it, it formed a `psibase::Claim` with the member `service`, an account made from 8
 bytes, and read that member back (`src/checker.rs`; read then), and its `code_id` gave 8
 bytes. So it did not compile once the member was widened, and "no edit of it is planned
@@ -9967,7 +9967,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   7ec7621ec5, each asked of that commit). What it keeps, by folder: under
   `packages/user/`, `Supervisor`, `Vault`, `Home`, `Host`, `Profiles`, `Hosts` and
   `KeyRoots`; `packages/system/Accounts`; the `ui` folders of `MultiAuth`, `AuthSig` and
-  `AuthDelegate`; `packages/shared-ui`; `rust/clpsi`, `rust/psibase_broker` and
+  `AuthDelegate`; `packages/shared-ui`; `rust/psicl`, `rust/psibase_broker` and
   `rust/psibase_vault`. (Its keeper names two folders more under `packages/user/`:
   nothing under either is tracked at that commit.) For the 17 names and the old names of
   H.7 the first list is complete for those folders. Beyond it the search finds 35 files
@@ -9989,13 +9989,13 @@ reading named were read; the others are listed from the search. BY KEEPER:
       `sign-in/device-record.test.ts` 1, `sign-in/owner-tx.test.ts` 4,
       `stored-checker.ts` 1 (and 11 such lines in `e2e/client-host.mjs`, which the first
       list has);
-    - `rust/clpsi/`: `README.md` 2, `src/brokerd.rs` 1, `src/main.rs` 1,
+    - `rust/psicl/`: `README.md` 2, `src/brokerd.rs` 1, `src/main.rs` 1,
       `tests/checkers_on_node.mjs` 1, `tests/new_form_walk.py` 4, `tests/pty_test.py` 1.
 
   The pages that SHOW a key's checker (`Accounts`, `AuthSig`, `MultiAuth`, `Home`'s
   roles) are in it. ITS SIZE: 35 files and about 60 lines beyond the lists above, by the
   search; and by its keeper's word the two figures of H.9, about 1,000 lines of the hosts
-  and pages and about 300 of `rust/clpsi`, are too small to hold its side. The keeper
+  and pages and about 300 of `rust/psicl`, are too small to hold its side. The keeper
   gives no figure in their place. THE CHECK HAS THESE FILES FROM Hb, AS THE BROWSER
   SIDE'S: it asks those three texts of every file, on a line that says `code` or
   `checker`, and its list as built has 62 files under that keeper: 38 that form or sign a
@@ -10004,7 +10004,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `Accounts` give the size of a file in bytes, and `src/brokerd.rs` and
   `tests/pty_test.py` give the hex digits of a socket's name. `src/intro-wire.ts` gives
   those of a label, and is listed as what may stay.
-- ANOTHER KEEPER'S, AND READ BY A COMPILER: `rust/clpsi`, as said above. Its keeper's
+- ANOTHER KEEPER'S, AND READ BY A COMPILER: `rust/psicl`, as said above. Its keeper's
   commit, in the landing of Hc.
 
 THE CHECK THAT FAILS IF ONE IS FORGOTTEN: `code-is-named-by-its-hash`, a check of the
@@ -10119,7 +10119,7 @@ READ AT Hc, AND WHAT EACH IS:
   two `two-chains.sh`, `tools/roles-demo/roles-demo.sh`, and the admin page's
   `e2e/production-walk.mjs`) read the hash from `GET /common/checkers` where they form it.
   NONE WAS RUN ON A CHAIN at Hc: each needs a chain booted from this set's packages. The
-  roles demo takes the hash as the one line `clpsi checkers <account>` prints, which is its
+  roles demo takes the hash as the one line `psicl checkers <account>` prints, which is its
   keeper's to turn.
 - A key as the node's call for its keys takes and answers it (`/native/admin/keys`:
   `service` beside `rawData`) STAYS wherever it is that and no claim: in the Python
@@ -10184,7 +10184,7 @@ first is the one to read before the rest is taken:
     uses them beyond the tests was not read.
 16. The files no compiler reads, and the other keepers' files. SETTLED: a list by
     keeper and a check of the tree (H.10). RULED: Hc LANDS AS ONE SET, with the browser
-    host's change and `rust/clpsi`'s in it, each by its keeper's commit; head never
+    host's change and `rust/psicl`'s in it, each by its keeper's commit; head never
     stands with every signing page red. Both keepers are told BEFORE Hc's first commit,
     with H.10's list and H.7's names, and Hc does not land without their commits: the
     check's second mode fails while any file that forms or signs a claim is listed,

@@ -3,8 +3,8 @@
 [Client plugins](../client-plugins.md) / [Hosts and views](hosts.md)
 
 Accounts are made on the web with passkeys; a terminal gets the account's active key from the
-browser where the account is. This section is the contract between `clpsi` (built:
-`rust/clpsi/src/handoff.rs`, `signin.rs`) and the page `cli-login.html` (built:
+browser where the account is. This section is the contract between `psicl` (built:
+`rust/psicl/src/handoff.rs`, `signin.rs`) and the page `cli-login.html` (built:
 `packages/user/Vault/ui/src/cli-login`; the supervisor's address of that name only sends the
 visitor on to the vault's). The screen is the host's own: no app's view draws it.
 

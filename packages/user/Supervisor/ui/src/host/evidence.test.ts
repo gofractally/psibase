@@ -631,7 +631,7 @@ describe("what leaves is what was checked: the claims and the proofs too (`whyNo
     });
 });
 
-describe("the host's list of an app's verify services (verifiers.ts; one rule with rust/clpsi/src/driver.rs)", () => {
+describe("the host's list of an app's verify services (verifiers.ts; one rule with rust/psicl/src/driver.rs)", () => {
     /** A package that installs every account it lists as a service. */
     const pkg = (owner: string, ...accounts: string[]) => ({ owner, accounts, services: accounts });
     /** A package that only NAMES accounts, as `ReservedNames` does: it installs no service. */
@@ -697,7 +697,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         expect(allowed).toContain("v064");
     });
 
-    it("THE TERMINAL'S CASES, one for one (rust/clpsi/src/driver.rs, `an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now` and `the_accounts_whose_owners_are_read_are_bounded`): the same tables, the same answers", () => {
+    it("THE TERMINAL'S CASES, one for one (rust/psicl/src/driver.rs, `an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now` and `the_accounts_whose_owners_are_read_are_bounded`): the same tables, the same answers", () => {
         const installed = [
             pkg("root", "tokens", "r-tokens"),
             pkg("bridgeco", "ethbridge", "r-ethbridge", "ethrelay", "verify-eth"),
@@ -903,7 +903,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
     });
 
     // ---- AN APP'S OWN VALIDATOR: `<app>+255` (gofractally/psibase#2954) ----
-    // The terminal's scenes (rust/clpsi/src/driver.rs, "an app's own validator"), one for one and on the same
+    // The terminal's scenes (rust/psicl/src/driver.rs, "an app's own validator"), one for one and on the same
     // tables; then what the terminal has no scene for: the requests, their order and their count.
 
     /** A code hash as `setcode` says one; the hash of a row without code; and what is as long as a hash and none. */

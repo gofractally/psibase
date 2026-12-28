@@ -1,7 +1,7 @@
 //! A HOST AS A STORE, FROM A PLUGIN: blocks by content id and the one
 //! root, for the app this plugin is, with no page asking; and on them the
 //! logs of `crate::logs`. The same wasm does this in the dock and under
-//! clpsi: how a request leaves is `Transport` (`Outside`: the platform's
+//! psicl: how a request leaves is `Transport` (`Outside`: the platform's
 //! one way out for a plugin, in an envelope, `XFILES.md` `POST /v1/as`).
 //!
 //! The app seals (`Seal`): this crate has no key for an app's blocks.

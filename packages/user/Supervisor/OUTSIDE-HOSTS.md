@@ -49,7 +49,7 @@ pub struct OutsideResponse {
 
 1. **Only inside a call a page (a view) started.** The host knows which page's call is
    at the root of the chain a host call belongs to (`pageThatAsked` in the browser,
-   `whose(root)` in clpsi). A subscription's update, a timer and an event have none:
+   `whose(root)` in psicl). A subscription's update, a timer and an event have none:
    refused.
 2. **The user's list, by the triple (page's app, plugin's app, host), matched
    exactly.** The page's app is what the user is in; the plugin's app is the broker's
@@ -58,11 +58,11 @@ pub struct OutsideResponse {
    for bridge's own plugin is not one for relay's plugin under bridge's page, nor for
    bridge's plugin under another app's page. No subdomain, no parent domain, and
    another port is another host.
-3. **Not on the list.** clpsi asks, in its own words at the terminal whose view asked:
+3. **Not on the list.** psicl asks, in its own words at the terminal whose view asked:
    "Allow bridge, through relay, to contact H?", "It can send that host anything it
    knows about you here.", choices "Allow, and remember" / "Not now". Yes is written to
    the list and the request is made; anything else is `not-allowed` and nothing is
-   remembered. A script (`clpsi call`, with `--yes` or without) is not asked:
+   remembered. A script (`psicl call`, with `--yes` or without) is not asked:
    `not-allowed`. **The browser host refuses with `not-allowed`**: it has no surface of
    its own to ask on (`ask` is answered "this client cannot ask that question yet") and
    never asks through an app's page. The supervisor-drawn question and the list's
@@ -134,8 +134,8 @@ navigation.
   `psibase-client-host-outside`, key `[chain id, user, app, via, host]`, value
   `{ at }` (`host/outside-store.ts`). No credential. Removed by `clearHostState` with
   everything else the host keeps (one app's rows where one app is cleared).
-- **clpsi:** `<home>/<chain id>/<user>/outside.json` (0600), the same rows
-  (`rust/clpsi/src/outside.rs`).
+- **psicl:** `<home>/<chain id>/<user>/outside.json` (0600), the same rows
+  (`rust/psicl/src/outside.rs`).
 - **Safari:** storage of the framed supervisor is per top-level site (`storage-keys.ts`,
   #2376). A row is read under the page of the app it is for, which is where it is
   used; a screen on another site does not see it. Not found is never allowed. One
@@ -163,8 +163,8 @@ The list has two writers in a browser, and one in a terminal:
   console with that frame chosen; a test's script evaluated in it). A page of an app is
   another origin and cannot reach the object; a plugin is a wasm module with no
   objects; no host call leads to it.
-- **clpsi:** `clpsi outside` (the list), `clpsi outside allow <app> <host> [--via
-  <app>]`, `clpsi outside remove …`.
+- **psicl:** `psicl outside` (the list), `psicl outside allow <app> <host> [--via
+  <app>]`, `psicl outside remove …`.
 
 ## The dock's three actions
 

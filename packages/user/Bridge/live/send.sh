@@ -9,19 +9,19 @@
 # THE OTHER NETWORK AS YOU, with your account there: no carrier program
 # and nobody else is needed. It ends with "Arrived on <network>."
 #
-# WHY A SCRIPT. The terminal client (clpsi) is signed in on ONE network
+# WHY A SCRIPT. The terminal client (psicl) is signed in on ONE network
 # for each home directory it keeps (`session.json`), and a plugin runs
-# against that one network. So this script runs clpsi twice, once for
+# against that one network. So this script runs psicl twice, once for
 # each network, each with its own home:
 #
-#   CLPSI_HOME_HERE   the home signed in on the network you send from
-#                     (default: $CLPSI_HOME, else ~/.clpsi)
-#   CLPSI_HOME_THERE  the home signed in on the network you send to.
+#   PSICL_HOME_HERE   the home signed in on the network you send from
+#                     (default: $PSICL_HOME, else ~/.psicl)
+#   PSICL_HOME_THERE  the home signed in on the network you send to.
 #                     NOT SET, or nobody signed in there: the transfer is
 #                     sent and this says so plainly: it arrives when
 #                     somebody with an account there opens its link.
-#   CLPSI             the terminal client (default: clpsi on PATH)
-#   CLPSI_ARGS        more arguments for every clpsi call (--ca <directory> …)
+#   PSICL             the terminal client (default: psicl on PATH)
+#   PSICL_ARGS        more arguments for every psicl call (--ca <directory> …)
 #   YES=1             answer yes to what this script asks (the first send
 #                     to a network; the wallet's question): for scripts.
 #
@@ -37,10 +37,10 @@ set -euo pipefail
 AMOUNT=$1; TOKEN=$2; TO=$3; DAYS=${4:-7}
 case "$TO" in *@*) ;; *) echo "write who receives it as name@network, as in bob@closed.localhost" >&2; exit 2 ;; esac
 NETWORK=${TO#*@}
-CL=${CLPSI:-clpsi}
-HERE_HOME=${CLPSI_HOME_HERE:-${CLPSI_HOME:-$HOME/.clpsi}}
-THERE_HOME=${CLPSI_HOME_THERE:-}
-command -v "$CL" > /dev/null || { echo "the terminal client was not found: $CL (set CLPSI)" >&2; exit 2; }
+CL=${PSICL:-psicl}
+HERE_HOME=${PSICL_HOME_HERE:-${PSICL_HOME:-$HOME/.psicl}}
+THERE_HOME=${PSICL_HOME_THERE:-}
+command -v "$CL" > /dev/null || { echo "the terminal client was not found: $CL (set PSICL)" >&2; exit 2; }
 command -v python3 > /dev/null || { echo "python3 is needed to read the answers" >&2; exit 2; }
 
 # One call of the bridge's plugin on a network: prints the answer's JSON
@@ -48,7 +48,7 @@ command -v python3 > /dev/null || { echo "python3 is needed to read the answers"
 call() { # home method json [--yes]
     local home=$1 method=$2 json=$3; shift 3
     # shellcheck disable=SC2086
-    CLPSI_HOME="$home" "$CL" ${CLPSI_ARGS:-} call bridge "$method" "$json" "$@" 2>&1
+    PSICL_HOME="$home" "$CL" ${PSICL_ARGS:-} call bridge "$method" "$json" "$@" 2>&1
 }
 json_of() { python3 -c '
 import json, sys
@@ -88,8 +88,8 @@ for attempt in 1 2 3 4; do
             line=$(echo "$out" | grep -o 'needs-user: tokens [^ :]*: .*' | tail -1)
             id=$(echo "$line" | sed 's/^needs-user: tokens \([^ :]*\): .*/\1/')
             echo "Your wallet asks: ${line#needs-user: tokens "$id": }"
-            ask "Approve?" || { CLPSI_HOME="$HERE_HOME" "$CL" ${CLPSI_ARGS:-} call tokens decide "{\"id\":\"$id\",\"allow\":false}" > /dev/null 2>&1 || true; echo "Declined. Nothing was sent."; exit 1; }
-            CLPSI_HOME="$HERE_HOME" "$CL" ${CLPSI_ARGS:-} call tokens decide "{\"id\":\"$id\",\"allow\":true}" > /dev/null 2>&1 || { echo "the wallet did not take the decision" >&2; exit 1; }
+            ask "Approve?" || { PSICL_HOME="$HERE_HOME" "$CL" ${PSICL_ARGS:-} call tokens decide "{\"id\":\"$id\",\"allow\":false}" > /dev/null 2>&1 || true; echo "Declined. Nothing was sent."; exit 1; }
+            PSICL_HOME="$HERE_HOME" "$CL" ${PSICL_ARGS:-} call tokens decide "{\"id\":\"$id\",\"allow\":true}" > /dev/null 2>&1 || { echo "the wallet did not take the decision" >&2; exit 1; }
             ;;
         *) echo "$out" | tail -2 >&2; exit 1 ;;
     esac
@@ -105,10 +105,10 @@ echo "Sent $AMOUNT $SHOWN to $TO."
 # ---- 2. receive it on the other network, as yourself ----
 waits() { echo "It arrives when somebody with an account on $NETWORK opens it there:"; echo "  https://bridge.$NETWORK$LINK"; }
 if [ -z "$THERE_HOME" ]; then
-    echo "This terminal is not signed in on $NETWORK (CLPSI_HOME_THERE is not set)."
+    echo "This terminal is not signed in on $NETWORK (PSICL_HOME_THERE is not set)."
     waits; exit 0
 fi
-if ! CLPSI_HOME="$THERE_HOME" "$CL" ${CLPSI_ARGS:-} whoami > /dev/null 2>&1; then
+if ! PSICL_HOME="$THERE_HOME" "$CL" ${PSICL_ARGS:-} whoami > /dev/null 2>&1; then
     echo "Nobody is signed in on $NETWORK in $THERE_HOME."
     waits; exit 0
 fi

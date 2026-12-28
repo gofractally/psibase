@@ -11,7 +11,7 @@ namespace SystemService
    // publishes (psio/graphql/pql.hpp): the service answers `POST /pql` in
    // pssz and publishes the schema at `GET /pql-schema`. It parses no
    // GraphQL text and links no GraphQL engine. A client's host (the
-   // Supervisor in the browser, clpsi in the terminal) compiles the text
+   // Supervisor in the browser, psicl in the terminal) compiles the text
    // itself and never comes here. This is for what has no host: curl, a
    // script, a tool that speaks GraphQL. To those, every service with a
    // pql door has a `/graphql` as well, which `http` adds (HttpServer.cpp,

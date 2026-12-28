@@ -37,7 +37,7 @@ ALLOWED = {
     '/home/user/':       'the usual stand-in in an example',
     '/home/alice/':      "a made-up person in unit tests (cargo-psibase's path remapping)",
     '/home/u/':          "a made-up account in unit tests (cargo-psibase's path remapping)",
-    '/home/networks/':   "a folder named home inside clpsi's own directory (<clpsi home>/home/networks/)",
+    '/home/networks/':   "a folder named home inside psicl's own directory (<psicl home>/home/networks/)",
     '/home/wit/':        "a folder named home inside the tree (packages/user/Host/plugin/home/wit/)",
 }
 

@@ -2,7 +2,7 @@
 //
 //     node roles-demo-walk.mjs <https port>
 //       PSIBASE_HOST, PSIBASE_CA      as Home's walks (lib.mjs)
-//       DEMO_DIR                      the demo chain's directory: keys/<name>.pem, psibase.sh, clpsi.sh (required)
+//       DEMO_DIR                      the demo chain's directory: keys/<name>.pem, psibase.sh, psicl.sh (required)
 //       PACK                          the packer (packages/system/MultiAuth/client-plugin/examples/pack_story), built (required)
 //       BOARD                         where the pictures and the story page go (default: SHOTS of lib.mjs)
 //
@@ -43,13 +43,13 @@ const need = (name, what) => {
     }
     return process.env[name];
 };
-const DEMO = need("DEMO_DIR", "the demo chain's directory: keys/<name>.pem, psibase.sh, clpsi.sh");
+const DEMO = need("DEMO_DIR", "the demo chain's directory: keys/<name>.pem, psibase.sh, psicl.sh");
 const PACK = need("PACK", "the built packer, packages/system/MultiAuth/client-plugin/examples/pack_story");
 const BOARD = process.env.BOARD ?? shots;
 fs.mkdirSync(BOARD, { recursive: true });
 
 // ------------------------------------------------------------------ the chain, from the command line
-const asPerson = (who, service, method, args) => JSON.parse(execFileSync(`${DEMO}/clpsi.sh`, [who, "call", service, method, JSON.stringify(args)], { encoding: "utf8" }));
+const asPerson = (who, service, method, args) => JSON.parse(execFileSync(`${DEMO}/psicl.sh`, [who, "call", service, method, JSON.stringify(args)], { encoding: "utf8" }));
 const pack = (...args) => execFileSync(PACK, args, { encoding: "utf8" }).trim();
 const push = (signer, action) => execFileSync(`${DEMO}/psibase.sh`, ["push", ...(signer ? ["-s", `${DEMO}/keys/${signer}.pem`] : []), "-a", `http://${root.split(":")[0]}/`, "-"], { input: JSON.stringify([action]), encoding: "utf8" });
 const asks = (service, query) => JSON.parse(execFileSync("curl", ["-sS", "-m", "20", "--unix-socket", `${DEMO}/node/socket`, "-H", "Content-Type: application/graphql", "-d", query, `http://${service}.${root.split(":")[0]}/graphql`], { encoding: "utf8" })).data;
@@ -795,7 +795,7 @@ try {
     const member = (account) => ({ account, checker: "", key: "", level: "approve", label: "" });
     /** bob proposes larimerllc's people, carol approves, larimerllc sends: all from the terminal and the command line. */
     const setPeople = async (names, reason) => {
-        const id = Number(execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: names.map(member), needed: 2, control: 2, public: false, lifetime: 604800, reason })], { encoding: "utf8" }).trim().split("\n").pop());
+        const id = Number(execFileSync(`${DEMO}/psicl.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: names.map(member), needed: 2, control: 2, public: false, lifetime: 604800, reason })], { encoding: "utf8" }).trim().split("\n").pop());
         check(Number.isInteger(id) && id > 0, `the proposal's number: ${id}`);
         asPerson("carol", "auth-multi", "approve", { id });
         push(null, { sender: "larimerllc", service: "auth-multi", method: "sendPreApproved", data: { id } });
@@ -942,7 +942,7 @@ try {
         return `under the switch: "${warned}" Nothing was proposed: larimerllc has ${before} open proposals, as before.`;
     });
     await step(alice, "alice-asked-public", "bob proposes it from the terminal; alice, asked to approve, reads the same words on the proposal; bob withdraws it", "page", async () => {
-        const id = Number(execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: ["alice", "bob", "carol"].map(member), needed: 2, control: 2, public: true, lifetime: 604800, reason: "The auditors start on Monday" })], { encoding: "utf8" }).trim().split("\n").pop());
+        const id = Number(execFileSync(`${DEMO}/psicl.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: ["alice", "bob", "carol"].map(member), needed: 2, control: 2, public: true, lifetime: 604800, reason: "The auditors start on Monday" })], { encoding: "utf8" }).trim().split("\n").pop());
         check(Number.isInteger(id) && id > 0, `the proposal's number: ${id}`);
         let said;
         try {
@@ -951,7 +951,7 @@ try {
             said = await text(f.locator("[data-caution]").first());
             check(said.includes("larimerllc would be public.") && said.includes(MEANS), `the proposal's caution: "${said}"`);
         } finally {
-            execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "withdraw", JSON.stringify({ id })], { encoding: "utf8" });
+            execFileSync(`${DEMO}/psicl.sh`, ["bob", "call", "auth-multi", "withdraw", JSON.stringify({ id })], { encoding: "utf8" });
         }
         const record = asPerson("bob", "auth-multi", "record", { account: "larimerllc" });
         check(record.public === false, `larimerllc's record says public: ${record.public}`);

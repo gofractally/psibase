@@ -456,7 +456,7 @@ DECOMPRESSES. The chain does neither.
     bytes as they are, so the ids of a package's site are the same
     wherever and however often it is installed, and an identical second
     install uploads nothing.
-  - The FILES PAGE and `clpsi ipfs upload`/`publish` compress in the
+  - The FILES PAGE and `psicl ipfs upload`/`publish` compress in the
     client plugin, in the pass that hashes the file, at quality 9 (see
     the measurements below), and only a file kept "for pages and apps"
     (the replicated tier): a file kept where contracts read it is stored
@@ -497,11 +497,11 @@ DECOMPRESSES. The chain does neither.
   910,068 bytes to 2,196,824 (as it is sent, Brotli: from 182,626 to
   534,510). The service and the query service did not grow: they
   decompress nothing and compress nothing.
-- **Readers that are not browsers** ask for Brotli and decode: `clpsi`
+- **Readers that are not browsers** ask for Brotli and decode: `psicl`
   for an app's `/client/client-plugin.wasm` and `/cli/cli.wasm` (and it keeps
   and compares what it runs by the hash of the DECODED file, which is
   what a browser's `fetch` hands the web terminal: both hosts run, and
-  compare, the same bytes); the client plugin for a download (`clpsi ipfs
+  compare, the same bytes); the client plugin for a download (`psicl ipfs
   download`, the Files page's Download), which fetches the stored chunks
   by their ids, checks each, and hands out the file itself.
 

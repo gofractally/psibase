@@ -2,14 +2,14 @@
 //!
 //! What it is. A wasm file served from the app's site
 //! (`/client/client-plugin.wasm`). The browser's supervisor loads it for a page;
-//! the terminal client `clpsi` loads the very same file. It is the ONLY
+//! the terminal client `psicl` loads the very same file. It is the ONLY
 //! thing either of them talks to.
 //!
 //! Why it exists. A page must not build transactions or hold a session:
 //! whatever a page can do, any script on that page can do. So the page (and
 //! the terminal view) only say what the person wants: "add this". This
 //! plugin turns that into an action of the app's service, and the HOST (the
-//! supervisor, or `clpsi`) signs and sends it. The plugin never sees a key.
+//! supervisor, or `psicl`) signs and sends it. The plugin never sees a key.
 //!
 //! What would go wrong without it. Each view (page, terminal) would carry
 //! its own copy of the logic, and each could get it differently wrong.
@@ -343,7 +343,7 @@ impl ApiHandler for Todo {
         let page = read(&Page::first(100)).await?;
         let mut lines: Vec<String> = page.nodes().map(line).collect();
         if lines.is_empty() {
-            lines.push("Nothing to do. Add something: clpsi <app> add \"Buy milk\"".to_string());
+            lines.push("Nothing to do. Add something: psicl <app> add \"Buy milk\"".to_string());
         }
         if page.page_info.has_next_page {
             lines.push("... and more".to_string());
@@ -369,11 +369,11 @@ impl ApiHandler for Todo {
     async fn cmd_help(&self) -> Result<Progress> {
         let app = host::service();
         Ok(Progress::done(vec![
-            format!("clpsi {app}                    your list, full screen"),
-            format!("clpsi {app} list               your list, printed"),
-            format!("clpsi {app} add \"Buy milk\"     adds an item"),
-            format!("clpsi {app} done <number>      marks an item as done"),
-            format!("clpsi {app} remove <number>    removes an item"),
+            format!("psicl {app}                    your list, full screen"),
+            format!("psicl {app} list               your list, printed"),
+            format!("psicl {app} add \"Buy milk\"     adds an item"),
+            format!("psicl {app} done <number>      marks an item as done"),
+            format!("psicl {app} remove <number>    removes an item"),
         ]))
     }
 }

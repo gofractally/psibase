@@ -62,7 +62,7 @@ interface! {
 
         // ---- one-line commands, for a terminal or a script ----
         // A method named `cmd_<word>` is a command of the app:
-        // `clpsi todo add "Buy milk"`. Each answers lines to print.
+        // `psicl todo add "Buy milk"`. Each answers lines to print.
 
         fn cmd_list() -> Progress;
         fn cmd_add(text: String) -> Progress;

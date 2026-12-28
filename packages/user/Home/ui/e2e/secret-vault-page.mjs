@@ -14,7 +14,7 @@
 //                  and typed again. The account's key: unlocked
 //   backup         locked again, "Save a backup file…": the key at once, the file's form, and the saved file says
 //                  in the clear that the key opened the vault it was saved from
-//   a terminal     the REAL listener of the terminal client in its test mode (`clpsi sign-in --test-key`), as
+//   a terminal     the REAL listener of the terminal client in its test mode (`psicl sign-in --test-key`), as
 //                  Supervisor's e2e/cli-login.mjs runs it: its link in a tab of its own, the name, and the button
 //                  reads "Approve with secret key" by itself; the code, the key typed on that page, and the terminal
 //                  says what it unsealed: the account, and the signing key the chain has for it
@@ -23,13 +23,13 @@
 //   passkeys       asked for nowhere, by nobody: 0 requests a person would have been shown; and nothing a person
 //                  reads on any of these screens says "passkey" but the one small way round to one
 //
-//   PSIBASE_HOST=<name> PSIBASE_CA=<the chain's CA directory> CLPSI=<the terminal client> node secret-vault-page.mjs <port>
+//   PSIBASE_HOST=<name> PSIBASE_CA=<the chain's CA directory> PSICL=<the terminal client> node secret-vault-page.mjs <port>
 //
 // (With lib.mjs and secret-key-steps.mjs beside it. VIEWS=wide or VIEWS=phone walks one of the two.)
 //
 // THE TERMINAL NEEDS THE TERMINAL CLIENT. A walk cannot sign a terminal in by itself: the link's one-time key, the
-// code the person types and the opening of what the page seals are the terminal's (rust clpsi), and a second
-// making of them here would prove this file and not the page. CLPSI names the built client; without it the walk
+// code the person types and the opening of what the page seals are the terminal's (rust psicl), and a second
+// making of them here would prove this file and not the page. PSICL names the built client; without it the walk
 // ends before its first step and says so. TERMINAL=0 walks everything else and says that the terminal was NOT walked.
 //
 // THE FAULTS THESE STEPS ARE THERE FOR, each to be planted in the page set a run is made against (the step named is
@@ -70,9 +70,9 @@ const PASSWORD = "correct horse battery";
 // ------------------------------------------------ the terminal's side
 
 const TERMINAL = process.env.TERMINAL !== "0";
-const clpsi = process.env.CLPSI ?? "";
-if (TERMINAL && !(clpsi && fs.existsSync(clpsi))) {
-    console.log(`THE TERMINAL CLIENT IS NOT HERE (CLPSI is ${clpsi ? `${clpsi}, which is no file` : "not set"}): signing a terminal in is walked against its real listener, and NONE of this walk's steps was run. Set CLPSI to the built clpsi, or TERMINAL=0 to walk the vault's own page without the terminal.`);
+const psicl = process.env.PSICL ?? "";
+if (TERMINAL && !(psicl && fs.existsSync(psicl))) {
+    console.log(`THE TERMINAL CLIENT IS NOT HERE (PSICL is ${psicl ? `${psicl}, which is no file` : "not set"}): signing a terminal in is walked against its real listener, and NONE of this walk's steps was run. Set PSICL to the built psicl, or TERMINAL=0 to walk the vault's own page without the terminal.`);
     process.exit(2);
 }
 /** The name the terminals of this walk say their machine has. */
@@ -109,7 +109,7 @@ const freePort = () =>
 const terminal = async (chain, account) => {
     const p = await freePort();
     const args = ["sign-in", "--test-key", keyFile, "--account", account, "--machine", MACHINE, "--port", String(p), "--chain", chain, "--root", root, "--json"];
-    const child = spawn(clpsi, args, { env: { ...process.env, CLPSI_TEST_SIGN_IN: "1", CLPSI_SIGNIN_TIMEOUT_S: "120" }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(psicl, args, { env: { ...process.env, PSICL_TEST_SIGN_IN: "1", PSICL_SIGNIN_TIMEOUT_S: "120" }, stdio: ["ignore", "pipe", "pipe"] });
     children.push(child);
     const lines = [];
     const waiting = [];
@@ -428,7 +428,7 @@ const walk = async (view) => {
             p.page = home;
             return `code ${t.code}; the terminal has ${arrived.account}'s signing key (number ${record.account.active.seq}); the page: "${sent}"`;
         });
-    else console.log(`NOT WALKED ${tag} signing a terminal in as ${A} (TERMINAL=0): it needs the terminal client, CLPSI=<the built clpsi>`);
+    else console.log(`NOT WALKED ${tag} signing a terminal in as ${A} (TERMINAL=0): it needs the terminal client, PSICL=<the built psicl>`);
 
     await step(p, `${tag} with the browser's copy of the vault gone, the saved file and its password bring it back: the key is asked for at once, by the file's word, and the vault is unlocked by the secret key`, async () => {
         await toVaultPage();
