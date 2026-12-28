@@ -15,8 +15,6 @@ pub mod db;
 pub mod dyn_ld;
 pub mod events;
 pub mod http_server;
-#[allow(non_snake_case)]
-pub mod invite;
 pub mod ipfs;
 pub mod merkle;
 #[allow(non_snake_case)]
