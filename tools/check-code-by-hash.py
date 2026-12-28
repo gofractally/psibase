@@ -498,7 +498,6 @@ LISTED = together(
         packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
-        packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
         rust/node/psinode-config/capture/log_capture.py
         rust/node/psinode-difftest/capture/capture_chain.py
@@ -600,6 +599,7 @@ LISTED = together(
         doc/src/specifications/app-architecture/client-plugins/handoff.md  8 bytes or 16 hex beside code=1
         packages/system/SetCode/include/services/system/SetCode.hpp  8 bytes or 16 hex beside code=1
         packages/user/Ipfs/APP.md  8 bytes or 16 hex beside code=1
+        packages/user/Ipfs/service/src/tests/deploy.rs  8 bytes or 16 hex beside code=1
         packages/user/Tokens/docs/tokens.md  8 bytes or 16 hex beside code=1
         rust/node/psizam/tests/engine.rs  8 bytes or 16 hex beside code=2
         rust/psibase/src/app_deploy.rs  8 bytes or 16 hex beside code=1
