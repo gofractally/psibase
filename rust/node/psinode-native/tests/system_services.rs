@@ -13899,6 +13899,149 @@ fn sign_out_moves_the_senders_number_by_one_and_says_so() {
     );
 }
 
+// AN ACCOUNT MADE WITH ITS HOST DATA, IN ONE ACTION. `auth-any.newAccount`
+// makes an account on auth-any together with its row, so the account is
+// left to its host from the start: a gateway that names no sign-in is told
+// no about it in the block that made it. Made by two actions
+// (`accounts.newAccount`, then its own `setHost`) it is open between them.
+// Empty data, more than the bound and a name that is an account already
+// are refused, and a refusal leaves no account and no row. `newNamed` is
+// the same for a name that is kept by its spelling.
+// The stored Rust module of auth-any, through the Rust accounts service.
+
+/// `sender` has `auth-any` make the account `name` with `data`
+fn new_hosted(chain: &mut Chain, sender: &str, name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let arguments = psio::to_pssz(&(account(name), data.to_vec()));
+    chain.call_started(sender, "auth-any", "newAccount", arguments)
+}
+
+/// The row of `name` in the accounts service, as it answers bob: its auth
+/// service and its number
+fn account_made(chain: &mut Chain, name: &str) -> Option<(AccountNumber, u64)> {
+    let arguments = psio::to_pssz(&(account(name),));
+    let answer = chain.call_started("bob", "accounts", "getAccount", arguments);
+    psio::from_pssz::<Option<Account>>(&answer.unwrap())
+        .unwrap()
+        .map(|row| (row.authService, row.authSequence))
+}
+
+#[test]
+fn auth_any_makes_an_account_with_its_host_data_in_one_action() {
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-any-new", &k1_key(57), &k1_key(58));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    const NEW: &str = "hostedone";
+    let kept = |name: &str, data: &[u8]| {
+        Some(HostRecord {
+            account: account(name),
+            data: data.to_vec(),
+        })
+    };
+
+    // (the two names are kept as they read, in lower case, and not as a
+    // hash of them)
+    for name in ["newAccount", "newNamed"] {
+        let number = MethodNumber::from(name);
+        assert!(!number.is_hashed(), "{name}");
+        assert_eq!(number.to_string(), name.to_lowercase());
+    }
+
+    // THE REFUSALS: no data, more than the bound, a name that is an
+    // account. None leaves an account or a row.
+    refused_by(
+        "auth-any",
+        new_hosted(&mut chain, "alice", NEW, &[]),
+        "no host data: an account made here is left to its host",
+    );
+    let most: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
+    let mut more = most.clone();
+    more.push(7);
+    refused_by(
+        "auth-any",
+        new_hosted(&mut chain, "alice", NEW, &more),
+        "host data is at most 2048 bytes",
+    );
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", "bob", &[1]),
+        "account already exists",
+    );
+    assert_eq!(account_made(&mut chain, NEW), None);
+    assert_eq!(host_row(&chain, NEW), None);
+    assert_eq!(host_row(&chain, "bob"), None);
+    auth_any_answers(&mut chain, "bob", "alice", OPEN, "after a refusal");
+
+    // MADE: on auth-any, with the bytes as they were given
+    let data = [0x00, 0xff, 0x7b, 0x22, 0x00];
+    assert_eq!(new_hosted(&mut chain, "alice", NEW, &data), ok);
+    assert_eq!(
+        account_made(&mut chain, NEW),
+        Some((account("auth-any"), 0))
+    );
+    assert_eq!(host_data_of(&mut chain, NEW), Some(data.to_vec()));
+    assert_eq!(host_row(&chain, NEW), kept(NEW, &data));
+    // ... and left to its host at once: its own sign-in and no other
+    auth_any_answers(
+        &mut chain,
+        NEW,
+        "alice",
+        LEFT_TO_ITS_HOST,
+        "made with host data",
+    );
+    // (nothing of whoever made it: alice is open as she was)
+    assert_eq!(host_row(&chain, "alice"), None);
+    auth_any_answers(&mut chain, "alice", NEW, OPEN, "who made the account");
+
+    // a second time: the name is an account, and its row stays
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", NEW, &[9]),
+        "account already exists",
+    );
+    assert_eq!(host_row(&chain, NEW), kept(NEW, &data));
+
+    // the bound itself is taken
+    assert_eq!(new_hosted(&mut chain, "bob", "hostedtwo", &most), ok);
+    assert_eq!(host_data_of(&mut chain, "hostedtwo"), Some(most.clone()));
+
+    // the rules of `accounts` for a new name hold: a short name is its
+    // own to make, and nothing is kept for it
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", "short", &[1]),
+        "account name must be at least 8 characters: short",
+    );
+    assert_eq!(host_row(&chain, "short"), None);
+
+    // BY ITS SPELLING, for a name that is not its own number
+    const SPELLED: &str = "abcdefghijklmnopqrstuvwx";
+    assert!(account(SPELLED).is_hashed());
+    let named = |name: &str| psio::to_pssz(&(name.to_string(), vec![5u8, 6]));
+    assert_eq!(
+        chain.call_started("alice", "auth-any", "newNamed", named(SPELLED)),
+        ok
+    );
+    assert_eq!(
+        account_made(&mut chain, SPELLED),
+        Some((account("auth-any"), 0))
+    );
+    assert_eq!(host_row(&chain, SPELLED), kept(SPELLED, &[5, 6]));
+    auth_any_answers(
+        &mut chain,
+        SPELLED,
+        "alice",
+        LEFT_TO_ITS_HOST,
+        "made by its spelling",
+    );
+    // ... and a name that is its own number is not taken there
+    refused_by(
+        "auth-any",
+        chain.call_started("alice", "auth-any", "newNamed", named("hostedtri")),
+        "expected a hashed account name",
+    );
+    assert_eq!(account_made(&mut chain, "hostedtri"), None);
+    assert_eq!(host_row(&chain, "hostedtri"), None);
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
