@@ -49,8 +49,9 @@ export const stateOf = async (account: string): Promise<State> => {
 };
 
 /**
- * THE STATE OF THE ACCOUNT'S OWN VAULT, AS AN APP IS TOLD IT (store.ts `ownState`): a vault that carries the mark of a
- * new account's making is nobody's yet, and is "none" to an app, open or locked. (`stateOf` is the vault's own pages'.)
+ * THE STATE OF THE ACCOUNT'S OWN VAULT, AS AN APP IS TOLD IT AND AS THE VAULT'S OWN PAGE DRAWS IT (store.ts `ownState`;
+ * answer.ts, page.ts): a vault that carries the mark of a new account's making is nobody's yet, and is "none", open or
+ * locked.
  */
 export const ownStateOf = async (account: string): Promise<State> => store.ownState(await idOf(account));
 

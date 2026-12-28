@@ -22,10 +22,10 @@ import {
     importPhrase,
     isProved,
     lockVault,
+    ownStateOf,
     phraseByPasskey,
     restoreVault,
     rootHost,
-    stateOf,
 } from "./session";
 import { raiseEpoch } from "./enter/epoch";
 import { checked, isSigned, peek } from "./enter/ticket";
@@ -124,10 +124,15 @@ const render = async () => {
         "for the account ",
         Object.assign(document.createElement("b"), { textContent: account }),
     );
-    const state = await stateOf(account);
+    // THE PAGE SAYS OF THE VAULT WHAT AN APP IS TOLD OF IT (session.ts `ownStateOf`): a vault that carries the mark of a
+    // new account's making is nobody's yet, and is drawn, open or locked, as where the name has no vault.
+    const state = await ownStateOf(account);
+    const kept = await recordHere();
+    // (And nothing is said from a record that carries the mark: the words below are those of the account's own vault,
+    // or of none.)
+    const record = state === "none" ? undefined : kept;
     // WHAT OPENS THIS VAULT, as its record keeps it: where the account's secret key opened it last, the page says
     // "secret key" wherever it would say "passkey" (opened-with-words.ts; gofractally/psibase#3314).
-    const record = await recordHere();
     const said = vaultPageWords(opensByKey(record));
     const words = state === "locked" ? { ...WORDS.locked, ...said.locked } : WORDS[state];
     // (The page's file has no words for this note: it is set here before its form is ever shown.)
@@ -153,7 +158,9 @@ const render = async () => {
     $("import").hidden = panel !== "import";
     const plain = panel === "none";
     $("show-backup").hidden = !(plain && state !== "none" && !asked);
-    $("show-restore").hidden = !(plain && state === "none");
+    // A VAULT IS BROUGHT BACK FROM ITS BACKUP FILE ONLY WHERE NO RECORD IS KEPT under the name: where one is kept, with
+    // the mark too, the form takes a file only as that record's own (session.ts `restoreVault`), and brings none back.
+    $("show-restore").hidden = !(plain && state === "none" && !kept);
     // A LOCKED VAULT IS OPENED WITH ITS BACKUP FILE (gofractally/psibase#3461), where no passkey at hand opens it. The
     // button has words, and so is there, only where the record has what a file is checked against: what the form
     // would refuse is not offered (opened-with-words.ts `openWithFile`). Not while an app's request is on the page.
@@ -237,7 +244,8 @@ const openPanel = async (which: "backup" | "import") => {
 
 const act = () =>
     run(showing() ? "show" : "destroy", async () => {
-        const state = await stateOf(account);
+        // (As the page is drawn, `render`: a request is carried on only at the account's own vault.)
+        const state = await ownStateOf(account);
         if (asked && destroying() && state !== "none") {
             await destroyErasable(account, asked.service, asked.seed);
             // (Destroying keys always raises the epoch: a copy of what was destroyed must stop standing wherever it is.)
