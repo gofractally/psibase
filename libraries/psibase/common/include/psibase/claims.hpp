@@ -1,8 +1,9 @@
 #pragma once
 
-// Claims: what a key signs, the code that checks a claim, and the budget
-// for a transaction's proofs (doc/consensus/claims.md;
-// gofractally/psibase#3275).
+// Claims: what a key signs, and the budget for a transaction's proofs
+// (doc/consensus/claims.md; gofractally/psibase#3275). The claim itself,
+// which names the code that checks it by the code's whole hash, is
+// psibase/block.hpp; the checkers of a chain are psibase/checker.hpp.
 //
 // The rules of that document as functions of their arguments alone: none
 // reads state. A node, a service and a signer all take them from here, and
@@ -141,18 +142,6 @@ namespace psibase
          }
          return q << 13;
       }
-   }
-
-   /// The id of verify code: the first 8 bytes of the hash of its code.
-   using CodeId = std::array<std::uint8_t, 8>;
-
-   /// The id of the code whose hash is `codeHash`.
-   constexpr CodeId codeId(const Checksum256& codeHash)
-   {
-      CodeId id{};
-      for (std::size_t i = 0; i < id.size(); ++i)
-         id[i] = codeHash[i];
-      return id;
    }
 
    /// The budget for a transaction's proofs: the 16 bits of the header's
