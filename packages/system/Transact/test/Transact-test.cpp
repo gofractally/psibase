@@ -7467,7 +7467,9 @@ TEST_CASE("Transact: what a gateway told reaches the auth service of every sende
 //    in is not an absent `signedIn` written in its place, and no gateway is
 //    not an absent `gateway` written in its place.
 // A refusal is the entry's, before the action runs: "invalid argument
-// encoding for <method>: ", and then the codec's own words.
+// encoding for <method>: ", and then the codec's own words. The refusals
+// are asked for about bob, who is open: whatever is read in the argument's
+// place, he is let in, so only the reading of the bytes decides.
 // FAULT this keeps out: `checkFirstAuth` declares no `gateway`. Whatever
 // bytes stand in that place are then passed over as a later member is.
 TEST_CASE("Transact: a gateway that is not well formed")
@@ -7487,8 +7489,8 @@ TEST_CASE("Transact: a gateway that is not well formed")
       bytes.insert(bytes.end(), more.begin(), more.end());
       return bytes;
    };
-   auto asked = [&](const auto& gateway)
-   { return firstAuthAsked(t, bob, {existsAskedBy(alice)}, gateway); };
+   auto asked = [&](AccountNumber sender, const auto& gateway)
+   { return firstAuthAsked(t, bob, {existsAskedBy(sender)}, gateway); };
    auto questionWith = [&](const TransactionTrace& trace, std::optional<AccountNumber> signedIn)
    {
       return std::ranges::count(authQuestionsIn(trace, AuthAny::service),
@@ -7504,7 +7506,7 @@ TEST_CASE("Transact: a gateway that is not well formed")
                std::tuple(Checksum256{}, Transaction{}, std::optional<Gateway>{Gateway{alice}})));
    // (the bytes of a gateway as every caller writes it are taken)
    {
-      auto trace = asked(psio::to_pssz(Gateway{alice}));
+      auto trace = asked(alice, psio::to_pssz(Gateway{alice}));
       INFO(trace.error.value_or(""));
       REQUIRE(!trace.error);
       CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
@@ -7516,7 +7518,7 @@ TEST_CASE("Transact: a gateway that is not well formed")
       // (two members written, the account, then the later member)
       const auto later = psio::to_pssz(GatewayOfLater{alice, 7});
       REQUIRE(later == then(then({2, 2, 10}, number), {7, 0, 0, 0}));
-      auto trace = asked(later);
+      auto trace = asked(alice, later);
       INFO(trace.error.value_or(""));
       REQUIRE(!trace.error);
       CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
@@ -7525,15 +7527,22 @@ TEST_CASE("Transact: a gateway that is not well formed")
    {
       const auto later = psio::to_pssz(GatewayOfLater{nobody, 7});
       REQUIRE(later == std::vector<char>{2, 2, 2, 7, 0, 0, 0});
-      CHECK(noAuthorityFor(asked(later), alice));
+      CHECK(noAuthorityFor(asked(alice, later), alice));
    }
 
    // 2. NOT THE SHORTEST FORM: refused by the entry
    const auto words =
        "invalid argument encoding for " + MethodNumber{"checkFirstAuth"}.str() + ": ";
+   // (the shortest form of a gateway that names nobody is taken)
+   {
+      auto trace = asked(bob, psio::to_pssz(Gateway{}));
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+   }
    // nobody signed in, written as an absent member (one member written,
    // and it is absent)
-   CHECK(TraceResult(asked(std::vector<char>{1, 1})).failed(words));
+   CHECK(TraceResult(asked(bob, std::vector<char>{1, 1})).failed(words));
    // no gateway, written as an absent argument
-   CHECK(TraceResult(asked(std::vector<char>{})).failed(words));
+   CHECK(TraceResult(asked(bob, std::vector<char>{})).failed(words));
 }
