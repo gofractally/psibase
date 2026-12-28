@@ -397,6 +397,118 @@ TEST_CASE("auth-any: an account is made with its host data in one action")
              .failed("expected a hashed account name"));
 }
 
+// A NUMBERED NAME OF `auth-any` IS NOBODY'S TO MAKE THERE. Accounts holds a
+// numbered name to one rule: its sender is the name's base. auth-any makes
+// an account by asking Accounts as itself, so for a numbered name of ITS
+// OWN that rule would pass for whoever asked. It refuses such a name
+// itself, before anything is kept, in the words Accounts has for a
+// numbered name.
+// FAULT: any account has auth-any make `auth-any+1` to `auth-any+255`,
+// each with host data of the asker's choice.
+TEST_CASE("auth-any: no numbered name of its own is made")
+{
+   DefaultTestChain t;
+   auto             alice  = t.from(t.addAccount("alice"_a));
+   auto             bob    = t.from(t.addAccount("bob"_a));
+   const char*      words  = "Subaccounts can only be created by the primary account";
+   auto             hostOf = [&](AccountNumber account)
+   { return bob.to<AuthAny>().getHost(account).returnVal(); };
+
+   for (int sub : {1, 2, 255})
+   {
+      const AccountNumber name{AuthAny::service, static_cast<AccountNumber::Subaccount>(sub)};
+      REQUIRE(name.base() == AuthAny::service);
+      REQUIRE(name.subaccount() == sub);
+      // THE FAULT
+      CHECK(alice.to<AuthAny>().newAccount(name, bytes("kept")).failed(words));
+      CHECK(!bob.to<Accounts>().exists(name).returnVal());
+      CHECK(!hostOf(name));
+   }
+
+   // A numbered name of ANOTHER account: refused by Accounts in the same
+   // words, whoever asks, the base itself included (who asks Accounts
+   // here is auth-any, not the base). No row stays.
+   const AccountNumber ofAlice{alice.id, AccountNumber::Subaccount{1}};
+   CHECK(bob.to<AuthAny>().newAccount(ofAlice, bytes("kept")).failed(words));
+   CHECK(alice.to<AuthAny>().newAccount(ofAlice, bytes("kept")).failed(words));
+   CHECK(!bob.to<Accounts>().exists(ofAlice).returnVal());
+   CHECK(!hostOf(ofAlice));
+
+   // (and a name that is no numbered name is made as before)
+   REQUIRE(alice.to<AuthAny>().newAccount("hostedone"_a, bytes("kept")).succeeded());
+   CHECK(hostOf("hostedone"_a) == std::optional{bytes("kept")});
+}
+
+// WHAT ELSE A NEW NAME IS REFUSED FOR THERE. The rules of Accounts hold for
+// a name made through auth-any: a name that starts with `x-` is not made,
+// by its number or by its spelling. And `newNamed` is `newAccount` in
+// every refusal of the data: none, and more than the bound. A spelling is
+// looked at before the data: one that is no name, or a name that is its
+// own number, is refused for that whatever data comes with it. (No
+// spelling is a numbered name of auth-any: a spelling holds no `+`, and a
+// name kept by its spelling is not auth-any's.) None of these leaves a
+// row.
+// FAULT: `newNamed` keeps a row with no data, or with more than the bound.
+// FAULT: the two forms of the service refuse a spelling and its data in
+// another order, so one call fails with two texts on two chains.
+TEST_CASE("auth-any: a new name is refused by its spelling as by its number")
+{
+   DefaultTestChain t;
+   auto             alice   = t.from(t.addAccount("alice"_a));
+   auto             bob     = t.from(t.addAccount("bob"_a));
+   const char* forProviders = "The 'x-' account prefix is reserved for infrastructure providers";
+   const char* noData       = "no host data: an account made here is left to its host";
+   const char* tooMuch      = "host data is at most 2048 bytes";
+   const char* noSpelling   = "expected a hashed account name";
+   auto        hostOf       = [&](AccountNumber account)
+   { return bob.to<AuthAny>().getHost(account).returnVal(); };
+   // a name kept by its spelling
+   const std::string spelled = "abcdefghijklmnopqrstuvwx";
+   REQUIRE(AccountNumber{spelled}.isHashed());
+   const std::vector<char> none{};
+   const std::vector<char> more(AuthAny::maxHostData + 1, 'x');
+
+   // `x-`: by its number (a name that is its own number) ...
+   const AccountNumber aProviders{"x-notify"};
+   REQUIRE(aProviders.value != 0);
+   REQUIRE(!aProviders.isHashed());
+   CHECK(alice.to<AuthAny>().newAccount(aProviders, bytes("kept")).failed(forProviders));
+   CHECK(!hostOf(aProviders));
+   // ... and by its spelling
+   const std::string aProvidersSpelled = "x-abcdefghijklmnopqrstuv";
+   REQUIRE(AccountNumber{aProvidersSpelled}.isHashed());
+   CHECK(alice.to<AuthAny>().newNamed(aProvidersSpelled, bytes("kept")).failed(forProviders));
+   CHECK(!bob.to<Accounts>().exists(AccountNumber{aProvidersSpelled}).returnVal());
+   CHECK(!hostOf(AccountNumber{aProvidersSpelled}));
+
+   // `newNamed` with no data, and with more than the bound
+   CHECK(alice.to<AuthAny>().newNamed(spelled, none).failed(noData));
+   CHECK(alice.to<AuthAny>().newNamed(spelled, more).failed(tooMuch));
+   CHECK(!bob.to<Accounts>().exists(AccountNumber{spelled}).returnVal());
+   CHECK(!hostOf(AccountNumber{spelled}));
+
+   // A spelling that is no name: a capital, a numbered name, the text of a
+   // number, nothing, and more characters than a name has. Refused for the
+   // spelling, also where the data would be refused too.
+   for (std::string name : {"Abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwx+1", "auth-any+1",
+                            "#aaaaaaaaaaaab", "", "abcdefghijklmnopqrstuvwxy"})
+   {
+      CHECK(alice.to<AuthAny>().newNamed(name, bytes("kept")).failed(noSpelling));
+      CHECK(alice.to<AuthAny>().newNamed(name, none).failed(noSpelling));
+      CHECK(alice.to<AuthAny>().newNamed(name, more).failed(noSpelling));
+   }
+   // (nothing was kept for the two that are the text of a number)
+   CHECK(!hostOf(AccountNumber{"abcdefghijklmnopqrstuvwx+1"}));
+   CHECK(!hostOf(AccountNumber{AuthAny::service, AccountNumber::Subaccount{1}}));
+   // ... and a name that is its own number, with no data
+   CHECK(alice.to<AuthAny>().newNamed("hostedtri", none).failed(noSpelling));
+   CHECK(!bob.to<Accounts>().exists("hostedtri"_a).returnVal());
+
+   // (the spelling with data is made, as before)
+   REQUIRE(alice.to<AuthAny>().newNamed(spelled, bytes("kept")).succeeded());
+   CHECK(hostOf(AccountNumber{spelled}) == std::optional{bytes("kept")});
+}
+
 // THE AUTH SERVICES THAT WERE NOT TAUGHT THE GATEWAY'S FACTS ANSWER AS
 // BEFORE. auth-none and auth-sig declare four arguments. Asked with the
 // flag, and with a sign-in named (five arguments, which each must take
