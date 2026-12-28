@@ -15,18 +15,24 @@ import { QualifiedPluginId, siblingUrl } from "@psibase/common-lib";
 
 import { guestBearerFor } from "../guest-session";
 import { currentVersions, fileKey, keepFile, keepsAny, keptFile } from "./file-cache";
+import { isPluginId } from "./plugin-name";
 
 const KEY = "psibase.plugin-graph.v1";
 const LIMIT = 120;
 
 type Stored = Record<string, string[]>;
 
+// The record has NO PROTOTYPE: it is read by an app's name, a word from
+// outside, and so its only entries are those of the storage's text, copied
+// one by one (a key `__proto__` in that text is an entry like any other).
 const read = (): Stored => {
+    const stored: Stored = Object.create(null);
     try {
-        return JSON.parse(window.localStorage.getItem(KEY) ?? "{}") as Stored;
+        Object.assign(stored, JSON.parse(window.localStorage.getItem(KEY) ?? "{}"));
     } catch {
-        return {};
+        // Nothing readable is kept: an empty record.
     }
+    return stored;
 };
 
 /** Where a plugin's file is served. */
@@ -114,7 +120,10 @@ export const fetchLastUsed = (
     const wanted: { service: string; plugin: string; key: string }[] = [];
     for (const key of read()[forApp] ?? []) {
         const [service, plugin] = key.split(":");
-        if (!service || !plugin || isHost(service)) continue;
+        // A KEPT NAME IS HELD TO THE RULE THE SET'S DOORS HOLD A PLUGIN'S ID TO (plugin-name.ts): what is asked for
+        // here is asked WITHOUT passing them, by a name the device kept. One that is refused is passed over:
+        // no version, no file and no dependency map is asked for it.
+        if (!isPluginId({ service, plugin }) || isHost(service)) continue;
         wanted.push({ service, plugin, key });
     }
     // One question for all of them.

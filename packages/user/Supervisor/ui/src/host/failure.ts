@@ -51,6 +51,14 @@ export const markSent = <T>(error: T): T => {
 };
 
 /**
+ * A REQUEST TO THE NODE THAT FAILED AS A REQUEST (the node was not reached; a 200's body broke off while it came):
+ * its failure carries `requestFailed: true` beside its text, from where that is known (deps.ts `send`) to those that
+ * put words of their own over a failed read of an ANSWER (pql.ts `graphql`; host.ts `next`). Such a failure says
+ * nothing about an answer, and they hand it on as it is. THE TEXT OF A FAILURE DOES NOT SAY IT: only the mark does.
+ */
+export const failedAsRequest = (error: unknown): boolean => typeof error === "object" && error !== null && (error as { requestFailed?: unknown }).requestFailed === true;
+
+/**
  * THE VAULT WOULD NOT SIGN FOR THE ACCOUNT ON THIS DEVICE (gofractally/psibase#2905): its failure carries `keyNeeded`
  * beside its text, from where that is known (../supervisor.ts `hostSubmit`: the vault's frame answered "locked" or
  * "no-key") to the host that asked (host.ts: the page's call is answered `key-needed` in the host's own sentence, and
