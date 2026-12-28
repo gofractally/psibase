@@ -42,6 +42,12 @@ transaction, in this order:
    merkle event `SiteSet` and the UI event for everybody; APP.md): once,
    where what the store holds becomes another folder, or none, with the
    folder now published, or the folder of all zeros.
+   The ENTRY's own change is told by `setcode` where it is written
+   (`EntryChanged`, kind 1), and a host that runs the account's client
+   plugin listens for that too (gofractally/psibase#3446): between a
+   `setEntry` and its follow, and after one that is never followed, the
+   address answers "not there" by the rule below, and that event is what
+   tells an open host of it.
 
 **The rule.** The store serves an account's pages only while what it
 holds as published is what the account's entry names. Both are read when

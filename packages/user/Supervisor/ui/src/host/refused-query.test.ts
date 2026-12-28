@@ -44,10 +44,11 @@ describe("the failure a plugin is given for a query the node did not answer", ()
 describe("a query over HTTP whose answer is not ok (deps.ts)", () => {
     afterEach(() => vi.unstubAllGlobals());
 
-    const asked = async (status: number, body: string) => {
+    /** The words a compiled query failed with, answered `status` and `body`; `challenges`: the answer's `WWW-Authenticate` (none: no such header). */
+    const asked = async (status: number, body: string, challenges?: string) => {
         vi.stubGlobal(
             "fetch",
-            vi.fn(async () => new Response(body, { status, headers: { "Content-Type": status === 500 ? "application/json" : "text/plain" } })),
+            vi.fn(async () => new Response(body, { status, headers: { "Content-Type": status === 500 ? "application/json" : "text/plain", ...(challenges === undefined ? {} : { "WWW-Authenticate": challenges }) } })),
         );
         const deps = await makeDeps({
             user: "alice",
@@ -71,7 +72,7 @@ describe("a query over HTTP whose answer is not ok (deps.ts)", () => {
         expect(await asked(500, "the thread is not known here")).toBe("refused: the node refused the query (500): the thread is not known here");
         expect(await asked(400, "bad")).toBe("refused: the node refused the query (400): bad");
     });
-    it("a sign-in the node no longer takes is still told as that", async () => {
-        expect(await asked(401, "sign-in required")).toMatch(/^not-signed-in: /);
+    it("a sign-in the node no longer takes (its sign is on the answer: host/passed-over.ts) is still told as that", async () => {
+        expect(await asked(401, "sign-in required", 'Bearer error="invalid_token"')).toMatch(/^not-signed-in: /);
     });
 });

@@ -82,6 +82,13 @@ namespace psibase
    // to emitEvent, its check and a block's count of events are untouched
    // by it.
    inline constexpr std::uint64_t eventNotifyBit = std::uint64_t{1} << 58;
+   // The spare bit is never kept on an event. In a FILTER's mask, with no
+   // kind beside it, it marks the END FILTER (gofractally/psibase#3381):
+   // not a filter but when the socket's sign-in ends, said by the
+   // service that subscribes the socket (x-events; the members are read
+   // as XEvents.cpp, `given`, says). Such a mask matches no event
+   // (eventMatches), so a node that does not know the end filter sends
+   // nothing for it.
    inline constexpr std::uint64_t eventSpareBit  = std::uint64_t{1} << 59;
    inline constexpr unsigned      eventSoonShift = 60;
    inline constexpr std::uint64_t eventSoonBits  = std::uint64_t{0xf} << eventSoonShift;

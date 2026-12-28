@@ -1,4 +1,5 @@
 #include <services/local/XAdmin.hpp>
+#include <services/local/XEvents.hpp>
 #include <services/local/XRun.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/local/XTransact.hpp>
@@ -3111,6 +3112,26 @@ void RTransact::onRelease(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
       sendTrialFailed(*errorTxId, trace, false);
 }
 
+namespace
+{
+   // THE NODE'S EVENT SERVICE IS TOLD OF A TOKEN THAT IS GIVEN UP
+   // (gofractally/psibase#3381). It holds each of its sockets to a token,
+   // and a socket whose token is given up elsewhere is to be closed then,
+   // not when it next asks something: `id` is what the token was retired
+   // under. Called after the retirement is written, so the token is no
+   // session whatever becomes of this call.
+   //
+   // The service is not part of every node, and a service that is not
+   // there cannot be called. It is told only where it has asked about a
+   // token since the node started (EventSocketsRow): where it has not, it
+   // holds no socket to any.
+   void tellEventSockets(const std::string& id)
+   {
+      if (RTransact::Session{}.open<EventSocketsTable>().get({}))
+         to<LocalService::XEvents>().tokenRetired(id);
+   }
+}  // namespace
+
 std::string RTransact::login(std::string rootHost)
 {
    auto sender = getSender();
@@ -3164,6 +3185,7 @@ void RTransact::retireLogin(std::string id, std::int64_t exp)
          table.remove(row);
       table.put(retired);
    }
+   tellEventSockets(retired.id);
 }
 
 namespace
@@ -3390,6 +3412,32 @@ SessionLookup RTransact::lookupSession(HttpRequest request)
                         .cookiePassedOver = cookiePassedOver};
 }
 
+BoundSession RTransact::getBoundSession(HttpRequest request)
+{
+   check(getSender() == LocalService::XEvents::service, "Wrong sender");
+   auto         found = findSessionToken(request);
+   BoundSession result;
+   // (a bearer: what the caller's socket says its token as)
+   if (found.session && found.bearer)
+   {
+      if (!found.session->jti.empty())
+         result.id = retiredKey(*found.session);
+      result.exp = found.session->exp;
+      // From here on the caller may hold a socket to a token
+      // (tellEventSockets). One read, with no section, but for the first.
+      auto table = Session{}.open<EventSocketsTable>();
+      if (!table.get({}))
+      {
+         PSIBASE_SUBJECTIVE_TX
+         {
+            table.put({.bound = true});
+         }
+      }
+   }
+   result.session = sessionInfoOf(std::move(found));
+   return result;
+}
+
 std::string RTransact::newAnonToken(std::string rootHost)
 {
    check(getSender() == HttpServer::service, "Wrong sender");
@@ -3452,6 +3500,7 @@ void RTransact::retireToken(HttpRequest request)
                            table.remove(row);
                         table.put(RetiredTokenRow{retiredKey(*decoded), decoded->exp});
                      }
+                     tellEventSockets(retiredKey(*decoded));
                   });
    }
 }

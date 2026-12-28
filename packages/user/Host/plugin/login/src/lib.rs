@@ -9,6 +9,7 @@ mod helpers;
 mod import;
 mod kept_token;
 mod node_own;
+mod passed_over;
 mod session;
 mod sign_out;
 
@@ -98,6 +99,11 @@ impl Admin for HostLogin {
     fn logout_for(app: String) -> Result<(), Error> {
         check_caller(&["supervisor"], "logout-for@host:login/admin");
         session::logout(&app)
+    }
+
+    fn forget_passed_over_for(app: String, token: String) -> bool {
+        check_caller(&["supervisor"], "forget-passed-over-for@host:login/admin");
+        session::forget_passed_over(&app, &token)
     }
 
     fn forget_account(account: String) -> Result<(), Error> {

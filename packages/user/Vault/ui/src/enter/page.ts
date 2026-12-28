@@ -95,7 +95,7 @@ import { noteIntent } from "../passkey/intent";
 import { type WayOn, wayOn } from "../passkey/way-on";
 import { passkeyVisit } from "./passkey-visit";
 import { whoseIs } from "../passkey/whose";
-import { adopt, sealKeyForSignIn } from "../passkey/ops";
+import { adopt, sealKeyForSignIn, unlockBegins } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
 import { givenAgain, markOf } from "./again";
@@ -289,6 +289,10 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
     v?.fill(0);
     // Not here, or not whole: from what the account's passkey unlocked.
     const handle = query.get("pk");
+    // WHAT THE OPENING BELOW HOLDS ITSELF TO, READ BEFORE WHAT THE PASSKEY UNLOCKED IS READ FROM WHERE IT IS HELD
+    // (passkey/ops.ts `unlockBegins`), and after this page's own tidying above, which locks and forgets by itself: a
+    // sign-out in another tab that lands once the hold was read moves what is read here, and the opening gives up.
+    const begun = await unlockBegins(account);
     let kept = handle ? await takeHeld(handle) : undefined;
     // A vault its holder locked is opened by the passkey used SINCE: what
     // a passkey unlocked before the lock (it is kept for some minutes)
@@ -344,7 +348,7 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
             ownerSeq = chain.owner.seq;
             activeSeq = chain.active.seq;
         }
-        const adopted = await adopt(kept, account, ownerSeq, activeSeq);
+        const adopted = await adopt(kept, account, ownerSeq, activeSeq, begun);
         if (adopted.vault === "wrong-passkey")
             return await stop(
                 "The vault was not opened",
