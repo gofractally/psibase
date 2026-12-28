@@ -9133,7 +9133,6 @@ signer, a reader or a page says it, of what it will not form or read.
 | `a claim names its checker by the 32 bytes of a hash, and was given N` | `programs/psinode/tests/psibase.py`, where a claim is made | `test_psibase_types.py`, `test_transaction`, which holds the refusal and not its words |
 | `a code's hash is 32 bytes that are not all zero` (the row above said "nowhere") | the same file, `key_claim` | `test_psibase_types.py`, `test_checkers` |
 | `this chain has no checker for that type of key (its node lists no code for X): no producer can have such a key here` | `programs/psinode/tests/psinode.py`, `producer_claim` | `test_signer_claims.py`, `test_no_claim_without_the_hash` |
-| `a key's checker is not the 32 bytes of a hash` | `packages/system/AuthSig/record/src/lib.rs`: a checker handed in at another width than 32. IT GOES when the record's one maker of a key takes `[u8; 32]`, after the key service's schema file is written again (H.10) | that crate's own tests, in the same file |
 | `a key came without the 32 bytes that name its checker` | `packages/system/AuthSig/cli-view/src/lib.rs`; the view writes a checker as its 64 hex digits, in sixteen groups of four | `cli-view/tests/screen.rs` |
 | `The node did not answer its block-signing key.` | `packages/local/XAdmin/ui/src/lib/vault-key.ts`: what the node's call for its keys answers is a key, and the page names it one | `ui/test/create-flow.test.mjs` |
 
@@ -10040,11 +10039,9 @@ stored. `vectors/README.md` names the reader of each on both sides.
 THE LIST AS IT STANDS AT THE END OF Hc, by the check (`tools/check-code-by-hash.py`, which
 holds every file with its keeper and its kind, and for a file that may stay the count of
 each pattern and the reason). Of this set's files, what still FORMS OR SIGNS a claim in
-the form that left is five files, and each waits for a program this set cannot run where
+the form that left is four files, and each waits for a program this set cannot run where
 it was built:
 
-- `packages/system/AuthSig/test/vectors/record-pql.json`, with `schema.bin`: the one write
-  run of the C++ test on the running service (above);
 - `rust/node/psinode-prover/fixtures/keys.json` and `prover-check.json`, with the
   recording: taken again by `capture/prover_check.py` on a chain the Rust node program
   boots (above). The script is turned: it forms each claim with the hash it reads on that
@@ -10053,6 +10050,15 @@ it was built:
   packages name code by the hash. Its tests wait under a mark that expects them to fail;
 - `doc/consensus/vectors/join-fallback.json`: written again by the test of the node program
   written in C++ (`cpp-follows.md`).
+
+`packages/system/AuthSig/test/vectors/record-pql.json` was a fifth, with `schema.bin`. BOTH
+ARE WRITTEN, as a Linux build of this branch wrote them in the write run of the C++ test
+(above; commit 60a8ceaf7e), and every checker in them is the 32 bytes of a hash. The record
+crate's one maker of a key takes `[u8; 32]` by its type since
+(`packages/system/AuthSig/record/src/lib.rs`, `key`), and the words that refused another
+width are said nowhere. The check keeps the vector among the files that may stay: its rule
+5 says an account's number is 8 bytes, on the line that names
+`rust/psibase/src/checkers.rs`.
 
 READ AT Hc, AND WHAT EACH IS:
 
