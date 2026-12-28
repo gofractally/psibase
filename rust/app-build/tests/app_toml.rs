@@ -221,13 +221,125 @@ mod real_projects {
         );
     }
 
+    /// verify-k1 is described in C++: its folder's `src/`, with
+    /// libsecp256k1 as an outside library. The library's table is held
+    /// to the lines of the top `CMakeLists.txt` that fetch and build it
+    /// today: the same library at the same release, and for each option
+    /// that build gives the library's own build, the defines that build
+    /// makes of it. Today's build pins the archive of the tag; the table
+    /// pins the archive of the commit the tag names, which is other
+    /// bytes with the same files, so its hash stands here as it was
+    /// taken. The folder holds the service in Rust besides, and the
+    /// description does not name that crate.
     #[test]
-    fn verify_k1_is_the_crate_todays_package_holds() {
+    fn verify_k1_in_cpp_pins_libsecp256k1_as_todays_build_does() {
         let app = real("packages/system/VerifyK1");
         assert_eq!(app.units.len(), 1);
-        assert_eq!(app.units[0].source, "service-rs");
-        assert_eq!(app.units[0].language, rust("verify-k1-service"));
-        assert!(app.libraries.is_empty());
+        let service = &app.units[0];
+        assert_eq!(
+            (service.role, service.source.as_str()),
+            (Role::Service, "src")
+        );
+        assert_eq!(service.language, cpp(&["src/VerifyK1.cpp"]));
+        assert_eq!(service.own_headers.as_deref(), Some("include"));
+        assert_eq!(service.uses, ["secp256k1"]);
+        assert_eq!(app.libraries.len(), 1);
+        let library = &app.libraries[0];
+        assert_eq!(
+            (library.name.as_str(), &library.used_by),
+            ("secp256k1", &vec![Role::Service])
+        );
+        let Origin::Outside {
+            git,
+            commit,
+            sha256,
+            include,
+            include_as,
+            sources,
+            defines,
+        } = &library.origin
+        else {
+            panic!("secp256k1 is an outside library");
+        };
+        let today = text_of("CMakeLists.txt");
+        assert!(today.contains(&format!("{git}/archive/refs/tags/v0.6.0.tar.gz")));
+        assert_eq!(commit, "0cdc758a56360bf58a851fe91085a327ec97685a");
+        assert_eq!(
+            sha256,
+            "385c115a21ee1ff31d0b0320acc2b278c92f7bde971f510566ad481a38835be0"
+        );
+        let mut made: Vec<&str> = Vec::new();
+        for (option, makes) in [
+            (
+                "-DSECP256K1_ECMULT_WINDOW_SIZE=8",
+                &["ECMULT_WINDOW_SIZE=8"][..],
+            ),
+            (
+                "-DSECP256K1_ECMULT_GEN_KB=2",
+                &["COMB_BLOCKS=2", "COMB_TEETH=5"],
+            ),
+            (
+                "-DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128",
+                &["USE_FORCE_WIDEMUL_INT128=1"],
+            ),
+            // The library takes its two default callbacks from the
+            // module that links it: its own call fprintf, and a module
+            // that links them holds floats, which a claim's code may
+            // not.
+            (
+                "-DSECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS=ON",
+                &["USE_EXTERNAL_DEFAULT_CALLBACKS=1"],
+            ),
+        ] {
+            assert!(
+                today.contains(&format!("            {option}\n")),
+                "today's build gives the library's own build {option}"
+            );
+            made.extend(makes);
+        }
+        assert_eq!(*defines, made);
+        // What has no define here is switched off there: no module, no
+        // assembly, no Valgrind check.
+        for off in [
+            "ENABLE_MODULE_ECDH",
+            "ENABLE_MODULE_RECOVERY",
+            "ENABLE_MODULE_EXTRAKEYS",
+            "ENABLE_MODULE_SCHNORRSIG",
+            "ENABLE_MODULE_MUSIG",
+            "ENABLE_MODULE_ELLSWIFT",
+            "ASM",
+            "VALGRIND",
+        ] {
+            assert!(
+                today.contains(&format!("            -DSECP256K1_{off}=OFF\n")),
+                "today's build switches {off} off"
+            );
+        }
+        // The three files the library's own build compiles into it.
+        assert_eq!(
+            sources.as_deref(),
+            Some(
+                &[
+                    "src/secp256k1.c".to_string(),
+                    "src/precomputed_ecmult.c".to_string(),
+                    "src/precomputed_ecmult_gen.c".to_string()
+                ][..]
+            )
+        );
+        // Its header is in include/ and the service asks for it by its
+        // name there.
+        assert_eq!((include.as_str(), include_as.as_deref()), ("include", None));
+        assert!(
+            text_of("packages/system/VerifyK1/src/VerifyK1.cpp").contains("#include <secp256k1.h>")
+        );
+        // The stack is the one today's link line gives it.
+        assert_eq!(service.stack_size, Some(32768));
+        assert!(
+            text_of("packages/system/VerifyK1/CMakeLists.txt").contains("-Wl,-z,stack-size=32768")
+        );
+        // The same service in Rust, which the packages carry today.
+        assert!(text_of("packages/system/VerifyK1/service-rs/Cargo.toml")
+            .contains("name = \"verify-k1-service\""));
     }
 
     /// Pages and no code. The four policy lines make the site's policy
